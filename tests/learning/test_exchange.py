@@ -56,11 +56,13 @@ def test_parts_answer_joinings_never_met_where_a_whole_rule_cannot() -> None:
 
 
 def test_a_taken_part_is_right_on_all_the_receiver_holds_and_a_wrong_one_is_refused() -> None:
-    receiver = learner([("p", "i"), ("q", "i")])
-    wrong: Part[Met] = Part(0, lambda met: "x", cases=9, answers=9)
+    receiver = learner([("p", "i"), ("q", "i"), ("p", "j")])
+    wrong: Part[Met] = Part(0, lambda met: "x", cases=9, asked=0)
     assert receiver.offer(wrong) == [(("q", "i"), "y")]
     assert 0 not in receiver.taken
-    right: Part[Met] = Part(1, lambda met: {"i": "1", "j": "2", "k": "3"}[met[1]], cases=3, answers=3)
+    right: Part[Met] = Part(1, lambda met: {"i": "1", "j": "2", "k": "3"}[met[1]], cases=9, asked=1)
+    plain: Part[Met] = Part(1, lambda met: "1" if met[1] == "i" else "2", cases=2, asked=1)
+    assert receiver.offer(plain) == [] and 1 not in receiver.taken
     assert receiver.offer(right) == []
     assert receiver.taken[1] is right
     assert not right.failed(receiver.held(1))
@@ -97,3 +99,5 @@ def test_the_input_that_tells_two_readings_apart_and_the_inputs_least_met() -> N
     assert tell_apart(lambda met: met[0], lambda met: met[0], EVERY) is None
     chosen = least_met(EVERY, [("p", "i")], lambda met: [(0, met[0]), (1, met[1])], count=4)
     assert chosen == [("q", "j"), ("r", "k")]
+    apart_ = least_met(EVERY, [("p", "i")], lambda met: [(0, met[0]), (1, met[1])], count=4, where=lambda reading: reading[0])
+    assert apart_ == [("p", "j"), ("p", "k"), ("q", "i"), ("r", "i")]

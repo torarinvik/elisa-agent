@@ -42,8 +42,9 @@ offered rule only when it is right on every held case, and keeps its own otherwi
 every held case if its own rule was.
 
 Taking is thus never paid for with what the receiver already knew. Of two rules that are both
-right on all that is held, the check does not choose; the mechanism keeps the one whose maker met
-more different values at that place, since a rule cannot give a value its maker never met.
+right on all that is held, the check does not choose. The mechanism lets refused parts go back
+first (82.4), until every part is right on all that every learner holds, and then keeps at each
+place the rule that asks the fewest questions, and of those the one with most cases behind it.
 
 ## 82.4 Sending a refused part back
 
@@ -75,7 +76,9 @@ unmet thing alike and wrongly, nothing in the exchange shows it. Only the world 
 a set number at least as many as the values, since a case shows one value at a place.
 
 So a place with `j` values that no learner met is mended by `j` cases asked of the world and by
-no fewer, and the cases worth asking are those in which most is read that was never met. Where
+no fewer. The cases worth asking are those in which most is read that was never met, of one
+thing at a time: an answer that changes where two unmet things were read at once cannot be laid
+to either. Where
 two rules are both right on all that is held and differ on something that could be met, one
 answer of the world there refutes one of them (§65); that is the only case an exchange has reason
 to ask for while every reading in it has been met.

@@ -7,18 +7,19 @@ for each place and one rule of whole answers, and answers by the parts where tog
 they ask no more questions than the whole (§82.1).
 
 A part made by one learner is taken by another only if it is right on every case the
-receiver holds (``NCA.taken_part_right_on_held``). A refused part goes back with cases it
-failed on, its maker adds them and fits again; no case is sent back twice, so the
-exchange ends (``NCA.challenges_bounded``). Where two readings fit all that is held and
+receiver holds (``NCA.taken_part_right_on_held``), and then only if it is the plainer. A
+refused part goes back with cases it failed on, its maker adds them and fits again; no
+case is sent back twice, so the exchange ends (``NCA.challenges_bounded``). Where two readings fit all that is held and
 differ on an input, that input is the one to ask of the world (``tell_apart``); what no
 learner met is not mended by exchange (``NCA.unmet_not_mended``) and is asked for where
-readings were met least (``least_met``).
+most was never met, one thing at a time (``least_met``).
 
 What a case, a place, a rule and a question are is the caller's.
 """
 
 from collections.abc import Callable, Hashable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from operator import eq
 from typing import Generic, TypeVar
 
 X = TypeVar("X")
@@ -34,13 +35,14 @@ class Part(Generic[X]):
     place: Hashable
     says: Rule
     cases: int
-    answers: int
+    asked: int
+    right: Callable[[Hashable, Hashable], bool] = eq
 
     def failed(self, held: Cases, most: int | None = None) -> list[tuple[X, Hashable]]:
         """The held cases this part answers wrongly, ``most`` of them at most."""
         wrong: list[tuple[X, Hashable]] = []
         for met, answer in held:
-            if self.says(met) != answer:
+            if not self.right(self.says(met), answer):
                 wrong.append((met, answer))
                 if most is not None and len(wrong) >= most:
                     break
@@ -53,13 +55,15 @@ class ByParts(Generic[X, Y]):
     ``apart`` takes an answer apart into a mapping from places to values, or ``None``
     where it cannot be taken apart; ``together`` puts one back from such a mapping, or
     gives ``None``. ``fit`` makes a rule from cases and ``asked`` counts its questions.
+    ``right`` says whether what a rule gives is right for what a case holds, where a case
+    may hold more than one way of being right; it is equality otherwise.
     """
 
     def __init__(self, fit: Callable[[Cases], Rule], asked: Callable[[Rule], int],
                  apart: Callable[[X, Y], Mapping[Hashable, Hashable] | None],
                  together: Callable[[X, Mapping[Hashable, Hashable]], Y | None],
-                 cases: Iterable[tuple[X, Y]] = ()) -> None:
-        self._fit, self._asked, self._apart, self._together = fit, asked, apart, together
+                 cases: Iterable[tuple[X, Y]] = (), right: Callable[[Hashable, Hashable], bool] = eq) -> None:
+        self._fit, self._asked, self._apart, self._together, self._right = fit, asked, apart, together, right
         self.cases: list[tuple[X, Y]] = []
         self.sent: dict[Hashable, list[tuple[X, Hashable]]] = {}
         self.taken: dict[Hashable, Part[X]] = {}
@@ -88,8 +92,9 @@ class ByParts(Generic[X, Y]):
         split = self._split()
         for place in sorted(set(split) | set(self.sent), key=repr):
             cases = split.get(place, []) + self.sent.get(place, [])
-            self._own[place] = Part(place, self._fit(cases), len(cases), len({answer for _, answer in cases}))
-        questions = sum(self._asked(part.says) for part in self._own.values())
+            rule = self._fit(cases)
+            self._own[place] = Part(place, rule, len(cases), self._asked(rule), self._right)
+        questions = sum(part.asked for part in self._own.values())
         self._plainer = bool(self._own) and self._whole is not None and questions <= self._asked(self._whole)
 
     def held(self, place: Hashable) -> list[tuple[X, Hashable]]:
@@ -118,14 +123,13 @@ class ByParts(Generic[X, Y]):
         return self._whole(met) if self._whole is not None else None  # type: ignore[return-value]
 
     def offer(self, part: Part[X], most: int = 2) -> list[tuple[X, Hashable]]:
-        """Take a peer's part if it is right on all that is held and its maker met more answers than the maker
-        of the part now used, or is a later fit of the part taken before; the cases it failed on otherwise (none
-        where it was right but met no more)."""
+        """Take a peer's part if it is right on all that is held and plainer than the part now used: it asks
+        fewer questions, or as many with more cases behind it. The cases it failed on otherwise (none where it
+        was right but no plainer)."""
         wrong = part.failed(self.held(part.place), most)
         if not wrong:
             now = self.parts().get(part.place)
-            newer = part.place in self.taken and part.cases > self.taken[part.place].cases
-            if now is None or part.answers > now.answers or newer:
+            if now is None or (part.asked, -part.cases) < (now.asked, -now.cases):
                 self.taken[part.place] = part
         return wrong
 
@@ -137,11 +141,14 @@ class ByParts(Generic[X, Y]):
 
 
 def exchange(learners: Sequence[ByParts[X, Y]], most: int = 2, rounds: int | None = None) -> tuple[int, int]:
-    """Let every learner offer every part to every other until nothing is sent back, or ``rounds`` are over.
+    """Let every learner show every part to every other until nothing is sent back, or ``rounds`` are over;
+    then let each take the plainest part at every place.
 
     Returns how many parts and how many cases were sent. Every case sent back is one its
     maker's rule was wrong on and is then held by the maker, whose next rule is right on
-    it, so the cases sent are at most those held between the learners at each place.
+    it, so the cases sent are at most those held between the learners at each place. When
+    nothing is sent back, every part is right on all that every learner holds, and which
+    is used is a choice between rules that the cases held do not tell apart.
     """
     parts = cases = done = 0
     quiet = False
@@ -154,11 +161,17 @@ def exchange(learners: Sequence[ByParts[X, Y]], most: int = 2, rounds: int | Non
                 for place in maker.own():
                     part = maker.own()[place]
                     parts += 1
-                    wrong = receiver.offer(part, most)
+                    wrong = part.failed(receiver.held(place), most)
                     if wrong:
                         maker.challenged(place, wrong)
                         cases += len(wrong)
                         quiet = False
+    for receiver in learners:
+        receiver.taken.clear()
+        for maker in learners:
+            if maker is not receiver:
+                for part in maker.own().values():
+                    receiver.offer(part, most)
     return parts, cases
 
 
@@ -170,11 +183,14 @@ def tell_apart(one: Callable[[X], Hashable], other: Callable[[X], Hashable], poo
     return None
 
 
-def least_met(pool: Sequence[X], met: Iterable[X], read: Callable[[X], Iterable[Hashable]], count: int) -> list[X]:
-    """Up to ``count`` inputs of a pool to ask of the world, each the one with most readings not yet met.
+def least_met(pool: Sequence[X], met: Iterable[X], read: Callable[[X], Iterable[Hashable]], count: int,
+              where: Callable[[Hashable], Hashable] | None = None) -> list[X]:
+    """Up to ``count`` inputs of a pool to ask of the world, each the one in which most is read that was never met.
 
     ``read`` gives what is read of an input. An input is chosen while some reading of it
-    was never met, in the held cases or in an input chosen before it.
+    was never met, in the held cases or in an input chosen before it. With ``where``, which
+    says what a reading is a reading of, an input whose unmet readings are all of one thing
+    is chosen before any other, so that what the answer changes can be laid to that thing.
     """
     seen: set[Hashable] = set()
     for one in met:
@@ -182,10 +198,11 @@ def least_met(pool: Sequence[X], met: Iterable[X], read: Callable[[X], Iterable[
     chosen: list[X] = []
     left = list(pool)
     while left and len(chosen) < count:
-        news = [len(set(read(one)) - seen) for one in left]
-        best = max(range(len(left)), key=news.__getitem__)
-        if not news[best]:
+        news = [set(read(one)) - seen for one in left]
+        if not any(news):
             break
+        of_one = [where is None or len({where(reading) for reading in new}) == 1 for new in news]
+        best = max(range(len(left)), key=lambda at: (bool(news[at]) and of_one[at], len(news[at])))
         seen.update(read(left[best]))
         chosen.append(left.pop(best))
     return chosen
