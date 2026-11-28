@@ -23,6 +23,10 @@ class Table:
         return self.rows.get(tuple(met[i] for i in self.asks), self.usual)
 
 
+def fit(place: Hashable, cases: Cases) -> Table:
+    return Table(cases)
+
+
 def asked(rule: Callable[[Met], Hashable]) -> int:
     return len(rule.asks)  # type: ignore[attr-defined]
 
@@ -40,7 +44,7 @@ def world(met: Met) -> str:
 
 
 def learner(mets: Sequence[Met]) -> ByParts[Met, str]:
-    return ByParts(Table, asked, apart, together, [(met, world(met)) for met in mets])
+    return ByParts(fit, asked, apart, together, [(met, world(met)) for met in mets])
 
 
 EVERY = [(a, b) for a, b in product("pqr", "ijk")]
@@ -84,8 +88,8 @@ def test_a_refused_part_is_mended_by_the_cases_sent_back_and_none_is_sent_twice(
     def bent(met: Met) -> str:
         return ("w" if met == ("p", "k") else world(met)[0]) + world(met)[1]
 
-    one = ByParts(Table, asked, apart, together, [(met, bent(met)) for met in EVERY if met != ("p", "k")])
-    other = ByParts(Table, asked, apart, together, [(met, bent(met)) for met in [("p", "k"), ("q", "i")]])
+    one = ByParts(fit, asked, apart, together, [(met, bent(met)) for met in EVERY if met != ("p", "k")])
+    other = ByParts(fit, asked, apart, together, [(met, bent(met)) for met in [("p", "k"), ("q", "i")]])
     _, cases = exchange([one, other])
     assert cases >= 1
     sent = [case for cases in one.sent.values() for case in cases] + [c for cs in other.sent.values() for c in cs]
@@ -101,3 +105,14 @@ def test_the_input_that_tells_two_readings_apart_and_the_inputs_least_met() -> N
     assert chosen == [("q", "j"), ("r", "k")]
     apart_ = least_met(EVERY, [("p", "i")], lambda met: [(0, met[0]), (1, met[1])], count=4, where=lambda reading: reading[0])
     assert apart_ == [("p", "j"), ("p", "k"), ("q", "i"), ("r", "i")]
+
+
+def test_an_exchange_ends_where_no_rule_fits_the_cases_held() -> None:
+    def stubborn(place: Hashable, cases: Cases) -> Callable[[Met], Hashable]:
+        rule = Table(cases)
+        return lambda met: "never right" if place == 0 else rule(met)
+
+    one = ByParts(stubborn, lambda rule: 0, apart, together, [(met, world(met)) for met in EVERY[:4]])
+    other = ByParts(stubborn, lambda rule: 0, apart, together, [(met, world(met)) for met in EVERY[4:]])
+    _, cases = exchange([one, other])
+    assert cases <= 2 * len(EVERY)

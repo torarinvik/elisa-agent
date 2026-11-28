@@ -56,7 +56,9 @@ case that it did not hold, out of a finite set, there are at most as many challe
 that set.
 
 A fitted rule is right on what its maker holds, so a case that was sent back is never one a later
-rule of that maker is wrong on, and every challenge brings a new case. The set is the cases the
+rule of that maker is wrong on, and every challenge brings a new case. Where no rule the maker can
+say is right on all it holds, the bound is kept by sending back only cases the maker does not
+hold. The set is the cases the
 other learners hold at that place. An exchange between learners therefore ends after at most as
 many cases have been sent as the learners hold between them at each place, and it sends far fewer
 where the rules are plain: only the cases a rule was wrong on travel, where pooling sends them

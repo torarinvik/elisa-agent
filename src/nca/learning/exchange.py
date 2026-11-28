@@ -54,12 +54,13 @@ class ByParts(Generic[X, Y]):
 
     ``apart`` takes an answer apart into a mapping from places to values, or ``None``
     where it cannot be taken apart; ``together`` puts one back from such a mapping, or
-    gives ``None``. ``fit`` makes a rule from cases and ``asked`` counts its questions.
+    gives ``None``. ``fit`` makes the rule of a place from its cases, and the rule of whole
+    answers where the place is ``None``; ``asked`` counts a rule's questions.
     ``right`` says whether what a rule gives is right for what a case holds, where a case
     may hold more than one way of being right; it is equality otherwise.
     """
 
-    def __init__(self, fit: Callable[[Cases], Rule], asked: Callable[[Rule], int],
+    def __init__(self, fit: Callable[[Hashable, Cases], Rule], asked: Callable[[Rule], int],
                  apart: Callable[[X, Y], Mapping[Hashable, Hashable] | None],
                  together: Callable[[X, Mapping[Hashable, Hashable]], Y | None],
                  cases: Iterable[tuple[X, Y]] = (), right: Callable[[Hashable, Hashable], bool] = eq) -> None:
@@ -87,12 +88,12 @@ class ByParts(Generic[X, Y]):
         return places
 
     def _refit(self) -> None:
-        self._whole = self._fit(self.cases) if self.cases else None
+        self._whole = self._fit(None, self.cases) if self.cases else None
         self._own = {}
         split = self._split()
         for place in sorted(set(split) | set(self.sent), key=repr):
             cases = split.get(place, []) + self.sent.get(place, [])
-            rule = self._fit(cases)
+            rule = self._fit(place, cases)
             self._own[place] = Part(place, rule, len(cases), self._asked(rule), self._right)
         questions = sum(part.asked for part in self._own.values())
         self._plainer = bool(self._own) and self._whole is not None and questions <= self._asked(self._whole)
@@ -144,11 +145,12 @@ def exchange(learners: Sequence[ByParts[X, Y]], most: int = 2, rounds: int | Non
     """Let every learner show every part to every other until nothing is sent back, or ``rounds`` are over;
     then let each take the plainest part at every place.
 
-    Returns how many parts and how many cases were sent. Every case sent back is one its
-    maker's rule was wrong on and is then held by the maker, whose next rule is right on
-    it, so the cases sent are at most those held between the learners at each place. When
-    nothing is sent back, every part is right on all that every learner holds, and which
-    is used is a choice between rules that the cases held do not tell apart.
+    Returns how many parts and how many cases were sent. A case is sent back only if its
+    maker does not hold it, and is held from then on, so the cases sent are at most those
+    held between the learners at each place, whatever the fitting. Where the fitting gives
+    a rule right on all its cases, nothing is sent back only once every part is right on
+    all that every learner holds, and which is used is then a choice between rules that
+    the cases held do not tell apart.
     """
     parts = cases = done = 0
     quiet = False
@@ -161,7 +163,8 @@ def exchange(learners: Sequence[ByParts[X, Y]], most: int = 2, rounds: int | Non
                 for place in maker.own():
                     part = maker.own()[place]
                     parts += 1
-                    wrong = part.failed(receiver.held(place), most)
+                    known = maker.held(place)
+                    wrong = [case for case in part.failed(receiver.held(place)) if case not in known][:most]
                     if wrong:
                         maker.challenged(place, wrong)
                         cases += len(wrong)
