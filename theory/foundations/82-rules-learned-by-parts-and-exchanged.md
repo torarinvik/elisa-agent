@@ -85,3 +85,19 @@ to either. Where
 two rules are both right on all that is held and differ on something that could be met, one
 answer of the world there refutes one of them (§65); that is the only case an exchange has reason
 to ask for while every reading in it has been met.
+
+## 82.6 A part handed on and amended
+
+A learner that took a part does not hold the cases it was made from, so it cannot fit it again
+when a case it meets later, or one a pupil of its own sends back, contradicts it. It **amends**
+the part: the held cases the part is wrong on are put over it.
+
+**Proposition 82.6 (an amended rule is right on what is held and unchanged elsewhere).** A rule
+with the answers of the held cases put over it gives each held case its answer, where the cases
+do not contradict one another, and answers as the rule did on everything that is not a held
+case.
+
+So along a chain in which each learner hands on the parts it uses (chapter 81), a part changes
+only on cases some learner held and only towards the world's answer there: the share of things on
+which the chain's last learner is wrong is at most the first's, and nothing is lost by the passing
+itself. What the chain does not do is fit better: only a learner that holds the cases can.

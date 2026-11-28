@@ -9,7 +9,9 @@ they ask no more questions than the whole (§82.1).
 A part made by one learner is taken by another only if it is right on every case the
 receiver holds (``NCA.taken_part_right_on_held``), and then only if more cases are behind it. A
 refused part goes back with cases it failed on, its maker adds them and fits again; no
-case is sent back twice, so the exchange ends (``NCA.challenges_bounded``). Where two readings fit all that is held and
+case is sent back twice, so the exchange ends (``NCA.challenges_bounded``). A taken part
+that a later case contradicts is amended: that case's answer on that case, the part's
+elsewhere (``NCA.amended_right_on_held``). Where two readings fit all that is held and
 differ on an input, that input is the one to ask of the world (``tell_apart``); what no
 learner met is not mended by exchange (``NCA.unmet_not_mended``) and is asked for where
 most was never met, one thing at a time (``least_met``).
@@ -49,6 +51,16 @@ class Part(Generic[X]):
         return wrong
 
 
+class Amended(Generic[X]):
+    """A rule with the answers of some cases put over it: those cases' answers on them, the rule's elsewhere."""
+
+    def __init__(self, rule: Rule, cases: Cases) -> None:
+        self.rule, self.over = rule, dict(cases)
+
+    def __call__(self, met: X) -> Hashable:
+        return self.over[met] if met in self.over else self.rule(met)
+
+
 class ByParts(Generic[X, Y]):
     """A learner of answers by their parts.
 
@@ -74,11 +86,18 @@ class ByParts(Generic[X, Y]):
         self.learn(cases)
 
     def learn(self, cases: Iterable[tuple[X, Y]]) -> None:
-        """Hold more cases and fit again; a taken part that is wrong on a new case is dropped."""
+        """Hold more cases and fit again; a taken part that is wrong on a new case is amended by it."""
         self.cases.extend(cases)
         self._refit()
-        for place in [place for place, part in self.taken.items() if part.failed(self.held(place), 1)]:
-            del self.taken[place]
+        self._amend()
+
+    def _amend(self) -> None:
+        """Put over each taken part the held cases it is wrong on (``NCA.amended_right_on_held``): its maker's
+        cases are not held here, so it cannot be fitted again, and elsewhere it answers as it did."""
+        for place, part in list(self.taken.items()):
+            wrong = part.failed(self.held(place))
+            if wrong:
+                self.taken[place] = Part(place, Amended(part.says, wrong), part.cases + len(wrong), part.asked + len(wrong), part.right)
 
     def _split(self) -> dict[Hashable, list[tuple[X, Hashable]]]:
         places: dict[Hashable, list[tuple[X, Hashable]]] = {}
@@ -135,10 +154,11 @@ class ByParts(Generic[X, Y]):
         return wrong
 
     def challenged(self, place: Hashable, cases: Cases) -> None:
-        """Add cases a peer sent back for one place and fit again."""
+        """Add cases a peer sent back for one place and fit again; a part taken at that place is amended."""
         known = self.held(place)
         self.sent.setdefault(place, []).extend(case for case in cases if case not in known)
         self._refit()
+        self._amend()
 
 
 def exchange(learners: Sequence[ByParts[X, Y]], most: int = 2, rounds: int | None = None) -> tuple[int, int]:

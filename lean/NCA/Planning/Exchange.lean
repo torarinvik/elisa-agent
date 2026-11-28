@@ -53,4 +53,29 @@ theorem unmet_values_need_as_many_cases {X V : Type*} [DecidableEq V] (asked : F
     (unmet : Finset V) (shown : unmet ⊆ asked.image value) : unmet.card ≤ asked.card :=
   (Finset.card_le_card shown).trans Finset.card_image_le
 
+/-- **Proposition 82.6 (an amended rule is right on what is held and unchanged elsewhere).** A rule with the answers
+of the held cases put over it gives each held case its answer, where the cases do not contradict one another, and
+answers as the rule did on everything that is not a held case. -/
+theorem amended_right_on_held {X Y : Type*} [DecidableEq X] (rule : X → Y) (held : List (X × Y))
+    (agree : ∀ c ∈ held, ∀ d ∈ held, c.1 = d.1 → c.2 = d.2) :
+    (∀ c ∈ held, ((held.find? fun d => d.1 = c.1).map Prod.snd).getD (rule c.1) = c.2) ∧
+      ∀ x, (∀ c ∈ held, c.1 ≠ x) → ((held.find? fun d => d.1 = x).map Prod.snd).getD (rule x) = rule x := by
+  constructor
+  · intro c inside
+    cases found : held.find? fun d => d.1 = c.1 with
+    | none =>
+      have none := List.find?_eq_none.mp found c inside
+      simp at none
+    | some d =>
+      have here := List.mem_of_find?_eq_some found
+      have same : d.1 = c.1 := by simpa using List.find?_some found
+      simpa using agree d here c inside same
+  · intro x apart
+    cases found : held.find? fun d => d.1 = x with
+    | none => rfl
+    | some d =>
+      have here := List.mem_of_find?_eq_some found
+      have same : d.1 = x := by simpa using List.find?_some found
+      exact absurd same (apart d here)
+
 end NCA

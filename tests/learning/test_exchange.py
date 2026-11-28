@@ -116,3 +116,13 @@ def test_an_exchange_ends_where_no_rule_fits_the_cases_held() -> None:
     other = ByParts(stubborn, lambda rule: 0, apart, together, [(met, world(met)) for met in EVERY[4:]])
     _, cases = exchange([one, other])
     assert cases <= 2 * len(EVERY)
+
+
+def test_a_taken_part_contradicted_by_a_later_case_is_amended_and_answers_elsewhere_as_before() -> None:
+    receiver = learner([("p", "i")])
+    taught: Part[Met] = Part(0, lambda met: {"p": "x", "q": "y", "r": "y"}[met[0]], cases=9, asked=1)
+    assert receiver.offer(taught) == []
+    receiver.learn([(("r", "i"), world(("r", "i")))])
+    amended = receiver.taken[0]
+    assert not amended.failed(receiver.held(0))
+    assert amended.says(("r", "i")) == "z" and amended.says(("r", "j")) == "y" and amended.says(("q", "k")) == "y"
