@@ -1,0 +1,81 @@
+# 82. Rules learned by parts and exchanged
+
+Chapter 81 passes a skill along a chain by lessons. This chapter is about what is passed when the
+skill is a rule that can be said: the rule itself, part by part, between learners that have each
+met only some of what there is to meet. It says what learning by parts saves, what a receiver
+has to check before it takes a part, why sending refused parts back ends, and what no exchange
+between learners can mend.
+
+## 82.1 Model
+
+A **case** is something met together with the world's answer to it. A learner **holds** a finite
+set of cases. An answer may be **taken apart** into values at finitely many **places**, and put
+together again from them. A **rule** of a place gives a value for anything met; a rule is
+**fitted** to cases when it is right on each of them, and the fitting that a learner uses always
+gives such a rule where one exists in what it can say. A rule **asks** a number of questions.
+Nothing is said of what is met, of what the places are, or of how a rule is fitted.
+
+A learner fits one rule for each place, each to its held cases taken apart, and one rule of whole
+answers. It answers by the parts where they ask, together, no more questions than the whole.
+
+## 82.2 What parts save
+
+A rule of whole answers has to be shown every joining of values that it is to give. A rule of a
+place has to be shown every value of that place, and one case shows a value at every place at
+once.
+
+**Proposition 82.1 (parts ask for no more than wholes).** With places of `a` and `b` values, two
+or more each, `a + b ≤ a · b`. The cases that can show every value of both places are as few as
+the larger of the two, where every joining needs `a · b`; with more places the sum stands against
+the product in the same way.
+
+So a learner by parts answers joinings it never met, and the number of cases a teacher has to
+choose for it grows with the sum of the values and not with their product.
+
+## 82.3 Taking a part
+
+One learner **offers** a part to another. The receiver **takes** it only if the part is right on
+every case the receiver holds at that place.
+
+**Proposition 82.2 (a taken part is right on all that is held).** A receiver that takes an
+offered rule only when it is right on every held case, and keeps its own otherwise, is right on
+every held case if its own rule was.
+
+Taking is thus never paid for with what the receiver already knew. Of two rules that are both
+right on all that is held, the check does not choose; the mechanism keeps the one whose maker met
+more different values at that place, since a rule cannot give a value its maker never met.
+
+## 82.4 Sending a refused part back
+
+A refused part is sent back with cases it was wrong on. Its maker holds them from then on and
+fits again, and offers the new rule.
+
+**Proposition 82.3 (challenges are bounded).** If every challenge adds to what a maker holds a
+case that it did not hold, out of a finite set, there are at most as many challenges as cases in
+that set.
+
+A fitted rule is right on what its maker holds, so a case that was sent back is never one a later
+rule of that maker is wrong on, and every challenge brings a new case. The set is the cases the
+other learners hold at that place. An exchange between learners therefore ends after at most as
+many cases have been sent as the learners hold between them at each place, and it sends far fewer
+where the rules are plain: only the cases a rule was wrong on travel, where pooling sends them
+all.
+
+## 82.5 What exchange cannot mend
+
+**Proposition 82.4 (what none met is not mended by exchange).** Whatever is learned from the
+world's answers on what was met alone is the same in two worlds that are alike there. Where the
+two worlds differ, it is wrong in one of them.
+
+Parts, checks and challenges are all made from what the learners met between them. A value of a
+place that none of them met is given by no rule they can make, and where their rules read an
+unmet thing alike and wrongly, nothing in the exchange shows it. Only the world does.
+
+**Proposition 82.5 (as many cases as values unmet).** Cases that between them show every value of
+a set number at least as many as the values, since a case shows one value at a place.
+
+So a place with `j` values that no learner met is mended by `j` cases asked of the world and by
+no fewer, and the cases worth asking are those in which most is read that was never met. Where
+two rules are both right on all that is held and differ on something that could be met, one
+answer of the world there refutes one of them (§65); that is the only case an exchange has reason
+to ask for while every reading in it has been met.

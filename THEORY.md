@@ -109,3 +109,4 @@ link for its definitions, arguments, and results.
 - [79. Readers given whole plays](theory/foundations/79-readers-given-whole-plays.md)
 - [80. A reading by which things recur](theory/foundations/80-a-reading-by-which-things-recur.md)
 - [81. A skill passed along a chain](theory/foundations/81-a-skill-passed-along-a-chain.md)
+- [82. Rules learned by parts and exchanged](theory/foundations/82-rules-learned-by-parts-and-exchanged.md)

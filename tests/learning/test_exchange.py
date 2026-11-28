@@ -1,0 +1,99 @@
+from collections.abc import Callable, Hashable, Mapping, Sequence
+from itertools import product
+
+from nca.learning.exchange import ByParts, Part, exchange, least_met, tell_apart
+
+Met = tuple[str, str]
+Cases = Sequence[tuple[Met, Hashable]]
+
+
+class Table:
+    """A rule that asks the fewest readings of a pair that tell its cases' answers apart."""
+
+    def __init__(self, cases: Cases) -> None:
+        self.asks: tuple[int, ...] = (0, 1)
+        for asks in ((), (0,), (1,), (0, 1)):
+            rows: dict[tuple[str, ...], Hashable] = {}
+            if all(rows.setdefault(tuple(met[i] for i in asks), answer) == answer for met, answer in cases):
+                self.asks, self.rows = asks, rows
+                break
+        self.usual = max((answer for _, answer in cases), key=[answer for _, answer in cases].count)
+
+    def __call__(self, met: Met) -> Hashable:
+        return self.rows.get(tuple(met[i] for i in self.asks), self.usual)
+
+
+def asked(rule: Callable[[Met], Hashable]) -> int:
+    return len(rule.asks)  # type: ignore[attr-defined]
+
+
+def apart(met: Met, answer: str) -> Mapping[Hashable, Hashable]:
+    return dict(enumerate(answer))
+
+
+def together(met: Met, parts: Mapping[Hashable, Hashable]) -> str:
+    return "".join(str(parts[place]) for place in sorted(parts))  # type: ignore[type-var]
+
+
+def world(met: Met) -> str:
+    return {"p": "x", "q": "y", "r": "z"}[met[0]] + {"i": "1", "j": "2", "k": "3"}[met[1]]
+
+
+def learner(mets: Sequence[Met]) -> ByParts[Met, str]:
+    return ByParts(Table, asked, apart, together, [(met, world(met)) for met in mets])
+
+
+EVERY = [(a, b) for a, b in product("pqr", "ijk")]
+
+
+def test_parts_answer_joinings_never_met_where_a_whole_rule_cannot() -> None:
+    met_once = [("p", "i"), ("q", "i"), ("r", "i"), ("p", "j"), ("p", "k")]
+    one = learner(met_once)
+    assert one.by_parts
+    assert all(one.says(met) == world(met) for met in EVERY)
+    whole = Table([(met, world(met)) for met in met_once])
+    assert sum(whole(met) == world(met) for met in EVERY) < len(EVERY)
+
+
+def test_a_taken_part_is_right_on_all_the_receiver_holds_and_a_wrong_one_is_refused() -> None:
+    receiver = learner([("p", "i"), ("q", "i")])
+    wrong: Part[Met] = Part(0, lambda met: "x", cases=9, answers=9)
+    assert receiver.offer(wrong) == [(("q", "i"), "y")]
+    assert 0 not in receiver.taken
+    right: Part[Met] = Part(1, lambda met: {"i": "1", "j": "2", "k": "3"}[met[1]], cases=3, answers=3)
+    assert receiver.offer(right) == []
+    assert receiver.taken[1] is right
+    assert not right.failed(receiver.held(1))
+    assert receiver.says(("q", "k")) == "y3"
+
+
+def test_two_learners_that_each_met_one_side_answer_everything_after_an_exchange() -> None:
+    one = learner([("p", "i"), ("q", "i"), ("r", "i")])
+    other = learner([("p", "i"), ("p", "j"), ("p", "k")])
+    assert sum(one.says(met) == world(met) for met in EVERY) == 3
+    assert sum(other.says(met) == world(met) for met in EVERY) == 3
+    parts, cases = exchange([one, other])
+    assert all(one.says(met) == world(met) and other.says(met) == world(met) for met in EVERY)
+    assert cases <= len(one.cases) + len(other.cases)
+    assert parts >= 4
+
+
+def test_a_refused_part_is_mended_by_the_cases_sent_back_and_none_is_sent_twice() -> None:
+    def bent(met: Met) -> str:
+        return ("w" if met == ("p", "k") else world(met)[0]) + world(met)[1]
+
+    one = ByParts(Table, asked, apart, together, [(met, bent(met)) for met in EVERY if met != ("p", "k")])
+    other = ByParts(Table, asked, apart, together, [(met, bent(met)) for met in [("p", "k"), ("q", "i")]])
+    _, cases = exchange([one, other])
+    assert cases >= 1
+    sent = [case for cases in one.sent.values() for case in cases] + [c for cs in other.sent.values() for c in cs]
+    assert len(sent) == len(set(sent)) == cases
+    assert all(one.says(met) == bent(met) and other.says(met) == bent(met) for met in EVERY)
+    assert exchange([one, other])[1] == 0
+
+
+def test_the_input_that_tells_two_readings_apart_and_the_inputs_least_met() -> None:
+    assert tell_apart(lambda met: met[0], lambda met: "p", EVERY) == ("q", "i")
+    assert tell_apart(lambda met: met[0], lambda met: met[0], EVERY) is None
+    chosen = least_met(EVERY, [("p", "i")], lambda met: [(0, met[0]), (1, met[1])], count=4)
+    assert chosen == [("q", "j"), ("r", "k")]
