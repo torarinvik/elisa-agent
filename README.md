@@ -115,6 +115,13 @@ Measurements, including negative results, are in the dated research diary.
     uv sync
     uv run pytest
 
+A released core is installed from `requirements.lock`, which pins every
+dependency and the build backend by hash. It is generated from `uv.lock`, and
+a test fails when the two differ. After changing a dependency, regenerate it:
+
+    uv lock
+    uv export --frozen --no-dev --group build --no-emit-project -o requirements.lock
+
 Named agents are kept under `~/.elisapkg/agent` and managed with `elisa-agent`:
 
     uv run elisa-agent add nca-example       # install a package from the index
