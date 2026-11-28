@@ -663,6 +663,7 @@ correctness of interactions between mechanisms.
 | [78.1–78.2](theory/foundations/78-a-reading-repeated.md) | `repeats_reach` (78.1), `stood_still_stays` (78.2) | `Execution/Repeated` |
 | [79.1–79.3](theory/foundations/79-readers-given-whole-plays.md) | `untaught_keeps_reading` (79.1), `rescaled_nests_rates` (79.2), `counts_grow`, `shared_count_starves` (79.3) | `Execution/Several` |
 | [80.2–80.3](theory/foundations/80-a-reading-by-which-things-recur.md) | `newness_unmoved`, `seen_before_is_not_new` (80.2), `same_place_moves` (80.3) | `Execution/Recurring` |
+| [81.2](theory/foundations/81-a-skill-passed-along-a-chain.md) | `passed_on_error_bounded` (81.1), `first_shortfall_fades` (81.2), `pupil_no_worse` (81.3), `nothing_recovered_grows` (81.4) | `Planning/PassingOn` |
 
 ### Additional theorem declarations
 
@@ -884,3 +885,4 @@ with the commands above.
 | §78 a reading repeated | `NCA.repeats_reach`, `NCA.stood_still_stays` | None in the core: a reader that repeats a reading over places is an expert package's |
 | §79 readers given whole plays | `NCA.untaught_keeps_reading`, `NCA.rescaled_nests_rates`, `NCA.counts_grow`, `NCA.shared_count_starves` | None in the core: a learner of several readers and a gate is an expert package's |
 | §80 a reading by which things recur | `NCA.newness_unmoved`, `NCA.seen_before_is_not_new`, `NCA.same_place_moves` | None in the core: cutting a frame into things, their likeness and the part that reads them are an expert package's; 80.4 rests on `NCA.rescaled_nests_rates` |
+| §81 a skill passed along a chain | `NCA.passed_on_error_bounded`, `NCA.first_shortfall_fades`, `NCA.pupil_no_worse`, `NCA.nothing_recovered_grows` | `nca.learning.passing`: `teach_to_count` keeps the lessons of paid runs until a count is met (81.3), `Chain` teaches each learner by the one before, `Cost`, `teaching_gain` and `carry_on` keep the account of 81.4; the learner, its runs and its lessons are an expert package's |

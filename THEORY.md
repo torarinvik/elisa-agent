@@ -108,3 +108,4 @@ link for its definitions, arguments, and results.
 - [78. A reading repeated](theory/foundations/78-a-reading-repeated.md)
 - [79. Readers given whole plays](theory/foundations/79-readers-given-whole-plays.md)
 - [80. A reading by which things recur](theory/foundations/80-a-reading-by-which-things-recur.md)
+- [81. A skill passed along a chain](theory/foundations/81-a-skill-passed-along-a-chain.md)
