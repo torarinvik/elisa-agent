@@ -7,7 +7,7 @@ for each place and one rule of whole answers, and answers by the parts where tog
 they ask no more questions than the whole (§82.1).
 
 A part made by one learner is taken by another only if it is right on every case the
-receiver holds (``NCA.taken_part_right_on_held``), and then only if it is the plainer. A
+receiver holds (``NCA.taken_part_right_on_held``), and then only if more cases are behind it. A
 refused part goes back with cases it failed on, its maker adds them and fits again; no
 case is sent back twice, so the exchange ends (``NCA.challenges_bounded``). Where two readings fit all that is held and
 differ on an input, that input is the one to ask of the world (``tell_apart``); what no
@@ -124,13 +124,13 @@ class ByParts(Generic[X, Y]):
         return self._whole(met) if self._whole is not None else None  # type: ignore[return-value]
 
     def offer(self, part: Part[X], most: int = 2) -> list[tuple[X, Hashable]]:
-        """Take a peer's part if it is right on all that is held and plainer than the part now used: it asks
-        fewer questions, or as many with more cases behind it. The cases it failed on otherwise (none where it
-        was right but no plainer)."""
+        """Take a peer's part if it is right on all that is held and has more behind it than the part now used:
+        it was made from more cases, or from as many and asks fewer questions. The cases it failed on otherwise
+        (none where it was right but had no more behind it)."""
         wrong = part.failed(self.held(part.place), most)
         if not wrong:
             now = self.parts().get(part.place)
-            if now is None or (part.asked, -part.cases) < (now.asked, -now.cases):
+            if now is None or (-part.cases, part.asked) < (-now.cases, now.asked):
                 self.taken[part.place] = part
         return wrong
 
@@ -143,7 +143,7 @@ class ByParts(Generic[X, Y]):
 
 def exchange(learners: Sequence[ByParts[X, Y]], most: int = 2, rounds: int | None = None) -> tuple[int, int]:
     """Let every learner show every part to every other until nothing is sent back, or ``rounds`` are over;
-    then let each take the plainest part at every place.
+    then let each take, at every place, the part with most cases behind it.
 
     Returns how many parts and how many cases were sent. A case is sent back only if its
     maker does not hold it, and is held from then on, so the cases sent are at most those

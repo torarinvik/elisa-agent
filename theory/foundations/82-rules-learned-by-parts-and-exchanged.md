@@ -44,7 +44,8 @@ every held case if its own rule was.
 Taking is thus never paid for with what the receiver already knew. Of two rules that are both
 right on all that is held, the check does not choose. The mechanism lets refused parts go back
 first (82.4), until every part is right on all that every learner holds, and then keeps at each
-place the rule that asks the fewest questions, and of those the one with most cases behind it.
+place the rule with most cases behind it, and of those the one that asks the fewest questions: a
+rule that has stood against more of the world is the likelier to stand against the rest.
 
 ## 82.4 Sending a refused part back
 
