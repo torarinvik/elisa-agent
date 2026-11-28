@@ -59,7 +59,13 @@ that set.
 A fitted rule is right on what its maker holds, so a case that was sent back is never one a later
 rule of that maker is wrong on, and every challenge brings a new case. Where no rule the maker can
 say is right on all it holds, the bound is kept by sending back only cases the maker does not
-hold. The set is the cases the
+hold.
+
+Among many learners the bound counts one maker for each rule that is mended. If every learner's
+own rule of a place is mended by the others, that is as many makers as learners; if one rule a
+place **leads** (that of the learner with most cases there), is shown round and sent back until
+it is right on all that every learner holds, and is then taken by the others, it is one, and the
+cases sent no longer grow with the number of learners' rules but with the number of places. The set is the cases the
 other learners hold at that place. An exchange between learners therefore ends after at most as
 many cases have been sent as the learners hold between them at each place, and it sends far fewer
 where the rules are plain: only the cases a rule was wrong on travel, where pooling sends them

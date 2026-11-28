@@ -156,3 +156,15 @@ def test_a_kept_rule_right_on_the_cases_of_a_place_is_used_there_without_fitting
     assert all(second.says(met) == world(met) for met in EVERY)
     kept.keep(first.own()[0].says)
     assert kept.tried(0, [(("q", "j"), "y")]) is first.own()[0].says and kept.tried(0, [(("q", "j"), "none")]) is None
+
+
+def test_with_one_part_leading_at_each_place_fewer_cases_are_sent_and_all_answer_alike() -> None:
+    def team() -> list[ByParts[Met, str]]:
+        return [learner([("p", "i"), ("q", "i"), ("r", "i")]), learner([("p", "i"), ("p", "j"), ("p", "k")]),
+                learner([("q", "j")]), learner([("r", "k")])]
+
+    each, led = team(), team()
+    _, sent_each = exchange(each)
+    _, sent_led = exchange(led, leading=True)
+    assert sent_led < sent_each
+    assert all(one.says(met) == world(met) for one in led for met in EVERY)

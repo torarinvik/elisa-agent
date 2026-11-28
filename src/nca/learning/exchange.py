@@ -210,7 +210,7 @@ class ByParts(Generic[X, Y]):
 
 
 def exchange(learners: Sequence[ByParts[X, Y]], most: int = 2, rounds: int | None = None,
-             record: bool = False) -> tuple[int, int]:
+             record: bool = False, leading: bool = False) -> tuple[int, int]:
     """Let every learner show every part to every other until nothing is sent back, or ``rounds`` are over;
     then let each take, at every place, the part with most cases behind it.
 
@@ -222,9 +222,18 @@ def exchange(learners: Sequence[ByParts[X, Y]], most: int = 2, rounds: int | Non
     the cases held do not tell apart. With ``record``, each learner keeps for each other,
     named by its place among ``learners``, how many of the parts it offered at the end
     were right on all that was held, and believes its later parts by that record (§32).
+    With ``leading``, only one part at each place is shown round and sent back, that of the
+    learner with most cases there, and the others take it: the cases sent are then those
+    that mend one rule a place and not one rule a learner (§82.4).
     """
     parts = cases = done = 0
     quiet = False
+    leaders: dict[Hashable, ByParts[X, Y]] = {}
+    if leading:
+        for learner in learners:
+            for place, part in learner.own().items():
+                if place not in leaders or part.cases > leaders[place].own()[place].cases:
+                    leaders[place] = learner
     while not quiet and (rounds is None or done < rounds):
         quiet, done = True, done + 1
         for maker in learners:
@@ -232,6 +241,8 @@ def exchange(learners: Sequence[ByParts[X, Y]], most: int = 2, rounds: int | Non
                 if receiver is maker:
                     continue
                 for place in maker.own():
+                    if leading and leaders[place] is not maker:
+                        continue
                     part = maker.own()[place]
                     parts += 1
                     known = maker.held(place)
@@ -244,8 +255,11 @@ def exchange(learners: Sequence[ByParts[X, Y]], most: int = 2, rounds: int | Non
         receiver.taken.clear()
         for name, maker in enumerate(learners):
             if maker is not receiver:
-                for part in maker.own().values():
-                    receiver.offer(part, most, by=name if record else None)
+                for place, part in maker.own().items():
+                    if not leading:
+                        receiver.offer(part, most, by=name if record else None)
+                    elif leaders[place] is maker and not part.failed(receiver.held(place), 1):
+                        receiver.taken[place] = part
     return parts, cases
 
 
