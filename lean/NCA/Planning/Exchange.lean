@@ -1,6 +1,9 @@
 import Mathlib.Data.Finset.Card
 import Mathlib.Data.Finset.Image
 import Mathlib.Tactic.Linarith
+import Mathlib.Tactic.Positivity
+import Mathlib.Data.Rat.Defs
+import Mathlib.Algebra.Order.Field.Basic
 
 /-! Rules learned part by part and passed between learners: what parts save, what a check keeps, why an exchange
 with challenges ends, and what no exchange mends. -/
@@ -77,5 +80,35 @@ theorem amended_right_on_held {X Y : Type*} [DecidableEq X] (rule : X → Y) (he
       have here := List.mem_of_find?_eq_some found
       have same : d.1 = x := by simpa using List.find?_some found
       exact absurd same (apart d here)
+
+/-- **Proposition 82.7 (one rule for many places).** Where one rule serves `m` places and every item shows it once
+at each, `k` showings are had from the least number of items whose `m`-fold is `k` or more: the items needed are
+`k` over `m`, rounded up, and no more than `k`. -/
+theorem shared_rule_shown_sooner (k m : ℕ) (some : 0 < m) :
+    k ≤ m * ((k + m - 1) / m) ∧ (k + m - 1) / m ≤ k := by
+  have split := Nat.div_add_mod (k + m - 1) m
+  have under := Nat.mod_lt (k + m - 1) some
+  have whole : (k + m - 1) / m ≤ k := by
+    rw [Nat.div_le_iff_le_mul_add_pred some]
+    have more : k ≤ m * k := Nat.le_mul_of_pos_left k some
+    generalize m * k = times at more
+    omega
+  generalize m * ((k + m - 1) / m) = product at split
+  generalize (k + m - 1) % m = rest at split under
+  omega
+
+/-- **Proposition 82.8 (a peer found wrong is believed less).** Believing a peer by the share of its parts that were
+right on what was held, one right and one wrong counted beforehand, one more part found wrong lowers the belief
+and one more found right raises it. -/
+theorem belief_follows_record (right wrong : ℕ) :
+    ((right : ℚ) + 1) / (right + (wrong + 1) + 2) < (right + 1) / (right + wrong + 2) ∧
+      ((right : ℚ) + 1) / (right + wrong + 2) < (right + 1 + 1) / (right + 1 + wrong + 2) := by
+  have r : (0 : ℚ) ≤ right := Nat.cast_nonneg right
+  have w : (0 : ℚ) ≤ wrong := Nat.cast_nonneg wrong
+  constructor
+  · rw [div_lt_div_iff₀ (by positivity) (by positivity)]
+    nlinarith
+  · rw [div_lt_div_iff₀ (by positivity) (by positivity)]
+    nlinarith
 
 end NCA

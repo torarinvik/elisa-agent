@@ -101,3 +101,39 @@ So along a chain in which each learner hands on the parts it uses (chapter 81), 
 only on cases some learner held and only towards the world's answer there: the share of things on
 which the chain's last learner is wrong is at most the first's, and nothing is lost by the passing
 itself. What the chain does not do is fit better: only a learner that holds the cases can.
+
+## 82.7 Rules kept, and one rule for many places
+
+A rule may **recur**: the rule of one place may be the rule of another, read there of that place's
+own values. A learner **keeps** rules and, before fitting the rule of a place, **tries** the kept
+ones on that place's cases, the one kept most often first; a kept rule that is right on all of
+them is the place's rule and none is fitted. A kept rule is thus taken on the same terms as a
+peer's part (82.3): it is never used where a held case contradicts it.
+
+Where several places follow one rule, a rule fitted to the cases of all of them together is shown
+its values by every place at once.
+
+**Proposition 82.7 (one rule for many places).** Where one rule serves `m` places and every item
+shows it once at each, `k` showings are had from `k` over `m` items, rounded up, and from no more
+than `k`.
+
+This is 82.1 turned round: taking an answer apart saves cases where its places follow different
+rules, and holding places together saves them where the places follow one. Which holds is not
+assumed: the rule fitted to all places is used at a place only where it is right on that place's
+cases.
+
+## 82.8 A peer that is wrong
+
+A part that is wrong on a share `q` of everything passes the check of 82.3 on `n` held cases
+drawn alike with chance `(1 - q)^n`, and a part that passed is wrong on `q`. What a receiver loses
+at one place to such a part is therefore at most `q (1 - q)^n`, which is largest near
+`q = 1/(n + 1)` and is under `1/(n + 1)` everywhere: a peer that is wrong often is refused, and
+one that is wrong seldom costs little.
+
+A receiver keeps each peer's **record**: of the parts the peer offered once the exchange had
+settled, how many were right on all that was held. It **believes** the peer by the share right,
+one right and one wrong counted beforehand (chapter 32), and counts the cases behind the peer's
+part at that share when it chooses between parts.
+
+**Proposition 82.8 (a peer found wrong is believed less).** One more part found wrong lowers the
+belief in a peer, and one more found right raises it.

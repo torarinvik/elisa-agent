@@ -1,7 +1,7 @@
 from collections.abc import Callable, Hashable, Mapping, Sequence
 from itertools import product
 
-from nca.learning.exchange import ByParts, Part, exchange, least_met, tell_apart
+from nca.learning.exchange import ByParts, Kept, Part, exchange, least_met, tell_apart
 
 Met = tuple[str, str]
 Cases = Sequence[tuple[Met, Hashable]]
@@ -126,3 +126,33 @@ def test_a_taken_part_contradicted_by_a_later_case_is_amended_and_answers_elsewh
     amended = receiver.taken[0]
     assert not amended.failed(receiver.held(0))
     assert amended.says(("r", "i")) == "z" and amended.says(("r", "j")) == "y" and amended.says(("q", "k")) == "y"
+
+
+def test_a_peer_whose_parts_were_wrong_on_held_cases_is_believed_less_and_its_parts_count_for_less() -> None:
+    receiver = learner([("p", "i"), ("q", "i"), ("p", "j")])
+    lie: Part[Met] = Part(0, lambda met: "x", cases=9, asked=0)
+    for _ in range(3):
+        assert receiver.offer(lie, by="liar")
+    assert receiver.believed("liar") == 1 / 5 and receiver.believed("stranger") == 1 / 2 and receiver.believed(None) == 1.0
+    fair: Part[Met] = Part(1, lambda met: {"i": "1", "j": "2", "k": "3"}[met[1]], cases=9, asked=1)
+    assert receiver.offer(fair, by="liar") == [] and 1 not in receiver.taken
+    assert receiver.offer(fair, by=None) == [] and receiver.taken[1] is fair
+
+
+def test_a_kept_rule_right_on_the_cases_of_a_place_is_used_there_without_fitting() -> None:
+    fitted: list[Hashable] = []
+
+    def counting(place: Hashable, cases: Cases) -> Table:
+        fitted.append(place)
+        return Table(cases)
+
+    kept: Kept[Met] = Kept(lambda rule, place: rule, lambda rule: id(rule), asked)
+    first = ByParts(counting, asked, apart, together, [(met, world(met)) for met in EVERY])
+    for part in first.own().values():
+        kept.keep(part.says)
+    fitted.clear()
+    second = ByParts(counting, asked, apart, together, [(("p", "i"), world(("p", "i")))], kept=kept)
+    assert fitted == [None]
+    assert all(second.says(met) == world(met) for met in EVERY)
+    kept.keep(first.own()[0].says)
+    assert kept.tried(0, [(("q", "j"), "y")]) is first.own()[0].says and kept.tried(0, [(("q", "j"), "none")]) is None
