@@ -169,4 +169,12 @@ theorem seen_place_draws_belief (credit seen weight wider : ℚ) (some : 0 < see
   rw [le_div_iff₀ (by linarith)]
   nlinarith
 
+/-- **Proposition 82.13 (rows taken stand alone no worse than the first guess).** Of the rows offered, those
+taken are the ones that by themselves write right at least as many of the receiver's cases as the first guess
+does; so none that is taken writes fewer. -/
+theorem taken_alone_no_worse {R : Type*} (right : R → ℕ) (first : ℕ) (offered : List R) :
+    ∀ rows ∈ offered.filter (fun rows => decide (first ≤ right rows)), first ≤ right rows := by
+  intro rows taken
+  exact of_decide_eq_true (List.mem_filter.mp taken).2
+
 end NCA

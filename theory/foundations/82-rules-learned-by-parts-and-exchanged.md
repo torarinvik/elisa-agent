@@ -214,3 +214,23 @@ wider one (and likewise no more where the record is no more).
 So the domain need not choose which question to ask of a case: it may give every place it can
 name, narrowest first, and the cases decide how far down each belief is carried. What the places
 are is the domain's.
+
+## 82.13 A table judged apart from the receiver's own credit
+
+The check of 82.10 asks whether the receiver's held cases stay right once a place's rows are added.
+But the receiver's own credit at a place comes from those very cases, and with it in the balance
+they stay right against almost anything added: the cases cannot witness against rows while their
+own credit speaks for them. So, as a part is judged by itself on what the receiver holds (82.2), a
+place's rows are first judged standing alone: a learner with nothing but those rows and the first
+guess writes the cases held at that place (all held cases, for the rows of anywhere), and the rows
+are taken only if it writes right at least as many of them as the first guess alone does.
+
+**Proposition 82.13 (rows taken stand alone no worse than the first guess).** Whatever is offered,
+every place's rows that are taken write right, by themselves, no fewer of the receiver's cases of
+that place than the first guess does.
+
+There are two limits. Rows that are wrong may still write the few cases held at a place as often
+right as the first guess does, and are then taken: the fewer the cases, the more often. And at a
+place where the receiver holds no case there is nothing to judge rows by (82.5). In both, how a
+peer's rows fared at the places where they failed outright (its record, 82.8) is what is left to
+go by.

@@ -238,3 +238,11 @@ def test_belief_is_drawn_through_wider_places_and_an_unseen_place_passes_it_on()
     flat = Proposed(propose, lambda way: 0.5)
     flat.learn([(("a", "x"), met, met + 1) for met in range(5)] + [(("b", "x"), met, met - 1) for met in range(5)])
     assert flat.believed(("a", "y"), "up") == flat.believed(("b", "y"), "up")
+
+
+def test_rows_that_alone_write_a_held_case_wrong_are_left_out_whatever_the_receiver_believes() -> None:
+    pupil = proposing()
+    pupil.learn([("p", (1, 4), 5), ("p", (2, 7), 9), ("p", (3, 3), 6)])
+    assert pupil.take({"p": 50.0}, {("p", "first"): 50.0}) == ("p",)
+    assert pupil.writes("p", (2, 5)) == 7
+    assert pupil.take({"r": 50.0}, {("r", "first"): 50.0}) == ()

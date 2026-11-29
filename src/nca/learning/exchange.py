@@ -300,12 +300,24 @@ class Proposed(Generic[X]):
             seen[place] = seen.get(place, 0.0) + count
         return seen, credit
 
+    def _alone(self, rows: Credit, seen: Seen, cases: list[tuple[Hashable, X, Hashable]]) -> int:
+        """How many of the cases a table writes right standing by itself on the first guess."""
+        judge: Proposed[X] = Proposed(self.propose, self.first, self.weight, self.rounds, self.chance, self.wider)
+        judge.given = (dict(rows), dict(seen))
+        return sum(judge.writes(at, met) == value for at, met, value in cases)
+
     def take(self, seen: Seen, credit: Credit) -> tuple[Hashable, ...]:
-        """Take a peer's table place by place, anywhere first: a place's rows are left out if a
-        case held here that was written right would then be written wrong. Gives the places
-        left out. What is taken stays through later learning."""
+        """Take a peer's table place by place, anywhere first. A place's rows are left out if,
+        standing alone, they write right fewer of the cases held at that place than the first
+        guess does (§82.13), or if a case held here that was written right would then be
+        written wrong. Gives the places left out. What is taken stays through later learning."""
         refused: list[Hashable] = []
         for place in sorted(seen, key=lambda one: (one is not None, repr(one))):
+            rows = {key: share for key, share in credit.items() if key[0] == place}
+            held = [case for case in self.cases if place is None or place == case[0] or place in self.wider(case[0])]
+            if self._alone(rows, {place: seen[place]}, held) < self._alone({}, {}, held):
+                refused.append(place)
+                continue
             before = [self.writes(at, met) == value for at, met, value in self.cases]
             kept = (dict(self.given[0]), dict(self.given[1]))
             self.given[1][place] = self.given[1].get(place, 0.0) + seen[place]
