@@ -518,7 +518,7 @@ product of those shares, and the way is believed by its share of the expert:
 The belief behind an answer is the sum of `g` over the ways giving it: a mixture, each
 expert weighing in with its belief and its own shares of the answers. The same beliefs are
 used wherever the ways of a case are weighed: in sharing its credit, in what a held part
-foretold (82.18), and in answering. Which parts lead is the caller's to say. Where it says
+foretold (82.18; for a part that does not lead see (v)), and in answering. Which parts lead is the caller's to say. Where it says
 nothing every part leads: an expert is then one way, and all that is shared is a way
 offered for several answers.
 
@@ -533,6 +533,22 @@ credit (82.15) counts. (iv) Of two experts equally believed, one giving the righ
 the share `u` of its belief and the other the share `v`, the first takes `u / (u + v)` of
 the case's credit: an expert offered for both of two answers alike takes a third where one
 that gave the right answer alone takes two thirds.
+
+(v) In 82.18 a held part is judged by how much likelier it made each answer: by the belief
+on the right ways were the part sure. For a part that leads that is the ways' belief over
+the part's own, an expert's belief being a product over its leading parts. For a part `q`
+that does not lead it is not. Were `q` sure, the ways of an expert holding another part of
+its slot would be believed nothing, and the expert's belief would be shared among its ways
+holding `q`, by their other parts:
+
+    f(w, q) = b(e) s_q(w) / Σ s_q(w'),   the sum over the ways w' of e holding q,
+
+where `s_q` is `s` with the factor `b(q)` left out. So `f` does not turn on the belief in
+`q`, and it is at most `b(e)`. The way's belief over the part's, `g(w) / b(q)`, is neither:
+where every way of an expert holds `q`, `b(q)` cancels from `g(w)`, and `g(w) / b(q)` passes
+any bound as `b(q)` falls. A sign that had come to hold one part of a slot then drove its
+rival's belief towards nothing, the rival was foretold without bound by every expert all
+of whose ways hold it, and the hold changed sides with every round.
 
 By (iii) the shares of 82.15 need no other mending: a mark that one answer in five carries
 and that is the right answer's twice in five is believed 2/5 against 3/5 for its absence,
@@ -555,5 +571,8 @@ made of them, so a piece shared by many parts starts each of them ahead by their
 A part that does not lead is believed by one share in every expert (82.15), so what the
 other parts of one expert were found to be worth is believed of the next: that is how a
 new expert starts ahead, and it is wrong where two experts use one such part differently.
+A part that does not lead and is held by every way of an expert tells nothing there, and
+by (v) is foretold nothing by it, yet takes its share of that expert's credit: where such
+experts are more with one part of a slot than with another, the shares lean to it.
 To weigh a case anew the ways of every expert that held a right way are kept, the wrong
 ones too: as many times the right ways as answers are offered.

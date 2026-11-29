@@ -23,7 +23,9 @@ is shared among its ways by their other parts, each of which is shared in turn a
 values its ways there give (§82.22, ``NCA.expert_shares_sum_to_its_belief``). So an expert
 offered for every answer alike gives each an equal share, whatever the number of its ways
 (``NCA.offered_for_every_answer_favours_none``), and is credited by the share it gave the
-right one (``NCA.expert_credited_by_share_on_the_answer``).
+right one (``NCA.expert_credited_by_share_on_the_answer``). What a part that does not lead
+foretold of a case is the belief on the right ways were the part sure, which its own belief
+does not enter (``NCA.sure_part_share_free_of_its_belief``).
 
 A kind of case needs no name: what its cases share is a sign. A whole reading with a table
 of its own is a way of two parts, the second naming the first.
@@ -297,6 +299,35 @@ class Signed(Generic[X]):
             scale.append(belief / whole if whole > 0 else 0.0)
         return [0.0 if place is None else scale[place[0]] * shares[place[0]][place[1]] for place in places]
 
+    def sure(self, experts: list[Expert], places: Iterable[tuple[int, int]], table: dict[Part, float]) -> list[dict[Part, float]]:
+        """For each way placed and each of its parts that does not lead, the belief that would
+        lie on the way were that part sure (§82.22): its expert's belief, shared among the
+        expert's ways holding the part by their other parts. The part's own belief does not
+        enter (``NCA.sure_part_share_free_of_its_belief``)."""
+        found: dict[tuple[int, Part], tuple[float, dict[int, float]]] = {}
+        out: list[dict[Part, float]] = []
+        for at, way in places:
+            first, rests = experts[at]
+            mine: dict[Part, float] = {}
+            for part, _ in rests[way]:
+                if (at, part) not in found:
+                    belief = 1.0
+                    for one in first:
+                        belief *= table.get(one, self.unseen)
+                    shares: dict[int, float] = {}
+                    for other, rest in enumerate(rests):
+                        if any(one == part for one, _ in rest):
+                            share = 1.0
+                            for one, among in rest:
+                                share *= (1.0 if one == part else table.get(one, self.unseen)) / among
+                            shares[other] = share
+                    whole = sum(shares.values())
+                    found[at, part] = (belief / whole if whole > 0 else 0.0, shares)
+                scale, shares = found[at, part]
+                mine[part] = scale * shares[way]
+            out.append(mine)
+        return out
+
     def learn(self, cases: Iterable[tuple[X, Hashable]]) -> int:
         """Add cases (what was met, the right value), share every case's credit anew among
         the ways that gave its value, and judge anew what each sign holds. Gives how many of
@@ -397,13 +428,15 @@ class Signed(Generic[X]):
                 continue
             table = self.beliefs(parts, signs, was, within=inside)
             likely: dict[Part, float] = defaultdict(float)
-            for way, given, behind in zip(right, credit, self.weighed(experts, places, table), strict=True):
+            for way, given, behind, sure in zip(right, credit, self.weighed(experts, places, table), self.sure(experts, places, table), strict=True):
                 for one in way:
                     part[one] += given / whole
                     slot[one[0]] += given / whole
                     for seen in signs:
                         shown[one, seen] += given / whole
-                    if table[one] > 0:
+                    if one in sure:
+                        likely[one] += sure[one]
+                    elif table[one] > 0:
                         likely[one] += behind / table[one]
             mine: dict[Part, float] = {}
             if self.under is not None:

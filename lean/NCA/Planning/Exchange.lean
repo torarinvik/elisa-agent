@@ -377,4 +377,22 @@ theorem lone_part_belief_is_its_chance (belief others : ℚ) (some : 0 < others)
   have whole : belief + (1 - belief) = 1 := by ring
   rw [whole, div_one]
 
+/-- **Proposition 82.22 (what a part that does not lead foretells is free of its own belief).** Among the ways of
+an expert that hold a part of belief `own`, one weighing `own * mine` beside others weighing `own * others`
+together has the share `mine / (mine + others)`, whatever `own`. -/
+theorem sure_part_share_free_of_its_belief (own mine others : ℚ) (believed : own ≠ 0) :
+    own * mine / (own * mine + own * others) = mine / (mine + others) := by
+  rw [← mul_add, mul_div_mul_left _ _ believed]
+
+/-- **Proposition 82.22 (a way's belief over that of a part every way holds has no bound).** Where every way of an
+expert holds a part, a way's belief `belief * share` does not fall with the part's belief `own`; over `own` it
+passes any `bound`. -/
+theorem belief_over_shared_part_unbounded (belief share bound : ℚ) (believed : 0 < belief) (some : 0 < share)
+    (high : 0 < bound) : ∃ own : ℚ, 0 < own ∧ bound < belief * share / own := by
+  refine ⟨belief * share / (2 * bound), by positivity, ?_⟩
+  have whole : belief * share / (belief * share / (2 * bound)) = 2 * bound := by
+    field_simp
+  rw [whole]
+  linarith
+
 end NCA

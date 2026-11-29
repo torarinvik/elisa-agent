@@ -208,3 +208,47 @@ def test_a_way_offered_for_two_answers_gives_each_half_and_agreeing_experts_all_
     learner.learn([((told, n), told) for n, told in enumerate([0, 1, 1, 0, 1, 0])])
     assert learner.share(("reading", ("for", 0))) > 1.5 * learner.share(("reading", 0))
     assert learner.says((1, 99)) == 1 and learner.says((0, 98)) == 0
+
+
+def test_what_a_part_that_does_not_lead_foretold_is_free_of_its_own_belief_and_a_hold_keeps_its_side() -> None:
+    def offered(met: tuple[int, int]) -> list[tuple[Way, int]]:
+        """Four answers. Two readings each keep the right answer and one other, not the same one, and drop
+        two; the mirror of the first keeps what it drops; four more keep every answer and four drop every
+        answer."""
+        told, n = met
+        kept, also = {told, (told + 1 + n % 3) % 4}, {told, (told + 1 + (n + 1) % 3) % 4}
+        ways: list[tuple[Way, int]] = []
+        for answer in range(4):
+            ways.append(((("reading", "tells"), ("echo", "keeps" if answer in kept else "drops")), answer))
+            ways.append(((("reading", "also"), ("echo", "keeps" if answer in also else "drops")), answer))
+            ways.append(((("reading", "mirror"), ("echo", "drops" if answer in kept else "keeps")), answer))
+            ways.extend(((("reading", ("all", n)), ("echo", "keeps")), answer) for n in range(4))
+            ways.extend(((("reading", ("none", n)), ("echo", "drops")), answer) for n in range(4))
+        return ways
+
+    def lead(part: Part) -> bool:
+        return part[0] == "reading"
+
+    def first(piece: Hashable) -> float:
+        return 2 / 3 if piece == "keeps" else 1 / 3
+
+    def made(part: Part) -> tuple[Hashable, ...]:
+        return (part[1],) if part[0] == "echo" else ()
+
+    rng = Random(1)
+    cases = [((told, n), told) for n, told in enumerate(rng.randrange(4) for _ in range(40))]
+    keeps, drops = ("echo", "keeps"), ("echo", "drops")
+    learner: Signed[tuple[int, int]] = Signed(offered, lambda met: ("asked",), hold=5.0, lead=lead)
+    proposed = offered((0, 0))
+    experts, places = learner.gathered(proposed)
+    none = [at for at, (way, _) in enumerate(proposed) if way[0] == ("reading", ("none", 0))]
+    for own in (0.5, 1e-9):
+        table = {part: 0.5 for way, _ in proposed for part in way} | {drops: own}
+        sure = learner.sure(experts, [place for place in places if place is not None], table)
+        assert all(sure[at][drops] == 0.125 for at in none), "a quarter of the reading's belief, whatever the belief in the part"
+    for rounds in (8, 9):
+        learner = Signed(offered, lambda met: ("asked",), made=made, first=first, hold=5.0, rounds=rounds, lead=lead)
+        learner.learn(cases)
+        held = learner.beliefs([keeps, drops], ["asked"])
+        assert held[keeps] > 10 * held[drops], "the hold is on the same side after an even and an odd number of rounds"
+        assert learner.says((2, 99)) == 2
