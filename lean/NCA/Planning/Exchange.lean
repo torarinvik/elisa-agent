@@ -4,6 +4,7 @@ import Mathlib.Tactic.Linarith
 import Mathlib.Tactic.Positivity
 import Mathlib.Data.Rat.Defs
 import Mathlib.Algebra.Order.Field.Basic
+import Mathlib.Algebra.Order.Archimedean.Basic
 import Mathlib.Algebra.BigOperators.Field
 import Mathlib.Algebra.Order.BigOperators.Group.Finset
 
@@ -271,5 +272,36 @@ and a factor raised to nothing leaves belief as it was. -/
 theorem sign_that_decides_nothing_counts_nothing (credit hold belief factor : ℚ) :
     (1 - 1) * (credit / (credit + hold)) = 0 ∧ belief * factor ^ 0 = belief := by
   constructor <;> simp
+
+/-- **Proposition 82.18 (i) (a case multiplies the odds).** The odds between two readings after a case are
+their odds before times the ratio of the shares they gave its answer. -/
+theorem held_case_multiplies (belief other share lesser : ℚ) :
+    (belief * share) / (other * lesser) = (belief / other) * (share / lesser) :=
+  mul_div_mul_comm belief share other lesser
+
+/-- **Proposition 82.18 (ii) (a lead is overcome).** A reading that gives every answer a share of at most
+`worse`, against one that gives at least `better`, loses any lead after enough cases. -/
+theorem held_lead_overcome (lead worse better : ℚ) (ahead : 0 < lead) (some : 0 ≤ worse) (apart : worse < better) :
+    ∃ cases : ℕ, lead * worse ^ cases < better ^ cases := by
+  have pos : 0 < better := lt_of_le_of_lt some apart
+  obtain ⟨cases, small⟩ := exists_pow_lt_of_lt_one (inv_pos.mpr ahead) ((div_lt_one pos).mpr apart)
+  refine ⟨cases, ?_⟩
+  rw [div_pow, div_lt_iff₀ (pow_pos pos cases)] at small
+  calc lead * worse ^ cases < lead * (lead⁻¹ * better ^ cases) := mul_lt_mul_of_pos_left small ahead
+    _ = better ^ cases := by rw [← mul_assoc, mul_inv_cancel₀ (ne_of_gt ahead), one_mul]
+
+/-- **Proposition 82.18 (iii) (a part that recurs is foretold better).** Under a reading, a part that gave
+the answer has a larger share of the parts offered the next time than it had. -/
+theorem held_part_foretold_better (count all : ℚ) (some : 0 < all) (under : count < all) :
+    count / all < (count + 1) / (all + 1) := by
+  rw [div_lt_div_iff₀ some (by linarith)]
+  nlinarith
+
+/-- **Proposition 82.18 (iv) (added credit keeps a lead).** Two ways that gather the same credit stand in the
+order of their starts after any number of cases. -/
+theorem added_credit_keeps_lead (credit slot hold start lesser : ℚ) (some : 0 < slot + hold) (pos : 0 < hold)
+    (ahead : lesser < start) :
+    (credit + hold * lesser) / (slot + hold) < (credit + hold * start) / (slot + hold) :=
+  div_lt_div_of_pos_right (by nlinarith) some
 
 end NCA

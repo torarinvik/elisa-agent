@@ -349,3 +349,55 @@ Which signs to look at, and which to look past, is thereby learned slot by slot 
 and their answers. The power is a rule of thumb for signs that are not independent, not a
 derivation; with few cases every sign has a small `w` and the learner is slower than one that
 counts all signs, which it overtakes as cases come.
+
+## 82.18 A reading held to every case of its kind
+
+In 82.9 a case's credit is shared among the ways that gave its value, and credit is added from
+case to case. That fits places whose way may differ from case to case. It does not fit cases
+that come in kinds, each kind answered by one reading throughout: there a wrong reading still
+gives the answer in many cases, by some part or other, and gathers credit in each. Added
+credit never refutes it. Two readings that gather alike keep the order of their starts for
+ever, and a reading that starts well ahead, by what other kinds credited, is not caught up in
+any number of cases worth having.
+
+So let cases come in kinds, and let a reading offer in a case parts `j`, each giving a value.
+Under reading `R` keep a count `n_R(j)` of the cases of the kind in which `j` gave the answer,
+and let `s(j)` be the part's start (82.15) and `h` a hold. Before case `i` the reading gives
+the answer `a_i` the share
+
+    p_i(R) = Σ_{j gives a_i} (n_R(j) + h s(j)) / Σ_j (n_R(j) + h s(j)),
+
+the counts taken from the cases before. Belief in the reading within the kind is
+
+    B(R) ∝ s(R) · p_1(R) · p_2(R) ⋯ p_n(R):
+
+what the reading, with its own table of parts, gave to the whole run of answers, times its
+start. One reading is held to all the cases, where 82.9 lets each case choose anew.
+
+**Proposition 82.18 (a lead is overcome; under added credit it is kept).**
+(i) A case multiplies the odds between two readings by the ratio of the shares they gave its
+answer.
+(ii) If one reading gives every answer a share of at most `q` and another at least `r > q`,
+then whatever lead `L` the first starts with there is a number of cases after which the second
+is believed more: `L qⁿ < rⁿ` for some `n`.
+(iii) Under a reading, a part that gave the answer has a larger share the next time than it
+had, so a reading whose parts recur foretells better with each case, and one whose parts
+scatter does not.
+(iv) Under 82.9, two ways that gather the same credit stand in the order of their starts
+after any number of cases.
+
+The product is the likelihood a reading gives the answers when its table is learned along the
+way, the evidence for a model with a Dirichlet start (the prequential reading of Dawid 1984;
+Bayesian choice among models, MacKay 1992), and the wholes compared are programs with their
+own tables, as in learning programs from answers alone (Liang, Jordan and Klein 2010). Three
+choices are this chapter's. Pieces (82.15) are credited case by case by the belief in the
+reading, so a part under a reading little believed credits little. A kind starts from the
+credit of the other kinds and never from its own cases, as a group is left out in 82.14: its
+own cases already speak through the product, and counted twice they would make a start out of
+what is to be foretold. And the hold is not given: of several, the one under which the answers
+met were likeliest is kept, in the manner of 82.14. A learner with one kind and no pieces
+then keeps a small hold, and one whose earlier kinds foretell the new one keeps a larger.
+
+What is still given: which cases are of one kind. A reading is compared only with readings
+proposed for the same case; readings covering different cases of a kind are not weighed
+against each other.
