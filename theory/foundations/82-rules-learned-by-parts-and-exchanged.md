@@ -243,3 +243,62 @@ places than it stood at, the places that stood included. A table wrong at few pl
 and is guarded only place by place. With places within places (82.12) one case is judged at every
 place of its chain, and one case is no record: the failures must rest on at least two different
 cases.
+
+## 82.14 One vote a place, and how far to trust what was met elsewhere
+
+Belief anywhere (82.9) is a way's share of all cases. A place that holds thirty cases of one rule
+then speaks thirty times about places not yet met, though it is one place and has one rule. What a
+new place should be told is how many places decided for a way, so each place met has one vote,
+split among its ways by their credit there, and with `P` places met and `v` votes for a way
+
+    belief anywhere = (v + W g) / (P + W),
+
+where `g` is the first guess and `W` is how many places the first guess counts for: the trust in
+the guess against what was met.
+
+**Proposition 82.14 (one vote, whatever the cases).** The credit at a place sums to the cases seen
+there (82.9), so its votes sum to one; and a place that sees every case `k` times over votes as
+before.
+
+`W` is not a constant of the learner but a fact about what it meets: how alike its places are.
+Where places are gathered in groups (the widest place each lies in, 82.12), each group in turn is
+left out, and `W` is the one of a given list under which the right ways of the left-out group's
+cases have the greatest share of belief among the ways proposed, taken together over all groups.
+Each group is thus judged as it would have been met, new, after the others.
+
+**Proposition 82.14, second part (trust decides between the two).** Belief anywhere differs from
+the first guess by `(v - P g) / (P + W)`: it lies between the first guess and the share of votes
+`v / P`, at the first guess as `W` grows without bound and at the share of votes at `W = 0`.
+
+**Proposition 82.14, third part (fitted trust is no worse on what was met).** Whatever list of
+trusts is offered, the one kept gives the left-out groups no less than any other of the list, so
+no less than the fixed one of 82.9 if that is among them.
+
+So where groups mislead about each other the learner returns to its first guess, as if each group
+were met alone, and where they inform it leans on them. This says nothing of a group unlike all
+that were met: the fit is to the past.
+
+## 82.15 A first guess that is learned
+
+The first guess is the one thing in 82.9 that no case changes. Two groups of places seldom share
+a whole way, so credit by a way's name passes little between them; they share what ways are made
+of. Let a way have parts, each of a kind in a slot. The credit a way holds anywhere (its votes,
+82.14) is passed to each of its parts, and with credit `c` for a part, `n` for all parts of its
+slot, a start `s` and a hold `h`,
+
+    share of a part = (c + h s) / (n + h),      first guess of a way = product of its parts' shares.
+
+**Proposition 82.15 (the start, until credit says otherwise).** With no credit a part's share is
+its start, so the first guess is the product of the starts: the guess that is written by hand is
+the case in which nothing was met. A part's share rises with its credit.
+
+**Proposition 82.15, second part (what a misleading past can cost).** A part's share is at least
+`h / (n + h)` of its start, so a way of `k` parts is believed at first at least
+`(h / (n + h)) ^ k` of what its starts give. By 45.1 the effort to reach a way is at most the
+inverse of its weight, so what was met can multiply it by no more than `((n + h) / h) ^ k`.
+
+The shares of a slot's parts are what a fitted grammar gives its productions, counted in votes
+(Liang, Jordan and Klein 2010; Ellis et al. 2021 refit a library's weights so between tasks).
+Under 82.9 alone the parts change little: a way never credited stands at `W g / (P + W)` beside
+ways credited by name, and with cases counted in place of places that is nothing. With 82.14 the
+trust fitted is large where names pass little, and then the parts are what speaks.

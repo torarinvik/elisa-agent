@@ -185,4 +185,60 @@ theorem record_within_table_separates (places honest wrong : ℚ) (some : 0 < pl
     honest * places < places / 2 ∧ places / 2 < wrong * places := by
   constructor <;> nlinarith
 
+/-- **Proposition 82.14 (one vote, whatever the cases).** A place whose credit sums to the cases seen there
+votes one in all. -/
+theorem place_votes_one (credit seen : ℚ) (some : 0 < seen) (shared : credit = seen) : credit / seen = 1 := by
+  rw [shared, div_self (ne_of_gt some)]
+
+/-- **Proposition 82.14 (one vote, whatever the cases), second half.** A place that sees every case `k` times
+over votes for a way as before. -/
+theorem vote_unchanged_by_more_of_the_same (credit seen k : ℚ) (more : 0 < k) :
+    k * credit / (k * seen) = credit / seen :=
+  mul_div_mul_left credit seen (ne_of_gt more)
+
+/-- **Proposition 82.14, second part (trust decides between the two).** Belief anywhere differs from the first
+guess by the votes less the places' worth of guess, over places and trust together. -/
+theorem trust_sets_distance_from_guess (votes places trust guess : ℚ) (pos : 0 < places + trust) :
+    (votes + trust * guess) / (places + trust) - guess = (votes - places * guess) / (places + trust) := by
+  rw [eq_div_iff (ne_of_gt pos), sub_mul, div_mul_cancel₀ _ (ne_of_gt pos)]
+  linarith [mul_add guess places trust, mul_comm guess places, mul_comm guess trust]
+
+/-- **Proposition 82.14, second part.** With the share of votes no less than the first guess, belief anywhere
+lies between the two. -/
+theorem belief_anywhere_between (votes places trust guess : ℚ) (some : 0 < places) (held : 0 ≤ trust)
+    (over : guess ≤ votes / places) :
+    guess ≤ (votes + trust * guess) / (places + trust) ∧ (votes + trust * guess) / (places + trust) ≤ votes / places := by
+  have enough : guess * places ≤ votes := (le_div_iff₀ some).mp over
+  constructor
+  · rw [le_div_iff₀ (by linarith)]
+    nlinarith
+  · rw [div_le_div_iff₀ (by linarith) some]
+    nlinarith
+
+/-- **Proposition 82.14, third part (fitted trust is no worse on what was met).** The trust kept, being one
+that none of those offered beats on the groups left out, does no worse there than any of them. -/
+theorem fitted_trust_no_worse {T : Type*} (foretold : T → ℚ) (offered : List T) (kept : T)
+    (best : ∀ other ∈ offered, foretold other ≤ foretold kept) (fixed : T) (among : fixed ∈ offered) :
+    foretold fixed ≤ foretold kept :=
+  best fixed among
+
+/-- **Proposition 82.15 (the start, until credit says otherwise).** A part with no credit in a slot with none
+keeps its start as its share. -/
+theorem uncredited_part_keeps_start (hold start : ℚ) (pos : 0 < hold) :
+    (0 + hold * start) / (0 + hold) = start := by
+  rw [zero_add, zero_add, mul_div_cancel_left₀ start (ne_of_gt pos)]
+
+/-- **Proposition 82.15, second half.** Of two parts of a slot the one with more credit has the greater
+share. -/
+theorem credited_part_shares_more (less more slot hold start : ℚ) (pos : 0 < slot + hold) (order : less < more) :
+    (less + hold * start) / (slot + hold) < (more + hold * start) / (slot + hold) :=
+  div_lt_div_of_pos_right (by linarith) pos
+
+/-- **Proposition 82.15, second part (what a misleading past can cost).** A part's share is no less than its
+start times the hold's share of the slot. -/
+theorem part_share_floor (credit slot hold start : ℚ) (some : 0 ≤ credit) (met : 0 ≤ slot) (pos : 0 < hold) :
+    start * (hold / (slot + hold)) ≤ (credit + hold * start) / (slot + hold) := by
+  rw [mul_div_assoc']
+  exact div_le_div_of_nonneg_right (by nlinarith) (by linarith)
+
 end NCA

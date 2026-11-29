@@ -275,3 +275,50 @@ def test_one_case_failing_at_every_place_of_its_chain_is_no_record_against_a_tab
              {(("a", "x"), "first"): 50.0, (("a",), "first"): 50.0, (("b",), "sum"): 50.0})
     assert set(pupil.take(*table)) == {("a", "x"), ("a",)}
     assert pupil.writes(("b",), (2, 5)) == 7
+
+
+def test_a_place_has_one_vote_anywhere_however_many_cases_it_holds() -> None:
+    def propose(place: Hashable, met: int) -> list[tuple[str, int]]:
+        return [("one", met if place != "few" and place != "also few" else -1), ("other", met if place != "many" else -1)]
+
+    cases = [("many", at, at) for at in range(30)] + [("few", 0, 0), ("also few", 0, 0)]
+    by_cases: Proposed[int] = Proposed(propose, lambda way: 0.5)
+    by_places: Proposed[int] = Proposed(propose, lambda way: 0.5, trust=3.0)
+    by_cases.learn(cases)
+    by_places.learn(cases)
+    assert by_cases.believed("new", "one") > by_cases.believed("new", "other")
+    assert by_places.believed("new", "other") > by_places.believed("new", "one")
+    assert abs(sum(by_places.votes.values()) - 3) < 1e-9
+
+
+def test_the_trust_in_what_was_met_elsewhere_is_fitted_to_how_alike_the_groups_are() -> None:
+    def grouped(place: tuple[str, int]) -> tuple[str]:
+        return (place[0],)
+
+    def own(place: tuple[str, int], met: int) -> list[tuple[str, int]]:
+        return [(name, met if name == place[0] else -1) for name in "abcd"]
+
+    def shared(place: tuple[str, int], met: int) -> list[tuple[str, int]]:
+        return [("same", met), ("stray", -1)]
+
+    cases = [((group, at), at, at) for group in "abcd" for at in range(3)]
+    apart: Proposed[int] = Proposed(own, lambda way: 0.25, wider=grouped, trust=(3.0, 0.1, 100.0))
+    alike: Proposed[int] = Proposed(shared, lambda way: 0.5, wider=grouped, trust=(3.0, 0.1, 100.0))
+    apart.learn(cases)
+    alike.learn(cases)
+    assert apart.trust == 100.0
+    assert alike.trust == 0.1
+
+
+def test_a_way_never_met_is_believed_at_first_by_the_credit_of_its_parts() -> None:
+    def parts(way: str) -> list[tuple[str, str]]:
+        return [("letter", letter) for letter in way]
+
+    def propose(place: Hashable, met: int) -> list[tuple[str, int]]:
+        return [("ab", met), ("cd", -1), ("ae", -2), ("cf", -3)]
+
+    learner: Proposed[int] = Proposed(propose, lambda part: 0.25, parts=parts, trust=3.0)
+    assert learner.guess("ae") == learner.guess("cf") == 0.25 ** 2
+    learner.learn([(place, 0, 0) for place in range(4)])
+    assert learner.guess("ab") > 0.25 ** 2 > learner.guess("ae") > learner.guess("cf")
+    assert learner.believed("new", "ae") > learner.believed("new", "cf")
