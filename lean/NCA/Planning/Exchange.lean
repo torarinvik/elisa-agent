@@ -323,4 +323,15 @@ theorem hold_chance_rises_with_evidence (prior evidence : ℚ) (low : 0 < prior)
   rw [lt_div_iff₀ under]
   constructor <;> intro more <;> nlinarith
 
+/-- **Proposition 82.20 (the share found to hold is a chance).** The first chance that a sign holds a part,
+taken as the share of signs found to hold one with one sign counted either way, lies strictly between nought
+and one whatever was found. -/
+theorem share_found_is_a_chance (found signs : ℚ) (some : 0 ≤ found) (most : found ≤ signs) :
+    0 < (found + 1) / (signs + 2) ∧ (found + 1) / (signs + 2) < 1 := by
+  have pos : 0 < signs + 2 := by linarith
+  constructor
+  · exact div_pos (by linarith) pos
+  · rw [div_lt_one pos]
+    linarith
+
 end NCA

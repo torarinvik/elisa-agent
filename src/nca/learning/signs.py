@@ -32,6 +32,7 @@ X = TypeVar("X")
 Part = tuple[Hashable, Hashable]
 Way = tuple[Part, ...]
 Leave = tuple[dict[Part, float], dict[tuple[Hashable, Hashable], float]]
+Record = tuple[frozenset[Hashable], list[Way], frozenset[Part]]
 
 
 class Signed(Generic[X]):
@@ -41,17 +42,25 @@ class Signed(Generic[X]):
     ``signs(met)`` gives the signs it shows. ``made(part)`` may give what a part is itself made
     of; such a part then starts from the shares of its pieces among all pieces credited, each
     drawn towards ``first(piece)`` (§82.15), and any other part starts equal to the others seen
-    in its slot. ``hold`` is how many cases a start counts for, ``rounds`` how often credit is
-    shared anew, ``prior`` the chance, before any case, that a sign holds one part of a slot,
-    and ``unseen`` what a part is left with by a case in which it was proposed and failed.
+    in its slot. ``hold`` is how many cases a start counts for; given several, the middle one is
+    kept unless another clearly foretells answers set aside better (§82.20), judged on at most
+    ``sample`` cases. ``rounds`` is how often credit is shared anew. ``prior`` is the chance,
+    before any case, that a sign holds one part of a slot, or ``None`` for the share of signs
+    found to hold one. ``unseen`` is what a part is left with by a case
+    in which it was proposed and failed.
     """
 
     def __init__(self, propose: Callable[[X], Iterable[tuple[Way, Hashable]]], signs: Callable[[X], Iterable[Hashable]],
                  made: Callable[[Part], Iterable[Hashable]] | None = None,
-                 first: Callable[[Hashable], float] = lambda piece: 0.5, hold: float = 5.0, rounds: int = 8,
-                 unseen: float = 1e-6, prior: float = 0.5) -> None:
+                 first: Callable[[Hashable], float] = lambda piece: 0.5,
+                 hold: float | Iterable[float] = (1.0, 2.0, 4.0, 8.0, 16.0), rounds: int = 8,
+                 unseen: float = 1e-6, prior: float | None = 0.5, sample: int = 120) -> None:
         self.propose, self.signs, self.made, self.first = propose, signs, made, first
-        self.hold, self.rounds, self.unseen, self.prior = hold, rounds, unseen, prior
+        self.holds = (float(hold),) if isinstance(hold, (int, float)) else tuple(hold)
+        self.hold, self.rounds = self.holds[len(self.holds) // 2], rounds
+        self.unseen, self.given, self.sample, self.chosen = unseen, prior, sample, 0
+        self.prior = 0.5 if prior is None else prior
+        self.records: list[Record] = []
         self.cases: list[tuple[frozenset[Hashable], list[Way]]] = []
         self.kinds: dict[Hashable, set[Part]] = defaultdict(set)
         self.part: dict[Part, float] = defaultdict(float)
@@ -64,6 +73,7 @@ class Signed(Generic[X]):
         self.gave: dict[tuple[Part, Hashable], int] = defaultdict(int)
         self.logs: dict[tuple[Hashable, Hashable], dict[Part, float]] = defaultdict(dict)
         self.own: list[dict[Part, float]] = []
+        self._known: dict[Part, Part] = {}
         self._started: dict[Part, float] = {}
         self._decides: dict[tuple[Hashable, Hashable], float] = {}
         self._room: dict[Hashable, float] = {}
@@ -136,6 +146,13 @@ class Signed(Generic[X]):
             terms = {part: self.share(part) / self.room(slot) * exp(max(-700.0, at - top)) for part, at in logs.items()}
             self._held[key] = (top, sum(terms.values()), terms)
         return self._held[key]
+
+    def holds_at(self, slot: Hashable, sign: Hashable) -> float:
+        """The chance that a sign holds one part of a slot in every case showing it."""
+        top, whole, terms = self.held(slot, sign)
+        if not terms or whole <= 0:
+            return self.prior
+        return 1.0 / (1.0 + (1 - self.prior) / self.prior * exp(max(-700.0, min(700.0, -top))) / whole)
 
     def factor(self, part: Part, sign: Hashable, leave: Leave | None = None) -> float:
         """A sign's factor for a part: by the chance that the sign holds a part of the slot,
@@ -212,24 +229,65 @@ class Signed(Generic[X]):
         reached = 0
         for met, value in cases:
             proposed = list(self.propose(met))
-            right = [way for way, given in proposed if given == value]
-            signs = frozenset(self.signs(met))
+            right = [tuple(self._known.setdefault(part, part) for part in way) for way, given in proposed if given == value]
+            offered = frozenset(self._known.setdefault(part, part) for way, _ in proposed for part in way) if right else frozenset()
+            record = (frozenset(self.signs(met)), right, offered)
+            self.records.append(record)
+            self._add(record)
             reached += bool(right)
-            for sign in signs:
-                self.sign[sign] += 1
-            for part in {part for way in right for part in way}:
-                self.kinds[part[0]].add(part)
-                for sign in signs:
-                    self.gave[part, sign] += 1
-            if right:
-                for part in {part for way, _ in proposed for part in way}:
-                    for sign in signs:
-                        self.offered[part, sign] += 1
-            self.cases.append((signs, right))
-            self.own.append({})
+        if len(self.holds) > 1 and len(self.records) >= 8 and len(self.records) >= 1.3 * self.chosen:
+            self._choose()
         for _ in range(self.rounds):
             self._round()
         return reached
+
+    def _add(self, record: Record) -> None:
+        signs, right, offered = record
+        for sign in signs:
+            self.sign[sign] += 1
+        for part in {part for way in right for part in way}:
+            self.kinds[part[0]].add(part)
+            for sign in signs:
+                self.gave[part, sign] += 1
+        for part in offered:
+            for sign in signs:
+                self.offered[part, sign] += 1
+        self.cases.append((signs, right))
+        self.own.append({})
+
+    def foretells(self, record: Record) -> float:
+        """The log of the belief that lay on the ways giving a case's answer, the beliefs of
+        each slot summing to one."""
+        table = self.table(record[0])
+        return log(max(sum(self.believed(way, table) for way in record[1]), self.unseen))
+
+    def _choose(self) -> None:
+        """Keep the middle hold unless under another the answers of cases set aside, each
+        quarter of a sample in turn, were foretold better by more than one standard error
+        of the differences case by case (§82.20)."""
+        step = max(1, len(self.records) // self.sample)
+        drawn = self.records[::step][:self.sample]
+        scores: dict[float, list[float]] = {hold: [] for hold in self.holds}
+        for fold in range(4):
+            aside = drawn[fold::4]
+            for hold in self.holds:
+                pupil: Signed[X] = Signed(self.propose, self.signs, self.made, self.first, hold, self.rounds, self.unseen, self.given)
+                for at, record in enumerate(drawn):
+                    if at % 4 != fold:
+                        pupil._add(record)
+                for _ in range(self.rounds):
+                    pupil._round()
+                scores[hold].extend(pupil.foretells(record) for record in aside)
+        middle = self.holds[len(self.holds) // 2]
+        self.hold, most = middle, 0.0
+        for hold in self.holds:
+            apart = [mine - kept for mine, kept in zip(scores[hold], scores[middle], strict=True)]
+            mean = sum(apart) / len(apart)
+            error = (sum((one - mean) ** 2 for one in apart) / (len(apart) - 1) / len(apart)) ** 0.5
+            if mean - error > most:
+                self.hold, most = hold, mean - error
+        self.chosen = len(self.records)
+        self._started, self._decides, self._room, self._held, self._factor = {}, {}, {}, {}, {}
 
     def _round(self) -> None:
         part: dict[Part, float] = defaultdict(float)
@@ -274,6 +332,10 @@ class Signed(Generic[X]):
                 for piece in self.made(one):
                     self.piece[piece] += given
                     self.pieces += given
+        if self.given is None:
+            chances = [self.holds_at(slot, sign) for (slot, sign), found in self.logs.items() if found]
+            self.prior = (sum(chances) + 1) / (len(chances) + 2)
+            self._held, self._factor = {}, {}
 
     def says(self, met: X) -> Hashable | None:
         """The value with the most belief behind it among the ways proposed, or ``None``

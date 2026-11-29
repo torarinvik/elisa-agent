@@ -430,6 +430,35 @@ table shaped by the hold would pass it over. Judging holds with no hold in place
 enough either: where the added credit is itself what is stuck (the lead of 82.18 (iv)), only
 the holds of the other slots tell the readings apart.
 
-Given still: `ρ`, the hold and the number of rounds. A sign that holds its part in most cases
-but not all is taken to lean; on a wording never met, a slot whose holding sign is absent is
-left to the leaning ones.
+A sign that holds its part in most cases but not all is taken to lean; on a wording never
+met, a slot whose holding sign is absent is left to the leaning ones.
+
+## 82.20 The learner's own numbers taken from the cases
+
+The hold `h` of 82.15 to 82.19 need not be given. Several are offered, and each is judged by
+what it foretells: of the cases a sample is drawn evenly and cut in four; each quarter in turn
+is set aside and the rest taught to a learner under each hold; a hold's score on a case set
+aside is the log of the belief lying on the ways that give its answer, each slot's beliefs
+summing to one. The middle hold is kept unless under another the scores are greater, case by
+case, by more than one standard error of the differences; of those the one furthest past its
+error is taken. The choice is made anew when the cases have grown by three tenths, as in 82.14.
+
+The score is the held-out likelihood by which a smoothing weight is commonly set (Stone 1974).
+A hold chosen as the best on one split varies much from sample to sample while the cases are
+few; all folds in turn and the margin of one standard error (Breiman et al. 1984) keep the
+choice still where the cases do not speak.
+
+The chance `ρ` beforehand that a sign holds a part (82.19) is a mixing share and may be taken
+as one: after each round, the share of the signs met, slot by slot, found to hold a part, with
+one sign counted either way,
+
+    ρ = (Σ c + 1) / (n + 2),
+
+the sum over the `n` pairs of a slot and a sign of the chance `c` of 82.19.
+
+**Proposition 82.20.** `ρ` so taken lies strictly between nought and one.
+
+While few signs have been found to hold, a `ρ` so taken is low and delays the very holds that
+would raise it; an even chance is the start to prefer with few cases. What is given still:
+the holds offered, the size of the sample, and the number of rounds, which bound the work; a
+learner with fewer cases than a handful keeps the middle hold.

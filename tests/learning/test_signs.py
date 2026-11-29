@@ -129,3 +129,27 @@ def test_a_kind_of_case_is_a_sign_and_what_one_kind_taught_does_not_keep_another
     learner.learn(kind(12, 12, "two", 1))
     assert sum(learner.says(met) == value for met, value in kind(100, 13, "two", 1)) >= 95
     assert sum(learner.says(met) == value for met, value in kind(100, 14, "one", 0)) >= 95
+
+
+def test_given_several_holds_the_learner_keeps_one_of_them_and_only_chooses_anew_as_cases_grow() -> None:
+    learner: Signed[Met] = Signed(propose, signs, hold=(0.5, 4.0, 32.0))
+    learner.learn(cases(40, 15))
+    assert learner.hold in (0.5, 4.0, 32.0) and learner.chosen == 40
+    assert sum(learner.says(met) == value for met, value in cases(100, 16)) >= 95
+    learner.learn(cases(4, 17))
+    assert learner.chosen == 40
+
+
+def test_a_hold_far_too_large_for_the_cases_is_left_for_one_that_foretells_them_better() -> None:
+    learner: Signed[Met] = Signed(propose, signs, hold=(1.0, 2000.0, 4000.0))
+    learner.learn(cases(60, 19))
+    assert learner.hold == 1.0
+
+
+def test_the_first_chance_that_a_sign_holds_is_the_share_found_to_hold_unless_given() -> None:
+    learner: Signed[Met] = Signed(propose, signs, hold=5.0, prior=None)
+    learner.learn(cases(60, 18))
+    assert 0.0 < learner.prior < 0.5
+    given: Signed[Met] = Signed(propose, signs, hold=5.0)
+    given.learn(cases(60, 18))
+    assert given.prior == 0.5
