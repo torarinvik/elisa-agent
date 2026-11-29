@@ -10,7 +10,16 @@ digests are the identity; locations only say where to fetch.
 code at the pinned commit into the running environment and admits every
 required blob, refusing bytes that do not match the record. It refuses a
 package that is installed editable, so a working checkout is never replaced
-by its published version. The index location is ``$ELISA_AGENT_INDEX``, else the public index. A local index may
+by its published version.
+
+A record may name a ``lock``: a requirements file in the package at that
+commit, with the file's SHA-256, pinning by hash every dependency the package
+adds to the core's. ``add`` then installs exactly those files and resolves
+nothing else, and refuses a lock that would change the version of anything
+the environment already holds. Without a lock the installer resolves the
+dependencies, and ``add`` says that they are not pinned.
+
+The index location is ``$ELISA_AGENT_INDEX``, else the public index. A local index may
 name code by local path, for development; a remote one must name ``https``
 locations.
 
@@ -29,6 +38,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -141,6 +151,12 @@ def validate(record: Any, *, local: bool) -> None:
             source_url(source)
     names = [blob["name"] for blob in blobs]
     need(len(set(names)) == len(names), "two blobs share a name")
+    lock = record.get("lock")
+    need("lock" not in record
+         or (isinstance(lock, dict) and set(lock) == {"file", "sha256"}
+             and isinstance(lock["file"], str) and bool(_FILE.fullmatch(lock["file"]))
+             and isinstance(lock["sha256"], str) and bool(_DIGEST.fullmatch(lock["sha256"]))),
+         "lock needs exactly file, a relative path, and sha256 of 64 hexadecimal digits")
 
 
 def find(index: Path, name: str, version: str | None, *, local: bool) -> dict[str, Any]:
@@ -223,14 +239,77 @@ def fetch_blob(blob: dict[str, Any]) -> str:
     raise RuntimeError(f"blob {blob['name']} could not be fetched:\n  " + "\n  ".join(problems))
 
 
+def _installer() -> tuple[str, list[str]]:
+    """The interpreter of the running environment and the command that
+    installs into it: uv when it is on the path, else pip."""
+    python = sys.executable
+    return python, (["uv", "pip", "install", "--python", python] if shutil.which("uv")
+                    else [python, "-m", "pip", "install"])
+
+
 def _install_code(git: str, commit: str) -> None:
     """Install the distribution at ``commit`` into the running environment."""
     requirement = f"git+{git if '://' in git else Path(git).as_uri()}@{commit}"
-    installer = (["uv", "pip", "install", "--python", sys.executable] if shutil.which("uv")
-                 else [sys.executable, "-m", "pip", "install"])
-    done = subprocess.run([*installer, requirement], check=False)
+    done = subprocess.run([*_installer()[1], requirement], check=False)
     if done.returncode != 0:
         raise RuntimeError(f"installing {requirement} failed")
+
+
+def _held(python: str) -> str:
+    """Every distribution the environment of ``python`` holds, as one
+    ``NAME==VERSION`` constraint a line."""
+    listing = ("from importlib import metadata\n"
+               "for held in metadata.distributions():\n"
+               "    if held.metadata['Name']:\n"
+               "        print(f\"{held.metadata['Name']}=={held.version}\")")
+    done = subprocess.run([python, "-I", "-c", listing], capture_output=True, text=True,
+                          check=False)
+    if done.returncode != 0:
+        raise RuntimeError(f"listing what the environment holds failed: {done.stderr.strip()}")
+    return "\n".join(sorted(set(done.stdout.splitlines()))) + "\n"
+
+
+def pinned_commands(installer: Sequence[str], held: Path, lock: Path,
+                    source: Path) -> tuple[list[str], list[str]]:
+    """The two commands that install a locked package with ``installer``.
+
+    The first installs what ``lock`` pins: every file must match a hash in
+    it, nothing is built from source, and ``held`` constrains each
+    distribution already present to its version. The second builds the
+    package in ``source`` with what the environment then holds, resolving
+    and downloading nothing.
+    """
+    alone = ["--offline", "--no-sources"] if installer[0] == "uv" else ["--no-index"]
+    return ([*installer, "--require-hashes", "--only-binary", ":all:", "--constraint", str(held),
+             "--requirement", str(lock)],
+            [*installer, *alone, "--no-deps", "--no-build-isolation", str(source)])
+
+
+def _install_pinned(name: str, code: dict[str, Any], lock: dict[str, Any]) -> None:
+    """Install ``name`` at its recorded commit with exactly what its lock pins."""
+    python, installer = _installer()
+    with tempfile.TemporaryDirectory() as scratch:
+        source, held = Path(scratch) / "source", Path(scratch) / "held.txt"
+        _git("init", "--quiet", str(source))
+        _git("-C", str(source), "fetch", "--quiet", "--depth", "1", "--", code["git"],
+             code["commit"])
+        _git("-C", str(source), "checkout", "--quiet", "--detach", code["commit"])
+        pinned = source / lock["file"]
+        inside = pinned.resolve().is_relative_to(source.resolve()) and pinned.is_file()
+        if not inside or hashlib.sha256(pinned.read_bytes()).hexdigest() != lock["sha256"]:
+            raise ValueError(f"the lock file of {name} does not match the SHA-256 in its "
+                             "record; nothing was installed")
+        held.write_text(_held(python))
+        dependencies, package = pinned_commands(installer, held, pinned, source)
+        if subprocess.run(dependencies, check=False).returncode != 0:
+            raise RuntimeError(
+                f"the pinned dependencies of {name} were not installed: a file that differs "
+                "from its hash is refused, and so is a pin that would change a version this "
+                "environment already holds")
+        if subprocess.run(package, check=False).returncode != 0:
+            raise RuntimeError(
+                f"building {name} from its fetched files failed; what builds it must already "
+                "be installed, as it is where the core was installed from its own lock")
 
 
 def add(root: Path, name: str, version: str | None = None,
@@ -252,7 +331,12 @@ def add(root: Path, name: str, version: str | None = None,
         raise ValueError(f"{name} is installed here from a working checkout (editable); adding "
                          "the published version would replace that work. Use another "
                          "environment, or uninstall it first")
-    _install_code(record["code"]["git"], record["code"]["commit"])
+    if "lock" in record:
+        _install_pinned(name, record["code"], record["lock"])
+    else:
+        print(f"warning: {name} {record['version']} has no lock, so its dependencies are "
+              "not pinned", file=sys.stderr)
+        _install_code(record["code"]["git"], record["code"]["commit"])
     importlib.invalidate_caches()
     contributed = {entry.name for entry in metadata.entry_points(group=GROUP)}
     if missing := sorted(set(record["contributes"]) - contributed):

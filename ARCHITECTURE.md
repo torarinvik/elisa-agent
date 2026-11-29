@@ -198,7 +198,11 @@ per-user agent home, check a lock against the environment, and spawn
 instances with separate state over one shared object store. `nca.catalog`
 installs a package from an index of immutable records: code at an exact
 commit, and each blob verified against its recorded size and SHA-256 before
-it is admitted. The index copy only fast-forwards and is not yet signed.
+it is admitted. A record may name a lock, a hashed requirements file in the
+package; its dependencies are then installed by hash with nothing resolved,
+and no version the environment holds is changed
+(`tests/objects/test_catalog_lock.py`). The index copy only fast-forwards and
+is not yet signed.
 Fetching the packages a lock names is future work.
 `benchmarks/check_packages.py --packages <directory>` installs the core and every
 checkout in that directory into a throwaway environment and runs all their tests.

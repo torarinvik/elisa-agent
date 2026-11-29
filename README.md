@@ -134,7 +134,12 @@ Named agents are kept under `~/.elisapkg/agent` and managed with `elisa-agent`:
 
 `add` installs a package's code at the commit its index record names and
 downloads its required weights and data, refusing bytes whose size or SHA-256
-differ from the record. An agent is a lock of package versions and object
+differ from the record. When the record names a lock, a requirements file in
+the package that pins by hash what it adds to the core's dependencies, `add`
+installs exactly those files and resolves nothing else; it refuses a lock
+whose SHA-256 differs from the record or that would change a version the
+environment already holds. Without a lock it says that the package's
+dependencies are not pinned. An agent is a lock of package versions and object
 references. `install` and
 `spawn` refuse a lock the environment does not match. `spawn` runs a host
 program with a fresh state directory named by `ELISA_AGENT_STATE`.
