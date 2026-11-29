@@ -221,3 +221,20 @@ def test_a_way_borne_out_more_often_is_believed_first_and_cases_override_it() ->
     assert counted.believed("p", "long") == plain.believed("p", "long")
     counted.learn([("p", met, met) for met in range(6)])
     assert counted.writes("p", 9) == 9
+
+
+def test_belief_is_drawn_through_wider_places_and_an_unseen_place_passes_it_on() -> None:
+    def propose(place: object, met: int) -> list[tuple[str, int]]:
+        return [("up", met + 1), ("down", met - 1)]
+
+    def wider(place: tuple[str, ...]) -> list[tuple[str, ...]]:
+        return [place[:1]] if len(place) > 1 else []
+
+    chained = Proposed(propose, lambda way: 0.5, wider=wider)
+    chained.learn([(("a", "x"), met, met + 1) for met in range(5)] + [(("b", "x"), met, met - 1) for met in range(5)])
+    assert chained.writes(("a", "y"), 7) == 8 and chained.writes(("b", "y"), 7) == 6
+    assert chained.believed(("a", "y"), "up") == chained.believed(("a",), "up")
+    assert chained.believed(("a", "x"), "up") >= chained.believed(("a",), "up")
+    flat = Proposed(propose, lambda way: 0.5)
+    flat.learn([(("a", "x"), met, met + 1) for met in range(5)] + [(("b", "x"), met, met - 1) for met in range(5)])
+    assert flat.believed(("a", "y"), "up") == flat.believed(("b", "y"), "up")

@@ -154,4 +154,19 @@ theorem borne_out_less_believed_less (first chance : ℚ) (pos : 0 < first) (low
 /-- **Proposition 82.11, second part.** A way no test short of the most keeps its first guess. -/
 theorem borne_out_as_most_unchanged (first chance : ℚ) : first * chance ^ 0 = first := by simp
 
+/-- **Proposition 82.12 (a place unseen passes belief on).** With no case seen at a place, belief there is the
+belief of the wider place. -/
+theorem unseen_place_passes_belief (weight wider : ℚ) (pos : 0 < weight) :
+    (0 + weight * wider) / (0 + weight) = wider := by
+  rw [zero_add, zero_add, mul_div_cancel_left₀ wider (ne_of_gt pos)]
+
+/-- **Proposition 82.12, second part (a place seen moves belief towards its record).** Where the record at a
+place is no less than the wider belief, belief there is no less than the wider one. -/
+theorem seen_place_draws_belief (credit seen weight wider : ℚ) (some : 0 < seen) (pos : 0 < weight)
+    (record : wider ≤ credit / seen) :
+    wider ≤ (credit + weight * wider) / (seen + weight) := by
+  have held : wider * seen ≤ credit := (le_div_iff₀ some).mp record
+  rw [le_div_iff₀ (by linarith)]
+  nlinarith
+
 end NCA

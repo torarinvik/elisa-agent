@@ -196,3 +196,21 @@ proposed way passed the same tests the first guesses are as they were.
 This is the first guess only. Credit from cases overrides it as it overrides everything else in
 the first guess: a place where the meant way always stands on one test learns that. (Kept as a
 lasting factor instead, it cannot be outweighed by what was learned, and such places are lost.)
+
+## 82.12 Places within places
+
+A place may lie in wider places: the cases seen at it are among those seen at each wider one, as
+the wider one's are among those seen anywhere. Write `p_0` for the place, `p_1, ..., p_n` for the
+wider ones, nearest first, and `b_(n+1)` for the belief anywhere. Belief is drawn down the chain
+by the one step of 82.9, `b_k = (credit(p_k, w) + W b_(k+1)) / (seen(p_k) + W)`, and a case gives
+its credit at every place of its chain.
+
+**Proposition 82.12 (a place unseen passes belief on; a place seen moves it towards its record).**
+A place that has seen no case leaves the belief of the wider place as it is, so a chain may be as
+long as the domain likes at no cost where nothing was met. Where a place has seen cases and its
+record `credit / seen` is no less than the wider belief, the belief there is no less than the
+wider one (and likewise no more where the record is no more).
+
+So the domain need not choose which question to ask of a case: it may give every place it can
+name, narrowest first, and the cases decide how far down each belief is carried. What the places
+are is the domain's.

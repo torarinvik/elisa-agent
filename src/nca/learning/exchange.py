@@ -227,13 +227,16 @@ class Proposed(Generic[X]):
     A way may come with a third thing, how many times the case at hand bore it out; a way borne
     out fewer times than the most borne out of its case is then believed less at first, by
     ``chance`` for each time fewer (§82.11).
-    A place may be anything hashable but ``None``, which stands for anywhere.
+    A place may be anything hashable but ``None``, which stands for anywhere. ``wider(place)``
+    gives the places a place lies in, the nearest first; belief at a place is drawn towards
+    each in turn before anywhere (§82.12).
     """
 
     def __init__(self, propose: Callable[[Hashable, X], Iterable[tuple[Hashable, ...]]],
                  first: Callable[[Hashable], float], weight: float = 3.0, rounds: int = 3,
-                 chance: float = 1.0) -> None:
+                 chance: float = 1.0, wider: Callable[[Hashable], Iterable[Hashable]] = lambda place: ()) -> None:
         self.propose, self.first, self.weight, self.rounds, self.chance = propose, first, weight, rounds, chance
+        self.wider = wider
         self.cases: list[tuple[Hashable, X, Hashable]] = []
         self.credit: dict[tuple[Hashable, Hashable], float] = {}
         self.seen: dict[Hashable, float] = {}
@@ -247,15 +250,16 @@ class Proposed(Generic[X]):
         return [(way, written, most - borne) for way, written, borne in found]
 
     def believed(self, place: Hashable, way: Hashable, fewer: int = 0) -> float:
-        """The belief in a way at a place: its credit there, drawn towards its credit anywhere
-        while few cases were seen there, and that towards what it was believed at first, which
-        is less by ``chance`` for each of the ``fewer`` times the case bore it out."""
+        """The belief in a way at a place: its credit there, drawn towards its credit at each
+        wider place and then anywhere while few cases were seen, and that towards what it was
+        believed at first, which is less by ``chance`` for each of the ``fewer`` times the case
+        bore it out."""
         credit, seen = self.given
-        guess = self.first(way) * self.chance ** fewer
-        anywhere = ((self.credit.get((None, way), 0.0) + credit.get((None, way), 0.0) + self.weight * guess)
-                    / (self.seen.get(None, 0.0) + seen.get(None, 0.0) + self.weight))
-        return ((self.credit.get((place, way), 0.0) + credit.get((place, way), 0.0) + self.weight * anywhere)
-                / (self.seen.get(place, 0.0) + seen.get(place, 0.0) + self.weight))
+        belief = self.first(way) * self.chance ** fewer
+        for at in (None, *reversed([place, *self.wider(place)])):
+            belief = ((self.credit.get((at, way), 0.0) + credit.get((at, way), 0.0) + self.weight * belief)
+                      / (self.seen.get(at, 0.0) + seen.get(at, 0.0) + self.weight))
+        return belief
 
     def learn(self, cases: Iterable[tuple[Hashable, X, Hashable]]) -> None:
         """Add cases (a place, what was met, the right value) and share the credit of every
@@ -270,10 +274,11 @@ class Proposed(Generic[X]):
                 held = [self.believed(place, way, fewer) for way, fewer in ways]
                 if not ways or sum(held) <= 0:
                     continue
+                within = (place, *self.wider(place), None)
                 for (way, _), belief in zip(ways, held, strict=True):
-                    for at in (place, None):
+                    for at in within:
                         credit[at, way] = credit.get((at, way), 0.0) + belief / sum(held)
-                for at in (place, None):
+                for at in within:
                     seen[at] = seen.get(at, 0.0) + 1
             self.credit, self.seen = credit, seen
 
