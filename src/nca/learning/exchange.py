@@ -224,22 +224,35 @@ class Proposed(Generic[X]):
 
     ``propose(place, met)`` gives the ways that may write the answer of ``met`` at ``place``,
     each with the value it writes; ``first(way)`` is what a way is believed before any case.
+    A way may come with a third thing, how many times the case at hand bore it out; a way borne
+    out fewer times than the most borne out of its case is then believed less at first, by
+    ``chance`` for each time fewer (§82.11).
     A place may be anything hashable but ``None``, which stands for anywhere.
     """
 
-    def __init__(self, propose: Callable[[Hashable, X], Iterable[tuple[Hashable, Hashable]]],
-                 first: Callable[[Hashable], float], weight: float = 3.0, rounds: int = 3) -> None:
-        self.propose, self.first, self.weight, self.rounds = propose, first, weight, rounds
+    def __init__(self, propose: Callable[[Hashable, X], Iterable[tuple[Hashable, ...]]],
+                 first: Callable[[Hashable], float], weight: float = 3.0, rounds: int = 3,
+                 chance: float = 1.0) -> None:
+        self.propose, self.first, self.weight, self.rounds, self.chance = propose, first, weight, rounds, chance
         self.cases: list[tuple[Hashable, X, Hashable]] = []
         self.credit: dict[tuple[Hashable, Hashable], float] = {}
         self.seen: dict[Hashable, float] = {}
         self.given: tuple[dict[tuple[Hashable, Hashable], float], dict[Hashable, float]] = ({}, {})
 
-    def believed(self, place: Hashable, way: Hashable) -> float:
+    def proposed(self, place: Hashable, met: X) -> list[tuple[Hashable, Hashable, int]]:
+        """The ways proposed for a case, each with its value and how many times fewer the case
+        bore it out than the most borne out among them."""
+        found = [(one[0], one[1], one[2] if len(one) > 2 else 0) for one in self.propose(place, met)]
+        most = max((borne for _, _, borne in found), default=0)
+        return [(way, written, most - borne) for way, written, borne in found]
+
+    def believed(self, place: Hashable, way: Hashable, fewer: int = 0) -> float:
         """The belief in a way at a place: its credit there, drawn towards its credit anywhere
-        while few cases were seen there, and that towards what it was believed at first."""
+        while few cases were seen there, and that towards what it was believed at first, which
+        is less by ``chance`` for each of the ``fewer`` times the case bore it out."""
         credit, seen = self.given
-        anywhere = ((self.credit.get((None, way), 0.0) + credit.get((None, way), 0.0) + self.weight * self.first(way))
+        guess = self.first(way) * self.chance ** fewer
+        anywhere = ((self.credit.get((None, way), 0.0) + credit.get((None, way), 0.0) + self.weight * guess)
                     / (self.seen.get(None, 0.0) + seen.get(None, 0.0) + self.weight))
         return ((self.credit.get((place, way), 0.0) + credit.get((place, way), 0.0) + self.weight * anywhere)
                 / (self.seen.get(place, 0.0) + seen.get(place, 0.0) + self.weight))
@@ -248,16 +261,16 @@ class Proposed(Generic[X]):
         """Add cases (a place, what was met, the right value) and share the credit of every
         case held anew: one unit a case among the ways that wrote its value, each by its belief."""
         self.cases += list(cases)
-        right = [(place, [way for way, written in self.propose(place, met) if written == value])
+        right = [(place, [(way, fewer) for way, written, fewer in self.proposed(place, met) if written == value])
                  for place, met, value in self.cases]
         for _ in range(self.rounds):
             credit: dict[tuple[Hashable, Hashable], float] = {}
             seen: dict[Hashable, float] = {}
             for place, ways in right:
-                held = [self.believed(place, way) for way in ways]
+                held = [self.believed(place, way, fewer) for way, fewer in ways]
                 if not ways or sum(held) <= 0:
                     continue
-                for way, belief in zip(ways, held, strict=True):
+                for (way, _), belief in zip(ways, held, strict=True):
                     for at in (place, None):
                         credit[at, way] = credit.get((at, way), 0.0) + belief / sum(held)
                 for at in (place, None):
@@ -268,8 +281,8 @@ class Proposed(Generic[X]):
         """The value with the most belief behind it among the ways proposed, or ``None`` where
         none is proposed."""
         behind: dict[Hashable, float] = {}
-        for way, written in self.propose(place, met):
-            behind[written] = behind.get(written, 0.0) + self.believed(place, way)
+        for way, written, fewer in self.proposed(place, met):
+            behind[written] = behind.get(written, 0.0) + self.believed(place, way, fewer)
         return max(behind, key=lambda written: (behind[written], repr(written))) if behind else None
 
     def table(self) -> tuple[Seen, Credit]:

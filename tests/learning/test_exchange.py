@@ -208,3 +208,16 @@ def test_a_table_is_taken_place_by_place_and_a_place_that_breaks_a_held_case_is_
     pupil.learn([("r", (5, 5), 5)])
     assert pupil.writes("p", (3, 5)) == 8
     assert proposing().take(*teacher.table()) == ()
+
+
+def test_a_way_borne_out_more_often_is_believed_first_and_cases_override_it() -> None:
+    def propose(place: object, met: int) -> list[tuple[str, int, int]]:
+        return [("short", met, 1), ("long", met + 1, 3)]
+
+    plain = Proposed(lambda place, met: [(way, value) for way, value, _ in propose(place, met)],
+                     lambda way: 0.5 if way == "short" else 0.1)
+    counted = Proposed(propose, lambda way: 0.5 if way == "short" else 0.1, chance=0.1)
+    assert plain.writes("p", 4) == 4 and counted.writes("p", 4) == 5
+    assert counted.believed("p", "long") == plain.believed("p", "long")
+    counted.learn([("p", met, met) for met in range(6)])
+    assert counted.writes("p", 9) == 9

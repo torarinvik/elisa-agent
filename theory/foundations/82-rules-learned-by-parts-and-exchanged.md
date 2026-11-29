@@ -177,3 +177,22 @@ then be written wrong.
 whatever is offered at each, a receiver that takes a place's rows only when every held case it
 wrote right is still written right, and passes them by otherwise, writes all those cases right at
 the end.
+
+## 82.11 A way borne out more often
+
+A way is proposed where the case at hand bears it out, and one case may bear a way out several
+times (a row of a table, a run of a series, each a test the way passed). Suppose a way that is
+not meant passes one such test with chance `q < 1`, each test apart. Of two ways proposed for a
+case, each is either the meant one with the other passing its tests by accident, or the reverse;
+so a way that passed `k` tests has odds of being meant, against one that passed `m`, of
+`first(w) q^m` to `first(w') q^k`. Hence the first guess of a way in a case is
+`first(w) * q^(K - k)`, where `K` is the most tests any way proposed for the case passed. A thing
+a way was free to choose so as to pass a test (a number fitted on one row) costs it that test.
+
+**Proposition 82.11 (borne out less, believed less at first).** For `0 < q < 1` and equal belief
+before the case, the way that passed fewer tests has the smaller first guess; where every
+proposed way passed the same tests the first guesses are as they were.
+
+This is the first guess only. Credit from cases overrides it as it overrides everything else in
+the first guess: a place where the meant way always stands on one test learns that. (Kept as a
+lasting factor instead, it cannot be outweighed by what was learned, and such places are lost.)

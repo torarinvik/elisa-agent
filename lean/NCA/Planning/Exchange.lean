@@ -143,4 +143,15 @@ theorem taken_by_place_right_on_held {T X Y : Type*} (writes : T → X → Y) (o
     · exact right
     · exact fits
 
+/-- **Proposition 82.11 (borne out less, believed less at first).** With a chance below one that a way not meant
+passes a test, the way that passed fewer tests than another (so stands more tests short of the most) has the
+smaller first guess. -/
+theorem borne_out_less_believed_less (first chance : ℚ) (pos : 0 < first) (low : 0 < chance) (high : chance < 1)
+    (short shorter : ℕ) (order : short < shorter) :
+    first * chance ^ shorter < first * chance ^ short :=
+  mul_lt_mul_of_pos_left (pow_lt_pow_right_of_lt_one₀ low high order) pos
+
+/-- **Proposition 82.11, second part.** A way no test short of the most keeps its first guess. -/
+theorem borne_out_as_most_unchanged (first chance : ℚ) : first * chance ^ 0 = first := by simp
+
 end NCA
