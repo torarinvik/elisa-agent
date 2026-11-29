@@ -8,7 +8,7 @@ from typing import Any
 import pytest
 
 from nca.abi import Contract, Manifest, Module
-from nca.learning.acquisition_objects import store_acquired_model
+from nca.learning.retention.acquisition_objects import store_acquired_model
 from nca.learning.affine import fit_affine
 from nca.learning.discovery import Proposal, discover
 from nca.learning.interfaces import propose_adapters
@@ -111,7 +111,7 @@ def test_adapter_candidate_budget_and_retention_exclude_teacher_code(tmp_path: P
     with pytest.raises(ValueError, match="candidate budget"):
         propose_adapters(Baseline(), [], [], [], rows, max_candidates=0, decoder_cost=1)
 
-    from nca.learning.acquisition_objects import store_acquired_models
+    from nca.learning.retention.acquisition_objects import store_acquired_models
 
     shared = propose_adapters(Baseline(), [Proposal(source)], [Proposal(teacher)],
                     [bad, good], rows, max_candidates=2, decoder_cost=1, fit=fit_affine,

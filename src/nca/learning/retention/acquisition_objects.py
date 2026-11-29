@@ -8,13 +8,13 @@ from nca.abi import Module
 from nca.learning.affine import AffineAdapter, affine_object
 from nca.learning.discovery import Corrected, Decoded, Decoder, JointFeature, decoder_object
 from nca.learning.features import AppliedFeature
-from nca.learning.export_objects import export_object
-from nca.learning.numeric_objects import _ENCODERS, _increment, _parameters, encoder_object
+from nca.learning.retention.export_objects import export_object
+from nca.learning.retention.numeric_objects import _ENCODERS, _increment, _parameters, encoder_object
 from nca.objects import Json, Primitive, Ref, Store, canonical, contract_data, contract_from, digest, manifest_data
 from nca.value_codec import decode_value, encode_value
 from nca.packages import Export, install, resolve_binding
 from nca.learning.regional import RegionalExpert, RegionalPolicy
-from nca.learning.regional_objects import policy_object, regional_object
+from nca.learning.retention.regional_objects import policy_object, regional_object
 from nca.learning.vector import VectorAffineAdapter, vector_affine_object
 
 Binding = tuple[Ref, int]

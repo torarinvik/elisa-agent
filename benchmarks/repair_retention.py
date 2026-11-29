@@ -15,7 +15,7 @@ from time import process_time
 from redundancy import VALUES, InputKey, LaneFactory, endpoint_proposal
 
 from nca.abi import Contract, Module
-from nca.learning.acquisition_objects import store_acquired_model
+from nca.learning.retention.acquisition_objects import store_acquired_model
 from nca.learning.discovery import decoder_object, fit_decoder
 from nca.objects import Composite, Primitive, Store
 from nca.packages import Export, install

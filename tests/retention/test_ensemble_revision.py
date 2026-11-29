@@ -129,7 +129,7 @@ def test_export_cache_distinguishes_planning_context_and_keeps_binding_refutatio
 @pytest.mark.parametrize("fuel", [8, 12])
 @pytest.mark.parametrize("budget", [0, 20])
 def test_configured_exports_retain_route_and_refusal(tmp_path: Path, fuel: int, budget: int) -> None:
-    from nca.learning.acquisition_objects import store_acquired_model
+    from nca.learning.retention.acquisition_objects import store_acquired_model
     from nca.packages import Export
 
     store = Store()
@@ -160,7 +160,7 @@ def test_configured_exports_retain_route_and_refusal(tmp_path: Path, fuel: int, 
 
 
 def test_nested_configured_exports_keep_the_actual_members(tmp_path: Path) -> None:
-    from nca.learning.acquisition_objects import store_acquired_model
+    from nca.learning.retention.acquisition_objects import store_acquired_model
     from nca.packages import Export
 
     store = Store()
@@ -197,7 +197,7 @@ class ExportRisk:
 @pytest.mark.parametrize("compiled", [False, True])
 def test_retained_export_keeps_internal_ledger_on_cache_replay(tmp_path: Path, compiled: bool) -> None:
     from nca.compile import compile_route
-    from nca.learning.acquisition_objects import store_acquired_model
+    from nca.learning.retention.acquisition_objects import store_acquired_model
     from nca.objects import Primitive
     from nca.packages import Export
     from nca.runtime import RiskLedger
@@ -225,7 +225,7 @@ def test_retained_export_keeps_internal_ledger_on_cache_replay(tmp_path: Path, c
 
 
 def test_retained_export_keeps_requirement_fillings(tmp_path: Path) -> None:
-    from nca.learning.acquisition_objects import store_acquired_model
+    from nca.learning.retention.acquisition_objects import store_acquired_model
     from test_packages import counting_package, primitive
 
     store = Store()

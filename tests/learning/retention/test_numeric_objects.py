@@ -10,7 +10,7 @@ from nca.abi import Contract, Manifest, Module
 from nca.learning.discovery import train_tree
 from nca.loader import ExpertStore
 from nca.learning.numeric import midpoint_boundary, propose_partition, propose_regions
-from nca.learning.numeric_objects import encoder_object, store_numeric_tree
+from nca.learning.retention.numeric_objects import encoder_object, store_numeric_tree
 from nca.objects import Primitive, Store
 from nca.packages import install
 from test_feature_acquisition import Baseline, Measurement
@@ -97,7 +97,7 @@ class VectorMeasurement:
 
 def test_acquired_nonlinear_package_round_trips_lazily(tmp_path: Path) -> None:
     from nca.learning.discovery import decoder_object
-    from nca.learning.numeric_objects import store_encoder_chain
+    from nca.learning.retention.numeric_objects import store_encoder_chain
     from nca.objects import Composite
     from nca.learning.projections import propose_polynomial_partitions
 
@@ -143,7 +143,7 @@ def test_acquired_nonlinear_package_round_trips_lazily(tmp_path: Path) -> None:
 
 
 def test_encoder_chain_rejects_wrong_external_binding_and_cycles() -> None:
-    from nca.learning.numeric_objects import store_encoder_chain
+    from nca.learning.retention.numeric_objects import store_encoder_chain
     from nca.learning.projections import PolynomialEncoder, ProjectionEncoder
 
     store = Store()

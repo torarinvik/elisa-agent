@@ -9,7 +9,7 @@ from nca.learning.discovery import train_tree
 from nca.loader import ExpertStore
 from nca.objects import Primitive, Store
 from nca.packages import install
-from nca.learning.tree_objects import load_tree, tree_object
+from nca.learning.retention.tree_objects import load_tree, tree_object
 
 
 class Projection:

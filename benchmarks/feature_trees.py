@@ -19,7 +19,7 @@ from unittest.mock import patch
 
 from nca.abi import Contract, Manifest, Message, Module
 from nca.learning.discovery import Decoded, fit_decoder, propose_corrections
-from nca.learning.acquisition_objects import store_acquired_model
+from nca.learning.retention.acquisition_objects import store_acquired_model
 from nca.learning.features import compose_features
 from nca.learning import categorical
 from nca.learning.interfaces import propose_joint_refinements

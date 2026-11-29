@@ -9,7 +9,7 @@ from typing import NoReturn
 import pytest
 
 from nca.abi import Calls, Contract, Manifest, Module
-from nca.learning.acquisition_objects import store_acquired_model
+from nca.learning.retention.acquisition_objects import store_acquired_model
 from nca.learning.affine import AffineAdapter, affine_object, fit_affine
 from nca.learning.discovery import Corrected, Decoded, Decoder, Proposal
 from nca.learning.features import AppliedFeature
@@ -312,7 +312,7 @@ def test_prototype_interface_graph_can_be_retained(tmp_path: Path) -> None:
 
 def test_multiple_roots_expose_a_reusable_representation_without_graph_inspection(
         tmp_path: Path) -> None:
-    from nca.learning.acquisition_objects import store_acquired_models
+    from nca.learning.retention.acquisition_objects import store_acquired_models
     from nca.learning.discovery import fit_decoder
     from nca.learning.interfaces import propose_heads
     from nca.learning.projections import fit_prototype_encoder
@@ -365,7 +365,7 @@ def test_multiple_roots_expose_a_reusable_representation_without_graph_inspectio
 
 
 def test_empty_acquisition_roots_do_not_call_bind_or_size() -> None:
-    from nca.learning.acquisition_objects import store_acquired_models
+    from nca.learning.retention.acquisition_objects import store_acquired_models
 
     def unexpected(module: Module) -> NoReturn:
         pytest.fail("empty roots must not invoke callbacks")
