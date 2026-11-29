@@ -143,3 +143,37 @@ part at that share when it chooses between parts.
 
 **Proposition 82.8 (a peer found wrong is believed less).** One more part found wrong lowers the
 belief in a peer, and one more found right raises it.
+
+## 82.9 Ways proposed, and credit shared
+
+So far a place's rule is fitted from cases. A domain may instead **propose** ways: for a place and
+what was met, a finite set `W` of ways, each writing a value. (A way may be proposed only where the
+case at hand itself bears it out; that is the domain's affair.) Then nothing is fitted, and what
+is left to learn is which of the proposed ways is meant. The learner holds a belief `b(w) > 0` in
+each way, and writes the value `v` with the most belief behind it, `sum of b(w) over the ways that
+write v`.
+
+A case has one rule. Of the ways proposed for a case, let `R` be those that wrote its value. The
+case gives one unit of **credit**, shared among `R` in proportion to belief:
+`share(w) = b(w) / sum of b over R`. Belief at a place is the credit gathered there over the cases
+seen there, drawn towards the same anywhere while the cases there are few, and that towards what
+the way was believed at first; credit and belief are refitted in turn a few times.
+
+**Proposition 82.9 (credit shared is one a case).** For `R` not empty the shares sum to one, so the
+credit at a place is the number of cases seen there with a right way proposed. The way more
+believed takes the larger share of every case it shares, so a way that only ever shares its cases
+with a way believed more gathers less credit than it from them.
+
+Counting every way in `R` as right instead (its share of the times it was proposed) fails for a
+plain reason: a long way proposed only where it happens to agree with the rule is nearly always
+"right when proposed" and is nobody's rule. Shared credit leaves it behind the short way it rides
+on.
+
+The table of belief is what a learner hands a peer. It is taken as parts are (82.3), place by
+place: the rows of a place are added unless a case the receiver holds, and wrote right, would
+then be written wrong.
+
+**Proposition 82.10 (a table taken by place keeps what was right).** Whatever the places and
+whatever is offered at each, a receiver that takes a place's rows only when every held case it
+wrote right is still written right, and passes them by otherwise, writes all those cases right at
+the end.

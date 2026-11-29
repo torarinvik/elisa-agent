@@ -4,6 +4,8 @@ import Mathlib.Tactic.Linarith
 import Mathlib.Tactic.Positivity
 import Mathlib.Data.Rat.Defs
 import Mathlib.Algebra.Order.Field.Basic
+import Mathlib.Algebra.BigOperators.Field
+import Mathlib.Algebra.Order.BigOperators.Group.Finset
 
 /-! Rules learned part by part and passed between learners: what parts save, what a check keeps, why an exchange
 with challenges ends, and what no exchange mends. -/
@@ -110,5 +112,35 @@ theorem belief_follows_record (right wrong : ℕ) :
     nlinarith
   · rw [div_lt_div_iff₀ (by positivity) (by positivity)]
     nlinarith
+
+/-- **Proposition 82.9 (credit shared is one a case).** The ways that wrote a case's value, each believed more than
+nothing, sharing one unit in proportion to belief, share exactly one. -/
+theorem shared_credit_is_one {W : Type*} (right : Finset W) (believed : W → ℚ)
+    (pos : ∀ w ∈ right, 0 < believed w) (some : right.Nonempty) :
+    ∑ w ∈ right, believed w / ∑ v ∈ right, believed v = 1 := by
+  rw [← Finset.sum_div]
+  exact div_self (ne_of_gt (Finset.sum_pos pos some))
+
+/-- **Proposition 82.9, second part (the more believed takes the larger share).** -/
+theorem more_believed_larger_share (more less total : ℚ) (order : less < more) (pos : 0 < total) :
+    less / total < more / total :=
+  div_lt_div_of_pos_right order pos
+
+/-- **Proposition 82.10 (a table taken by place keeps what was right).** Taking what is offered place after place,
+each only if every held case is then still written right and passing it by otherwise, leaves every held case
+written right, if they were at the start. -/
+theorem taken_by_place_right_on_held {T X Y : Type*} (writes : T → X → Y) (own : T) (offers : List (T → T))
+    (held : List (X × Y)) (fits : ∀ c ∈ held, writes own c.1 = c.2)
+    [∀ t, Decidable (∀ c ∈ held, writes t c.1 = c.2)] :
+    ∀ c ∈ held, writes (offers.foldl
+      (fun (t : T) (step : T → T) => if ∀ c ∈ held, writes (step t) c.1 = c.2 then step t else t) own) c.1 = c.2 := by
+  induction offers generalizing own with
+  | nil => simpa using fits
+  | cons step rest ih =>
+    simp only [List.foldl_cons]
+    apply ih
+    split_ifs with right
+    · exact right
+    · exact fits
 
 end NCA

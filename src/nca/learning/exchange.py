@@ -19,7 +19,13 @@ most was never met, one thing at a time (``least_met``).
 Rules that recur may be kept and tried at a new place before any is fitted there
 (``Kept``), so that what was learned at one place is not paid for again at the next.
 
-What a case, a place, a rule and a question are is the caller's.
+Where the ways of writing an answer are proposed for the case at hand instead of fitted
+(``Proposed``), what is learned is how much each way is believed: the ways that wrote the
+right value share one unit of credit a case (``NCA.shared_credit_is_one``), and that table
+of belief is taken from a peer place by place under the same check
+(``NCA.taken_by_place_right_on_held``; §82.9).
+
+What a case, a place, a rule, a way and a question are is the caller's.
 """
 
 from collections.abc import Callable, Hashable, Iterable, Mapping, Sequence
@@ -207,6 +213,91 @@ class ByParts(Generic[X, Y]):
         self.sent.setdefault(place, []).extend(case for case in cases if case not in known)
         self._refit()
         self._amend()
+
+
+Seen = Mapping[Hashable, float]
+Credit = Mapping[tuple[Hashable, Hashable], float]
+
+
+class Proposed(Generic[X]):
+    """Ways of writing an answer proposed for the case at hand, and how much each is believed (§82.9).
+
+    ``propose(place, met)`` gives the ways that may write the answer of ``met`` at ``place``,
+    each with the value it writes; ``first(way)`` is what a way is believed before any case.
+    A place may be anything hashable but ``None``, which stands for anywhere.
+    """
+
+    def __init__(self, propose: Callable[[Hashable, X], Iterable[tuple[Hashable, Hashable]]],
+                 first: Callable[[Hashable], float], weight: float = 3.0, rounds: int = 3) -> None:
+        self.propose, self.first, self.weight, self.rounds = propose, first, weight, rounds
+        self.cases: list[tuple[Hashable, X, Hashable]] = []
+        self.credit: dict[tuple[Hashable, Hashable], float] = {}
+        self.seen: dict[Hashable, float] = {}
+        self.given: tuple[dict[tuple[Hashable, Hashable], float], dict[Hashable, float]] = ({}, {})
+
+    def believed(self, place: Hashable, way: Hashable) -> float:
+        """The belief in a way at a place: its credit there, drawn towards its credit anywhere
+        while few cases were seen there, and that towards what it was believed at first."""
+        credit, seen = self.given
+        anywhere = ((self.credit.get((None, way), 0.0) + credit.get((None, way), 0.0) + self.weight * self.first(way))
+                    / (self.seen.get(None, 0.0) + seen.get(None, 0.0) + self.weight))
+        return ((self.credit.get((place, way), 0.0) + credit.get((place, way), 0.0) + self.weight * anywhere)
+                / (self.seen.get(place, 0.0) + seen.get(place, 0.0) + self.weight))
+
+    def learn(self, cases: Iterable[tuple[Hashable, X, Hashable]]) -> None:
+        """Add cases (a place, what was met, the right value) and share the credit of every
+        case held anew: one unit a case among the ways that wrote its value, each by its belief."""
+        self.cases += list(cases)
+        right = [(place, [way for way, written in self.propose(place, met) if written == value])
+                 for place, met, value in self.cases]
+        for _ in range(self.rounds):
+            credit: dict[tuple[Hashable, Hashable], float] = {}
+            seen: dict[Hashable, float] = {}
+            for place, ways in right:
+                held = [self.believed(place, way) for way in ways]
+                if not ways or sum(held) <= 0:
+                    continue
+                for way, belief in zip(ways, held, strict=True):
+                    for at in (place, None):
+                        credit[at, way] = credit.get((at, way), 0.0) + belief / sum(held)
+                for at in (place, None):
+                    seen[at] = seen.get(at, 0.0) + 1
+            self.credit, self.seen = credit, seen
+
+    def writes(self, place: Hashable, met: X) -> Hashable | None:
+        """The value with the most belief behind it among the ways proposed, or ``None`` where
+        none is proposed."""
+        behind: dict[Hashable, float] = {}
+        for way, written in self.propose(place, met):
+            behind[written] = behind.get(written, 0.0) + self.believed(place, way)
+        return max(behind, key=lambda written: (behind[written], repr(written))) if behind else None
+
+    def table(self) -> tuple[Seen, Credit]:
+        """What this learner believes, its own and what it was given, for a peer to take: the
+        cases seen at each place and anywhere, and the credit of each way there."""
+        credit, seen = dict(self.given[0]), dict(self.given[1])
+        for key, share in self.credit.items():
+            credit[key] = credit.get(key, 0.0) + share
+        for place, count in self.seen.items():
+            seen[place] = seen.get(place, 0.0) + count
+        return seen, credit
+
+    def take(self, seen: Seen, credit: Credit) -> tuple[Hashable, ...]:
+        """Take a peer's table place by place, anywhere first: a place's rows are left out if a
+        case held here that was written right would then be written wrong. Gives the places
+        left out. What is taken stays through later learning."""
+        refused: list[Hashable] = []
+        for place in sorted(seen, key=lambda one: (one is not None, repr(one))):
+            before = [self.writes(at, met) == value for at, met, value in self.cases]
+            kept = (dict(self.given[0]), dict(self.given[1]))
+            self.given[1][place] = self.given[1].get(place, 0.0) + seen[place]
+            for (at, way), share in credit.items():
+                if at == place:
+                    self.given[0][at, way] = self.given[0].get((at, way), 0.0) + share
+            if any(was and self.writes(at, met) != value for was, (at, met, value) in zip(before, self.cases, strict=True)):
+                self.given = kept
+                refused.append(place)
+        return tuple(refused)
 
 
 def exchange(learners: Sequence[ByParts[X, Y]], most: int = 2, rounds: int | None = None,

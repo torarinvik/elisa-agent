@@ -1,7 +1,7 @@
 from collections.abc import Callable, Hashable, Mapping, Sequence
 from itertools import product
 
-from nca.learning.exchange import ByParts, Kept, Part, exchange, least_met, tell_apart
+from nca.learning.exchange import ByParts, Kept, Part, Proposed, exchange, least_met, tell_apart
 
 Met = tuple[str, str]
 Cases = Sequence[tuple[Met, Hashable]]
@@ -168,3 +168,43 @@ def test_with_one_part_leading_at_each_place_fewer_cases_are_sent_and_all_answer
     _, sent_led = exchange(led, leading=True)
     assert sent_led < sent_each
     assert all(one.says(met) == world(met) for one in led for met in EVERY)
+
+
+WAYS: dict[str, Callable[[tuple[int, int]], int]] = {
+    "first": lambda met: met[0], "sum": lambda met: met[0] + met[1], "twice": lambda met: 2 * met[0],
+    "sum and one": lambda met: met[0] + met[1] + 1}
+
+
+def proposing() -> Proposed[tuple[int, int]]:
+    """A learner whose ways are four made-up ones over a pair of numbers, the plainer believed more at first."""
+    return Proposed(lambda place, met: [(name, way(met)) for name, way in WAYS.items()],
+                    lambda way: 0.4 if way in ("first", "twice") else 0.1)
+
+
+def test_the_ways_that_wrote_a_case_share_one_unit_of_credit() -> None:
+    learner = proposing()
+    learner.learn([("p", (2, 2), 4), ("p", (3, 5), 8), ("q", (4, 1), 4), ("q", (1, 1), 99)])
+    assert learner.seen == {"p": 2, "q": 1, None: 3}
+    for place in ("p", "q", None):
+        assert abs(sum(share for (at, _), share in learner.credit.items() if at == place) - learner.seen[place]) < 1e-9
+
+
+def test_which_of_the_ways_that_fit_is_meant_is_learned_from_cases() -> None:
+    learner = proposing()
+    assert learner.writes("p", (3, 5)) == 6
+    learner.learn([("p", (2, 2), 4), ("p", (3, 3), 6), ("p", (1, 4), 5)])
+    assert learner.writes("p", (3, 5)) == 8
+    assert learner.believed("p", "sum") > learner.believed("p", "twice")
+    assert learner.writes("somewhere new", (3, 5)) == 8
+
+
+def test_a_table_is_taken_place_by_place_and_a_place_that_breaks_a_held_case_is_left_out() -> None:
+    teacher, pupil = proposing(), proposing()
+    teacher.learn([("p", (1, 4), 5), ("p", (2, 7), 9), ("q", (1, 4), 6), ("q", (2, 7), 10)])
+    pupil.learn([("q", (3, 3), 6)])
+    assert pupil.writes("q", (3, 3)) == 6 and pupil.writes("p", (3, 5)) != 8
+    assert pupil.take(*teacher.table()) == ("q",)
+    assert pupil.writes("q", (3, 3)) == 6 and pupil.writes("p", (3, 5)) == 8
+    pupil.learn([("r", (5, 5), 5)])
+    assert pupil.writes("p", (3, 5)) == 8
+    assert proposing().take(*teacher.table()) == ()
