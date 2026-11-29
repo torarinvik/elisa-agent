@@ -493,3 +493,67 @@ outcome recurs, where credit shared across readings gave a first lean. And a con
 caller's: a table counted under a reading is one table for every kind of case the reading is
 proposed in, so a reading whose outcomes say one thing in one kind of case and another in the
 next should be given a context that tells them apart.
+
+## 82.22 An expert's belief shared among its answers
+
+In 82.9 a way is believed by the product of its parts' beliefs, and the ways proposed in a
+case were summed as they stand. But the ways of a case are not each a rival of every other.
+Some of a way's parts say who answers (a reading of what was met: its leading parts), the
+others say what that reader answers. The ways with the same leading parts are one
+**expert**: one reader, written once for each answer it does not rule out. Summed as they
+stand, an expert written into the ways of every answer is among the right ways of every
+case, whatever the answer; where credit is shared by belief (82.9) it takes its share each
+time, and comes to be believed for telling nothing. And the answers it is written for are
+together believed several times what it is.
+
+So an expert `e` is believed by the product `b(e)` of its leading parts' beliefs, and has
+that much to give, however many ways it is written into. It gives it to its ways in
+proportion to their other parts. Within the expert, a part held by the ways of `k`
+different answers gives each of those ways `b / k` of its belief; a way's weight is the
+product of those shares, and the way is believed by its share of the expert:
+
+    s(w) = Π b(p) / k(p),   over the parts p of w that do not lead,
+    g(w) = b(e) s(w) / Σ s(w'),   the sum over the ways w' of e.
+
+The belief behind an answer is the sum of `g` over the ways giving it: a mixture, each
+expert weighing in with its belief and its own shares of the answers. The same beliefs are
+used wherever the ways of a case are weighed: in sharing its credit, in what a held part
+foretold (82.18), and in answering. Which parts lead is the caller's to say. Where it says
+nothing every part leads: an expert is then one way, and all that is shared is a way
+offered for several answers.
+
+**Proposition 82.22.** (i) The ways of an expert are together believed its belief,
+whatever their number. (ii) An expert with `m` ways of one weight for each of `k` answers
+gives every answer `b / k`, whatever `m`: offered for every answer alike it favours none,
+and by number it gains nothing. (iii) Within an expert where every answer has one way, and
+the way of one answer holds a part of belief `c` while the ways of the other answers hold
+together a part of belief `1 - c`, the expert's share on the one answer is `c`: the part's
+belief is the chance that the answer holding it is right, which is what its share of the
+credit (82.15) counts. (iv) Of two experts equally believed, one giving the right answer
+the share `u` of its belief and the other the share `v`, the first takes `u / (u + v)` of
+the case's credit: an expert offered for both of two answers alike takes a third where one
+that gave the right answer alone takes two thirds.
+
+By (iii) the shares of 82.15 need no other mending: a mark that one answer in five carries
+and that is the right answer's twice in five is believed 2/5 against 3/5 for its absence,
+and within an expert, 2/5 against 3/20 for each answer without it. By (iv) and 82.9 an
+expert that tells is believed more with every case over one that is offered for every
+answer; counting how many ways hold a part gives neither: counted by ways, experts that
+agree are charged for agreeing, and counted by answers, a part that says nothing is still
+credited once for every expert it is written with.
+
+Summing the unnormed products of the ways is the fault known as label bias in models
+normalised one step at a time (Bottou 1991; Lafferty, McCallum and Pereira 2001): what is
+offered more ways on is believed more, whatever it says. The mending here is the mixture
+of experts (Jacobs, Jordan, Nowlan and Hinton 1991): each expert a distribution over the
+answers, weighed by its belief, and credited by what it gave the answer that came. An
+expert that gives no answer in a case is, as a predictor that specialises and is asleep
+(Freund, Schapire, Singer and Warmuth 1997), neither paid nor charged.
+
+What is not mended: a part's pieces (82.15) are still credited by the credit of the parts
+made of them, so a piece shared by many parts starts each of them ahead by their number.
+A part that does not lead is believed by one share in every expert (82.15), so what the
+other parts of one expert were found to be worth is believed of the next: that is how a
+new expert starts ahead, and it is wrong where two experts use one such part differently.
+To weigh a case anew the ways of every expert that held a right way are kept, the wrong
+ones too: as many times the right ways as answers are offered.

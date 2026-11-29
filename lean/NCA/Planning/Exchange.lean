@@ -2,6 +2,8 @@ import Mathlib.Data.Finset.Card
 import Mathlib.Data.Finset.Image
 import Mathlib.Tactic.Linarith
 import Mathlib.Tactic.Positivity
+import Mathlib.Tactic.FieldSimp
+import Mathlib.Tactic.Ring
 import Mathlib.Data.Rat.Defs
 import Mathlib.Algebra.Order.Field.Basic
 import Mathlib.Algebra.Order.Archimedean.Basic
@@ -339,5 +341,40 @@ is unchanged when the beliefs of all ways of that context are multiplied by one 
 theorem counted_under_context_free_of_belief (factor given among : ℚ) (pos : 0 < factor) :
     (factor * given) / (factor * among) = given / among :=
   mul_div_mul_left given among (ne_of_gt pos)
+
+/-- **Proposition 82.22 (the ways of an expert share its belief).** An expert believed `belief` gives each of its
+ways the share of that way's weight in the weights of all its ways: together they are believed `belief`,
+whatever their number. -/
+theorem expert_shares_sum_to_its_belief {ι : Type*} (ways : Finset ι) (weight : ι → ℚ) (belief : ℚ)
+    (some : ∑ way ∈ ways, weight way ≠ 0) :
+    ∑ way ∈ ways, belief * (weight way / ∑ other ∈ ways, weight other) = belief := by
+  rw [← Finset.mul_sum, ← Finset.sum_div, div_self some, mul_one]
+
+/-- **Proposition 82.22 (offered for every answer alike, an expert favours none).** An expert with `each` ways
+of weight `weight` for every one of `answers` answers gives every answer `belief / answers`, whatever `each`. -/
+theorem offered_for_every_answer_favours_none (belief weight each answers : ℚ) (heavy : 0 < weight)
+    (some : 0 < each) (several : 0 < answers) :
+    belief * (each * weight / (answers * (each * weight))) = belief / answers := by
+  have first : weight ≠ 0 := ne_of_gt heavy
+  have second : each ≠ 0 := ne_of_gt some
+  have third : answers ≠ 0 := ne_of_gt several
+  field_simp
+
+/-- **Proposition 82.22 (an expert is credited by the share it gave the right answer).** Of two experts equally
+believed, one giving the right answer the share `first` of its belief and the other the share `second`, the
+first takes `first / (first + second)` of the credit: one offered for both of two answers alike takes a third
+where one that gave the right answer alone takes two thirds. -/
+theorem expert_credited_by_share_on_the_answer (belief first second : ℚ) (believed : 0 < belief) :
+    belief * first / (belief * first + belief * second) = first / (first + second) := by
+  rw [← mul_add, mul_div_mul_left _ _ (ne_of_gt believed)]
+
+/-- **Proposition 82.22 (a lone part's belief is its chance).** Where every answer has one way of an expert, one
+answer's way holds a part of belief `belief` and the ways of the `others` other answers hold together a part of
+belief `1 - belief`, the expert's share on the one answer is `belief`. -/
+theorem lone_part_belief_is_its_chance (belief others : ℚ) (some : 0 < others) :
+    belief / (belief + others * ((1 - belief) / others)) = belief := by
+  rw [← mul_div_assoc, mul_div_cancel_left₀ (1 - belief) (ne_of_gt some)]
+  have whole : belief + (1 - belief) = 1 := by ring
+  rw [whole, div_one]
 
 end NCA

@@ -165,3 +165,46 @@ def test_a_part_under_a_context_is_counted_whatever_the_belief_in_what_it_stands
     for name in ("left", "right"):
         assert abs(sum(count for context, count in learner.context.items() if context[0] == name) - 30) < 1e-9
     assert sum(learner.says(met) == value for met, value in kind(100, 21, "one", 0)) >= 95
+
+
+def test_an_expert_offered_for_every_answer_favours_none_and_gains_less_than_one_that_tells() -> None:
+    def offered(met: tuple[int, int]) -> list[tuple[Way, int]]:
+        """Six readings whose echo says nothing give either answer; one reading's echo agrees with one answer."""
+        told, _ = met
+        ways: list[tuple[Way, int]] = [((("echo", "says nothing"), ("reading", n)), answer) for n in range(6) for answer in (0, 1)]
+        return [*ways, ((("echo", "agrees"), ("reading", "one")), told), ((("echo", "disagrees"), ("reading", "one")), 1 - told)]
+
+    rng = Random(0)
+    learner: Signed[tuple[int, int]] = Signed(offered, lambda met: ("asked",), hold=5.0, lead=lambda part: part[0] == "reading")
+    cases = [((told, n), told) for n, told in enumerate(rng.randrange(2) for _ in range(30))]
+    proposed = offered(cases[0][0])
+    experts, places = learner.gathered(proposed)
+    assert len(experts) == 7 and experts[0] == ((("reading", 0),), [((("echo", "says nothing"), 2),)] * 2)
+    table = {part: 0.5 for way, _ in proposed for part in way}
+    behind = learner.weighed(experts, places, table)
+    assert behind[0] == behind[1] == 0.25 and sum(behind) == 3.5
+    learner.learn(cases)
+    assert learner.share(("reading", "one")) > 3 * learner.share(("reading", 0))
+    assert learner.share(("echo", "agrees")) > 5 * learner.share(("echo", "disagrees"))
+    assert learner.says((1, 99)) == 1 and learner.says((0, 98)) == 0
+
+
+def test_a_way_offered_for_two_answers_gives_each_half_and_agreeing_experts_all_count() -> None:
+    def offered(met: tuple[int, int]) -> list[tuple[Way, int | None]]:
+        """Two readings give either answer, a third the first answer only, a fourth nothing; twenty more
+        give the answer told."""
+        told, _ = met
+        ways: list[tuple[Way, int | None]] = [((("reading", n),), answer) for n in range(2) for answer in (0, 1)]
+        ways += [((("reading", "more"),), 0), ((("reading", "cannot hold"),), None)]
+        return [*ways, *(((("reading", ("for", n)),), told) for n in range(20))]
+
+    learner: Signed[tuple[int, int]] = Signed(offered, lambda met: ("asked",), hold=5.0)
+    proposed = offered((1, 0))
+    experts, places = learner.gathered(proposed)
+    assert places[:6] == [(0, 0), (0, 1), (1, 0), (1, 1), (2, 0), None] and len(experts) == 23
+    behind = learner.weighed(experts, places, {part: 0.5 for way, _ in proposed for part in way})
+    assert behind[:6] == [0.25, 0.25, 0.25, 0.25, 0.5, 0.0] and sum(behind[6:]) == 10.0
+    assert learner.says((1, 0)) == 1 and learner.says((0, 1)) == 0
+    learner.learn([((told, n), told) for n, told in enumerate([0, 1, 1, 0, 1, 0])])
+    assert learner.share(("reading", ("for", 0))) > 1.5 * learner.share(("reading", 0))
+    assert learner.says((1, 99)) == 1 and learner.says((0, 98)) == 0
