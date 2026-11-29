@@ -302,3 +302,50 @@ The shares of a slot's parts are what a fitted grammar gives its productions, co
 Under 82.9 alone the parts change little: a way never credited stands at `W g / (P + W)` beside
 ways credited by name, and with cases counted in place of places that is nothing. With 82.14 the
 trust fitted is large where names pass little, and then the parts are what speaks.
+
+## 82.16 Parts believed by the signs of the case
+
+In 82.15 a part has one share, the same in every case. But a case shows signs (the words of a
+question, the marks of a figure), and a part that is right goes with some of them. Let a way be
+a tuple of parts, one or more to a slot, and keep, for every sign, the credit each part earned in
+the cases showing it. With credit `c` for a part, `c_s` of it in cases showing sign `s`, and the
+sign shown in a share `o` of all cases, the sign's factor for the part is
+
+    factor = (c_s + h o) / ((c + h) o),
+
+the chance of the sign given the part over its chance at all, both drawn towards each other by a
+hold `h`. A part's belief in a case is its share times the factors of the signs shown, and the
+beliefs of a slot's parts are divided by their sum, with room left for a part not yet seen.
+
+**Proposition 82.16 (a sign apart leaves belief as it was; one that goes with a part raises
+it).** If a part's credit lies in the cases showing a sign in the same share as all cases do,
+`c_s = c o`, the factor is one. The factor is over one exactly when `c_s > c o`.
+
+No sign is given a meaning. A sign comes to stand with a part by the cases in which ways holding
+the part gave the answer, so what is learned is which ways of answering go with which signs.
+A whole way must be among the parts, as a way is at a place in 82.9: where it is only the bag of
+its pieces, the many ways that give one case's answer by chance are never told apart, the known
+trouble of programs learned from answers alone (Pasupat and Liang 2016; Guu et al. 2017). Such a
+part starts from its pieces' shares (82.15), so that of the ways reaching an answer the one made
+of what was right before is believed first.
+
+## 82.17 A sign counts by what it decides
+
+Multiplying the factors of every sign shown counts each as if it stood alone. A case shows many
+signs that settle nothing in a slot, and each leans a little, by chance, towards parts that
+happened to be right beside it; together they outweigh the one sign that settles the slot. So
+within a slot a sign's factor is raised to a power `w` between nought and one, how much the sign
+decides there: with `H` the spread (entropy) of the slot's parts over the cases showing the
+sign, `H*` the greatest spread there could be, and `t` the credit in those cases,
+
+    w = (1 - H / H*) · t / (t + h).
+
+**Proposition 82.17 (what decides nothing counts for nothing).** `w` lies between nought and
+one. A sign under which the slot is as open as it can be has `w = 0` and leaves every belief of
+the slot as it was; a sign under which one part holds all has `w = t / (t + h)`, which rises
+towards one with the cases.
+
+Which signs to look at, and which to look past, is thereby learned slot by slot from the cases
+and their answers. The power is a rule of thumb for signs that are not independent, not a
+derivation; with few cases every sign has a small `w` and the learner is slower than one that
+counts all signs, which it overtakes as cases come.

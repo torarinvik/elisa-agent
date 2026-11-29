@@ -241,4 +241,35 @@ theorem part_share_floor (credit slot hold start : ℚ) (some : 0 ≤ credit) (m
   rw [mul_div_assoc']
   exact div_le_div_of_nonneg_right (by nlinarith) (by linarith)
 
+/-- **Proposition 82.16 (a sign apart leaves belief as it was).** A part whose credit lies in the cases
+showing a sign in the same share as all cases do has that sign's factor at one. -/
+theorem sign_apart_leaves_belief (credit often hold : ℚ) (some : 0 < credit + hold) (shown : 0 < often) :
+    (credit * often + hold * often) / ((credit + hold) * often) = 1 := by
+  rw [← add_mul, div_self (ne_of_gt (mul_pos some shown))]
+
+/-- **Proposition 82.16, second half (a sign that goes with a part raises it).** The factor is over one exactly
+when the part's credit in the cases showing the sign is over its share of them. -/
+theorem sign_with_part_raises_belief (credit with_sign often hold : ℚ) (some : 0 < credit + hold)
+    (shown : 0 < often) :
+    1 < (with_sign + hold * often) / ((credit + hold) * often) ↔ credit * often < with_sign := by
+  rw [lt_div_iff₀ (mul_pos some shown)]
+  constructor <;> intro held <;> nlinarith
+
+/-- **Proposition 82.17 (what decides nothing counts for nothing).** How much a sign decides lies between
+nought and one. -/
+theorem sign_weight_bounded (spread credit hold : ℚ) (low : 0 ≤ spread) (high : spread ≤ 1) (some : 0 ≤ credit)
+    (pos : 0 < hold) :
+    0 ≤ (1 - spread) * (credit / (credit + hold)) ∧ (1 - spread) * (credit / (credit + hold)) ≤ 1 := by
+  have share : 0 ≤ credit / (credit + hold) := div_nonneg some (by linarith)
+  have under : credit / (credit + hold) ≤ 1 := (div_le_one (by linarith)).mpr (by linarith)
+  constructor
+  · exact mul_nonneg (by linarith) share
+  · nlinarith
+
+/-- **Proposition 82.17, second half.** A sign under which the slot is as open as it can be decides nothing,
+and a factor raised to nothing leaves belief as it was. -/
+theorem sign_that_decides_nothing_counts_nothing (credit hold belief factor : ℚ) :
+    (1 - 1) * (credit / (credit + hold)) = 0 ∧ belief * factor ^ 0 = belief := by
+  constructor <;> simp
+
 end NCA
