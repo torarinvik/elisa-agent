@@ -310,13 +310,18 @@ class Proposed(Generic[X]):
         """Take a peer's table place by place, anywhere first. A place's rows are left out if,
         standing alone, they write right fewer of the cases held at that place than the first
         guess does (§82.13), or if a case held here that was written right would then be
-        written wrong. Gives the places left out. What is taken stays through later learning."""
+        written wrong. If more of the places with cases held failed standing alone than stood,
+        nothing of the table is taken. Gives the places left out. What is taken stays through
+        later learning."""
         refused: list[Hashable] = []
+        before_all, judged, failed = (dict(self.given[0]), dict(self.given[1])), 0, 0
         for place in sorted(seen, key=lambda one: (one is not None, repr(one))):
             rows = {key: share for key, share in credit.items() if key[0] == place}
             held = [case for case in self.cases if place is None or place == case[0] or place in self.wider(case[0])]
+            judged += bool(held)
             if self._alone(rows, {place: seen[place]}, held) < self._alone({}, {}, held):
                 refused.append(place)
+                failed += 1
                 continue
             before = [self.writes(at, met) == value for at, met, value in self.cases]
             kept = (dict(self.given[0]), dict(self.given[1]))
@@ -327,6 +332,9 @@ class Proposed(Generic[X]):
             if any(was and self.writes(at, met) != value for was, (at, met, value) in zip(before, self.cases, strict=True)):
                 self.given = kept
                 refused.append(place)
+        if 2 * failed > judged:
+            self.given = before_all
+            return tuple(sorted(seen, key=lambda one: (one is not None, repr(one))))
         return tuple(refused)
 
 

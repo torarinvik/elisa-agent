@@ -246,3 +246,19 @@ def test_rows_that_alone_write_a_held_case_wrong_are_left_out_whatever_the_recei
     assert pupil.take({"p": 50.0}, {("p", "first"): 50.0}) == ("p",)
     assert pupil.writes("p", (2, 5)) == 7
     assert pupil.take({"r": 50.0}, {("r", "first"): 50.0}) == ()
+
+
+def test_nothing_is_taken_of_a_table_that_fails_at_more_judged_places_than_it_stands_at() -> None:
+    def pupil() -> Proposed[tuple[int, int]]:
+        learner = proposing()
+        learner.learn([(place, met, met[0] + met[1]) for place in ("p", "q", "r") for met in ((1, 4), (2, 7), (3, 3))])
+        return learner
+
+    mostly_wrong = ({"p": 50.0, "q": 50.0, "r": 50.0, "s": 50.0},
+                    {("p", "first"): 50.0, ("q", "first"): 50.0, ("r", "sum"): 50.0, ("s", "first"): 50.0})
+    assert set(pupil().take(*mostly_wrong)) == {"p", "q", "r", "s"}
+    mostly_right = ({"p": 50.0, "q": 50.0, "r": 50.0, "s": 50.0},
+                    {("p", "first"): 50.0, ("q", "sum"): 50.0, ("r", "sum"): 50.0, ("s", "sum"): 50.0})
+    taker = pupil()
+    assert taker.take(*mostly_right) == ("p",)
+    assert taker.writes("s", (2, 5)) == 7

@@ -177,4 +177,12 @@ theorem taken_alone_no_worse {R : Type*} (right : R → ℕ) (first : ℕ) (offe
   intro rows taken
   exact of_decide_eq_true (List.mem_filter.mp taken).2
 
+/-- **82.13, the record within a table.** With a chance under a half that an honest table's rows fail at a
+place and over a half that a wrong table's do, the expected failures of the two among the places judged lie on
+opposite sides of half of them. -/
+theorem record_within_table_separates (places honest wrong : ℚ) (some : 0 < places)
+    (low : honest < 1 / 2) (high : 1 / 2 < wrong) :
+    honest * places < places / 2 ∧ places / 2 < wrong * places := by
+  constructor <;> nlinarith
+
 end NCA

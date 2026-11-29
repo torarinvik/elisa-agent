@@ -234,3 +234,10 @@ right as the first guess does, and are then taken: the fewer the cases, the more
 place where the receiver holds no case there is nothing to judge rows by (82.5). In both, how a
 peer's rows fared at the places where they failed outright (its record, 82.8) is what is left to
 go by.
+
+**The record within a table.** Suppose the rows of an honest table fail the judging at a place
+with chance `a < 1/2`, and those of a wrong table with chance `b > 1/2`. Then of `n` places judged
+the honest table is expected to fail at fewer than `n / 2` and the wrong one at more
+(`a n < n / 2 < b n`), so the receiver takes nothing of a table that failed at more of the judged
+places than it stood at, the places that stood included. A table wrong at few places passes this,
+and is guarded only place by place.
