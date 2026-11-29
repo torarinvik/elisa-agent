@@ -240,4 +240,6 @@ with chance `a < 1/2`, and those of a wrong table with chance `b > 1/2`. Then of
 the honest table is expected to fail at fewer than `n / 2` and the wrong one at more
 (`a n < n / 2 < b n`), so the receiver takes nothing of a table that failed at more of the judged
 places than it stood at, the places that stood included. A table wrong at few places passes this,
-and is guarded only place by place.
+and is guarded only place by place. With places within places (82.12) one case is judged at every
+place of its chain, and one case is no record: the failures must rest on at least two different
+cases.

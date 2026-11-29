@@ -262,3 +262,16 @@ def test_nothing_is_taken_of_a_table_that_fails_at_more_judged_places_than_it_st
     taker = pupil()
     assert taker.take(*mostly_right) == ("p",)
     assert taker.writes("s", (2, 5)) == 7
+
+
+def test_one_case_failing_at_every_place_of_its_chain_is_no_record_against_a_table() -> None:
+    def wider(place: tuple[str, ...]) -> list[tuple[str, ...]]:
+        return [place[:1]] if len(place) > 1 else []
+
+    pupil = Proposed(lambda place, met: [(name, way(met)) for name, way in WAYS.items()],
+                     lambda way: 0.4 if way in ("first", "twice") else 0.1, wider=wider)
+    pupil.learn([(("a", "x"), (3, 3), 6)])
+    table = ({("a", "x"): 50.0, ("a",): 50.0, ("b",): 50.0},
+             {(("a", "x"), "first"): 50.0, (("a",), "first"): 50.0, (("b",), "sum"): 50.0})
+    assert set(pupil.take(*table)) == {("a", "x"), ("a",)}
+    assert pupil.writes(("b",), (2, 5)) == 7
