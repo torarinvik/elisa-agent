@@ -389,15 +389,47 @@ after any number of cases.
 The product is the likelihood a reading gives the answers when its table is learned along the
 way, the evidence for a model with a Dirichlet start (the prequential reading of Dawid 1984;
 Bayesian choice among models, MacKay 1992), and the wholes compared are programs with their
-own tables, as in learning programs from answers alone (Liang, Jordan and Klein 2010). Three
-choices are this chapter's. Pieces (82.15) are credited case by case by the belief in the
-reading, so a part under a reading little believed credits little. A kind starts from the
-credit of the other kinds and never from its own cases, as a group is left out in 82.14: its
-own cases already speak through the product, and counted twice they would make a start out of
-what is to be foretold. And the hold is not given: of several, the one under which the answers
-met were likeliest is kept, in the manner of 82.14. A learner with one kind and no pieces
-then keeps a small hold, and one whose earlier kinds foretell the new one keeps a larger.
+own tables, as in learning programs from answers alone (Liang, Jordan and Klein 2010). A reading
+is compared only with readings proposed for the same case: a case in which a reading was not
+proposed says nothing of it.
 
-What is still given: which cases are of one kind. A reading is compared only with readings
-proposed for the same case; readings covering different cases of a kind are not weighed
-against each other.
+## 82.19 A sign that holds a part, and a hold judged by beliefs it has not shaped
+
+A kind of case needs no name: what its cases share is a sign (82.16), and 82.18 is then a
+second thing a sign may do in a slot. Either it leans, as in 82.16 and 82.17, or it holds one
+part of the slot in every case showing it. For a slot, a sign `s` and a part `k`, let `L_i(k)`
+be the chance of case `i`'s answer by the ways holding `k`, the other slots as believed, and
+`π` the slot's shares. Then
+
+    E_s(k) = π(k) · Π_i L_i(k) / Σ_j π(j) L_i(j),        E_s = Σ_k E_s(k),
+
+the product over the cases showing `s` in which `k` was proposed; where `k` was proposed and no
+way holding it gave the answer the term is a small `ε`. With a chance `ρ` beforehand that a
+sign holds, the chance that `s` holds is `c = ρ E_s / (1 - ρ + ρ E_s)`, and the sign's factor
+for `k` is
+
+    (1 - c) · (the factor of 82.16 raised as in 82.17) + c · E_s(k) / (π(k) E_s).
+
+**Proposition 82.19 (a factor between leaning and holding; evidence moves the chance).** The
+factor lies between the leaning factor and the held one, is the leaning factor at `c = 0`, and
+`c > ρ` exactly when `E_s > 1`: a sign is taken to hold when its cases are better foretold by
+one part than by the slot's shares.
+
+A whole reading with a table of its own (82.18) is a way of two parts, the second naming the
+first; the sign shared by a kind's cases then holds the reading, and the reading's lead from
+another kind is overcome as in 82.18 (ii).
+
+A hold must not be judged by beliefs it has shaped. Let a sign used by two kinds of case be
+held to the part of the kind met more. In the other kind the hold leaves the right ways
+nothing; if credit is shared under it, the credit goes to ways that give the answer by chance,
+and those, now believed, raise `L_i` of the held part, so the cases that should end the hold
+support it. So credit (82.9) is shared with every sign leaning only; holds are judged with the
+other slots' holds in place and each case's own term left out, and are used to answer. A case
+whose right ways are all ruled out by a hold is then the strongest case against it, where a
+table shaped by the hold would pass it over. Judging holds with no hold in place at all is not
+enough either: where the added credit is itself what is stuck (the lead of 82.18 (iv)), only
+the holds of the other slots tell the readings apart.
+
+Given still: `ρ`, the hold and the number of rounds. A sign that holds its part in most cases
+but not all is taken to lean; on a wording never met, a slot whose holding sign is absent is
+left to the leaning ones.

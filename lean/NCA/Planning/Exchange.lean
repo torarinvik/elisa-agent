@@ -304,4 +304,23 @@ theorem added_credit_keeps_lead (credit slot hold start lesser : ℚ) (some : 0 
     (credit + hold * lesser) / (slot + hold) < (credit + hold * start) / (slot + hold) :=
   div_lt_div_of_pos_right (by nlinarith) some
 
+/-- **Proposition 82.19 (a factor between leaning and holding).** A sign's factor, mixed by the chance that
+it holds a part, lies between the factor of a sign that leans and that of one that holds. -/
+theorem sign_factor_between (chance leans held : ℚ) (low : 0 ≤ chance) (high : chance ≤ 1) (order : leans ≤ held) :
+    leans ≤ (1 - chance) * leans + chance * held ∧ (1 - chance) * leans + chance * held ≤ held := by
+  constructor <;> nlinarith
+
+/-- **Proposition 82.19, second part.** A sign that surely holds nothing only leans. -/
+theorem sign_holding_nothing_leans (leans held : ℚ) : (1 - 0) * leans + 0 * held = leans := by simp
+
+/-- **Proposition 82.19, third part (evidence moves the chance).** The chance that a sign holds a part is
+over what it was beforehand exactly when its cases are better foretold by one part than by the shares. -/
+theorem hold_chance_rises_with_evidence (prior evidence : ℚ) (low : 0 < prior) (high : prior < 1)
+    (pos : 0 < evidence) :
+    prior < prior * evidence / ((1 - prior) + prior * evidence) ↔ 1 < evidence := by
+  have under : 0 < (1 - prior) + prior * evidence := by nlinarith [mul_pos low pos]
+  have room : 0 < prior * (1 - prior) := mul_pos low (by linarith)
+  rw [lt_div_iff₀ under]
+  constructor <;> intro more <;> nlinarith
+
 end NCA

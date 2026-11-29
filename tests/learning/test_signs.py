@@ -75,3 +75,57 @@ def test_where_nothing_is_proposed_nothing_is_said() -> None:
     learner: Signed[Met] = Signed(lambda met: [], signs)
     assert learner.learn(cases(3, 5)) == 0
     assert learner.says((("dax",), 1, 2)) is None
+
+
+def test_a_sign_that_holds_one_part_is_taken_at_its_word_after_a_few_cases() -> None:
+    learner: Signed[Met] = Signed(propose, signs)
+    learner.learn(cases(15, 6))
+    assert sum(learner.says(met) == value for met, value in cases(100, 7)) >= 95
+    assert learner.factor(("join", "less"), "wug") > 2.5
+    assert learner.factor(("join", "plus"), "wug") < 0.01
+    assert abs(learner.factor(("join", "plus"), "the") - 1) < 0.05
+
+
+def test_a_sign_used_with_two_parts_holds_neither_and_rules_neither_out() -> None:
+    def shared(count: int, seed: int) -> list[tuple[Met, int]]:
+        rng, out = Random(seed), []
+        for _ in range(count):
+            name, words = rng.choice((("plus", ("mip", "dax")), ("times", ("mip", "blick")), ("less", ("wug",))))
+            a, b = rng.randrange(2, 30), rng.randrange(2, 30)
+            out.append((((*words, "fep"), a, b), {"plus": a + b, "less": a - b, "times": a * b}[name]))
+        return out
+
+    learner: Signed[Met] = Signed(propose, signs)
+    learner.learn(shared(60, 8))
+    assert sum(learner.says(met) == value for met, value in shared(100, 9)) >= 95
+    assert learner.factor(("join", "plus"), "mip") > 0.5 and learner.factor(("join", "times"), "mip") > 0.5
+
+
+Shown = tuple[str, int, int]
+
+
+def readings(met: Shown) -> list[tuple[Way, str]]:
+    """Two readings, each taking one of two numbers; under a reading the number's remainder may say any letter."""
+    return [((("reads", name), ("says", (name, number % 3, letter))), letter)
+            for name, number in (("left", met[1]), ("right", met[2])) for letter in "pqr"]
+
+
+def pieces(part: Part) -> tuple[Hashable, ...]:
+    return (("ties", *part[1][1:]),) if part[0] == "says" and isinstance(part[1], tuple) else ()
+
+
+def kind(count: int, seed: int, name: str, side: int) -> list[tuple[Shown, str]]:
+    rng, out = Random(seed), []
+    for _ in range(count):
+        met = (name, rng.randrange(30), rng.randrange(30))
+        out.append((met, "pqr"[met[1 + side] % 3]))
+    return out
+
+
+def test_a_kind_of_case_is_a_sign_and_what_one_kind_taught_does_not_keep_another_from_being_learned() -> None:
+    learner: Signed[Shown] = Signed(readings, lambda met: (met[0],), made=pieces)
+    learner.learn(kind(40, 10, "one", 0))
+    assert sum(learner.says(met) == value for met, value in kind(100, 11, "one", 0)) >= 95
+    learner.learn(kind(12, 12, "two", 1))
+    assert sum(learner.says(met) == value for met, value in kind(100, 13, "two", 1)) >= 95
+    assert sum(learner.says(met) == value for met, value in kind(100, 14, "one", 0)) >= 95
