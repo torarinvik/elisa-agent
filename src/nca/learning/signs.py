@@ -47,15 +47,18 @@ class Signed(Generic[X]):
     ``sample`` cases. ``rounds`` is how often credit is shared anew. ``prior`` is the chance,
     before any case, that a sign holds one part of a slot, or ``None`` for the share of signs
     found to hold one. ``unseen`` is what a part is left with by a case
-    in which it was proposed and failed.
+    in which it was proposed and failed. ``under(part)`` may name a context a part is counted
+    under: its belief is then its count among the right ways of that context over the
+    context's count, whatever the belief in them (§82.21), and no sign bears on it.
     """
 
     def __init__(self, propose: Callable[[X], Iterable[tuple[Way, Hashable]]], signs: Callable[[X], Iterable[Hashable]],
                  made: Callable[[Part], Iterable[Hashable]] | None = None,
                  first: Callable[[Hashable], float] = lambda piece: 0.5,
                  hold: float | Iterable[float] = (1.0, 2.0, 4.0, 8.0, 16.0), rounds: int = 8,
-                 unseen: float = 1e-6, prior: float | None = 0.5, sample: int = 120) -> None:
-        self.propose, self.signs, self.made, self.first = propose, signs, made, first
+                 unseen: float = 1e-6, prior: float | None = 0.5, sample: int = 120,
+                 under: Callable[[Part], Hashable | None] | None = None) -> None:
+        self.propose, self.signs, self.made, self.first, self.under = propose, signs, made, first, under
         self.holds = (float(hold),) if isinstance(hold, (int, float)) else tuple(hold)
         self.hold, self.rounds = self.holds[len(self.holds) // 2], rounds
         self.unseen, self.given, self.sample, self.chosen = unseen, prior, sample, 0
@@ -73,6 +76,9 @@ class Signed(Generic[X]):
         self.gave: dict[tuple[Part, Hashable], int] = defaultdict(int)
         self.logs: dict[tuple[Hashable, Hashable], dict[Part, float]] = defaultdict(dict)
         self.own: list[dict[Part, float]] = []
+        self.counted: dict[Part, float] = defaultdict(float)
+        self.context: dict[Hashable, float] = defaultdict(float)
+        self.within: list[dict[Part, float]] = []
         self._known: dict[Part, Part] = {}
         self._started: dict[Part, float] = {}
         self._decides: dict[tuple[Hashable, Hashable], float] = {}
@@ -182,7 +188,7 @@ class Signed(Generic[X]):
         return out
 
     def beliefs(self, parts: Iterable[Part], shown: Iterable[Hashable], own: dict[Part, float] | None = None,
-                holding: bool = True) -> dict[Part, float]:
+                holding: bool = True, within: dict[Part, float] | None = None) -> dict[Part, float]:
         """The belief in each of the parts in a case showing these signs, not made to sum to
         one. ``own`` is what the case itself said for its parts, to be left out; without
         ``holding`` signs only lean."""
@@ -198,6 +204,11 @@ class Signed(Generic[X]):
             leave = (own, less)
         out = {}
         for part in parts:
+            context = None if self.under is None else self.under(part)
+            if context is not None:
+                mine = 0.0 if within is None else within.get(part, 0.0)
+                out[part] = (self.counted[part] - mine + self.hold * self.start(part)) / (self.context[context] - mine + self.hold)
+                continue
             belief = self.share(part)
             for sign in shown:
                 belief *= self.factor(part, sign, leave) if holding else self.leans(part, sign)
@@ -247,13 +258,16 @@ class Signed(Generic[X]):
             self.sign[sign] += 1
         for part in {part for way in right for part in way}:
             self.kinds[part[0]].add(part)
-            for sign in signs:
-                self.gave[part, sign] += 1
+            if self.under is None or self.under(part) is None:
+                for sign in signs:
+                    self.gave[part, sign] += 1
         for part in offered:
-            for sign in signs:
-                self.offered[part, sign] += 1
+            if self.under is None or self.under(part) is None:
+                for sign in signs:
+                    self.offered[part, sign] += 1
         self.cases.append((signs, right))
         self.own.append({})
+        self.within.append({})
 
     def foretells(self, record: Record) -> float:
         """The log of the belief that lay on the ways giving a case's answer, the beliefs of
@@ -294,16 +308,20 @@ class Signed(Generic[X]):
         slot: dict[Hashable, float] = defaultdict(float)
         shown: dict[tuple[Part, Hashable], float] = defaultdict(float)
         logs: dict[tuple[Hashable, Hashable], dict[Part, float]] = defaultdict(dict)
+        counted: dict[Part, float] = defaultdict(float)
+        contexts: dict[Hashable, float] = defaultdict(float)
         own: list[dict[Part, float]] = []
-        for (signs, right), was in zip(self.cases, self.own, strict=True):
+        within: list[dict[Part, float]] = []
+        for (signs, right), was, inside in zip(self.cases, self.own, self.within, strict=True):
             parts = {one for way in right for one in way}
-            plain = self.beliefs(parts, signs, holding=False)
+            plain = self.beliefs(parts, signs, holding=False, within=inside)
             credit = [self.believed(way, plain) for way in right]
             whole = sum(credit)
             if whole <= 0:
                 own.append({})
+                within.append({})
                 continue
-            table = self.beliefs(parts, signs, was)
+            table = self.beliefs(parts, signs, was, within=inside)
             likely: dict[Part, float] = defaultdict(float)
             for way, given in zip(right, credit, strict=True):
                 for one in way:
@@ -316,15 +334,35 @@ class Signed(Generic[X]):
                         if other != one:
                             rest *= table[other]
                     likely[one] += rest
+            mine: dict[Part, float] = {}
+            if self.under is not None:
+                among: dict[Hashable, float] = defaultdict(float)
+                for way, given in zip(right, credit, strict=True):
+                    for one in way:
+                        context = self.under(one)
+                        if context is not None:
+                            among[context] += given
+                for way, given in zip(right, credit, strict=True):
+                    for one in way:
+                        context = self.under(one)
+                        if context is not None and among[context] > 0:
+                            mine[one] = mine.get(one, 0.0) + given / among[context]
+                for one, share in mine.items():
+                    counted[one] += share
+                    contexts[self.under(one)] += share
+            within.append(mine)
             under: dict[Hashable, float] = defaultdict(float)
             for one, chance in likely.items():
-                under[one[0]] += self.share(one) / self.room(one[0]) * chance
-            mine = {one: log(max(chance / under[one[0]], self.unseen)) for one, chance in likely.items() if under[one[0]] > 0}
-            own.append(mine)
-            for one, at in mine.items():
+                if one not in mine:
+                    under[one[0]] += self.share(one) / self.room(one[0]) * chance
+            said = {one: log(max(chance / under[one[0]], self.unseen)) for one, chance in likely.items()
+                    if one not in mine and under[one[0]] > 0}
+            own.append(said)
+            for one, at in said.items():
                 for seen in signs:
                     logs[one[0], seen][one] = logs[one[0], seen].get(one, 0.0) + at
         self.part, self.slot, self.shown, self.logs, self.own = part, slot, shown, logs, own
+        self.counted, self.context, self.within = counted, contexts, within
         self.piece, self.pieces = defaultdict(float), 0.0
         self._started, self._decides, self._room, self._held, self._factor = {}, {}, {}, {}, {}
         if self.made is not None:

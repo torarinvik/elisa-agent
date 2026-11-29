@@ -462,3 +462,34 @@ While few signs have been found to hold, a `ρ` so taken is low and delays the v
 would raise it; an even chance is the start to prefer with few cases. What is given still:
 the holds offered, the size of the sample, and the number of rounds, which bound the work; a
 learner with fewer cases than a handful keeps the middle hold.
+
+## 82.21 A part counted under its context
+
+In 82.18 a reading foretells by a table of its own, and 82.19 writes that table as parts of a
+second slot naming the reading. If those parts are credited as all parts are (82.9), by the
+share of the ways holding them, a reading's table is filled only as far as the reading is
+believed. Where one family of readings is many times the more numerous it takes the credit by
+number, its pieces then start each of its readings ahead (82.18 (iv)), and a true reading of
+the smaller family is left with an empty table: the evidence by which it would be found
+(82.19) is the belief in parts that are never credited.
+
+So a part may be counted under a context, named by the caller: for the parts of a table, the
+reading and the outcome it gave. In a case, with `g` the belief of a right way and `G` the
+sum of `g` over the right ways of the same context, the part's count grows by `g / G`, and its
+belief in a case is
+
+    (n - own + h s) / (N - own + h),
+
+`n` its count, `N` the context's, `own` what the case at hand added, `s` its start. No sign
+bears on such a part; the signs bear on what it stands under.
+
+**Proposition 82.21 (counted whatever the belief).** Multiply the beliefs of all ways of one
+context by any positive factor: the counts under that context do not change. So how well a
+reading foretold (82.18) does not hang on how much the reading was believed while it was
+counted, and a reading never believed has a full table when a hold comes to judge it.
+
+The price is at the very start: a table counted from nothing foretells little until an
+outcome recurs, where credit shared across readings gave a first lean. And a context is the
+caller's: a table counted under a reading is one table for every kind of case the reading is
+proposed in, so a reading whose outcomes say one thing in one kind of case and another in the
+next should be given a context that tells them apart.

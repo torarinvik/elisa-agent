@@ -334,4 +334,10 @@ theorem share_found_is_a_chance (found signs : ℚ) (some : 0 ≤ found) (most :
   · rw [div_lt_one pos]
     linarith
 
+/-- **Proposition 82.21 (counted whatever the belief).** A part's share among the right ways of its context
+is unchanged when the beliefs of all ways of that context are multiplied by one positive factor. -/
+theorem counted_under_context_free_of_belief (factor given among : ℚ) (pos : 0 < factor) :
+    (factor * given) / (factor * among) = given / among :=
+  mul_div_mul_left given among (ne_of_gt pos)
+
 end NCA

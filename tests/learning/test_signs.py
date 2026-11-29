@@ -153,3 +153,15 @@ def test_the_first_chance_that_a_sign_holds_is_the_share_found_to_hold_unless_gi
     given: Signed[Met] = Signed(propose, signs, hold=5.0)
     given.learn(cases(60, 18))
     assert given.prior == 0.5
+
+
+def test_a_part_under_a_context_is_counted_whatever_the_belief_in_what_it_stands_under() -> None:
+    def table(part: Part) -> Hashable | None:
+        return part[1][:2] if part[0] == "says" and isinstance(part[1], tuple) else None
+
+    learner: Signed[Shown] = Signed(readings, lambda met: (met[0],), made=pieces, under=table)
+    taught = kind(30, 20, "one", 0)
+    learner.learn(taught)
+    for name in ("left", "right"):
+        assert abs(sum(count for context, count in learner.context.items() if context[0] == name) - 30) < 1e-9
+    assert sum(learner.says(met) == value for met, value in kind(100, 21, "one", 0)) >= 95
