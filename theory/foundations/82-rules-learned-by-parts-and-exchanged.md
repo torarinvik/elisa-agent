@@ -576,3 +576,73 @@ by (v) is foretold nothing by it, yet takes its share of that expert's credit: w
 experts are more with one part of a slot than with another, the shares lean to it.
 To weigh a case anew the ways of every expert that held a right way are kept, the wrong
 ones too: as many times the right ways as answers are offered.
+
+## 82.23 Rounds kept while the cases are foretold better
+
+Credit is kept case by case and part by part: a part is among the right ways of a case
+whenever some way holding it gave the answer, whoever its companions were there, and
+nothing asks that they be the same companions in the next case. Yet the rounds of 82.9
+find a reading that holds across cases. Where every joining of the parts proposed is a
+way and the beliefs of a slot sum to one, sharing a case's credit among its right ways by
+their belief and believing each part by its share of the credit is the climbing of one
+quantity, the chance that readings drawn afresh for each case, part by part from the
+shares, give the cases' answers (Dempster, Laird and Rubin 1977). That chance is greatest,
+at one, where a reading right in every case holds all the belief. A part right only beside
+companions that are themselves losing belief loses its credit with them, round by round.
+
+What the rounds do not do is arrive in a number of rounds fixed beforehand.
+
+**Proposition 82.23.** In one slot let a part be right in all `n` cases and a rival in
+`m` of them, a case where both are right splitting its credit by their shares. (i) A
+round leaves the rival `m / n` of its share. (ii) So `k` rounds leave it `(m / n)^k`.
+(iii) Whatever number of rounds is fixed, and whatever share short of the rival's first
+it is to be brought under, there is a rate `m / n < 1` at which that many rounds leave it
+more. (iv) Once a round moves the rival by no more than `t`, no more than
+`t n / (n - m)` of it is left. (v) Where the rival starts from `a` held at `h` cases
+(82.15) and the starts of the slot sum to `A`, the rounds rest with the rival's credit at
+`m h a / (n - m + h A)`: its start is kept, multiplied by nearly the odds `m / (n - m)`
+that it is right where the other is. (vi) A round that takes share from a rival makes
+every case the rival fails likelier, the chance of such a case being what the rival does
+not hold. (vii) A rival right in every case, `m = n`, is left by a round exactly where it
+was.
+
+The rate `m / n` is the share of the cases in which the two parts are not told apart: the
+fraction of the information that is missing, which sets the pace of such rounds in general
+(Dempster, Laird and Rubin 1977) and differs from part to part (Meng and Rubin 1994). A
+rival right in nineteen cases of twenty keeps two thirds of its share through eight
+rounds. With several slots the rival is a reading whose parts are each right beside the
+others, and a hold (82.18) judged on beliefs half way up takes that reading for the one
+the sign holds.
+
+So the rounds cannot simply be counted. Nor can they simply be gone on with until
+nothing moves, and (vii) says why. Between two readings the cases do not tell apart, the
+cases move nothing; the start (82.15) is all there is to choose by. But the beliefs credit
+is shared by are not the shares alone: a sign leans by credit it has itself helped to
+place (82.16), to the measure of what it decides (82.17), and a part starts from the
+credit of other parts made of its pieces. With these the rounds climb no one quantity,
+and where the cases are silent they move the credit all the same, away from the start and
+for no reason the cases give.
+
+By (vi) the two are told apart by the cases themselves. Rounds that are taking share
+from a rival which fails somewhere make the answers of the cases held likelier; rounds
+that only drift do not. So `rounds` rounds are shared as before, and stand. Where shares
+are then still moving, the learner looks further: a later round is kept if, for it, the
+answers of the cases held are foretold better than for the round before; the looking
+ends at the first round that is not kept, when the shares move by no more than `settled`,
+or at `most` rounds, and the learner is left as the last round kept left it. A round
+that foretells worse is one in which a hold changed: what follows it is no longer the
+same reading carried further but another, and the best of a sequence that wanders between
+readings is chosen by chance among those the cases do not tell apart. How well a case
+is foretold is the share of belief that lies, among all the ways proposed for it, on
+those that gave its answer, which is what answering goes by; it is taken over at most
+`sample` of the cases.
+
+What is not mended: a round is paid for before it is known whether it is kept. A rival
+left behind only past a round that foretells worse is not left behind. The
+measure is of the cases held, not of cases set aside, so a round that only fits them
+closer is kept as readily as one that finds the reading. The hold among several (82.20)
+is still chosen by learners of `rounds` rounds. And the hold of a sign may form in the
+first rounds, before the cases showing it have credited parts of their own, and live on
+by the leave-one-out of 82.19: sharing all the credit first and judging the holds after
+loses it, because a case's own credit is not left out of the shares that foretell that
+case. The order of the rounds carries what that leave-one-out lacks.

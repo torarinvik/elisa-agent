@@ -395,4 +395,88 @@ theorem belief_over_shared_part_unbounded (belief share bound : ℚ) (believed :
   rw [whole]
   linarith
 
+/-- **Proposition 82.23 (a rival shrinks by the rate at which it is right).** In one slot, beside a part right in
+every one of `cases` cases, a rival right in `shared` of them: a case where both are right splits its credit by
+their shares, `rival` and `1 - rival`, and the other cases give the rival nothing. After the round the rival's
+share of the slot's credit is `shared / cases` of what it was. -/
+theorem rival_shrinks_by_its_rate (shared cases rival : ℚ) :
+    shared * (rival / (rival + (1 - rival))) / cases = shared / cases * rival := by
+  have whole : rival + (1 - rival) = 1 := by ring
+  rw [whole, div_one]
+  ring
+
+/-- **Proposition 82.23 (after so many rounds).** A share that every round multiplies by `rate` is `rate ^ rounds`
+of what it was after `rounds` rounds. -/
+theorem rival_after_rounds (rate : ℚ) (share : ℕ → ℚ) (round : ∀ turn, share (turn + 1) = rate * share turn)
+    (rounds : ℕ) : share rounds = rate ^ rounds * share 0 := by
+  induction rounds with
+  | zero => simp
+  | succ more step => rw [round, step, pow_succ]; ring
+
+/-- **Proposition 82.23 (no number of rounds is enough).** Whatever number of rounds is fixed, and whatever a
+rival's share is to be brought under, there is a rate short of one at which that many rounds leave it more. -/
+theorem no_number_of_rounds_is_enough (rounds : ℕ) (first under : ℚ) (some : 0 < under) (less : under < first) :
+    ∃ rate : ℚ, 0 ≤ rate ∧ rate < 1 ∧ under < rate ^ rounds * first := by
+  have pos : 0 < first := lt_trans some less
+  have count : (0 : ℚ) ≤ rounds := Nat.cast_nonneg rounds
+  have many : (0 : ℚ) < 2 * (rounds + 1) * first := by positivity
+  have gap : 0 < first - under := by linarith
+  have step : 0 < (first - under) / (2 * (rounds + 1) * first) := div_pos gap many
+  have whole : (first - under) / (2 * (rounds + 1) * first) * (2 * (rounds + 1) * first) = first - under :=
+    div_mul_cancel₀ _ (ne_of_gt many)
+  have held : 0 ≤ (first - under) / (2 * (rounds + 1) * first) * first := by positivity
+  have again : 0 ≤ rounds * ((first - under) / (2 * (rounds + 1) * first) * first) := mul_nonneg count held
+  refine ⟨1 - (first - under) / (2 * (rounds + 1) * first), ?_, by linarith, ?_⟩
+  · nlinarith
+  · have bernoulli := one_add_mul_le_pow
+      (show (-2 : ℚ) ≤ -((first - under) / (2 * (rounds + 1) * first)) by nlinarith) rounds
+    have same : (1 : ℚ) + -((first - under) / (2 * (rounds + 1) * first))
+        = 1 - (first - under) / (2 * (rounds + 1) * first) := by ring
+    rw [same] at bernoulli
+    have grown := mul_le_mul_of_nonneg_right bernoulli (le_of_lt pos)
+    nlinarith
+
+/-- **Proposition 82.23 (what settled rounds leave).** A rival shrinking by the rate `shared / cases`, short of
+one, that a round moves by no more than `moved`, has no more left than `moved * cases / (cases - shared)`. -/
+theorem settled_rounds_leave_little (shared cases rival moved : ℚ) (fewer : shared < cases) (some : 0 < cases)
+    (still : rival - shared / cases * rival ≤ moved) : rival ≤ moved * cases / (cases - shared) := by
+  have room : 0 < cases - shared := by linarith
+  have same : rival - shared / cases * rival = rival * (cases - shared) / cases := by
+    field_simp
+  rw [same, div_le_iff₀ some] at still
+  rw [le_div_iff₀ room]
+  exact still
+
+/-- **Proposition 82.23 (a start is kept, multiplied by the odds of being right).** Where the rival starts from
+`start` held at `hold` cases and the starts of the slot sum to `starts`, the rounds rest with the rival's credit
+at `shared * (hold * start) / (cases - shared + hold * starts)`: sharing once more leaves it there. -/
+theorem rival_keeps_its_start (shared cases hold start starts : ℚ) (fewer : shared < cases) (some : 0 ≤ shared)
+    (held : 0 ≤ hold) (room : 0 ≤ starts) :
+    shared * (shared * (hold * start) / (cases - shared + hold * starts) + hold * start) / (cases + hold * starts)
+      = shared * (hold * start) / (cases - shared + hold * starts) := by
+  have more : 0 ≤ hold * starts := mul_nonneg held room
+  have first : cases - shared + hold * starts ≠ 0 := by
+    have : 0 < cases - shared + hold * starts := by linarith
+    exact ne_of_gt this
+  have second : cases + hold * starts ≠ 0 := by
+    have : 0 < cases + hold * starts := by linarith
+    exact ne_of_gt this
+  field_simp
+  ring
+
+/-- **Proposition 82.23 (a round that takes share from a rival foretells better).** A case that the rival fails is
+given its answer by what the rival does not hold; a round at a rate short of one leaves a rival that held
+anything less, and such a case likelier. -/
+theorem round_foretells_better (shared cases rival : ℚ) (fewer : shared < cases) (some : 0 < cases)
+    (held : 0 < rival) : 1 - rival < 1 - shared / cases * rival := by
+  have rate : shared / cases < 1 := by rw [div_lt_one some]; exact fewer
+  nlinarith
+
+/-- **Proposition 82.23 (what the cases do not tell apart stays).** A rival right in every case is left by a round
+exactly where it was. -/
+theorem untold_apart_stays (cases rival : ℚ) (some : cases ≠ 0) :
+    cases * (rival / (rival + (1 - rival))) / cases = rival := by
+  have whole : rival + (1 - rival) = 1 := by ring
+  rw [whole, div_one, mul_div_cancel_left₀ rival some]
+
 end NCA

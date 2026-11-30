@@ -266,3 +266,23 @@ def test_what_a_part_that_does_not_lead_foretold_is_free_of_its_own_belief_and_a
         held = learner.beliefs([keeps, drops], ["asked"])
         assert held[keeps] > 10 * held[drops], "the hold is on the same side after an even and an odd number of rounds"
         assert learner.says((2, 99)) == 2
+
+
+def test_a_rival_right_in_most_cases_is_left_behind_only_as_the_rounds_go_on() -> None:
+    """One part gives the answer in every case, a rival in nineteen of twenty. A round leaves the rival that
+    share of what it had: eight rounds leave it a third of the slot, twelve a little less, and rounds gone on
+    with while the answers held are foretold better for them a twentieth. Where no case can be shared two ways
+    the first rounds are all."""
+    def proposed(met: tuple[int, bool]) -> list[tuple[Way, str]]:
+        return [((("reads", "right"),), "yes"), ((("reads", "rival"),), "yes" if met[1] else "no")]
+
+    told = [((at, at % 20 != 0), "yes") for at in range(60)]
+    left = []
+    for most in (8, 12, 200):
+        learner: Signed[tuple[int, bool]] = Signed(proposed, lambda met: (), hold=0.1, most=most)
+        learner.learn(told)
+        left.append(learner.share(("reads", "rival")))
+    assert left[0] > 0.3 > left[1] > 0.2 and left[2] < 0.06
+    alone: Signed[tuple[int, bool]] = Signed(proposed, lambda met: (), hold=0.1)
+    alone.learn([((at, False), "yes") for at in range(10)])
+    assert alone.settle() == alone.rounds

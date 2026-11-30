@@ -15,7 +15,12 @@ likelier the part made the answer than the slot's shares did (``NCA.held_case_mu
 so a part that fails where it was proposed is all but ended and a lead is overcome
 (``NCA.held_lead_overcome``). A sign's factor mixes the two by the chance that it holds
 (``NCA.sign_factor_between``). Credit is shared without any hold, so that a hold is judged
-by beliefs it has not itself shaped.
+by beliefs it has not itself shaped. A rival right in most cases loses its share only at
+the rate at which it fails (``NCA.rival_shrinks_by_its_rate``), so no number of rounds
+fixed beforehand is enough (``NCA.no_number_of_rounds_is_enough``); and one right in every
+case is left where it was (``NCA.untold_apart_stays``), so that rounds which do not make
+the answers held likelier say nothing. Rounds past the first are kept while the cases held
+are foretold better for them (§82.23).
 
 The ways proposed in a case are not believed each by itself. Those that share their leading
 parts are one expert: it is believed by the product of those parts' beliefs, and that belief
@@ -56,7 +61,11 @@ class Signed(Generic[X]):
     drawn towards ``first(piece)`` (§82.15), and any other part starts equal to the others seen
     in its slot. ``hold`` is how many cases a start counts for; given several, the middle one is
     kept unless another clearly foretells answers set aside better (§82.20), judged on at most
-    ``sample`` cases. ``rounds`` is how often credit is shared anew. ``prior`` is the chance,
+    ``sample`` cases. ``rounds`` is how often credit is shared anew; where shares still move
+    by more than ``settled`` it is shared further, at most ``most`` times in all, and a
+    further round is kept only if the answers of the cases held are foretold better for it
+    than for the round before, the first that is not ending the sharing (§82.23).
+    ``prior`` is the chance,
     before any case, that a sign holds one part of a slot, or ``None`` for the share of signs
     found to hold one. ``unseen`` is what a part is left with by a case
     in which it was proposed and failed. ``under(part)`` may name a context a part is counted
@@ -72,13 +81,14 @@ class Signed(Generic[X]):
                  hold: float | Iterable[float] = (1.0, 2.0, 4.0, 8.0, 16.0), rounds: int = 8,
                  unseen: float = 1e-6, prior: float | None = 0.5, sample: int = 120,
                  under: Callable[[Part], Hashable | None] | None = None,
-                 lead: Callable[[Part], bool] | None = None) -> None:
+                 lead: Callable[[Part], bool] | None = None, settled: float = 1e-3, most: int = 200) -> None:
         self.propose, self.signs, self.made, self.first, self.under, self.lead = propose, signs, made, first, under, lead
         self.holds = (float(hold),) if isinstance(hold, (int, float)) else tuple(hold)
         self.hold, self.rounds = self.holds[len(self.holds) // 2], rounds
-        self.unseen, self.given, self.sample, self.chosen = unseen, prior, sample, 0
+        self.unseen, self.given, self.sample, self.chosen, self.settled, self.most = unseen, prior, sample, 0, settled, most
         self.prior = 0.5 if prior is None else prior
         self.records: list[Record] = []
+        self.proposed: list[tuple[list[Expert], list[tuple[int, int] | None], list[int], list[Way]]] = []
         self.cases: list[tuple[frozenset[Hashable], list[Way]]] = []
         self.kinds: dict[Hashable, set[Part]] = defaultdict(set)
         self.part: dict[Part, float] = defaultdict(float)
@@ -348,13 +358,58 @@ class Signed(Generic[X]):
             offered = frozenset(part for way, _ in proposed for part in way) if right else frozenset()
             record = (frozenset(self.signs(met)), right, offered, spread)
             self.records.append(record)
+            self.proposed.append((experts, places, mine, [way for way, given in proposed if given is None]) if mine else ([], [], [], []))
             self._add(record)
             reached += bool(right)
         if len(self.holds) > 1 and len(self.records) >= 8 and len(self.records) >= 1.3 * self.chosen:
             self._choose()
-        for _ in range(self.rounds):
-            self._round()
+        self.settle()
         return reached
+
+    def settle(self) -> int:
+        """Share credit anew ``rounds`` times; then, where shares still move, look further
+        (§82.23): a round is kept if the answers of the cases held are foretold better for it
+        than for the round before, and the looking ends at the first round that is not kept,
+        or at ``most`` rounds. Gives the rounds shared, kept or not."""
+        moved = 0.0
+        for _ in range(self.rounds):
+            moved = self._round()
+        done = self.rounds
+        if moved <= self.settled or done >= self.most:
+            return done
+        best, kept = self.fit(), self._state()
+        while done < self.most and moved > self.settled:
+            moved = self._round()
+            done += 1
+            told = self.fit()
+            if told <= best:
+                break
+            best, kept = told, self._state()
+        (self.part, self.slot, self.shown, self.logs, self.own, self.counted, self.context, self.within, self.piece, self.pieces,
+         self.prior) = kept
+        self._started, self._decides, self._room, self._held, self._factor = {}, None, {}, {}, {}
+        return done
+
+    def _state(self) -> tuple[object, ...]:
+        """What a round leaves behind; a round builds these anew and changes none in place."""
+        return (self.part, self.slot, self.shown, self.logs, self.own, self.counted, self.context, self.within, self.piece, self.pieces,
+                self.prior)
+
+    def fit(self) -> float:
+        """How well the answers of the cases held are foretold: the mean, over at most
+        ``sample`` of the cases some way reached, of the log of the share of belief that lies,
+        among all the ways proposed there, on those that gave the answer."""
+        reached = [at for at, record in enumerate(self.records) if record[1]]
+        drawn = reached[::max(1, len(reached) // self.sample)][:self.sample]
+        total = 0.0
+        for at in drawn:
+            experts, places, right, silent = self.proposed[at]
+            parts = {part for first, rests in experts for part in (*first, *(one for rest in rests for one, _ in rest))}
+            table = self.beliefs(parts.union(*silent), self.records[at][0])
+            weights = self.weighed(experts, places, table)
+            behind = sum(weights) + sum(self.believed(way, table) for way in silent)
+            total += log(max(sum(weights[one] for one in right) / behind, self.unseen)) if behind > 0 else log(self.unseen)
+        return total / len(drawn) if drawn else 0.0
 
     def _add(self, record: Record) -> None:
         signs, right, offered, spread = record
@@ -391,12 +446,11 @@ class Signed(Generic[X]):
             aside = drawn[fold::4]
             for hold in self.holds:
                 pupil: Signed[X] = Signed(self.propose, self.signs, self.made, self.first, hold, self.rounds, self.unseen, self.given,
-                                          lead=self.lead)
+                                          lead=self.lead, most=self.rounds)
                 for at, record in enumerate(drawn):
                     if at % 4 != fold:
                         pupil._add(record)
-                for _ in range(self.rounds):
-                    pupil._round()
+                pupil.settle()
                 scores[hold].extend(pupil.foretells(record) for record in aside)
         middle = self.holds[len(self.holds) // 2]
         self.hold, most = middle, 0.0
@@ -409,7 +463,9 @@ class Signed(Generic[X]):
         self.chosen = len(self.records)
         self._started, self._decides, self._room, self._held, self._factor = {}, None, {}, {}, {}
 
-    def _round(self) -> None:
+    def _round(self) -> float:
+        """Share every case's credit once more; gives the most that any part's share of its
+        slot's credit moved."""
         part: dict[Part, float] = defaultdict(float)
         slot: dict[Hashable, float] = defaultdict(float)
         shown: dict[tuple[Part, Hashable], float] = defaultdict(float)
@@ -467,6 +523,8 @@ class Signed(Generic[X]):
             for one, at in said.items():
                 for seen in signs:
                     logs[one[0], seen][one] = logs[one[0], seen].get(one, 0.0) + at
+        moved = max((abs(given - self.part.get(one, 0.0)) / (slot[one[0]] + self.hold) for one, given in part.items()), default=0.0)
+        moved = max(moved, max((given / (self.slot[one[0]] + self.hold) for one, given in self.part.items() if one not in part), default=0.0))
         self.part, self.slot, self.shown, self.logs, self.own = part, slot, shown, logs, own
         self.counted, self.context, self.within = counted, contexts, within
         self.piece, self.pieces = defaultdict(float), 0.0
@@ -480,6 +538,7 @@ class Signed(Generic[X]):
             chances = [self.holds_at(slot, sign) for (slot, sign), found in self.logs.items() if found]
             self.prior = (sum(chances) + 1) / (len(chances) + 2)
             self._held, self._factor = {}, {}
+        return moved
 
     def says(self, met: X) -> Hashable | None:
         """The value with the most belief behind it among the ways proposed, or ``None``
