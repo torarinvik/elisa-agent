@@ -71,6 +71,20 @@ def test_a_part_made_of_pieces_starts_from_what_its_pieces_were_worth() -> None:
     assert learner.start(("word", "ab")) > learner.start(("word", "abab"))
 
 
+def test_a_part_whose_start_is_too_small_to_be_written_is_believed_nought_and_stops_nothing() -> None:
+    def made(part: Part) -> tuple[Hashable, ...]:
+        return tuple(part[1]) if part[0] == "word" else ()
+
+    def spelled(met: str) -> list[tuple[Way, str]]:
+        return [((("word", met),), "short"), ((("word", met * 400),), "long")]
+
+    learner: Signed[str] = Signed(spelled, lambda met: ("said",), made=made, first=lambda piece: 0.1)
+    assert learner.learn([(word, "short") for word in ("ab", "ba", "aab", "abb")]) == 4
+    assert learner.start(("word", "ab" * 400)) == 0.0
+    assert learner.factor(("word", "ab" * 400), "said") >= 0.0
+    assert learner.says("ab") == "short"
+
+
 def test_where_nothing_is_proposed_nothing_is_said() -> None:
     learner: Signed[Met] = Signed(lambda met: [], signs)
     assert learner.learn(cases(3, 5)) == 0

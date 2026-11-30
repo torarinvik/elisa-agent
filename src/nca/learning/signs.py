@@ -183,7 +183,8 @@ class Signed(Generic[X]):
     def factor(self, part: Part, sign: Hashable, leave: Leave | None = None) -> float:
         """A sign's factor for a part: by the chance that the sign holds a part of the slot,
         the held belief over the share; by the rest, the factor of a sign that leans (§82.19).
-        ``leave`` takes one case's own say out of what its signs hold."""
+        A part whose share is too small to be written is held by no sign. ``leave`` takes
+        one case's own say out of what its signs hold."""
         if leave is None and (part, sign) in self._factor:
             return self._factor[part, sign]
         leans = self.leans(part, sign)
@@ -202,7 +203,8 @@ class Signed(Generic[X]):
             out = (1 - self.prior) * leans + self.prior
         else:
             chance = 1.0 / (1.0 + (1 - self.prior) / self.prior * exp(max(-700.0, min(700.0, -top))) / whole)
-            out = (1 - chance) * leans + chance * max(mine, 0.0) / (share * whole)
+            room = share * whole
+            out = (1 - chance) * leans + (chance * max(mine, 0.0) / room if room > 0 else 0.0)
         if leave is None:
             self._factor[part, sign] = out
         return out
