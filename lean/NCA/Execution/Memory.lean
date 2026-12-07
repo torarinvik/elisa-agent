@@ -29,6 +29,17 @@ theorem memoryInsert_preserves (store : K → Option V) (key query : K) (value o
     simp [memoryInsert, existing]
   · simp [memoryInsert, same, existing]
 
+/-- 64.9: a retained address survives any finite sequence of later writes. -/
+theorem memory_recall_after_writes (store : K → Option V) (writes : List (K × V))
+    (address : K) (value : V) (present : store address = some value) :
+    (writes.foldl (fun s entry => memoryInsert s entry.1 entry.2) store) address = some value := by
+  induction writes generalizing store with
+  | nil => exact present
+  | cons entry rest ih =>
+    change (rest.foldl (fun s next => memoryInsert s next.1 next.2)
+      (memoryInsert store entry.1 entry.2)) address = some value
+    exact ih _ (memoryInsert_preserves store entry.1 address entry.2 value present)
+
 /-- Capacity admission is conditional on exact transactional byte accounting. -/
 theorem memory_capacity {used charge capacity : Nat}
     (admitted : used + charge ≤ capacity) : used ≤ used + charge ∧ used + charge ≤ capacity := by

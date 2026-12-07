@@ -1,9 +1,8 @@
 # 64. Working memory: what looking back is served
 
-Chapter 43 treats records kept for good. This chapter treats what is held only for a while: the recent
-past of what a system took in and what it did, which experts look back in, and from which a part is
-kept. It asks how far back a holding of a given size serves, when an entry can still be kept, and what
-is gone.
+Chapter 43 treats durable records. This chapter treats the history of what a system took in and what
+it did while its working memory is live. It covers both age-limited holding and addressed history
+without an age limit, and asks how far back each serves and when an entry can still be kept.
 
 ## 64.1 Model
 
@@ -131,3 +130,19 @@ In Lean 64.1 is `NCA.held_iff_age`, 64.2 `NCA.held_mono`, 64.3 `NCA.held_togethe
 chance `NCA.keptAtRandom` that follows the rule step by step. 64.8 is `NCA.ranked_of_none_gone`,
 `NCA.ranked_refused` and `NCA.ranked_replaced` for the first claim and `NCA.ranked_gone_below` for the
 second, over lists of the values held and of those not.
+
+## 64.9 Addressed history without an age limit
+
+A channel may omit an age limit. Its holding is then a partial map from write steps to entries,
+with a fresh address for each write. Time alone leaves this map unchanged. An address may be kept
+as a named note in the scratchpad (§76.6), which can also omit its limit on the number of notes.
+
+**Proposition 64.9 (any later number of writes preserves an address).** If the map returns an entry
+at a given address, it returns the same entry after any finite sequence of inserts that preserve
+existing addresses. Each insert preserves the entry, so induction over the sequence gives the
+claim for every length. In Lean this is `NCA.memory_recall_after_writes`.
+
+The reader can look up the address while processing only its current input. The number of intervening
+writes is absent from the retention condition. The proposition assumes the entries fit in available
+storage and that the reader has the address. It provides no guarantee about finding a relevant
+address by content, the time needed to look up an address, or the size of physical memory.

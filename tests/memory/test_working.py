@@ -5,6 +5,7 @@ import pytest
 
 from nca.effects import effect_scope, expert_scope
 from nca.memory import Entry, MemoryRecord, MemoryStore, WorkingMemory
+from nca.thinking import Opinion, think
 
 READ, WRITE = "test.recall", "test.append"
 BOUND = 7
@@ -183,3 +184,53 @@ def test_a_scratchpad_holds_no_more_notes_than_its_capacity() -> None:
         memory.scratch.note("d", 0, life=0)
     with pytest.raises(ValueError):
         WorkingMemory({"seen": 1}, notes=0)
+
+
+class ReadAddress:
+    """A concept that reads one address named by the current input."""
+
+    cost = 1.0
+
+    def think(self, memory: WorkingMemory) -> Opinion:
+        name = memory.back("query", 0)
+        assert isinstance(name, str)
+        address = memory.scratch.read(name)
+        assert isinstance(address, int)
+        return Opinion(chances=(1.0,), hypotheses=(memory.at("stream", address),))
+
+
+@pytest.mark.parametrize("writes", [1, 257, 16_385])
+def test_a_fixed_thinking_step_reads_any_retained_entry_after_the_stream_grows(writes: int) -> None:
+    memory = WorkingMemory({"query": 1}, notes=None)
+    memory.open("stream", None)
+    assert memory.together(("stream",)) is None
+    assert memory.together(("stream", "query")) == 1
+    for index in range(writes):
+        entry = memory.write("stream", f"α {index}")
+        memory.scratch.note(f"address {index}", entry.step)
+        memory.advance()
+    assert memory.back("stream", writes) == "α 0"
+    assert memory.recent("stream", 2) == (Entry(writes - 1, f"α {writes - 1}"),)
+    assert not memory.serves("stream", -1)
+    with pytest.raises(KeyError):
+        memory.back("stream", writes + 1)
+    for index in {0, writes // 2, writes - 1}:
+        memory.write("query", f"address {index}")
+        result = think((ReadAddress(),), memory, budget=1.0)
+        assert (result.out, result.asked, result.cost) == (f"α {index}", 1, 1.0)
+        memory.advance()
+        assert not available(memory, "query", memory.step - 1)
+
+
+def test_replacing_or_dropping_a_timed_note_cancels_its_old_expiry() -> None:
+    memory = WorkingMemory({}, notes=None)
+    memory.scratch.note("replaced", 1, life=1)
+    memory.scratch.note("replaced", 2)
+    memory.scratch.note("dropped", 3, life=1)
+    memory.scratch.drop("dropped")
+    memory.scratch.note("dropped", 4)
+    memory.scratch.note("timed", 5, life=1)
+    memory.advance()
+    assert memory.scratch.read("replaced") == 2
+    assert memory.scratch.read("dropped") == 4
+    assert "timed" not in memory.scratch

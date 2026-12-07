@@ -1,9 +1,10 @@
 """Working memory: channels that hold the recent past by step, read back by experts and kept from (§64).
 
-A channel has a name the host gives it and a capacity in steps; the frame gives neither a meaning. An
-entry is whatever the host writes, held as it is and never read here. What is held is exactly what §64.1
-says: at step ``n`` the entry written at step ``i`` with ``i <= n < i + capacity``. An entry may be pinned,
-which keeps it in the holding, or kept in a durable store by a record the caller makes of it (§64.4).
+A channel has a name the host gives it and an optional retention limit in steps. An entry is whatever
+the host writes, held as it is. A channel with a finite limit holds, at step ``n``, the entry written at
+``i`` with ``i <= n < i + capacity``. With no limit, entries remain addressable for the lifetime of the
+memory, subject to available process memory. An entry may also be pinned or written to a durable store
+by a record the caller makes of it (§64.4).
 
 Beside the channels the memory has a scratchpad (§76.6): notes that whoever thinks leaves for the same step
 and for later ones, each under a name and held until it is written again, dropped, or as old as the life it
@@ -29,27 +30,32 @@ class Entry:
 
 
 class Scratchpad:
-    """Named notes over the working memory's count of steps, at most ``capacity`` of them at once (§76.6).
+    """Named notes over the working memory's count of steps (§76.6).
 
     A note is whatever its writer leaves, held as it is and never read here. Written under a name already
-    there it takes the place of the note before it, so a thought may be refined within a step.
+    there it takes the place of the note before it. Pass ``capacity=None`` to omit the note-count limit.
     """
 
-    def __init__(self, capacity: int = 64) -> None:
-        if type(capacity) is not int or capacity < 1:
-            raise ValueError("a scratchpad's capacity must be a positive number of notes")
+    def __init__(self, capacity: int | None = 64) -> None:
+        if capacity is not None and (type(capacity) is not int or capacity < 1):
+            raise ValueError("a scratchpad's capacity must be a positive number of notes or None")
         self.capacity = capacity
         self.step = 0
-        self._notes: dict[str, tuple[object, int, int | None]] = {}
+        self._notes: dict[str, tuple[object, int]] = {}
+        self._expires: dict[str, int] = {}
 
     def note(self, name: str, item: object, life: int | None = None) -> None:
         """Leave a note at this step. With a ``life`` it is held at this step and the ``life - 1`` after it;
         with none, until it is written again or dropped. ``MemoryError`` where the pad is full."""
         if life is not None and (type(life) is not int or life < 1):
             raise ValueError("a note's life must be a positive number of steps")
-        if name not in self._notes and len(self._notes) >= self.capacity:
+        if self.capacity is not None and name not in self._notes and len(self._notes) >= self.capacity:
             raise MemoryError(f"the scratchpad holds its {self.capacity} notes")
-        self._notes[name] = (item, self.step, life)
+        self._notes[name] = (item, self.step)
+        if life is None:
+            self._expires.pop(name, None)
+        else:
+            self._expires[name] = self.step + life
 
     def __contains__(self, name: str) -> bool:
         return name in self._notes
@@ -65,35 +71,40 @@ class Scratchpad:
     def drop(self, name: str) -> None:
         """Let go of the note under a name, if there is one."""
         self._notes.pop(name, None)
+        self._expires.pop(name, None)
 
     def advance(self, step: int) -> None:
         """Go to a step, letting go of every note as old as its life."""
         self.step = step
-        gone = [name for name, (_, written, life) in self._notes.items() if life is not None and written + life <= step]
-        for name in gone:
-            del self._notes[name]
+        for name in [name for name, end in self._expires.items() if end <= step]:
+            self.drop(name)
 
 
 class WorkingMemory:
-    """Channels of fixed capacity over one count of steps, and a scratchpad of ``notes`` notes."""
+    """Named channels and a scratchpad over one step clock, each with a host-selected limit.
 
-    def __init__(self, capacities: Mapping[str, int], notes: int = 64) -> None:
-        if any(type(capacity) is not int or capacity < 1 for capacity in capacities.values()):
-            raise ValueError("a channel's capacity must be a positive number of steps")
+    A channel with capacity ``None`` keeps all its writes in memory. A channel address is its name and
+    write step. A scratchpad note can hold this address and read the entry later through ``at``.
+    """
+
+    def __init__(self, capacities: Mapping[str, int | None], notes: int | None = 64) -> None:
+        if any(capacity is not None and (type(capacity) is not int or capacity < 1)
+               for capacity in capacities.values()):
+            raise ValueError("a channel's capacity must be a positive number of steps or None")
         self.capacities = dict(capacities)
         self.step = 0
         self.scratch = Scratchpad(notes)
         self._held: dict[str, OrderedDict[int, Entry]] = {name: OrderedDict() for name in capacities}
         self._pinned: dict[str, dict[int, Entry]] = {name: {} for name in capacities}
 
-    def open(self, channel: str, capacity: int) -> None:
+    def open(self, channel: str, capacity: int | None) -> None:
         """Add a channel at this step, for whoever is to write it. It holds from now on what a channel of that
         capacity there from the first step would hold of what is written to it, and no other channel is
         touched (§64.1)."""
         if channel in self.capacities:
             raise ValueError(f"channel {channel!r} is already there")
-        if type(capacity) is not int or capacity < 1:
-            raise ValueError("a channel's capacity must be a positive number of steps")
+        if capacity is not None and (type(capacity) is not int or capacity < 1):
+            raise ValueError("a channel's capacity must be a positive number of steps or None")
         self.capacities[channel] = capacity
         self._held[channel], self._pinned[channel] = OrderedDict(), {}
 
@@ -103,7 +114,10 @@ class WorkingMemory:
         self.step += 1
         self.scratch.advance(self.step)
         for name, held in self._held.items():
-            while held and next(iter(held)) + self.capacities[name] <= self.step:
+            capacity = self.capacities[name]
+            if capacity is None:
+                continue
+            while held and next(iter(held)) + capacity <= self.step:
                 held.popitem(last=False)
         return self.step
 
@@ -116,12 +130,16 @@ class WorkingMemory:
         return held[self.step]
 
     def serves(self, channel: str, age: int) -> bool:
-        """Whether an entry of this age is held at every step, which is whether it is below the capacity (§64.1)."""
-        return 0 <= age < self.capacities[channel]
+        """Whether the retention policy serves this nonnegative age (§64.1, §64.9)."""
+        capacity = self.capacities[channel]
+        return age >= 0 and (capacity is None or age < capacity)
 
-    def together(self, channels: tuple[str, ...]) -> int:
-        """How far back, in steps, these channels can be read at one step: the least of their capacities (§64.3)."""
-        return min(self.capacities[channel] for channel in channels)
+    def together(self, channels: tuple[str, ...]) -> int | None:
+        """The shortest finite retention limit among these channels, or ``None`` if all retain their history."""
+        if not channels:
+            raise ValueError("at least one channel is required")
+        limits = (self.capacities[channel] for channel in channels)
+        return min((limit for limit in limits if limit is not None), default=None)
 
     def at(self, channel: str, step: int) -> object:
         """What a channel was written at a step, where that is held or pinned; ``KeyError`` where it is gone
@@ -141,8 +159,13 @@ class WorkingMemory:
         """The entries a channel was written in the last ``steps`` steps, oldest first."""
         if not self.serves(channel, steps - 1):
             raise LookupError(f"channel {channel!r} does not serve {steps} steps")
-        held = self._held[channel]
-        return tuple(held[step] for step in range(self.step - steps + 1, self.step + 1) if step in held)
+        cutoff = self.step - steps + 1
+        entries = []
+        for step, entry in reversed(self._held[channel].items()):
+            if step < cutoff:
+                break
+            entries.append(entry)
+        return tuple(reversed(entries))
 
     def pin(self, channel: str, step: int) -> None:
         """Keep a held entry in the holding until it is released (§64.4); ``KeyError`` where it is gone."""
