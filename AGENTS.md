@@ -51,6 +51,108 @@ The core is everything under `src/nca/`, including its native kernels. It must w
 - When existing code violates this, fix it in the same change that touches it,
   or report it; do not build on it.
 
+## Elisa code
+
+These rules apply to all Elisa source in this repository.
+
+### Expressions and loops
+
+- Use the expression-based style that the compiler can enforce, such as loop
+  expressions and block expressions. Choose the first of these that fits:
+  1. the built-in query language;
+  2. a comprehension: an array, dict or other collection comprehension, or a
+     fold comprehension when the result is a single value;
+  3. an expression-based `for` or `while` loop that returns a value;
+  4. a loop that returns void, only with a good practical reason.
+- An expression-based loop declares its accumulators in its header and yields
+  them as a single value or a tuple. Do not declare mutable locals before the
+  loop and return them after it. A fixed array starts as `[]`, zero-filled:
+
+  ```elisa
+  for item in 0..<COUNT |values: mutable f32[COUNT] = []| -> values:
+      values[item] <- source[item] * 2.0
+  ```
+
+- In `for` loops, iterate over a view, sview or container directly
+  (`for item in collection:`) rather than by index. Use a range-based loop only
+  when the object has no iterator. Every collection that has a length should
+  support iteration; if one lacks it where most languages provide it, implement
+  it in the compiler.
+- Use slices, ranges and iterators. Index directly only when they are
+  unsuitable.
+- Use block assignments to encapsulate data at all times, unless it is
+  absolutely unreasonable. Never create a function to avoid creating a block
+  assignment.
+- Compile with `-Wnever-leak=strict` and block assignments. When a block
+  evaluates to void, use a wildcard assignment instead of wrapping the code in
+  a region block. Use region blocks only where ownership requires them:
+
+  ```elisa
+  _ =
+      foo = 25
+      print(foo)
+  ```
+
+- Use an implicit return for the last expression in a function.
+
+### Data and types
+
+- Use refinement types and Dafny-style contracts on all code unless they
+  obviously serve no purpose there. Prefer reusable refinement types;
+  use anonymous ones only for a single use.
+- Use Elisa's typestate feature wherever it can help correctness.
+- Use enums, const modules and algebraic data types with payloads to make code
+  safer, better organized and easier to reason about, as long as they are
+  zero-overhead and do not reduce performance.
+- Consider carefully whether variables or fields should be individual values,
+  tuples or structs.
+- Keep every struct below 20 fields, and ideally at 10 or fewer. Split larger
+  ones and prefer composition. Where performance or data layout benefits from a
+  larger struct, consider sensible use of tuples or struct composition.
+- Use views rather than pointers unless there is a valid reason for pointers.
+- Prefer zero-overhead threading of mutable data over mutable references:
+
+  ```elisa
+  def foo(an_array: mutable darray[u8]) -> darray[u8]: ...
+
+  foobar: mutable darray[u8] = ...
+  foobar <- foo(foobar)
+  ```
+
+### Structure and readability
+
+- Use modules and submodules with good public/private hygiene. Do not let code
+  live outside modules without a good reason.
+- Keep functions reasonably sized and no larger than necessary.
+- Avoid abbreviations; use explicit names, such as `matrix_expression` instead
+  of `mat_expr`.
+- Make code as readable as possible. It should be easy to understand for people
+  who know neither the codebase nor what the code does.
+- Use `#` for single-line comments and `"""` for multi-line comments.
+- Follow the DRY principle. When type predicates (including Dafny-style
+  contracts), code snippets or operations repeat, consider refactoring them
+  into reusable building blocks.
+
+### Errors and permissions
+
+- Use Elisa error unions for error handling. Too much error handling is better
+  than too little, unless it causes overhead and bloat.
+- Consider custom permissions to track an operation at compiler level, for more
+  explicitness and safety. Permissions can be cast to more specific or more
+  general ones, which is occasionally useful.
+
+### Compiler and standard library
+
+- Never work around a compiler bug. Always fix the Elisa compiler first.
+- Instead of an ad-hoc method or workaround, implement a new language feature
+  in the Elisa compiler.
+- When a language feature is half-baked, incomplete or would benefit from more
+  expressiveness, work on the compiler to fix it.
+- When the Elisa standard library lacks a feature, extend it.
+- The compiler has built-in Protocols (traits) for basic needs. When one is
+  missing, consider adding a new built-in Protocol, or a user-defined one in
+  the application code.
+
 ## Repository Hygiene and Professionalism
 
 Treat this repository as a professional, production-quality open-source project. Maintain the standards of mature projects such as the Linux kernel, SDL, and other carefully maintained systems software.
