@@ -71,6 +71,51 @@ def test_the_resident_budget_bounds_ram_and_everything_is_still_read(tmp_path: P
     assert [entry.step for entry in memory.recent("seen", 50)] == list(range(451, 501))[:-1]
 
 
+def test_failed_range_read_preserves_residency_and_pending_writes(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    memory = paged(tmp_path / "m.sqlite", resident=6)
+    store = memory.store
+    assert store is not None
+    try:
+        memory.write("seen", "x")
+        memory.advance()
+        memory.advance()
+        memory.write("seen", "pending")
+        assert memory.at("seen", 0) == "x"
+        counters = (memory.paging.disk_reads, memory.paging.misses)
+
+        def fail(channel: str, first: int, last: int | None = None) -> list[tuple[int, bytes]]:
+            raise OSError("range read failed")
+
+        with monkeypatch.context() as failing:
+            failing.setattr(store, "read", fail)
+            with pytest.raises(OSError, match="range read failed"):
+                memory.recent("seen", 3)
+            assert memory.paging.resident_bytes == 3 and memory.paging.resident_entries == 1
+            assert memory.at("seen", 0) == "x"
+        assert memory.at("seen", 2) == "pending"
+        assert (memory.paging.disk_reads, memory.paging.misses) == counters
+    finally:
+        store.close()
+
+
+def test_range_read_of_sparse_durable_history_returns_existing_entries_in_order(tmp_path: Path) -> None:
+    memory = paged(tmp_path / "m.sqlite", resident=12)
+    store = memory.store
+    assert store is not None
+    try:
+        store.write([("seen", 2, b"2", None), ("seen", 999_999, b"3", None)], 1_000_000)
+        memory = WorkingMemory({"seen": None}, store=store, codecs={"seen": JSON}, resident_bytes=12)
+        assert memory.at("seen", 999_999) == 3
+        memory.write("seen", 4)
+        before = memory.paging.misses
+        assert [(entry.step, entry.item) for entry in memory.recent("seen", 1_000_001)] == [
+            (2, 2), (999_999, 3), (1_000_000, 4)]
+        assert memory.paging.misses - before == 1
+    finally:
+        store.close()
+
+
 def test_a_memory_opened_again_goes_on_from_its_step_with_all_it_held(tmp_path: Path) -> None:
     memory = paged(tmp_path / "m.sqlite")
     for step in range(5):

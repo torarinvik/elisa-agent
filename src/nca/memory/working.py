@@ -361,24 +361,37 @@ class WorkingMemory:
         return self.at(channel, self.step - age)
 
     def recent(self, channel: str, steps: int) -> tuple[Entry, ...]:
-        """The entries a channel was written in the last ``steps`` steps, oldest first."""
+        """The entries a channel was written in the last ``steps`` steps, oldest first.
+
+        A failed store read leaves resident pages and pending writes intact.
+        """
         if not self.serves(channel, steps - 1):
             raise LookupError(f"channel {channel!r} does not serve {steps} steps")
         cutoff = self.step - steps + 1
         if channel in self._codecs:
-            wanted = range(max(cutoff, 0), self.step + 1)
             assert self.store is not None
-            pending = self._unwritten.get((channel, self.step))
-            if pending is not None and (channel, self.step) not in self._resident:
-                self._settle(channel, self.step, pending[0])
-            hits = {step for step in wanted if (channel, step) in self._resident}
-            if len(hits) < len(wanted):
-                began = time.perf_counter()
-                rows = self.store.read(channel, wanted.start, self.step)
-                self._take(channel, rows, began)
-                self.paging.misses += sum(step not in hits for step, _ in rows)
+            first = max(cutoff, 0)
             try:
-                return tuple(entry for step in wanted
+                width = self.step - first + 1
+                if width < len(self._resident):
+                    hits = {step for step in range(first, self.step + 1) if (channel, step) in self._resident}
+                else:
+                    hits = {step for name, step in self._resident if name == channel and first <= step <= self.step}
+                pending = self._unwritten.get((channel, self.step)) if self.step not in hits else None
+                if pending is not None:
+                    hits.add(self.step)
+                fetch = len(hits) < width
+                began = time.perf_counter() if fetch else 0.0
+                rows = self.store.read(channel, first, self.step) if fetch else []
+                if pending is not None:
+                    self._settle(channel, self.step, pending[0])
+                available = hits
+                if fetch:
+                    self._take(channel, rows, began)
+                    self.paging.misses += sum(step not in hits for step, _ in rows)
+                    available = hits.union(step for step, _ in rows)
+                addresses = range(first, self.step + 1) if len(available) == width else sorted(available)
+                return tuple(entry for step in addresses
                              if (entry := self._read_page(channel, step, step in hits)) is not None)
             finally:
                 self._trim()
