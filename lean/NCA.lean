@@ -117,6 +117,7 @@ import NCA.Routing.Choosing
 import NCA.Routing.Routers
 import NCA.Execution.Paged
 import NCA.Memory.Keeping
+import NCA.Reliability.Need
 import NCA.Reliability.Exploring
 import NCA.Reliability.Explanations
 import NCA.Planning.Acting

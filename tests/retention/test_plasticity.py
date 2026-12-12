@@ -5,12 +5,11 @@ import random
 import shutil
 import subprocess
 from fractions import Fraction
-from numbers import Real
 from pathlib import Path
 
 import pytest
 
-from nca.retention.plasticity import PlasticityField, Smoothing
+from nca.retention.plasticity import PlasticityField, Real, Smoothing
 
 
 def test_surprise_opens_and_stability_damps() -> None:
@@ -131,3 +130,55 @@ def test_settling_closes_a_key_until_fresh_surprise_reopens_it() -> None:
     assert observations * rate >= open_at - close_at
     with pytest.raises(ValueError, match="initial"):
         PlasticityField(initial=0.5, close_at=0.3)
+
+
+def test_a_stable_key_that_keeps_failing_comes_to_need_and_stays_shut() -> None:
+    """``NCA.need_passes`` and ``NCA.permission_stays_below`` (86.1)."""
+    from nca.retention.plasticity import Asked
+
+    field = PlasticityField(Smoothing(0.2))
+    for window in range(40):
+        field.observe("relied on", 0.9, 0.8)
+        field.observe("free", 0.9, 0.0)
+        field.observe("fine", 0.05, 0.0)
+        assert field.plasticity("relied on") <= field.need("relied on") + 1e-12
+        assert field.plasticity("relied on") <= 0.9 * 0.2 + 1e-12
+        assert abs(field.need("relied on") - (0.9 - 0.8 ** (window + 1) * 0.9)) < 1e-9
+    assert [field.asked(key) for key in ("relied on", "free", "fine", "unseen")] == [
+        Asked.BESIDE, Asked.CHANGE, Asked.NOTHING, Asked.NOTHING]
+    field.settle("relied on")
+    assert field.asked("relied on") is Asked.NOTHING and field.need("relied on") == 0
+
+
+def test_permission_never_passes_need_on_any_signals() -> None:
+    """``NCA.permission_le_need``."""
+    rng = random.Random(3)
+    field = PlasticityField(Smoothing(Fraction(1, 4)))
+    for _ in range(300):
+        field.observe("key", Fraction(rng.randrange(11), 10), Fraction(rng.randrange(11), 10))
+        assert field.plasticity("key") <= field.need("key")
+        assert not field.is_open("key") or field.is_needed("key")
+
+
+def test_invalid_need_leaves_both_gates_unchanged() -> None:
+    field = PlasticityField(lambda p, s, w: s if w else 2)
+    with pytest.raises(ValueError, match="regulated need"):
+        field.observe("key", 1, 0.5)
+    assert field.plasticity("key") == field.need("key") == 0
+    assert not field.is_open("key") and not field.is_needed("key")
+
+
+def test_large_allocation_preserves_the_whole_budget() -> None:
+    field = PlasticityField(Smoothing(1))
+    for key in range(3):
+        field.observe(key, 1.0, 0)
+    budget = 2**60
+    assert sum(field.allocate(budget).values()) == budget
+
+
+def test_custom_regulator_with_shut_need_asks_for_nothing() -> None:
+    from nca.retention.plasticity import Asked
+
+    field = PlasticityField(lambda p, s, w: w)
+    field.observe("key", 1, 1)
+    assert field.is_open("key") and field.asked("key") is Asked.NOTHING

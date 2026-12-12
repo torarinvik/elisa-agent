@@ -13,6 +13,12 @@ in fewer than ``(open_at - close_at) / rate`` observations
 keys in proportion to plasticity, and ``settle`` closes a key once the gate
 admits a change for it.
 
+Beside this permission to change a key in place, the field keeps the key's *need* (§86.1): the same update with
+the stability left out, opened and closed by the same thresholds. Under exact exponential smoothing, permission never passes need
+(``NCA.permission_le_need``), and constant surprise above the opening threshold eventually opens need
+(``NCA.need_passes``). ``asked`` says what a key then calls for: a change in place where it is open, and
+something beside it, a correction, an adapter or a new expert, where it is needed and shut.
+
 The field only directs where proposals are made. Whether a change is admitted
 is the gate's decision, and Theorem 43.1 holds for any proposal rule, so no
 regulator, learned or contributed, can weaken non-regression. Pieces never
@@ -24,8 +30,12 @@ from __future__ import annotations
 
 from collections.abc import Hashable
 from dataclasses import dataclass
-from numbers import Real
+from enum import Enum
+from fractions import Fraction
 from typing import Protocol
+
+
+Real = float | Fraction
 
 
 class Regulator(Protocol):
@@ -48,6 +58,14 @@ class Smoothing:
         return (1 - self.rate) * plasticity + self.rate * (surprise * (1 - stability))
 
 
+class Asked(Enum):
+    """What a key calls for (§86.2)."""
+
+    NOTHING = "nothing"
+    CHANGE = "a change in place"
+    BESIDE = "something beside it"
+
+
 def _unit(value: Real, name: str) -> Real:
     if not 0 <= value <= 1:
         raise ValueError(f"{name} must lie in [0, 1]")
@@ -68,23 +86,40 @@ class PlasticityField:
             raise ValueError("initial plasticity must not exceed close_at")
         self._values: dict[Hashable, Real] = {}
         self._open: dict[Hashable, bool] = {}
+        self._needs: dict[Hashable, Real] = {}
+        self._needed: dict[Hashable, bool] = {}
 
     def observe(self, key: Hashable, surprise: Real, stability: Real) -> Real:
         """Update ``key`` from one observation window; returns its plasticity."""
         previous = self._values.get(key, self.initial)
         value = _unit(self.regulator(previous, _unit(surprise, "surprise"),
                                      _unit(stability, "stability")), "regulated plasticity")
+        need = _unit(self.regulator(self._needs.get(key, self.initial), surprise, 0), "regulated need")
         opened = self._open.get(key, False)
         self._values[key] = value
         self._open[key] = self.close_at < value if opened else self.open_at <= value
+        self._needs[key] = need
+        self._needed[key] = self.close_at < need if self._needed.get(key, False) else self.open_at <= need
         return value
 
     def settle(self, key: Hashable) -> None:
         """Close ``key`` and reset it to the initial plasticity after the gate
         admits a change for it; reopening needs ``(open_at - close_at) / rate``
         further observations (``NCA.reopen_after_settle``)."""
-        self._values[key] = self.initial
-        self._open[key] = False
+        self._values[key] = self._needs[key] = self.initial
+        self._open[key] = self._needed[key] = False
+
+    def need(self, key: Hashable) -> Real:
+        return self._needs.get(key, self.initial)
+
+    def is_needed(self, key: Hashable) -> bool:
+        return self._needed.get(key, False)
+
+    def asked(self, key: Hashable) -> Asked:
+        """What the key calls for now."""
+        if not self.is_needed(key):
+            return Asked.NOTHING
+        return Asked.CHANGE if self.is_open(key) else Asked.BESIDE
 
     def plasticity(self, key: Hashable) -> Real:
         return self._values.get(key, self.initial)
@@ -97,7 +132,8 @@ class PlasticityField:
         by largest remainder with ties in first-observed order."""
         if isinstance(budget, bool) or not isinstance(budget, int) or budget < 0:
             raise ValueError("budget must be a nonnegative integer")
-        weights = {key: self._values[key] for key, opened in self._open.items() if opened}
+        # Exact remainders preserve even budgets beyond floating-point integer precision.
+        weights = {key: Fraction(self._values[key]) for key, opened in self._open.items() if opened}
         total = sum(weights.values())
         if not weights or total <= 0:
             return {}

@@ -121,6 +121,10 @@ link for its definitions, arguments, and results.
 
 - [85. What to keep resident, learned in hindsight](theory/memory/85-what-to-keep-resident.md)
 
+## Changing and adding experts
+
+- [86. When to change an expert, and when to make something new](theory/adapting/86-when-to-change-and-when-to-add.md)
+
 ## Exploring and practising
 
 - [87. What to explore and what to practise](theory/exploring/87-what-to-explore-and-practise.md)
