@@ -128,4 +128,23 @@ theorem censored_wait_bound {since logEnd nextRead : Nat}
     (censored : logEnd ≤ nextRead) : logEnd - since ≤ nextRead - since :=
   Nat.sub_le_sub_right censored since
 
+/-- Each lesson occupies exactly one ticket for each possible elapsed
+step. A zero wait has a single ticket with elapsed time zero. -/
+theorem wait_ticket_count (start wait : Nat) :
+    (Finset.Ico start (start + max 1 wait)).card = max 1 wait := by
+  simp
+
+theorem wait_ticket_elapsed {start wait ticket : Nat}
+    (inside : ticket ∈ Finset.Ico start (start + max 1 wait)) :
+    ticket - start ≤ wait ∧ (0 < wait → ticket - start < wait) := by
+  rw [Finset.mem_Ico] at inside
+  omega
+
+/-- Under uniform draws, choosing an interval by weight then choosing
+a position uniformly has the same mass per position as one flat draw. -/
+theorem wait_ticket_mass (wait total : Nat) :
+    ((max 1 wait : Nat) : ℚ) / total * (1 / ((max 1 wait : Nat) : ℚ)) = 1 / (total : ℚ) := by
+  have positive : 0 < ((max 1 wait : Nat) : ℚ) := by positivity
+  rw [div_mul_div_comm, mul_comm (total : ℚ), mul_div_mul_left _ _ positive.ne']
+
 end NCA

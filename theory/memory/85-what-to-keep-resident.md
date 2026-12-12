@@ -33,6 +33,15 @@ one row per read after the first touch and one final censored row, at most the n
 An untouched entry yields no rows. Summing over entries gives the same bound for the whole log.
 For an interval starting at $s$ with next read at $r$ beyond the log boundary $T$, $T-s\le r-s$.
 
+For discrete training, assign each interval of duration $d$ a weight $w=\max(1,d)$.
+If the weights sum to $W>0$, sample a uniform integer from $[0,W)$ and locate it in the
+concatenation of the intervals of lengths $w$. The offset in the selected interval is
+the elapsed time $e$. An instantaneous wait has only offset zero. Every position has
+probability $1/W$, the same as choosing its interval with probability $w/W$ and then
+its offset with probability $1/w$. For a prediction $y$ of the logarithmic remaining
+wait, let $r=\log(1+d-e)-y$. An observed wait incurs $r^2$. A censored observation
+incurs $\max(0,r)^2$ because the log gives only a lower bound.
+
 The fixed rule this is compared with moves out the entry read longest ago. It is the rule that foretells, for
 every entry, a wait equal to the time since its last read.
 
