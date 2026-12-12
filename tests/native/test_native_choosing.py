@@ -1,4 +1,4 @@
-"""Choose native experts in Elisa as the Python chooser would (§83.1, §83.6)."""
+"""Choose native experts in Elisa as the Python chooser would (§83.1, §83.6, §84.2)."""
 
 import os
 import random
@@ -12,7 +12,7 @@ import numpy as np
 import pytest
 from test_episodes import compile_object
 
-from nca.choosing import Chooser, Keys, NativeChooser, Records
+from nca.choosing import Chooser, Keys, NativeChooser, Records, Routed
 from nca.episodes import Expert, Packed, Workspace
 from nca.memory.working import WorkingMemory
 from nca.thinking import Opinion, Thresholds, think
@@ -25,7 +25,7 @@ WIDTH = 3
 def libraries(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Path]:
     directory = tmp_path_factory.mktemp("choosing")
     built = {}
-    for source in ("expert", "hesitant", "describer"):
+    for source in ("expert", "hesitant", "router", "describer"):
         target = directory / (source + ".so")
         subprocess.run(["cc", "-dynamiclib" if sys.platform == "darwin" else "-shared",
                         compile_object(source, directory), "-o", target], check=True, timeout=10)
@@ -44,55 +44,91 @@ class Answering:
 
     kind: str
     cost: int
-    rows: list[bytes]
+    situations: dict[int, bytes]
     previous: list[bytes]
 
     def think(self, memory: WorkingMemory) -> Opinion:
-        row = self.rows[-1]
+        situation = self.situations[id(memory)]
         if self.kind == "expert":
-            out = bytes([row[0] if not self.previous else self.previous[-1][0] ^ row[0]])
+            out = bytes([situation[0] if not self.previous else self.previous[-1][0] ^ situation[0]])
             return Opinion(chances=[1.0], hypotheses=[out])
-        if row[1] == 0:
+        if situation[1] == 0:
             return Opinion()
-        return Opinion(chances=[row[1] / 255.0], hypotheses=[bytes([row[0] ^ 255])])
+        return Opinion(chances=[situation[1] / 255.0], hypotheses=[bytes([situation[0] ^ 255])])
+
+
+@dataclass
+class Leading:
+    """A Python twin of the ``router`` test library, which leads on with its situation reversed."""
+
+    cost: int
+    situations: dict[int, bytes]
+    kept: list[WorkingMemory]
+    chooser: Chooser | None = None
+
+    def route(self, memory: WorkingMemory) -> Routed | None:
+        situation = self.situations[id(memory)]
+        if situation[-1] < 64 or self.chooser is None:
+            return None
+        routed = WorkingMemory({})
+        self.kept.append(routed)
+        self.situations[id(routed)] = situation[::-1]
+        return Routed(self.chooser, routed)
 
 
 def packed(rows: list[bytes]) -> Packed:
     return Packed(b"".join(rows), array("q", np.cumsum([len(row) for row in rows]).tolist()))
 
 
-@pytest.mark.parametrize("seed", range(8))
+@pytest.mark.parametrize("seed", range(12))
 def test_matches_the_python_chooser(libraries: dict[str, Path], seed: int) -> None:
     generator = random.Random(seed)
-    rows: list[bytes] = []
+    routers = seed >= 4
+    situations: dict[int, bytes] = {}
     previous: list[bytes] = []
+    kept: list[WorkingMemory] = []
     native = NativeChooser(libraries["describer"], width=WIDTH, sharpness=3.0)
-    keys = Keys(lambda memory: describe(rows[-1]), sharpness=3.0)
-    experts: dict[str, Answering] = {}
-    fitting: list[str] = []
-    for index in range(7):
-        kind = generator.choice(["expert", "hesitant"])
-        output = "sink" if index != 3 else "elsewhere"
+    groups = 3 if routers else 1
+    keys = [Keys(lambda memory: describe(situations[id(memory)]), sharpness=3.0) for _ in range(groups)]
+    members: list[dict[str, Answering | Leading]] = [{} for _ in range(groups)]
+    fitting: list[list[str]] = [[] for _ in range(groups)]
+    leading: list[tuple[Leading, int]] = []
+    for index in range(9 if routers else 7):
+        group = 0 if index < 2 else generator.randrange(groups)
+        kind = generator.choice(["expert", "hesitant", "router"] if routers and index else ["expert", "hesitant"])
         cost = generator.randint(1, 4)
-        native.install(Expert(libraries[kind], "source", output, cost))
-        experts[str(index)] = Answering(kind, cost, rows, previous)
-        if output == "sink":
-            fitting.append(str(index))
+        if kind == "router":
+            target = generator.randrange(groups)
+            native.install(Expert(libraries["router"], "source", "source", cost), group=group, leads_to=target)
+            members[group][str(index)] = router = Leading(cost, situations, kept)
+            leading.append((router, target))
+            fitting[group].append(str(index))
+        else:
+            output = "sink" if index != 3 else "elsewhere"
+            native.install(Expert(libraries[kind], "source", output, cost), group=group)
+            members[group][str(index)] = Answering(kind, cost, situations, previous)
+            if output == "sink":
+                fitting[group].append(str(index))
         for _ in range(generator.choice([0, 1, 1, 2])):
             key = [generator.uniform(-1.0, 1.0) for _ in range(WIDTH)]
             native.add_key(index, key)
-            keys.add(str(index), np.array(key))
-    offered, step_budget = (None, 2, 4)[seed % 3], (None, 5)[seed % 2]
+            keys[group].add(str(index), np.array(key))
+    offered, step_budget = (None, 2, 4)[seed % 3], (None, 5, 9)[seed % 3 if routers else seed % 2]
     records = Records()
-    chooser = Chooser(experts, keys, fits=lambda memory: fitting, count=offered, records=records)
+    choosers = [Chooser(members[group], keys[group], fits=lambda memory, group=group: fitting[group],
+                        count=offered, records=records) for group in range(groups)]
+    for router, target in leading:
+        router.chooser = choosers[target]
     observations = [bytes(generator.randrange(256) for _ in range(WIDTH)) for _ in range(60)]
     feedback = [generator.choice([-1.0, 0.0, 0.0, 0.5, 1.0]) for _ in observations]
-    budget, memory = 230, WorkingMemory({})
+    budget = 300
     spent = attempts = 0
     expected: list[tuple[int, bytes | None]] = []
     for observation, paid in zip(observations, feedback, strict=True):
-        rows.append(observation)
-        choice = chooser.at(memory)
+        memory = WorkingMemory({})
+        kept.append(memory)
+        situations[id(memory)] = observation
+        choice = choosers[0].at(memory)
         limit = budget - spent if step_budget is None else min(budget - spent, step_budget)
         thought = think(choice, memory, Thresholds(prob=0.6), budget=limit)
         spent, attempts = spent + int(thought.cost), attempts + thought.asked
@@ -100,7 +136,7 @@ def test_matches_the_python_chooser(libraries: dict[str, Path], seed: int) -> No
         if thought.out is not None:
             previous.append(thought.out)
             if paid >= 0:
-                chooser.judge(choice, thought, paid)
+                choosers[0].judge(choice, thought, paid)
     workspace = Workspace(len(observations), WIDTH)
     result = native.run(packed(observations), input_type="source", output_type="sink", budget=budget,
                         confidence=0.6, workspace=workspace, feedback=array("d", feedback),
@@ -108,8 +144,22 @@ def test_matches_the_python_chooser(libraries: dict[str, Path], seed: int) -> No
     assert [(choice, result.value(row) and bytes(result.value(row)))
             for row, choice in enumerate(result.choices)] == expected
     assert (result.spent, result.attempts, result.accepted) == (spent, attempts, len(previous))
-    for index in map(int, fitting):
+    for index in range(len(native)):
         assert native.belief(index) == records.belief(str(index))
+
+
+def test_a_router_leads_to_its_group(libraries: dict[str, Path]) -> None:
+    native = NativeChooser(libraries["describer"], width=WIDTH)
+    native.install(Expert(libraries["router"], "source", "source"), [1.0, 0.0, 0.0], leads_to=1)
+    native.install(Expert(libraries["hesitant"], "source", "sink"))
+    native.install(Expert(libraries["expert"], "source", "sink"), group=1)
+    # The router leads on where the last byte is at least 64, and its group's expert answers the reversal.
+    rows = [bytes([255, 10, 200]), bytes([255, 10, 20])]
+    result = native.run(packed(rows), input_type="source", output_type="sink", budget=10, confidence=0.6,
+                        workspace=Workspace(2, WIDTH))
+    assert list(result.choices) == [2, 1]
+    assert [result.value(0) and bytes(result.value(0)), result.value(1)] == [b"\xc8", None]
+    assert (result.spent, result.attempts, result.accepted) == (4, 4, 1)
 
 
 def test_keys_put_the_likeliest_first(libraries: dict[str, Path]) -> None:

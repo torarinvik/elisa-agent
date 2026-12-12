@@ -1,0 +1,10 @@
+# Lead on with the observation reversed, unless its last byte is below 64.
+def route(input: view[u8], previous: view[u8], output: mutable view[u8], chance: mutable f64&) -> i64 can[Abort.Panic]:
+    return -1 if input.len == 0 or input.len > output.len
+    return 0 if input[input.len - 1] < 64
+    chance <- 1.0
+    for place, value in input.enumerate() |output|:
+        output[input.len - 1 - place] <- value
+    input.len.i64()
+
+export fn nca_step_v1(input: view[u8], previous: view[u8], output: mutable view[u8], chance: mutable f64&) -> i64 = route
