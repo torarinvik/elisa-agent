@@ -63,16 +63,24 @@ How the agent is meant to think:
 
 ## Status
 
-The diagrams are the target, not a description of what is finished.
+The diagrams show the intended architecture. The current runtime still
+requires Python. Optional Elisa kernels accelerate selected operations.
+[Architecture](ARCHITECTURE.md) maps the implementations to the theory,
+Lean proofs and executable tests.
 
-- **Built:** the kernel with typed contracts, planning, lazy loading and
-  eviction; admission of new experts only on fresh evidence; a trunk kept as
-  a library of blocks that are added and never changed, so that every stored
-  expert gives what it gave, with a key index over them; a working memory
-  of channels for recent frames, sound, presses and payments, with a
-  scratchpad of notes; a thinking loop that asks concepts in turn, weighs
-  the two risks and serves an asking of the kernel within the step; a large
-  body of mathematical results with machine-checked proofs.
+- **Execution and memory.** The kernel plans with typed contracts, loads and
+  evicts experts, and admits candidates on fresh evidence. Immutable blocks
+  preserve earlier experts. Working memory includes a scratchpad and can
+  page channels to durable storage with replaceable eviction and prefetch rules.
+- **Thinking and learning.** The agent ranks experts, follows nested routes
+  and can explore within a bounded allowance. It weighs the risks of
+  answering and waiting, tracks progress and distinguishes the need to adapt
+  from permission to change an existing expert.
+- **Planning and inference.** The agent revises competing explanations,
+  reserves probability for unseen alternatives and seals forecasts before
+  acting. Plans can branch on observations and use waypoints and learned
+  horizons. Finite models support causal and counterfactual queries, goal
+  inference from behavior and choices subject to per-entity floors.
 - **Under test:** a small learner taught only by reward from the screen,
   choosing between experts by their own record, and how few judgements a
   new task needs; a learner that looks back in the working memory. External
