@@ -104,7 +104,7 @@ class GroundPlanner:
             raise ValueError("invalid expansion budget")
         self._priority_probe = False
         self._depth_limit: int | None = None
-        source: TypeId | None = None
+        map_sources: tuple[TypeId, ...] | None = None
         if any(m.manifest.contract.variables for m in modules):
             if specialization_fuel is None or not goals:
                 raise ValueError("provide ground goals and specialization_fuel for generic contracts")
@@ -119,7 +119,8 @@ class GroundPlanner:
                     raise UnsupportedContract("map source needs scopes beyond output-determined "
                                               f"depth {instances.depth}")
                 source = instances.source
-                self._priority_probe = _probe and instances.priority_probe
+                self._priority_probe = _probe and instances.priority_sources is not None
+                map_sources = instances.priority_sources if self._priority_probe else (source,)
                 self._depth_limit += int(self._priority_probe)
                 instances = specialize(kernel, modules, root, goals, self._depth_limit,
                                        max_specialization_bytes, _source=source)
@@ -136,7 +137,7 @@ class GroundPlanner:
         if isinstance(instances, JoinedGraph):
             self._install_joined(instances, root, goals, required)
         else:
-            self._install_instances(kernel, instances, root, goals, required, expected, source)
+            self._install_instances(kernel, instances, root, goals, required, expected, map_sources)
         self._base_rules = len(self._outputs)
         self._base_width = self._width
         self._offset = 0
@@ -229,7 +230,7 @@ class GroundPlanner:
 
     def _install_instances(self, kernel: ModuleType, instances: Sequence[Instance], root: tuple[TypeId, ...],
                            goals: Sequence[TypeId], required: frozenset[int], expected: bool,
-                           source: TypeId | None) -> None:
+                           map_sources: tuple[TypeId, ...] | None) -> None:
         scopes = dict.fromkeys([root, *(inputs for item in instances
                                        for inputs, _ in item.contract.slots)])
         outputs = tuple(item.contract.output for item in instances)
@@ -244,7 +245,7 @@ class GroundPlanner:
                 raise ValueError("expected ground types")
             while (element := elem_type(name)) is not None:
                 types[element] = None
-                if source is None or name == source:
+                if map_sources is None or name in map_sources:
                     scopes[(element,)] = None
                 name = element
         if not types:
@@ -278,10 +279,10 @@ class GroundPlanner:
         for scope, position in scope_ids.items():
             for name in scope:
                 self._given[position * width + ids[name]] = 1
-            if source is not None:
+            if map_sources is not None:
                 # Only the root can map within the certified depth.
                 if scope == root:
-                    sources.append(sequence_ids[source])
+                    sources.extend(sequence_ids[name] for name in map_sources)
             elif sequence_ids:
                 # Preserve the reference order of distinct sequence sources.
                 sources.extend(sequence_ids[t] for t in dict.fromkeys((*scope, *outputs))

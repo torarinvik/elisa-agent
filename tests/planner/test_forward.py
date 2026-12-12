@@ -266,13 +266,26 @@ def test_first_given_priority_certifies_hits_only() -> None:
     with pytest.raises(UnsupportedContract):
         GroundPlanner(modules, root, goals=(goal,), specialization_fuel=4)
 
-    # Only a later source succeeds. A miss in the first body at full
-    # fuel must still try the other candidate.
+    # Declared outputs follow givens. Keep registration order when
+    # several of their bodies succeed at the same depth.
     modules[1] = Declaration(Manifest("other", "1", Contract(("seq[a]",), "seq[b]")))
-    later = _shallow(ProducerIndex(modules), len(modules), root, goal, 3)
+    modules.extend([Declaration(Manifest("third", "1", Contract(("seq[a]",), "seq[d]"))),
+                    Declaration(Manifest("fourth", "1", Contract(("d",), "c")))])
+    for _ in range(2):
+        later = _shallow(ProducerIndex(modules), len(modules), root, goal, 3)
+        assert later is not None
+        probe = GroundPlanner(modules, root, goals=(goal,), specialization_fuel=3, _probe=True)
+        assert probe._priority_probe and probe.shallow(goal, fuel=3) == later
+        modules[1], modules[3] = modules[3], modules[1]
+
+    # A miss at full fuel must still try a polymorphic source outside
+    # the retained prefix.
+    modules = [modules[0], modules[2]]
+    other_root = ("seq[a]", "box[seq[b]]")
+    later = _shallow(ProducerIndex(modules), len(modules), other_root, goal, 3)
     assert later is not None
     with pytest.warns(RuntimeWarning, match="Python search"):
-        assert plan(modules, root, goal, 3) == later
+        assert plan(modules, other_root, goal, 3) == later
 
 
 def test_coverage_batch_matches_independent_nested_searches() -> None:

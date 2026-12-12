@@ -44,7 +44,7 @@ class FirstMap:
 
     depth: int
     source: TypeId
-    priority_probe: bool
+    priority_sources: tuple[TypeId, ...] | None
 
 
 def _check_sources(contracts: Sequence[Contract], available: Sequence[TypeId],
@@ -216,7 +216,12 @@ def specialize(kernel: ModuleType, modules: Sequence[Module],
                     if used["source"] >= 0:
                         start = used["source"]
                         source = _decode(catalog, pool, start + 1, pool[start])
-                        return FirstMap(used["map_depth"], source, used["priority_probe"])
+                        count = used["priority_outputs"]
+                        priority = None
+                        if count >= 0:
+                            declared = (contracts[i].output for i in origins[:count])
+                            priority = tuple(dict.fromkeys((source, *declared)))
+                        return FirstMap(used["map_depth"], source, priority)
                 else:
                     used = kernel.install(*columns)
             else:

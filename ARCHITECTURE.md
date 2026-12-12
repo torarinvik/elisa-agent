@@ -597,9 +597,11 @@ expansion with the unique source alongside the goals. Only the root
 needs a map edge for each destination. A sequence row with body scope
 −1 is destination-only. `Scopes::populate` rejects it in the source
 list before writing any graph columns. If the unique source is supplied
-and its body still needs no map, `priority_probe` allows shallow search
-one additional layer. Ordinary rules use complete children and the first
-supplied source precedes all competing maps. Only success is conclusive
+and its body still needs no map, a nonnegative `priority_outputs` allows
+one additional shallow layer. Ordinary rules use complete children.
+After the given source, the first `priority_outputs` entries in `origins`
+identify ground sequence producers in registration order, stopping before
+any incomplete body. These precede polymorphic sources. Only success is conclusive
 there, even when the probe consumes the last unit of fuel. This ordering
 argument uses [firstSome_congr and firstSome_append_of_isSome](lean/NCA/Planning/Routing.lean)
 assuming agreement on the retained candidates. It does not certify
