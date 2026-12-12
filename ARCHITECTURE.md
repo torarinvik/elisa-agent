@@ -974,6 +974,10 @@ numeric tables into learning without CPython.
 
 ## Measuring native CPU time
 
+Independent packages can reuse `episode_cpu.build` with a source path and
+platform link flags. The package supplies the workload and checks that the
+loaded extension matches the instrumented build before calling `measure`.
+
 Run `python benchmarks/episode_cpu.py module:factory` with the compiler and
 runtime environment above and a trusted installed workload. The factory
 performs one-time setup and returns a callable that prepares the batch,
@@ -1970,6 +1974,7 @@ with the commands above.
 | §64.10 working snapshot reads | `NCA.visiblePage_age`, `NCA.workingPage_pending`, `NCA.workingPage_other` (`Execution/Paged.lean`) | Lean relates the cutoff to age and confines pending overrides to the current step. Journal tests compare `PageJournal::read_working_into` with individual working-memory reads. |
 | §64.10 consecutive working-memory steps | `NCA.consecutiveCharges_clock` (`Execution/Paged.lean`) | Each admitted step advances the abstract clock once. Differential tests compare live batched and individual commits, including empty steps, pins, retention, keys and late failures. |
 | §85.2 lesson extraction | `NCA.waitRows_open`, `NCA.waitRows_bound`, `NCA.censored_wait_bound` (`Memory/Keeping.lean`) | Lean bounds the abstract per-page row count and censored wait. Differential and standalone residency tests check the concrete history, ordering and buffer writes. |
+| §85.2 wait sampling | `NCA.wait_ticket_count`, `NCA.wait_ticket_elapsed`, `NCA.wait_ticket_mass` (`Memory/Keeping.lean`) | Under uniform draws the flattened and two-stage samplers give the same probability to each position. The proofs do not establish generator quality. The independent policy package checks sampled training updates against expanded intervals. |
 | §85.2 point-read residency | `NCA.bounded_resident_entries`, `NCA.bounded_resident_bytes`, `NCA.bounded_resident_oversized` (`Memory/Keeping.lean`) | Lean bounds the abstract recency prefix. The native journal's directory and snapshot behavior are checked by the reference LRU and standalone tests. |
 | §85 what to keep resident | `NCA.first_miss_without`, `NCA.later_used_misses_later` (`Memory/Keeping.lean`) | `memory/keeping.py`; `tests/memory/test_keeping.py` checks that no rule changes a read, that the fixed rule is least recently used, that a guarded rule is followed only where it misses less, groups, and the lessons of a log. Fitted rules live in packages. |
 | §86 when to change and when to add | `NCA.permission_le_need`, `NCA.need_after`, `NCA.need_passes`, `NCA.permission_stays_below` (`Reliability/Need.lean`) | `retention/plasticity.py`, `retention/reasons.py`; `tests/retention/test_plasticity.py`, `tests/retention/test_reasons.py` and `test_an_expert_installed_is_given_its_place`. Making an expert, judging what is familiar and trying other experts are the host's. |

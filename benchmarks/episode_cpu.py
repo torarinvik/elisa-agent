@@ -73,25 +73,27 @@ def localize_collections(obj: Path, runtime: Path) -> None:
                         f"--localize-symbols={names}", obj], check=True, timeout=10)
 
 
-def build(directory: Path, kernel: str, entries: list[str]) -> Path:
+def build(directory: Path, kernel: str, entries: list[str], *, source: Path | None = None,
+          libraries: tuple[str, ...] = ()) -> Path:
     """Use the ordinary emitter with a timed wrapper in an isolated directory."""
     compiler = os.environ["ELISA_STAGE1"]
     runtime = os.environ["ELISA_RUNTIME_OBJ"]
-    source = Path(native.__file__).with_name(kernel + ".elisa")
+    external = source is not None
+    source = source or Path(native.__file__).with_name(kernel + ".elisa")
     obj, wrapper = directory / (kernel + ".o"), directory / "module.c"
     # pymodule-so defaults to optimized PIC. Plain object emission defaults
     # to O0, which inflates the native denominator and hides boundary costs.
     environment = dict(os.environ, ELISA_STAGE1_PIC="1")
     for mode, target in [("obj", obj), ("pymodule-c", wrapper)]:
         subprocess.run([compiler, "-O2", "-Wnever-leak=strict", "-fstrict-fp", "-emit", mode,
-                        "-o", target, source], env=environment, check=True, timeout=25)
-    if kernel in ("planning", "page_journal"):
+                        "-o", target, source], env=environment, check=True, timeout=120 if external else 25)
+    if external or kernel in ("planning", "page_journal"):
         localize_collections(obj, Path(runtime))
     wrapper.write_text(instrument(wrapper.read_text(), kernel, entries))
     library = directory / (kernel + sysconfig.get_config_var("EXT_SUFFIX"))
     flags = ["-bundle", "-undefined", "dynamic_lookup"] if sys.platform == "darwin" else ["-shared"]
     subprocess.run(["cc", "-O2", "-fPIC", *flags, "-I", sysconfig.get_path("include"),
-                    wrapper, obj, runtime, *native.link_flags(source), "-ldl", "-lm", "-o", library],
+                    wrapper, obj, runtime, *native.link_flags(source), *libraries, "-ldl", "-lm", "-o", library],
                    check=True, timeout=20)
     return library
 
