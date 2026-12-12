@@ -405,11 +405,23 @@ without constructing witnesses. Zero means unreachable within the bound.
 prove the abstract layer properties in §3.1 under the first-arrival
 recurrence. Differential tests check the packed graph and witness order.
 The public planner warns on reference search unless disabled explicitly.
-This includes implicit repeated argument obligations, position constraints
-on free input patterns, unsupported specializations and exceeded decision
-budgets. Installed native-only methods raise instead. The same limits apply to stable
-planning, which also uses reference search when the binding schedule
-depends on competing producers.
+This includes unsupported specializations, exhausted decision budgets
+and position constraints combined with depth-dependent binding order.
+Installed native-only methods raise instead. Stable planning also uses
+reference search when the binding schedule depends on competing producers.
+
+When a rule repeats a supplied type, [Positions::expand](src/nca/native/positions.elisa.inc)
+pairs each scoped type with its ordered position requirements. Starting
+from all root targets, it interns child states and distributes the union
+of inherited and local requirements in stable assignment order. Slots
+restart with empty requirements. An unconstrained free pattern preserves
+the arguments determined by pattern search. The installed graph retains
+the base declaration and generation of every rule and the scope-local
+position of each given. The packed columns, including temporary claims,
+have their own `max_expansion_bytes` cap. Cost and risk queries still use
+the explicit obligations alone. [PPlan.position_assignment](lean/NCA/Execution/Relevance.lean)
+proves the reader assignment equivalence in §2.11. Tests compare ordered
+witnesses, graph encoding and resource failures separately.
 
 `GroundPlanner.stable(goal, fuel=...)` returns the earliest feasible
 prefix length, the shallowest depth there and its route, or `None`.
@@ -685,6 +697,9 @@ subset of eight installed inputs, including comparison of all 256 depths.
 Run `planning:ordered_prefixes` and `planning:stable_prefixes` with
 `--kernel planning --entry prefixes` to check both declaration orders
 against an exhaustive prefix scan for those scopes.
+Use `planning:repeated_arguments --kernel planning --entry shallow --entry stable --calls-per-batch 8 --batches 256`
+to include constructing and checking both public witnesses for every
+subset of three input positions.
 Use `planning:specialized` for nested output-determined types.
 `planning:competing --kernel planning --entry ordered_solve --entry extract` alternates
 depths on a prepared graph and inspects each winning Python tree.

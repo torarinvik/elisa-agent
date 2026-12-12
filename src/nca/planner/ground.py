@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING
 
 from nca import native
 from nca.abi import Module, TypeId, elem_type, parse_type, type_variables
+from nca.planner.positions import PositionGraph
 from nca.planner.specialize import (
     DEFAULT_SPECIALIZATION_BYTES,
     Instance,
@@ -116,6 +117,8 @@ class GroundPlanner:
         self._declarations = array("q")
         self._joined: JoinedGraph | None = None
         self._implicit_positions = False
+        self._required = required
+        self._expansion_budget = max_expansion_bytes
         if isinstance(instances, JoinedGraph):
             self._install_joined(instances, root, goals, required)
         else:
@@ -188,6 +191,7 @@ class GroundPlanner:
         self._given = bytearray([1]) * given + bytearray(self._width - given)
         self._optional = array("q", range(given)) if not required and given == len(root) else None
         self._joined = graph
+        self._scopes: tuple[tuple[str, ...], ...] = (root,)
         self._implicit_positions = bool(required) or any(
             not c.free and any(c.inputs.count(t) > 1 for t in root)
             for c in (m.manifest.contract for m in graph.modules))
@@ -226,6 +230,7 @@ class GroundPlanner:
         self._instances = instances
         # The recursive planner additionally requires supplied positions
         # for repeated argument types, including in slot and map scopes.
+        self._scopes = tuple(scopes)
         supplied = {t for scope in scopes for t in scope}
         self._implicit_positions = any(
             len(args) != len(set(args)) and any(t in supplied and args.count(t) > 1 for t in args)
@@ -310,7 +315,21 @@ class GroundPlanner:
             position = self._positions[subset.bit_length() - 1]
         return Given(self._names[node % len(self._names)], position)
 
-    def _materialize(self, records: list[int]) -> list[tuple[int, Plan]]:
+    @cached_property
+    def _positional(self) -> PositionGraph | None:
+        if not self._implicit_positions:
+            return None
+        if self._schedule:
+            raise UnsupportedContract("position constraints with depth-dependent binding order")
+        patterns = (b"" if self._joined is None else
+                    bytes(bool(m.manifest.contract.free) for m in self._joined.modules))
+        return PositionGraph.install(
+            self._kernel, len(self._names), self._scopes, self._names, self._required,
+            self._expansion_budget, self._outputs, self._splits, self._ends, self._inputs,
+            self._generations, self._base_rules, patterns)
+
+    def _materialize(self, records: list[int], graph: PositionGraph | None = None,
+                     ) -> list[tuple[int, Plan]]:
         """Convert native dependency-ordered records to public immutable terms."""
         built: list[Plan] = []
         roots: list[tuple[int, Plan]] = []
@@ -320,9 +339,17 @@ class GroundPlanner:
             if arity < 0:
                 roots.append((index, built[next(stream)]))
             elif index < 0:
-                built.append(self._given_plan(-1 - index))
+                if graph is None:
+                    built.append(self._given_plan(-1 - index))
+                else:
+                    node = -1 - index
+                    position = graph.positions[node]
+                    built.append(Given(self._names[graph.vertices[node] % len(self._names)],
+                                       None if position < 0 else position))
             else:
-                if index >= self._base_rules:
+                if graph is not None:
+                    index = graph.origins[index]
+                elif index >= self._base_rules:
                     index = self._origins[index - self._base_rules]
                 values = tuple(map(built.__getitem__, islice(stream, arity))) if arity else ()
                 if self._joined is not None:
@@ -336,27 +363,33 @@ class GroundPlanner:
                     built.append(Apply(item.module, values[slots:], values[:slots], item.binding))
         return roots
 
+    @cached_property
+    def _search_columns(self) -> tuple[bytearray, array[int], array[int], array[int], int]:
+        graph = self._positional
+        if graph is None:
+            return self._given, self._outputs, self._ends, self._inputs, self._offset
+        return graph.given, graph.outputs, graph.ends, graph.inputs, 0
+
     def shallow(self, goal: TypeId, *, fuel: int = 8,
                 max_workspace_bytes: int = DEFAULT_FRONTIER_BYTES) -> Plan | None:
         """First declaration-order witness at the first feasible depth.
 
-        The limit applies to the decision table. Repeated argument positions
-        and position-constrained free patterns need the reference planner.
+        The limit applies to the decision table. Positions combined with
+        depth-dependent binding order require the reference planner.
         """
         self._check_depth(fuel)
-        if self._implicit_positions:
-            raise UnsupportedContract("unsupported shallow argument position obligations")
         if not 0 <= max_workspace_bytes <= sys.maxsize:
             raise ValueError("invalid decision budget")
+        given, outputs, ends, inputs, offset = self._search_columns
         try:
-            records = self._shallow(self._schedule, self._given, self._outputs, self._ends,
-                                    self._inputs, self._offset + self._targets[goal], fuel,
+            records = self._shallow(self._schedule, given, outputs, ends, inputs,
+                                    offset + self._targets[goal], fuel,
                                     max_workspace_bytes // 8)
         except self._planning_error as error:
             if error.code == 4:
                 raise MemoryError("shallow witness exceeds max_workspace_bytes") from error
             raise
-        return self._materialize(records)[0][1] if records else None
+        return self._materialize(records, self._positional)[0][1] if records else None
 
     @cached_property
     def _generations(self) -> array[int]:
@@ -375,25 +408,26 @@ class GroundPlanner:
                max_workspace_bytes: int = DEFAULT_FRONTIER_BYTES) -> tuple[int, int, Plan] | None:
         """Return the first feasible prefix, shallowest depth in it and witness."""
         self._check_depth(fuel)
-        if self._implicit_positions:
-            raise UnsupportedContract("unsupported stable argument position obligations")
         if self._schedule:
             raise UnsupportedContract("stable search needs prefix-independent binding order")
         if not 0 <= max_workspace_bytes <= sys.maxsize:
             raise ValueError("invalid decision budget")
+        given, outputs, ends, inputs, offset = self._search_columns
+        graph = self._positional
+        generations = self._generations if graph is None else graph.generations
         prefix = array("q", [-1])
         try:
             records = self._kernel.stable(
-                self._generations, self._given, self._outputs, self._ends, self._inputs,
-                self._offset + self._targets[goal], fuel, max_workspace_bytes // 8, prefix)
+                generations, given, outputs, ends, inputs, offset + self._targets[goal],
+                fuel, max_workspace_bytes // 8, prefix)
         except self._planning_error as error:
             if error.code == 4:
                 raise MemoryError("stable witness exceeds max_workspace_bytes") from error
             raise
         if prefix[0] < 0:
             return None
-        (node, route), = self._materialize(records)
-        return prefix[0], node // self._width + 1, route
+        (node, route), = self._materialize(records, graph)
+        return prefix[0], node // len(given) + 1, route
 
     def scoped_prefixes(self, masks: bytes | bytearray | memoryview, goal: TypeId, *,
                         fuel: int = 8) -> array[int]:

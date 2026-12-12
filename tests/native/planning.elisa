@@ -2,6 +2,7 @@ include "../../src/nca/native/pareto.elisa.inc"
 include "../../src/nca/native/specialize.elisa.inc"
 include "../../src/nca/native/witness.elisa.inc"
 include "../../src/nca/native/shallow.elisa.inc"
+include "../../src/nca/native/positions.elisa.inc"
 include "../../src/nca/native/scopes.elisa.inc"
 include "../../src/nca/native/route_risk.elisa.inc"
 
@@ -210,6 +211,31 @@ def route_charges() -> i32 can[Memory.Allocate, Abort.Panic]:
 
 # Two ways to reach vertex 2. The first needs vertex 1 as a callable
 # and vertex 0 as an argument. The second is a constant producer.
+def position_search() -> i32 can[Memory.Allocate, Abort.Panic]:
+    vertices: mutable i64[5] = []
+    given: mutable u8[5] = []
+    positions: mutable i64[5] = []
+    targets: mutable i64[4] = []
+    origins: mutable i64[4] = []
+    boundaries: mutable i64[4] = []
+    children: mutable i64[8] = []
+    claims: mutable i64[4] = []
+    generations: mutable i64[4] = []
+    one: i64[1] = [1]
+    two: i64[1] = [2]
+    pair: i64[2] = []
+    patterns: u8[1] = []
+    catch Positions::expand(2, two[0:1], pair[0:2], pair[0:0], one[0:1], pair[0:1], two[0:1], pair[0:2], vertices[0:5], given[0:5], positions[0:5], targets[0:4], origins[0:4], boundaries[0:4], children[0:8], claims[0:4], one[0:1], generations[0:4], patterns[0:0]):
+        result:
+            if result.vertices != 5 or result.rules != 4 or result.ports != 8:
+                75
+            elif positions[children[0]] != -1 or positions[children[1]] != 1 or given[children[1]] != 1:
+                76
+            else:
+                0
+        error failure:
+            77
+
 def stable_search() -> i32 can[Memory.Allocate, Abort.Panic]:
     given: u8[3] = [1, 0, 0]
     outputs: i64[3] = [1, 2, 2]
@@ -273,7 +299,9 @@ def main() -> i32 can[Memory.Allocate, Abort.Panic]:
             control: i32 =
                 charge: i32 =
                     shallow: i32 =
-                        stable: i32 = stable_search()
+                        stable: i32 =
+                            positions: i32 = position_search()
+                            stable_search() if positions == 0 else positions
                         shallow_search() if stable == 0 else stable
                     route_charges() if shallow == 0 else shallow
                 scoped_template() if charge == 0 else charge

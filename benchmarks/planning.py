@@ -390,3 +390,29 @@ def _reachability(stable: bool, *, shuffle: bool = False) -> Callable[[], int]:
         return len(expected)
 
     return run
+
+
+def repeated_arguments() -> Callable[[], int]:
+    """Inspect both witnesses for every subset of three positional inputs."""
+    from nca.index import ProducerIndex
+    from nca.planner import _shallow
+
+    modules = [Declaration(Manifest("combine", "1", Contract(("a", "a", "b"), "c")))]
+    available = ("a", "a", "b")
+    requests = []
+    for mask in range(8):
+        required = frozenset(i for i in range(3) if mask >> i & 1)
+        graph = GroundPlanner(modules, available, required=required)
+        expected = _shallow(ProducerIndex(modules), 1, available, "c", 4, required)
+        if expected is None or graph.shallow("c", fuel=4) != expected:
+            raise RuntimeError("unexpected position order")
+        requests.append((graph, expected))
+
+    def run() -> int:
+        for planner, route in requests:
+            if (planner.shallow("c", fuel=4) != route
+                    or planner.stable("c", fuel=4) != (1, 2, route)):
+                raise RuntimeError("unexpected positional witness")
+        return 2 * len(requests)
+
+    return run

@@ -245,6 +245,18 @@ resource-safe fallback are implementation obligations, not consequences of
 the two membership lemmas. Reusing an immutable completed table changes neither
 its contents nor the routes obtained from it.
 
+For declaration-ordered search, let `R` be the inherited requirements.
+For each ordinary argument type occurring `m > 1` times, include the
+first `m` matching supplied positions, or all such positions if fewer
+are available. Write `I` for the union of these local requirements.
+The argument list reads every member of both sets iff there is a function
+from `R ∪ I` to argument indices assigning each position to an argument
+that reads it. For the forward implication choose one such reader per
+position. Conversely each assigned reader witnesses that position's use.
+An argument can still read other positions. An empty domain needs no
+readers. A slot uses its own scope, and a map passes inherited positions
+only to the source.
+
 ## 2.12 Finite route proposals from examples
 
 Fix a finite type universe, installed experts and a node budget. Enumerate

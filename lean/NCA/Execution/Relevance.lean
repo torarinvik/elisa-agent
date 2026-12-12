@@ -152,6 +152,28 @@ theorem PPlan.uses_apply (c : Contract Ty) (ps : List (PPlan Ty)) (R : Finset Na
     fun h r hr => PPlan.mem_usesList.mpr (h r hr)⟩
 
 omit [SeqTypes Ty] in
+/-- Combining inherited requirements with repeated input roles is exact.
+A successful argument list admits a single port assignment per required
+position, even when several arguments read that position. -/
+theorem PPlan.position_assignment (c : Contract Ty) (ps : List (PPlan Ty))
+    (inherited repeated : Finset Nat) :
+    (inherited ⊆ (PPlan.apply c ps).uses ∧ repeated ⊆ (PPlan.apply c ps).uses) ↔
+      ∃ assign : {i // i ∈ inherited ∪ repeated} → Fin ps.length,
+        ∀ i, i.val ∈ (ps.get (assign i)).uses := by
+  rw [← Finset.union_subset_iff, PPlan.uses_apply]
+  constructor
+  · intro h
+    have port : ∀ i : {i // i ∈ inherited ∪ repeated},
+        ∃ j : Fin ps.length, i.val ∈ (ps.get j).uses := by
+      intro i
+      obtain ⟨p, hp, hu⟩ := h i.val i.property
+      obtain ⟨j, rfl⟩ := List.mem_iff_get.mp hp
+      exact ⟨j, hu⟩
+    exact ⟨fun i => Classical.choose (port i), fun i => Classical.choose_spec (port i)⟩
+  · rintro ⟨assign, covers⟩ i hi
+    exact ⟨_, List.get_mem ps (assign ⟨i, hi⟩), covers ⟨i, hi⟩⟩
+
+omit [SeqTypes Ty] in
 /-- A `map` uses what its source uses. -/
 theorem PPlan.uses_map (a : Ty) (body src : PPlan Ty) :
     (PPlan.map a body src).uses = src.uses := rfl

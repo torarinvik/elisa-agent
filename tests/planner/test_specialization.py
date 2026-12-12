@@ -563,21 +563,17 @@ def test_shallow_depth_masks_and_invalid_graphs() -> None:
         kernel.shallow([], bytes([1]), [0], [1], [-1], 0, 2, 2)
 
 
-def test_public_shallow_dispatch_and_position_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_public_shallow_dispatch_with_repeated_arguments(monkeypatch: pytest.MonkeyPatch) -> None:
     from nca import planner
-    from nca.planner.ground import UnsupportedContract
-
-    repeated = Declaration(Manifest("pair", "1", Contract(("a", "a"), "b")))
-    with pytest.raises(UnsupportedContract):
-        GroundPlanner([repeated], ("a", "a")).shallow("b")
-    with pytest.warns(RuntimeWarning, match="Python search"):
-        assert planner.plan([repeated], ("a", "a"), "b") == Apply(
-            repeated, (Given("a"), Given("a", 1)))
 
     def unexpected(*args: object) -> None:
         raise AssertionError("unexpected reference search")
 
     monkeypatch.setattr(planner, "_shallow", unexpected)
+    repeated = Declaration(Manifest("pair", "1", Contract(("a", "a"), "b")))
+    expected = Apply(repeated, (Given("a"), Given("a", 1)))
+    assert planner.plan([repeated], ("a", "a"), "b") == expected
+    assert planner.plan_stable([repeated], ("a", "a"), "b") == expected
     generic = Declaration(Manifest("wrap", "1", Contract(("?x",), "box[?x]")))
     assert planner.plan([generic], ("a",), "box[a]") == Apply(
         generic, (Given("a"),), binding=(("x", "a"),))
