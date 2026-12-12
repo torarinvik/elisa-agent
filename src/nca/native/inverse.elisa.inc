@@ -1,4 +1,5 @@
 extern exp(x: f64) -> f64
+extern fabs(x: f64) -> f64
 
 # Soft Bellman values and their weight derivatives (§92.2). Transition
 # rows are indexed by state * actions + choice. Empty rows are permitted
@@ -69,7 +70,7 @@ module Inverse:
         # Compensate signed sums, including cancellations in feature rewards.
         @inline(always)
         def residual(before: f64, term: f64, total: f64) -> f64:
-            if max(before, -before) >= max(term, -term):
+            if fabs(before) >= fabs(term):
                 (before - total) + term
             else:
                 (term - total) + before
@@ -141,6 +142,43 @@ module Inverse:
                 for action in 0..<actions |counts|:
                     counts[first + action] <- 0
 
+        # Hard Bellman values for one goal. Scores are retained for the
+        # observations in this layer and overwritten in the next layer.
+        def hard_layer(actions: i64, ends: view[i64], targets: view[i64], chances: view[f64], values: view[f64], states: view[i64], history: mutable view[f64], next: i64, scores: mutable view[f64], immediate: bool, terminal: bool) -> void error[PlanningError] can[Abort.Panic]:
+            requires actions > 0
+            prior: i64 = history.len.i64() / 2 - next
+            for state in states |history, scores|:
+                first: i64 = state * actions
+                history[next + state] <- |scores|
+                    for row in first..<(first + actions) |scores, best: mutable f64 = 0.0| -> best:
+                        worth: f64 =
+                            total, correction =
+                                for edge in (0 if row == 0 else ends[row - 1])..<ends[row] |sum: mutable f64 = 0.0, carry: mutable f64 = 0.0| -> (sum, carry):
+                                    term: f64 =
+                                        target: i64 = targets[edge]
+                                        chances[edge] * ((values[target] if immediate else 0.0) + (0.0 if terminal else history[prior + target]))
+                                    carry += residual(sum, term, sum + term)
+                                    sum += term
+                            total + correction
+                        raise PlanningError.InvalidCost if not finite(worth)
+                        scores[row] <- worth
+                        best <- worth if row == first or worth > best
+
+        def centered(worth: f64, best: f64, sureness: f64) -> f64:
+            difference: f64 = worth - best
+            if sureness == 0.0:
+                0.0
+            elif finite(difference) or sureness >= 1.0:
+                sureness * difference
+            else:
+                sureness * worth - sureness * best
+
+        def log_move(scores: view[f64], best: f64, chosen: i64, sureness: f64) -> f64 can[Abort.Panic]:
+            scale: f64 =
+                for worth in scores |total: mutable f64 = 0.0| -> total:
+                    total += exp(centered(worth, best, sureness))
+            centered(scores[chosen], best, sureness) - log(scale)
+
     public:
         # limits[k-1] ends the observations with k moves left. A query root
         # (or -1 for none) uses the largest horizon. With zero rounds return
@@ -205,3 +243,71 @@ module Inverse:
                         limits[level] += 1
                     start <- stop
             solve(actions, ends, targets, chances, features, observations[0:observations.count], limits[0:limits.count], -1, initial, spread, rate, rounds)
+
+        # Each request is (state * actions + move, positive horizon). The
+        # Bellman sweep groups requests by horizon, then the filter consumes
+        # their log likelihoods in the original chronological order.
+        def infer_goals(actions: i64, ends: view[i64], targets: view[i64], chances: view[f64], values: view[f64], requests: view[i64], priors: view[f64], sureness: f64, along: bool) -> darray[f64] error[PlanningError] can[Memory.Allocate, Abort.Panic]:
+            posterior: mutable darray[f64] =
+                goals: i64 = priors.len.i64()
+                raise PlanningError.InvalidCost if goals == 0 or not finite(sureness) or sureness < 0.0 or (any prior in priors where prior < 0.0) or not (any prior in priors where prior > 0.0)
+                raise PlanningError.InvalidGraph if requests.len.i64() % 2 != 0
+                count: i64 = requests.len.i64() / 2
+                raise PlanningError.ResourceLimit if count >= 9223372036854775807 / 16 / goals
+                likelihoods: darray[f64] =
+                    limits: mutable darray[i64] =
+                        sizes: darray[i64] =
+                            horizon: i64 =
+                                for event in 0..<count |longest: mutable i64 = 0| -> longest:
+                                    left: i64 = requests[2 * event + 1]
+                                    raise PlanningError.InvalidGraph if left < 1
+                                    raise PlanningError.ResourceLimit if left > 576460752303423487
+                                    longest <- max(longest, left)
+                            for event in 0..<count |sizes: mutable darray[i64] = [0 for _ in 0..<horizon]| -> sizes:
+                                sizes[requests[2 * event + 1] - 1] += 1
+                        for size in sizes |offsets: mutable darray[i64] = [], consumed: mutable i64 = 0| -> offsets:
+                            offsets.push(consumed)
+                            consumed += size
+                    grouped, indices =
+                        for event in 0..<count |grouped: mutable darray[i64] = [0 for _ in 0..<count], indices: mutable darray[i64] = [0 for _ in 0..<count], limits| -> (grouped, indices):
+                            depth: i64 = requests[2 * event + 1] - 1
+                            indices[limits[depth]] <- |grouped|
+                                grouped[limits[depth]] <- requests[2 * event]
+                                event
+                            limits[depth] += 1
+                    states: i64 = try validate(actions, ends, targets, chances, values, grouped[0:grouped.count], limits[0:limits.count], -1, priors)
+                    starts: mutable darray[i64] = [0 for _ in 0..<(limits.count + 1)]
+                    order: darray[i64] = try schedule(actions, ends, targets, grouped[0:grouped.count], limits[0:limits.count], -1, starts[0:starts.count])
+                    for goal in 0..<goals |likelihoods: mutable darray[f64] = [0.0 for _ in 0..<(goals * count)], history: mutable darray[f64] = [0.0 for _ in 0..<(2 * states)], scores: mutable darray[f64] = [0.0 for _ in ends], rewards: mutable darray[f64] = [0.0 for _ in 0..<states]| -> likelihoods:
+                        if priors[goal] > 0.0:
+                            for state in 0..<states |rewards|:
+                                rewards[state] <- values[state * goals + goal]
+                            for depth, stop in limits.enumerate() |history, scores, likelihoods, first: mutable i64 = 0|:
+                                likelihoods <- |history, scores|
+                                    layer_base: i64 = |history, scores|
+                                        offset: i64 = (1 - depth % 2) * states
+                                        try hard_layer(actions, ends, targets, chances, rewards[0:rewards.count], order[starts[depth + 1]:starts[depth]], history[0:history.count], offset, scores[0:scores.count], along or depth == 0, depth == 0)
+                                        offset
+                                    for entry in first..<stop |likelihoods| -> likelihoods:
+                                        row: i64 = grouped[entry]
+                                        state: i64 = row / actions
+                                        base: i64 = state * actions
+                                        likelihoods[indices[entry] * goals + goal] <- log_move(scores[base:base + actions], history[layer_base + state], row - base, sureness)
+                                first <- stop
+                weights: mutable darray[f64] = [log(prior) for prior in priors]
+                for event in 0..<count |weights| -> weights:
+                    best: f64 = |weights|
+                        for goal in 0..<goals |weights, best: mutable f64 = log(0.0)| -> best:
+                            weights[goal] <- weights[goal] + likelihoods[event * goals + goal]
+                            best <- weights[goal] if weights[goal] > best
+                    raise PlanningError.InvalidCost if not finite(best)
+                    for goal in 0..<goals |weights|:
+                        weights[goal] -= best
+            scale: f64 = |posterior|
+                best: f64 =
+                    for weight in posterior |best: mutable f64 = log(0.0)| -> best:
+                        best <- weight if weight > best
+                for goal in 0..<posterior.count.i64() |posterior, sum: mutable f64 = 0.0| -> sum:
+                    posterior[goal] <- exp(posterior[goal] - best)
+                    sum += posterior[goal]
+            [weight / scale for weight in posterior]

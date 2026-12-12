@@ -20,7 +20,7 @@ from typing import Generic, TypeVar
 
 from nca import native
 from nca.planner.agency import Model, Plans
-from nca.planner.inverse import InverseBatch
+from nca.planner.inverse import GoalBatch, InverseBatch
 
 S = TypeVar("S", bound=Hashable)
 A = TypeVar("A", bound=Hashable)
@@ -49,12 +49,17 @@ class Watching(Generic[G, S, A]):
         if not isfinite(sureness) or sureness < 0.0 or not goals or not actions:
             raise ValueError("need goals, actions and finite nonnegative sureness")
         self.actions, self.model, self.sureness = tuple(actions), model, sureness
+        self._value, self._along = value, along
         def valued(goal: G) -> Callable[[S], float]:
             return lambda state: value(goal, state)
 
         self._plans = {goal: Plans(self.actions, model, valued(goal), along=along) for goal in goals}
         self._prior = dict(goals)
         self.afresh()
+
+    def prepare(self, events: Sequence[tuple[S, A, int]]) -> GoalBatch[G, S, A]:
+        """Snapshot the model and infer from many moves starting at the original prior."""
+        return GoalBatch(self._prior, self.actions, self.model, self._value, events, self.sureness, self._along)
 
     def afresh(self, goals: Mapping[G, float] | None = None) -> None:
         """Weigh anew from ``goals``, or from the first weights, keeping what was planned: for another whose

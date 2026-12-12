@@ -1,9 +1,10 @@
-"""Install a finite stationary callback model for native inverse planning (§92.2)."""
+"""Install finite stationary callback models for native goal inference and inverse planning (§92)."""
 
 from __future__ import annotations
 
 from array import array
-from collections.abc import Callable, Hashable, Sequence
+from collections.abc import Callable, Hashable, Mapping, Sequence
+from dataclasses import dataclass
 from typing import Generic, TypeVar
 
 from nca import native
@@ -11,6 +12,45 @@ from nca.planner.agency import Model
 
 S = TypeVar("S", bound=Hashable)
 A = TypeVar("A", bound=Hashable)
+G = TypeVar("G", bound=Hashable)
+
+
+@dataclass
+class _TransitionRows(Generic[S]):
+    ends: array[int]
+    targets: array[int]
+    chances: array[float]
+    ids: dict[S, int]
+    reached: set[S]
+
+
+def _transitions(columns: Mapping[A, int], model: Model[S, A],
+                 layers: dict[int, list[S]], horizon: int) -> _TransitionRows[S]:
+    """Snapshot each callback input once, without probing past depth zero."""
+    graph = _TransitionRows[S](array("q"), array("q"), array("d"), {}, set())
+    pending: list[S] = []
+    for left in range(horizon, 0, -1):
+        if not pending and not layers:
+            break
+        for state in layers.pop(left, []):
+            if state not in graph.ids:
+                graph.ids[state] = len(graph.ids)
+                pending.append(state)
+        following: list[S] = []
+        for state in pending:
+            for action in columns:
+                for target, chance in model(state, action).items():
+                    if target not in graph.ids:
+                        graph.ids[target] = len(graph.ids)
+                        following.append(target)
+                    graph.reached.add(target)
+                    graph.targets.append(graph.ids[target])
+                    graph.chances.append(chance)
+                graph.ends.append(len(graph.targets))
+        pending = following
+    terminal = len(pending) if graph.ids else 1
+    graph.ends.extend(array("q", [len(graph.targets)]) * (terminal * len(columns)))
+    return graph
 
 
 class InverseBatch(Generic[S, A]):
@@ -33,54 +73,23 @@ class InverseBatch(Generic[S, A]):
             if paths or query[1] < 1:
                 raise ValueError("a policy query needs a positive horizon and no observations")
             horizon = query[1]
-        layers: dict[int, list[S]] = {}
+        layers: dict[int, list[S]] = {horizon: [query[0]]} if query else {}
         for states, moves in paths:
             if len(states) != len(moves) + 1:
                 raise ValueError("a path has one state more than it has moves")
             for index in range(len(moves)):
                 layers.setdefault(len(moves) - index, []).append(states[index])
 
-        # Snapshot each Python callback once per distinct input. Visiting roots
-        # in decreasing horizon order avoids probing beyond the terminal layer.
-        ids: dict[S, int] = {}
-        self._root = -1
-        if query is not None:
-            ids[query[0]] = self._root = 0
-        self._targets = array("q")
-        self._chances = array("d")
-        self._ends = array("q")
-        reached: set[S] = set()
-        pending: list[S] = list(ids)
-        for left in range(horizon, 0, -1):
-            if not pending and not layers:
-                break
-            for state in layers.pop(left, []):
-                if state not in ids:
-                    ids[state] = len(ids)
-                    pending.append(state)
-            following: list[S] = []
-            for state in pending:
-                for action in columns:
-                    for target, chance in model(state, action).items():
-                        if target not in ids:
-                            ids[target] = len(ids)
-                            following.append(target)
-                        reached.add(target)
-                        self._targets.append(ids[target])
-                        self._chances.append(chance)
-                    self._ends.append(len(self._targets))
-            pending = following
-        # Even a prior-only batch carries one physical row per action.
-        if not ids:
-            self._ends.extend([0] * self._actions)
-        self._ends.extend(array("q", [len(self._targets)]) * (len(pending) * self._actions))
-        self._features = array("d") if ids else self._initial
-        for state in ids:
-            row = features(state) if state in reached else self._initial
+        graph = _transitions(columns, model, layers, horizon)
+        self._targets, self._chances, self._ends = graph.targets, graph.chances, graph.ends
+        self._root = graph.ids[query[0]] if query else -1
+        self._features = array("d") if graph.ids else self._initial
+        for state in graph.ids:
+            row = features(state) if state in graph.reached else self._initial
             if len(row) != width:
                 raise ValueError("feature width must match the weight vector")
             self._features.extend(row)
-        self._bases = {state: index * self._actions for state, index in ids.items()}
+        self._bases = {state: index * self._actions for state, index in graph.ids.items()}
         self._columns = columns
         self._choices, self._boundaries = self._pack(paths)
         self._query_limits = array("q", [0]) * (horizon if query else 0)
@@ -136,3 +145,54 @@ class InverseBatch(Generic[S, A]):
         if rounds <= 0:
             return self._initial.tolist()
         return self._run(self._initial, rate, rounds, None if paths is None else self._pack(paths))
+
+
+class GoalBatch(Generic[G, S, A]):
+    """An installed stationary model and the moves observed under it (§92.1)."""
+
+    def __init__(self, goals: Mapping[G, float], actions: Sequence[A], model: Model[S, A],
+                 value: Callable[[G, S], float], events: Sequence[tuple[S, A, int]],
+                 sureness: float, along: bool) -> None:
+        kernel = native.load("planning")
+        if kernel is None:
+            raise RuntimeError("batch goal inference requires the native planning extension")
+        self._kernel = kernel
+        self._keys = tuple(goals)
+        self._priors = array("d", goals.values())
+        self._sureness, self._along = sureness, along
+        self._columns = {action: i for i, action in enumerate(dict.fromkeys(actions))}
+        layers: dict[int, list[S]] = {}
+        for state, _, left in events:
+            if left < 1:
+                raise ValueError("a move needs at least one step left")
+            layers.setdefault(left, []).append(state)
+        self._graph = _transitions(self._columns, model, layers, max(layers, default=0))
+        self._values = array("d")
+        active = tuple(weight > 0.0 for weight in self._priors)
+        for state in self._graph.ids:
+            reached = state in self._graph.reached
+            self._values.extend(value(goal, state) if reached and enabled else 0.0
+                                for goal, enabled in zip(self._keys, active, strict=True))
+        if not self._graph.ids:
+            self._values.extend(0.0 for _ in goals)
+        self._requests = self._pack(events)
+
+    def _pack(self, events: Sequence[tuple[S, A, int]]) -> array[int]:
+        graph, columns = self._graph, self._columns
+        requests = array("q")
+        for state, action, left in events:
+            requests.append(graph.ids[state] * len(columns) + columns[action])
+            requests.append(left)
+        return requests
+
+    def posterior(self, events: Sequence[tuple[S, A, int]] | None = None) -> dict[G, float]:
+        """Weigh the initial goals after all events, with one native call."""
+        graph = self._graph
+        try:
+            weights = self._kernel.infer_goals(
+                len(self._columns), graph.ends, graph.targets, graph.chances, self._values,
+                self._requests if events is None else self._pack(events),
+                self._priors, self._sureness, self._along)
+        except self._kernel.PlanningError as error:
+            raise ValueError(f"invalid goal inference input or no goal supports the evidence: {error}") from error
+        return dict(zip(self._keys, weights, strict=True))

@@ -350,6 +350,21 @@ def stochastic_fit() -> i32 can[Memory.Allocate, Abort.Panic]:
         error failure:
             82
 
+# Opposing very unlikely moves must cancel in log space. Exponentiating
+# either log likelihood before filtering loses evidence.
+def rare_goal_evidence() -> i32 can[Memory.Allocate, Abort.Panic]:
+    ends: i64[4] = [1, 2, 2, 2]
+    targets: i64[2] = [0, 1]
+    chances: f64[2] = [1.0, 1.0]
+    values: f64[4] = [1.0, 0.0, 0.0, 1.0]
+    requests: i64[4] = [0, 1, 1, 1]
+    priors: f64[2] = [1.0, 1.0]
+    catch Inverse::infer_goals(2, ends[0:4], targets[0:2], chances[0:2], values[0:4], requests[0:4], priors[0:2], 1000.0, false):
+        weights:
+            0 if weights.count == 2 and weights[0] == 0.5 and weights[1] == 0.5 else 83
+        error failure:
+            84
+
 def and_then(status: i32, check: fn() -> i32 can[Memory.Allocate, Abort.Panic]) -> i32 can[Memory.Allocate, Abort.Panic]:
     check() if status == 0 else status
 
@@ -370,4 +385,5 @@ def main() -> i32 can[Memory.Allocate, Abort.Panic]:
         .and_then(route_charges)
         .and_then(scoped_template)
         .and_then(changing_inputs)
-        .and_then(stochastic_fit))
+        .and_then(stochastic_fit)
+        .and_then(rare_goal_evidence))

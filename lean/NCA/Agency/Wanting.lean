@@ -72,4 +72,14 @@ theorem stochastic_action_derivative {S : Type*} (states : Finset S)
     simpa using ((hasDerivAt_id x).mul_const (feature s)).const_add (fixedReward s)
   exact (reward.add (suffix s hs)).const_mul (transition s)
 
+/-- A common positive scale on the prior cancels from a Bayesian update.
+This justifies recentering log weights between observations. -/
+theorem goal_update_scale {G : Type*} (goals : Finset G) (weight likelihood : G → ℝ)
+    (scale : ℝ) (nonzero : scale ≠ 0) (g : G) :
+    (scale * weight g * likelihood g) /
+        (∑ h ∈ goals, scale * weight h * likelihood h) =
+      (weight g * likelihood g) / (∑ h ∈ goals, weight h * likelihood h) := by
+  simp_rw [mul_assoc, ← Finset.mul_sum]
+  rw [mul_div_mul_left _ _ nonzero]
+
 end NCA

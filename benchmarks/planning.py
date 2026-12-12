@@ -574,3 +574,60 @@ def inverse(*, installed: bool = False, changing: bool = False) -> Callable[[], 
         return 100
 
     return run
+
+
+def watching() -> Callable[[], int]:
+    """Filter observations on an installed stochastic model."""
+    return _watching()
+
+
+def changing_watching() -> Callable[[], int]:
+    """Include packing a changing stream of observed moves."""
+    return _watching(changing=True)
+
+
+def fresh_watching() -> Callable[[], int]:
+    """Include callback discovery and valuation on each episode."""
+    return _watching(install_each_time=True)
+
+
+def _watching(*, changing: bool = False, install_each_time: bool = False) -> Callable[[], int]:
+    from nca.planner.wanting import Watching
+
+    moves = (-1, 0, 1, 3)
+
+    def transition(state: int, move: int) -> dict[int, float]:
+        return {(state + move) % 31: .75, (state + move + 1) % 31: .25}
+
+    def value(goal: int, state: int) -> float:
+        return -float(min((goal - state) % 31, (state - goal) % 31)) / 10
+
+    watcher = Watching(dict.fromkeys(range(12), 1.), moves, transition, value, sureness=.35, along=True)
+    schedules = [[((index * 23) % 31, moves[(index**2 + 13 * index // 11 + offset) % 4], 1 + (index * 13) % 19)
+                  for index in range(768)] for offset in range(2)]
+    # Independent sequential Python filtering on each schedule.
+    references = [
+        (.07674336456638106, .08216986371312686, .05503140040304441, .025626681417602232,
+         .009265133373631277, .005337703301104406, .004901104997544162, .015550875470418911,
+         .05051211593336018, .1429923324832476, .3095296970844058, .22233972725613305),
+        (.0004908875525761678, .0014982825182460367, .008378428488555802, .06076135485013153,
+         .29116308364553206, .3760112536542567, .20234097218311156, .045981061626895414,
+         .00872810929601295, .002159206500154447, .0010449791845140652, .001442380500013258),
+    ]
+    installed = None if install_each_time else watcher.prepare(schedules[0])
+    schedule = 0
+
+    def run() -> int:
+        nonlocal schedule
+        if changing:
+            schedule = 1 - schedule
+        observations = schedules[schedule]
+        if installed is None:
+            posterior = watcher.prepare(observations).posterior()
+        else:
+            posterior = installed.posterior(observations if changing else None)
+        if not all(abs(p - q) < 1e-11 for p, q in zip(posterior.values(), references[schedule], strict=True)):
+            raise RuntimeError("goal posterior disagrees with the sequential reference")
+        return len(observations)
+
+    return run

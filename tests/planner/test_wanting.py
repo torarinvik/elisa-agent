@@ -119,6 +119,44 @@ def test_watching_scales_opposite_extreme_values(sureness: float) -> None:
     assert watching.chances(4, 2, 1)["right"] == pytest.approx(expected)
 
 
+@pytest.mark.parametrize("along", [False, True])
+def test_installed_goal_inference_matches_sequential_predictions(along: bool) -> None:
+    from nca import native
+
+    if native.load("planning") is None:
+        pytest.skip("requires the native planning extension")
+
+    def transition(state: int, action: str) -> dict[int, float]:
+        next_state = (state + STEP[action]) % 5
+        return {next_state: .75, (next_state + 1) % 5: .25}
+
+    watching = Watching({0: 2., 1: 0., 3: 1.}, MOVES, transition, reached, sureness=3., along=along)
+    events = [(2, "left", 4), (4, "right", 1), (3, "stay", 2), (1, "right", 4)] * 50
+    alternate = [(state, "stay", left) for state, _, left in events]
+    batch = watching.prepare(events)
+    for observations, posterior in ((events, batch.posterior()), (alternate, batch.posterior(alternate))):
+        watching.afresh()
+        for event in observations:
+            watching.seen(*event)
+        assert posterior == pytest.approx(watching.weights(), rel=1e-12, abs=1e-50)
+        assert posterior[1] == 0.
+    assert batch.posterior([]) == pytest.approx({0: 2/3, 1: 0., 3: 1/3})
+    assert watching.prepare([]).posterior() == batch.posterior([])
+    with pytest.raises(ValueError, match="invalid goal inference"):
+        batch.posterior([(2, "left", 0)])
+
+
+def test_installed_goal_inference_retains_rare_evidence_and_supports_deep_queries() -> None:
+    from nca import native
+
+    if native.load("planning") is None:
+        pytest.skip("requires the native planning extension")
+    watching = Watching({0: 1., 4: 1.}, MOVES, line, reached, sureness=1000.)
+    events = [(1, "right", 1), (3, "left", 1)]
+    assert watching.prepare(events).posterior() == pytest.approx({0: .5, 4: .5})
+    assert watching.prepare([(2, "stay", 5000)]).posterior() == pytest.approx({0: .5, 4: .5})
+
+
 @pytest.mark.parametrize("seed", [3, 17, 49])
 def test_native_stochastic_suffixes_match_reference(seed: int, monkeypatch: pytest.MonkeyPatch) -> None:
     from random import Random
