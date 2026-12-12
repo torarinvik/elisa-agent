@@ -371,3 +371,33 @@ def test_invalid_expansion_leaves_buffers_untouched() -> None:
         with pytest.raises(kernel.PlanningError):
             kernel.expand(1, [0], base, *workspace)
         assert tuple(map(bytes, workspace)) == before
+
+
+def test_cost_only_batches_match_every_depth_without_decision_storage() -> None:
+    from nca import native
+    from nca.optimize import GroundPlanner
+
+    kernel = native.load("planning")
+    if kernel is None:
+        pytest.skip("native planning disabled")
+    rng = random.Random(71)
+    goals = ("a", "b", "c", "d", "seq[b]")
+    for required in (frozenset(), frozenset({0, 1})):
+        planner = GroundPlanner(higher_order_library(rng), ("a", "a", "seq[a]"),
+                                goals=goals, required=required)
+        for fuel in (0, 1, 2, 3, 4, 9):
+            prices = planner.solve([0, 3], fuel=fuel, retain_plans=False)
+            assert not prices._choices
+            with pytest.raises(RuntimeError, match="cost-only"):
+                prices.result(0, "a")
+            for lengths in ([0, 3], [2, 1]):
+                prices.refresh(lengths)
+                full = planner.solve(lengths, fuel=fuel)
+                for goal in goals:
+                    assert prices.costs(goal) == full.costs(goal)
+            with pytest.raises(kernel.PlanningError) as failure:
+                prices.refresh([0])
+            assert failure.value.code == 2
+            with pytest.raises(RuntimeError, match="invalid planning batch"):
+                prices.cost(0, "a")
+        assert not planner.solve([], retain_plans=False).costs("a")

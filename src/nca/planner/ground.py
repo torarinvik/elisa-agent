@@ -164,13 +164,13 @@ class GroundPlanner:
                                          self._fixed, self._rates, self._origins)
             self._width = len(self._given)
 
-    def solve(self, lengths: Sequence[int], *, fuel: int = 8) -> Plans:
-        """Compute all goals for each length with a single native call."""
+    def solve(self, lengths: Sequence[int], *, fuel: int = 8, retain_plans: bool = True) -> Plans:
+        """Compute all goals in one call. Set retain_plans=False for costs only."""
         if fuel < 0:
             raise ValueError("fuel must be nonnegative")
         costs = array("d", [0.]) * (self._width * len(lengths))
-        choices = array("q", [0]) * (len(costs) * fuel)
-        plans = Plans(self, fuel, costs, choices)
+        choices = array("q", [0]) * (len(costs) * fuel) if retain_plans else array("q")
+        plans = Plans(self, fuel, costs, choices, retain_plans)
         plans.refresh(lengths)
         return plans
 
@@ -183,6 +183,7 @@ class Plans:
     _fuel: int
     _costs: array[float]
     _choices: array[int]
+    _retain_plans: bool
     _valid: bool = False
 
     def refresh(self, lengths: Sequence[int]) -> None:
@@ -211,6 +212,8 @@ class Plans:
         return None if cost < 0 else cost
 
     def result(self, query: int, goal: TypeId) -> tuple[Plan, float] | None:
+        if not self._retain_plans:
+            raise RuntimeError("cost-only batch has no plan trees")
         cost = self.cost(query, goal)
         if cost is None:
             return None

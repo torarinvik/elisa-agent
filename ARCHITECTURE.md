@@ -349,6 +349,10 @@ and slot scopes can be expensive to prepare. For B lengths, V vertices,
 E productions, P dependency occurrences and depth F, the dense solve
 takes O(B F (V + E + P)) time after validation, B V costs, B F V choices
 and one scratch row of V costs. Use smaller batches to bound storage.
+When only prices matter, call `planner.solve(lengths, retain_plans=False)`
+or pass an empty decision buffer to Elisa. This omits the B F V choices,
+so storage is independent of depth. Refresh and price access still work.
+Calling `result` on a cost-only batch raises `RuntimeError`.
 
 [Planning::solve](src/nca/native/planning.elisa.inc) accepts disjoint
 buffers with zero-based vertex indices. Each cumulative split ends the
@@ -400,7 +404,8 @@ an isolated binding with a process CPU clock around the emitted Elisa call.
 The object uses O2 and position-independent code to match the extension
 defaults. For search, run
 `python benchmarks/episode_cpu.py planning:batched --kernel planning`.
-Use `planning:constrained` to require all three input positions.
+Use `planning:constrained` to require all three input positions and
+`planning:prices` for the same requests without decision storage.
 Use `planning:single` to include repeated registration and Python tree
 construction. This path currently exceeds the CPU budget.
 The gate checks the crossing count and fails if **any** sample spends more than

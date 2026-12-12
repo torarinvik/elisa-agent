@@ -43,14 +43,23 @@ def constrained() -> Callable[[], int]:
     return _batch(("t0", "t0", "t1"), frozenset({0, 1, 2}), 8)
 
 
-def _batch(available: tuple[str, ...], required: frozenset[int], count: int) -> Callable[[], int]:
+def prices() -> Callable[[], int]:
+    """Measure the constrained batch without retaining decisions."""
+    return _batch(("t0", "t0", "t1"), frozenset({0, 1, 2}), 8, retain_plans=False)
+
+
+def _batch(available: tuple[str, ...], required: frozenset[int], count: int,
+           *, retain_plans: bool = True) -> Callable[[], int]:
     modules = library()
     lengths = array("q", range(1, count + 1))
-    plans = GroundPlanner(modules, available, required=required).solve(lengths, fuel=12)
+    plans = GroundPlanner(modules, available, required=required).solve(
+        lengths, fuel=12, retain_plans=retain_plans)
     expected = array("d")
     for index, length in enumerate(lengths):
         reference = _reference_min(modules, available, "t24", length, 12, required=required)
-        if reference is None or plans.result(index, "t24") != reference:
+        if reference is None or plans.cost(index, "t24") != reference[1]:
+            raise RuntimeError("incorrect minimum cost")
+        if retain_plans and plans.result(index, "t24") != reference:
             raise RuntimeError("planning disagrees with the independent search")
         expected.append(reference[1])
 

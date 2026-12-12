@@ -46,10 +46,11 @@ module Planning:
             total + correction if correction != 0.0 and correction - correction == 0.0 else total
 
         def layer(given: view[u8], outputs: view[i64], splits: view[i64], ends: view[i64], inputs: view[i64], prices: view[f64], fixed: view[f64], rates: view[f64], length: f64, compensated: bool, previous: view[f64], current: mutable view[f64], choices: mutable view[i64]) -> void error[PlanningError] can[Abort.Panic]:
-            requires previous.len == current.len and choices.len == current.len and given.len == current.len
+            requires previous.len == current.len and (choices.len == 0 or choices.len == current.len) and given.len == current.len
             for vertex in 0..<given.len |current, choices|:
                 current[vertex] <- 0.0 if given[vertex] != 0 else -1.0
-                choices[vertex] <- -1
+                if choices.len > 0:
+                    choices[vertex] <- -1
             for rule in 0..<outputs.len |current, choices, start: mutable usize = 0|:
                 stop: usize = ends[rule].usize()
                 first: usize = start
@@ -66,10 +67,12 @@ module Planning:
                             raise PlanningError.InvalidCost if not (cost - cost == 0.0)
                             if current[target] < 0.0 or cost < current[target]:
                                 current[target] <- cost
-                                choices[target] <- rule.i64()
+                                if choices.len > 0:
+                                    choices[target] <- rule.i64()
 
     public:
         # Layout: one final row per query and one decision row per positive depth.
+        # An empty choices buffer requests prices only at every depth.
         # -1 cost denotes unreachable. A reachable vertex with choice -1 is given.
         def solve(given: view[u8], outputs: view[i64], splits: view[i64], ends: view[i64], inputs: view[i64], prices: view[f64], fixed: view[f64], rates: view[f64], lengths: view[i64], fuel: i64, compensated: bool, costs: mutable view[f64], choices: mutable view[i64]) -> i64 error[PlanningError] can[Memory.Allocate, Abort.Panic]:
             try validate(given.len, outputs, splits, ends, inputs, prices, fixed, rates)
@@ -78,7 +81,8 @@ module Planning:
             if lengths.len == 0:
                 raise PlanningError.InvalidWorkspace if choices.len != 0
                 return 0
-            raise PlanningError.InvalidWorkspace if choices.len % costs.len != 0 or choices.len / costs.len != fuel.usize()
+            if choices.len > 0:
+                raise PlanningError.InvalidWorkspace if choices.len % costs.len != 0 or choices.len / costs.len != fuel.usize()
             for length in lengths:
                 raise PlanningError.InvalidCost if length < 0
             scratch: mutable darray[f64] = [0.0 for _ in given]
@@ -87,11 +91,12 @@ module Planning:
                 for vertex in base..<(base + given.len) |costs|:
                     costs[vertex] <- -1.0
                 for depth in 0..<fuel.usize() |costs, choices, scratch|:
-                    offset: usize = base * fuel.usize() + depth * given.len
+                    decision_width: usize = given.len if choices.len > 0 else 0
+                    offset: usize = (query * fuel.usize() + depth) * decision_width if decision_width > 0 else 0
                     if depth % 2 == 0:
-                        try layer(given, outputs, splits, ends, inputs, prices, fixed, rates, lengths[query].f64(), compensated, costs[base:base + given.len], scratch[0:scratch.count], choices[offset:offset + given.len])
+                        try layer(given, outputs, splits, ends, inputs, prices, fixed, rates, lengths[query].f64(), compensated, costs[base:base + given.len], scratch[0:scratch.count], choices[offset:offset + decision_width])
                     else:
-                        try layer(given, outputs, splits, ends, inputs, prices, fixed, rates, lengths[query].f64(), compensated, scratch[0:scratch.count], costs[base:base + given.len], choices[offset:offset + given.len])
+                        try layer(given, outputs, splits, ends, inputs, prices, fixed, rates, lengths[query].f64(), compensated, scratch[0:scratch.count], costs[base:base + given.len], choices[offset:offset + decision_width])
                 if fuel % 2 == 1:
                     for vertex in 0..<given.len |costs|:
                         costs[base + vertex] <- scratch[vertex]
