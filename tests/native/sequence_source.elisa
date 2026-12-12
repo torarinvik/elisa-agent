@@ -7,10 +7,18 @@ def collect(storage: view[u8], starts: view[i64], stops: view[i64], previous: vi
     first: i64 = starts[0] if starts.len != 0 else 0
     last: i64 = stops[0] if stops.len != 0 else 0
     return -1 if first < 0 or last < first or last.usize() > storage.len
-    count: i64 = last - first
-    return -1 if count > (output.len.i64() - 8) / 9
-    word(output, 0, count)
-    confidence[0] <- 1.0
+    confidence[0] <- |output, confidence|
+        count: i64 = last - first
+        return -1 if count > (output.len.i64() - 8) / 9
+        word(output, 0, count)
+        if count == 0:
+            1.0
+        elif storage[first] == 255:
+            0.5
+        elif storage[first] == 254:
+            0.75
+        else:
+            1.0
     for index, byte in storage[first:last].enumerate() |output, offset: mutable i64 = 8| -> offset:
         word(output, offset, 1)
         output[offset + 8] <- byte

@@ -644,6 +644,33 @@ def test_computed_map_empty_sequence_spends_only_source_price(
 
 
 @pytest.mark.skipif(os.getenv("NCA_NATIVE") == "0", reason="native execution disabled")
+def test_computed_map_confidence_is_local_to_each_execution(
+        sequence_source_library: Path) -> None:
+    session = GraphSession([
+        (Declaration("source", "bytes", "seq[a]"), PortExpert(sequence_source_library, cost=3)),
+        (Declaration("box", "a", "b"), PortExpert(sequence_source_library, cost=2)),
+    ], ["bytes"], ["seq[b]"])
+    planner = session.planner
+    planner.run(array("q", [planner.type_handle("bytes")]),
+                array("q", [1, planner.type_handle("seq[b]"), 3]))
+    prepared = session.prepare_computed_map(
+        0, input_element="a", output_element="b", element_capacity=17, budget=7,
+        confidence=0.7, scratch=bytearray(2), sequence=bytearray(26), storage=bytearray(58))
+
+    # The source and both body executions each score 0.75.
+    accepted = prepared.run(Packed(b"\xfe\xfe", array("q", [2])))
+    assert (accepted.spent, accepted.attempts) == (7, 3)
+    item = framed_sequence(b"\xfe")
+    assert accepted.value() == framed_sequence(item, item)
+
+    rejected_source = prepared.run(Packed(b"\xffA", array("q", [2])))
+    assert (rejected_source.spent, rejected_source.attempts, rejected_source.value()) == (3, 1, None)
+
+    rejected_body = prepared.run(Packed(b"A\xff", array("q", [2])))
+    assert (rejected_body.spent, rejected_body.attempts, rejected_body.value()) == (7, 3, None)
+
+
+@pytest.mark.skipif(os.getenv("NCA_NATIVE") == "0", reason="native execution disabled")
 def test_computed_map_validates_body_tape_before_opening_source() -> None:
     kernel = native.load("episodes")
     assert kernel is not None

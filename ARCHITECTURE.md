@@ -1252,7 +1252,7 @@ adds a source expert to that control and times both stages in the same
 crossing. Set `NCA_BENCH_SEQUENCE_SOURCE` to a shared library built
 from [`tests/native/sequence_source.elisa`](tests/native/sequence_source.elisa)
 alongside `NCA_BENCH_PORT_EXPERT` for the body. Five 1,024-group samples
-met both allowances, with 0.504–0.535% CPU outside Elisa and about
+met both allowances, with 0.508–0.556% CPU outside Elisa and about
 2.56 MB of steady process peak growth. Planning and installation are
 setup for this control.
 `planning:nested_batch --kernel planning --entry coverage_batch --batches 16`
