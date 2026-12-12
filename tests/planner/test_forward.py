@@ -278,14 +278,38 @@ def test_first_given_priority_certifies_hits_only() -> None:
         assert probe._priority_probe and probe.shallow(goal, fuel=3) == later
         modules[1], modules[3] = modules[3], modules[1]
 
-    # A miss at full fuel must still try a polymorphic source outside
-    # the retained prefix.
+    # Only one polymorphic source can reach the goal. It must be
+    # seeded for backward expansion even though no output names it.
     modules = [modules[0], modules[2]]
     other_root = ("seq[a]", "box[seq[b]]")
     later = _shallow(ProducerIndex(modules), len(modules), other_root, goal, 3)
     assert later is not None
+    probe = GroundPlanner(modules, other_root, goals=(goal,), specialization_fuel=3, _probe=True)
+    assert probe._priority_probe and probe.shallow(goal, fuel=3) == later
+
+    # Two viable polymorphic sources still need pattern search order.
+    modules.append(Declaration(Manifest("also", "1", Contract(("d",), "c"))))
+    for elements in [("b", "d"), ("d", "b")]:
+        inputs = (*root, *(f"box[seq[{x}]]" for x in elements))
+        winner = _shallow(ProducerIndex(modules), len(modules), inputs, goal, 3)
+        assert winner is not None
+        with pytest.warns(RuntimeWarning, match="Python search"):
+            assert plan(modules, inputs, goal, 3) == winner
+
+
+def test_sole_source_probe_does_not_drop_a_nested_body_on_miss() -> None:
+    modules: list[Module] = [
+        Declaration(Manifest("unwrap", "1", Contract(("box[?x]",), "?x"))),
+        Declaration(Manifest("constant", "1", Contract((), "b"))),
+    ]
+    root = ("seq[seq[a]]",)
+    goal = "seq[seq[b]]"
+    winner = _shallow(ProducerIndex(modules), len(modules), root, goal, 3)
+    assert winner is not None
+    probe = GroundPlanner(modules, root, goals=(goal,), specialization_fuel=3, _probe=True)
+    assert probe._priority_probe and probe.shallow(goal, fuel=3) is None
     with pytest.warns(RuntimeWarning, match="Python search"):
-        assert plan(modules, other_root, goal, 3) == later
+        assert plan(modules, root, goal, 3) == winner
 
 
 def test_coverage_batch_matches_independent_nested_searches() -> None:

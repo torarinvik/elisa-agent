@@ -119,11 +119,14 @@ class GroundPlanner:
                     raise UnsupportedContract("map source needs scopes beyond output-determined "
                                               f"depth {instances.depth}")
                 source = instances.source
-                self._priority_probe = _probe and instances.priority_sources is not None
-                map_sources = instances.priority_sources if self._priority_probe else (source,)
+                if _probe and instances.priority_sources is not None:
+                    self._priority_probe = True
+                    map_sources = instances.priority_sources
+                else:
+                    map_sources = (source,)
                 self._depth_limit += int(self._priority_probe)
                 instances = specialize(kernel, modules, root, goals, self._depth_limit,
-                                       max_specialization_bytes, _source=source)
+                                       max_specialization_bytes, _sources=map_sources)
                 if not isinstance(instances, list):
                     raise RuntimeError("expected output-directed instances")
         else:

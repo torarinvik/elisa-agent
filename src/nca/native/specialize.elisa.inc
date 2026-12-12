@@ -16,6 +16,13 @@ struct Reachability:
     reached: i64
     single_depth: i64
 
+# On a hit the root pool prefix and completed body cache still
+# describe the immediately preceding layer.
+struct ReachTrace:
+    result: Reachability
+    previous: i64
+    cached: i64
+
 # Each active scope has a relative term pool in the suffix at base.
 struct ReachFrame:
     base: i64
@@ -35,6 +42,8 @@ struct InstalledGraph:
     map_depth: i64
     # Nonnegative counts index the prefix of origins for shallow probes.
     priority_outputs: i64 = -1
+    # Offset in inputs of a sole viable final source, if certified.
+    final_source: i64 = -1
     source: i64
 
 module Specialize:
@@ -317,10 +326,7 @@ module Specialize:
                     else:
                         cache[row]
 
-    public:
-        # Membership is an upper bound. Ignore positions, prices and
-        # source ordering here. Only absence can settle a planning query.
-        def coverage(arities: view[i64], program: view[i64], ends: view[i64], available: view[i64], goals: view[i64], fuel: i64, head: i64, pool: mutable view[i64], records: mutable view[i64], cache: mutable view[i64]) -> Reachability error[PlanningError] can[Memory.Allocate, Abort.Panic]:
+        def trace(arities: view[i64], program: view[i64], ends: view[i64], available: view[i64], goals: view[i64], fuel: i64, head: i64, pool: mutable view[i64], records: mutable view[i64], cache: mutable view[i64]) -> ReachTrace error[PlanningError] can[Memory.Allocate, Abort.Panic]:
             raise PlanningError.InvalidGraph if fuel < 0 or head < 0 or head.usize() >= arities.len or arities[head] != 1
             raise PlanningError.InvalidGraph if (ends[ends.len - 1] if ends.len > 0 else 0) != program.len.i64()
             for token in goals:
@@ -328,7 +334,7 @@ module Specialize:
             while cursor.usize() < goals.len |cursor: mutable i64 = 0|:
                 cursor <- try end_of(goals, arities, cursor)
             root: ReachFrame = ReachFrame{base: 0, used: try seed(available, arities, pool), fuel: fuel, depth: 0, boundary: 0, cursor: -1, stable: false}
-            while true |frame: mutable ReachFrame = root, parents: mutable darray[ReachFrame] = [], saved: mutable i64 = 0, first: mutable i64 = -1, single: mutable i64 = fuel, pool, records, cache| -> Reachability{reached: 0, single_depth: 0}:
+            while true |frame: mutable ReachFrame = root, parents: mutable darray[ReachFrame] = [], saved: mutable i64 = 0, first: mutable i64 = -1, single: mutable i64 = fuel, pool, records, cache| -> ReachTrace{result: Reachability{reached: 0, single_depth: 0}, previous: 0, cached: 0}:
                 if frame.depth == frame.fuel or (frame.cursor < 0 and frame.stable):
                     break if parents.count == 0
                     saved <- try remember(pool[frame.base:frame.base + frame.used], frame.depth, frame.stable, head, cache, saved)
@@ -346,7 +352,7 @@ module Specialize:
                 if frame.cursor == frame.boundary:
                     if parents.count == 0 and (try intersects(goals, arities, pool[0:frame.used])):
                         depth: i64 = frame.depth + 1
-                        return Reachability{reached: depth, single_depth: single if single < depth else depth}
+                        return ReachTrace{result: Reachability{reached: depth, single_depth: single if single < depth else depth}, previous: frame.boundary, cached: saved}
                     frame.depth += 1
                     frame.cursor <- -1
                     continue
@@ -386,6 +392,13 @@ module Specialize:
                             item <- cache[item]
                     frame.cursor <- stop
 
+    public:
+        # Membership is an upper bound. Ignore positions, prices and
+        # source ordering here. Only absence can settle a planning query.
+        def coverage(arities: view[i64], program: view[i64], ends: view[i64], available: view[i64], goals: view[i64], fuel: i64, head: i64, pool: mutable view[i64], records: mutable view[i64], cache: mutable view[i64]) -> Reachability error[PlanningError] can[Memory.Allocate, Abort.Panic]:
+            search: ReachTrace = try trace(arities, program, ends, available, goals, fuel, head, pool, records, cache)
+            search.result
+
         # Request triples are exclusive input and goal ends, then fuel.
         # Result pairs follow request order. All workspaces are reusable
         # across requests. Consume the result only on a successful return.
@@ -419,6 +432,42 @@ module Specialize:
                         offset
                     stop
                 raise PlanningError.InvalidWorkspace if index + 1 == identifiers.len and cursor.usize() != goals.len
+
+        # Only root sources in the preceding layer can contribute.
+        # Cache keys are lifted singleton givens. The remaining lifted
+        # terms include every possible destination of this body.
+        def sole_source(search: ReachTrace, head: i64, goals: view[i64], terms: view[i64], cache: view[i64]) -> i64 can[Abort.Panic]:
+            while offset < search.previous |offset: mutable i64 = 0, found: mutable i64 = -1| -> found:
+                if terms[offset + 1] == head:
+                    row: i64 = lookup(terms[offset + 1:terms[offset]], search.result.single_depth, cache[0:search.cached])
+                    return -1 if row < 0
+                    while item < cache[row] |item: mutable i64 = row + 3, found|:
+                        if equal(goals, cache[item + 1:cache[item]]):
+                            return -1 if found >= 0
+                            found <- offset
+                            break
+                        item <- cache[item]
+                offset <- terms[offset]
+
+        # A map-only derivation need not be enumerable by the open
+        # source pattern. Require an ordinary derivation. At the last
+        # body layer ordinary rules precede maps, so a successful body
+        # needs complete children. A miss still requires full search.
+        def final_source(search: ReachTrace, arities: view[i64], program: view[i64], ends: view[i64], available: view[i64], goals: view[i64], head: i64, terms: view[i64], records: mutable view[i64], cache: mutable view[i64]) -> i64 error[PlanningError] can[Memory.Allocate, Abort.Panic]:
+            return -1 if search.result.single_depth < 1 or search.result.single_depth != search.result.reached - 1
+            candidate: i64 = sole_source(search, head, goals, terms, cache)
+            return -1 if candidate < 0
+            _, nested = |cache, records|
+                source: view[i64] = terms[candidate + 1:terms[candidate]]
+                depth: i64 = search.result.single_depth
+                ordinary: bool = |cache, records|
+                    space, _ = try scan(arities, program, ends, available, depth, cache, records, -1)
+                    try intersects(source, arities, cache[0:space.terms])
+                if ordinary:
+                    try scan(arities, program, ends, source[1:source.len], depth - 1, cache, records, head)
+                else:
+                    return -1
+            candidate if nested.source < 0 else -1
 
         # Ground sequence outputs follow givens in declaration order.
         # Stop at an incomplete body rather than skipping a possible
@@ -461,12 +510,17 @@ module Specialize:
                                 false
                         # The root pool stays intact for a positive probe.
                         # Only a conclusive miss may drop every producer.
-                        result: Reachability = |inputs, records, origins|
+                        search: ReachTrace = |inputs, records, origins|
                             if simple and (layer.depth == fuel or (try intersects(goals, arities, pool[0:reached.terms]))):
-                                Reachability{reached: layer.depth, single_depth: layer.depth}
+                                ReachTrace{result: Reachability{reached: layer.depth, single_depth: layer.depth}, previous: 0, cached: 0}
                             else:
-                                try coverage(arities, program, ends, available, goals, fuel, source_head, inputs, records, origins)
+                                try trace(arities, program, ends, available, goals, fuel, source_head, inputs, records, origins)
+                        result: Reachability = search.result
                         if result.reached > 0:
+                            if simple or layer.depth == result.reached:
+                                candidate: i64 = try final_source(search, arities, program, ends, available, goals, source_head, inputs, records, origins)
+                                if candidate >= 0:
+                                    return InstalledGraph{vertices: 0, rules: 0, ports: 0, terms: reached.terms, records: 0, map_depth: result.single_depth, source: layer.source, final_source: candidate}
                             raise PlanningError.RequiresScope if not simple
                             bound: i64 = result.single_depth if result.single_depth > layer.depth else layer.depth
                             # At the next depth ordinary rules still have

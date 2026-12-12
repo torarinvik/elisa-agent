@@ -608,6 +608,16 @@ assuming agreement on the retained candidates. It does not certify
 prices or installation prefixes. The direct planner rejects
 incomplete graphs and convenience APIs warn before using Python search.
 
+`Specialize::final_source` also examines the preceding root layer and
+its cached singleton bodies for a single goal. If exactly one source
+can map to it, the planner checks for an ordinary derivation of that
+source and excludes earlier nested body maps. `final_source` then
+indexes the encoded term in `inputs`. Backward expansion seeds both
+the earlier source and this final candidate. This is a success-only
+probe. [firstSome_sole_source](lean/NCA/Planning/MinCost.lean) proves
+order independence assuming enumeration, sound exclusion and agreement
+on the successful candidate. It does not verify the pattern enumerator.
+
 [`CoverageBatch`](src/nca/planner/specialize.py) packs independent
 (givens, alternative goals, fuel) requests for input-determined
 contracts without callable slots. Its read-only result contains pairs

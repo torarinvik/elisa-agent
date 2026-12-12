@@ -595,6 +595,16 @@ no-source argument to each body. Under the same closure and retention
 conditions, one element scope suffices for the entire bound, even if
 the same source occurs repeatedly.
 
+For a single goal seq e at depth n + 1, restrict attention to sources
+seq a in Rₙ at the root with e in Rₙ([a]). If this test admits exactly
+one a, every successful final map must use it. Its position in the
+candidate order is immaterial provided it occurs there. An ordinary
+derivation of the source suffices for enumeration under complete
+pattern matching on the ordinary rules. Reachability alone does not
+establish that premise. When ordinary rules precede maps, an ordinary
+body success at depth n needs complete children through n − 1.
+A body miss cannot exclude a map at depth n.
+
 For binding order, rank distinct outputs by the first applicable
 instance, ordering instances of one declaration by the previous layer's
 input ranks as in §2.17. The order can keep changing after the set of

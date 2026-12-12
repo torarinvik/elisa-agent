@@ -409,6 +409,32 @@ theorem Derivable.scopedReach {lib : List (Contract Ty)}
   | map _ _ _ body source => exact lift _ _ _ _ source body
 
 omit [DecidableEq Ty] in
+/-- A sole viable map source can be tested without reproducing the
+candidate order. The actual source must be enumerable and its successful
+answer must agree with the full body and source searches. -/
+theorem firstSome_sole_source {α β : Type} {candidates : List α}
+    {chosen : α} {answer : β} (search : α → Option β) (possible : α → Prop)
+    (present : chosen ∈ candidates)
+    (complete : ∀ x ∈ candidates, ∀ b, search x = some b → possible x)
+    (sole : ∀ x, possible x → x = chosen)
+    (hit : search chosen = some answer) :
+    firstSome search candidates = some answer := by
+  induction candidates with
+  | nil => simp at present
+  | cons x xs ih =>
+    cases hx : search x with
+    | some b =>
+      have same := sole x (complete x List.mem_cons_self b hx)
+      subst x
+      simp [firstSome, hit]
+    | none =>
+      have tail : chosen ∈ xs := by
+        rcases List.mem_cons.mp present with eq | rest
+        · subst x; simp [hit] at hx
+        · exact rest
+      simpa [firstSome, hx] using ih tail (fun a ha => complete a (List.mem_cons_of_mem _ ha))
+
+omit [DecidableEq Ty] in
 /-- Repeated uses of the same root source still need just one body
 scope while no source is reachable early enough inside that body. -/
 theorem Derivable.singleSource {lib kept : List (Contract Ty)}

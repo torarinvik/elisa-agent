@@ -8,6 +8,7 @@ from typing import Any, Callable
 import numpy as np
 import pytest
 
+from nca import native
 from nca.abi import (App, Calls, Contract, Manifest, Message, ScopedName, Term, Var, VarName,
                      format_type, parse_type, type_variables)
 from nca.index import ProducerIndex
@@ -190,10 +191,19 @@ def test_free_variable_planning_is_sound_and_complete_against_instances() -> Non
     assert planned > 100 and through_free > 30
 
 
-def test_map_sources_made_by_polymorphic_producers_are_found() -> None:
+@pytest.mark.parametrize("seed", [7, 17])
+def test_map_sources_made_by_polymorphic_producers_are_found(
+    seed: int, monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """A sequence that only a polymorphic producer makes is a ``map`` source:
     its element is found by solving ``seq[?a]`` as a pattern goal (THEORY
     §2.2). Planning succeeds exactly when planning over the instances does."""
+    if seed == 7 and native.load("planning") is not None:
+        # Keep the imported reference available for explicit comparisons.
+        def reject_fallback(*args: object) -> None:
+            pytest.fail("the seed-7 catalogs should use native shallow search")
+
+        monkeypatch.setattr("nca.planner._shallow", reject_fallback)
     unbox = fn("unbox", ["box[?a]"], "?a", lambda x: x)
     f = fn("f", ["c0.v1"], "c1.v1", str)
     route = plan([unbox, f], ("box[seq[c0.v1]]",), "seq[c1.v1]")
@@ -201,13 +211,16 @@ def test_map_sources_made_by_polymorphic_producers_are_found() -> None:
     assert route.source.module is unbox
     assert infer([unbox, f], ("box[seq[c0.v1]]",), route) == "seq[c1.v1]"
 
-    rng = np.random.default_rng(7)
+    rng = np.random.default_rng(seed)
     base = ["c0.v1", "c1.v1", "c2.v1"]
     universe = [*base, *(f"seq[{c}]" for c in base), *(f"box[{c}]" for c in base),
                 *(f"box[seq[{c}]]" for c in base)]
     wide = [*universe, *(f"seq[box[{c}]]" for c in base), *(f"seq[seq[{c}]]" for c in base),
             *(f"box[box[{c}]]" for c in base)]
     goals = [t for t in wide if t.startswith("seq[")]
+    # A map can lift a producer's output before a second map consumes
+    # it. Include those lifted types in the ground source catalog.
+    bindings = list(dict.fromkeys([*wide, *(f"seq[{t}]" for t in wide)]))
     generic = [("unbox", ["box[?a]"], "?a"), ("first", ["seq[?a]"], "?a"),
                ("wrap", ["?a"], "box[?a]")]
     planned = 0
@@ -221,7 +234,7 @@ def test_map_sources_made_by_polymorphic_producers_are_found() -> None:
                                  m.manifest.contract.instance((("a", t),))), m.fn)
                      if m.manifest.contract.variables else m
                      for m in modules
-                     for t in (wide if m.manifest.contract.variables else [""])]
+                     for t in (bindings if m.manifest.contract.variables else [""])]
         available = (str(rng.choice(universe)),)
         index = ProducerIndex(modules)
         for goal in rng.choice(goals, size=6):

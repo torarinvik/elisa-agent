@@ -163,7 +163,7 @@ class JoinedGraph:
 
 def specialize(kernel: ModuleType, modules: Sequence[Module],
                available: Sequence[TypeId], goals: Sequence[TypeId],
-               fuel: int, budget: int, *, _source: TypeId | None = None) -> list[Instance] | JoinedGraph | FirstMap:
+               fuel: int, budget: int, *, _sources: Sequence[TypeId] = ()) -> list[Instance] | JoinedGraph | FirstMap:
     """Enumerate ground instances in Elisa, then unpack in registration order."""
     if not goals or fuel < 0 or not 0 <= budget <= sys.maxsize:
         raise ValueError("specialization requires goals, nonnegative fuel and a valid budget")
@@ -171,11 +171,10 @@ def specialize(kernel: ModuleType, modules: Sequence[Module],
     seeds = array("q")
     contracts = [m.manifest.contract for m in modules]
     free = any(c.free for c in contracts)
-    join = free or (_source is None and _check_sources(contracts, available, goals))
+    join = free or (not _sources and _check_sources(contracts, available, goals))
     forward = join and any(c.polymorphic for c in contracts)
     targets = dict.fromkeys(available if join else goals)
-    if _source is not None:
-        targets[_source] = None
+    targets.update(dict.fromkeys(_sources))
     for module in modules:
         contract = module.manifest.contract
         program.register(_types(contract), forward=forward)
@@ -217,8 +216,12 @@ def specialize(kernel: ModuleType, modules: Sequence[Module],
                         start = used["source"]
                         source = _decode(catalog, pool, start + 1, pool[start])
                         count = used["priority_outputs"]
-                        priority = None
-                        if count >= 0:
+                        priority: tuple[TypeId, ...] | None = None
+                        final = used["final_source"]
+                        if final >= 0:
+                            candidate = _decode(catalog, inputs, final + 1, inputs[final])
+                            priority = (source,) if source == candidate else (source, candidate)
+                        elif count >= 0:
                             declared = (contracts[i].output for i in origins[:count])
                             priority = tuple(dict.fromkeys((source, *declared)))
                         return FirstMap(used["map_depth"], source, priority)
