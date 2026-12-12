@@ -183,3 +183,26 @@ def working_steps() -> Callable[[], int]:
     for index, name in enumerate(CHANNELS):
         assert memory.at(name, BATCH - 1) == bytes([(BATCH - 1 + index) % 256]) * 128
     return run
+
+
+def long_history() -> Callable[[], int]:
+    """Measure one long packed sequence with a fixed 3 KiB retained history."""
+    directory = TemporaryDirectory()
+    path = Path(directory.name) / "memory.sqlite"
+    store = Store(path, capacity_bytes=4096)
+    journal = PageJournal(path)
+    count = 32_768
+    limits = array("q", [WINDOW]) * len(CHANNELS)
+    sizes = array("q", [16, -1]) * (count * len(CHANNELS))
+    payload = b"x" * (16 * count * len(CHANNELS))
+    clock = 0
+
+    def run() -> int:
+        nonlocal clock
+        result = journal.advance_encoded(clock, CHANNELS, limits, sizes, payload)
+        if result != clock + count or store.usage() != (3072, 4096):
+            raise RuntimeError(f"unexpected retained history in {directory.name}")
+        clock = result
+        return count
+
+    return run

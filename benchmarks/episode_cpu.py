@@ -164,7 +164,9 @@ def main() -> int:
         clock.episode_elapsed.restype = clock.episode_calls.restype = ctypes.c_uint64
         module, factory = args.provider.split(":", 1)
         run = getattr(importlib.import_module(module), factory)()
+        prepared = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
         run()
+        first_peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
         samples = [measure(run, clock, args.batches, entries, args.calls_per_batch)
                    for _ in range(args.samples)]
         # Trace Python allocations separately to avoid biasing the CPU samples.
@@ -177,6 +179,7 @@ def main() -> int:
         print(json.dumps(dict(provider=args.provider, kernel=args.kernel, entry=entries[0] if len(entries) == 1 else entries,
                               samples=samples, python_peak_bytes=peak,
                               process_peak_bytes=rss if sys.platform == "darwin" else rss * 1024,
+                              first_batch_peak_increase_bytes=(first_peak - prepared) * (1 if sys.platform == "darwin" else 1024),
                               within_budget=compliant), indent=2))
         return 0 if compliant else 1
 

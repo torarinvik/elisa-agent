@@ -1140,6 +1140,12 @@ channels. The gate includes channel and retention setup, transaction
 dispatch, clock publication and scratchpad advancement. It assumes packed
 inputs, an empty scratchpad and zero resident bytes.
 
+`page_journal:long_history --kernel page_journal --entry advance_encoded
+--batches 3 --samples 3` writes 32,768 steps per transaction while keeping
+3 KiB of logical page data. The first measured increase in peak RSS is
+relative to the process high-water mark after preparing the packed inputs.
+An earlier allocation peak can mask later growth.
+
 `page_journal:encoded_reads --kernel page_journal --entry read_into`
 fetches 8,192 packed address ranges across three channels in one
 read snapshot. A reference check compares all addresses and payload
@@ -1853,6 +1859,9 @@ the starting clock, expires unpinned pages at each step and checks the
 starting clock under the writer lock. The host publishes the final clock,
 expires notes and trims local history after commit. Use an open store at
 its provisioned path and flush pending writes before submitting a batch.
+Both packed writers borrow the input buffers and decode one frame at a
+time. Each frame owns a temporary region for its channel, page and name
+tables. SQLite copies bound values before that region is released.
 Batch writes bypass the resident cache and access log. Individual steps
 and decoded reads still use the Python store.
 

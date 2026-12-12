@@ -90,6 +90,11 @@ module PageJournal:
             hits: i64
             fetches: i64
 
+        enum JournalInput:
+            Frames(values: darray[JournalFrame])
+            Packed(names: darray[sview]&, frames: view[i64], groups: view[i64], pages: view[i64], payload: view[u8])
+            Steps(names: darray[sview]&, limits: view[i64], sizes: view[i64], payload: view[u8])
+
         struct Statements:
             expired: JournalStatement
             delete_pages: JournalStatement
@@ -205,7 +210,7 @@ module PageJournal:
                     used += try admit(database, statements, channel, current.capacity - used)
             Snapshot{clock: frame.clock, used: used, capacity: current.capacity}
 
-        def apply_frames(database: JournalDatabase, frames: darray[JournalFrame], initial: Snapshot) -> i64 error[PageJournalError] can[Abort.Panic, Memory.Allocate]:
+        def apply_frames(database: JournalDatabase, source: JournalInput, initial: Snapshot) -> i64 error[PageJournalError] can[Abort.Panic, Memory.Allocate]:
             final: Snapshot =
                 expired: JournalStatement = try prepare(database, "SELECT COALESCE(SUM(LENGTH(encoded) + COALESCE(LENGTH(key), 0)), 0), COUNT(*) FROM entries WHERE channel=?1 AND address<?2 AND pinned=0 AND ref IS NULL")
                 defer block:
@@ -223,8 +228,15 @@ module PageJournal:
                 defer block:
                     _ = sqlite3_finalize(add_page)
                 statements: Statements = Statements{expired: expired, delete_pages: delete_pages, claim: claim, count: change, insert_page: add_page}
-                for frame in frames |current: mutable Snapshot = initial| -> current:
-                    current <- try advance(database, statements, frame, current)
+                match source:
+                    JournalInput.Frames(values):
+                        for frame in values |current: mutable Snapshot = initial| -> current:
+                            region frame_storage:
+                                current <- try advance(database, statements, frame, current)
+                    JournalInput.Packed(names, frames, groups, pages, payload):
+                        try apply_packed(database, statements, initial, names, frames, groups, pages, payload)
+                    JournalInput.Steps(names, limits, sizes, payload):
+                        try apply_steps(database, statements, initial, names, limits, sizes, payload)
             _ =
                 update: JournalStatement = try prepare(database, "UPDATE store_meta SET clock=?1, used=?2 WHERE id=1")
                 defer block:
@@ -246,62 +258,69 @@ module PageJournal:
 
         # One pair of byte sizes per paged channel per step. A negative
         # one denotes absence, so zero is a present empty value or key.
-        def step_frames(start: i64, names: darray[sview]&, limits: view[i64], sizes: view[i64], payload: view[u8]) -> darray[JournalFrame] error[PageJournalError] can[Abort.Panic, Memory.Allocate]:
+        def validate_steps(start: i64, names: darray[sview]&, limits: view[i64], sizes: view[i64], payload: view[u8]) -> void error[PageJournalError] can[Abort.Panic]:
             raise PageJournalError.InvalidFrame if start < 0 or names.count == 0 or names.count != limits.len
             raise PageJournalError.InvalidFrame if sizes.len % 2 != 0 or sizes.len / 2 % names.count != 0
+            raise PageJournalError.InvalidFrame if sizes.len.i64() / 2 / names.count.i64() > 9223372036854775807 - start
             raise PageJournalError.InvalidFrame if any limit in limits where limit < 0
-            frames, consumed =
-                steps: i64 = sizes.len.i64() / 2 / names.count.i64()
-                raise PageJournalError.InvalidFrame if steps > 9223372036854775807 - start
-                for step in 0..<steps |frames: mutable darray[JournalFrame] = [], cursor: mutable i64 = 0| -> (frames, cursor):
+            remaining: i64 =
+                for index in 0..<(sizes.len.i64() / 2) |room: mutable i64 = payload.len.i64()| -> room:
+                    room <-
+                        size: i64 = sizes[2 * index]
+                        key: i64 = sizes[2 * index + 1]
+                        raise PageJournalError.InvalidFrame if size < -1 or key < -1 or (size == -1 and key != -1)
+                        if size == -1:
+                            room
+                        else:
+                            raise PageJournalError.InvalidFrame if size > room or key > room - size
+                            room - size - (key if key >= 0 else 0)
+            raise PageJournalError.InvalidFrame if remaining != 0
+
+        def apply_steps(database: JournalDatabase, statements: Statements, initial: Snapshot, names: darray[sview]&, limits: view[i64], sizes: view[i64], payload: view[u8]) -> Snapshot error[PageJournalError] can[Abort.Panic, Memory.Allocate]:
+            for step in 0..<(sizes.len.i64() / 2 / names.count.i64()) |current: mutable Snapshot = initial, cursor: mutable i64 = 0| -> current:
+                region step_storage:
                     frame: JournalFrame = |cursor|
-                        clock: i64 = start + step + 1
+                        clock: i64 = current.clock + 1
                         channels: darray[JournalChannel] = |cursor|
                             for index, limit in limits.enumerate() |changes: mutable darray[JournalChannel] = [], cursor| -> changes:
                                 pages: darray[JournalPage] = |cursor|
                                     size, key =
                                         pair: i64 = 2 * (step * names.count.i64() + index.i64())
                                         (sizes[pair], sizes[pair + 1])
-                                    raise PageJournalError.InvalidFrame if size < -1 or key < -1 or (size == -1 and key != -1)
                                     if size == -1:
                                         []
                                     else:
-                                        raise PageJournalError.InvalidFrame if size > payload.len.i64() - cursor or key > payload.len.i64() - cursor - size
                                         first: i64 = cursor
                                         cursor += size + (key if key >= 0 else 0)
                                         [JournalPage{address: clock - 1, encoded: payload[first:first + size], keyed: key >= 0, key: payload[first + size:cursor]}]
                                 changes.push(JournalChannel{name: names[index], expires: limit > 0, cutoff: clock - limit + 1 if limit > 0 else 0, pages: pages})
                         JournalFrame{clock: clock, channels: channels}
-                    frames.push(frame)
-            raise PageJournalError.InvalidFrame if consumed != payload.len
-            frames
+                    current <- try advance(database, statements, frame, current)
 
         def byte_end(pages: view[i64], page: i64) -> i64 can[Abort.Panic]:
             requires page >= 0 and page < pages.len.i64() / 3
             stop: i64 = pages[3 * page + 2]
             pages[3 * page + 1] if stop == -1 else stop
 
-        def decode_pages(pages: view[i64], payload: view[u8], start: i64, end: i64) -> darray[JournalPage] error[PageJournalError] can[Abort.Panic, Memory.Allocate]:
-            raise PageJournalError.InvalidFrame if start < 0 or end < start or end > pages.len.i64() / 3
+        # validate_packed has established monotone offsets and valid channel
+        # indices for the borrowed input before any transaction starts.
+        def decode_pages(pages: view[i64], payload: view[u8], start: i64, end: i64) -> darray[JournalPage] can[Abort.Panic, Memory.Allocate]:
             for page in start..<end |writes: mutable darray[JournalPage] = []| -> writes:
                 value: JournalPage =
                     first: i64 = byte_end(pages, page - 1) if page > 0 else 0
                     encoded_end: i64 = pages[3 * page + 1]
                     stop: i64 = byte_end(pages, page)
-                    raise PageJournalError.InvalidFrame if first < 0 or encoded_end < first or stop < encoded_end or stop > payload.len
                     JournalPage{address: pages[3 * page], encoded: payload[first:encoded_end], keyed: pages[3 * page + 2] != -1, key: payload[encoded_end:stop]}
                 writes.push(value)
 
-        def decode_channels(names: darray[sview]&, groups: view[i64], pages: view[i64], payload: view[u8], start: i64, end: i64) -> darray[JournalChannel] error[PageJournalError] can[Abort.Panic, Memory.Allocate]:
-            raise PageJournalError.InvalidFrame if start < 0 or end < start or end > groups.len.i64() / 4
+        def decode_channels(names: darray[sview]&, groups: view[i64], pages: view[i64], payload: view[u8], start: i64, end: i64) -> darray[JournalChannel] can[Abort.Panic, Memory.Allocate]:
             for group in start..<end |changes: mutable darray[JournalChannel] = []| -> changes:
                 channel: JournalChannel =
                     name: i64 = groups[4 * group]
                     expires: i64 = groups[4 * group + 1]
-                    raise PageJournalError.InvalidFrame if name < 0 or name >= names.count or (expires != 0 and expires != 1)
                     writes: darray[JournalPage] =
                         first: i64 = groups[4 * group - 1] if group > 0 else 0
-                        try decode_pages(pages, payload, first, groups[4 * group + 3])
+                        decode_pages(pages, payload, first, groups[4 * group + 3])
                     JournalChannel{name: names[name], expires: expires == 1, cutoff: groups[4 * group + 2], pages: writes}
                 changes.push(channel)
 
@@ -309,16 +328,31 @@ module PageJournal:
         # expiry flag, cutoff, page end). Page rows carry (address, encoded
         # end, key end). A key end of -1 encodes SQL NULL. The other ends are
         # exclusive, in a single contiguous payload. Input views are borrowed.
-        def decode(names: darray[sview]&, frames: view[i64], groups: view[i64], pages: view[i64], payload: view[u8]) -> darray[JournalFrame] error[PageJournalError] can[Abort.Panic, Memory.Allocate]:
+        def validate_packed(names: darray[sview]&, frames: view[i64], groups: view[i64], pages: view[i64], payload: view[u8]) -> void error[PageJournalError] can[Abort.Panic]:
             raise PageJournalError.InvalidFrame if frames.len % 2 != 0 or groups.len % 4 != 0 or pages.len % 3 != 0
             raise PageJournalError.InvalidFrame if (frames[frames.len - 1] if frames.len > 0 else 0) != groups.len.i64() / 4
             raise PageJournalError.InvalidFrame if (groups[groups.len - 1] if groups.len > 0 else 0) != pages.len.i64() / 3
-            raise PageJournalError.InvalidFrame if (byte_end(pages, pages.len.i64() / 3 - 1) if pages.len > 0 else 0) != payload.len
-            for frame in 0..<(frames.len.i64() / 2) |result: mutable darray[JournalFrame] = []| -> result:
-                changes: darray[JournalChannel] =
-                    first: i64 = frames[2 * frame - 1] if frame > 0 else 0
-                    try decode_channels(names, groups, pages, payload, first, frames[2 * frame + 1])
-                result.push(JournalFrame{clock: frames[2 * frame], channels: changes})
+            for index in 0..<(frames.len.i64() / 2):
+                raise PageJournalError.InvalidFrame if frames[2 * index + 1] < (frames[2 * index - 1] if index > 0 else 0)
+            for index in 0..<(groups.len.i64() / 4):
+                raise PageJournalError.InvalidFrame if groups[4 * index] < 0 or groups[4 * index] >= names.count
+                raise PageJournalError.InvalidFrame if groups[4 * index + 1] != 0 and groups[4 * index + 1] != 1
+                raise PageJournalError.InvalidFrame if groups[4 * index + 3] < (groups[4 * index - 1] if index > 0 else 0)
+            consumed: i64 =
+                for page in 0..<(pages.len.i64() / 3) |previous: mutable i64 = 0| -> previous:
+                    previous <-
+                        stop: i64 = byte_end(pages, page)
+                        raise PageJournalError.InvalidFrame if pages[3 * page + 1] < previous or stop < pages[3 * page + 1]
+                        stop
+            raise PageJournalError.InvalidFrame if consumed != payload.len.i64()
+
+        def apply_packed(database: JournalDatabase, statements: Statements, initial: Snapshot, names: darray[sview]&, frames: view[i64], groups: view[i64], pages: view[i64], payload: view[u8]) -> Snapshot error[PageJournalError] can[Abort.Panic, Memory.Allocate]:
+            for frame in 0..<(frames.len.i64() / 2) |current: mutable Snapshot = initial| -> current:
+                region frame_storage:
+                    changes: darray[JournalChannel] =
+                        first: i64 = frames[2 * frame - 1] if frame > 0 else 0
+                        decode_channels(names, groups, pages, payload, first, frames[2 * frame + 1])
+                    current <- try advance(database, statements, JournalFrame{clock: frames[2 * frame], channels: changes}, current)
 
         def find_range(statement: JournalStatement, name: sview, first: i64, last: i64) -> void error[PageJournalError]:
             try bind_name(statement, name)
@@ -423,7 +457,7 @@ module PageJournal:
             if result.payload.count > 0:
                 _ = memcpy((&payload[0]).cast[mutable void&], (&result.payload[0]).cast[void&], result.payload.count)
 
-        def commit(path: cstr, frames: darray[JournalFrame], expected: i64) -> i64 error[PageJournalError] can[Abort.Panic, Memory.Allocate]:
+        def commit(path: cstr, source: JournalInput, expected: i64) -> i64 error[PageJournalError] can[Abort.Panic, Memory.Allocate]:
             database: JournalDatabase = try open_database(path)
             defer function:
                 _ = sqlite3_close(database)
@@ -436,7 +470,7 @@ module PageJournal:
             clock: i64 =
                 initial: Snapshot = try snapshot(database)
                 raise PageJournalError.ClockChanged if expected >= 0 and expected != initial.clock
-                try apply_frames(database, frames, initial)
+                try apply_frames(database, source, initial)
             try command(database, "COMMIT")
             clock
 
@@ -476,11 +510,13 @@ module PageJournal:
             CachedPageReadResult{clock: clock, rows: result.rows.count.i64() / 3, bytes: result.payload.count.i64(), hits: result.hits, fetches: result.fetches}
 
         def write_encoded(path: cstr, names: darray[sview]&, frames: view[i64], groups: view[i64], pages: view[i64], payload: view[u8]) -> i64 error[PageJournalError] can[Abort.Panic, Memory.Allocate]:
-            try write(path, try decode(names, frames, groups, pages, payload))
+            try validate_packed(names, frames, groups, pages, payload)
+            try commit(path, JournalInput.Packed(names, frames, groups, pages, payload), -1)
 
         # Apply all frames to an existing store in one writer transaction.
         def write(path: cstr, frames: darray[JournalFrame]) -> i64 error[PageJournalError] can[Abort.Panic, Memory.Allocate]:
-            try commit(path, frames, -1)
+            try commit(path, JournalInput.Frames(frames), -1)
 
         def advance_encoded(path: cstr, start: i64, names: darray[sview]&, limits: view[i64], sizes: view[i64], payload: view[u8]) -> i64 error[PageJournalError] can[Abort.Panic, Memory.Allocate]:
-            try commit(path, try step_frames(start, names, limits, sizes, payload), start)
+            try validate_steps(start, names, limits, sizes, payload)
+            try commit(path, JournalInput.Steps(names, limits, sizes, payload), start)

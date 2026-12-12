@@ -445,6 +445,9 @@ def test_live_batch_failure_preserves_pending_state_clock_and_expiry(journal_pat
     assert memory.advance_encoded(array("q", [1, -1]), b"x") == 2
     assert memory.at("page", 1) == b"x"
     store.write([], 3)
+    # Validate the entire packed batch before checking the writer clock.
+    with pytest.raises(ValueError, match="invalid"):
+        memory.advance_encoded(array("q", [1, -1, 2, -1]), b"xy")
     with pytest.raises(ValueError, match="clock changed"):
         memory.advance_encoded(array("q", [1, -1]), b"y")
     assert memory.step == 2 and store.read("page", 2) == []
