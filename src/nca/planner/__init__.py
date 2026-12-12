@@ -23,6 +23,8 @@ sequences that polymorphic producers make are ``map`` candidates too.
 from __future__ import annotations
 
 import itertools
+import os
+import warnings
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from functools import lru_cache
@@ -172,12 +174,12 @@ def _search(index: ProducerIndex, limit: int, available: Sequence[TypeId], goal:
         return None if body is None or source is None else Map(element, body, source)
 
     for element in candidates:
-        if (found := map_over(element)) is not None:
-            return found
+        if (mapped := map_over(element)) is not None:
+            return mapped
     if index.polymorphic_sequences(limit):
         for element in _polymorphic_sources(index, limit, available, order, fuel - 1, memo):
-            if (found := map_over(element)) is not None:
-                return found
+            if (mapped := map_over(element)) is not None:
+                return mapped
     return None
 
 
@@ -263,8 +265,8 @@ def _solutions(index: ProducerIndex, limit: int, available: Sequence[TypeId], pa
             yield _Open(module, args, names, fuel), solved
     # A map requires a source and body at a strictly smaller positive depth.
     if fuel > 1 and isinstance(goal, App) and goal.name == "seq" and len(goal.args) == 1:
-        found, order = index.element_candidates(available, limit)
-        candidates: Iterable[TypeId] = found
+        elements, order = index.element_candidates(available, limit)
+        candidates: Iterable[TypeId] = elements
         body_goal = resolve(goal.args[0], binding)
         if not type_variables(body_goal):
             sources = index.sources(format_type(body_goal), limit)
@@ -474,6 +476,23 @@ def plan(
     modules are tried in installation order. A sequence goal with no producing
     module is planned by mapping an elementwise plan over a source sequence.
     """
+    if fuel <= 0 or any(not 0 <= i < len(available) for i in required):
+        return None
+    if os.getenv("NCA_NATIVE") != "0":
+        from nca import native
+        from nca.planner.ground import GroundPlanner, UnsupportedContract
+
+        if (native.load("planning") is not None
+                and not any(type_variables(parse_type(t)) for t in (*available, goal))):
+            try:
+                planner = GroundPlanner(modules, available, goals=(goal,), required=required,
+                                        specialization_fuel=fuel)
+                return planner.shallow(goal, fuel=fuel)
+            except (UnsupportedContract, MemoryError):
+                pass
+        warnings.warn("plan is using Python search for an unsupported problem, resource limit "
+                      "or missing extension. Use GroundPlanner.shallow for native-only search.",
+                      RuntimeWarning, stacklevel=2)
     return _shallow(ProducerIndex(modules), len(modules), available, goal, fuel, required)
 
 

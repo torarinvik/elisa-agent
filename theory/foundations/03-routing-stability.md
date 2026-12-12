@@ -23,4 +23,18 @@ for every `extra`.
 Cost: at most `|lib| + 1` planner runs per goal; results can be cached per
 installation generation.
 
+## 3.1 First feasible depth
+
+For a fixed graph of goals, let `S(R)` contain the givens and the
+conclusions of every rule whose premises are all in `R`. Start with
+`R₀ = ∅` and set `Rₙ₊₁ = Rₙ ∪ S(Rₙ)`. The first arrival `a(v)` of a
+vertex is the first positive layer containing it, or zero when absent
+through the search horizon. By induction, `v ∈ Rₙ` iff `0 < a(v) ≤ n`.
+A layer without additions is a fixed point, so all later layers agree.
+
+At the first feasible depth of the root, reconstruct each child with
+the full remaining depth. At depth `d`, the eligible rules are exactly
+those with `0 < a(u) < d` for every premise `u`. An earlier declaration
+may now be eligible even if a later one first made the child reachable.
+
 [Theory index](../THEORY.md)

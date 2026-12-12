@@ -87,6 +87,9 @@ class GroundPlanner:
         kernel = native.load("planning")
         if kernel is None:
             raise RuntimeError("ground planning requires the native planning extension")
+        self._planning_error = kernel.PlanningError
+        self._shallow = kernel.shallow
+        self._depths = kernel.depths
         self._extract = kernel.extract
         self._solve = kernel.solve
         self._pareto = kernel.pareto
@@ -111,6 +114,7 @@ class GroundPlanner:
         self._instances: Sequence[Instance] = ()
         self._declarations = array("q")
         self._joined: JoinedGraph | None = None
+        self._implicit_positions = False
         if isinstance(instances, JoinedGraph):
             self._install_joined(instances, root, goals, required)
         else:
@@ -183,6 +187,9 @@ class GroundPlanner:
         self._given = bytearray([1]) * given + bytearray(self._width - given)
         self._optional = array("q", range(given)) if not required and given == len(root) else None
         self._joined = graph
+        self._implicit_positions = bool(required) or any(
+            not c.free and any(c.inputs.count(t) > 1 for t in root)
+            for c in (m.manifest.contract for m in graph.modules))
         self._outputs = graph.outputs
         self._ends = graph.limits
         self._splits = array("q", [0]) + self._ends[:-1] if self._ends else array("q")
@@ -216,6 +223,12 @@ class GroundPlanner:
         self._width = len(scopes) * len(types)
         scope_ids = {scope: i for i, scope in enumerate(scopes)}
         self._instances = instances
+        # The recursive planner additionally requires supplied positions
+        # for repeated argument types, including in slot and map scopes.
+        supplied = {t for scope in scopes for t in scope}
+        self._implicit_positions = any(
+            len(args) != len(set(args)) and any(t in supplied and args.count(t) > 1 for t in args)
+            for item in instances for args in (item.contract.inputs,))
         width = len(types)
         ids = self._targets
         sequence_ids: dict[TypeId, int] = {}
@@ -321,6 +334,42 @@ class GroundPlanner:
                     slots = len(item.contract.slots)
                     built.append(Apply(item.module, values[slots:], values[:slots], item.binding))
         return roots
+
+    def shallow(self, goal: TypeId, *, fuel: int = 8,
+                max_workspace_bytes: int = DEFAULT_FRONTIER_BYTES) -> Plan | None:
+        """First declaration-order witness at the first feasible depth.
+
+        The limit applies to the decision table. Repeated argument positions
+        and position-constrained free patterns need the reference planner.
+        """
+        self._check_depth(fuel)
+        if self._implicit_positions:
+            raise UnsupportedContract("unsupported shallow argument position obligations")
+        if not 0 <= max_workspace_bytes <= sys.maxsize:
+            raise ValueError("invalid decision budget")
+        try:
+            records = self._shallow(self._schedule, self._given, self._outputs, self._ends,
+                                    self._inputs, self._offset + self._targets[goal], fuel,
+                                    max_workspace_bytes // 8)
+        except self._planning_error as error:
+            if error.code == 4:
+                raise MemoryError("shallow witness exceeds max_workspace_bytes") from error
+            raise
+        return self._materialize(records)[0][1] if records else None
+
+    def scoped_depths(self, masks: bytes | bytearray | memoryview, goal: TypeId, *,
+                      fuel: int = 8) -> array[int]:
+        """First feasible depth per input mask, or zero for unreachable.
+
+        Mask layout and independence requirements match scoped_prices.
+        """
+        self._check_depth(fuel)
+        if not self._optional or len(masks) % len(self._optional):
+            raise ValueError("expected complete rows of independent, distinct optional inputs")
+        result = array("q", [0]) * (len(masks) // len(self._optional))
+        self._depths(self._given, self._optional, masks, self._outputs, self._ends,
+                     self._inputs, self._targets[goal], fuel, result)
+        return result
 
     def scoped_prices(self, masks: bytes | bytearray | memoryview, lengths: Sequence[int],
                       goal: TypeId, *, fuel: int = 8) -> array[float]:

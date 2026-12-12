@@ -392,11 +392,30 @@ executes the same kernel without CPython. Reject malformed tables,
 negative costs and nonfinite input prices. Discard scratch outputs on
 numerical failure.
 
+For shallow search, `planner.plan` installs the graph and calls
+[`Shallow::plan`](src/nca/native/shallow.elisa.inc). An installed
+`GroundPlanner.shallow(goal, fuel=...)` returns the first feasible route
+in declaration order. It records first arrivals in one integer per vertex
+and allocates decisions only through the successful depth. The decision
+budget defaults to 64 MiB. `scoped_depths(masks, goal, fuel=...)` accepts
+the same independent input masks as `scoped_prices` and returns depths
+without constructing witnesses. Zero means unreachable within the bound.
+
+[`Shallow.arrival_correct` and `Shallow.saturation`](lean/NCA/Planning/Routing.lean)
+prove the abstract layer properties in §3.1 under the first-arrival
+recurrence. Differential tests check the packed graph and witness order.
+The public planner warns on reference search unless disabled explicitly.
+This includes implicit repeated argument obligations, position constraints
+on free input patterns, unsupported specializations and exceeded decision
+budgets. Installed native-only methods raise instead. Stable library-prefix
+selection still uses the indexed Python search.
+
 `plan_min` packs a fresh problem and reconstructs the winning Python tree.
 It warns when using the Python reference for unsupported requests or
 absent extensions, unless the caller explicitly disabled native code.
-Use `GroundPlanner` to require native search. Contracts with free variables
-and discovery of polymorphic map sources still need Python.
+Use `GroundPlanner` to require native search. Mixed free and
+output-polymorphic contracts and discovery of polymorphic map sources
+still need Python.
 The proof in §13.10 covers the natural-cost recurrence for applications,
 givens and maps. Slot costs, floating-point behavior, table packing and
 reconstruction are tested separately.
@@ -644,6 +663,8 @@ an isolated binding with a process CPU clock around the emitted Elisa call.
 The object uses O2 and position-independent code to match the extension
 defaults. For search, run
 `python benchmarks/episode_cpu.py planning:batched --kernel planning`.
+Use `planning:shallow_depths --kernel planning --entry depths` for every
+subset of eight installed inputs, including comparison of all 256 depths.
 Use `planning:specialized` for nested output-determined types.
 `planning:competing --kernel planning --entry ordered_solve --entry extract` alternates
 depths on a prepared graph and inspects each winning Python tree.

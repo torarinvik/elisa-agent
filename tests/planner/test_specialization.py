@@ -9,7 +9,8 @@ import pytest
 from nca import native
 from nca.abi import Calls, Contract, Manifest, Module
 from nca.optimize import GroundPlanner, _reference_min, _reference_pareto, plan_min, plan_pareto
-from nca.planner import Apply, Given
+from nca.planner import Apply, Given, _shallow
+from nca.index import ProducerIndex
 from nca.router import infer
 
 pytestmark = pytest.mark.skipif(native.load("planning") is None, reason="native planner disabled")
@@ -132,6 +133,9 @@ def test_free_join_preserves_order_depth_and_required_positions() -> None:
         planner = GroundPlanner(modules, available, goals=("goal",), specialization_fuel=4,
                                 required=required)
         for fuel in (1, 2, 3, 4):
+            if not required:
+                assert planner.shallow("goal", fuel=fuel) == _shallow(
+                    ProducerIndex(modules), len(modules), available, "goal", fuel)
             plans = planner.solve([2], fuel=fuel)
             fronts = planner.frontiers([2], "goal", errors, fuel=fuel)
             assert plans.result(0, "goal") == _reference_min(
@@ -495,3 +499,80 @@ def test_invalid_native_rate_tables_are_rejected() -> None:
         with pytest.raises(kernel.PlanningError):
             kernel.risk_project([-1, column], [value], buffer)
         assert list(buffer) == [7., 8.]
+
+
+def test_shallow_reconsiders_earlier_producers_with_spare_depth() -> None:
+    from nca.planner import plan
+
+    modules: list[Module] = [
+        Declaration(Manifest(str(i), "1", Contract(inputs, goal), cost))
+        for i, (inputs, goal, cost) in enumerate([
+            (("middle",), "left", 9.), ((), "left", 0.), ((), "middle", 1.),
+            (("middle",), "right", 1.), (("left", "right"), "answer", 1.)])]
+    planner = GroundPlanner(modules, ())
+    middle = Apply(modules[2], ())
+    answer = Apply(modules[4], (Apply(modules[0], (middle,)), Apply(modules[3], (middle,))))
+    assert planner.shallow("answer", fuel=2) is None
+    assert planner.shallow("left") == Apply(modules[1], ())
+    assert planner.shallow("answer", fuel=10**9) == answer
+    assert plan(modules, (), "answer") == answer
+    with pytest.raises(MemoryError):
+        planner.shallow("answer", max_workspace_bytes=1)
+
+
+def test_shallow_matches_independent_search() -> None:
+    rng = Random(2026)
+    kinds = ("a", "b", "c", "d", "seq[a]", "seq[b]")
+    for _ in range(100):
+        modules: list[Module] = []
+        for i in range(10):
+            args = tuple(rng.sample(kinds, rng.randrange(3)))
+            slots = ((("a",), "b"),) if rng.randrange(4) == 0 else ()
+            contract = Contract(args, rng.choice(kinds), slots)
+            modules.append(Declaration(Manifest(str(i), "1", contract,
+                                                calls=(Calls(1., 0.),) if slots else ())))
+        available = ("a", "seq[a]")
+        required = frozenset(i for i in range(2) if rng.randrange(2))
+        planner = GroundPlanner(modules, available, goals=kinds, required=required)
+        index = ProducerIndex(modules)
+        for goal in kinds:
+            fuel = rng.randrange(6)
+            assert planner.shallow(goal, fuel=fuel) == _shallow(
+                index, index.size, available, goal, fuel, required)
+
+
+def test_shallow_depth_masks_and_invalid_graphs() -> None:
+    modules: list[Module] = [Declaration(Manifest("rule", "1", Contract(("a",), "b")))]
+    planner = GroundPlanner(modules, ("a", "b"))
+    masks = bytes([0, 0, 1, 0, 0, 1, 1, 1])
+    assert list(planner.scoped_depths(masks, "b")) == [0, 2, 1, 1]
+    assert list(planner.scoped_depths(masks, "b", fuel=0)) == [0] * 4
+    assert not planner.scoped_depths(b"", "b")
+    with pytest.raises(ValueError):
+        planner.scoped_depths(b"\x01", "b")
+    kernel = native.load("planning")
+    assert kernel is not None
+    with pytest.raises(kernel.PlanningError):
+        planner.scoped_depths(bytes([1, 2]), "b")
+    with pytest.raises(kernel.PlanningError):
+        kernel.shallow([], bytes([1]), [0], [1], [-1], 0, 2, 2)
+
+
+def test_public_shallow_dispatch_and_position_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
+    from nca import planner
+    from nca.planner.ground import UnsupportedContract
+
+    repeated = Declaration(Manifest("pair", "1", Contract(("a", "a"), "b")))
+    with pytest.raises(UnsupportedContract):
+        GroundPlanner([repeated], ("a", "a")).shallow("b")
+    with pytest.warns(RuntimeWarning, match="Python search"):
+        assert planner.plan([repeated], ("a", "a"), "b") == Apply(
+            repeated, (Given("a"), Given("a", 1)))
+
+    def unexpected(*args: object) -> None:
+        raise AssertionError("unexpected reference search")
+
+    monkeypatch.setattr(planner, "_shallow", unexpected)
+    generic = Declaration(Manifest("wrap", "1", Contract(("?x",), "box[?x]")))
+    assert planner.plan([generic], ("a",), "box[a]") == Apply(
+        generic, (Given("a"),), binding=(("x", "a"),))

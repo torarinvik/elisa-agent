@@ -1,6 +1,7 @@
 include "../../src/nca/native/pareto.elisa.inc"
 include "../../src/nca/native/specialize.elisa.inc"
 include "../../src/nca/native/witness.elisa.inc"
+include "../../src/nca/native/shallow.elisa.inc"
 include "../../src/nca/native/scopes.elisa.inc"
 include "../../src/nca/native/route_risk.elisa.inc"
 
@@ -209,6 +210,16 @@ def route_charges() -> i32 can[Memory.Allocate, Abort.Panic]:
 
 # Two ways to reach vertex 2. The first needs vertex 1 as a callable
 # and vertex 0 as an argument. The second is a constant producer.
+def shallow_search() -> i32 can[Memory.Allocate, Abort.Panic]:
+    given: u8[3] = [1, 0, 0]
+    outputs: i64[2] = [1, 2]
+    inputs: i64[2] = [0, 1]
+    catch Shallow::plan(inputs[0:0], given[0:3], outputs[0:2], outputs[0:2], inputs[0:2], 2, 3, 9):
+        records:
+            0 if records.count == 11 and records[8] == 8 and records[10] == 2 else 71
+        error failure:
+            72
+
 def main() -> i32 can[Memory.Allocate, Abort.Panic]:
     costs: mutable f64[6] = []
     choices: mutable i64[18] = []
@@ -247,6 +258,8 @@ def main() -> i32 can[Memory.Allocate, Abort.Panic]:
             binding
         else:
             control: i32 =
-                charge: i32 = route_charges()
+                charge: i32 =
+                    shallow: i32 = shallow_search()
+                    route_charges() if shallow == 0 else shallow
                 scoped_template() if charge == 0 else charge
             changing_inputs() if control == 0 else control

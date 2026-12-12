@@ -141,4 +141,47 @@ theorem planShallowStable_append {lib : List (Contract Ty)} (extra : List (Contr
   exact firstSome_congr fun k hk => by
     rw [List.take_append_of_le_length (by simp at hk; omega)]
 
+namespace Shallow
+
+variable {V : Type} (step : (V → Prop) → V → Prop)
+
+/-- The next layer sees only facts from the preceding layer. -/
+def reachable : Nat → V → Prop
+  | 0, _ => False
+  | n + 1, v => reachable n v ∨ step (reachable n) v
+
+/-- Zero denotes absence. A first arrival at depth d can be used by
+a parent at depth d+1, even after later layers have been computed. -/
+theorem arrival_correct (a : V → Nat)
+    (limit : Nat) (first : ∀ n < limit, ∀ v, a v = n + 1 ↔
+      (¬ (0 < a v ∧ a v ≤ n)) ∧ step (fun u => 0 < a u ∧ a u ≤ n) v)
+    (n : Nat) (hn : n ≤ limit) (v : V) :
+    reachable step n v ↔ 0 < a v ∧ a v ≤ n := by
+  induction n generalizing v with
+  | zero => simp [reachable]; omega
+  | succ n ih =>
+    have eq : reachable step n = fun u => 0 < a u ∧ a u ≤ n :=
+      funext fun u => propext (ih (by omega) u)
+    rw [reachable, eq]
+    have h := first n hn v
+    by_cases prior : 0 < a v ∧ a v ≤ n
+    · exact iff_of_true (Or.inl prior) ⟨prior.1, Nat.le.step prior.2⟩
+    · simp only [prior, not_false_eq_true, true_and, false_or] at h ⊢
+      rw [← h]
+      omega
+
+/-- Once a whole layer adds no vertices, no later layer can add any. -/
+theorem saturation (n : Nat) (fixed : reachable step (n + 1) = reachable step n)
+    (k : Nat) : reachable step (n + k) = reachable step n := by
+  induction k with
+  | zero => rfl
+  | succ k ih =>
+    funext v
+    rw [Nat.add_succ, reachable, ih]
+    have h := congrFun fixed v
+    rw [reachable] at h
+    exact h
+
+end Shallow
+
 end NCA

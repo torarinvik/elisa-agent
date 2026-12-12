@@ -1,6 +1,7 @@
 include "./pareto.elisa.inc"
 include "./specialize.elisa.inc"
 include "./witness.elisa.inc"
+include "./shallow.elisa.inc"
 include "./scopes.elisa.inc"
 include "./route_risk.elisa.inc"
 
@@ -62,7 +63,15 @@ def route_counts(width: i64, sources: view[i64], splits: view[i64], ends: view[i
 def audit_levels(beta: f64, weights: mutable view[f64]) -> void error[PlanningError] can[Abort.Panic]:
     try RouteRisk::allocate(beta, weights)
 
+def shallow(schedule: view[i64], given: view[u8], outputs: view[i64], ends: view[i64], inputs: view[i64], goal: i64, fuel: i64, cells: i64) -> darray[i64] error[PlanningError] can[Abort.Panic, Memory.Allocate]:
+    Shallow::plan(schedule, given, outputs, ends, inputs, goal, fuel, cells)
+
+def depths(base: view[u8], optional: view[i64], masks: view[u8], outputs: view[i64], ends: view[i64], inputs: view[i64], goal: i64, fuel: i64, result: mutable view[i64]) -> i64 error[PlanningError] can[Abort.Panic, Memory.Allocate]:
+    Shallow::depths(base, optional, masks, outputs, ends, inputs, goal, fuel, result)
+
 export pymodule planning:
+    fn shallow
+    fn depths
     fn audit_levels
     fn route_counts
     fn route_bounds

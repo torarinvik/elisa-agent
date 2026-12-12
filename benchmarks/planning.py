@@ -341,3 +341,29 @@ def package_risk() -> Callable[[], int]:
         return len(lengths)
 
     return run
+
+
+def shallow_depths() -> Callable[[], int]:
+    """Find first feasible depths under every subset of eight available types."""
+    from nca.index import ProducerIndex
+    from nca.planner import _plan
+
+    modules = library()
+    available = tuple(f"t{i}" for i in range(8))
+    planner = GroundPlanner(modules, available)
+    masks = bytearray()
+    expected = array("q")
+    for bits in range(256):
+        row = bytes((bits >> i) & 1 for i in range(8))
+        masks.extend(row)
+        scope = tuple(t for t, enabled in zip(available, row, strict=True) if enabled)
+        index = ProducerIndex(modules)
+        expected.append(next((d for d in range(1, 13)
+                              if _plan(index, index.size, scope, "t24", d) is not None), 0))
+
+    def run() -> int:
+        if planner.scoped_depths(masks, "t24", fuel=12) != expected:
+            raise RuntimeError("incorrect shallow depth")
+        return len(expected)
+
+    return run
