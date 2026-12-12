@@ -169,3 +169,33 @@ def test_exact_signed_budget_boundary(library: Path) -> None:
         expected = limit // price
         assert result.attempts == expected and result.spent == expected * price
         assert result.choices[expected] == -1
+
+
+def test_discover_native_manifests(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from importlib import metadata
+
+    from nca.episodes import Manifest, discover, provides
+
+    expert = Expert(tmp_path / "unloaded.so", "a", "b")
+    with pytest.raises(ValueError, match="ABI"):
+        Manifest("example", "1", expert, frozenset(), abi=2)
+    with pytest.raises(ValueError, match="cost"):
+        Manifest("example", "1", Expert(expert.library, "a", "b", cost=0), frozenset())
+
+    declaration = Manifest("example", "1", expert, frozenset({"write"}))
+
+    @provides(declaration)
+    def provider() -> None:
+        raise AssertionError("discovery must not install the package")
+
+    entries = [metadata.EntryPoint(name="first", value="example:provider", group="nca.packages")]
+    monkeypatch.setattr(metadata, "entry_points", lambda group: entries if group == "nca.packages" else [])
+    monkeypatch.setattr(metadata.EntryPoint, "load", lambda self: provider)
+    with pytest.raises(LookupError):
+        discover("absent")
+    with pytest.raises(PermissionError):
+        discover("first")
+    assert discover("first", allow=frozenset({"write"})) == {"example": declaration}
+    entries.append(metadata.EntryPoint(name="second", value="test:provider", group="nca.packages"))
+    with pytest.raises(ValueError, match="duplicate native expert"):
+        discover(allow=frozenset({"write"}))

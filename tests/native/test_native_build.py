@@ -136,3 +136,23 @@ def test_broken_kernel_import_is_never_treated_as_absent(monkeypatch: pytest.Mon
     monkeypatch.setattr(native.importlib, "import_module", broken)
     with pytest.raises(ModuleNotFoundError, match="missing dependency"):
         native.load("hypothetical_kernel")
+
+
+def test_failed_link_preserves_installed_expert(tmp_path: Path,
+                                                monkeypatch: pytest.MonkeyPatch) -> None:
+    target = tmp_path / "example.so"
+    target.write_bytes(b"existing")
+
+    def run(command: list[str], *, check: bool) -> None:
+        assert check
+        if command[0] == "cc":
+            Path(command[-1]).write_bytes(b"partial")
+            raise RuntimeError("link failure")
+        assert "-Wnever-leak=strict" in command and "-fstrict-fp" in command
+        assert "obj" in command
+
+    monkeypatch.setattr(native.subprocess, "run", run)
+    with pytest.raises(RuntimeError, match="link failure"):
+        native.build_expert(Path("compiler"), Path("expert.elisa"), Path("runtime.o"), target)
+    assert target.read_bytes() == b"existing"
+    assert list(tmp_path.iterdir()) == [target]

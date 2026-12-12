@@ -34,7 +34,6 @@ there, so domains need no registration in the core and can ship separately.
 from __future__ import annotations
 
 from collections.abc import Callable, Generator, Sequence
-from importlib import metadata
 from typing import Any
 
 from nca.abi import (App, Calls, Contract, Manifest, Message, Module, Slot, format_type,
@@ -45,6 +44,7 @@ from nca.objects import Composite, Constructor, Names, Primitive, Ref, Store
 from nca.optimize import slot_calls
 from nca.index import ProducerIndex
 from nca.planner import Given, Map, Plan, plan_stable_indexed
+from nca.registration import GROUP, contributions
 from nca.runtime import execute
 from nca.workspace import Workspace
 
@@ -294,9 +294,6 @@ def resolve_binding(store: Store, reference: Ref, index: int, expected: Module) 
     return selected
 
 
-GROUP = "nca.packages"
-
-
 def discover(store: Store, names: Names | None = None, group: str = GROUP) -> Names:
     """Put every package contributed under the entry-point ``group`` into
     ``store``, in name order, and bind each entry point's name to its
@@ -307,12 +304,7 @@ def discover(store: Store, names: Names | None = None, group: str = GROUP) -> Na
     errors naming the contribution; nothing is guessed.
     """
     names = names if names is not None else Names()
-    found = sorted(metadata.entry_points(group=group), key=lambda entry: entry.name)
-    for previous, entry in zip(found, found[1:]):
-        if previous.name == entry.name:
-            raise ValueError(f"package {entry.name} is contributed twice: "
-                             f"{previous.value} and {entry.value}")
-    for entry in found:
+    for entry in contributions(group):
         try:
             ref = entry.load()(store)
         except Exception as error:

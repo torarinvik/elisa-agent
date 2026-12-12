@@ -25,6 +25,7 @@ import shutil
 import subprocess
 import sys
 import sysconfig
+import tempfile
 from pathlib import Path
 from types import ModuleType
 
@@ -64,6 +65,24 @@ def build(compiler: Path, sources: list[Path]) -> None:
                        check=True, env=environment)
 
 
+def build_expert(compiler: Path, source: Path, runtime: Path, output: Path) -> None:
+    """Build a standalone POSIX expert library without linking CPython."""
+    if output.suffix not in {".so", ".dylib"}:
+        raise ValueError("expected a .so or .dylib output")
+    if output.resolve() in {path.resolve() for path in (source, compiler, runtime)}:
+        raise ValueError("expert output must be distinct from its inputs")
+    with tempfile.TemporaryDirectory(dir=output.parent) as directory:
+        obj = Path(directory) / "expert.o"
+        library = Path(directory) / output.name
+        subprocess.run([str(compiler), "-Wnever-leak=strict", "-fstrict-fp", "-emit", "obj",
+                        "-o", str(obj), str(source)], check=True)
+        flags = (["-dynamiclib", "-install_name", f"@rpath/{output.name}"]
+                 if sys.platform == "darwin" else ["-shared", "-Wl,-z,defs"])
+        subprocess.run(["cc", *flags, str(obj), str(runtime), "-ldl", "-lm", "-o", str(library)],
+                       check=True)
+        library.replace(output)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Build the native kernels.")
     parser.add_argument("--compiler", type=Path,
@@ -73,9 +92,20 @@ def main() -> None:
                         help="kernels to build, by name or package path (default: all)")
     parser.add_argument("--package", action="append", dest="packages",
                         help="installed package whose kernels to build (repeatable; default: nca.native)")
+    parser.add_argument("--expert", type=Path, help="standalone expert source")
+    parser.add_argument("--runtime", type=Path, default=os.environ.get("ELISA_RUNTIME_OBJ"),
+                        help="matching Elisa runtime object for standalone experts")
+    parser.add_argument("--output", type=Path, help="standalone shared library path")
     args = parser.parse_args()
     if args.compiler is None:
         parser.error("no compiler: install elisac-stage1, pass --compiler or set ELISA_STAGE1")
+    if args.expert is not None:
+        if args.names or args.packages or args.output is None or args.runtime is None:
+            parser.error("--expert needs --output and --runtime and takes no kernel selectors")
+        build_expert(args.compiler, args.expert, args.runtime, args.output)
+        return
+    if args.output is not None:
+        parser.error("--output requires --expert")
     sources: dict[Path, str] = {}
     for name in args.packages or [__name__]:
         try:

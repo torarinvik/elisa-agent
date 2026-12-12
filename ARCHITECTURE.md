@@ -258,8 +258,19 @@ for batches of the same size. Reuse invalidates previous results and views
 from that workspace, including after a failed attempt. Only reported lengths
 indicate valid bytes. Keep the workspace and inputs disjoint.
 
-This path
-does not implement the full planner, package discovery or expert certification.
+Independent packages can attach versioned `nca.episodes.Manifest` declarations
+to their existing `nca.packages` installer with `@nca.episodes.provides(...)`.
+Build an expert with `python -m nca.native --expert source.elisa.inc --output
+expert.so --runtime runtime.o` using the same compiler as the host.
+`nca.episodes.discover(*package_names, allow=frozenset())` imports the selected
+providers and returns a dictionary keyed by expert name. With no names it
+imports every provider. Duplicate contributions, unknown packages and
+ungranted declared effects raise errors. Import only trusted packages.
+Discovery does not open libraries or verify their behavior. Pass a returned
+manifest's `expert` to a session to load it on first use. A standalone Elisa
+caller can register the same library and type identifiers directly without
+Python entry points. The full planner and expert certification still require
+the existing runtime.
 
 ## Development and optional packages
 

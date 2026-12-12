@@ -6,7 +6,7 @@ import os
 from array import array
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Sequence
+from typing import Callable, Sequence, TypeVar
 
 from nca import native
 
@@ -19,6 +19,64 @@ class Expert:
     input_type: str
     output_type: str
     cost: int = 1
+
+
+@dataclass(frozen=True, slots=True)
+class Manifest:
+    """A versioned, trusted contribution to the synchronous episode ABI."""
+
+    name: str
+    version: str
+    expert: Expert
+    effects: frozenset[str]
+    abi: int = 1
+
+    def __post_init__(self) -> None:
+        if self.abi != 1:
+            raise ValueError(f"unsupported native expert ABI {self.abi}")
+        if not self.name or not self.version or not self.expert.input_type or not self.expert.output_type:
+            raise ValueError("native manifests need a name, version and both type identifiers")
+        if type(self.expert.cost) is not int or not 0 < self.expert.cost < 2**63:
+            raise ValueError("native costs must be positive signed 64-bit integers")
+        if not isinstance(self.effects, frozenset) or not all(isinstance(e, str) and e for e in self.effects):
+            raise ValueError("effects must be a frozen set of nonempty identifiers")
+
+
+_Provider = TypeVar("_Provider", bound=Callable[..., object])
+
+
+def provides(*manifests: Manifest) -> Callable[[_Provider], _Provider]:
+    """Attach native manifests to a package installer without changing its public signature."""
+    def register(provider: _Provider) -> _Provider:
+        if hasattr(provider, "__nca_native__"):
+            raise ValueError("native contributions already registered")
+        setattr(provider, "__nca_native__", manifests)
+        return provider
+
+    return register
+
+
+def discover(*packages: str, allow: frozenset[str] = frozenset()) -> dict[str, Manifest]:
+    """Resolve installed declarations without opening libraries. Effects are opt-in."""
+    from nca.registration import contributions
+
+    providers = contributions()
+    missing = set(packages).difference(entry.name for entry in providers)
+    if missing:
+        raise LookupError(f"unknown packages: {sorted(missing)}")
+    found: dict[str, Manifest] = {}
+    for entry in providers:
+        if packages and entry.name not in packages:
+            continue
+        for manifest in getattr(entry.load(), "__nca_native__", ()):
+            if not isinstance(manifest, Manifest):
+                raise TypeError(f"invalid native manifest from {entry.name}")
+            if manifest.name in found:
+                raise ValueError(f"duplicate native expert {manifest.name}")
+            if not manifest.effects <= allow:
+                raise PermissionError(f"ungranted effects for {manifest.name}")
+            found[manifest.name] = manifest
+    return found
 
 
 @dataclass(frozen=True, slots=True)
