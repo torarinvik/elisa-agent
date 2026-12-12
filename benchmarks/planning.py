@@ -18,7 +18,7 @@ class Declaration:
         raise AssertionError("search must never invoke a module")
 
 
-def library() -> list[Module]:
+def library(*, generic: bool = False) -> list[Module]:
     modules: list[Module] = []
 
     def add(inputs: tuple[str, ...], output: str, cost: float, slots: tuple[Slot, ...] = (),
@@ -26,16 +26,24 @@ def library() -> list[Module]:
         modules.append(Declaration(Manifest(f"m{len(modules)}", "1", Contract(inputs, output, slots),
                                             cost, calls)))
 
+    def name(i: int) -> str:
+        return f"t{i % 32}" + ("[?item]" if generic else "")
+
     for i in range(32):
-        add((f"t{i}",), f"t{(i+1)%32}", 1.)
-        add((f"t{i}", f"t{(i+1)%32}"), f"t{(i+5)%32}", .5)
-        add((f"t{i}",), f"t{(i+4)%32}", 2., (((f"t{i%4}",), f"t{i%4+1}"),), (Calls(0., .125),))
+        add((name(i),), name(i+1), 1.)
+        add((name(i), name(i+1)), name(i+5), .5)
+        add((name(i),), name(i+4), 2., (((name(i%4),), name(i%4+1)),), (Calls(0., .125),))
     return modules
 
 
 def batched() -> Callable[[], int]:
     """Check all 32 target costs on every pass. Verify plan identities at setup."""
     return _batch(("t0",), frozenset(), 32)
+
+
+def specialized() -> Callable[[], int]:
+    """Resolve the parameter of every contract from a nested goal."""
+    return _batch(("t0[pair[a,b]]",), frozenset(), 32, generic=True)
 
 
 def constrained() -> Callable[[], int]:
@@ -49,23 +57,25 @@ def prices() -> Callable[[], int]:
 
 
 def _batch(available: tuple[str, ...], required: frozenset[int], count: int,
-           *, retain_plans: bool = True) -> Callable[[], int]:
-    modules = library()
+           *, retain_plans: bool = True, generic: bool = False) -> Callable[[], int]:
+    modules = library(generic=generic)
+    goal = "t24[pair[a,b]]" if generic else "t24"
     lengths = array("q", range(1, count + 1))
-    plans = GroundPlanner(modules, available, required=required).solve(
+    plans = GroundPlanner(modules, available, required=required, goals=(goal,),
+                          specialization_fuel=12).solve(
         lengths, fuel=12, retain_plans=retain_plans)
     expected = array("d")
     for index, length in enumerate(lengths):
-        reference = _reference_min(modules, available, "t24", length, 12, required=required)
-        if reference is None or plans.cost(index, "t24") != reference[1]:
+        reference = _reference_min(modules, available, goal, length, 12, required=required)
+        if reference is None or plans.cost(index, goal) != reference[1]:
             raise RuntimeError("incorrect minimum cost")
-        if retain_plans and plans.result(index, "t24") != reference:
+        if retain_plans and plans.result(index, goal) != reference:
             raise RuntimeError("planning disagrees with the independent search")
         expected.append(reference[1])
 
     def run() -> int:
         plans.refresh(lengths)
-        if plans.costs("t24") != expected:
+        if plans.costs(goal) != expected:
             raise RuntimeError("incorrect minimum costs")
         return len(lengths)
 

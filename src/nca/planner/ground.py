@@ -9,7 +9,13 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from nca import native
-from nca.abi import Calls, Module, TypeId, elem_type, parse_type, type_variables
+from nca.abi import Binding, Calls, Module, TypeId, elem_type, parse_type, type_variables
+from nca.planner.specialize import (
+    DEFAULT_SPECIALIZATION_BYTES,
+    Instance,
+    specialize,
+    supported_instances,
+)
 from nca.planner.terms import Apply, Given, Map, Plan
 
 if TYPE_CHECKING:
@@ -26,16 +32,18 @@ def _nonnegative(value: float) -> bool:
     return isinstance(value, (int, float)) and 0 <= value <= sys.float_info.max
 
 
-def supported(modules: Sequence[Module], expected: bool) -> bool:
-    """Require instantiated types and complete, nonnegative prices."""
+def supported(modules: Sequence[Module], expected: bool, available: Sequence[TypeId],
+              goals: Sequence[TypeId]) -> bool:
+    """Require output-determined instances and complete, nonnegative prices."""
     for module in modules:
         m = module.manifest
         calls = m.expected_calls if expected and m.expected_calls is not None else m.calls
-        if (m.contract.variables or not _nonnegative(m.cost)
+        if (not _nonnegative(m.cost)
                 or len(calls) != len(m.contract.slots)
                 or any(not _nonnegative(c.fixed) or not _nonnegative(c.per_element) for c in calls)):
             return False
-    return True
+    return (not any(m.manifest.contract.variables for m in modules)
+            or supported_instances(modules, available, goals))
 
 
 @dataclass(frozen=True, slots=True)
@@ -44,12 +52,13 @@ class _Production:
     element: TypeId | None
     children: tuple[int, ...]
     slots: int
+    binding: Binding = ()
 
     def build(self, values: tuple[Plan, ...]) -> Plan:
         if self.module is None:
             assert self.element is not None
             return Map(self.element, values[0], values[1])
-        return Apply(self.module, values[self.slots:], values[:self.slots])
+        return Apply(self.module, values[self.slots:], values[:self.slots], self.binding)
 
 
 class GroundPlanner:
@@ -62,9 +71,11 @@ class GroundPlanner:
     def __init__(self, modules: Sequence[Module], available: Sequence[TypeId], *,
                  goals: Sequence[TypeId] = (), expected: bool = False,
                  required: frozenset[int] = frozenset(),
-                 max_expansion_bytes: int = DEFAULT_EXPANSION_BYTES) -> None:
-        if not supported(modules, expected):
-            raise ValueError("expected ground contracts with complete nonnegative costs")
+                 max_expansion_bytes: int = DEFAULT_EXPANSION_BYTES,
+                 specialization_fuel: int | None = None,
+                 max_specialization_bytes: int = DEFAULT_SPECIALIZATION_BYTES) -> None:
+        if not supported(modules, expected, available, goals):
+            raise ValueError("expected ground or output-determined contracts with complete nonnegative costs")
         kernel = native.load("planning")
         if kernel is None:
             raise RuntimeError("ground planning requires the native planning extension")
@@ -74,12 +85,23 @@ class GroundPlanner:
             raise ValueError("required position outside available inputs")
         if not 0 <= max_expansion_bytes <= sys.maxsize:
             raise ValueError("invalid expansion budget")
-        scopes = dict.fromkeys([root, *(inputs for m in modules
-                                       for inputs, _ in m.manifest.contract.slots)])
-        outputs = tuple(m.manifest.contract.output for m in modules)
+        self._depth_limit: int | None = None
+        if any(m.manifest.contract.variables for m in modules):
+            if specialization_fuel is None or not goals:
+                raise ValueError("provide goals and specialization_fuel for generic contracts")
+            if any(type_variables(parse_type(t)) for t in (*root, *goals)):
+                raise ValueError("expected ground goals and inputs")
+            self._depth_limit = specialization_fuel
+            instances = specialize(kernel, modules, goals, specialization_fuel,
+                                   max_specialization_bytes)
+        else:
+            instances = [Instance(m, m.manifest.contract) for m in modules]
+        scopes = dict.fromkeys([root, *(inputs for item in instances
+                                       for inputs, _ in item.contract.slots)])
+        outputs = tuple(item.contract.output for item in instances)
         types = dict.fromkeys((*root, *goals, *outputs))
-        for module in modules:
-            contract = module.manifest.contract
+        for item in instances:
+            contract = item.contract
             types.update(dict.fromkeys(contract.inputs))
             for inputs, target in contract.slots:
                 types.update(dict.fromkeys((*inputs, target)))
@@ -127,14 +149,14 @@ class GroundPlanner:
         for scope in scopes:
             for name in scope:
                 self._given[vertex(scope, name)] = 1
-            for module in modules:
-                m = module.manifest
-                contract = m.contract
+            for item in instances:
+                m = item.module.manifest
+                contract = item.contract
                 fills = tuple(vertex(inputs, out) for inputs, out in contract.slots)
                 args = tuple(vertex(scope, arg) for arg in contract.inputs)
                 calls = m.expected_calls if expected and m.expected_calls is not None else m.calls
                 register(vertex(scope, contract.output),
-                         _Production(module, None, fills + args, len(fills)), m.cost, calls)
+                         _Production(item.module, None, fills + args, len(fills), item.binding), m.cost, calls)
             # Map sources follow available inputs, then registration order.
             sources = dict.fromkeys((*scope, *outputs))
             for target in types:
@@ -177,6 +199,16 @@ class GroundPlanner:
                                          self._fixed, self._rates, self._origins)
             self._width = len(self._given)
 
+        if self._depth_limit is not None:
+            # Other vertices may be discovered too late for a root-depth solve.
+            self._targets = {goal: self._targets[goal] for goal in goals}
+
+    def _check_depth(self, fuel: int) -> None:
+        if fuel < 0:
+            raise ValueError("fuel must be nonnegative")
+        if self._depth_limit is not None and fuel > self._depth_limit:
+            raise ValueError("fuel exceeds specialization_fuel")
+
     def _given_plan(self, node: int) -> Given:
         position = None
         if node >= self._base_width:
@@ -194,12 +226,12 @@ class GroundPlanner:
                   fuel: int = 8, max_error: float = float("inf"),
                   max_workspace_bytes: int = DEFAULT_FRONTIER_BYTES) -> Frontiers:
         """Snapshot additive error rates and solve a batch of cost/risk queries."""
+        self._check_depth(fuel)
         return Frontiers(self, lengths, goal, errors, fuel, max_error, max_workspace_bytes)
 
     def solve(self, lengths: Sequence[int], *, fuel: int = 8, retain_plans: bool = True) -> Plans:
         """Compute all goals in one call. Set retain_plans=False for costs only."""
-        if fuel < 0:
-            raise ValueError("fuel must be nonnegative")
+        self._check_depth(fuel)
         costs = array("d", [0.]) * (self._width * len(lengths))
         choices = array("q", [0]) * (len(costs) * fuel) if retain_plans else array("q")
         plans = Plans(self, fuel, costs, choices, retain_plans)

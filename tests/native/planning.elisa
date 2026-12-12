@@ -1,4 +1,25 @@
 include "../../src/nca/native/pareto.elisa.inc"
+include "../../src/nca/native/specialize.elisa.inc"
+
+# A repeated variable matches the two equal subtrees of the first goal.
+# Its substituted input then matches the second production.
+def specialization() -> i32 can[Memory.Allocate, Abort.Panic]:
+    arities: i64[4] = [0, 1, 2, 0]
+    program: i64[8] = [2, -1, -1, 1, -1, 1, -1, -1]
+    ends: i64[2] = [5, 8]
+    goals: i64[6] = [2, 0, 0, 2, 0, 3]
+    pool: mutable i64[13] = []
+    records: mutable i64[10] = []
+    catch Specialize::expand(arities[0:4], program[0:8], ends[0:2], goals[0:6], 2, pool[0:13], records[0:10]):
+        used:
+            if used.terms != 13 or used.records != 10:
+                11
+            elif records[4] != 8 or records[5] != 1 or records[6] != 8 or records[9] != 11 or pool[12] != 0:
+                12
+            else:
+                0
+        error failure:
+            13
 
 # The cheaper rule misses the risk target. Both witnesses must survive.
 def tradeoffs() -> i32 can[Memory.Allocate, Abort.Panic]:
@@ -88,5 +109,7 @@ def main() -> i32 can[Memory.Allocate, Abort.Panic]:
     elif choices[5] != 2 or choices[8] != 1 or choices[17] != 2:
         3
     else:
-        status: i32 = constrained()
-        tradeoffs() if status == 0 else status
+        risk: i32 =
+            status: i32 = constrained()
+            tradeoffs() if status == 0 else status
+        specialization() if risk == 0 else risk

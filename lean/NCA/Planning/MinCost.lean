@@ -331,4 +331,24 @@ theorem positionCoverage {I : Type} (required : Set Nat) (used : I → Set Nat) 
     obtain ⟨i, hi, _⟩ := cover p hp
     exact ⟨i, sub i hi⟩
 
+omit [DecidableEq Ty] in
+/-- Restricting a ground library to goals explored at sufficient remaining
+fuel preserves derivability. The map condition includes candidate discovery,
+which depends on the available inputs as well as on the library. -/
+theorem Derivable.specialize {lib kept : List (Contract Ty)} (active : Nat → Ty → Prop)
+    (rules : ∀ n c, c ∈ lib → active (n + 1) c.output →
+      c ∈ kept ∧ ∀ t ∈ c.inputs, active n t)
+    (maps : ∀ n avail a e, a ∈ elemCandidates lib avail → active (n + 1) (seq e) →
+      a ∈ elemCandidates kept avail ∧ active n e ∧ active n (seq a))
+    {avail : List Ty} {n : Nat} {t : Ty} (h : Derivable lib avail n t)
+    (root : active n t) : Derivable kept avail n t := by
+  induction h with
+  | given ht => exact .given ht
+  | @apply avail n c hc _ ih =>
+    obtain ⟨member, inputs⟩ := rules n c hc root
+    exact .apply member fun t ht => ih t ht (inputs t ht)
+  | @map avail n a e ha _ _ body source =>
+    obtain ⟨candidate, he, hs⟩ := maps n avail a e ha root
+    exact .map candidate (body he) (source hs)
+
 end NCA

@@ -433,4 +433,27 @@ and codebook identity and preservation of case value types are implementation
 obligations. Interrupted acquisition costs cannot be silently erased from later
 accounting.
 
-[Theory index](../THEORY.md)
+## 2.14 Bounded specialization
+
+Consider a library of ground instances and a retained sublibrary. Let
+A(n, t) mean that type t is covered at remaining fuel n. Assume that
+whenever A(n + 1, t) holds, every original producer of t is retained and
+every input u of such a producer satisfies A(n, u). For sequence goals,
+assume every original candidate element remains a candidate in the same
+input context and both its source and the body goal are covered at n.
+
+**Theorem 2.14.** Every derivation at a covered goal and fuel remains a
+derivation over the retained library. Induct on the derivation. Givens
+are independent of the library. Applications use the retained producer
+and the induction hypothesis at each input. Maps use candidate preservation
+and the hypotheses for the body and source.
+
+For a range-restricted declaration, Theorem 2.4 permits at most one
+instance for each output goal. Starting from fuel F, a breadth-first
+exploration first encounters each dependency at its greatest remaining
+fuel. Processing a type once therefore suffices for all smaller depths
+when its producers are independent of context and depth. Sequence
+candidate preservation is a separate premise. The theorem concerns
+derivability and makes no assertion about tie order or numerical prices.
+
+[Theory index](../../THEORY.md)

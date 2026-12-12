@@ -367,8 +367,8 @@ numerical failure.
 `plan_min` packs a fresh problem and reconstructs the winning Python tree.
 It warns when using the Python reference for unsupported requests or
 absent extensions, unless the caller explicitly disabled native code.
-Polymorphic search still needs Python. Use `GroundPlanner` to require
-native search.
+Use `GroundPlanner` to require native search. Contracts with free variables
+and discovery of polymorphic map sources still need Python.
 The proof in §13.10 covers the natural-cost recurrence for applications,
 givens and maps. Slot costs, floating-point behavior, table packing and
 reconstruction are tested separately.
@@ -393,6 +393,42 @@ and covers extra packed flags (one byte each), rules including origins
 allocator overhead and the solve workspace calculated above using the
 expanded graph.
 
+### Specializing generic contracts
+
+If every variable occurs in the output, pass explicit ground goals and
+a maximum depth to prepare instances for both search algorithms.
+
+```python
+planner = GroundPlanner(modules, available, goals=(goal,), specialization_fuel=12)
+plans = planner.solve(array("q", [1, 8, 32]), fuel=12)
+```
+
+Only the declared goals are queryable. A larger fuel requires a new
+catalog. `plan_min` and `plan_pareto` specialize automatically for one
+request. Libraries with free variables require pattern search. When
+sequences occur, a generic sequence output or a bare variable output can
+introduce additional map sources. This combination also uses pattern search.
+
+[Specialize::expand](src/nca/native/specialize.elisa.inc) takes prefix terms.
+A nonnegative token indexes a constructor and its arity. Negative tokens
+−1, −2, … denote local variables in first occurrence order. Each rule
+begins with its output, followed by the types to substitute. Cumulative
+ends delimit rules. The term pool stores the exclusive end before each
+term. Records contain the registration index, term offset, one half-open
+span per bound variable and one term offset per dependency.
+
+[Installation](src/nca/planner/specialize.py) packs names and signatures,
+seeds the requested goals and ground sequence outputs, and supplies a
+structural rule to reach map body goals. Elisa matches repeated variables,
+substitutes dependencies and explores distinct terms in breadth-first order.
+Python unpacks instances in registration order and restores the original
+module and sorted binding on inspection. `max_specialization_bytes`
+defaults to 64 MiB split equally between term storage (including scratch
+for the next term) and records. Exhaustion raises `MemoryError`. Allow
+separately for program storage, temporary allocations and the resulting
+ground graph. Theorems 2.4 and 2.14 cover uniqueness and abstract closure.
+Tests check the encoding, depth restriction and exact tree order.
+
 ### Cost and risk frontiers
 
 For additive costs and error bounds, `plan_pareto` returns Python options
@@ -409,9 +445,8 @@ frontiers.refresh(array("q", [2, 4, 16]))
 Rates must be finite, nonnegative and valid for every queried length.
 Mappings default missing entries to zero. A rate function is evaluated
 once per module during preparation and may return `None` to exclude it.
-Prepare separate batches if rates depend on length. A custom `assess`
-function or generic contract requires the Python search and triggers a
-warning in enabled mode. Expected call counts price both objectives.
+Prepare separate batches if rates depend on length. Custom `assess` functions and contracts requiring pattern search
+use Python and trigger a warning when native mode is enabled. Expected call counts price both objectives.
 Only justified upper bounds on calls and rates give worst-case guarantees.
 
 [Pareto::solve](src/nca/native/pareto.elisa.inc) takes the ground tables
@@ -447,6 +482,7 @@ an isolated binding with a process CPU clock around the emitted Elisa call.
 The object uses O2 and position-independent code to match the extension
 defaults. For search, run
 `python benchmarks/episode_cpu.py planning:batched --kernel planning`.
+Use `planning:specialized` for nested output-determined types.
 Use `planning:constrained` to require all three input positions and
 `planning:prices` for the same requests without decision storage.
 For risk-constrained selection run
@@ -612,6 +648,7 @@ correctness of interactions between mechanisms.
 | [2.12](theory/foundations/02-planning.md) | `ObservedTreeEval`, `observed_tree_fold_sound` (child-closed queried equations determine a tree-fold result) | `Planning/RouteSearch` |
 | [2.12](theory/foundations/02-planning.md) | `mdl_extension_sound` (conditional compression, prior route typing and local Kraft bound) | `Planning/RouteSearch` |
 | [2.13](theory/foundations/02-planning.md#213-proposal-only-libraries-and-retained-certificates) | `acquisition_sound`, `occam_adaptive_fresh` (existing fresh-case guarantees; trusted history/route identity required, checkpoint transport not formally proved) | `Reliability/SampledGate`, `Reliability/Occam` |
+| [2.14](theory/foundations/02-planning.md) | `Derivable.specialize` | `MinCost` |
 | [3.1](theory/foundations/03-routing-stability.md) | `plan_not_stable` | `Routing` |
 | [3.2](theory/foundations/03-routing-stability.md) | `planStable_sound` | `Routing` |
 | [3.2](theory/foundations/03-routing-stability.md) | `planStable_complete` | `Routing` |
