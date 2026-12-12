@@ -19,10 +19,13 @@ probability of a wrong answer (§31).
 
 from __future__ import annotations
 
+import os
+import warnings
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from nca import native
 from nca.abi import NOTHING, Demand, Message, Module, SequenceDemand, TypeId
 from nca.effects import effect_call, invoke_scoped
 from nca.cache import ResultCache, value_digest
@@ -35,6 +38,7 @@ from nca.router import sign_test
 from nca.runtime import Invocation, Resolver, RiskLedger, execute
 from nca.stats import clopper_pearson_upper, family_audit_alpha, poisson_binomial_upper_bound
 from nca.workspace import Workspace
+from nca.evidence.risk import RiskProgram as RiskProgram
 from nca.evidence.attestations import (
     EVALUATION as EVALUATION,
     PURITY as PURITY,
@@ -283,12 +287,28 @@ def route_bound(plan: Plan, store: Store, benches: Mapping[str, Ref], issuers: I
     expert's rate bound comes from its trusted evaluation on
     ``benches[identity]``, its in-situ benchmark. ``None`` if an expert
     lacks one."""
-    identities = _identities(plan)
+    program = None
+    if type(length) is int and 0 <= length < 2**63 and native.load("planning") is not None:
+        program = RiskProgram([plan])
+        identities = program.identities
+    else:
+        if os.getenv("NCA_NATIVE") != "0":
+            warnings.warn("route_bound is using Python charges for an unsupported length "
+                          "or missing planning extension", RuntimeWarning, stacklevel=2)
+        identities = tuple(_identities(plan))
     audited = [i for i in identities if not _attested_exact(store, i, issuers)]
-    counts = {i: route_risk(plan, lambda m, i=i: float(getattr(m, "identity", None) == i),
-                            length) for i in audited}
-    if any(c is None for c in counts.values()):
-        return None
+    counts: dict[str, float] = {}
+    if program is not None and audited:
+        weights = dict(zip(identities, program.counts(length), strict=True))
+        counts = {i: weights[i] for i in audited}
+        if any(c < 0. for c in counts.values()):
+            return None
+    elif program is None:
+        for identity in audited:
+            count = route_risk(plan, lambda m: float(getattr(m, "identity", None) == identity), length)
+            if count is None:
+                return None
+            counts[identity] = count
     total = sum(counts.values())
     bounds = {i: 0.0 for i in identities if i not in counts}
     for identity, count in counts.items():
@@ -300,7 +320,10 @@ def route_bound(plan: Plan, store: Store, benches: Mapping[str, Ref], issuers: I
         if bound is None:
             return None
         bounds[identity] = bound
-    return route_risk(plan, rates(bounds, length), length)
+    if program is None:
+        return route_risk(plan, rates(bounds, length), length)
+    charge = program.evaluate([length], program.pack(bounds))[0]
+    return None if charge < 0. else charge
 
 
 def exact_by(store: Store, issuers: Issuers) -> Callable[[Module], bool]:

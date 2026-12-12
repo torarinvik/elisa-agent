@@ -46,6 +46,20 @@ an upper bound on every sequence's length, the total is an upper bound on
 `E[F]`; with call counts affine in the length (§28.3), expected lengths give
 `E[F]` itself for the counted invocations.
 
+For fixed length and multiplicities, number the nodes so each child
+precedes its parent. Let dᵢₑ be node i's direct weight for identity e.
+Each port j has a child cᵢⱼ and multiplicity wᵢⱼ. Then
+
+    Cᵢ(r) = Σₑ dᵢₑ rₑ + Σⱼ wᵢⱼ C_cᵢⱼ(r)
+           = Σₑ Cᵢ(δₑ) rₑ,
+
+where δₑ is one on e and zero elsewhere. Induct on the node number,
+substitute the identity for each child and interchange the two finite
+sums. Multiple ports naming one child each contribute a term. Thus a
+unit-rate evaluation gives an identity's invocation weight even when
+the representation shares subroutes. This identity assumes known rates
+and exact arithmetic. Unknown rates do not certify a zero charge.
+
 **Theorem 31.3 (risk is monotone).** Lowering the rate of any expert, or
 replacing any argument or filling by one of lower risk, never raises a
 route's risk.

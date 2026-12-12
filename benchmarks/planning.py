@@ -14,6 +14,10 @@ from nca.optimize import GroundPlanner, _reference_min
 class Declaration:
     manifest: Manifest
 
+    @property
+    def identity(self) -> str:
+        return self.manifest.ref
+
     def invoke(self) -> None:
         raise AssertionError("search must never invoke a module")
 
@@ -256,6 +260,84 @@ def _changing_risk(*, pack: bool) -> Callable[[], int]:
         batch.refresh(lengths, prepare() if pack else rows)
         if batch.prices() != expected:
             raise RuntimeError("incorrect length-dependent risk prices")
+        return len(lengths)
+
+    return run
+
+
+def route_charges() -> Callable[[], int]:
+    """Charge shared applications through maps and higher-order calls."""
+    from nca.evidence import RiskProgram, rates, route_risk
+    from nca.planner import Apply, Given, Map, Plan
+
+    routes: list[Plan] = []
+    bounds: dict[str, float] = {}
+    for index in range(32):
+        leaf = Declaration(Manifest(f"leaf{index}", "1", Contract(("a",), "b")))
+        pair = Declaration(Manifest(f"pair{index}", "1", Contract(("a", "b"), "c")))
+        outer = Declaration(Manifest(f"outer{index}", "1", Contract(("b",), "d", ((("a",), "c"),)),
+                                     calls=(Calls(per_element=.125),)))
+        for module in (leaf, pair, outer):
+            bounds[module.identity] = (len(bounds) % 7 + 1) / 8192
+        seed = Given("a")
+        shared = Apply(leaf, (seed,))
+        body = Apply(outer, (shared,), (Apply(pair, (seed, shared)),))
+        routes.append(Map("a", body, Given("seq[a]")))
+    lengths = array("q", range(1, 129))
+    program = RiskProgram(routes)
+    packed = program.pack(bounds)
+    expected = array("d")
+    for length in lengths:
+        for route in routes:
+            value = route_risk(route, rates(bounds, length), length)
+            if value is None:
+                raise RuntimeError("unpriced reference route")
+            expected.append(value)
+    output = array("d", [0.]) * len(expected)
+
+    def run() -> int:
+        program.evaluate(lengths, packed, out=output)
+        if output != expected:
+            raise RuntimeError("incorrect route charges")
+        return len(output)
+
+    return run
+
+
+def package_risk() -> Callable[[], int]:
+    """Charge a composite's internal map and feed the entire table to search."""
+    from nca.evidence import RiskProgram, rates
+    from nca.objects import Composite
+    from nca.optimize import _reference_pareto, cheapest_within
+    from nca.packages import Export
+
+    modules = library()
+    members = [Declaration(Manifest(name, "1", Contract((source,), target), cost=.25))
+               for name, source, target in [("source", "t0", "seq[a]"), ("body", "a", "b"),
+                                           ("collect", "seq[b]", "t24")]]
+    composite = Composite("alternative", "1", (), exports=(Contract(("t0",), "t24"),))
+    modules.append(Export(composite, 0, members))
+    bounds = {m.manifest.ref: (i % 3 + 1) / 512 for i, m in enumerate(modules[:-1])}
+    bounds.update({m.identity: 1 / 128 for m in members})
+    lengths = array("q", range(1, 17))
+    expected = array("d")
+    for length in lengths:
+        reference = _reference_pareto(modules, ("t0",), "t24", length, rates(bounds, length), fuel=12)
+        chosen = cheapest_within(reference, .0625)
+        expected.append(-1. if chosen is None else chosen.cost)
+    if len(set(expected)) < 2:
+        raise RuntimeError("expected a length-dependent choice")
+    planner = GroundPlanner(modules, ("t0",))
+    program = RiskProgram.for_modules(planner.risk_modules)
+    packed = program.pack(bounds)
+    rows = program.evaluate(lengths, packed)
+    batch = planner.risk_prices(lengths, "t24", rows, fuel=12, max_error=.0625)
+
+    def run() -> int:
+        program.evaluate(lengths, packed, out=rows)
+        batch.refresh(lengths, rows)
+        if batch.prices() != expected:
+            raise RuntimeError("incorrect package risk prices")
         return len(lengths)
 
     return run

@@ -1,0 +1,81 @@
+# A route is a dependency-ordered table. Each row adds its own charge,
+# ordinary arguments and weighted slot fillings, in that order. A map
+# has one ordinary source and one body with multiplicity equal to length.
+module RouteRisk:
+    private:
+        # Nonnegative sources are earlier rows (the internals of exports).
+        # -1 is structural, -2 is unknown, and -3-i names evidence column i.
+        def validate(width: i64, sources: view[i64], splits: view[i64], ends: view[i64], inputs: view[i64], fixed: view[f64], rates: view[f64], roots: view[i64]) -> void error[PlanningError] can[Abort.Panic]:
+            raise PlanningError.InvalidGraph if width < 0 or sources.len != splits.len or sources.len != ends.len
+            raise PlanningError.InvalidGraph if inputs.len != fixed.len or inputs.len != rates.len
+            for root in roots:
+                raise PlanningError.InvalidGraph if root < 0 or root.usize() >= sources.len
+            consumed: i64 =
+                for row, source in sources.enumerate() |start: mutable i64 = 0| -> start:
+                    raise PlanningError.InvalidGraph if source >= row or (source <= -3 and -3 - source >= width)
+                    raise PlanningError.InvalidGraph if splits[row] < start or ends[row] < splits[row] or ends[row].usize() > inputs.len
+                    for child in inputs[start:ends[row]]:
+                        raise PlanningError.InvalidGraph if child < 0 or child >= row
+                    for port in start..<splits[row]:
+                        raise PlanningError.InvalidCost if not (fixed[port] >= 0.0 and rates[port] >= 0.0 and fixed[port] - fixed[port] == 0.0 and rates[port] - rates[port] == 0.0)
+                    start <- ends[row]
+            raise PlanningError.InvalidGraph if consumed.usize() != inputs.len
+
+        def own(source: i64, bounds: view[f64], basis: i64, values: view[f64]) -> f64 can[Abort.Panic]:
+            return values[source] if source >= 0
+            return 0.0 if source == -1
+            return -1.0 if source == -2
+            column: i64 = -3 - source
+            if basis < 0:
+                bounds[column]
+            else:
+                1.0 if column == basis else 0.0
+
+        def fill(sources: view[i64], splits: view[i64], ends: view[i64], inputs: view[i64], fixed: view[f64], rates: view[f64], length: i64, bounds: view[f64], basis: i64, compensated: bool, values: mutable view[f64]) -> void error[PlanningError] can[Abort.Panic]:
+            requires sources.len == values.len and length >= 0
+            for row, source in sources.enumerate() |values, start: mutable i64 = 0|:
+                values[row] <-
+                    unit: f64 = own(source, bounds, basis, values[0:row])
+                    arguments, slots =
+                        split: i64 = splits[row]
+                        stop: i64 = ends[row]
+                        (Planning::subtotal(values[0:row], inputs[split:stop], fixed[split:stop], rates[split:stop], length.f64(), false, compensated), Planning::subtotal(values[0:row], inputs[start:split], fixed[start:split], rates[start:split], length.f64(), true, compensated))
+                    if unit < 0.0 or arguments < 0.0 or slots < 0.0:
+                        -1.0
+                    else:
+                        total: f64 = unit + arguments + slots
+                        raise PlanningError.InvalidCost if not (total - total == 0.0)
+                        total
+                start <- ends[row]
+
+    public:
+        # A single evidence row broadcasts to all requests. Otherwise
+        # provide a complete row per length. Outputs are request-major.
+        def evaluate(width: i64, sources: view[i64], splits: view[i64], ends: view[i64], inputs: view[i64], fixed: view[f64], rates: view[f64], roots: view[i64], lengths: view[i64], bounds: view[f64], compensated: bool, result: mutable view[f64]) -> i64 error[PlanningError] can[Abort.Panic, Memory.Allocate]:
+            try validate(width, sources, splits, ends, inputs, fixed, rates, roots)
+            if lengths.len == 0:
+                raise PlanningError.InvalidWorkspace if result.len != 0 or (bounds.len != 0 and bounds.len != width.usize())
+                return 0
+            raise PlanningError.InvalidWorkspace if result.len % lengths.len != 0 or result.len / lengths.len != roots.len
+            raise PlanningError.InvalidWorkspace if bounds.len != width.usize() and (bounds.len % lengths.len != 0 or bounds.len / lengths.len != width.usize())
+            raise PlanningError.InvalidCost if any length in lengths where length < 0
+            for bound in bounds:
+                raise PlanningError.InvalidCost if bound != -1.0 and not (bound >= 0.0 and bound - bound == 0.0)
+            for query, length in lengths.enumerate() |values: mutable darray[f64] = [0.0 for _ in sources], result, written: mutable i64 = 0| -> written:
+                _ =
+                    first: i64 = 0 if bounds.len == width.usize() else query * width
+                    try fill(sources, splits, ends, inputs, fixed, rates, length, bounds[first:first + width], -1, compensated, values[0:values.count])
+                for root in roots |result, written|:
+                    result[written] <- values[root]
+                    written += 1
+
+        # Evaluate unit columns one at a time without allocating an identity
+        # matrix. This preserves the summation order of the route charge.
+        def counts(width: i64, sources: view[i64], splits: view[i64], ends: view[i64], inputs: view[i64], fixed: view[f64], rates: view[f64], roots: view[i64], length: i64, compensated: bool, result: mutable view[f64]) -> i64 error[PlanningError] can[Abort.Panic, Memory.Allocate]:
+            try validate(width, sources, splits, ends, inputs, fixed, rates, roots)
+            raise PlanningError.InvalidWorkspace if roots.len != 1 or result.len != width.usize()
+            raise PlanningError.InvalidCost if length < 0
+            for column in 0..<width |values: mutable darray[f64] = [0.0 for _ in sources], result|:
+                try fill(sources, splits, ends, inputs, fixed, rates, length, fixed[0:0], column, compensated, values[0:values.count])
+                result[column] <- values[roots[0]]
+            width

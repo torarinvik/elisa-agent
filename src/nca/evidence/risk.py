@@ -1,0 +1,131 @@
+"""Registration boundary for repeated additive charges on a fixed route graph."""
+
+from __future__ import annotations
+
+import sys
+from array import array
+from collections.abc import Mapping, Sequence
+
+from nca import native
+from nca.abi import Calls, Module
+from nca.packages import Export, Requirement, Upcast
+from nca.planner import Apply, Map, Plan
+
+
+class RiskProgram:
+    """Snapshot a family of routes for native, length-dependent risk evaluation.
+
+    Columns follow the first occurrence of each primitive identity. Missing
+    evidence is encoded as -1. Shared subplans are evaluated once but charged
+    for every occurrence. Rebuild after changing routes or call declarations.
+    """
+
+    def __init__(self, routes: Sequence[Plan]) -> None:
+        kernel = native.load("planning")
+        if kernel is None:
+            raise RuntimeError("route charges require the native planning extension")
+        self._evaluate = kernel.route_bounds
+        self._counts = kernel.route_counts
+        sources, splits, ends, inputs = (array("q") for _ in range(4))
+        fixed, rates = array("d"), array("d")
+        roots = array("q")
+        columns: dict[str, int] = {}
+        indices: dict[int, int] = {}
+        visiting: set[int] = set()
+
+        def add(child: Plan, calls: Calls) -> None:
+            inputs.append(indices[id(child)])
+            fixed.append(calls.fixed)
+            rates.append(calls.per_element)
+
+        ordinary = Calls()
+        per_element = Calls(per_element=1.)
+        for root in routes:
+            stack = [(root, False)]
+            while stack:
+                node, ready = stack.pop()
+                key = id(node)
+                if key in indices:
+                    continue
+                if not ready:
+                    if key in visiting:
+                        raise ValueError("cyclic route or package export")
+                    visiting.add(key)
+                    stack.append((node, True))
+                    if isinstance(node, Map):
+                        stack.extend(((node.body, False), (node.source, False)))
+                    elif isinstance(node, Apply):
+                        stack.extend((child, False) for child in reversed(node.slots))
+                        stack.extend((child, False) for child in reversed(node.args))
+                        module = node.module
+                        if isinstance(module, Export):
+                            stack.append((module.route, False))
+                        elif not isinstance(module, (Requirement, Upcast)):
+                            identity = getattr(module, "identity", None)
+                            if identity is not None:
+                                columns.setdefault(identity, len(columns))
+                    continue
+
+                visiting.remove(key)
+                indices[key] = len(sources)
+                source = -1  # structural node
+                if isinstance(node, Apply):
+                    module = node.module
+                    if isinstance(module, Export):
+                        source = indices[id(module.route)]
+                    elif not isinstance(module, (Requirement, Upcast)):
+                        identity = getattr(module, "identity", None)
+                        source = -2 if identity is None else -3 - columns[identity]
+                    calls = module.manifest.calls
+                    if node.slots and len(calls) != len(node.slots):
+                        source = -2  # unknown multiplicity
+                    else:
+                        for slot, count in zip(node.slots, calls):
+                            add(slot, count)
+                elif isinstance(node, Map):
+                    add(node.body, per_element)
+                splits.append(len(inputs))
+                if isinstance(node, Apply):
+                    for arg in node.args:
+                        add(arg, ordinary)
+                elif isinstance(node, Map):
+                    add(node.source, ordinary)
+                sources.append(source)
+                ends.append(len(inputs))
+            roots.append(indices[id(root)])
+        self.identities = tuple(columns)
+        self._graph = (len(columns), sources, splits, ends, inputs, fixed, rates, roots)
+        self._size = len(roots)
+
+    @classmethod
+    def for_modules(cls, modules: Sequence[Module]) -> RiskProgram:
+        """Compute direct rates for planner.risk_modules, excluding outer fillings."""
+        return cls([Apply(module, ()) for module in modules])
+
+    def pack(self, bounds: Mapping[str, float]) -> array[float]:
+        """Encode one identity mapping. Omitted bounds remain unknown."""
+        return array("d", (bounds.get(identity, -1.) for identity in self.identities))
+
+    def evaluate(self, lengths: Sequence[int], bounds: Sequence[float], *,
+                 out: array[float] | None = None) -> array[float]:
+        """Apply one shared row or one row per length. Return request-major charges.
+
+        Use a disjoint double buffer for out. Discard its contents on error.
+        """
+        size = len(lengths) * self._size
+        if out is None:
+            out = array("d", [0.]) * size
+        if out is bounds or out is lengths:
+            raise ValueError("output must be disjoint from inputs")
+        written = self._evaluate(*self._graph, lengths, bounds, sys.version_info >= (3, 12), out)
+        if written != size:
+            raise RuntimeError("incomplete native route charges")
+        return out
+
+    def counts(self, length: int) -> array[float]:
+        """One route's invocation weights, in identity order."""
+        if self._size != 1:
+            raise ValueError("counts requires one route")
+        out = array("d", [0.]) * len(self.identities)
+        self._counts(*self._graph, length, sys.version_info >= (3, 12), out)
+        return out

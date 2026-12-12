@@ -2,6 +2,7 @@ include "./pareto.elisa.inc"
 include "./specialize.elisa.inc"
 include "./witness.elisa.inc"
 include "./scopes.elisa.inc"
+include "./route_risk.elisa.inc"
 
 def solve(given: view[u8], outputs: view[i64], splits: view[i64], ends: view[i64], inputs: view[i64], prices: view[f64], fixed: view[f64], rates: view[f64], lengths: view[i64], fuel: i64, compensated: bool, costs: mutable view[f64], choices: mutable view[i64]) -> i64 error[PlanningError] can[Memory.Allocate, Abort.Panic]:
     Planning::solve(given, outputs, splits, ends, inputs, prices, fixed, rates, lengths, fuel, compensated, costs, choices)
@@ -52,7 +53,15 @@ def risk_project(indices: view[i64], bounds: view[f64], errors: mutable view[f64
 def risk_prices(indices: view[i64], width: i64, schedule: view[i64], given: view[u8], outputs: view[i64], splits: view[i64], ends: view[i64], inputs: view[i64], prices: view[f64], fixed: view[f64], rates: view[f64], errors: view[f64], lengths: view[i64], fuel: i64, compensated: bool, goal: i64, limit: f64, best: mutable view[f64], costs: mutable view[f64], risks: mutable view[f64], links: mutable view[i64], rules: mutable view[i64], starts: mutable view[i64], children: mutable view[i64]) -> FrontierSpace error[PlanningError] can[Memory.Allocate, Abort.Panic]:
     Pareto::profiled(indices, width, schedule, given, outputs, splits, ends, inputs, prices, fixed, rates, errors, lengths, fuel, compensated, goal, limit, best, costs, risks, links, rules, starts, children)
 
+def route_bounds(width: i64, sources: view[i64], splits: view[i64], ends: view[i64], inputs: view[i64], fixed: view[f64], rates: view[f64], roots: view[i64], lengths: view[i64], bounds: view[f64], compensated: bool, result: mutable view[f64]) -> i64 error[PlanningError] can[Abort.Panic, Memory.Allocate]:
+    RouteRisk::evaluate(width, sources, splits, ends, inputs, fixed, rates, roots, lengths, bounds, compensated, result)
+
+def route_counts(width: i64, sources: view[i64], splits: view[i64], ends: view[i64], inputs: view[i64], fixed: view[f64], rates: view[f64], roots: view[i64], length: i64, compensated: bool, result: mutable view[f64]) -> i64 error[PlanningError] can[Abort.Panic, Memory.Allocate]:
+    RouteRisk::counts(width, sources, splits, ends, inputs, fixed, rates, roots, length, compensated, result)
+
 export pymodule planning:
+    fn route_counts
+    fn route_bounds
     fn risk_prices
     fn risk_project
     fn risk_columns

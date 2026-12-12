@@ -574,6 +574,52 @@ per-query roots and prices, two scratch rows of vertex indices and one
 index per port. Discard outputs on failure. Refresh invalidates borrowed
 prices and requires the original batch size.
 
+### Composing evidence for search
+
+[`RiskProgram`](src/nca/evidence/risk.py) snapshots the dependencies of
+fixed routes or of a planner's active modules. Supply in-situ bounds by
+primitive identity. The package's own route contributes its internal
+charge. A requirement has zero direct charge because the caller supplies
+the filling. Use the same lengths for charging and search.
+
+```python
+from nca.evidence import RiskProgram
+
+program = RiskProgram.for_modules(planner.risk_modules)
+packed = program.pack(bounds_by_identity)
+rows = program.evaluate(lengths, packed)
+batch = planner.risk_prices(lengths, goal, rows, max_error=0.05)
+program.evaluate(next_lengths, packed, out=rows)
+batch.refresh(next_lengths, rows)
+```
+
+One row of bounds broadcasts across all lengths. To change evidence
+between requests, pass a flat row per length in `program.identities`
+order. Missing bounds use −1, even for a zero multiplier. Use disjoint
+input and output buffers. Rebuild after changing a declaration or route.
+For full plans use `RiskProgram(routes)` with one result per root and
+length. A single-root program also exposes `counts(length)` for the
+invocation weights used by `evidence.route_bound`. Trusted attestation
+lookup and confidence allocation remain in Python.
+
+[RouteRisk::evaluate](src/nca/native/route_risk.elisa.inc) walks a
+dependency-ordered table in Elisa. Source codes −1, −2 and −3−i denote
+structural zero, unknown and primitive column i. Nonnegative codes refer
+to earlier export implementations. Slots precede ordinary arguments in
+storage. The sum evaluates arguments first to match `packages.charge`.
+Each row is computed once per request, with one charge per incoming port.
+For V rows and P ports, scratch space is O(V) and evaluation takes
+O(V + P) per request plus reading bounds and writing roots. Counting
+runs one pass per primitive identity. Shared evaluation assumes fixed
+rates and call counts. Demand-dependent charges, shift certificates and
+arbitrary callbacks remain on the Python path.
+
+[`routeCharge_basis`](lean/NCA/Reliability/Risk.lean) proves the
+unit-column decomposition of §31.2 for exact linear charges on an ordered
+graph. The packing, floating-point evaluation and availability checks
+are tested separately. The numerical result follows Python summation
+semantics and does not guarantee outward rounding of the route total.
+
 ## Measuring native CPU time
 
 Run `python benchmarks/episode_cpu.py module:factory` with the compiler and
@@ -611,6 +657,11 @@ For length-dependent bounds, use `planning:changing_risk --kernel planning
 planning --entry risk_prices` to include packing Python mappings on every
 batch. Both compare all returned prices with independent reference answers.
 The mapping workload currently exceeds the allowance.
+For composed risk, use `planning:package_risk --kernel planning
+--entry route_bounds --entry risk_prices` to include the production of
+the rate rows and their consumption in search. Use `planning:route_charges
+--kernel planning --entry route_bounds` to compare every returned charge
+in Python. The full comparison exceeds the allowance.
 Use `planning:single --kernel planning --entry populate --entry solve --entry extract`
 to include repeated registration and Python tree
 construction. This path currently exceeds the CPU budget.

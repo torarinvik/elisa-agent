@@ -99,4 +99,31 @@ theorem risk_le_charges (hp : ∀ ω, 0 ≤ p ω) (hsum : ∑ ω, p ω = 1) (wro
         mul_le_mul_of_nonneg_right hI hr0
     _ ≤ ν e * r e := mul_le_mul_of_nonneg_left (hr e) (hI0.trans hI)
 
+/-- A dependency-ordered additive route is linear in the primitive rates.
+Ports are indexed separately, so two ports may name the same child.
+The fixed edge weights already include the current length and slot counts. -/
+theorem routeCharge_basis [DecidableEq E] (size : ℕ)
+    (ports : ℕ → Finset ℕ) (child : ℕ → ℕ → ℕ) (weight : ℕ → ℕ → ℝ)
+    (direct : ℕ → E → ℝ) (charge : (E → ℝ) → ℕ → ℝ)
+    (earlier : ∀ i < size, ∀ j ∈ ports i, child i j < i)
+    (step : ∀ r i, i < size → charge r i =
+      (∑ e, direct i e * r e) + ∑ j ∈ ports i, weight i j * charge r (child i j))
+    (r : E → ℝ) (i : ℕ) (hi : i < size) :
+    charge r i = ∑ e, charge (fun f => if f = e then 1 else 0) i * r e := by
+  induction i using Nat.strong_induction_on with
+  | h i ih =>
+    rw [step r i hi]
+    conv_rhs =>
+      enter [2, e]
+      rw [step _ i hi, add_mul]
+      simp only [Finset.sum_mul]
+    rw [Finset.sum_add_distrib]
+    congr 1
+    · simp [mul_ite]
+    · rw [Finset.sum_comm (s := univ)]
+      refine Finset.sum_congr rfl fun j hj => ?_
+      have lt := earlier i hi j hj
+      rw [ih _ lt (lt_trans lt hi), Finset.mul_sum]
+      simp only [mul_assoc]
+
 end NCA
