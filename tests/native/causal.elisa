@@ -25,12 +25,20 @@ def learned_order() -> i32 can[Memory.Allocate, Abort.Panic]:
     ends: i64[4] = [0, 1, 2, 2]
     parents: i64[2] = [0, 1]
     candidates: i64[4] = [0, 1, 2, 3]
-    rows: i64[4] = [-1, 0, -2, 0]
+    rows: i64[6] = [-1, 0, -2, 0, -2, 1]
     counts: mutable i64[18] = []
     weights: mutable f64[2] = []
-    catch StructureLearning::learn(domains[0:2], children[0:4], ends[0:4], parents[0:2], candidates[0:4], rows[0:4], 1.0, counts[0:18], weights[0:2]):
+    settings: i64[4] = [1, -1, 1, 0]
+    catch StructureLearning::learn(domains[0:2], children[0:4], ends[0:4], parents[0:2], candidates[0:4], rows[0:6], 1.0, counts[0:18], weights[0:2]):
         posterior:
-            0 if posterior.count == 2 and fabs(posterior[0] - 0.4) < 1e-15 and counts[2] == 0 and counts[17] == 2 else 3
+            if posterior.count != 2 or fabs(posterior[0] - 0.4) >= 1e-15 or counts[2] != 0 or counts[17] != 3:
+                3
+            else:
+                catch StructureLearning::telling(domains[0:2], children[0:4], ends[0:4], parents[0:2], candidates[0:4], settings[0:4], 1.0, counts[0:18], weights[0:2], 2):
+                    gains:
+                        0 if gains.count == 2 and gains[0] > 0.0 and gains[1] == 0.0 else 5
+                    error failure:
+                        6
         error failure:
             4
 

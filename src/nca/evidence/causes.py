@@ -346,7 +346,7 @@ class StructureBatch:
             raise ValueError("native structure learning needs at least one variable")
         self._kernel = kernel
         self._names = tuple(source.domains)
-        columns = {variable: index for index, variable in enumerate(self._names)}
+        self._columns = {variable: index for index, variable in enumerate(self._names)}
         self._codes = {variable: {value: index for index, value in enumerate(domain)}
                        for variable, domain in source.domains.items()}
         self._sizes = array("q", (len(self._codes[variable]) for variable in self._names))
@@ -361,8 +361,8 @@ class StructureBatch:
                 family = (child, parents)
                 if family not in layout:
                     layout[family] = len(layout), cells
-                    self._children.append(columns[child])
-                    self._parents.extend(columns[parent] for parent in parents)
+                    self._children.append(self._columns[child])
+                    self._parents.extend(self._columns[parent] for parent in parents)
                     self._ends.append(len(self._parents))
                     cells += (len(self._codes[child]) + 1) * prod(len(self._codes[parent]) for parent in parents)
                     if max_cells is not None and cells > max_cells:
@@ -416,3 +416,26 @@ class StructureBatch:
         """Return the posterior after the last successful batch."""
         posterior: list[float] = self._kernel.structure_posterior(self._log)
         return posterior
+
+    def information(self, settings: Sequence[Row], *, max_outcomes: int = (1 << 63) - 1) -> list[float]:
+        """Return expected information in nats for each intervention or observation."""
+        width = len(self._names)
+        requests = array("q", [-1]) * (len(settings) * width)
+        for index, setting in enumerate(settings):
+            start = index * width
+            for variable, value in setting.items():
+                try:
+                    requests[start + self._columns[variable]] = self._codes[variable][value]
+                except KeyError as error:
+                    raise ValueError("intervention outside the declared domain") from error
+        if not 1 <= max_outcomes < 1 << 63:
+            raise ValueError("outcome budget must be a positive i64")
+        try:
+            gains: list[float] = self._kernel.structure_telling(
+                self._sizes, self._children, self._ends, self._parents, self._members, requests,
+                self._sample_size, self._counts, self._log, max_outcomes)
+        except self._kernel.CausalError as error:
+            if error.code == 3:
+                raise ValueError("intervention exceeds its outcome budget") from error
+            raise ValueError(f"invalid structure model or intervention: {error}") from error
+        return gains

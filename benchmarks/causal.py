@@ -122,3 +122,44 @@ def encoded_learning() -> Callable[[], int]:
         return size
 
     return run
+
+
+def _intervention_fixture() -> tuple[Structures, list[list[Row]]]:
+    names = ("a", "b", "c", "d")
+    domains: dict[Variable, tuple[Value, ...]] = dict.fromkeys(names, (0, 1, 2))
+    model = Structures(domains, structures(names, 1))
+    random = Random(41)
+    for index in range(250):
+        first = random.randrange(3)
+        second = (first + int(random.random() < .2)) % 3
+        row: dict[Variable, Value] = {
+            "a": first, "b": second, "c": (second + int(random.random() < .3)) % 3, "d": random.randrange(3),
+        }
+        model.seen(row, ("a",) if index % 11 == 0 else ())
+    settings: list[list[Row]] = []
+    for offset in range(2):
+        batch: list[Row] = [{}]
+        for name in names:
+            for value in (0, 1):
+                batch.append({name: (value + offset) % 3})
+        settings.append(batch)
+    return model, settings
+
+
+def information() -> Callable[[], int]:
+    """Alternate nine intervention queries on an installed structure posterior."""
+    model, settings = _intervention_fixture()
+    reference = [[model.telling(setting) for setting in batch] for batch in settings]
+    learner = model.prepare()
+    schedule = 0
+
+    def run() -> int:
+        nonlocal schedule
+        gains = learner.information(settings[schedule])
+        if any(abs(p - q) > 1e-12 for p, q in zip(gains, reference[schedule], strict=True)):
+            raise RuntimeError("information gain disagrees with the Python reference")
+        size = len(gains)
+        schedule = 1 - schedule
+        return size
+
+    return run

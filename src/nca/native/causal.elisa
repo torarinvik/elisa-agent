@@ -13,8 +13,12 @@ def observe_structures(domains: view[i64], children: view[i64], ends: view[i64],
 def structure_posterior(weights: view[f64]) -> darray[f64] error[CausalError] can[Memory.Allocate, Abort.Panic]:
     StructureLearning::posterior(weights)
 
+def structure_telling(domains: view[i64], children: view[i64], ends: view[i64], parents: view[i64], members: view[i64], settings: view[i64], sample_size: f64, counts: view[i64], weights: view[f64], max_outcomes: i64) -> darray[f64] error[CausalError] can[Memory.Allocate, Abort.Panic]:
+    StructureLearning::telling(domains, children, ends, parents, members, settings, sample_size, counts, weights, max_outcomes)
+
 export pymodule causal:
     fn infer
     fn learn_structures
     fn observe_structures
     fn structure_posterior
+    fn structure_telling

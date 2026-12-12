@@ -57,6 +57,15 @@ theorem fully_intervened_row {V H : Type*} (vars : Finset V) (weight : H → ℝ
     Finset.prod_eq_one fun v hv => by simp [all_fixed v hv]
   rw [unit, mul_one]
 
+/-- A positive joint cell contributes the same information whether written
+as a likelihood ratio or as the change in log belief. -/
+theorem information_cell (prior likelihood mixture : ℝ)
+    (hp : 0 < prior) (hl : 0 < likelihood) (hm : 0 < mixture) :
+    prior * likelihood * (Real.log likelihood - Real.log mixture) =
+      prior * likelihood * (Real.log (prior * likelihood / mixture) - Real.log prior) := by
+  rw [Real.log_div (mul_pos hp hl).ne' hm.ne', Real.log_mul hp.ne' hl.ne']
+  ring
+
 /-- 91.4: `Y = X ⊕ U` and `Y = U`, with `U` a fair coin, answer doing alike for both values of `X`; having seen
 `X = 1, Y = 1`, the first says `Y` would have been `0` had `X` been `0`, the second that it would have been `1`. -/
 theorem doing_does_not_settle :

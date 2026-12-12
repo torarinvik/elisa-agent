@@ -218,3 +218,31 @@ def test_native_structure_learning_keeps_shared_counts_across_batches() -> None:
     assert learner.weights() == pytest.approx(reference.weights(), rel=1e-11)
     with pytest.raises(ValueError, match="cell budget"):
         reference.prepare(max_cells=1)
+
+
+def test_native_information_matches_labeled_reference_without_changing_beliefs() -> None:
+    if native.load("causal") is None:
+        pytest.skip("requires the native causal extension")
+    candidates = structures(("x", "y", "z"), 1)
+    model = Structures({"x": (0, 1), "y": (0, 1, 2), "z": (0, 1)}, candidates,
+                       prior=[1. if index % 4 else 0. for index in range(len(candidates))])
+    random = Random(92)
+    for index in range(40):
+        x = random.randrange(2)
+        row = {"x": x, "y": (x + int(random.random() < .2)) % 3, "z": random.randrange(2)}
+        model.seen(row, ("x",) if index % 7 == 0 else ())
+    batch = model.prepare()
+    settings = [{}, {"x": 0}, {"y": 2}, {"x": 1, "z": 1}, {"x": 1, "y": 2, "z": 1}]
+    before = batch.weights()
+    assert batch.information(settings) == pytest.approx([model.telling(s) for s in settings], abs=1e-14)
+    assert batch.information([settings[-1]]) == [0.]
+    assert batch.information([]) == []
+    with pytest.raises(ValueError, match="outcome budget"):
+        batch.information([settings[-1], {}], max_outcomes=1)
+    with pytest.raises(ValueError, match="outside"):
+        batch.information([{"y": 3}])
+    assert batch.weights() == before
+    row = {"x": 1, "y": 1, "z": 0}
+    model.seen(row)
+    assert batch.learn([(row, ())]) == pytest.approx(model.weights())
+    assert batch.information(settings) == pytest.approx([model.telling(s) for s in settings], abs=1e-14)
