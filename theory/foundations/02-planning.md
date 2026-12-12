@@ -559,6 +559,18 @@ contradicting the assumption. No hypothesis about the body scope is
 needed. In particular, a sequence first produced at the final layer
 can answer a query but cannot supply a map within the bound.
 
+**First map layer.** Suppose the earliest candidate sequence in the
+root layers appears at depth d and has a unique element type a.
+Every map derivation within depth d + 1 must use this sequence.
+Indeed, its source subderivation has depth at most d. The preceding
+argument puts the source in its corresponding root layer, forcing
+depth d and element a. The body therefore has only a as its given.
+If this second scope has no candidate sequence below d, apply the
+same retention argument there. Keeping every enabled instance through
+depth d in both scopes and retaining a as a map candidate preserves
+the map derivation. This gives no guarantee for deeper maps or
+ordering between competing source types.
+
 For binding order, rank distinct outputs by the first applicable
 instance, ordering instances of one declaration by the previous layer's
 input ranks as in §2.17. The order can keep changing after the set of

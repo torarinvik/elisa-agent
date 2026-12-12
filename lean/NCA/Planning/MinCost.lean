@@ -391,6 +391,37 @@ theorem Derivable.forwardWithoutSources {lib kept : List (Contract Ty)}
     exact (noSource d bound a ha (source noSource givenIn (Nat.le_of_succ_le bound)).1).elim
 
 omit [DecidableEq Ty] in
+/-- At the first possible map layer the source has used the full
+preceding depth. If it is unique, only its element scope needs to be
+checked for a nested map. Both subderivations survive retention under
+the respective forward closure hypotheses. -/
+theorem Derivable.firstMap {lib kept : List (Contract Ty)}
+    {avail : List Ty} {n depth : Nat} {a e first : Ty}
+    (root body : Nat → Ty → Prop)
+    (early : ∀ d, d < depth → ∀ x ∈ elemCandidates lib avail, ¬ root d (seq x))
+    (unique : ∀ x ∈ elemCandidates lib avail, root depth (seq x) → x = first)
+    (simple : ∀ d, d < depth → ∀ x ∈ elemCandidates lib [first], ¬ body d (seq x))
+    (givenIn : ∀ d x, x ∈ avail → root (d + 1) x)
+    (element : ∀ d, body (d + 1) first)
+    (extend : ∀ pool ∈ [root, body], ∀ d, d < depth → ∀ c ∈ lib,
+      (∀ x ∈ c.inputs, pool d x) → pool (d + 1) c.output ∧ c ∈ kept)
+    (candidate : a ∈ elemCandidates lib avail)
+    (retain : first ∈ elemCandidates kept avail)
+    (source : Derivable lib avail n (seq a)) (inner : Derivable lib [a] n e)
+    (bound : n ≤ depth) :
+    n = depth ∧ a = first ∧ Derivable kept avail (n + 1) (seq e) := by
+  obtain ⟨reachable, outer⟩ := source.forwardWithoutSources root early givenIn
+    (extend root (by simp)) bound
+  have atDepth := bound.eq_or_lt.resolve_right fun lt => early n lt a candidate reachable
+  subst n
+  have same := unique a candidate reachable
+  subst a
+  have inside := inner.forwardWithoutSources body simple
+    (by intro d x hx; simp only [List.mem_singleton] at hx; exact hx.symm ▸ element d)
+    (extend body (by simp)) (Nat.le_refl depth)
+  exact ⟨rfl, rfl, .map retain inside.2 outer⟩
+
+omit [DecidableEq Ty] in
 /-- An input-driven enumerator may use just the preceding layer. If it
 keeps every enabled instance through the depth bound, the retained
 library preserves every derivation in that scope within the bound. -/

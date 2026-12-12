@@ -16,6 +16,7 @@ from nca.abi import Module, TypeId, elem_type, parse_type, type_variables
 from nca.planner.positions import PositionGraph
 from nca.planner.specialize import (
     DEFAULT_SPECIALIZATION_BYTES,
+    FirstMap,
     Instance,
     JoinedGraph,
     UnsupportedContract as UnsupportedContract,
@@ -77,7 +78,8 @@ class GroundPlanner:
                  required: frozenset[int] = frozenset(),
                  max_expansion_bytes: int = DEFAULT_EXPANSION_BYTES,
                  specialization_fuel: int | None = None,
-                 max_specialization_bytes: int = DEFAULT_SPECIALIZATION_BYTES) -> None:
+                 max_specialization_bytes: int = DEFAULT_SPECIALIZATION_BYTES,
+                 _probe: bool = False) -> None:
         if not supported(modules, expected, available, goals):
             raise UnsupportedContract(
                 "expected ground, output-determined or finite single-scope contracts "
@@ -101,6 +103,7 @@ class GroundPlanner:
         if not 0 <= max_expansion_bytes <= sys.maxsize:
             raise ValueError("invalid expansion budget")
         self._depth_limit: int | None = None
+        source: TypeId | None = None
         if any(m.manifest.contract.variables for m in modules):
             if specialization_fuel is None or not goals:
                 raise ValueError("provide ground goals and specialization_fuel for generic contracts")
@@ -109,6 +112,16 @@ class GroundPlanner:
             self._depth_limit = specialization_fuel
             instances = specialize(kernel, modules, root, goals, specialization_fuel,
                                    max_specialization_bytes)
+            if isinstance(instances, FirstMap):
+                self._depth_limit = instances.depth
+                if instances.depth < specialization_fuel and not _probe:
+                    raise UnsupportedContract("map source needs scopes beyond output-determined "
+                                              f"depth {instances.depth}")
+                source = instances.source
+                instances = specialize(kernel, modules, root, goals, instances.depth,
+                                       max_specialization_bytes, _source=source)
+                if not isinstance(instances, list):
+                    raise RuntimeError("expected output-directed instances")
         else:
             instances = [Instance(m, m.manifest.contract, i) for i, m in enumerate(modules, 1)]
         self._instances: Sequence[Instance] = ()
@@ -120,7 +133,7 @@ class GroundPlanner:
         if isinstance(instances, JoinedGraph):
             self._install_joined(instances, root, goals, required)
         else:
-            self._install_instances(kernel, instances, root, goals, required, expected)
+            self._install_instances(kernel, instances, root, goals, required, expected, source)
         self._base_rules = len(self._outputs)
         self._base_width = self._width
         self._offset = 0
@@ -212,7 +225,8 @@ class GroundPlanner:
         self._rates = array("d", [0.]) * len(self._inputs)
 
     def _install_instances(self, kernel: ModuleType, instances: Sequence[Instance], root: tuple[TypeId, ...],
-                           goals: Sequence[TypeId], required: frozenset[int], expected: bool) -> None:
+                           goals: Sequence[TypeId], required: frozenset[int], expected: bool,
+                           source: TypeId | None) -> None:
         scopes = dict.fromkeys([root, *(inputs for item in instances
                                        for inputs, _ in item.contract.slots)])
         outputs = tuple(item.contract.output for item in instances)
@@ -227,7 +241,8 @@ class GroundPlanner:
                 raise ValueError("expected ground types")
             while (element := elem_type(name)) is not None:
                 types[element] = None
-                scopes[(element,)] = None
+                if source is None or name == source:
+                    scopes[(element,)] = None
                 name = element
         if not types:
             raise ValueError("include at least one goal or registered type")
@@ -252,7 +267,7 @@ class GroundPlanner:
             element = elem_type(name)
             if element is not None:
                 sequence_ids[name] = len(sequence_ids)
-                sequences.extend((ids[name], ids[element], scope_ids[(element,)]))
+                sequences.extend((ids[name], ids[element], scope_ids.get((element,), -1)))
 
         self._given = bytearray(self._width)
         sources = array("q")
@@ -260,7 +275,11 @@ class GroundPlanner:
         for scope, position in scope_ids.items():
             for name in scope:
                 self._given[position * width + ids[name]] = 1
-            if sequence_ids:
+            if source is not None:
+                # Only the root can map within the certified depth.
+                if scope == root:
+                    sources.append(sequence_ids[source])
+            elif sequence_ids:
                 # Preserve the reference order of distinct sequence sources.
                 sources.extend(sequence_ids[t] for t in dict.fromkeys((*scope, *outputs))
                                if t in sequence_ids)

@@ -476,13 +476,13 @@ def _shallow(index: ProducerIndex, limit: int, available: Sequence[TypeId], goal
 
 
 def _installed(modules: Sequence[Module], available: Sequence[TypeId], goal: TypeId,
-               fuel: int, required: frozenset[int]) -> GroundPlanner:
+               fuel: int, required: frozenset[int], *, probe: bool = False) -> GroundPlanner:
     if native.load("planning") is None:
         raise UnsupportedContract("missing planning extension")
     if any(type_variables(parse_type(t)) for t in (*available, goal)):
         raise UnsupportedContract("open request types")
     return GroundPlanner(modules, available, goals=(goal,), required=required,
-                         specialization_fuel=fuel)
+                         specialization_fuel=fuel, _probe=probe)
 
 
 def plan(
@@ -503,7 +503,13 @@ def plan(
         return None
     if os.getenv("NCA_NATIVE") != "0":
         try:
-            return _installed(modules, available, goal, fuel, required).shallow(goal, fuel=fuel)
+            planner = _installed(modules, available, goal, fuel, required, probe=True)
+            depth = planner._depth_limit if planner._depth_limit is not None else fuel
+            route = planner.shallow(goal, fuel=depth)
+            # A shallower success is final. A miss must keep the full request.
+            if route is None and depth < fuel:
+                raise UnsupportedContract(f"map source needs additional scopes beyond depth {depth}")
+            return route
         except (UnsupportedContract, MemoryError) as error:
             warnings.warn(f"plan is using Python search ({error}). "
                           "Use GroundPlanner.shallow for native-only search.",

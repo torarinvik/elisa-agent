@@ -10,7 +10,7 @@ from nca import native
 from nca.abi import Contract, Manifest, Module
 from nca.index import ProducerIndex
 from nca.optimize import _reference_min, _reference_pareto
-from nca.planner import Apply, Given, _plan, _shallow
+from nca.planner import Apply, Given, _plan, _shallow, plan
 from nca.planner.ground import GroundPlanner, UnsupportedContract
 from nca.planner.witnesses import WitnessBatch
 
@@ -150,10 +150,43 @@ def test_source_only_needs_map_scope_below_requested_depth(layers: int) -> None:
                 modules, root, goal, 3, fuel, required=required)
             assert planner.frontiers([3], goal, {}, fuel=fuel).result(0) == _reference_pareto(
                 modules, root, goal, 3, {}, fuel, required=required)
-    # One more layer allows a map. Never report a native miss here.
+    first = GroundPlanner(modules, root, goals=goals, specialization_fuel=depth + 1,
+                          required=required)
+    assert first._scopes == (root, ("a",))
+    batch = WitnessBatch([first])
+    queries = batch.pack([(0, goals[1], depth + 1, True)])
+    batch.refresh(queries, fuel=depth + 1)
+    mapped = _shallow(index, index.size, root, goals[1], depth + 1, required)
+    assert mapped is not None
+    assert first.shallow(goals[1], fuel=depth) is None
+    assert first.shallow(goals[1], fuel=depth + 1) == mapped
+    assert batch.result(0) == first.stable(goals[1], fuel=depth + 1) == (2, depth + 1, mapped)
+    assert first.solve([3], fuel=depth + 1).result(0, goals[1]) == _reference_min(
+        modules, root, goals[1], 3, depth + 1, required=required)
+    risks = {m.manifest.ref: .125 for m in modules}
+    assert first.frontiers([3], goals[1], risks, fuel=depth + 1).result(0) == _reference_pareto(
+        modules, root, goals[1], 3, risks, depth + 1, required=required)
     with pytest.raises(UnsupportedContract, match="map source"):
-        GroundPlanner(modules, root, goals=goals, specialization_fuel=depth + 1)
-    assert _shallow(index, index.size, root, goals[1], depth + 1, required) is not None
+        GroundPlanner(modules, root, goals=goals, specialization_fuel=depth + 2)
+    assert plan(modules, root, goals[1], depth + 2, required) == mapped
+
+
+def test_first_map_miss_preserves_the_requested_depth() -> None:
+    modules: list[Module] = [
+        Declaration(Manifest("unwrap", "1", Contract(("box[?x]",), "?x"))),
+        Declaration(Manifest("convert", "1", Contract(("a",), "b"))),
+        Declaration(Manifest("collect", "1", Contract(("seq[b]",), "target"))),
+    ]
+    root = ("box[seq[a]]",)
+    index = ProducerIndex(modules)
+    assert _shallow(index, 3, root, "target", 3) is None
+    deeper = _shallow(index, 3, root, "target", 4)
+    assert deeper is not None
+    with pytest.warns(RuntimeWarning, match="Python search"):
+        assert plan(modules, root, "target", 4) == deeper
+    for inputs in [("box[seq[a]]", "box[seq[b]]"), ("box[seq[seq[a]]]",)]:
+        with pytest.raises(UnsupportedContract, match="map source"):
+            GroundPlanner(modules, inputs, goals=("target",), specialization_fuel=3)
 
 
 def test_query_and_unreachable_sequence_output_do_not_create_sources() -> None:

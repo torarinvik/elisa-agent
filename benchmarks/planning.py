@@ -488,6 +488,17 @@ def late_sources() -> Callable[[], int]:
     return _catalog(modules, available, targets + ("seq[missing]",), (3, 4), installed=True)
 
 
+def first_maps() -> Callable[[], int]:
+    """Alternate the last source-only depth and the first reachable map layer."""
+    modules: list[Module] = [
+        Declaration(Manifest("project", "1", Contract(("wrap[?x]",), "?x"))),
+    ]
+    targets = tuple(f"t{i}" for i in range(32))
+    modules.extend(Declaration(Manifest(t, "1", Contract(("a",), t))) for t in targets)
+    goals = tuple(f"seq[{t}]" for t in targets) + ("seq[missing]",)
+    return _catalog(modules, ("wrap[seq[a]]",), goals, (2, 3), installed=True)
+
+
 def _cyclic_catalog(installed: bool) -> Callable[[], int]:
     goals = tuple(f"t{i}" for i in range(32))
     return _catalog(library(), ("t0",), goals, (12,), installed=installed)

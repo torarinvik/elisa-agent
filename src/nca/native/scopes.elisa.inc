@@ -1,6 +1,7 @@
 # Each declaration is packed once, at the front of the output columns.
 # Slot ports already name absolute vertices. Ordinary arguments are local
 # to the calling scope. Sequence rows are (type, element, body scope).
+# A destination-only sequence has no body scope (-1).
 module Scopes:
     private:
         def validate(types: i64, scopes: i64, sequences: view[i64], sources: view[i64], limits: view[i64]) -> void error[PlanningError] can[Abort.Panic]:
@@ -9,9 +10,10 @@ module Scopes:
             for row in 0..<sequences.len / 3:
                 for column in 0..<3:
                     value: i64 = sequences[row * 3 + column]
-                    raise PlanningError.InvalidGraph if value < 0 or value >= (scopes if column == 2 else types)
+                    raise PlanningError.InvalidGraph if value < (-1 if column == 2 else 0) or value >= (scopes if column == 2 else types)
             for source in sources:
                 raise PlanningError.InvalidGraph if source < 0 or source.usize() >= sequences.len / 3
+                raise PlanningError.InvalidGraph if sequences[source * 3 + 2] < 0
             consumed: i64 =
                 for limit in limits |start: mutable i64 = 0| -> start:
                     raise PlanningError.InvalidGraph if limit < start or limit.usize() > sources.len

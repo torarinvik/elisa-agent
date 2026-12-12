@@ -38,6 +38,14 @@ class UnsupportedContract(ValueError):
     """The declarations need capabilities outside the native planner's current scope."""
 
 
+@dataclass(frozen=True, slots=True)
+class FirstMap:
+    """The unique source and the depth through which it suffices."""
+
+    depth: int
+    source: TypeId
+
+
 def _check_sources(contracts: Sequence[Contract], available: Sequence[TypeId],
                    goals: Sequence[TypeId]) -> bool:
     """Can output-directed expansion miss a polymorphic map source?"""
@@ -154,16 +162,19 @@ class JoinedGraph:
 
 def specialize(kernel: ModuleType, modules: Sequence[Module],
                available: Sequence[TypeId], goals: Sequence[TypeId],
-               fuel: int, budget: int) -> list[Instance] | JoinedGraph:
+               fuel: int, budget: int, *, _source: TypeId | None = None) -> list[Instance] | JoinedGraph | FirstMap:
     """Enumerate ground instances in Elisa, then unpack in registration order."""
     if not goals or fuel < 0 or not 0 <= budget <= sys.maxsize:
         raise ValueError("specialization requires goals, nonnegative fuel and a valid budget")
     program = _Program()
     seeds = array("q")
     contracts = [m.manifest.contract for m in modules]
-    join = any(c.free for c in contracts) or _check_sources(contracts, available, goals)
+    free = any(c.free for c in contracts)
+    join = free or (_source is None and _check_sources(contracts, available, goals))
     forward = join and any(c.polymorphic for c in contracts)
     targets = dict.fromkeys(available if join else goals)
+    if _source is not None:
+        targets[_source] = None
     for module in modules:
         contract = module.manifest.contract
         program.register(_types(contract), forward=forward)
@@ -198,9 +209,14 @@ def specialize(kernel: ModuleType, modules: Sequence[Module],
                 inputs = array("q", [0]) * capacity
                 columns = (arities, program.tokens, program.ends, seeds, charges,
                            pool, records, origins, outputs, limits, inputs, prices)
-                used = (kernel.forward(fuel, queries, identifiers, *columns,
-                                       program.constructors.get(("seq", 1), -1))
-                        if forward else kernel.install(*columns))
+                if forward:
+                    head = program.constructors.get(("seq", 1), -1)
+                    used = kernel.forward(fuel, queries, identifiers, *columns, head, not free)
+                    if used["source"] >= 0:
+                        start = used["source"]
+                        return FirstMap(used["map_depth"], _decode(catalog, pool, start + 1, pool[start]))
+                else:
+                    used = kernel.install(*columns)
             else:
                 used = kernel.specialize(arities, program.tokens, program.ends, seeds, fuel,
                                          pool, records)

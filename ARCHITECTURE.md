@@ -576,11 +576,26 @@ When polymorphic producers can introduce additional map sources,
 forward expansion checks the supplied sequence constructor identifier
 (`source_head`) against the root of each new term before the final
 layer. Nested occurrences and goals appended after expansion cannot
-trigger the check. An earlier source raises `PlanningError.RequiresScope`.
-The direct planner reports `UnsupportedContract` and the convenience
-APIs warn before using pattern search. This also applies to unsupported
-free-variable cases. [Derivable.forwardWithoutSources](lean/NCA/Planning/MinCost.lean)
-proves the retention argument for the bounded source check in §2.18.
+trigger the check. By default an earlier source raises
+`PlanningError.RequiresScope`. For output-determined contracts the
+adapter enables `probe`. A unique earliest source at depth d causes
+a second scan with only its element supplied, using the unused input
+column as scratch. If the body needs no earlier map, the result gives
+the source offset and map depth d + 1 instead of graph columns.
+The adapter seeds output-directed expansion with that source alongside
+the goals. Only the root needs a map edge for each destination, and
+only the source needs an element scope. A sequence row with body scope
+−1 is destination-only. `Scopes::populate` rejects it in the source
+list before writing any graph columns. The resulting scoped graph
+supports requests through d + 1.
+For a larger limit, only a successful shallow search can stop there.
+A miss, a deeper cost or prefix query, competing earliest sources or a
+nested map require further search. The direct planner rejects incomplete
+graphs and convenience APIs warn before using Python search.
+
+[Derivable.forwardWithoutSources and Derivable.firstMap](lean/NCA/Planning/MinCost.lean)
+prove the two retention arguments in §2.18 assuming forward closure.
+They do not verify the packed representation or the backward enumerator.
 
 [Specialize::expand](src/nca/native/specialize.elisa.inc) takes prefix terms.
 A nonnegative token indexes a constructor and its arity. Negative tokens
@@ -1025,6 +1040,10 @@ eight. Both installed workloads met the allowance.
 alternates depths three and four on a catalog that first exposes
 sequence values at depth four. This sustained packed control passed.
 An eight-batch sample exceeded the allowance.
+`planning:first_maps --kernel planning --entry witnesses --batches 256`
+alternates depths two and three for a unique source and 33 sequence
+goals, including a miss. This installed control met the allowance.
+It excludes installation, request packing and Python tree decoding.
 `planning:competing --kernel planning --entry ordered_solve --entry extract` alternates
 depths on a prepared graph and inspects each winning Python tree.
 This path currently exceeds the allowance.

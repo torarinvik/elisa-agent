@@ -4,12 +4,18 @@ struct Specialization:
     terms: i64
     records: i64
 
+struct MapLayer:
+    depth: i64
+    source: i64
+
 struct InstalledGraph:
     vertices: i64
     rules: i64
     ports: i64
     terms: i64
     records: i64
+    map_depth: i64
+    source: i64
 
 module Specialize:
     private:
@@ -166,22 +172,33 @@ module Specialize:
                     start <- stop
             enumerate_inputs(arities, program, ends, targets[0:targets.count], used, used, pool, records)
 
+    private:
         # Only dependencies in the preceding layer can supply a binding.
         # The first layer admits nullary producers alongside the givens.
-        def derive(arities: view[i64], program: view[i64], ends: view[i64], available: view[i64], fuel: i64, pool: mutable view[i64], records: mutable view[i64], source_head: i64 = -1) -> Specialization error[PlanningError] can[Memory.Allocate, Abort.Panic]:
+        def scan(arities: view[i64], program: view[i64], ends: view[i64], available: view[i64], fuel: i64, pool: mutable view[i64], records: mutable view[i64], source_head: i64) -> (space: Specialization, first: MapLayer) error[PlanningError] can[Memory.Allocate, Abort.Panic]:
             raise PlanningError.InvalidGraph if fuel < 0 or (ends[ends.len - 1] if ends.len > 0 else 0) != program.len.i64()
             raise PlanningError.InvalidGraph if source_head < -1 or source_head >= arities.len.i64()
             initial: i64 = try seed(available, arities, pool)
-            for layer in 0..<fuel |state: mutable Specialization = Specialization{terms: initial, records: 0}, pool, records| -> state:
+            for layer in 0..<fuel |state: mutable Specialization = Specialization{terms: initial, records: 0}, pool, records| -> (state, MapLayer{depth: 0, source: -1}):
                 boundary: i64 = 0 if layer == 0 else state.terms
                 state <- try enumerate_inputs(arities, program, ends, ends[0:0], boundary, state.terms, pool, records)
                 # A map needs its source one layer earlier. Inspect only
                 # new top-level terms, including givens on layer zero.
                 if source_head >= 0 and layer + 1 < fuel:
-                    while offset < state.terms |offset: mutable i64 = boundary|:
-                        raise PlanningError.RequiresScope if pool[offset + 1] == source_head
-                        offset <- pool[offset]
+                    source: i64 =
+                        while offset < state.terms |offset: mutable i64 = boundary, found: mutable i64 = -1| -> found:
+                            if pool[offset + 1] == source_head:
+                                raise PlanningError.RequiresScope if found >= 0
+                                found <- offset
+                            offset <- pool[offset]
+                    return (state, MapLayer{depth: layer + 2, source: source}) if source >= 0
                 break if state.terms == boundary
+
+    public:
+        def derive(arities: view[i64], program: view[i64], ends: view[i64], available: view[i64], fuel: i64, pool: mutable view[i64], records: mutable view[i64], source_head: i64 = -1) -> Specialization error[PlanningError] can[Memory.Allocate, Abort.Panic]:
+            state, layer = try scan(arities, program, ends, available, fuel, pool, records, source_head)
+            raise PlanningError.RequiresScope if layer.source >= 0
+            state
 
     private:
         # Variables are numbered by first occurrence across the inputs.
@@ -258,7 +275,7 @@ module Specialize:
 
         # Compact pool offsets to dense vertex numbers in first-seen order.
         # Binding spans stay in the original records for lazy inspection.
-        def build(fuel: i64, goals: view[i64], identifiers: mutable view[i64], arities: view[i64], program: view[i64], ends: view[i64], available: view[i64], charges: view[f64], pool: mutable view[i64], records: mutable view[i64], origins: mutable view[i64], outputs: mutable view[i64], limits: mutable view[i64], inputs: mutable view[i64], prices: mutable view[f64], source_head: i64 = -1) -> InstalledGraph error[PlanningError] can[Memory.Allocate, Abort.Panic]:
+        def build(fuel: i64, goals: view[i64], identifiers: mutable view[i64], arities: view[i64], program: view[i64], ends: view[i64], available: view[i64], charges: view[f64], pool: mutable view[i64], records: mutable view[i64], origins: mutable view[i64], outputs: mutable view[i64], limits: mutable view[i64], inputs: mutable view[i64], prices: mutable view[f64], source_head: i64 = -1, probe: bool = false) -> InstalledGraph error[PlanningError] can[Memory.Allocate, Abort.Panic]:
             raise PlanningError.InvalidGraph if charges.len != ends.len
             for cost in charges:
                 raise PlanningError.InvalidCost if not (cost >= 0.0 and cost - cost == 0.0)
@@ -266,7 +283,16 @@ module Specialize:
                 if fuel < 0:
                     try join(arities, program, ends, available, pool, records)
                 else:
-                    try derive(arities, program, ends, available, fuel, pool, records, source_head)
+                    reached, layer = try scan(arities, program, ends, available, fuel, pool, records, source_head)
+                    if layer.source >= 0:
+                        raise PlanningError.RequiresScope if not probe
+                        raise PlanningError.InvalidGraph if arities[source_head] != 1
+                        # The body sees only the source element. Borrow the
+                        # unused input column for its independent term pool.
+                        term: SplitView[i64] = pool.split_at(pool[layer.source].usize())
+                        _ = try derive(arities, program, ends, term.left[layer.source + 2:term.left.len], layer.depth - 1, inputs, records, source_head)
+                        return InstalledGraph{vertices: 0, rules: 0, ports: 0, terms: reached.terms, records: 0, map_depth: layer.depth, source: layer.source}
+                    reached
             raise PlanningError.InvalidWorkspace if identifiers.len == 0 and goals.len > 0
             terms: i64 = try locate(goals, arities, pool, space.terms, identifiers)
             vertices: mutable darray[i64] = [0 for _ in 0..<terms]
@@ -277,7 +303,7 @@ module Specialize:
                     position <- pool[position]
             for index in 0..<identifiers.len |identifiers|:
                 identifiers[index] <- vertices[identifiers[index]]
-            for rule in 0..<ends.len |start: mutable i64 = 0, cursor: mutable i64 = 0, nodes: mutable i64 = 0, ports: mutable i64 = 0, origins, outputs, limits, inputs, prices| -> InstalledGraph{vertices: count, rules: nodes, ports: ports, terms: terms, records: space.records}:
+            for rule in 0..<ends.len |start: mutable i64 = 0, cursor: mutable i64 = 0, nodes: mutable i64 = 0, ports: mutable i64 = 0, origins, outputs, limits, inputs, prices| -> InstalledGraph{vertices: count, rules: nodes, ports: ports, terms: terms, records: space.records, map_depth: 0, source: -1}:
                 if cursor < space.records and records[cursor] == rule.i64():
                     width: i64 = 2 * readiness(program[start:ends[rule]])
                     size: i64 =
@@ -304,6 +330,6 @@ module Specialize:
             identifiers: mutable darray[i64] = []
             build(-1, ends[0:0], identifiers[0:0], arities, program, ends, available, charges, pool, records, origins, outputs, limits, inputs, prices)
 
-        def forward(fuel: i64, goals: view[i64], identifiers: mutable view[i64], arities: view[i64], program: view[i64], ends: view[i64], available: view[i64], charges: view[f64], pool: mutable view[i64], records: mutable view[i64], origins: mutable view[i64], outputs: mutable view[i64], limits: mutable view[i64], inputs: mutable view[i64], prices: mutable view[f64], source_head: i64 = -1) -> InstalledGraph error[PlanningError] can[Memory.Allocate, Abort.Panic]:
+        def forward(fuel: i64, goals: view[i64], identifiers: mutable view[i64], arities: view[i64], program: view[i64], ends: view[i64], available: view[i64], charges: view[f64], pool: mutable view[i64], records: mutable view[i64], origins: mutable view[i64], outputs: mutable view[i64], limits: mutable view[i64], inputs: mutable view[i64], prices: mutable view[f64], source_head: i64 = -1, probe: bool = false) -> InstalledGraph error[PlanningError] can[Memory.Allocate, Abort.Panic]:
             raise PlanningError.InvalidGraph if fuel < 0
-            build(fuel, goals, identifiers, arities, program, ends, available, charges, pool, records, origins, outputs, limits, inputs, prices, source_head)
+            build(fuel, goals, identifiers, arities, program, ends, available, charges, pool, records, origins, outputs, limits, inputs, prices, source_head, probe)
