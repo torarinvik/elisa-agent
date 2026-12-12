@@ -63,8 +63,11 @@ How the agent is meant to think:
 
 ## Status
 
-The diagrams show the intended architecture. The current runtime still
-requires Python. Optional Elisa kernels accelerate selected operations.
+The full planner and learning stack still require Python. The
+[native episode runtime](ARCHITECTURE.md#native-episodes) can select and run
+trusted shared libraries, remember the last accepted output and update
+evidence from feedback entirely in Elisa. Python callers can use
+`nca.episodes.Session`. Optional Elisa kernels accelerate selected operations.
 [Architecture](ARCHITECTURE.md) maps the implementations to the theory,
 Lean proofs and executable tests.
 

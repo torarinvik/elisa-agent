@@ -1,11 +1,10 @@
 """Optional native kernels, written in Elisa and built as CPython extensions.
 
 Each ``<name>.elisa`` here exports a Python module ``nca.native.<name>``.
-Independently installed packages keep their own kernels beside their code. The
-kernels are accelerators only: every one has a pure Python/NumPy reference
-that gives the same results (within floating-point rounding) and that the
-package uses whenever the kernel is not built. Build them with the Elisa
-self-hosted compiler for the running interpreter:
+Independently installed packages keep their own kernels beside their code.
+Numerical accelerators have Python references. Native episodes require the
+compiled binding. Build extensions with the Elisa self-hosted compiler for
+the running interpreter:
 
     uv run python -m nca.native
 

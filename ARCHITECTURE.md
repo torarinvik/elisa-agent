@@ -200,6 +200,49 @@ owns ranked vocabulary declarations and readout helpers; the `prefix` package
 retains correction state, evaluation and its public vocabulary exports. Each
 package initializes shared definitions before loading its implementation module.
 
+## Native episodes
+
+[Native::run](src/nca/native/experts.elisa.inc) executes a sequence of nonempty
+byte messages for one pair of caller-defined type identifiers. Register an
+ordered array of experts with library paths, exact type identifiers and
+positive integer costs. Use trusted libraries only. The runtime uses the
+process dynamic loader on macOS or Linux. It provides no sandbox and trusts
+the declared cost, types and memory safety of each library.
+
+A library exports the following synchronous Elisa function under the C ABI.
+Each view crosses as a pointer followed by a native-size length. The expert
+borrows all storage for one call, writes up to the supplied capacity and
+sets confidence in [0, 1]. Return the byte count, zero for abstention or a
+negative value for failure. The previous output is empty on the first call.
+
+```elisa
+export fn nca_step_v1(input: view[u8], previous: view[u8], output: mutable view[u8], confidence: mutable f64&) -> i64 = apply
+```
+
+Among affordable matching experts, the first maximum of reliability divided
+by cost wins. Reliability is (1 + reward sum) / (1 + reward count).
+An invocation consumes its cost even on abstention. A nonempty answer becomes
+working memory if reliability times reported confidence meets the threshold.
+Only accepted answers with observed feedback update evidence. Feedback is
+in [0, 1] or -1 for missing. This heuristic has no calibration guarantee.
+Libraries open on demand and close at episode end. A failed batch leaves
+evidence unchanged. Discard scratch outputs on error. External side effects
+cannot be rolled back. Supply disjoint buffers and one capacity-sized output
+slot per observation.
+
+[Standalone integration test](tests/native/standalone.elisa) shows the Elisa
+entry point. To exercise it and the Python binding, set `ELISA_STAGE1` to an
+Elisa compiler supporting record returns with error unions and
+`ELISA_RUNTIME_OBJ` to its matching runtime object. Run
+`uv run python -m nca.native episodes` and
+`uv run pytest tests/native/test_episodes.py`.
+
+In Python, pass a sequence of `nca.episodes.Expert` records to
+`nca.episodes.Session`. Each `run` call starts with empty working memory and
+retains the session's evidence. `Result.value(i)` borrows the accepted output
+or returns `None`. The binding performs one native call per batch. This path
+does not implement the full planner, package discovery or expert certification.
+
 ## Development and optional packages
 
 Install and test the independent core with `uv sync --extra trust`,
