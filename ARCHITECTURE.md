@@ -791,6 +791,27 @@ edge when evaluating a stochastic action. It counts repeated visits.
 The Python `Branching.plan` interface retains support for arbitrary
 terminal callbacks.
 
+## Adaptive planning depth
+
+`Horizon.prepare(contexts)` snapshots the ordered depths, their
+costs, and the visit counts and learned losses for the declared
+contexts. `batch.run(episode)` chooses a depth for each visit and
+then applies its optional `DepthAudit`. The audit supplies the
+deepest search's best value and the values it gives the actions
+chosen at the audited depths. Elisa computes and smooths the
+regrets. The first visits and periodic checks use the deepest
+configured depth. Other visits choose the first depth that minimizes
+learned loss plus cost. `batch.judge(context, audit)` supports an
+audit that arrives after a separate selection.
+
+`batch.run_encoded` accepts context codes and sparse audit positions
+and writes selections to a caller-owned buffer. Elisa validates the
+entire episode before changing state or output. Unknown losses remain
+unknown until their first audit. The Lean theorem `horizon_loss_bounds`
+proves the real-valued running loss stays within the previous loss
+and new regret. Standalone and differential tests check scheduling
+and the floating-point implementation.
+
 ## Forecast scoring
 
 `Foretelling.prepare(actions, outcomes)` snapshots stationary model
@@ -1054,6 +1075,12 @@ CPU allowance.
 checks stochastic policy trees against a separate Python implementation
 that explicitly normalizes the observation beliefs. The control includes
 Python tree construction and exceeds the CPU allowance.
+
+The controls `horizon:decisions --kernel horizon` and
+`horizon:encoded_decisions --kernel horizon` replay changing contexts
+and periodic deep audits. The labeled path includes packing audits
+and allocating the output buffer. The encoded path receives those
+arrays directly and reuses the output buffer.
 
 The gate checks the crossing count and fails if **any** sample spends more than
 1% outside the call. This conservative residual includes Python, binding
@@ -1570,7 +1597,7 @@ correctness of interactions between mechanisms.
 | [86.1–86.4](theory/adapting/86-when-to-change-and-when-to-add.md) | `permission_le_need`, `need_after`, `need_passes`, `permission_stays_below` (86.1) in `Reliability/Need.lean` | `retention/plasticity.py`: `PlasticityField.need`, `asked`; `retention/reasons.py`: `reason`, `Cases`, `Due`; `choosing.Chooser.install` | 86.1 proved. 86.3's bound on noise is Hoeffding's, cited and checked by trial; the table of reasons and 86.4 are definitions |
 | [87.1–87.6](theory/exploring/87-what-to-explore-and-practise.md) | `shown_never_lowers` (87.1), `given_up_bounded` (87.2), `allowance_recovers` (87.3), `returns_few` (87.4), `refuted_stays` (87.5), `out_of_turn_costs` (87.6) in `Reliability/Exploring.lean` | `exploring/worth.py`: `Offer`, `Weighing`; `exploring/allowance.py`: `Exploring`, `Counts`; `exploring/practice.py`: `Practice`, `Windows`; `exploring/hypotheses.py`: `Hypotheses`; `exploring/wondering.py`: `Wondering`; `choosing.Chooser(exploring=)` | 87.1–87.3, 87.5 and 87.6 proved. Of 87.4 the count of returns is proved; that each thing is practised within `K·m` turns is argued and checked by test |
 | [88.1–88.6](theory/believing/88-competing-explanations.md) | `mixture_step`, `mixture_ge_member` (88.1), `share_sums`, `share_floor` (88.2), `odds_grow` (88.3) in `Reliability/Explanations.lean` | `evidence/explanations.py`: `Explanations`, `Explanation`, `Revision`, `OPEN` | 88.1–88.3 proved. 88.6 is the Bayes step of 88.1 applied to the explanations "all work" and "one is broken"; it is used by the external package `nca-beliefs` and checked by its tests |
-| [89.1–89.8](theory/acting/89-acting-on-what-is-believed.md) | `look_never_lowers` (89.1), `look_worthless` (89.2), `branch_never_worse` (89.3), `log_score_proper` (89.4), `forecast_after_scores_most` (89.5), `legs_cost_less` (89.6), `estimates_lose_little` (89.7), `rollout_improves` (89.8), `forecast_episode_surprise`, `linear_branch_mass`, `branch_choice_normalized`, `stochastic_branch_mass` in `Planning/Acting.lean` | `planner/looking.py`: `Look`, `where_to_look`, `look_worth`; `planner/branching.py`: `Branching`, `Branch`, `ContingentModel`, `rollout`, `narrowed`; `native/branching.elisa.inc`: `BranchSearch::decide`, `BranchSearch::plan`, `BranchSearch::stochastic_plan`; `planner/foretelling.py`: `Foretelling`, `Forecast`, `ForecastBatch`; `native/forecasting.elisa.inc`: `Forecasting::score`; `planner/waypoints.py`: `Waypoints`, `plan_through`; `planner/horizon.py`: `Horizon`, `hindsight` | All proved. That a plan of legs finds a way where one exists through the waypoints is checked by test, not proved |
+| [89.1–89.8](theory/acting/89-acting-on-what-is-believed.md) | `look_never_lowers` (89.1), `look_worthless` (89.2), `branch_never_worse` (89.3), `log_score_proper` (89.4), `forecast_after_scores_most` (89.5), `legs_cost_less` (89.6), `estimates_lose_little` (89.7), `rollout_improves` (89.8), `forecast_episode_surprise`, `linear_branch_mass`, `branch_choice_normalized`, `stochastic_branch_mass`, `horizon_loss_bounds` in `Planning/Acting.lean` | `planner/looking.py`: `Look`, `where_to_look`, `look_worth`; `planner/branching.py`: `Branching`, `Branch`, `ContingentModel`, `rollout`, `narrowed`; `native/branching.elisa.inc`: `BranchSearch::decide`, `BranchSearch::plan`, `BranchSearch::stochastic_plan`; `planner/foretelling.py`: `Foretelling`, `Forecast`, `ForecastBatch`; `native/forecasting.elisa.inc`: `Forecasting::score`; `planner/waypoints.py`: `Waypoints`, `plan_through`; `planner/horizon.py`: `Horizon`, `HorizonBatch`, `hindsight`; `native/horizon.elisa.inc`: `AdaptiveHorizon::run` | All proved. That a plan of legs finds a way where one exists through the waypoints is checked by test, not proved |
 | [90.1–90.5](theory/agency/90-meaningful-choice.md) | `average_at_most_best`, `parts_ordered` (90.1), `no_choice_no_worth` (90.2), `more_choices_add_nothing` (90.3), `floored_unbeaten` (90.4), `price_chooses_same` (90.5), `choice_bellman_step` in `Agency/Choice.lean` | `native/choice.elisa.inc`: `AgencyChoice::evaluate`; `planner/agency.py`: `ChoiceModel`, `meaningful_choice`, `Choice`, `Plans`, `judged`, `reachable`, `floored`, `priced`, `least_price`, `shortfall`; exploring for choices (90.3) is `planner/looking.py` with `priced` values | All proved |
 | [91.1–91.4](theory/causes/91-watching-doing-and-what-would-have-been.md) | `watching_is_doing` (91.1), `watching_cannot_tell_direction` (91.2), `unchanged_is_what_was` (91.3), `doing_does_not_settle` (91.4), `counterfactual_mass`, `fully_intervened_row`, `information_cell`, `cyclic_prefix_prunes` in `Causes/Rungs.lean` | `native/causal.elisa.inc`: `Causal::infer`; `native/structure_learning.elisa.inc`: `StructureLearning::observe`, `StructureLearning::telling`; `native/causal_graphs.elisa.inc`: `CausalGraphs::enumerate`, `CausalGraphs::compile`; `evidence/causes.py`: `Causal`, `CausalBatch`, `Mechanism`, `Structures`, `StructureBatch`, `structures` | The named results concern the mathematical model. Standalone and differential tests cover the native computations and distinguish interventional evidence from observations. |
 | [92.1–92.3](theory/agency/92-what-others-want.md) | `shift_says_nothing` (92.1), `favouring_moves_raise` (92.2), `gradient_is_expectation` (92.3), `goal_update_scale`, `stochastic_action_derivative`, `log_policy_derivative` in `Agency/Wanting.lean` | `planner/wanting.py`: `Watching`, `MaximumEntropy`; `native/inverse.elisa.inc`: `Inverse::solve`; `planner/agency.py`: `Plans` with `along` | One stochastic action derivative step for fixed transitions and differentiable suffixes, and the log policy derivative for differentiable scores, proved over the reals. Floating-point recursion checked by finite differences and differential tests. |
@@ -1725,6 +1752,7 @@ strict floating-point compilation for conservative numeric bounds.
 | `polynomial.elisa` | `learning.projections`: supplied polynomial feature evaluation |
 | `prototypes.elisa` | `learning.projections`: certified nearest-prototype selection |
 | `records.elisa` | `learning.features`, `learning.categorical`: record lookup and empirical category scores |
+| `horizon.elisa` | `planner.horizon.HorizonBatch`: persistent depth selection and audit updates |
 | `branching.elisa` | `planner.branching.ContingentModel`: finite contingent decisions and policy trees |
 | `forecasting.elisa` | `planner.foretelling.ForecastBatch`: sealed fixed-share scoring for complete episodes |
 | `causal.elisa` | `evidence.causes.CausalBatch`: finite observational, interventional and counterfactual inference |

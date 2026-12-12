@@ -1,0 +1,11 @@
+include "./horizon.elisa.inc"
+
+def run(depths: view[i64], costs: view[f64], rate: f64, settle: i64, check: i64, contexts: view[i64], audit_steps: view[i64], best: view[f64], values: view[f64], visits: mutable view[i64], losses: mutable view[f64], selected: mutable view[i64]) -> void error[HorizonError] can[Memory.Allocate, Abort.Panic]:
+    try AdaptiveHorizon::run(depths, costs, rate, settle, check, contexts, audit_steps, best, values, visits, losses, selected)
+
+def judge(context: i64, best: f64, values: view[f64], rate: f64, losses: mutable view[f64]) -> void error[HorizonError] can[Abort.Panic]:
+    try AdaptiveHorizon::judge(context, best, values, rate, losses)
+
+export pymodule horizon:
+    fn run
+    fn judge

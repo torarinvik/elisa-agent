@@ -44,6 +44,20 @@ theorem stochastic_branch_mass {E O : Type*} [Fintype O] [DecidableEq O]
   intro e _
   simp
 
+/-- The adaptive horizon's running loss stays between any common bounds
+on the old loss and the new audit regret. -/
+theorem horizon_loss_bounds (held regret rate lower upper : ℝ)
+    (rate_nonneg : 0 ≤ rate) (rate_le_one : rate ≤ 1)
+    (held_lo : lower ≤ held) (regret_lo : lower ≤ regret)
+    (held_hi : held ≤ upper) (regret_hi : regret ≤ upper) :
+    lower ≤ held + rate * (regret - held) ∧ held + rate * (regret - held) ≤ upper := by
+  have stay : 0 ≤ 1 - rate := sub_nonneg.mpr rate_le_one
+  have lo := add_le_add (mul_le_mul_of_nonneg_left held_lo stay)
+    (mul_le_mul_of_nonneg_left regret_lo rate_nonneg)
+  have hi := add_le_add (mul_le_mul_of_nonneg_left held_hi stay)
+    (mul_le_mul_of_nonneg_left regret_hi rate_nonneg)
+  exact ⟨by linarith only [lo], by linarith only [hi]⟩
+
 /-- 89.1: with `w o h = b(h) ℓ(o | h)` split over the outcomes and `best o` at least what every action is worth
 once `o` is seen (weighted by its chance), every action is worth now at most what acting after a free look is. -/
 theorem look_never_lowers {O H A : Type*} (outcomes : Finset O) (worlds : Finset H) (b : H → ℝ)

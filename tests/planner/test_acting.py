@@ -12,7 +12,7 @@ from nca.evidence.explanations import OPEN
 from nca.planner.branching import Belief, Branch, Branching, ContingentModel, Transition, narrowed, outcomes, rollout
 from nca.planner.dynamics import plan_actions
 from nca.planner.foretelling import Foretelling
-from nca.planner.horizon import Horizon, hindsight
+from nca.planner.horizon import DepthAudit, Horizon, hindsight
 from nca.planner.looking import Look, acting, after, best, look_worth, where_to_look
 from nca.planner.waypoints import Waypoints, plan_through
 from nca.runtime import BudgetExceeded
@@ -403,3 +403,54 @@ def test_dead_end_waypoint_does_not_discard_a_truncated_search() -> None:
                         reach=1, max_calls=10) == [1, 1]
     with pytest.raises(BudgetExceeded):
         plan_through(0, lambda s: s == 2, [-1, 1], step, int, {-1: 0.0}, reach=1, max_calls=9)
+
+
+def test_native_horizon_keeps_context_state_and_audits_in_order() -> None:
+    if native.load("horizon") is None:
+        pytest.skip("requires the native horizon extension")
+    reference = Horizon([0, 2, 7], lambda depth: depth * .03, rate=.2, settle=2, check=7)
+    contexts = ("left", "right", "unseen")
+    reference.depth("left")
+    reference.judged("left", {0: .5, 7: 0.})
+    native_batch = reference.prepare(contexts)
+    random = Random(89)
+    for _ in range(4):
+        episode = []
+        expected = []
+        for index in range(51):
+            context = contexts[random.randrange(2)]
+            expected.append(reference.depth(context))
+            audit = None
+            if index % 3 == 0:
+                best = float(random.randrange(5))
+                choices = {0: best - random.randrange(4) * .2, 7: best}
+                if index % 2 == 0:
+                    choices[2] = best - .05
+                audit = DepthAudit(best, choices)
+                reference.judged(context, {depth: best - worth for depth, worth in choices.items()})
+            episode.append((context, audit))
+        assert list(native_batch.run(episode)) == expected
+        for context in contexts:
+            visits, losses = native_batch.state(context)
+            assert visits == reference.made.get(context, 0)
+            known = {depth: value for (key, depth), value in reference.loss.items() if key == context}
+            assert losses == pytest.approx(known)
+    native_batch.judge("unseen", DepthAudit(3., {2: 2., 7: 3.}))
+    assert native_batch.state("unseen") == (0, {2: 1., 7: 0.})
+
+
+def test_native_horizon_rejects_late_invalid_data_without_mutating_state() -> None:
+    if native.load("horizon") is None:
+        pytest.skip("requires the native horizon extension")
+    reference = Horizon([0, 3], lambda depth: float(depth))
+    reference.made["limit"] = (1 << 63) - 2
+    batch = reference.prepare(("normal", "limit"))
+    result = array("q", [99, 99])
+    with pytest.raises(ValueError, match="invalid depth"):
+        batch.run_encoded([0, 0], [0, 1], [1., 1.], [0., 1., 2., 1.], result)
+    assert list(result) == [99, 99]
+    assert batch.state("normal") == (0, {})
+    with pytest.raises(OverflowError, match="counter exhausted"):
+        batch.run_encoded([1, 1], [], [], [], result)
+    assert list(result) == [99, 99]
+    assert batch.state("limit") == ((1 << 63) - 2, {})
