@@ -836,7 +836,12 @@ def polymorphic_sequence_execution() -> Callable[[], int]:
     return _computed_sequence_execution(polymorphic=True)
 
 
-def _computed_sequence_execution(*, polymorphic: bool) -> Callable[[], int]:
+def nested_computed_sequence_execution() -> Callable[[], int]:
+    """Compute two branches of unequal size and map both in one call."""
+    return _computed_sequence_execution(polymorphic=True, nested=True)
+
+
+def _computed_sequence_execution(*, polymorphic: bool, nested: bool = False) -> Callable[[], int]:
     import os
     from pathlib import Path
 
@@ -845,28 +850,50 @@ def _computed_sequence_execution(*, polymorphic: bool) -> Callable[[], int]:
     collect = PortExpert(Path(os.environ["NCA_BENCH_SEQUENCE_SOURCE"]))
     transform = PortExpert(Path(os.environ["NCA_BENCH_PORT_EXPERT"]))
     length = 256
-    given = "box[source]" if polymorphic else "bytes"
     middle = "marked[source]" if polymorphic else "middle"
-    source_contract = (Contract(("box[?item]",), "seq[?item]") if polymorphic
-                       else Contract((given,), "seq[source]"))
+    givens: tuple[str, ...]
+    if nested:
+        givens = ("box[source]", "other[source]")
+        source_contract = Contract(("box[?item]", "other[?item]"), "seq[seq[?item]]")
+        source_element, result_element = "seq[source]", "seq[target]"
+    elif polymorphic:
+        givens = ("box[source]",)
+        source_contract = Contract(("box[?item]",), "seq[?item]")
+        source_element, result_element = "source", "target"
+    else:
+        givens = ("bytes",)
+        source_contract = Contract(givens, "seq[source]")
+        source_element, result_element = "source", "target"
     body_contract = (Contract(("?item",), "marked[?item]") if polymorphic
                      else Contract(("source",), middle))
+    goal = f"seq[{result_element}]"
     session = GraphSession([
         (Declaration(Manifest("collect", "1", source_contract)), collect),
         (Declaration(Manifest("first", "1", body_contract)), transform),
         (Declaration(Manifest("second", "1", Contract((middle,), "target"))), transform),
-    ], [given], ["seq[target]"])
+    ], givens, [goal])
     planner = session.planner
-    planner.run(array("q", [planner.type_handle(given)]),
-                array("q", [1, planner.type_handle("seq[target]"), 4]))
+    planner.run(array("q", [planner.type_handle(kind) for kind in givens]),
+                array("q", [len(givens), planner.type_handle(goal), 5 if nested else 4]))
     size = (1).to_bytes(8, "little")
-    expected = length.to_bytes(8, "little") + b"".join(size + bytes([i]) for i in range(length))
-    observation = Packed(bytes(range(length)), array("q", [length]))
+    data = bytes(range(length))
+
+    def frame(items: bytes) -> bytes:
+        return len(items).to_bytes(8, "little") + b"".join(size + bytes([value]) for value in items)
+
+    if nested:
+        branches = frame(data[:93]), frame(data[93:])
+        expected = (2).to_bytes(8, "little") + b"".join(
+            len(branch).to_bytes(8, "little") + branch for branch in branches)
+        observation = Packed(data, array("q", [93, length]))
+    else:
+        expected = frame(data)
+        observation = Packed(data, array("q", [length]))
     price = 1 + 2 * length
     prepared = session.prepare_computed_map(
-        0, input_element="source", output_element="target", element_capacity=1,
+        0, input_element=source_element, output_element=result_element, element_capacity=1,
         budget=price, confidence=1., scratch=bytearray(length), sequence=bytearray(len(expected)),
-        storage=bytearray(len(expected)))
+        storage=bytearray(len(expected)), nested=nested)
 
     def run() -> int:
         result = prepared.run(observation)

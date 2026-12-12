@@ -320,6 +320,15 @@ confidence threshold is applied separately to the source and each
 element's body. As with other native episodes, a batch error discards
 scratch results and cannot undo external effects.
 
+With `nested=True`, the computed root source produces a nested frame.
+The inner maps must each use the sequence supplied by their scope.
+Elisa scans the produced frame and reserves the combined leaf price
+from the remaining budget before any leaf runs. Set `element_capacity`
+to the final leaf capacity. The source and output buffers bound their
+respective complete frames.
+[`computed_branch_reservation`](lean/NCA/Execution/Episode.lean) applies
+the flattened branch price law to the remaining-budget test.
+
 Both map entry points support ground instances of polymorphic expert
 contracts. The splitter reads the number of binding fields from the
 registered patterns. It copies those fields intact and remaps child
@@ -339,8 +348,8 @@ opening a library. It executes the leaves as one batch in sequence
 order, with independent confidence and prior-answer state. The packer
 preserves branch order and empty branches, and rewrites byte lengths
 after mapping. Nesting is bounded by the supplied witness and storage
-budgets. A computed source within a nested map and a map used as an
-expert argument still require additional execution support.
+budgets. A computed source in an inner map and a map used as an expert
+argument still require additional execution support.
 [`flattened_branch_price`](lean/NCA/Execution/Episode.lean) proves the
 price identity at each level. The framing and scope checks have
 standalone and Python API tests.
@@ -1306,6 +1315,12 @@ validates the shape, executes the leaves, rebuilds the frame and
 compares the complete output. Witness preparation and construction
 of the fixed input are setup. Five 1,024-group samples used
 0.813–0.860% CPU outside Elisa and passed the growth allowance.
+`planning:nested_computed_sequence_execution --kernel episodes --entry run_computed_map`
+times a polymorphic source that produces two branches with 93 and 163
+leaves, followed by native validation, execution and repacking. It
+checks both accounting and the complete result in one crossing.
+Five 1,024-group samples used 0.536–0.556% CPU outside Elisa and
+passed the growth allowance.
 `planning:nested_batch --kernel planning --entry coverage_batch --batches 16`
 checks the same 256 queries grouped by 16, including result comparison.
 For a sustained check use `--samples 3 --batches 1024 --max-growth-bytes 8388608`.

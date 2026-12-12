@@ -2,15 +2,36 @@ def word(output: mutable view[u8], offset: i64, value: i64) -> void can[Abort.Pa
     for byte in 0..<8 |output|:
         output[offset + byte] <- ((value >> (8 * byte)) & 255).u8()
 
+def write_items(items: view[u8], output: mutable view[u8], first: i64) -> i64 can[Abort.Panic]:
+    word(output, first, items.len.i64())
+    for byte in items |output, offset: mutable i64 = first + 8| -> offset:
+        word(output, offset, 1)
+        output[offset + 8] <- byte
+        offset += 9
+
+def collect_nested(storage: view[u8], starts: view[i64], stops: view[i64], output: mutable view[u8]) -> i64 can[Abort.Panic]:
+    word(output, 0, starts.len.i64())
+    for port, first in starts.enumerate() |output, offset: mutable i64 = 8| -> offset:
+        offset <- |output|
+            last: i64 = stops[port]
+            return -1 if first < 0 or last < first or last.usize() > storage.len
+            _ = |output|
+                count: i64 = last - first
+                return -1 if output.len.i64() - offset < 16 or count > (output.len.i64() - offset - 16) / 9
+                word(output, offset, 8 + 9 * count)
+            write_items(storage[first:last], output, offset + 8)
+
 def collect(storage: view[u8], starts: view[i64], stops: view[i64], previous: view[u8], output: mutable view[u8], confidence: mutable f64&) -> i64 can[Abort.Panic]:
-    return -1 if output.len < 8 or starts.len != stops.len or starts.len > 1
+    return -1 if output.len < 8 or starts.len != stops.len
+    if starts.len > 1:
+        confidence[0] <- 1.0
+        return collect_nested(storage, starts, stops, output)
     first: i64 = starts[0] if starts.len != 0 else 0
     last: i64 = stops[0] if stops.len != 0 else 0
     return -1 if first < 0 or last < first or last.usize() > storage.len
-    confidence[0] <- |output, confidence|
+    confidence[0] <- |confidence|
         count: i64 = last - first
         return -1 if count > (output.len.i64() - 8) / 9
-        word(output, 0, count)
         if count == 0:
             1.0
         elif storage[first] == 255:
@@ -19,9 +40,6 @@ def collect(storage: view[u8], starts: view[i64], stops: view[i64], previous: vi
             0.75
         else:
             1.0
-    for index, byte in storage[first:last].enumerate() |output, offset: mutable i64 = 8| -> offset:
-        word(output, offset, 1)
-        output[offset + 8] <- byte
-        offset += 9
+    write_items(storage[first:last], output, 0)
 
 export fn nca_step_v2(storage: view[u8], starts: view[i64], stops: view[i64], previous: view[u8], output: mutable view[u8], confidence: mutable f64&) -> i64 = collect

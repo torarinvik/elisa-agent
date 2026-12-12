@@ -125,6 +125,14 @@ theorem flattened_branch_price {Value : Type} (branches : List (List Value)) (pr
   | cons branch branches ih =>
     simp only [List.flatten_cons, List.length_append, Nat.add_mul, List.map_cons, List.sum_cons, ih]
 
+/-- Reserve the combined leaf price after a source has produced the branches. -/
+theorem computed_branch_reservation {Value : Type} (branches : List (List Value))
+    {budget source price : Nat} (sourceFits : source ≤ budget) (positive : 0 < price)
+    (fits : branches.flatten.length ≤ (budget - source) / price) :
+    source + (branches.map (fun branch => branch.length * price)).sum ≤ budget := by
+  rw [← flattened_branch_price branches price]
+  exact computed_map_reservation sourceFits positive fits
+
 /-- A partial traversal of a fully affordable path pays exactly for the
 invoked prefix. The unused suffix cannot affect this bill. -/
 theorem prefix_spending (budget : Nat) (s : Ledger) (events suffix : List Event)

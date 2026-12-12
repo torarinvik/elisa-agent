@@ -319,7 +319,7 @@ class GraphSession:
         handle = self._planner.type_handle
         paths = tuple(os.fspath(implementation.library.resolve()) for _, implementation in entries)
         self._experts: tuple[dict[str, object], ...] = ()
-        self._contracts = None
+        self._contracts: dict[str, object] | None = None
         if polymorphic:
             arities, patterns, ends = self._planner.contract_columns()
             self._contracts = dict(arities=arities, patterns=patterns, ends=ends,
@@ -340,6 +340,7 @@ class GraphSession:
         self._run_map = getattr(kernel, "run_sequence_map", None)
         self._prepare_computed = getattr(kernel, "prepare_computed_map", None)
         self._prepare_typed_computed = getattr(kernel, "prepare_typed_computed_map", None)
+        self._prepare_nested_computed = getattr(kernel, "prepare_nested_computed_map", None)
         self._run_computed = getattr(kernel, "run_computed_map", None)
         self._prepare_nested = getattr(kernel, "prepare_nested_map", None)
         self._run_nested = getattr(kernel, "run_nested_map", None)
@@ -361,11 +362,18 @@ class GraphSession:
         """Plan using the same ordered registration catalog as execution."""
         return self._planner
 
-    def _map_type(self, kind: TypeId) -> dict[str, object]:
-        if self._contracts is None:
+    def _map_type(self, kind: TypeId, *, typed: bool = False) -> dict[str, object]:
+        if self._contracts is None and not typed:
             return dict(handle=self._planner.type_handle(kind), tokens=self._planner.type_tokens(kind))
         # The typed tape compares tokens. Its singleton context has one handle.
         return dict(handle=0, tokens=self._planner.ground_tokens(kind))
+
+    def _pattern_catalog(self) -> dict[str, object]:
+        if self._contracts is not None:
+            return self._contracts
+        arities, patterns, ends = self._planner.contract_columns()
+        return dict(arities=arities, patterns=patterns, ends=ends,
+                    costs=tuple(self._call_columns[2::4]))
 
     def prepare(self, row: int, *, steps: int, output_type: TypeId, capacity: int,
                 budget: int, confidence: float, scratch: bytearray,
@@ -438,12 +446,14 @@ class GraphSession:
                              element_capacity: int, budget: int, confidence: float,
                              scratch: bytearray, sequence: bytearray, storage: bytearray,
                              intermediate_capacity: int | None = None,
-                             tape_cells: int = 1 << 20) -> PreparedComputedMap:
+                             tape_cells: int = 1 << 20, nested: bool = False) -> PreparedComputedMap:
         """Prepare a source graph and a singleton body for a root map.
 
         The source executes once into the bounded sequence buffer. The body
         uses the remaining budget after source execution and sees only its
         current element. Scratch is reused between both stages.
+        With nested=True, the body contains supplied-source maps and
+        element_capacity bounds each final leaf.
         """
         if self._run_computed is None:
             raise RuntimeError("Computed map execution requires an updated episodes extension")
@@ -451,14 +461,20 @@ class GraphSession:
             raise ValueError("expected a positive element capacity and room for a sequence header")
         intermediate = element_capacity if intermediate_capacity is None else intermediate_capacity
         source = seq_type(input_element)
-        element = self._map_type(input_element)
-        sequence_type = self._map_type(source)
-        target = self._planner.type_handle(output_element) if self._contracts is None else 0
+        element = self._map_type(input_element, typed=nested)
+        sequence_type = self._map_type(source, typed=nested)
+        target = self._planner.type_handle(output_element) if self._contracts is None and not nested else 0
         episode = dict(target=target, budget=budget,
                        confidence=confidence, capacity=element_capacity,
                        intermediate_capacity=intermediate, tape_cells=tape_cells)
         witness = self._planner.witness(row)
-        if self._contracts is None:
+        if nested:
+            if self._prepare_nested_computed is None:
+                raise RuntimeError("Nested computed maps require an updated episodes extension")
+            words = self._prepare_nested_computed(
+                self._pattern_catalog(), self._givens, element, sequence_type, len(sequence), episode,
+                self._planner.ground_tokens(output_element), witness)
+        elif self._contracts is None:
             if self._prepare_computed is None:
                 raise RuntimeError("Computed map execution requires an updated episodes extension")
             words = self._prepare_computed(self._experts, self._givens, element, sequence_type,
@@ -483,13 +499,10 @@ class GraphSession:
         if len(self._input_types) != 1 or leaf_capacity <= 0:
             raise ValueError("expected one input type and positive leaf capacity")
         intermediate = leaf_capacity if intermediate_capacity is None else intermediate_capacity
-        arities, patterns, ends = self._planner.contract_columns()
-        contracts = self._contracts or dict(arities=arities, patterns=patterns, ends=ends,
-                                             costs=tuple(self._call_columns[2::4]))
         options = dict(target=0, budget=budget, confidence=confidence, capacity=leaf_capacity,
                        intermediate_capacity=intermediate, tape_cells=tape_cells)
         program = array("q", self._prepare_nested(
-            contracts, self._planner.type_tokens(self._input_types[0]),
+            self._pattern_catalog(), self._planner.type_tokens(self._input_types[0]),
             self._planner.type_tokens(output_type), options, self._planner.witness(row)))
         return PreparedSequenceMap(self._run_nested, memoryview(program).toreadonly(),
                                    self._paths, self._call_columns, confidence, scratch, storage)

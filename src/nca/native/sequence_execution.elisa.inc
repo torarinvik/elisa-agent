@@ -86,13 +86,13 @@ module MapWitness:
                     rows.push(next_row)
                     next_row.limit
 
-        def dependency_mask(witness: view[i64], rows: view[Row], root: i64) -> darray[bool] error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
+        def dependency_mask(witness: view[i64], rows: view[Row], root: i64, include_maps: bool = false) -> darray[bool] error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
             raise EpisodeError.InvalidContract if root < 0 or root.usize() >= rows.len
             for offset in 0..<(root + 1) |used: mutable darray[bool] = [index == root for index in 0..<rows.len.i64()]| -> used:
                 index: i64 = root - offset
                 if used[index]:
                     row: Row = rows[index]
-                    raise EpisodeError.UnsupportedWitness if witness[row.start] == -2
+                    raise EpisodeError.UnsupportedWitness if witness[row.start] == -2 and not include_maps
                     for child in witness[row.inputs:row.limit] |used|:
                         raise EpisodeError.InvalidContract if child < 0 or child >= index
                         used[child] <- true
@@ -142,14 +142,14 @@ module MapWitness:
                         used[root] <- true
                         body
                     depth += 1
-            raise EpisodeError.UnsupportedWitness if depth < 2
+            raise EpisodeError.UnsupportedWitness if depth == 0
             body_mask: darray[bool] = try dependency_mask(witness, rows[0:rows.count], leaf)
             raise EpisodeError.InvalidContract if any index in 0..<rows.count where not used[index] and not body_mask[index]
             NestedBody{depth: depth, witness: extract_rows(witness, rows[0:rows.count], body_mask[0:body_mask.count])}
 
         # Remap each subtree separately. A node reachable from both sides is
         # copied into both tapes and checked in each side's own type context.
-        def split(witness: view[i64], source: view[i64], element: view[i64], widths: view[i64], limit: i64) -> Branches error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
+        def split(witness: view[i64], source: view[i64], element: view[i64], widths: view[i64], limit: i64, nested: bool = false) -> Branches error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
             raise EpisodeError.InvalidContract if source.len == 0 or element.len == 0
             raise EpisodeError.InvalidContract if not same(source[1:source.len], element)
             rows: darray[Row] = try offsets(witness, widths, limit)
@@ -161,7 +161,7 @@ module MapWitness:
                 raise EpisodeError.InvalidContract if not same(witness[lifted.start + 3:lifted.inputs], element)
                 (witness[lifted.inputs + 1], witness[lifted.inputs])
             source_mask: darray[bool] = try dependency_mask(witness, branches, source_node)
-            body_mask: darray[bool] = try dependency_mask(witness, branches, body_node)
+            body_mask: darray[bool] = try dependency_mask(witness, branches, body_node, nested)
             raise EpisodeError.InvalidContract if any index in 0..<branches.len where not source_mask[index] and not body_mask[index]
             Branches{source: extract_rows(witness, branches, source_mask[0:source_mask.count]), body: extract_rows(witness, branches, body_mask[0:body_mask.count])}
 
@@ -223,7 +223,7 @@ extend Native:
                 source_end: i64 = program[0]
                 raise EpisodeError.InvalidContract if source_end < 4 or source_end > program.len.i64() - 5
                 (program[1:source_end + 1], program[source_end + 1:program.len])
-            raise EpisodeError.InvalidContract if source[0] < 0 or source[1] < 0 or body[0] != 1 or body[1] != source[1] or body[2] <= 0 or body[3] <= 0
+            raise EpisodeError.InvalidContract if source[0] < 0 or source[1] < 0 or body[0] <= 0 or body[1] != source[1] or body[2] <= 0 or body[3] <= 0
             raise EpisodeError.ResourceLimit if output.len < 8
             calls: darray[GraphCall] = try packed_calls(paths, columns)
             # Reject a malformed second tape before the source can have effects.
@@ -241,7 +241,12 @@ extend Native:
                 (result, lengths[0])
             if produced.accepted == 0:
                 return SequenceOutcome{spent: produced.spent, attempts: produced.attempts, written: 0}
-            mapped: SequenceOutcome = try apply_sequence(body, calls[0:calls.count], source[1] - produced.spent, cost, applications, ports, confidence, sequence[0:written], scratch, output)
+            mapped: SequenceOutcome =
+                remaining: i64 = source[1] - produced.spent
+                if body[0] == 1:
+                    try apply_sequence(body, calls[0:calls.count], remaining, cost, applications, ports, confidence, sequence[0:written], scratch, output)
+                else:
+                    try apply_nested(body[0], body, calls[0:calls.count], remaining, cost, applications, ports, confidence, sequence[0:written], scratch, output)
             SequenceOutcome{spent: produced.spent + mapped.spent, attempts: produced.attempts + mapped.attempts, written: mapped.written}
 
     private:
@@ -262,12 +267,12 @@ extend Native:
         def source_episode(episode: GraphEpisode, target: i64, capacity: i64) -> GraphEpisode:
             GraphEpisode{target: target, budget: episode.budget, capacity: capacity, intermediate_capacity: episode.intermediate_capacity, confidence: episode.confidence, tape_cells: episode.tape_cells}
 
-        def pack_map(source: darray[i64], body: darray[i64]) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
+        def pack_map(source: darray[i64], body: darray[i64], depth: i64 = 1) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
             prepared: mutable darray[i64] =
                 for word in source |image: mutable darray[i64] = [source.count.i64()]| -> image:
                     image.push(word)
-            for word in body |prepared| -> prepared:
-                prepared.push(word)
+            for index, word in body.enumerate() |prepared| -> prepared:
+                prepared.push(depth if index == 0 else word)
 
         def apply_sequence(program: view[i64], calls: view[GraphCall], budget: i64, cost: i64, applications: i64, ports: i64, confidence: f64, payload: view[u8], scratch: mutable view[u8], output: mutable view[u8]) -> SequenceOutcome error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             outcome, written = |scratch, output|

@@ -86,29 +86,47 @@ extend PackedSequence:
 extend Native:
     public:
         def prepare_nested_map(contracts: GraphContracts, source: view[i64], target: view[i64], episode: GraphEpisode, witness: view[i64]) -> darray[i64] error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
-            depth, graph =
-                nested: MapWitness::NestedBody =
-                    widths: darray[i64] = try GraphTape::binding_widths(contracts)
-                    try MapWitness::nested_body(witness, source, target, widths[0:widths.count], episode.tape_cells)
-                graph: darray[i64] =
-                    given: PortType = PortType{handle: 0, tokens: [token for token in source[nested.depth:source.len]]}
-                    try prepare_typed_graph(contracts, [given], episode, target[nested.depth:target.len], nested.witness[0:nested.witness.count])
-                (nested.depth, graph)
+            depth, graph = try compile_nested_leaf(contracts, source, target, episode, witness)
+            raise EpisodeError.UnsupportedWitness if depth < 2
             for word in graph |program: mutable darray[i64] = [depth]| -> program:
                 program.push(word)
+
+        def prepare_nested_computed_map(contracts: GraphContracts, givens: darray[PortType], element: PortType, sequence: PortType, source_capacity: i64, episode: GraphEpisode, target: view[i64], witness: view[i64]) -> darray[i64] error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
+            raise EpisodeError.InvalidContract if source_capacity <= 0
+            source, depth, body =
+                sequence_tokens: view[i64] = sequence.tokens[0:sequence.tokens.count]
+                branches: MapWitness::Branches =
+                    widths: darray[i64] = try GraphTape::binding_widths(contracts)
+                    try MapWitness::split(witness, sequence_tokens, element.tokens[0:element.tokens.count], widths[0:widths.count], episode.tape_cells, true)
+                depth, body = try compile_nested_leaf(contracts, element.tokens[0:element.tokens.count], target, episode, branches.body[0:branches.body.count])
+                stage: GraphEpisode = source_episode(episode, sequence.handle, source_capacity)
+                (try prepare_typed_graph(contracts, givens, stage, sequence_tokens, branches.source[0:branches.source.count]), depth + 1, body)
+            pack_map(source, body, depth)
 
         def run_nested_map(program: view[i64], paths: view[u8], columns: view[i64], confidence: f64, payload: view[u8], scratch: mutable view[u8], output: mutable view[u8]) -> SequenceOutcome error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             raise EpisodeError.InvalidContract if program.len < 5 or program[0] < 2 or program[1] != 1 or program[2] < 0 or program[3] <= 0 or program[4] <= 0
             raise EpisodeError.InvalidContract if not (confidence >= 0.0 and confidence <= 1.0)
-            layout: PackedSequence::Layout = try PackedSequence::shape(payload, program[0])
+            calls: darray[GraphCall] = try packed_calls(paths, columns)
+            cost, applications, ports = try tape_statistics(program[5:program.len], calls[0:calls.count], 1, program[2])
+            try apply_nested(program[0], program[1:program.len], calls[0:calls.count], program[2], cost, applications, ports, confidence, payload, scratch, output)
+
+    private:
+        def compile_nested_leaf(contracts: GraphContracts, source: view[i64], target: view[i64], episode: GraphEpisode, witness: view[i64]) -> (depth: i64, program: darray[i64]) error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
+            nested: MapWitness::NestedBody =
+                widths: darray[i64] = try GraphTape::binding_widths(contracts)
+                try MapWitness::nested_body(witness, source, target, widths[0:widths.count], episode.tape_cells)
+            graph: darray[i64] =
+                givens: darray[PortType] = [PortType{handle: 0, tokens: [token for token in source[nested.depth:source.len]]}]
+                try prepare_typed_graph(contracts, givens, episode, target[nested.depth:target.len], nested.witness[0:nested.witness.count])
+            (nested.depth, graph)
+
+        def apply_nested(depth: i64, program: view[i64], calls: view[GraphCall], budget: i64, cost: i64, applications: i64, ports: i64, confidence: f64, payload: view[u8], scratch: mutable view[u8], output: mutable view[u8]) -> SequenceOutcome error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            layout: PackedSequence::Layout = try PackedSequence::shape(payload, depth)
             mapped: MappedLeaves = |scratch|
-                calls: darray[GraphCall] = try packed_calls(paths, columns)
-                episode: GraphEpisode = GraphEpisode{target: 0, budget: program[2], capacity: program[3], intermediate_capacity: program[4], confidence: confidence, tape_cells: 0}
-                codes: view[i64] = program[5:program.len]
-                cost, applications, ports = try tape_statistics(codes, calls[0:calls.count], 1, episode.budget)
+                episode: GraphEpisode = GraphEpisode{target: 0, budget: budget, capacity: program[2], intermediate_capacity: program[3], confidence: confidence, tape_cells: 0}
                 bytes, ends =
                     affordable: bool =
-                        limit: i64 = 0 if cost < 0 else episode.budget / cost if cost > 0 else payload.len.i64()
+                        limit: i64 = 0 if cost < 0 else budget / cost if cost > 0 else payload.len.i64()
                         layout.leaves <= limit
                     if affordable:
                         fits: bool =
@@ -120,10 +138,10 @@ extend Native:
                             raise EpisodeError.ResourceLimit
                     else:
                         return SequenceOutcome{spent: 0, attempts: 0, written: 0}
-                try map_leaves(codes, calls[0:calls.count], cost, applications, ports, episode, bytes[0:bytes.count], ends[0:ends.count], scratch)
+                try map_leaves(program[4:program.len], calls, cost, applications, ports, episode, bytes[0:bytes.count], ends[0:ends.count], scratch)
             written: i64 =
                 if mapped.outcome.accepted == layout.leaves:
-                    PackedSequence::pack_nested(layout.parts[0:layout.parts.count], mapped.bytes[0:mapped.bytes.count], mapped.lengths[0:mapped.lengths.count], program[3], output)
+                    PackedSequence::pack_nested(layout.parts[0:layout.parts.count], mapped.bytes[0:mapped.bytes.count], mapped.lengths[0:mapped.lengths.count], program[2], output)
                 else:
                     0
             SequenceOutcome{spent: mapped.outcome.spent, attempts: mapped.outcome.attempts, written: written}

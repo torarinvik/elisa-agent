@@ -712,6 +712,59 @@ def sequence_source_library(port_library: Path) -> Path:
 
 
 @pytest.mark.skipif(os.getenv("NCA_NATIVE") == "0", reason="native execution disabled")
+def test_nested_computed_map_reserves_leaves_after_source(
+        sequence_source_library: Path, port_library: Path) -> None:
+    source_types = ["box[a]", "other[a]"]
+    target = "seq[seq[marked[a]]]"
+    session = GraphSession([
+        (Declaration("collect", ("box[?item]", "other[?item]"), "seq[seq[?item]]"),
+         PortExpert(sequence_source_library, cost=3)),
+        (Declaration("mark", "?item", "marked[?item]"), PortExpert(port_library, cost=2)),
+    ], source_types, [target])
+    planner = session.planner
+    planner.run(array("q", [planner.type_handle(kind) for kind in source_types]),
+                array("q", [2, planner.type_handle(target), 4]))
+    assert planner.result(0) is not None
+    source = Packed(b"ACC", array("q", [1, 3]))
+    expected = framed_sequence(framed_sequence(b"@"), framed_sequence(b"B", b"B"))
+
+    def prepare(budget: int) -> PreparedComputedMap:
+        return session.prepare_computed_map(
+            0, input_element="seq[a]", output_element="seq[marked[a]]", element_capacity=1,
+            budget=budget, confidence=1., scratch=bytearray(3), sequence=bytearray(len(expected)),
+            storage=bytearray(len(expected)), nested=True)
+
+    result = prepare(9).run(source)
+    assert (result.spent, result.attempts, result.value()) == (9, 4, expected)
+    body_skipped = prepare(8).run(source)
+    assert (body_skipped.spent, body_skipped.attempts, body_skipped.value()) == (3, 1, None)
+    source_skipped = prepare(2).run(source)
+    assert (source_skipped.spent, source_skipped.attempts, source_skipped.value()) == (0, 0, None)
+
+
+@pytest.mark.skipif(os.getenv("NCA_NATIVE") == "0", reason="native execution disabled")
+def test_nested_computed_map_rejects_source_frame_before_opening_body(port_library: Path) -> None:
+    source_types = ["left", "right"]
+    target = "seq[seq[b]]"
+    session = GraphSession([
+        (Declaration("collect", tuple(source_types), "seq[seq[a]]"), PortExpert(port_library)),
+        (Declaration("mark", "a", "b"), PortExpert(port_library.with_suffix(".missing"))),
+    ], source_types, [target])
+    planner = session.planner
+    planner.run(array("q", [planner.type_handle(kind) for kind in source_types]),
+                array("q", [2, planner.type_handle(target), 4]))
+    prepared = session.prepare_computed_map(
+        0, input_element="seq[a]", output_element="seq[b]", element_capacity=1,
+        budget=3, confidence=1., scratch=bytearray(2), sequence=bytearray(58),
+        storage=bytearray(58), nested=True)
+    # The source returns two opaque bytes. The malformed frame must be
+    # reported before attempting to resolve the missing body library.
+    with pytest.raises(RuntimeError) as malformed:
+        prepared.run(Packed(b"AC", array("q", [1, 2])))
+    assert getattr(malformed.value, "code") == 2
+
+
+@pytest.mark.skipif(os.getenv("NCA_NATIVE") == "0", reason="native execution disabled")
 @pytest.mark.parametrize("computed", [False, True])
 def test_polymorphic_map_preserves_nested_bindings(
         sequence_source_library: Path, port_library: Path, computed: bool,

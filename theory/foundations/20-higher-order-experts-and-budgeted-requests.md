@@ -664,7 +664,8 @@ k₁, …, kₙ, the price of the flattened batch is
 (Σᵢ kᵢ)c = Σᵢ (kᵢc), including branches of length zero
 (`NCA.Episode.flattened_branch_price`). Apply this identity at each
 level and reserve the leaf price using the same division bound as
-for one sequence.
+for one sequence. If an outer source costs s, reserve from B − s
+(`NCA.Episode.computed_branch_reservation`).
 
 A type pattern with a ground substitution expands to a list of token
 blocks. A constructor contributes one token. A variable contributes
