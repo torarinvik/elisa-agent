@@ -1818,8 +1818,8 @@ The page journal requires the system SQLite library at build time. A host
 provisions a version 4 store, then submits one or more frames through
 `PageJournal.write` or `write_encoded`. The native writer opens one
 connection per batch. The current `WorkingMemory` API still uses its
-Python `Store.write` path. Within one CPython interpreter, serialize writers
-around the journal call because the generated binding retains the GIL.
+Python `Store.write` path. The journal binding releases the GIL while SQLite
+serializes writers. Keep borrowed buffers unchanged until the call returns.
 
 Numerical bounds rely on compiler, ABI and IEEE behavior stated in the relevant
 chapters and source docstrings. Differential tests provide implementation

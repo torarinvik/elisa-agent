@@ -190,3 +190,31 @@ except MemoryFull:
     assert store.usage() == (160, 256)
     _, channels, entries, _ = snapshot(path)
     assert len(channels) == len(entries) == 1
+
+
+@pytest.mark.parametrize("encoded", [False, True])
+def test_native_wait_for_writer_allows_python_to_release_its_lock(
+        journal_path: tuple[Path, Store], encoded: bool) -> None:
+    path, store = journal_path
+    journal = PageJournal(path)
+
+    def write() -> int:
+        if encoded:
+            return journal.write_encoded(("pages",), array("q", [1, 1]), array("q", [0, 0, 0, 1]),
+                                         array("q", [1, 1, -1]), b"x")
+        return journal.write([PageFrame(1, [("pages", 1, b"x", None)])])
+
+    holder = sqlite3.connect(path)
+    try:
+        holder.execute("BEGIN IMMEDIATE")
+        with ThreadPoolExecutor(1) as workers:
+            pending = workers.submit(write)
+            try:
+                with pytest.raises(TimeoutError):
+                    pending.result(timeout=0.1)
+            finally:
+                holder.commit()
+            assert pending.result(timeout=2) == 1
+    finally:
+        holder.close()
+    assert store.read("pages", 1) == [(1, b"x")]

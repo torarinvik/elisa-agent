@@ -61,8 +61,8 @@ class PageJournal:
     rolls back, including the clock, expiry and byte charges. Calls require
     the native extension. Keep the provisioned file at this path.
 
-    CPython holds its interpreter lock during the native call. Serialize
-    writers within the interpreter. Independent processes use SQLite's lock.
+    The binding releases the GIL while SQLite serializes writers. Keep
+    inputs to `write_encoded` unchanged until it returns.
     """
 
     def __init__(self, path: str | Path) -> None:
