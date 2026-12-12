@@ -251,6 +251,30 @@ def test_unique_source_remains_sufficient_until_another_can_map() -> None:
     assert planner.solve([4], fuel=3).result(0, goal) == _reference_min(modules, root, goal, 4, 3)
 
 
+def test_first_given_priority_certifies_hits_only() -> None:
+    root = ("seq[a]",)
+    goal = "seq[c]"
+    modules: list[Module] = [
+        Declaration(Manifest("unwrap", "1", Contract(("box[?x]",), "?x"))),
+        Declaration(Manifest("first", "1", Contract(("a",), "b"))),
+        Declaration(Manifest("second", "1", Contract(("b",), "c"))),
+    ]
+    expected = _shallow(ProducerIndex(modules), len(modules), root, goal, 4)
+    assert expected is not None
+    probe = GroundPlanner(modules, root, goals=(goal,), specialization_fuel=4, _probe=True)
+    assert probe._priority_probe and probe.shallow(goal, fuel=4) == expected
+    with pytest.raises(UnsupportedContract):
+        GroundPlanner(modules, root, goals=(goal,), specialization_fuel=4)
+
+    # Only a later source succeeds. A miss in the first body at full
+    # fuel must still try the other candidate.
+    modules[1] = Declaration(Manifest("other", "1", Contract(("seq[a]",), "seq[b]")))
+    later = _shallow(ProducerIndex(modules), len(modules), root, goal, 3)
+    assert later is not None
+    with pytest.warns(RuntimeWarning, match="Python search"):
+        assert plan(modules, root, goal, 3) == later
+
+
 def test_coverage_batch_matches_independent_nested_searches() -> None:
     from nca.planner.specialize import CoverageBatch
 

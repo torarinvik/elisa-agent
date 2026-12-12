@@ -44,6 +44,7 @@ class FirstMap:
 
     depth: int
     source: TypeId
+    priority_probe: bool
 
 
 def _check_sources(contracts: Sequence[Contract], available: Sequence[TypeId],
@@ -214,7 +215,8 @@ def specialize(kernel: ModuleType, modules: Sequence[Module],
                     used = kernel.forward(fuel, queries, identifiers, *columns, head, not free)
                     if used["source"] >= 0:
                         start = used["source"]
-                        return FirstMap(used["map_depth"], _decode(catalog, pool, start + 1, pool[start]))
+                        source = _decode(catalog, pool, start + 1, pool[start])
+                        return FirstMap(used["map_depth"], source, used["priority_probe"])
                 else:
                     used = kernel.install(*columns)
             else:

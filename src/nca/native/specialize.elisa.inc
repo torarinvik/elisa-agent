@@ -8,6 +8,7 @@ struct MapLayer:
     depth: i64
     source: i64
     unique: bool
+    given: bool
 
 # A zero reached depth certifies absence. The single-source graph
 # suffices only through single_depth, even on a positive query.
@@ -32,6 +33,7 @@ struct InstalledGraph:
     terms: i64
     records: i64
     map_depth: i64
+    priority_probe: bool = false
     source: i64
 
 module Specialize:
@@ -196,7 +198,7 @@ module Specialize:
             raise PlanningError.InvalidGraph if fuel < 0 or (ends[ends.len - 1] if ends.len > 0 else 0) != program.len.i64()
             raise PlanningError.InvalidGraph if source_head < -1 or source_head >= arities.len.i64()
             initial: i64 = try seed(available, arities, pool)
-            for layer in 0..<fuel |state: mutable Specialization = Specialization{terms: initial, records: 0}, pool, records| -> (state, MapLayer{depth: 0, source: -1, unique: false}):
+            for layer in 0..<fuel |state: mutable Specialization = Specialization{terms: initial, records: 0}, pool, records| -> (state, MapLayer{depth: 0, source: -1, unique: false, given: false}):
                 boundary: i64 = 0 if layer == 0 else state.terms
                 state <- try enumerate_inputs(arities, program, ends, ends[0:0], boundary, state.terms, pool, records)
                 # A map needs its source one layer earlier. Inspect only
@@ -208,7 +210,7 @@ module Specialize:
                                 single <- false if found >= 0
                                 found <- offset
                             offset <- pool[offset]
-                    return (state, MapLayer{depth: layer + 2, source: source, unique: unique}) if source >= 0
+                    return (state, MapLayer{depth: layer + 2, source: source, unique: unique, given: source < initial}) if source >= 0
                 break if state.terms == boundary
 
     public:
@@ -451,7 +453,17 @@ module Specialize:
                                     result.single_depth if result.single_depth > layer.depth else layer.depth
                         if bound > 0:
                             raise PlanningError.RequiresScope if not simple
-                            return InstalledGraph{vertices: 0, rules: 0, ports: 0, terms: reached.terms, records: 0, map_depth: bound, source: layer.source}
+                            # At the next depth ordinary rules and the first
+                            # given source still take precedence over every
+                            # new root map. Its body must remain complete.
+                            priority: bool = |inputs, records|
+                                if layer.given and bound < fuel:
+                                    term: SplitView[i64] = pool.split_at(pool[layer.source].usize())
+                                    _, nested = try scan(arities, program, ends, term.left[layer.source + 2:term.left.len], bound, inputs, records, source_head)
+                                    nested.source < 0
+                                else:
+                                    false
+                            return InstalledGraph{vertices: 0, rules: 0, ports: 0, terms: reached.terms, records: 0, map_depth: bound, source: layer.source, priority_probe: priority}
                         else:
                             Specialization{terms: try seed(available, arities, pool), records: 0}
                     else:

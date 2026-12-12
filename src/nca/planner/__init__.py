@@ -507,8 +507,9 @@ def plan(
             depth = planner._depth_limit if planner._depth_limit is not None else fuel
             route = planner.shallow(goal, fuel=depth)
             # A shallower success is final. A miss must keep the full request.
-            if route is None and depth < fuel:
-                raise UnsupportedContract(f"map source needs additional scopes beyond depth {depth}")
+            if route is None and (depth < fuel or planner._priority_probe):
+                complete = depth - int(planner._priority_probe)
+                raise UnsupportedContract(f"map source needs additional scopes beyond depth {complete}")
             return route
         except (UnsupportedContract, MemoryError) as error:
             warnings.warn(f"plan is using Python search ({error}). "

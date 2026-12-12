@@ -102,6 +102,7 @@ class GroundPlanner:
             raise ValueError("required position outside available inputs")
         if not 0 <= max_expansion_bytes <= sys.maxsize:
             raise ValueError("invalid expansion budget")
+        self._priority_probe = False
         self._depth_limit: int | None = None
         source: TypeId | None = None
         if any(m.manifest.contract.variables for m in modules):
@@ -118,7 +119,9 @@ class GroundPlanner:
                     raise UnsupportedContract("map source needs scopes beyond output-determined "
                                               f"depth {instances.depth}")
                 source = instances.source
-                instances = specialize(kernel, modules, root, goals, instances.depth,
+                self._priority_probe = _probe and instances.priority_probe
+                self._depth_limit += int(self._priority_probe)
+                instances = specialize(kernel, modules, root, goals, self._depth_limit,
                                        max_specialization_bytes, _source=source)
                 if not isinstance(instances, list):
                     raise RuntimeError("expected output-directed instances")
