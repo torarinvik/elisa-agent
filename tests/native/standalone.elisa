@@ -43,9 +43,12 @@ def stream_episode() -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast
                     result.spent
                 error failure:
                     return 2
-        return 1 if spent != (1 if index < 2 else 0)
-        return 3 if state[1] != 1 or carry[0] != (1 if index == 0 else 3)
-        return 4 if state[0] != counts[0] or state[0] != (1 if index == 0 else 2)
+        if spent != (1 if index < 2 else 0):
+            return 1
+        elif state[1] != 1 or carry[0] != (1 if index == 0 else 3):
+            return 3
+        elif state[0] != counts[0] or state[0] != (1 if index == 0 else 2):
+            return 4
 
 
 def main() -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
