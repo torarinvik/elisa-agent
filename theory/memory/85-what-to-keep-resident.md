@@ -27,6 +27,12 @@ left, and the lesson says so. No judgement and no payment enter. A rule fitted t
 for an entry, the wait until its next read, and the memory moves out the entry foretold to wait longest. A rule
 that puts the entries in the order of their true waits moves out what 85.1 says.
 
+For one entry, the first touch opens an interval. A later read closes one interval and opens the next.
+A rewrite replaces the open interval without reporting a read. Thus a nonempty log for that entry yields
+one row per read after the first touch and one final censored row, at most the number of touches.
+An untouched entry yields no rows. Summing over entries gives the same bound for the whole log.
+For an interval starting at $s$ with next read at $r$ beyond the log boundary $T$, $T-s\le r-s$.
+
 The fixed rule this is compared with moves out the entry read longest ago. It is the rule that foretells, for
 every entry, a wait equal to the time since its last read.
 

@@ -128,7 +128,7 @@ def main() -> int:
     causal_entries = ("learn_structures", "observe_structures", "structure_telling",
                       "enumerate_structures", "compile_structures")
     branching_entries = ("plan", "stochastic_decide", "stochastic_plan")
-    parser.add_argument("--entry", choices=(*causal_entries, *branching_entries, "simulate", "inverse", "inverse_paths", "infer_goals", "meaningful_choice", "solve", "pareto", "join", "install", "scoped",
+    parser.add_argument("--entry", choices=(*causal_entries, *branching_entries, "replay", "lessons", "simulate", "inverse", "inverse_paths", "infer_goals", "meaningful_choice", "solve", "pareto", "join", "install", "scoped",
                                             "ordered_solve", "ordered_pareto", "populate", "write", "write_encoded", "advance_encoded", "read_into", "read_cached_into", "read_working_into",
                                             "witnesses", "ordered_witnesses", "stable", "shallow", "prefixes", "depths", "extract", "risk_prices", "route_bounds"),
                         action="append", help="native operation (repeat for multiple operations)")
@@ -136,10 +136,11 @@ def main() -> int:
     parser.add_argument("--calls-per-batch", type=int, default=1)
     parser.add_argument("--samples", type=int, default=5)
     args = parser.parse_args()
-    if args.entry and args.kernel in ("episodes", "forecasting", "horizon", "residency"):
+    if args.entry and args.kernel in ("episodes", "forecasting", "horizon"):
         parser.error("the selected kernel has one timed entry")
     if any((entry in causal_entries) != (args.kernel == "causal")
            or (entry in branching_entries) != (args.kernel == "branching")
+           or (entry in ("replay", "lessons")) != (args.kernel == "residency")
            or (entry == "simulate") != (args.kernel == "adaptive")
            or (entry in ("write", "write_encoded", "advance_encoded", "read_into", "read_cached_into", "read_working_into")) != (args.kernel == "page_journal")
            for entry in args.entry or ()):

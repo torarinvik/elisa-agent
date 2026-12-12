@@ -1,6 +1,18 @@
 include "../../src/nca/native/residency.elisa.inc"
 
+def check_lessons() -> bool can[Memory.Allocate, Abort.Panic]:
+    written: i64[2] = [1, 2]
+    steps: i64[4] = [1, 2, 4, 7]
+    tokens: i64[4] = [-1, 1, 0, 0]
+    output: mutable i64[36] = []
+    catch Hindsight::lessons(written[0:2], steps[0:4], tokens[0:4], 10, output[0:36]):
+        count:
+            count == 4 and output[7] == 3 and output[8] == 1 and output[20] == 7 and output[21] == 4 and output[26] == 0 and output[34] == 8
+        error failure:
+            false
+
 def main() -> i32 can[Memory.Allocate, Abort.Panic]:
+    return 3 if not check_lessons()
     sizes: i64[3] = [0, 2, 4]
     trace: i64[8] = [0, 0, -2, 1, -3, 1, 0, 2]
     budgets: i64[4] = [0, 2, 4, 6]

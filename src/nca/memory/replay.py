@@ -61,3 +61,25 @@ class ResidencyReplay:
         misses = array("q", [0]) * len(self._budgets)
         reads: int = self._kernel.replay(self._sizes, trace, self._budgets, misses)
         return ResidencyReport(reads, tuple(misses[index] for index in self._positions))
+
+
+def hindsight_into(written: array[int] | memoryview, steps: array[int] | memoryview,
+                   trace: array[int] | memoryview, end: int, output: array[int] | memoryview) -> int:
+    """Write native paging lessons and return the number of populated rows.
+
+    All buffers use contiguous signed 64-bit integers. Each page code indexes
+    its writing step in written. Trace codes follow ResidencyReplay.run_encoded.
+    Supply one nondecreasing step per access through end. Writing and access
+    steps must be nonnegative, with no access before its page was written.
+
+    Reserve nine output cells per access in disjoint storage. Each row holds
+    the writing step, prior read count, four latest read steps (newest first,
+    zero padded), start of the wait, duration and a known flag. Completed
+    intervals appear in read order. Final censored intervals follow in order
+    of first access. Keep buffers exclusive to this call.
+    """
+    kernel = native.load("residency")
+    if kernel is None:
+        raise ImportError("packed hindsight requires the native Elisa extension")
+    count: int = kernel.lessons(written, steps, trace, end, output)
+    return count

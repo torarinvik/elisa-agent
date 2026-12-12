@@ -99,4 +99,33 @@ theorem bounded_resident_oversized (bytes entries size : Nat) (older : List Nat)
     (tooLarge : bytes < size) : boundedResident bytes entries (size :: older) = [] := by
   simp [boundedResident, residentPrefix, Nat.not_le.mpr tooLarge]
 
+/-- For a single page, true means a write and false means a read.
+The last open interval yields one censored observation at the log boundary. -/
+def waitRows (openInterval : Bool) : List Bool → Nat
+  | [] => if openInterval then 1 else 0
+  | write :: rest =>
+      (if openInterval && !write then 1 else 0) + waitRows true rest
+
+/-- Starting from a known touch, each subsequent read closes one interval.
+Rewrites reset its start without manufacturing a read. -/
+theorem waitRows_open (events : List Bool) :
+    waitRows true events = events.count false + 1 := by
+  induction events with
+  | nil => simp [waitRows]
+  | cons write rest ih =>
+    cases write <;> simp [waitRows, ih]
+    omega
+
+/-- From a cold start, a log has room for every emitted row, including
+the last censored one, with one reserved row per access. -/
+theorem waitRows_bound (events : List Bool) : waitRows false events ≤ events.length := by
+  cases events with
+  | nil => simp [waitRows]
+  | cons write rest =>
+    simp [waitRows, waitRows_open, List.count_le_length]
+
+theorem censored_wait_bound {since logEnd nextRead : Nat}
+    (censored : logEnd ≤ nextRead) : logEnd - since ≤ nextRead - since :=
+  Nat.sub_le_sub_right censored since
+
 end NCA

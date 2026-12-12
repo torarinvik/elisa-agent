@@ -76,3 +76,30 @@ def labeled() -> Callable[[], int]:
 def encoded() -> Callable[[], int]:
     """Run directly on trace buffers recorded by the caller."""
     return _workload(encoded=True)
+
+
+def lessons() -> Callable[[], int]:
+    """Extract waits and prior-use histories from the same paging trace."""
+    from nca.memory import hindsight, hindsight_into
+
+    sizes, _, accesses, trace = fixture()
+    written = array("q", (key[1] for key in sizes))
+    steps = array("q", (access.step for access in accesses))
+    end = steps[-1] + 1
+    output = array("q", [0]) * (9 * len(trace))
+    expected = array("q")
+    for lesson in hindsight(accesses, end):
+        use = lesson.use
+        expected.extend((use.written, use.reads, *use.last, *([0] * (4 - len(use.last))),
+                         lesson.since, lesson.wait, int(lesson.known)))
+    count = len(expected) // 9
+
+    def run() -> int:
+        if hindsight_into(written, steps, trace, end, output) != count:
+            raise RuntimeError("unexpected paging lesson count")
+        return len(trace)
+
+    run()
+    if output[:len(expected)] != expected:
+        raise RuntimeError("packed paging lessons disagree with the access log")
+    return run

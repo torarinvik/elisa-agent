@@ -4,6 +4,7 @@ error ResidencyError:
     InvalidPage
     InvalidOutput
     TraceTooLong
+    InvalidTime
 
 module Residency:
     private:
@@ -82,3 +83,63 @@ module Residency:
                     total += stops[index + 1]
                     misses[index] <- total
             reads
+
+# The four latest reads are newest first. A count of zero means the
+# written address is the last touch. Unused history cells are zero.
+module Hindsight:
+    private:
+        struct History:
+            reads: i64
+            last: i64
+            second: i64
+            third: i64
+            fourth: i64
+
+        def empty() -> History:
+            History{reads: 0, last: 0, second: 0, third: 0, fourth: 0}
+
+        def observed(history: History, step: i64) -> History:
+            History{reads: history.reads + 1, last: step, second: history.last, third: history.second, fourth: history.third}
+
+        def record(output: mutable view[i64], row: i64, written: i64, history: History, stop: i64, known: bool) -> void can[Abort.Panic]:
+            requires row >= 0 and row < output.len.i64() / 9
+            first: i64 = row * 9
+            output[first] <- written
+            output[first + 1] <- history.reads
+            output[first + 2] <- history.last
+            output[first + 3] <- history.second
+            output[first + 4] <- history.third
+            output[first + 5] <- history.fourth
+            output[first + 6] <- written if history.reads == 0 else history.last
+            output[first + 7] <- stop - output[first + 6]
+            output[first + 8] <- 1 if known else 0
+
+        def validate(written: view[i64], steps: view[i64], trace: view[i64], end: i64, output_size: usize) -> void error[ResidencyError] can[Abort.Panic]:
+            raise ResidencyError.InvalidOutput if output_size / 9 < trace.len
+            raise ResidencyError.InvalidTime if steps.len != trace.len or end < 0
+            for index, token in trace.enumerate():
+                page: i64 = token if token >= 0 else -(token + 1)
+                raise ResidencyError.InvalidPage if page >= written.len
+                raise ResidencyError.InvalidTime if index > 0 and steps[index] < steps[index - 1]
+                raise ResidencyError.InvalidTime if steps[index] > end or written[page] < 0 or written[page] > steps[index]
+
+    public:
+        # Trace codes match Residency::replay. Disjoint output has room for
+        # one row per touch. An initial read or a write starts an interval,
+        # each later read closes one, and a rewrite replaces an open interval.
+        def lessons(written: view[i64], steps: view[i64], trace: view[i64], end: i64, output: mutable view[i64]) -> i64 error[ResidencyError] can[Abort.Panic, Memory.Allocate]:
+            try validate(written, steps, trace, end, output.len)
+            histories, order, completed =
+                for index, token in trace.enumerate() |histories: mutable darray[History] = [empty() for _ in written], seen: mutable darray[bool] = [false for _ in written], order: mutable darray[i64] = [], completed: mutable i64 = 0, output| -> (histories, order, completed):
+                    page: i64 = token if token >= 0 else -(token + 1)
+                    histories[page] <- |seen, order, completed, output|
+                        if not seen[page]:
+                            seen[page] <- true
+                            order.push(page)
+                        elif token >= 0:
+                            record(output, completed, written[page], histories[page], steps[index], true)
+                            completed += 1
+                        empty() if token < 0 else observed(histories[page], steps[index])
+            for page in order |row: mutable i64 = completed, output| -> row:
+                record(output, row, written[page], histories[page], end, false)
+                row += 1

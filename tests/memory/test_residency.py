@@ -95,3 +95,41 @@ def test_replay_requires_native_engine(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("NCA_NATIVE", "0")
     with pytest.raises(ImportError, match="residency"):
         ResidencyReplay({}, ())
+
+
+def test_packed_hindsight_matches_log_with_rewrites_and_first_reads(residency: ModuleType) -> None:
+    from nca.memory import hindsight, hindsight_into
+
+    keys = [("a", 0), ("b", 0), ("c", 1), ("unused", 9)]
+    written = array("q", (address for _, address in keys))
+    rng = Random(937)
+    for length in (0, 1, 5, 20, 500):
+        steps = array("q", (1 + index // 4 for index in range(length)))
+        trace = array("q", (rng.choice((0, 1, 2, 1, 0, ~0, ~2)) for _ in steps))
+        log = [Access(step, *keys[token if token >= 0 else ~token], None, False, token < 0)
+               for step, token in zip(steps, trace)]
+        end = length + 2
+        expected = list(hindsight(log, end))
+        output = array("q", [-1]) * (9 * length)
+        count = hindsight_into(written, steps, trace, end, output)
+        assert count == len(expected)
+        for index, lesson in enumerate(expected):
+            row = output[9 * index:9 * (index + 1)]
+            use = lesson.use
+            assert list(row) == [use.written, use.reads, *use.last, *([0] * (4 - len(use.last))),
+                                 lesson.since, lesson.wait, int(lesson.known)]
+        assert all(value == -1 for value in output[9 * count:])
+
+
+@pytest.mark.parametrize(("times", "codes", "end", "capacity"), [
+    ([0, 1], [0, 1], 2, 18), ([0, 1], [0, -(2**63)], 2, 18), ([1, 0], [0, 0], 2, 18),
+    ([0, 1], [0, 0], 0, 18), ([0], [0, 0], 2, 18), ([0, 1], [0, 0], 2, 17),
+])
+def test_hindsight_rejects_invalid_trace_before_writing(
+        residency: ModuleType, times: list[int], codes: list[int], end: int, capacity: int) -> None:
+    from nca.memory import hindsight_into
+
+    output = array("q", [-1]) * capacity
+    with pytest.raises(residency.ResidencyError):
+        hindsight_into(array("q", [0]), array("q", times), array("q", codes), end, output)
+    assert output == array("q", [-1]) * capacity

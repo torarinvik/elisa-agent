@@ -1127,6 +1127,15 @@ six byte budgets against explicit eviction simulations.
 Python `Access` objects on each call. The packed trace passes the CPU gate.
 The per-call labeled conversion exceeds the allowance.
 
+`residency:lessons --kernel residency --entry lessons` checks
+`memory.hindsight_into` against the iterable log on the same trace.
+`Hindsight::lessons` validates the packed codes and timestamps before
+writing to disjoint caller storage. Reserve nine signed 64-bit cells per
+touch for the writing step, read count, four newest read times, interval
+start, wait and observed flag. Use only the returned row count. The gate
+covers packed lesson extraction, excluding labeled input conversion and
+policy training.
+
 `page_journal:encoded --kernel page_journal --entry write_encoded`
 advances three durable channels with a fixed retention window in batches of
 256 clock steps. `page_journal:labeled --kernel page_journal --entry write`
@@ -1833,7 +1842,7 @@ strict floating-point compilation for conservative numeric bounds.
 | `polynomial.elisa` | `learning.projections`: supplied polynomial feature evaluation |
 | `prototypes.elisa` | `learning.projections`: certified nearest-prototype selection |
 | `records.elisa` | `learning.features`, `learning.categorical`: record lookup and empirical category scores |
-| `residency.elisa` | `memory.ResidencyReplay`: one-pass miss counts across byte budgets |
+| `residency.elisa` | `memory.ResidencyReplay`: one-pass miss counts across byte budgets. `memory.hindsight_into` extracts observed and censored waits. |
 | `page_journal.elisa` | `memory.PageJournal`: atomic durable frames, snapshot range reads and bounded point residency through the system SQLite library |
 | `adaptive.elisa` | `planner.horizon.AdaptivePlanner`: horizon selection, contingent search, audits and closed-loop simulation |
 | `horizon.elisa` | `planner.horizon.HorizonBatch`: persistent depth selection and audit updates |
@@ -1960,6 +1969,7 @@ with the commands above.
 | §64.10 snapshot range reads | `NCA.readPageRange_spec`, `NCA.readPageRange_order` (`Execution/Paged.lean`) | `PageJournal::read_into` reads inclusive ranges against one SQLite snapshot, excluding expert records. Lean proves the abstract selection and order properties. The store differential and standalone tests check the concrete reader, including output-capacity failure and visibility of committed data. |
 | §64.10 working snapshot reads | `NCA.visiblePage_age`, `NCA.workingPage_pending`, `NCA.workingPage_other` (`Execution/Paged.lean`) | Lean relates the cutoff to age and confines pending overrides to the current step. Journal tests compare `PageJournal::read_working_into` with individual working-memory reads. |
 | §64.10 consecutive working-memory steps | `NCA.consecutiveCharges_clock` (`Execution/Paged.lean`) | Each admitted step advances the abstract clock once. Differential tests compare live batched and individual commits, including empty steps, pins, retention, keys and late failures. |
+| §85.2 lesson extraction | `NCA.waitRows_open`, `NCA.waitRows_bound`, `NCA.censored_wait_bound` (`Memory/Keeping.lean`) | Lean bounds the abstract per-page row count and censored wait. Differential and standalone residency tests check the concrete history, ordering and buffer writes. |
 | §85.2 point-read residency | `NCA.bounded_resident_entries`, `NCA.bounded_resident_bytes`, `NCA.bounded_resident_oversized` (`Memory/Keeping.lean`) | Lean bounds the abstract recency prefix. The native journal's directory and snapshot behavior are checked by the reference LRU and standalone tests. |
 | §85 what to keep resident | `NCA.first_miss_without`, `NCA.later_used_misses_later` (`Memory/Keeping.lean`) | `memory/keeping.py`; `tests/memory/test_keeping.py` checks that no rule changes a read, that the fixed rule is least recently used, that a guarded rule is followed only where it misses less, groups, and the lessons of a log. Fitted rules live in packages. |
 | §86 when to change and when to add | `NCA.permission_le_need`, `NCA.need_after`, `NCA.need_passes`, `NCA.permission_stays_below` (`Reliability/Need.lean`) | `retention/plasticity.py`, `retention/reasons.py`; `tests/retention/test_plasticity.py`, `tests/retention/test_reasons.py` and `test_an_expert_installed_is_given_its_place`. Making an expert, judging what is familiar and trying other experts are the host's. |
