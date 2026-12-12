@@ -1127,6 +1127,11 @@ each call.
 
 `residency:encoded --kernel residency` checks a packed paging trace at
 six byte budgets against explicit eviction simulations.
+`residency:bounded --kernel residency` uses the same trace and adds a
+256-entry cap across budgets. `ResidencyReplay` uses reversed last-touch
+positions to sum the inclusive recency prefix. When the optional
+`resident_entries` limit can bind, a second tree counts distinct pages
+in that prefix, including pages of size zero.
 `residency:labeled --kernel residency` additionally translates the
 Python `Access` objects on each call. The packed trace passes the CPU gate.
 The per-call labeled conversion exceeds the allowance.
@@ -1887,8 +1892,12 @@ and decoded reads still use the Python store.
 channel index and step in the same registration order. It reads at the
 working clock, includes pending values and checks durable pins in the
 same snapshot. Visible pages use the range reader's output format.
-The snapshot cache uses the remaining byte budget and a caller-supplied
-entry limit. The receipt counts pending reads and cache hits together.
+The snapshot cache shares the remaining byte and entry budgets with
+the interactive cache. The per-call entry limit may restrict it further.
+Set `WorkingMemory(..., resident_entries=n)` to bound the number of
+cached pages even with empty encodings. By default only configured byte
+limits apply. Neither cap covers pending writes, policy metadata or
+temporary buffers used to materialize bulk reads. The receipt counts pending reads and cache hits together.
 These reads keep their own statistics and bypass interactive policy training.
 
 Numerical bounds rely on compiler, ABI and IEEE behavior stated in the relevant
@@ -1975,7 +1984,7 @@ with the commands above.
 | §64.10 consecutive working-memory steps | `NCA.consecutiveCharges_clock` (`Execution/Paged.lean`) | Each admitted step advances the abstract clock once. Differential tests compare live batched and individual commits, including empty steps, pins, retention, keys and late failures. |
 | §85.2 lesson extraction | `NCA.waitRows_open`, `NCA.waitRows_bound`, `NCA.censored_wait_bound` (`Memory/Keeping.lean`) | Lean bounds the abstract per-page row count and censored wait. Differential and standalone residency tests check the concrete history, ordering and buffer writes. |
 | §85.2 wait sampling | `NCA.wait_ticket_count`, `NCA.wait_ticket_elapsed`, `NCA.wait_ticket_mass` (`Memory/Keeping.lean`) | Under uniform draws the flattened and two-stage samplers give the same probability to each position. The proofs do not establish generator quality. The independent policy package checks sampled training updates against expanded intervals. |
-| §85.2 point-read residency | `NCA.bounded_resident_entries`, `NCA.bounded_resident_bytes`, `NCA.bounded_resident_oversized` (`Memory/Keeping.lean`) | Lean bounds the abstract recency prefix. The native journal's directory and snapshot behavior are checked by the reference LRU and standalone tests. |
+| §85.2 point-read residency | `NCA.bounded_resident_iff`, `NCA.bounded_resident_entries`, `NCA.bounded_resident_bytes`, `NCA.bounded_resident_oversized` (`Memory/Keeping.lean`) | Lean bounds the abstract recency prefix. The native journal's directory and snapshot behavior are checked by the reference LRU and standalone tests. |
 | §85 what to keep resident | `NCA.first_miss_without`, `NCA.later_used_misses_later` (`Memory/Keeping.lean`) | `memory/keeping.py`; `tests/memory/test_keeping.py` checks that no rule changes a read, that the fixed rule is least recently used, that a guarded rule is followed only where it misses less, groups, and the lessons of a log. Fitted rules live in packages. |
 | §86 when to change and when to add | `NCA.permission_le_need`, `NCA.need_after`, `NCA.need_passes`, `NCA.permission_stays_below` (`Reliability/Need.lean`) | `retention/plasticity.py`, `retention/reasons.py`; `tests/retention/test_plasticity.py`, `tests/retention/test_reasons.py` and `test_an_expert_installed_is_given_its_place`. Making an expert, judging what is familiar and trying other experts are the host's. |
 | §87 what to explore and practise | `NCA.shown_never_lowers`, `NCA.given_up_bounded`, `NCA.allowance_recovers`, `NCA.returns_few`, `NCA.refuted_stays`, `NCA.out_of_turn_costs` (`Reliability/Exploring.lean`) | `exploring/`: `Weighing` orders offers by one worth within a risk limit, `Exploring` pays gaps from an allowance and trusts signals by what they found, `Practice` follows progress and returns to what was set aside, `Hypotheses` keeps what was shown apart from what was proposed in a store channel, `Wondering` is a concept that answers from them or has the kernel make a test; `choosing.Chooser(exploring=)` asks one expert out of its turn within the allowance and credits it in `judge`; `tests/exploring/test_exploring.py`, and the two out-of-turn tests in `tests/runtime/test_choosing.py`. The estimates of usefulness, knowledge, cost and risk, the signals, the scores and the maker of hypotheses are the host's. |

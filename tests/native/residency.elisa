@@ -11,8 +11,20 @@ def check_lessons() -> bool can[Memory.Allocate, Abort.Panic]:
         error failure:
             false
 
+def check_entry_limit() -> bool can[Memory.Allocate, Abort.Panic]:
+    sizes: i64[2] = []
+    trace: i64[4] = [0, 1, 0, 0]
+    budgets: i64[1] = []
+    misses: mutable i64[1] = []
+    catch Residency::replay(sizes[0:2], trace[0:4], budgets[0:1], misses[0:1], 1):
+        reads:
+            reads == 4 and misses[0] == 3
+        error failure:
+            false
+
 def main() -> i32 can[Memory.Allocate, Abort.Panic]:
     return 3 if not check_lessons()
+    return 4 if not check_entry_limit()
     sizes: i64[3] = [0, 2, 4]
     trace: i64[8] = [0, 0, -2, 1, -3, 1, 0, 2]
     budgets: i64[4] = [0, 2, 4, 6]

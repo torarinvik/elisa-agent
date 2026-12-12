@@ -19,7 +19,9 @@ def residency() -> ModuleType:
     return kernel
 
 
-def test_replay_matches_durable_working_memory(residency: ModuleType, tmp_path: Path) -> None:
+@pytest.mark.parametrize("entries", [None, 0, 1, 9, 64])
+def test_replay_matches_durable_working_memory(
+        residency: ModuleType, tmp_path: Path, entries: int | None) -> None:
     rng = Random(903)
     channels = {"left": None, "right": None}
 
@@ -37,7 +39,7 @@ def test_replay_matches_durable_working_memory(residency: ModuleType, tmp_path: 
         store = Store(tmp_path / f"{index}.sqlite", capacity_bytes=100_000)
         try:
             memory = WorkingMemory(channels, store=store, codecs=dict.fromkeys(channels, codec),
-                                   resident_bytes=budget, log=300)
+                                   resident_bytes=budget, resident_entries=entries, log=300)
             for step, batch in enumerate(reads):
                 for channel in channels:
                     memory.write(channel, bytes(sizes[channel, step]))
@@ -49,7 +51,7 @@ def test_replay_matches_durable_working_memory(residency: ModuleType, tmp_path: 
             trace = tuple(memory.accesses)
         finally:
             store.close()
-    replay = ResidencyReplay(sizes, budgets)
+    replay = ResidencyReplay(sizes, budgets, resident_entries=entries)
     assert replay.run(trace) == ResidencyReport(224, tuple(actual))
 
 

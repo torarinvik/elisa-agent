@@ -1,7 +1,7 @@
 include "./residency.elisa.inc"
 
-def replay(sizes: view[i64], trace: view[i64], budgets: view[i64], misses: mutable view[i64]) -> i64 error[ResidencyError] can[Memory.Allocate, Abort.Panic]:
-    try Residency::replay(sizes, trace, budgets, misses)
+def replay(sizes: view[i64], trace: view[i64], budgets: view[i64], misses: mutable view[i64], entries: i64 = 9223372036854775807) -> i64 error[ResidencyError] can[Memory.Allocate, Abort.Panic]:
+    try Residency::replay(sizes, trace, budgets, misses, entries)
 
 @python_release_gil
 def lessons(written: view[i64], steps: view[i64], trace: view[i64], end: i64, output: mutable view[i64]) -> i64 error[ResidencyError] can[Memory.Allocate, Abort.Panic]:

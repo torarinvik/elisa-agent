@@ -8,7 +8,7 @@ error ResidencyError:
 
 module Residency:
     private:
-        def prefix_bytes(tree: view[i64], end: i64) -> i64 can[Abort.Panic]:
+        def prefix_sum(tree: view[i64], end: i64) -> i64 can[Abort.Panic]:
             requires end >= 0 and end < tree.len
             while index > 0 |index: mutable i64 = end, bytes: mutable i64 = 0| -> bytes:
                 bytes += tree[index]
@@ -20,6 +20,12 @@ module Residency:
             while index < tree.len |tree, index: mutable i64 = start|:
                 tree[index] <- tree[index] + change
                 index += index & (-index)
+
+        def relocate(tree: mutable view[i64], before: i64, position: i64, amount: i64) -> void can[Abort.Panic]:
+            requires before >= 0 and before < tree.len and position > 0 and position < tree.len
+            if before > 0:
+                add(tree, before, -amount)
+            add(tree, position, amount)
 
         def smaller(budgets: view[i64], bytes: i64) -> i64 can[Abort.Panic]:
             first, _ =
@@ -43,38 +49,35 @@ module Residency:
     public:
         # Inputs and output occupy disjoint storage. Each read is its page
         # index. A write is the bitwise complement of that index.
-        def replay(sizes: view[i64], trace: view[i64], budgets: view[i64], misses: mutable view[i64]) -> i64 error[ResidencyError] can[Memory.Allocate, Abort.Panic]:
+        def replay(sizes: view[i64], trace: view[i64], budgets: view[i64], misses: mutable view[i64], entries: i64 = 9223372036854775807) -> i64 error[ResidencyError] can[Memory.Allocate, Abort.Panic]:
             try validate(sizes, budgets, misses.len.i64())
             # Each working array uses signed 64-bit byte offsets and a sentinel slot.
             raise ResidencyError.TraceTooLong if trace.len >= 1152921504606846975
             raise ResidencyError.InvalidBudget if budgets.len >= 1152921504606846975
+            raise ResidencyError.InvalidBudget if entries < 0
             stops, reads =
-                # The tree stores each seen page's bytes at its last access.
-                # Subtracting the prefix strictly before that access measures
-                # the recency prefix, through the page itself.
-                for index, token in trace.enumerate() |tree: mutable darray[i64] = [0 for _ in 0..<(trace.len.i64() + 1)], last: mutable darray[i64] = [0 for _ in sizes], bytes: mutable i64 = 0, stops: mutable darray[i64] = [0 for _ in 0..<(budgets.len.i64() + 1)], reads: mutable i64 = 0| -> (stops, reads):
+                # Reverse positions make the most recent touches a prefix.
+                # Only track ranks when the entry limit can bind.
+                slots: i64 = trace.len.i64() + 1
+                ranks: i64 = slots if entries < sizes.len else 0
+                for index, token in trace.enumerate() |tree: mutable darray[i64] = [0 for _ in 0..<slots], counts: mutable darray[i64] = [0 for _ in 0..<ranks], last: mutable darray[i64] = [0 for _ in sizes], stops: mutable darray[i64] = [0 for _ in 0..<(budgets.len.i64() + 1)], reads: mutable i64 = 0| -> (stops, reads):
                     page: i64 = token if token >= 0 else -(token + 1)
                     raise ResidencyError.InvalidPage if page >= sizes.len
-                    last[page] <- |tree, bytes, stops, reads|
-                        position: i64 = index.i64() + 1
-                        _ = |tree, bytes, stops, reads|
-                            size: i64 = sizes[page]
-                            bytes <- |tree, stops, reads|
-                                before: i64 = last[page]
-                                if token >= 0:
-                                    reads += 1
-                                    end: i64 =
-                                        if before == 0:
-                                            budgets.len.i64()
-                                        else:
-                                            smaller(budgets, bytes - prefix_bytes(tree[0:tree.count], before - 1))
-                                    stops[end] <- stops[end] + 1
-                                if before > 0:
-                                    add(tree[0:tree.count], before, -size)
-                                    bytes
-                                else:
-                                    bytes + size
-                            add(tree[0:tree.count], position, size)
+                    last[page] <- |tree, counts, stops, reads|
+                        position: i64 = trace.len.i64() - index.i64()
+                        _ = |tree, counts, stops, reads|
+                            before: i64 = last[page]
+                            if token >= 0:
+                                reads += 1
+                                end: i64 =
+                                    if before == 0 or (ranks > 0 and prefix_sum(counts[0:counts.count], before) > entries):
+                                        budgets.len.i64()
+                                    else:
+                                        smaller(budgets, prefix_sum(tree[0:tree.count], before))
+                                stops[end] <- stops[end] + 1
+                            if ranks > 0:
+                                relocate(counts[0:counts.count], before, position, 1)
+                            relocate(tree[0:tree.count], before, position, sizes[page])
                         position
             # A read with stop j missed at every budget strictly below j.
             _ =

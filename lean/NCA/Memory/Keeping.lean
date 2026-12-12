@@ -75,6 +75,13 @@ theorem resident_prefix_iff (sizes : List Nat) (rank budget : Nat) (valid : rank
 def boundedResident (bytes entries : Nat) (sizes : List Nat) : List Nat :=
   (residentPrefix bytes sizes).take entries
 
+/-- A replay hit has to fit both the rank and the inclusive byte sum. -/
+theorem bounded_resident_iff (sizes : List Nat) (rank bytes entries : Nat)
+    (valid : rank < sizes.length) :
+    rank < (boundedResident bytes entries sizes).length ↔
+      rank < entries ∧ residentBytesThrough sizes rank ≤ bytes := by
+  rw [boundedResident, List.length_take, lt_min_iff, resident_prefix_iff sizes rank bytes valid]
+
 theorem bounded_resident_entries (bytes entries : Nat) (sizes : List Nat) :
     (boundedResident bytes entries sizes).length ≤ entries := by
   simp [boundedResident, List.length_take]

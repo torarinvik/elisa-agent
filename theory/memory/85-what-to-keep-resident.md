@@ -54,7 +54,7 @@ entries form the longest prefix whose byte sum fits. A touch can only increase t
 it passes, and leaves the prefix bytes of entries older than its old position unchanged. Thus a touch cannot
 make another previously absent entry fit. This preserves the prefix invariant starting from the empty order.
 
-A first read misses at every budget. A repeated read hits exactly when the budget covers the read entry and
+A read with no earlier touch misses at every budget. Otherwise it hits exactly when the budget covers that entry and
 all distinct entries touched more recently. The threshold includes the read entry's own bytes. A write can
 change subsequent thresholds and contributes no read miss. This model assumes fixed sizes and no expiry,
 prefetch, pending-write reads or extra headroom for eviction. Each touch trims separately. A bulk read
@@ -62,7 +62,10 @@ that trims only at the end follows a different residency transition. In Lean, `N
 relates a rank's membership in the greedy prefix to its inclusive byte threshold.
 
 An entry budget also counts empty payloads. Taking at most that many entries
-from the byte-bounded recency prefix satisfies both caps. If the newest entry
+from the byte-bounded recency prefix satisfies both caps. In particular a
+previously touched address of zero-based rank $r$ hits exactly when its
+inclusive byte threshold fits and $r$ is strictly below the entry cap
+(`NCA.bounded_resident_iff`). If the newest entry
 exceeds the byte budget, the prefix is empty. In Lean,
 `NCA.bounded_resident_entries`, `NCA.bounded_resident_bytes` and
 `NCA.bounded_resident_oversized` prove these properties.
@@ -90,9 +93,11 @@ What is fetched ahead is resident like any other entry and is moved out by the s
 
 A fitted rule may meet reading unlike any it was fitted to. For it and for the fixed rule, keep the names of
 the entries each would hold resident were it alone, with as many entries as the memory holds. A read outside a
-rule's names is a miss that rule would have had, so each rule's misses are counted exactly, for the price of
-names and with no second memory. Let the counts fade and follow the fitted rule only while its count is the
-lower. This is the comparison with the rule replaced, made all the time and without payment.
+rule's names counts as a miss. This exactly simulates each rule only when the shadow sees the same ordered
+admissions, reads and removals, reproduces the same tie breaks and uses the same capacity constraint.
+Sampling the resident count at eviction time gives a proxy when page sizes vary, reads are grouped,
+or extra headroom changes how many entries are removed. Let the counts fade and follow the fitted rule
+only while its count is lower. This is the comparison with the rule replaced, made all the time and without payment.
 
 What the memory itself misses is not the lesser of the two counts: after a change of rule the resident entries
 are those the other rule chose, and it takes about one filling of the memory for that to pass.

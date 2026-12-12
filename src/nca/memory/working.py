@@ -120,7 +120,8 @@ class WorkingMemory:
     scratchpad note can hold this address and read the entry later through ``at``.
 
     With a ``store``, the channels named in ``codecs`` are paged (§64.10), ``resident_bytes`` is the most their
-    entries may take in RAM, by their encoded size, with no limit when ``None``, and the clock goes on from
+    entries may take in RAM by encoded size. The independent ``resident_entries`` cap counts every
+    cached page, including empty encodings. Each cap defaults to unlimited. The clock goes on from
     where the store's last writer left it. ``log`` is how many of the latest reads are kept in ``accesses``,
     each with ``reader`` as it stood, which a host sets to whoever it lets read, and of as many entries moved
     out their use is recalled. ``keeping`` says which resident entries to move out, the one read longest ago
@@ -131,13 +132,16 @@ class WorkingMemory:
 
     def __init__(self, capacities: Mapping[str, int | None], notes: int | None = 64, *, store: Store | None = None,
                  codecs: Mapping[str, Codec] | None = None, resident_bytes: int | None = None,
-                 log: int = 0, keeping: Keeping | None = None, ahead: Ahead | None = None,
+                 resident_entries: int | None = None, log: int = 0, keeping: Keeping | None = None, ahead: Ahead | None = None,
                  spare: float = 0.0) -> None:
         if any(capacity is not None and (type(capacity) is not int or capacity < 1)
                for capacity in capacities.values()):
             raise ValueError("a channel's capacity must be a positive number of steps or None")
         if resident_bytes is not None and (type(resident_bytes) is not int or resident_bytes < 0):
             raise ValueError("the resident budget must be a nonnegative number of bytes or None")
+        if resident_entries is not None and (type(resident_entries) is not int or resident_entries < 0):
+            raise ValueError("resident_entries must be a nonnegative integer or None")
+        self.resident_entries = resident_entries
         if codecs and (store is None or not set(codecs) <= set(capacities)):
             raise ValueError("codecs are for channels of a memory that has a store")
         self.capacities = dict(capacities)
@@ -197,7 +201,8 @@ class WorkingMemory:
         its encoded bytes. Missing pages add no row. Pins extend retention.
         Current pending writes are visible without flushing.
 
-        A private snapshot cache uses the remaining resident byte budget.
+        A private snapshot cache uses the remaining resident byte and entry
+        budgets. The per-call entry limit may restrict it further.
         Its hits and pending reads count as hits in the receipt. Fetches
         count SQLite lookups. Batch statistics are separate from interactive
         paging, access logs and learned policies. Keep the memory and disjoint
@@ -205,6 +210,10 @@ class WorkingMemory:
         """
         if self.store is None or not self._codecs:
             raise ValueError("encoded reads require paged channels")
+        if type(resident_entries) is not int or resident_entries < 0:
+            raise ValueError("resident_entries must be a nonnegative integer")
+        if self.resident_entries is not None:
+            resident_entries = min(resident_entries, max(0, self.resident_entries - self.paging.resident_entries))
         available = memoryview(payload).nbytes
         if self.resident_bytes is not None:
             available = min(available, max(0, self.resident_bytes - self.paging.resident_bytes))
@@ -276,15 +285,21 @@ class WorkingMemory:
         self._trim()
 
     def _trim(self) -> None:
-        if self.resident_bytes is None or self.paging.resident_bytes <= self.resident_bytes:
+        if ((self.resident_bytes is None or self.paging.resident_bytes <= self.resident_bytes)
+                and (self.resident_entries is None or self.paging.resident_entries <= self.resident_entries)):
             return
         held = list(self._resident)
         if self.keeping is not None:
             waits = self.keeping.foretell(self.step, held, [self._uses[key] for key in held])
             held = [held[place] for place in sorted(range(len(held)), key=lambda place: -waits[place])]
-        room = self.resident_bytes * (1.0 - self.spare)
+        room = self.resident_bytes
+        slots = self.resident_entries
+        if self.spare:
+            room = int(room * (1.0 - self.spare)) if room is not None else None
+            slots = int(slots * (1.0 - self.spare)) if slots is not None else None
         for key in held:
-            if self.paging.resident_bytes <= room:
+            if ((room is None or self.paging.resident_bytes <= room)
+                    and (slots is None or self.paging.resident_entries <= slots)):
                 break
             self._leave(*key)
 

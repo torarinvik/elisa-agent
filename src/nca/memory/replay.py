@@ -22,14 +22,19 @@ class ResidencyReplay:
     """Replay an ordered trace from empty residency with immutable encoded page sizes.
 
     A write admits or touches a page. A read misses if the page is absent before
-    its touch. After each touch, evict the oldest entries until the bytes fit.
+    its touch. After each touch, evict the oldest entries until the bytes fit
+    and the optional shared resident entry limit is met.
     Use individually trimmed durable reads without prefetch, expiry or spare
     headroom. A bulk `WorkingMemory.recent` read trims once at the end.
     Supply encoded byte sizes for every page and keep their sum within signed i64.
     """
 
-    def __init__(self, sizes: Mapping[Key, int], budgets: Sequence[int]) -> None:
+    def __init__(self, sizes: Mapping[Key, int], budgets: Sequence[int], *,
+                 resident_entries: int | None = None) -> None:
+        if resident_entries is not None and (type(resident_entries) is not int or resident_entries < 0):
+            raise ValueError("resident_entries must be a nonnegative integer or None")
         keys = tuple(sizes)
+        self._entries = len(keys) if resident_entries is None else min(resident_entries, len(keys))
         if any(type(sizes[key]) is not int or sizes[key] < 0 for key in keys):
             raise ValueError("page sizes must be nonnegative integer byte counts")
         budget_bytes = tuple(budgets)
@@ -59,7 +64,7 @@ class ResidencyReplay:
         A read is the zero-based page code. A write is its bitwise complement.
         """
         misses = array("q", [0]) * len(self._budgets)
-        reads: int = self._kernel.replay(self._sizes, trace, self._budgets, misses)
+        reads: int = self._kernel.replay(self._sizes, trace, self._budgets, misses, self._entries)
         return ResidencyReport(reads, tuple(misses[index] for index in self._positions))
 
 

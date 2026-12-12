@@ -31,7 +31,7 @@ def fixture() -> tuple[dict[Key, int], tuple[int, ...], list[Access], array[int]
     return sizes, (4096, 65536, 32768, 262144, 1048576, 4194304), trace, encoded
 
 
-def reference(sizes: Sequence[int], trace: Sequence[int], budget: int) -> int:
+def reference(sizes: Sequence[int], trace: Sequence[int], budget: int, entries: int | None = None) -> int:
     """Simulate one byte budget with explicit admissions and evictions."""
     resident: OrderedDict[int, int] = OrderedDict()
     used = misses = 0
@@ -44,19 +44,19 @@ def reference(sizes: Sequence[int], trace: Sequence[int], budget: int) -> int:
         size = sizes[page]
         resident[page] = size
         used += size
-        while used > budget:
+        while used > budget or (entries is not None and len(resident) > entries):
             _, removed = resident.popitem(last=False)
             used -= removed
     return misses
 
 
-def _workload(*, encoded: bool) -> Callable[[], int]:
+def _workload(*, encoded: bool, entries: int | None = None) -> Callable[[], int]:
     from nca.memory.replay import ResidencyReplay
 
     sizes, budgets, trace, packed = fixture()
-    replay = ResidencyReplay(sizes, budgets)
+    replay = ResidencyReplay(sizes, budgets, resident_entries=entries)
     weights = tuple(sizes.values())
-    expected = tuple(reference(weights, packed, budget) for budget in budgets)
+    expected = tuple(reference(weights, packed, budget, entries) for budget in budgets)
     reads = sum(token >= 0 for token in packed)
 
     def run() -> int:
@@ -76,6 +76,11 @@ def labeled() -> Callable[[], int]:
 def encoded() -> Callable[[], int]:
     """Run directly on trace buffers recorded by the caller."""
     return _workload(encoded=True)
+
+
+def bounded() -> Callable[[], int]:
+    """Replay the byte-budget sweep with an additional resident entry cap."""
+    return _workload(encoded=True, entries=256)
 
 
 def lessons() -> Callable[[], int]:

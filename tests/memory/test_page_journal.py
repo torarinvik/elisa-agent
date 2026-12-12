@@ -515,3 +515,17 @@ def test_working_cache_shares_budget_and_checks_extreme_addresses(
     assert result == {"clock": highest, "rows": 2, "bytes": 4, "hits": expected_hits, "fetches": 3 - expected_hits}
     assert rows == array("q", [1, 1, 2, 2, 1, 4]) and payload == b"abab"
     assert memory.paging.resident_bytes == 3
+
+
+@pytest.mark.parametrize(("slots", "hits"), [(1, 0), (2, 1)])
+def test_snapshot_cache_only_uses_remaining_entry_slots(
+        journal_path: tuple[Path, Store], slots: int, hits: int) -> None:
+    _, store = journal_path
+    store.write([("page", 0, b"", None)], 1)
+    memory = WorkingMemory({"page": None}, store=store, codecs={"page": Codec(encode_bytes, bytes)},
+                           resident_entries=slots)
+    memory.write("page", b"")
+    result = memory.read_encoded_into(array("q", [0, 0, 0, 0]), array("q", [0]) * 6, bytearray(1),
+                                      resident_entries=8)
+    assert result["hits"] == hits and result["fetches"] == 2 - hits
+    assert memory.paging.resident_entries == 1
