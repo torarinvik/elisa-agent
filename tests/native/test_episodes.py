@@ -6,10 +6,13 @@ import subprocess
 import sys
 from array import array
 from pathlib import Path
+from typing import Never, Sequence
 
 import pytest
 
-from nca.episodes import Expert, Packed, Session, Workspace
+from nca import native
+from nca.abi import Contract, Manifest as RuleManifest
+from nca.episodes import Expert, Packed, PlannedSession, Result, Session, Workspace
 
 HERE = Path(__file__).parent
 
@@ -200,6 +203,114 @@ def test_discover_native_manifests(monkeypatch: pytest.MonkeyPatch, tmp_path: Pa
     entries.append(metadata.EntryPoint(name="second", value="test:provider", group="nca.packages"))
     with pytest.raises(ValueError, match="duplicate native expert"):
         discover(allow=frozenset({"write"}))
+
+
+class Declaration:
+    def __init__(self, name: str, source: str, target: str) -> None:
+        self.manifest = RuleManifest(name, "1", Contract((source,), target))
+
+    @property
+    def identity(self) -> str:
+        return self.manifest.ref
+
+    def invoke(self, *args: object, **kwargs: object) -> Never:
+        raise AssertionError("a packed witness must dispatch through the native ABI")
+
+
+@pytest.mark.skipif(os.getenv("NCA_NATIVE") == "0", reason="native execution disabled")
+def test_planned_episode_executes_packed_catalog_rows(library: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    entries = [
+        (Declaration("direct", "a", "c"), Expert(library, "a", "c", 4)),
+        (Declaration("first", "a", "b"), Expert(library, "a", "b")),
+        (Declaration("second", "b", "d"), Expert(library, "b", "d")),
+        (Declaration("cheaper", "b", "c"), Expert(library, "b", "c")),
+    ]
+    session = PlannedSession(entries, ["a", "b", "c", "d", "unavailable"])
+    handle = session.planner.type_handle
+    given = array("q", [handle("a")] * 4)
+    requests = array("q", [1, handle("c"), 3, 2, handle("d"), 3,
+                            3, handle("a"), 1, 4, handle("unavailable"), 3])
+    session.planner.run(given, requests)
+
+    def reject(index: int) -> Never:
+        raise AssertionError(f"planner decoded row {index} into a Python plan")
+
+    monkeypatch.setattr(session.planner, "result", reject)
+    packed = Packed(b"xy", array("q", [1, 2]))
+    def execute(row: int, target: str, budget: int, feedback: Sequence[float] = (-1.0, -1.0)) -> Result:
+        return session.run(row, packed, input_type="a", output_type=target, capacity=1,
+                           budget=budget, confidence=1., feedback=feedback)
+
+    # Shallow search selects the direct edge, although the longer path costs less.
+    blocked = execute(0, "c", 3)
+    assert (blocked.spent, blocked.attempts, blocked.accepted) == (0, 0, 0)
+    direct = execute(0, "c", 4, (1., -1.))
+    assert (direct.spent, direct.attempts, direct.accepted) == (4, 1, 1)
+    assert list(direct.choices) == [0, -1]
+    assert session.evidence(0) == (1, 1.)
+    chain = execute(1, "d", 4)
+    assert (chain.spent, chain.attempts, chain.accepted) == (4, 4, 2)
+    assert list(chain.choices) == [2, 2]
+    assert session.evidence(2) == (0, 0.)
+    identity = execute(2, "a", 0)
+    assert (identity.spent, identity.attempts, identity.accepted) == (0, 0, 2)
+    assert [identity.value(i) for i in range(2)] == [b"x", b"y"]
+    assert list(execute(3, "unavailable", 99).lengths) == [0, 0]
+    with pytest.raises(RuntimeError):
+        execute(1, "c", 4)
+    with pytest.raises(RuntimeError):
+        execute(2, "a", 0, (1., 1.))
+    with pytest.raises(ValueError):
+        PlannedSession([(Declaration("wrong", "a", "c"), entries[1][1])], ["a"])
+
+
+@pytest.mark.skipif(os.getenv("NCA_NATIVE") == "0", reason="native execution disabled")
+@pytest.mark.parametrize(("row", "code"), [
+    ([-1, 0, 1, 0, 0, 1, 1], 1),
+    ([-1, 0, 1, 0, 0, 1], 1),
+    ([-1, 0, 1, 0, 1, 1, 0], 1),
+    ([-1, 0, 1, 1, 0, 1, 0], 1),
+    ([-1, 0, 1, 0, -2, 2, 1, 0, 0, 0], 6),
+    ([-1, 0, 1, 0, 0, 2, 0, 0], 6),
+])
+def test_packed_route_rejects_invalid_edges_before_loading(row: list[int], code: int) -> None:
+    kernel = native.load("episodes")
+    assert kernel is not None
+    experts = [dict(library="/not-present/native-expert.so", input_type="a", output_type="b", cost=1)]
+    options = dict(input_type="a", output_type="b", capacity=1, budget=2, confidence=1.)
+    counts, rewards = array("q", [0]), array("d", [0.])
+    with pytest.raises(kernel.EpisodeError) as failed:
+        kernel.run_witness(array("q"), bytearray(), array("q", [0]), array("q", row),
+                           1, experts, counts, rewards, options, [b"a"], b"", array("q"), [1.],
+                           bytearray(1), array("q", [0]), array("q", [-1]))
+    assert failed.value.code == code
+    assert counts[0] == 0 and rewards[0] == 0.
+
+
+@pytest.mark.skipif(os.getenv("NCA_NATIVE") == "0", reason="native execution disabled")
+def test_witness_stream_carries_given_into_paid_invocation(library: Path) -> None:
+    kernel = native.load("episodes")
+    assert kernel is not None
+    entries = [dict(library=str(library), input_type="a", output_type="a", cost=1)]
+    episode = dict(input_type="a", output_type="a", capacity=1, budget=1, confidence=1.)
+    state, carry = array("q", [0, 0]), bytearray(1)
+    counts, rewards = array("q", [0]), array("d", [0.])
+    given = array("q", [0])
+    storage, lengths, choices = bytearray(1), array("q", [0]), array("q", [-1])
+
+    def execute(row: list[int], message: bytes, feedback: float) -> tuple[int, int, int]:
+        result = kernel.run_witness(state, carry, given, array("q", row), 1, entries, counts, rewards,
+                                    episode, [message], b"", array("q"), [feedback],
+                                    storage, lengths, choices)
+        return result["spent"], result["attempts"], result["accepted"]
+
+    assert execute([-1, 0, 1, 0], b"x", -1.) == (0, 0, 1)
+    assert state.tolist() == [0, 1] and carry == b"x"
+    assert execute([-1, 0, 1, 0, 0, 1, 0], b"y", 1.) == (1, 1, 1)
+    assert state.tolist() == [1, 1] and carry == bytes([ord("x") ^ ord("y")])
+    assert counts.tolist() == [1] and rewards.tolist() == [1.]
+    assert execute([-1, 0, 1, 0, 0, 1, 0], b"z", 1.) == (0, 0, 0)
+    assert state.tolist() == [1, 1] and counts.tolist() == [1]
 
 
 @pytest.mark.skipif(os.getenv("NCA_NATIVE") == "0", reason="native execution disabled")

@@ -653,6 +653,16 @@ the requested target. This requires at least one invocation even when source
 and target coincide. It is a specialization of composition without slots,
 polymorphism or sequence lifting.
 
+A planner witness in this fragment can be read in child-first order.
+Its given contributes no invocation. Each subsequent application takes
+the preceding value as its only argument and contributes its declared
+price. The projected invocation tape has the same total cost as the
+plan (`NCA.Episode.Chain.tape_cost`). This execution rule can consume
+a chain selected by any planner. The minimum-price certificate applies
+only to chains chosen under the minimum-price policy. A given-only
+witness forwards the input without a call, so these forwards do not
+count toward the expert acceptance inequality in §20.24.
+
 Represent registrations as vertices. Initialize each source-compatible
 vertex with its price and all others with infinity. Settle the cheapest
 unsettled vertex and relax every matching successor by adding its price.

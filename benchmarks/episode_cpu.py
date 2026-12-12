@@ -130,8 +130,9 @@ def main() -> int:
     parser.add_argument("--kernel", choices=("episodes", "planning", "causal", "forecasting", "branching", "horizon", "adaptive", "residency", "page_journal"), default="episodes")
     causal_entries = ("learn_structures", "observe_structures", "structure_telling",
                       "enumerate_structures", "compile_structures")
+    episode_entries = ("run", "run_witness")
     branching_entries = ("plan", "stochastic_decide", "stochastic_plan")
-    parser.add_argument("--entry", choices=(*causal_entries, *branching_entries, "replay", "lessons", "simulate", "inverse", "inverse_paths", "infer_goals", "meaningful_choice", "solve", "pareto", "join", "install", "scoped",
+    parser.add_argument("--entry", choices=(*episode_entries, *causal_entries, *branching_entries, "replay", "lessons", "simulate", "inverse", "inverse_paths", "infer_goals", "meaningful_choice", "solve", "pareto", "join", "install", "scoped",
                                             "ordered_solve", "ordered_pareto", "populate", "write", "write_encoded", "advance_encoded", "read_into", "read_cached_into", "read_working_into",
                                             "forward", "specialize", "map_witness", "map_batch", "map_indexed_batch", "coverage", "coverage_batch", "witnesses", "ordered_witnesses", "stable", "shallow", "prefixes", "depths", "extract", "risk_prices", "route_bounds"),
                         action="append", help="native operation (repeat for multiple operations)")
@@ -144,9 +145,10 @@ def main() -> int:
     args = parser.parse_args()
     if args.max_growth_bytes is not None and args.max_growth_bytes < 0:
         parser.error("expected a nonnegative memory growth limit")
-    if args.entry and args.kernel in ("episodes", "forecasting", "horizon"):
+    if args.entry and args.kernel in ("forecasting", "horizon"):
         parser.error("the selected kernel has one timed entry")
-    if any((entry in causal_entries) != (args.kernel == "causal")
+    if any((entry in episode_entries) != (args.kernel == "episodes")
+           or (entry in causal_entries) != (args.kernel == "causal")
            or (entry in branching_entries) != (args.kernel == "branching")
            or (entry in ("replay", "lessons")) != (args.kernel == "residency")
            or (entry == "simulate") != (args.kernel == "adaptive")

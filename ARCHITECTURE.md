@@ -238,6 +238,17 @@ evidence unchanged. Discard scratch outputs on error. External side effects
 cannot be rolled back. Supply disjoint buffers and one capacity-sized output
 slot per observation.
 
+[`PlannedSession`](src/nca/episodes.py) installs the same ordered catalog
+in the planner and executor. A successful planner batch can supply a
+packed row directly to `Native::advance_witness`. With the synchronous
+unary ABI, the row is either a miss, a given, or a given followed by
+ground unary registrations. Elisa validates the given tokens, child
+ordinals, registration indices and the full type chain before opening a
+library. A chain that exceeds the budget makes no calls. If an expert
+abstains, only invocations already made consume budget. A given-only
+row forwards the observation as a zero-cost result with no feedback.
+Maps, polymorphic calls and joins require a broader execution ABI.
+
 [Standalone integration test](tests/native/standalone.elisa) shows the Elisa
 entry point. To exercise it and the Python binding, set `ELISA_STAGE1` to an
 Elisa compiler supporting record returns with error unions and
@@ -1151,6 +1162,13 @@ uses the same scoped queries in changing orders. Each timed call copies
 given and goal handles into reused buffers, validates and expands them
 in Elisa, and compares the packed witnesses. It excludes registration,
 creation of external type handles, and Python tree inspection.
+`planning:witness_execution --kernel episodes --entry run_witness`
+profiles a two-expert packed chain over 256 observations. Set
+`NCA_BENCH_EXPERT` to a shared library built from
+[`tests/native/expert.elisa`](tests/native/expert.elisa). The control times
+witness validation, execution, accounting and packed byte comparison.
+It prepares the witness during setup and measures one Python crossing
+per execution batch. The current control exceeds the 1% allowance.
 `planning:nested_batch --kernel planning --entry coverage_batch --batches 16`
 checks the same 256 queries grouped by 16, including result comparison.
 For a sustained check use `--samples 3 --batches 1024 --max-growth-bytes 8388608`.

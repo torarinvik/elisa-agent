@@ -6,9 +6,13 @@ import os
 from array import array
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Sequence, TypeVar
+from typing import TYPE_CHECKING, Callable, Iterable, Sequence, TypeVar
 
 from nca import native
+from nca.abi import Module, TypeId
+
+if TYPE_CHECKING:
+    from nca.planner import MapPlanner
 
 
 @dataclass(frozen=True, slots=True)
@@ -137,6 +141,7 @@ class Session:
         if module is None:
             raise RuntimeError("Native episodes require an enabled, compiled episodes extension")
         self._run = module.run
+        self._run_witness = getattr(module, "run_witness", None)
         self._empty_state = array("q")
         self._empty_carry = bytearray()
         self._plan = module.plan
@@ -182,7 +187,8 @@ class Session:
     def _batch(self, state: array[int], carry: bytearray, observations: Sequence[bytes] | Packed,
                input_type: str, output_type: str, capacity: int, budget: int, confidence: float,
                feedback: Sequence[float], workspace: Workspace | None, minimum_cost: bool,
-               intermediate_capacity: int | None) -> Result:
+               intermediate_capacity: int | None,
+               witness: tuple[memoryview, memoryview] | None = None) -> Result:
         if capacity <= 0:
             raise ValueError("capacity must be positive")
         if isinstance(observations, Packed):
@@ -201,10 +207,64 @@ class Session:
         options = dict(input_type=input_type, output_type=output_type, capacity=capacity,
                        budget=budget, confidence=confidence)
         intermediate = capacity if intermediate_capacity is None else intermediate_capacity
-        outcome = self._run(state, carry, minimum_cost, intermediate, self._experts,
-                            self._confirmed, self._paid, options, messages, data, ends,
-                            feedback, storage, lengths, choices)
+        if witness is None:
+            outcome = self._run(state, carry, minimum_cost, intermediate, self._experts,
+                                self._confirmed, self._paid, options, messages, data, ends,
+                                feedback, storage, lengths, choices)
+        else:
+            if self._run_witness is None:
+                raise RuntimeError("Packed witnesses require an episodes extension with run_witness")
+            given, row = witness
+            outcome = self._run_witness(state, carry, given, row, intermediate, self._experts,
+                                        self._confirmed, self._paid, options, messages, data, ends,
+                                        feedback, storage, lengths, choices)
         return Result(**outcome, choices=choices, lengths=lengths, capacity=capacity, storage=storage)
+
+
+class PlannedSession:
+    """Execute packed planner witnesses with their own native expert catalog.
+
+    All entries use the synchronous unary ABI and exact ground contracts.
+    Indices in a packed witness are local to this registration order.
+    """
+
+    def __init__(self, entries: Sequence[tuple[Module, Expert]], types: Iterable[TypeId]) -> None:
+        from nca.planner import MapPlanner
+
+        modules, experts = [], []
+        for module, expert in entries:
+            contract = module.manifest.contract
+            if (contract.slots or contract.variables or contract.inputs != (expert.input_type,)
+                    or contract.output != expert.output_type):
+                raise ValueError("planned episodes require exact unary native expert contracts")
+            modules.append(module)
+            experts.append(expert)
+        self._planner = MapPlanner(modules, types)
+        self._session = Session(experts)
+
+    @property
+    def planner(self) -> MapPlanner:
+        """The planner installed in native expert registration order."""
+        return self._planner
+
+    def run(self, row: int, observations: Sequence[bytes] | Packed, *,
+            input_type: str, output_type: str, capacity: int, budget: int,
+            confidence: float, feedback: Sequence[float], workspace: Workspace | None = None,
+            intermediate_capacity: int | None = None) -> Result:
+        """Run one witness from the latest successful planner batch.
+
+        A missing witness makes no calls. A given-only witness forwards
+        the observation with no expert and requires missing feedback.
+        """
+        session = self._session
+        witness = (self.planner.type_tokens(input_type), self.planner.witness(row))
+        return session._batch(session._empty_state, session._empty_carry, observations, input_type,
+                              output_type, capacity, budget, confidence, feedback, workspace,
+                              False, intermediate_capacity, witness)
+
+    def evidence(self, index: int) -> tuple[int, float]:
+        """Read reward evidence for the expert at this catalog index."""
+        return self._session.evidence(index)
 
 
 class Stream:

@@ -643,6 +643,44 @@ def indexed_source_batch() -> Callable[[], int]:
     return run
 
 
+def witness_execution() -> Callable[[], int]:
+    """Run a planner-selected chain with the native test expert."""
+    import os
+    from pathlib import Path
+
+    from nca.episodes import Expert, Packed, PlannedSession, Workspace
+
+    library = Path(os.environ["NCA_BENCH_EXPERT"])
+    steps = 256
+    modules = [
+        Declaration(Manifest("first", "1", Contract(("source",), "middle"))),
+        Declaration(Manifest("second", "1", Contract(("middle",), "target"))),
+    ]
+    session = PlannedSession(
+        [(modules[0], Expert(library, "source", "middle")),
+         (modules[1], Expert(library, "middle", "target"))],
+        ["source", "target"],
+    )
+    planner = session.planner
+    planner.run(array("q", [planner.type_handle("source")]),
+                array("q", [1, planner.type_handle("target"), 3]))
+    observations = Packed(bytes([1]) * steps, array("q", range(1, steps + 1)))
+    feedback = array("d", [-1.]) * steps
+    workspace = Workspace(steps, 1)
+    expected = bytes([1, 0]) * (steps // 2)
+
+    def run() -> int:
+        result = session.run(0, observations, input_type="source", output_type="target",
+                             capacity=1, budget=2 * steps, confidence=1.,
+                             feedback=feedback, workspace=workspace)
+        if (result.spent != 2 * steps or result.attempts != 2 * steps
+                or result.accepted != steps or result.storage != expected):
+            raise RuntimeError("unexpected result from the planned native test chain")
+        return steps
+
+    return run
+
+
 def changing_sources() -> Callable[[], int]:
     """Plan and inspect changing requests through the public convenience API."""
     from nca.planner import Apply, Given, Map, plan

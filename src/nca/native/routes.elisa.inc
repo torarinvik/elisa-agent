@@ -29,6 +29,37 @@ module Routes:
             for expert in experts:
                 raise EpisodeError.InvalidContract if expert.cost <= 0 or expert.input_type == "" or expert.output_type == ""
 
+        # ABI v1 consumes a single typed value. Its projection of a
+        # packed witness is one given followed by unary applications.
+        def from_witness(experts: darray[Expert]&, source: sview, target: sview, budget: i64, given: view[i64], witness: view[i64]) -> Route error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
+            try validate(experts, source, target, budget)
+            if witness.len == 0:
+                return Route{cost: -1, indices: []}
+            raise EpisodeError.InvalidContract if given.len == 0 or witness.len < 3 or witness[0] != -1
+            raise EpisodeError.UnsupportedWitness if witness[1] != 0
+            raise EpisodeError.InvalidContract if witness[2] != given.len.i64() or given.len > witness.len - 3
+            for token, code in given.enumerate():
+                raise EpisodeError.InvalidContract if code < 0 or witness[3 + token] != code
+            raise EpisodeError.InvalidContract if witness.len - given.len == 3 and source != target
+            while cursor < witness.len |cursor: mutable usize = given.len + 3, current: mutable sview = source, cost: mutable i64 = 0, path: mutable darray[i64] = []| -> Route{cost: cost, indices: path}:
+                expert: Expert = |path|
+                    raise EpisodeError.InvalidContract if witness.len - cursor < 2
+                    origin: i64 = witness[cursor]
+                    raise EpisodeError.UnsupportedWitness if origin < 0 or witness[cursor + 1] != 1
+                    raise EpisodeError.InvalidContract if witness.len - cursor < 3 or origin.usize() >= experts.count
+                    raise EpisodeError.InvalidContract if witness[cursor + 2] != path.count.i64()
+                    path.push(origin)
+                    experts[origin]
+                raise EpisodeError.InvalidContract if expert.input_type != current
+                cost <-
+                    if cost < 0 or expert.cost > budget - cost:
+                        -1
+                    else:
+                        cost + expert.cost
+                current <- expert.output_type
+                cursor += 3
+                raise EpisodeError.InvalidContract if cursor == witness.len and current != target
+
         # Positive integer prices make settlement final. For equal costs take
         # the earliest final registration, then the earliest predecessor.
         def minimum(experts: darray[Expert]&, source: sview, target: sview, budget: i64) -> Route error[EpisodeError] can[Memory.Allocate, Abort.Panic]:

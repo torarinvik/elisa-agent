@@ -446,14 +446,22 @@ class _MapWitnessResults:
             raise MemoryError("map batch exceeds workspace or decision budget") from error
         self._allocate(min(self._limit, 2 * self._words))
 
-    def result(self, index: int) -> Plan | None:
-        """Decode one inspected route from the last successful run."""
+    def _row_bounds(self, index: int) -> tuple[int, int]:
         if not self._ready:
             raise RuntimeError("run the map batch before inspecting it")
         if not 0 <= index < self._count:
             raise IndexError(index)
+        return (self._result[index - 1] if index else self._count, self._result[index])
+
+    def witness(self, index: int) -> memoryview:
+        """Borrow one child-first witness row until the next run."""
+        start, stop = self._row_bounds(index)
+        return self._view[start:stop]
+
+    def result(self, index: int) -> Plan | None:
+        """Decode one inspected route from the last successful run."""
+        cursor, stop = self._row_bounds(index)
         data = self._result
-        cursor = data[index - 1] if index else self._count
         built: list[Plan] = []
 
         def term() -> TypeId:
@@ -462,7 +470,7 @@ class _MapWitnessResults:
             cursor = start + data[cursor]
             return _decode(self._catalog, data, start, cursor)
 
-        while cursor < data[index]:
+        while cursor < stop:
             origin, size = data[cursor], data[cursor + 1]
             cursor += 2
             if origin == -1:
@@ -563,6 +571,8 @@ class MapPlanner(_MapWitnessResults):
             limits.append(len(terms))
         arities = array("q", (arity for _, arity in program.constructors))
         self._columns = (arities, program.tokens, program.ends, terms, limits)
+        self._type_terms = memoryview(terms).toreadonly()
+        self._type_limits = limits
         self._catalog = tuple(program.constructors)
         self._names = program.names
         self._modules = tuple(modules)
@@ -575,6 +585,12 @@ class MapPlanner(_MapWitnessResults):
     def type_handle(self, kind: TypeId) -> int:
         """Return the handle for a type registered with this planner."""
         return self._handles[kind]
+
+    def type_tokens(self, kind: TypeId) -> memoryview:
+        """Borrow the registered prefix tokens in this planner's catalog."""
+        handle = self.type_handle(kind)
+        start = self._type_limits[handle - 1] if handle else 0
+        return self._type_terms[start:self._type_limits[handle]]
 
     def run(self, givens: array[int] | memoryview, requests: array[int] | memoryview) -> memoryview:
         """Execute a batch and return packed witnesses until the next run."""

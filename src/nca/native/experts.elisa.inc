@@ -13,6 +13,7 @@ error EpisodeError:
     Unavailable
     InvalidResponse
     ReleaseFailed
+    UnsupportedWitness
 
 struct Expert:
     library: cstr
@@ -153,9 +154,16 @@ module Native:
             carry: mutable u8[1] = []
             advance(state[0:0], carry[0:0], minimum_cost, intermediate_capacity, experts, confirmed, paid, episode, observations, payload, ends, feedback, output, lengths, choices)
 
+        def advance(state: mutable view[i64], carry: mutable view[u8], minimum_cost: bool, intermediate_capacity: i64, experts: darray[Expert], confirmed: mutable view[i64], paid: mutable view[f64], episode: Episode, observations: darray[darray[u8]], payload: view[u8], ends: view[i64], feedback: view[f64], output: mutable view[u8], lengths: mutable view[i64], choices: mutable view[i64]) -> Outcome error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            advance_selected(state, carry, minimum_cost, false, ends[0:0], ends[0:0], intermediate_capacity, experts, confirmed, paid, episode, observations, payload, ends, feedback, output, lengths, choices)
+
+        def advance_witness(state: mutable view[i64], carry: mutable view[u8], given: view[i64], witness: view[i64], intermediate_capacity: i64, experts: darray[Expert], confirmed: mutable view[i64], paid: mutable view[f64], episode: Episode, observations: darray[darray[u8]], payload: view[u8], ends: view[i64], feedback: view[f64], output: mutable view[u8], lengths: mutable view[i64], choices: mutable view[i64]) -> Outcome error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            advance_selected(state, carry, false, true, given, witness, intermediate_capacity, experts, confirmed, paid, episode, observations, payload, ends, feedback, output, lengths, choices)
+
+    private:
         # Empty buffers denote an independent batch. A stream keeps its cumulative
         # spend and the length of the last accepted value in the two state cells.
-        def advance(state: mutable view[i64], carry: mutable view[u8], minimum_cost: bool, intermediate_capacity: i64, experts: darray[Expert], confirmed: mutable view[i64], paid: mutable view[f64], episode: Episode, observations: darray[darray[u8]], payload: view[u8], ends: view[i64], feedback: view[f64], output: mutable view[u8], lengths: mutable view[i64], choices: mutable view[i64]) -> Outcome error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+        def advance_selected(state: mutable view[i64], carry: mutable view[u8], minimum_cost: bool, from_witness: bool, given: view[i64], witness: view[i64], intermediate_capacity: i64, experts: darray[Expert], confirmed: mutable view[i64], paid: mutable view[f64], episode: Episode, observations: darray[darray[u8]], payload: view[u8], ends: view[i64], feedback: view[f64], output: mutable view[u8], lengths: mutable view[i64], choices: mutable view[i64]) -> Outcome error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             raise EpisodeError.InvalidContract if state.len != 0 and state.len != 2
             if state.len == 2:
                 raise EpisodeError.InvalidContract if carry.len.i64() != episode.capacity
@@ -182,13 +190,15 @@ module Native:
                 raise EpisodeError.InvalidContract if confirmed[index] < 0 or confirmed[index] > 9007199254740991 - feedback.len.i64()
                 raise EpisodeError.InvalidContract if not (paid[index] >= 0.0 and paid[index] <= confirmed[index].f64())
             route: Route =
-                if minimum_cost:
+                if from_witness:
+                    try Routes::from_witness(experts, episode.input_type, episode.output_type, episode.budget, given, witness)
+                elif minimum_cost:
                     try Routes::minimum(experts, episode.input_type, episode.output_type, episode.budget)
                 else:
                     try Routes::validate(experts, episode.input_type, episode.output_type, episode.budget)
                     Route{cost: 0, indices: []}
             # Endpoint feedback does not identify the responsible intermediate expert.
-            if route.indices.count > 1:
+            if route.indices.count > 1 or (from_witness and route.cost == 0 and route.indices.count == 0):
                 for reward in feedback:
                     raise EpisodeError.InvalidObservation if reward >= 0.0
             # Publish evidence only after the whole episode succeeds. Output buffers
@@ -208,19 +218,30 @@ module Native:
                             choices[position] <- -1
                             continue if route.cost < 0 or route.cost > remaining - spent
                             offset: usize = position * episode.capacity.usize()
+                            observation: view[u8] =
+                                if ends.len > 0:
+                                    start: usize = ends[position - 1].usize() if position > 0 else 0
+                                    payload[start:ends[position].usize()]
+                                else:
+                                    observations[position][0:observations[position].count]
+                            if from_witness and route.indices.count == 0:
+                                if observation.len > episode.capacity.usize():
+                                    failed <- Failure.InvalidResponse
+                                    break
+                                for index, byte in observation.enumerate() |output|:
+                                    output[offset + index] <- byte
+                                lengths[position] <- observation.len.i64()
+                                previous <- offset
+                                previous_length <- observation.len
+                                accepted += 1
+                                continue
                             result: Traversal =
                                 first: i64 =
-                                    if minimum_cost:
+                                    if minimum_cost or from_witness:
                                         route.indices[0]
                                     else:
                                         select_expert(experts, counts[0:counts.count], rewards[0:rewards.count], episode, remaining - spent)
                                 continue if first < 0
-                                observation: view[u8] =
-                                    if ends.len > 0:
-                                        start: usize = ends[position - 1].usize() if position > 0 else 0
-                                        payload[start:ends[position].usize()]
-                                    else:
-                                        observations[position][0:observations[position].count]
                                 traverse(carry[0:retained], experts, loaded[0:loaded.count], counts[0:counts.count], rewards[0:rewards.count], route.indices[0:route.indices.count], first, episode.confidence, observation, previous, previous_length, offset, episode.capacity.usize(), output, scratch[0:scratch.count], alternate[0:alternate.count])
                             failed <- result.failure
                             break if failed != Failure.None

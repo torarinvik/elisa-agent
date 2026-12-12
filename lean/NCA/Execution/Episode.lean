@@ -109,6 +109,25 @@ theorem Chain.typed [SeqTypes Ty] {lib : List (Contract Ty)} {source : Ty}
     rw [inputs]
     exact .cons ih .nil
 
+/-- A unary plan can be read in child-first order as a tape of expert
+invocations. The given itself requires no invocation. -/
+def chainTape : Plan Ty → Option (List (Contract Ty))
+  | .given _ => some []
+  | .apply c [child] => (chainTape child).map (· ++ [c])
+  | _ => none
+
+theorem Chain.tape_cost {lib : List (Contract Ty)} {source : Ty}
+    {c : Contract Ty} {p : Plan Ty} (route : Chain lib source c p)
+    (price : Contract Ty → Nat) (length : Nat) :
+    ∃ tape, chainTape p = some tape ∧ (tape.map price).sum = p.cost price length := by
+  induction route with
+  | first member inputs => exact ⟨[_], rfl, by simp [Plan.cost, Plan.costArgs]⟩
+  | @next c d p _ member inputs ih =>
+    obtain ⟨tape, projected, cost⟩ := ih
+    refine ⟨tape ++ [d], ?_, ?_⟩
+    · simp [chainTape, projected]
+    · simp [List.map_append, List.sum_append, cost, Plan.cost, Plan.costArgs, Nat.add_comm]
+
 /-- A lower-bound certificate for nonempty routes. Labels can be capped
 at the winning price, including on vertices outside the budget. -/
 structure Certificate (lib : List (Contract Ty)) (source target : Ty)
