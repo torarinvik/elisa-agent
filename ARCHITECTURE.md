@@ -258,6 +258,15 @@ expert library is opened. Caller-supplied scratch holds an observation
 and a capacity-sized slot per intermediate application occurrence.
 The operation limit bounds tape expansion independently of byte capacity.
 
+`GraphSession.prepare` snapshots a validated witness and its budget
+into an invocation tape. `PreparedGraph.run` accepts new observations
+with the same row and port shape. It reuses scratch and output buffers
+and returns the ordinary packed results. The Python bridge passes
+numeric columns and a byte buffer of terminated library paths.
+Elisa checks path bounds, stack shape and prices on every call.
+Pair low-level prepared tapes with their original typed catalogs.
+Use separate instances and disjoint buffers for concurrent batches.
+
 ABI v2 receives the initialized value arena and two parallel arrays of
 start and exclusive end offsets in contract port order. Offsets can
 repeat and need not be increasing. A zero-input expert receives empty
@@ -1200,6 +1209,11 @@ per execution batch. The current control exceeds the 1% allowance.
 and packed result comparison for 256 observations through a two-input
 join. The planner witness is prepared at setup. The current control
 exceeds the 1% CPU allowance.
+`planning:prepared_graph_execution --kernel episodes --entry run_prepared_graph`
+uses the same observations, experts, buffer sizes and result checks as
+`planning:graph_execution`. It compiles the checked tape once at setup.
+This execution control met the CPU and growth allowances across five
+samples of 1,024 groups. It excludes planning and installation.
 `planning:nested_batch --kernel planning --entry coverage_batch --batches 16`
 checks the same 256 queries grouped by 16, including result comparison.
 For a sustained check use `--samples 3 --batches 1024 --max-growth-bytes 8388608`.

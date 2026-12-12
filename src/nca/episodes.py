@@ -313,18 +313,56 @@ class GraphSession:
         self._planner = MapPlanner(modules, types)
         self._run = run
         handle = self._planner.type_handle
+        paths = tuple(os.fspath(implementation.library.resolve()) for _, implementation in entries)
         self._experts = tuple(dict(
-            library=os.fspath(implementation.library.resolve()),
+            library=library,
             inputs=tuple(handle(t) for t in module.manifest.contract.inputs),
             output=handle(module.manifest.contract.output), cost=implementation.cost,
             abi=implementation.abi,
-        ) for module, implementation in entries)
+        ) for (module, implementation), library in zip(entries, paths, strict=True))
         self._givens = tuple(dict(handle=handle(t), tokens=tuple(self._planner.type_tokens(t))) for t in inputs)
+        self._prepare = getattr(kernel, "prepare_graph", None)
+        self._run_prepared = getattr(kernel, "run_prepared_graph", None)
+        encoded_paths = bytearray()
+        columns = array("q")
+        for (module, implementation), library in zip(entries, paths, strict=True):
+            path = os.fsencode(library)
+            if not path or b"\0" in path:
+                raise ValueError("native library paths must be nonempty without embedded NUL")
+            encoded_paths.extend(path)
+            encoded_paths.append(0)
+            columns.extend((len(encoded_paths), len(module.manifest.contract.inputs),
+                            implementation.cost, implementation.abi))
+        self._paths = bytes(encoded_paths)
+        self._call_columns = memoryview(columns).toreadonly()
 
     @property
     def planner(self) -> MapPlanner:
         """Plan using the same ordered registration catalog as execution."""
         return self._planner
+
+    def prepare(self, row: int, *, steps: int, output_type: TypeId, capacity: int,
+                budget: int, confidence: float, scratch: bytearray,
+                workspace: Workspace | None = None, intermediate_capacity: int | None = None,
+                tape_cells: int = 1 << 20) -> PreparedGraph:
+        """Compile a snapshot of a witness for execution across changing batches."""
+        if self._prepare is None or self._run_prepared is None:
+            raise RuntimeError("Prepared graph execution requires an updated episodes extension")
+        if steps < 0 or capacity <= 0:
+            raise ValueError("expected nonnegative steps and positive capacity")
+        if workspace is None:
+            workspace = Workspace(steps, capacity)
+        if len(workspace._lengths) != steps or len(workspace._storage) < steps * capacity:
+            raise ValueError("workspace does not fit this batch")
+        if scratch is workspace._storage:
+            raise ValueError("graph scratch and output buffers must be disjoint")
+        intermediate = capacity if intermediate_capacity is None else intermediate_capacity
+        options = dict(target=self._planner.type_handle(output_type), budget=budget,
+                       confidence=confidence, capacity=capacity, intermediate_capacity=intermediate,
+                       tape_cells=tape_cells)
+        program = array("q", self._prepare(self._experts, self._givens, options, self._planner.witness(row)))
+        return PreparedGraph(self._run_prepared, memoryview(program).toreadonly(), self._paths,
+                             self._call_columns, confidence, capacity, scratch, workspace)
 
     def run(self, row: int, observations: Packed, *, steps: int, output_type: TypeId,
             capacity: int, budget: int, confidence: float, scratch: bytearray,
@@ -352,6 +390,52 @@ class GraphSession:
         outcome = self._run(self._experts, self._givens, options, self._planner.witness(row),
                             observations.data, observations.ends, scratch, storage, lengths, choices)
         return Result(**outcome, choices=choices, lengths=lengths, capacity=capacity, storage=storage)
+
+
+class PreparedGraph:
+    """A compiled native tape and reusable buffers for one batch shape.
+
+    Results describe the latest successful batch. Its tape is independent
+    of later replanning. Use separate instances and buffers for concurrency.
+    """
+
+    def __init__(self, execute: Callable[..., None], program: memoryview, paths: bytes,
+                 columns: memoryview, confidence: float, capacity: int, scratch: bytearray,
+                 workspace: Workspace) -> None:
+        self._execute = execute
+        self._program = program
+        self._paths = paths
+        self._columns = columns
+        self._confidence = confidence
+        self._capacity = capacity
+        self._scratch = scratch
+        self._workspace = workspace
+        self._counters = array("q", [0, 0, 0])
+        self._ready = False
+
+    def run(self, observations: Packed) -> Result:
+        """Execute one new batch and return its packed outputs and counters."""
+        self.execute(observations)
+        return self.result()
+
+    def execute(self, observations: Packed) -> None:
+        """Overwrite reusable output buffers with one new packed batch."""
+        self._ready = False
+        storage = self._workspace._storage
+        if observations.data is storage or observations.data is self._scratch:
+            raise ValueError("graph input, scratch and output buffers must be disjoint")
+        self._execute(self._program, self._paths, self._columns, self._confidence,
+                      observations.data, observations.ends, self._scratch, storage,
+                      self._workspace._lengths, self._workspace._choices, self._counters)
+        self._ready = True
+
+    def result(self) -> Result:
+        """Inspect a successful execution without copying the output storage."""
+        if not self._ready:
+            raise RuntimeError("execute the prepared graph before inspecting results")
+        spent, attempts, accepted = self._counters
+        return Result(spent, attempts, accepted, self._workspace._choices, self._workspace._lengths,
+                      self._capacity, self._workspace._storage)
 
 
 class Stream:

@@ -683,10 +683,19 @@ def witness_execution() -> Callable[[], int]:
 
 def graph_execution() -> Callable[[], int]:
     """Execute a packed fork and join with the native multiport test expert."""
+    return _graph_execution(prepared=False)
+
+
+def prepared_graph_execution() -> Callable[[], int]:
+    """Execute the same observations using a compiled graph and reused storage."""
+    return _graph_execution(prepared=True)
+
+
+def _graph_execution(*, prepared: bool) -> Callable[[], int]:
     import os
     from pathlib import Path
 
-    from nca.episodes import GraphSession, Packed, PortExpert, Workspace
+    from nca.episodes import GraphSession, Packed, PortExpert, Result, Workspace
 
     library = Path(os.environ["NCA_BENCH_PORT_EXPERT"])
     expert = PortExpert(library)
@@ -705,10 +714,21 @@ def graph_execution() -> Callable[[], int]:
     workspace = Workspace(steps, 2)
     expected = bytes(value ^ 1 for value in data)
 
+    if prepared:
+        graph = session.prepare(0, steps=steps, output_type="target", capacity=2,
+                                intermediate_capacity=1, budget=3 * steps, confidence=1.,
+                                scratch=scratch, workspace=workspace)
+
+        def execute() -> Result:
+            return graph.run(observations)
+    else:
+        def execute() -> Result:
+            return session.run(0, observations, steps=steps, output_type="target",
+                               capacity=2, intermediate_capacity=1, budget=3 * steps,
+                               confidence=1., scratch=scratch, workspace=workspace)
+
     def run() -> int:
-        result = session.run(0, observations, steps=steps, output_type="target",
-                             capacity=2, intermediate_capacity=1, budget=3 * steps,
-                             confidence=1., scratch=scratch, workspace=workspace)
+        result = execute()
         if (result.spent != 3 * steps or result.attempts != 3 * steps
                 or result.accepted != steps or result.storage != expected):
             raise RuntimeError("unexpected result from the planned graph")

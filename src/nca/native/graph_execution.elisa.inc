@@ -6,6 +6,12 @@ extend Native:
             first: i64
             limit: i64
 
+        struct GraphCall:
+            library: cstr
+            ports: i64
+            cost: i64
+            abi: i32
+
         struct GraphScratch:
             values: mutable darray[Span]
             starts: mutable darray[i64]
@@ -35,11 +41,11 @@ extend Native:
             requires given >= 0 and given.usize() < ends.len
             Span{first: ends[given - 1] if given > 0 else 0, limit: ends[given]}
 
-        def graph_observation(tape: GraphTape::Tape&, experts: darray[PortExpert]&, loaded: mutable view[Loaded?], episode: GraphEpisode, payload: view[u8], ends: view[i64], previous: view[u8], scratch: mutable view[u8], frame: mutable GraphScratch&, output: mutable view[u8], offset: i64) -> Traversal can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-            if tape.applications == 0:
+        def graph_observation(codes: view[i64], experts: view[GraphCall], loaded: mutable view[Loaded?], episode: GraphEpisode, payload: view[u8], ends: view[i64], previous: view[u8], scratch: mutable view[u8], frame: mutable GraphScratch&, output: mutable view[u8], offset: i64) -> Traversal can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            if codes.len == 1 and codes[0] < 0:
                 length: i64 = |output|
                     data: view[u8] =
-                        value: Span = input_span(ends, -1 - tape.codes[0])
+                        value: Span = input_span(ends, -1 - codes[0])
                         payload[value.first:value.limit]
                     return Traversal{cost: 0, calls: 0, choice: -1, length: 0, failure: Failure.InvalidResponse} if data.len.i64() > episode.capacity
                     for index, byte in data.enumerate() |output| -> data.len.i64():
@@ -48,16 +54,16 @@ extend Native:
             for index, byte in payload.enumerate() |scratch|:
                 scratch[index] <- byte
             frame.values.clear()
-            for position, code in tape.codes.enumerate() |loaded, scratch, frame, output, used: mutable i64 = payload.len.i64(), score: mutable f64 = 1.0, cost: mutable i64 = 0, calls: mutable i64 = 0, choice: mutable i64 = -1, length: mutable i64 = 0, failure: mutable Failure = Failure.None| -> Traversal{cost: cost, calls: calls, choice: choice, length: length, failure: failure}:
+            for position, code in codes.enumerate() |loaded, scratch, frame, output, used: mutable i64 = payload.len.i64(), score: mutable f64 = 1.0, cost: mutable i64 = 0, calls: mutable i64 = 0, choice: mutable i64 = -1, length: mutable i64 = 0, failure: mutable Failure = Failure.None| -> Traversal{cost: cost, calls: calls, choice: choice, length: length, failure: failure}:
                 if code < 0:
                     frame.values.push(input_span(ends, -1 - code))
                     continue
                 if loaded[code] == null:
                     loaded[code] <- load(experts[code].library, "nca_step_v1" if experts[code].abi == 1 else "nca_step_v2")
                 if loaded[code] is expert:
-                    final: bool = position + 1 == tape.codes.count
+                    final: bool = position + 1 == codes.len
                     reply: Reply = |frame, output, scratch|
-                        inputs: i64 = experts[code].inputs.count.i64()
+                        inputs: i64 = experts[code].ports
                         for index in 0..<inputs |frame|:
                             port: i64 = inputs - 1 - index
                             value: Span = frame.values.pop()
@@ -94,46 +100,46 @@ extend Native:
                     start <- stop
                     position <- 0
 
-    public:
-        # No per-expert reward is inferred from graph-level outcomes. Previous
-        # accepted values are shared within this batch, only at the root.
-        def run_graph(experts: darray[PortExpert], givens: darray[PortType], episode: GraphEpisode, witness: view[i64], payload: view[u8], ends: view[i64], scratch: mutable view[u8], output: mutable view[u8], lengths: mutable view[i64], choices: mutable view[i64]) -> Outcome error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+
+        def check_observations(episode: GraphEpisode, given_count: i64, payload: view[u8], ends: view[i64], output_size: usize, count: usize, choices_size: usize) -> void error[EpisodeError] can[Abort.Panic]:
             raise EpisodeError.InvalidContract if episode.capacity <= 0 or episode.intermediate_capacity <= 0
             raise EpisodeError.InvalidContract if not (episode.confidence >= 0.0 and episode.confidence <= 1.0)
-            raise EpisodeError.InvalidObservation if choices.len != lengths.len or lengths.len > output.len / episode.capacity.usize()
-            raise EpisodeError.InvalidObservation if (ends.len / lengths.len if lengths.len > 0 else 0) != givens.count and lengths.len > 0
-            raise EpisodeError.InvalidObservation if (ends.len % lengths.len if lengths.len > 0 else ends.len) != 0
+            raise EpisodeError.InvalidObservation if choices_size != count or count > output_size / episode.capacity.usize()
+            raise EpisodeError.InvalidObservation if (ends.len / count if count > 0 else 0) != given_count.usize() and count > 0
+            raise EpisodeError.InvalidObservation if (ends.len % count if count > 0 else ends.len) != 0
             raise EpisodeError.InvalidObservation if (ends[ends.len - 1] if ends.len > 0 else 0) != payload.len.i64()
             for stop in ends |first: mutable i64 = 0|:
                 raise EpisodeError.InvalidObservation if stop <= first or stop.usize() > payload.len
                 first <- stop
-            tape: GraphTape::Tape = try GraphTape::compile(witness, givens, experts, episode)
-            if tape.cost >= 0 and tape.applications > 0:
-                payload_bytes: i64 = largest_row(ends, givens.count.i64())
+
+        def execute_graph(experts: view[GraphCall], codes: view[i64], cost: i64, applications: i64, ports: i64, given_count: i64, episode: GraphEpisode, payload: view[u8], ends: view[i64], scratch: mutable view[u8], output: mutable view[u8], lengths: mutable view[i64], choices: mutable view[i64]) -> Outcome error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            return Outcome{spent: 0, attempts: 0, accepted: 0} if lengths.len == 0
+            if cost >= 0 and applications > 0:
+                payload_bytes: i64 = largest_row(ends, given_count)
                 raise EpisodeError.ResourceLimit if payload_bytes > scratch.len.i64()
-                raise EpisodeError.ResourceLimit if tape.applications - 1 > (scratch.len.i64() - payload_bytes) / episode.intermediate_capacity
+                raise EpisodeError.ResourceLimit if applications - 1 > (scratch.len.i64() - payload_bytes) / episode.intermediate_capacity
             outcome, failure, released = |scratch, output, lengths, choices|
                 loaded: mutable darray[Loaded?] = [null for _ in experts]
-                frame: mutable GraphScratch = GraphScratch{values: [], starts: [0 for _ in 0..<tape.ports], stops: [0 for _ in 0..<tape.ports]}
-                row_ends: mutable darray[i64] = [0 for _ in givens]
+                frame: mutable GraphScratch = GraphScratch{values: [], starts: [0 for _ in 0..<ports], stops: [0 for _ in 0..<ports]}
+                row_ends: mutable darray[i64] = [0 for _ in 0..<given_count]
                 previous: mutable darray[u8] = [0 for _ in 0..<episode.capacity]
                 outcome, failure =
                     for row in 0..<lengths.len |loaded, frame, row_ends, previous, scratch, output, lengths, choices, previous_length: mutable i64 = 0, spent: mutable i64 = 0, attempts: mutable i64 = 0, accepted: mutable i64 = 0, failure: mutable Failure = Failure.None| -> (Outcome{spent: spent, attempts: attempts, accepted: accepted}, failure):
                         lengths[row] <- 0
                         choices[row] <- -1
-                        continue if tape.cost < 0 or tape.cost > episode.budget - spent
+                        continue if cost < 0 or cost > episode.budget - spent
                         offset: i64 = row.i64() * episode.capacity
                         # Each observation's offsets are local to its payload.
                         result: Traversal = |loaded, frame, row_ends, scratch, output|
-                            start: i64 = ends[row.i64() * givens.count.i64() - 1] if row > 0 and givens.count > 0 else 0
+                            start: i64 = ends[row.i64() * given_count - 1] if row > 0 and given_count > 0 else 0
                             stop: i64 = |row_ends|
                                 offsets: view[i64] =
-                                    first: i64 = row.i64() * givens.count.i64()
-                                    ends[first:first + givens.count.i64()]
+                                    first: i64 = row.i64() * given_count
+                                    ends[first:first + given_count]
                                 for index, end in offsets.enumerate() |row_ends, stop: mutable i64 = start| -> stop:
                                     row_ends[index] <- end - start
                                     stop <- end
-                            graph_observation(tape, experts, loaded[0:loaded.count], episode, payload[start:stop], row_ends[0:row_ends.count], previous[0:previous_length], scratch, frame, output, offset)
+                            graph_observation(codes, experts, loaded[0:loaded.count], episode, payload[start:stop], row_ends[0:row_ends.count], previous[0:previous_length], scratch, frame, output, offset)
                         failure <- result.failure
                         break if failure != Failure.None
                         spent += result.cost
@@ -152,3 +158,69 @@ extend Native:
             raise EpisodeError.InvalidResponse if failure == Failure.InvalidResponse
             raise EpisodeError.ReleaseFailed if not released
             outcome
+
+        def packed_calls(paths: view[u8], columns: view[i64]) -> darray[GraphCall] error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            raise EpisodeError.InvalidContract if columns.len % 4 != 0
+            for row in 0..<(columns.len.i64() / 4) |first: mutable i64 = 0, calls: mutable darray[GraphCall] = []| -> calls:
+                first <- |calls|
+                    limit: i64 = columns[row * 4]
+                    call: GraphCall =
+                        ports: i64 = columns[row * 4 + 1]
+                        cost: i64 = columns[row * 4 + 2]
+                        abi: i64 = columns[row * 4 + 3]
+                        raise EpisodeError.InvalidContract if limit <= first or limit.usize() > paths.len
+                        raise EpisodeError.InvalidContract if paths[limit - 1] != 0 or paths[first] == 0
+                        raise EpisodeError.InvalidContract if ports < 0 or cost <= 0 or (abi != 2 and (abi != 1 or ports != 1))
+                        library: cstr = (&paths[first]).cast[cstr] can Unsafe.PointerCast
+                        GraphCall{library: library, ports: ports, cost: cost, abi: abi.i32()}
+                    calls.push(call)
+                    limit
+
+        def tape_statistics(codes: view[i64], experts: view[GraphCall], givens: i64, budget: i64) -> (cost: i64, applications: i64, ports: i64) error[EpisodeError] can[Abort.Panic]:
+            if codes.len == 0:
+                return (-1, 0, 0)
+            for index, code in codes.enumerate() |height: mutable i64 = 0, cost: mutable i64 = 0, applications: mutable i64 = 0, ports: mutable i64 = 0| -> (cost, applications, ports):
+                if code < 0:
+                    raise EpisodeError.InvalidContract if -1 - code >= givens
+                    height += 1
+                else:
+                    raise EpisodeError.InvalidContract if code.usize() >= experts.len
+                    expert: GraphCall = experts[code]
+                    raise EpisodeError.InvalidContract if expert.ports > height
+                    height <- height - expert.ports + 1
+                    ports <- expert.ports if expert.ports > ports
+                    applications += 1
+                    if cost >= 0:
+                        cost <- cost + expert.cost if expert.cost <= budget - cost else -1
+                raise EpisodeError.InvalidContract if index + 1 == codes.len and height != 1
+
+    public:
+        # The typed witness is checked against the installed catalog before execution.
+        def run_graph(experts: darray[PortExpert], givens: darray[PortType], episode: GraphEpisode, witness: view[i64], payload: view[u8], ends: view[i64], scratch: mutable view[u8], output: mutable view[u8], lengths: mutable view[i64], choices: mutable view[i64]) -> Outcome error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            try check_observations(episode, givens.count.i64(), payload, ends, output.len, lengths.len, choices.len)
+            tape: GraphTape::Tape = try GraphTape::compile(witness, givens, experts, episode)
+            calls: darray[GraphCall] = [GraphCall{library: expert.library, ports: expert.inputs.count.i64(), cost: expert.cost, abi: expert.abi} for expert in experts]
+            try execute_graph(calls[0:calls.count], tape.codes[0:tape.codes.count], tape.cost, tape.applications, tape.ports, givens.count.i64(), episode, payload, ends, scratch, output, lengths, choices)
+
+        # The caller installs these words once, retaining the same catalog
+        # order when it supplies the packed call descriptors to execution.
+        def prepare_graph(experts: darray[PortExpert], givens: darray[PortType], episode: GraphEpisode, witness: view[i64]) -> darray[i64] error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
+            tape: GraphTape::Tape = try GraphTape::compile(witness, givens, experts, episode)
+            for code in tape.codes |program: mutable darray[i64] = [givens.count.i64(), episode.budget, episode.capacity, episode.intermediate_capacity]| -> program:
+                program.push(code)
+
+        # This entry checks storage, stack discipline and pricing. The host
+        # must keep an installed tape paired with its original typed catalog.
+        def run_prepared_graph(program: view[i64], paths: view[u8], columns: view[i64], confidence: f64, payload: view[u8], ends: view[i64], scratch: mutable view[u8], output: mutable view[u8], lengths: mutable view[i64], choices: mutable view[i64], counters: mutable view[i64]) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            raise EpisodeError.InvalidContract if program.len < 4 or counters.len != 3 or program[0] < 0 or program[1] < 0
+            outcome: Outcome = |scratch, output, lengths, choices|
+                given_count: i64 = program[0]
+                episode: GraphEpisode = GraphEpisode{target: 0, budget: program[1], capacity: program[2], intermediate_capacity: program[3], confidence: confidence, tape_cells: 0}
+                try check_observations(episode, given_count, payload, ends, output.len, lengths.len, choices.len)
+                codes: view[i64] = program[4:program.len]
+                experts: darray[GraphCall] = try packed_calls(paths, columns)
+                cost, applications, ports = try tape_statistics(codes, experts[0:experts.count], given_count, episode.budget)
+                try execute_graph(experts[0:experts.count], codes, cost, applications, ports, given_count, episode, payload, ends, scratch, output, lengths, choices)
+            counters[0] <- outcome.spent
+            counters[1] <- outcome.attempts
+            counters[2] <- outcome.accepted

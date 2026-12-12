@@ -34,8 +34,18 @@ def main() -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.P
     output: mutable u8[4] = []
     lengths: mutable i64[2] = []
     choices: mutable i64[2] = []
-    catch Native::run_graph([expert], givens, episode, words[0:words.count], payload[0:4], ends[0:4], scratch[0:2], output[0:4], lengths[0:2], choices[0:2]):
-        outcome:
-            0 if outcome.spent == 2 and outcome.attempts == 1 and outcome.accepted == 1 and output[0] == 65 and output[1] == 80 and lengths[1] == 0 else 2
+    program: darray[i64] =
+        catch Native::prepare_graph([expert], givens, episode, words[0:words.count]):
+            prepared:
+                prepared
+            error failure:
+                return 3
+    # ./ports.so followed by the C string terminator.
+    paths: u8[11] = [46, 47, 112, 111, 114, 116, 115, 46, 115, 111, 0]
+    catalog: i64[4] = [11, 2, 2, 2]
+    counters: mutable i64[3] = []
+    catch Native::run_prepared_graph(program[0:program.count], paths[0:11], catalog[0:4], 1.0, payload[0:4], ends[0:4], scratch[0:2], output[0:4], lengths[0:2], choices[0:2], counters[0:3]):
+        _:
+            0 if counters[0] == 2 and counters[1] == 1 and counters[2] == 1 and output[0] == 65 and output[1] == 80 and lengths[1] == 0 else 2
         error failure:
-            3
+            4

@@ -425,6 +425,76 @@ def test_graph_rejects_forged_dependency_before_opening_library(witness: list[in
 
 
 @pytest.mark.skipif(os.getenv("NCA_NATIVE") == "0", reason="native execution disabled")
+def test_prepared_graph_reuses_tape_and_checks_changing_batches(port_library: Path) -> None:
+    entries = [
+        (Declaration("left", "a", "m"), PortExpert(port_library, cost=2)),
+        (Declaration("right", "b", "n"), PortExpert(port_library)),
+        (Declaration("join", ("m", "n"), "target"), PortExpert(port_library, cost=3)),
+    ]
+    session = GraphSession(entries, ["b", "a"], ["target"])
+    planner = session.planner
+    handle = planner.type_handle
+    givens = array("q", [handle("b"), handle("a")])
+    planner.run(givens, array("q", [2, handle("target"), 3]))
+    prepared = session.prepare(0, steps=2, output_type="target", capacity=2, budget=12,
+                               confidence=1., intermediate_capacity=1, scratch=bytearray(4))
+    with pytest.raises(RuntimeError, match="before inspecting"):
+        prepared.result()
+    ends = array("q", [1, 2, 3, 4])
+    payload = Packed(bytearray(b"BAyg"), ends)
+    for data in (b"BAyg", b"ABqp"):
+        assert isinstance(payload.data, bytearray)
+        payload.data[:] = data
+        expected = session.run(0, payload, steps=2, output_type="target", capacity=2,
+                               intermediate_capacity=1, scratch=bytearray(4), budget=12, confidence=1.)
+        actual = prepared.run(payload)
+        assert actual == expected
+    planner.run(givens, array("q", [2, handle("target"), 1]))
+    assert planner.result(0) is None
+    assert prepared.run(payload) == actual
+    ends[1] = 0
+    with pytest.raises(RuntimeError):
+        prepared.execute(payload)
+    with pytest.raises(RuntimeError, match="before inspecting"):
+        prepared.result()
+    ends[1] = 2
+    assert prepared.run(payload).accepted == 2
+
+
+@pytest.mark.skipif(os.getenv("NCA_NATIVE") == "0", reason="native execution disabled")
+@pytest.mark.parametrize(("program", "columns", "paths"), [
+    ([1, 2, 1, 1, -1, 0], [3, 1, 1, 2], b"bad"),
+    ([1, 2, 1, 1, -1, 0], [4, 2, 1, 2], b"bad\0"),
+    ([1, 2, 1, 1, -1, 0], [4, 1, 0, 2], b"bad\0"),
+    ([1, 2, 1, 1, -1, -1], [4, 1, 1, 2], b"bad\0"),
+    ([1, 2, 1, 1, -2, 0], [4, 1, 1, 2], b"bad\0"),
+])
+def test_prepared_graph_checks_raw_descriptor_before_dispatch(program: list[int], columns: list[int],
+                                                              paths: bytes) -> None:
+    kernel = native.load("episodes")
+    assert kernel is not None
+    counters = array("q", [99, 99, 99])
+    with pytest.raises(kernel.EpisodeError) as rejected:
+        kernel.run_prepared_graph(array("q", program), paths, array("q", columns),
+                                  1., b"a", array("q", [1]), bytearray(1), bytearray(1),
+                                  array("q", [0]), array("q", [-1]), counters)
+    assert rejected.value.code == 1
+    assert counters.tolist() == [99, 99, 99]
+
+
+@pytest.mark.skipif(os.getenv("NCA_NATIVE") == "0", reason="native execution disabled")
+def test_prepared_graph_empty_batch_needs_no_row_storage() -> None:
+    kernel = native.load("episodes")
+    assert kernel is not None
+    capacity = 2**63 - 1
+    counters = array("q", [99, 99, 99])
+    kernel.run_prepared_graph(array("q", [capacity, 1, capacity, capacity, -1]),
+                              b"", array("q"), 1., b"", array("q"), bytearray(), bytearray(),
+                              array("q"), array("q"), counters)
+    assert counters.tolist() == [0, 0, 0]
+
+
+@pytest.mark.skipif(os.getenv("NCA_NATIVE") == "0", reason="native execution disabled")
 @pytest.mark.parametrize("hops", [2, 3, 4, 17])
 def test_minimum_route_working_memory_and_budget(library: Path, hops: int) -> None:
     goal = str(hops)
