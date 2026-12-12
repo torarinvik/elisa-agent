@@ -37,4 +37,22 @@ the full remaining depth. At depth `d`, the eligible rules are exactly
 those with `0 < a(u) < d` for every premise `u`. An earlier declaration
 may now be eligible even if a later one first made the child reachable.
 
+## 3.2 Computing the earliest prefix
+
+Assign each rule its first available prefix `g`. Givens are nullary
+rules with `g = 0`. A map candidate enters when its source sequence is
+first supplied or declared in its scope. Having a candidate still
+requires deriving its source and body before the map can fire.
+
+Let `p₀(v) = ∞`. At each depth, retain the previous minimum for `v`
+and minimize also over its rules. A rule with premises `uᵢ` requires
+`max({g} ∪ {pₙ(uᵢ)})`. An absent premise therefore blocks the rule.
+
+For every prefix `k`, `pₙ(v) ≤ k` exactly when the first `k` declarations
+can derive `v` within `n` layers. Induct on depth. A minimum passes the
+threshold if any alternative does, while a maximum passes precisely
+when the declaration and every premise pass. The result follows from
+the layer recurrence in §3.1. Prefix minimization precedes depth and
+declaration order. A later shortcut cannot displace an earlier solution.
+
 [Theory index](../THEORY.md)

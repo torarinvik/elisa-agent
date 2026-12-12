@@ -184,4 +184,59 @@ theorem saturation (n : Nat) (fixed : reachable step (n + 1) = reachable step n)
 
 end Shallow
 
+namespace PrefixSearch
+
+variable {V : Type}
+
+/-- A rule carries the prefix at which it becomes available and all
+its premises. A given is a nullary rule with prefix zero. -/
+abbrev Rule (V : Type) := Nat × List V
+
+def need (previous : V → Nat) (r : Rule V) : Nat :=
+  r.2.foldr (fun v limit => max (previous v) limit) r.1
+
+theorem need_le (previous : V → Nat) (r : Rule V) (k : Nat) :
+    need previous r ≤ k ↔ r.1 ≤ k ∧ ∀ v ∈ r.2, previous v ≤ k := by
+  rcases r with ⟨g, ports⟩
+  simp only [need]
+  induction ports with
+  | nil => simp
+  | cons v vs ih => simp [Nat.max_le, ih, and_left_comm]
+
+def best (previous : V → Nat) (absent : Nat) (rules : List (Rule V)) : Nat :=
+  rules.foldr (fun r limit => min (need previous r) limit) absent
+
+private theorem minimum_threshold {a b k : Nat} :
+    min a b ≤ k ↔ a ≤ k ∨ b ≤ k := by omega
+
+theorem best_le (previous : V → Nat) (rules : List (Rule V)) {k absent : Nat}
+    (hk : k < absent) :
+    best previous absent rules ≤ k ↔ ∃ r ∈ rules, need previous r ≤ k := by
+  unfold best
+  induction rules with
+  | nil => simp [Nat.not_le.mpr hk]
+  | cons r rs ih => simp [minimum_threshold, ih]
+
+variable (rules : V → List (Rule V))
+
+/-- A sentinel above every tested prefix represents an unavailable vertex. -/
+def minimum (absent : Nat) : Nat → V → Nat
+  | 0, _ => absent
+  | d + 1, v => min (minimum absent d v) (best (minimum absent d) absent (rules v))
+
+def step (k : Nat) (seen : V → Prop) (v : V) : Prop :=
+  ∃ r ∈ rules v, r.1 ≤ k ∧ ∀ u ∈ r.2, seen u
+
+/-- Thresholding the single minimum-prefix table recovers the reachability
+of every individual prefix, at every depth. -/
+theorem minimum_le {k absent : Nat} (hk : k < absent) (d : Nat) (v : V) :
+    minimum rules absent d v ≤ k ↔ Shallow.reachable (step rules k) d v := by
+  induction d generalizing v with
+  | zero => simp [minimum, Shallow.reachable, Nat.not_le.mpr hk]
+  | succ d ih =>
+    rw [minimum, minimum_threshold, best_le _ _ hk, Shallow.reachable]
+    simp only [need_le, ih, step]
+
+end PrefixSearch
+
 end NCA

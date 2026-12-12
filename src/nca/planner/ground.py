@@ -87,6 +87,7 @@ class GroundPlanner:
         kernel = native.load("planning")
         if kernel is None:
             raise RuntimeError("ground planning requires the native planning extension")
+        self._kernel = kernel
         self._planning_error = kernel.PlanningError
         self._shallow = kernel.shallow
         self._depths = kernel.depths
@@ -110,7 +111,7 @@ class GroundPlanner:
             instances = specialize(kernel, modules, root, goals, specialization_fuel,
                                    max_specialization_bytes)
         else:
-            instances = [Instance(m, m.manifest.contract) for m in modules]
+            instances = [Instance(m, m.manifest.contract, i) for i, m in enumerate(modules, 1)]
         self._instances: Sequence[Instance] = ()
         self._declarations = array("q")
         self._joined: JoinedGraph | None = None
@@ -356,6 +357,54 @@ class GroundPlanner:
                 raise MemoryError("shallow witness exceeds max_workspace_bytes") from error
             raise
         return self._materialize(records)[0][1] if records else None
+
+    @cached_property
+    def _generations(self) -> array[int]:
+        if self._joined is None:
+            registrations = array("q", (item.generation for item in self._instances))
+            origins, records = self._declarations, array("q")
+        else:
+            registrations = array("q", range(1, len(self._joined.modules) + 1))
+            origins, records = self._joined.origins, self._joined.records
+        result = array("q", [0]) * len(self._outputs)
+        self._kernel.generations(self._given, self._outputs, self._ends, self._inputs,
+                                 registrations, origins, records, self._origins, result)
+        return result
+
+    def stable(self, goal: TypeId, *, fuel: int = 8,
+               max_workspace_bytes: int = DEFAULT_FRONTIER_BYTES) -> tuple[int, int, Plan] | None:
+        """Return the first feasible prefix, shallowest depth in it and witness."""
+        self._check_depth(fuel)
+        if self._implicit_positions:
+            raise UnsupportedContract("unsupported stable argument position obligations")
+        if self._schedule:
+            raise UnsupportedContract("stable search needs prefix-independent binding order")
+        if not 0 <= max_workspace_bytes <= sys.maxsize:
+            raise ValueError("invalid decision budget")
+        prefix = array("q", [-1])
+        try:
+            records = self._kernel.stable(
+                self._generations, self._given, self._outputs, self._ends, self._inputs,
+                self._offset + self._targets[goal], fuel, max_workspace_bytes // 8, prefix)
+        except self._planning_error as error:
+            if error.code == 4:
+                raise MemoryError("stable witness exceeds max_workspace_bytes") from error
+            raise
+        if prefix[0] < 0:
+            return None
+        (node, route), = self._materialize(records)
+        return prefix[0], node // self._width + 1, route
+
+    def scoped_prefixes(self, masks: bytes | bytearray | memoryview, goal: TypeId, *,
+                        fuel: int = 8) -> array[int]:
+        """First feasible prefix per scope, zero for givens and -1 for misses."""
+        self._check_depth(fuel)
+        if not self._optional or len(masks) % len(self._optional):
+            raise ValueError("expected complete rows of independent, distinct optional inputs")
+        result = array("q", [0]) * (len(masks) // len(self._optional))
+        self._kernel.prefixes(self._generations, self._given, self._optional, masks, self._outputs,
+                              self._ends, self._inputs, self._targets[goal], fuel, result)
+        return result
 
     def scoped_depths(self, masks: bytes | bytearray | memoryview, goal: TypeId, *,
                       fuel: int = 8) -> array[int]:

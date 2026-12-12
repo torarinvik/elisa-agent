@@ -30,9 +30,11 @@ from dataclasses import dataclass
 from functools import lru_cache
 from typing import Sequence, Union
 
+from nca import native
 from nca.abi import (App, Binding, Contract, Module, ScopedName, Term, TypeId, Var, VarName, elem_type, format_type,
                      parse_type, resolve, seq_type, type_variables, unify)
 from nca.index import ProducerIndex, rename_apart
+from nca.planner.ground import GroundPlanner, UnsupportedContract
 from nca.planner.terms import (
     assignments as assignments,
     Given as Given,
@@ -462,6 +464,16 @@ def _shallow(index: ProducerIndex, limit: int, available: Sequence[TypeId], goal
     return None
 
 
+def _installed(modules: Sequence[Module], available: Sequence[TypeId], goal: TypeId,
+               fuel: int, required: frozenset[int]) -> GroundPlanner:
+    if native.load("planning") is None:
+        raise UnsupportedContract("missing planning extension")
+    if any(type_variables(parse_type(t)) for t in (*available, goal)):
+        raise UnsupportedContract("open request types")
+    return GroundPlanner(modules, available, goals=(goal,), required=required,
+                         specialization_fuel=fuel)
+
+
 def plan(
     modules: Sequence[Module],
     available: Sequence[TypeId],
@@ -479,20 +491,12 @@ def plan(
     if fuel <= 0 or any(not 0 <= i < len(available) for i in required):
         return None
     if os.getenv("NCA_NATIVE") != "0":
-        from nca import native
-        from nca.planner.ground import GroundPlanner, UnsupportedContract
-
-        if (native.load("planning") is not None
-                and not any(type_variables(parse_type(t)) for t in (*available, goal))):
-            try:
-                planner = GroundPlanner(modules, available, goals=(goal,), required=required,
-                                        specialization_fuel=fuel)
-                return planner.shallow(goal, fuel=fuel)
-            except (UnsupportedContract, MemoryError):
-                pass
-        warnings.warn("plan is using Python search for an unsupported problem, resource limit "
-                      "or missing extension. Use GroundPlanner.shallow for native-only search.",
-                      RuntimeWarning, stacklevel=2)
+        try:
+            return _installed(modules, available, goal, fuel, required).shallow(goal, fuel=fuel)
+        except (UnsupportedContract, MemoryError) as error:
+            warnings.warn(f"plan is using Python search ({error}). "
+                          "Use GroundPlanner.shallow for native-only search.",
+                          RuntimeWarning, stacklevel=2)
     return _shallow(ProducerIndex(modules), len(modules), available, goal, fuel, required)
 
 
@@ -546,9 +550,9 @@ def plan_stable_indexed(
     fuel: int = 8,
     required: frozenset[int] = frozenset(),
 ) -> Plan | None:
-    """``plan_stable`` by binary search over the prefix length.
+    """Find the least feasible prefix, then its shallowest witness.
 
-    A shallow witness bounds the upper prefix before the planner tests
+    In the reference search a shallow witness bounds the upper prefix before testing
     earlier prefixes at full depth. An earlier prefix can still win with a
     deeper plan because success is monotone in the prefix (``NCA.plan_prefix_mono``).
     A route found earlier on the same index is returned as it is: installing
@@ -558,6 +562,24 @@ def plan_stable_indexed(
     found = index.routes.get(key)
     if found is not None and (found[1] is not None or found[0] == index.size):
         return found[1]
+    if fuel <= 0 or any(not 0 <= i < len(available) for i in required):
+        return None
+    if os.getenv("NCA_NATIVE") != "0":
+        try:
+            planner = _installed(index.modules, available, goal, fuel, required)
+            selected = planner.stable(goal, fuel=fuel)
+        except (UnsupportedContract, MemoryError) as error:
+            warnings.warn(f"plan_stable is using Python search ({error}). "
+                          "Use GroundPlanner.stable for native-only search.",
+                          RuntimeWarning, stacklevel=2)
+        else:
+            if selected is None:
+                index.routes[key] = (index.size, None)
+                return None
+            prefix, depth, answer = selected
+            index.memo(prefix)[tuple(available), goal, depth, required] = answer
+            index.routes[key] = (prefix, answer)
+            return answer
     route = None
     witness = _shallow(index, index.size, available, goal, fuel, required)
     if witness is not None:

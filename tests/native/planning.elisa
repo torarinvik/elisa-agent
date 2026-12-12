@@ -210,6 +210,19 @@ def route_charges() -> i32 can[Memory.Allocate, Abort.Panic]:
 
 # Two ways to reach vertex 2. The first needs vertex 1 as a callable
 # and vertex 0 as an argument. The second is a constant producer.
+def stable_search() -> i32 can[Memory.Allocate, Abort.Panic]:
+    given: u8[3] = [1, 0, 0]
+    outputs: i64[3] = [1, 2, 2]
+    ends: i64[3] = [1, 2, 2]
+    inputs: i64[2] = [0, 1]
+    generations: i64[3] = [1, 2, 3]
+    prefix: mutable i64[1] = []
+    catch Shallow::stable(generations[0:3], given[0:3], outputs[0:3], ends[0:3], inputs[0:2], 2, 4, 9, prefix[0:1]):
+        records:
+            0 if prefix[0] == 2 and records.count == 11 and records[8] == 8 else 73
+        error failure:
+            74
+
 def shallow_search() -> i32 can[Memory.Allocate, Abort.Panic]:
     given: u8[3] = [1, 0, 0]
     outputs: i64[2] = [1, 2]
@@ -259,7 +272,9 @@ def main() -> i32 can[Memory.Allocate, Abort.Panic]:
         else:
             control: i32 =
                 charge: i32 =
-                    shallow: i32 = shallow_search()
+                    shallow: i32 =
+                        stable: i32 = stable_search()
+                        shallow_search() if stable == 0 else stable
                     route_charges() if shallow == 0 else shallow
                 scoped_template() if charge == 0 else charge
             changing_inputs() if control == 0 else control

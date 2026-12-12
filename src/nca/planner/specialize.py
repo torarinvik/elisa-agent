@@ -19,6 +19,7 @@ DEFAULT_SPECIALIZATION_BYTES = 64 * 1024 * 1024
 class Instance:
     module: Module
     contract: Contract
+    generation: int
     binding: Binding = ()
 
 
@@ -207,5 +208,5 @@ def specialize(kernel: ModuleType, modules: Sequence[Module],
         slots = tuple((tuple(terms[next(stream)] for _ in args), terms[next(stream)])
                       for args, _ in original.slots)
         contract = Contract(arguments, output, slots, original.relevant) if binding else original
-        grouped[index].append(Instance(module, contract, binding))
+        grouped[index].append(Instance(module, contract, index + 1, binding))
     return [item for group in grouped for item in group]

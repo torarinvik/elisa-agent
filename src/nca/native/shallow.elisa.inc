@@ -16,7 +16,7 @@ module Shallow:
         def ready(ports: view[i64], arrivals: view[i64], depth: i64) -> bool can[Abort.Panic]:
             all vertex in ports where arrivals[vertex] > 0 and arrivals[vertex] < depth
 
-        def search(given: view[u8], outputs: view[i64], ends: view[i64], inputs: view[i64], goal: i64, fuel: i64, arrivals: mutable view[i64]) -> i64 can[Abort.Panic]:
+        def search(generations: view[i64], limit: i64, given: view[u8], outputs: view[i64], ends: view[i64], inputs: view[i64], goal: i64, fuel: i64, arrivals: mutable view[i64]) -> i64 can[Abort.Panic]:
             requires arrivals.len == given.len and fuel >= 0
             return 0 if fuel == 0
             for vertex, present in given.enumerate() |arrivals|:
@@ -25,7 +25,7 @@ module Shallow:
             for layer in 0..<fuel |arrivals|:
                 changed: bool = |arrivals|
                     for rule, target in outputs.enumerate() |start: mutable i64 = 0, changed: mutable bool = false, arrivals| -> changed:
-                        if arrivals[target] == 0 and ready(inputs[start:ends[rule]], arrivals, layer + 1):
+                        if arrivals[target] == 0 and (generations.len == 0 or generations[rule] <= limit) and ready(inputs[start:ends[rule]], arrivals, layer + 1):
                             arrivals[target] <- layer + 1
                             changed <- true
                         start <- ends[rule]
@@ -33,15 +33,53 @@ module Shallow:
                 break if layer > 0 and not changed
             0
 
-    public:
+        # The least prefix for a rule includes its own declaration and
+        # the prefixes of every child. Minus one means unavailable.
+        def needed(generation: i64, ports: view[i64], previous: view[i64]) -> i64 can[Abort.Panic]:
+            for vertex in ports |limit: mutable i64 = generation| -> limit:
+                return -1 if previous[vertex] < 0
+                limit <- previous[vertex] if previous[vertex] > limit
+
+        def advance(generations: view[i64], outputs: view[i64], ends: view[i64], inputs: view[i64], previous: view[i64], current: mutable view[i64]) -> bool can[Abort.Panic]:
+            requires previous.len == current.len and generations.len == outputs.len
+            for vertex, value in previous.enumerate() |current|:
+                current[vertex] <- value
+            for rule, target in outputs.enumerate() |current, start: mutable i64 = 0, changed: mutable bool = false| -> changed:
+                if current[target] < 0 or generations[rule] < current[target]:
+                    limit: i64 = needed(generations[rule], inputs[start:ends[rule]], previous)
+                    if limit >= 0 and (current[target] < 0 or limit < current[target]):
+                        current[target] <- limit
+                        changed <- true
+                start <- ends[rule]
+
+        def earliest(generations: view[i64], given: view[u8], outputs: view[i64], ends: view[i64], inputs: view[i64], goal: i64, fuel: i64, left: mutable view[i64], right: mutable view[i64]) -> i64 can[Abort.Panic]:
+            requires given.len == left.len and given.len == right.len
+            return -1 if fuel == 0
+            for vertex, present in given.enumerate() |left|:
+                left[vertex] <- 0 if present != 0 else -1
+            # Givens and nullary rules both first appear at depth one.
+            for rule, target in outputs.enumerate() |left, start: mutable i64 = 0|:
+                if start == ends[rule] and (left[target] < 0 or generations[rule] < left[target]):
+                    left[target] <- generations[rule]
+                start <- ends[rule]
+            for layer in 1..<fuel |left, right|:
+                if layer % 2 == 1:
+                    if not advance(generations, outputs, ends, inputs, left, right):
+                        return right[goal]
+                else:
+                    if not advance(generations, outputs, ends, inputs, right, left):
+                        return left[goal]
+            left[goal] if fuel % 2 == 1 else right[goal]
+
+        def check_generations(generations: view[i64], outputs: view[i64]) -> void error[PlanningError] can[Abort.Panic]:
+            raise PlanningError.InvalidGraph if generations.len != outputs.len or (any value in generations where value < 0)
+
         # Reconsider earlier rules at every remaining depth. A sibling
         # may give this child more depth than its earliest arrival.
-        def plan(schedule: view[i64], given: view[u8], outputs: view[i64], ends: view[i64], inputs: view[i64], goal: i64, fuel: i64, cells: i64) -> darray[i64] error[PlanningError] can[Abort.Panic, Memory.Allocate]:
-            try validate(given, outputs, ends, inputs, goal, fuel)
-            try Precedence::validate(schedule, outputs.len)
+        def witness(generations: view[i64], limit: i64, schedule: view[i64], given: view[u8], outputs: view[i64], ends: view[i64], inputs: view[i64], goal: i64, fuel: i64, cells: i64) -> darray[i64] error[PlanningError] can[Abort.Panic, Memory.Allocate]:
             raise PlanningError.InvalidWorkspace if cells < 0
             arrivals: mutable darray[i64] = [0 for _ in given]
-            depth: i64 = search(given, outputs, ends, inputs, goal, fuel, arrivals[0:arrivals.count])
+            depth: i64 = search(generations, limit, given, outputs, ends, inputs, goal, fuel, arrivals[0:arrivals.count])
             if depth == 0:
                 empty: darray[i64] = []
                 return empty
@@ -53,6 +91,7 @@ module Shallow:
                     base: usize = Precedence::row_start(schedule, outputs.len, layer.usize())
                     for position, output in outputs.enumerate() |choices|:
                         rule: i64 = position if schedule.len == 0 else schedule[base + position.usize()]
+                        continue if generations.len > 0 and generations[rule] > limit
                         vertex: i64 = output if schedule.len == 0 else outputs[rule]
                         index: i64 = layer * given.len.i64() + vertex
                         if given[vertex] == 0 and choices[index] < 0:
@@ -61,17 +100,83 @@ module Shallow:
                                 choices[index] <- rule
             Witness::extract(given, outputs, ends, inputs, choices[0:choices.count], inputs[0:0], inputs[0:0], inputs[0:0], 0, (depth - 1) * given.len.i64() + goal, goal)
 
-        def depths(base: view[u8], optional: view[i64], masks: view[u8], outputs: view[i64], ends: view[i64], inputs: view[i64], goal: i64, fuel: i64, result: mutable view[i64]) -> i64 error[PlanningError] can[Abort.Panic, Memory.Allocate]:
+    public:
+        # Map source candidates enter the catalog when first supplied
+        # or declared, even if that declaration itself cannot fire.
+        def generations(given: view[u8], outputs: view[i64], ends: view[i64], inputs: view[i64], registrations: view[i64], origins: view[i64], records: view[i64], variants: view[i64], result: mutable view[i64]) -> void error[PlanningError] can[Abort.Panic, Memory.Allocate]:
+            try validate(given, outputs, ends, inputs, 0, 0)
+            raise PlanningError.InvalidWorkspace if origins.len + variants.len != outputs.len or result.len != outputs.len
+            declarations: darray[i64] =
+                for origin in origins |values: mutable darray[i64] = []| -> values:
+                    if records.len == 0 and origin < 0:
+                        values.push(-1)
+                    else:
+                        index: i64 =
+                            if records.len == 0:
+                                origin
+                            else:
+                                raise PlanningError.InvalidGraph if origin < 0 or origin.usize() >= records.len
+                                records[origin]
+                        raise PlanningError.InvalidGraph if index < 0 or index.usize() >= registrations.len or registrations[index] <= 0
+                        values.push(registrations[index])
+            _ = |result|
+                first: darray[i64] =
+                    for rule, generation in declarations.enumerate() |first: mutable darray[i64] = [0 if value != 0 else -1 for value in given]| -> first:
+                        if generation >= 0:
+                            target: i64 = outputs[rule]
+                            first[target] <- generation if first[target] < 0 or generation < first[target]
+                for rule, generation in declarations.enumerate() |result|:
+                    result[rule] <-
+                        if generation >= 0:
+                            generation
+                        else:
+                            raise PlanningError.InvalidGraph if ends[rule] - (ends[rule - 1] if rule > 0 else 0) != 2
+                            source: i64 = inputs[ends[rule] - 1]
+                            raise PlanningError.InvalidGraph if first[source] < 0
+                            first[source]
+            for index, rule in variants.enumerate() |result|:
+                raise PlanningError.InvalidGraph if rule < 0 or rule.usize() >= declarations.count
+                result[declarations.count + index.usize()] <- result[rule]
+
+        def plan(schedule: view[i64], given: view[u8], outputs: view[i64], ends: view[i64], inputs: view[i64], goal: i64, fuel: i64, cells: i64) -> darray[i64] error[PlanningError] can[Abort.Panic, Memory.Allocate]:
+            try validate(given, outputs, ends, inputs, goal, fuel)
+            try Precedence::validate(schedule, outputs.len)
+            witness(outputs[0:0], 0, schedule, given, outputs, ends, inputs, goal, fuel, cells)
+
+        def stable(generations: view[i64], given: view[u8], outputs: view[i64], ends: view[i64], inputs: view[i64], goal: i64, fuel: i64, cells: i64, prefix: mutable view[i64]) -> darray[i64] error[PlanningError] can[Abort.Panic, Memory.Allocate]:
+            try validate(given, outputs, ends, inputs, goal, fuel)
+            try check_generations(generations, outputs)
+            raise PlanningError.InvalidWorkspace if prefix.len != 1 or cells < 0
+            prefix[0] <-
+                left: mutable darray[i64] = [0 for _ in given]
+                right: mutable darray[i64] = [0 for _ in given]
+                earliest(generations, given, outputs, ends, inputs, goal, fuel, left[0:left.count], right[0:right.count])
+            if prefix[0] < 0:
+                empty: darray[i64] = []
+                return empty
+            witness(generations, prefix[0], outputs[0:0], given, outputs, ends, inputs, goal, fuel, cells)
+
+        def masked(stable: bool, generations: view[i64], base: view[u8], optional: view[i64], masks: view[u8], outputs: view[i64], ends: view[i64], inputs: view[i64], goal: i64, fuel: i64, result: mutable view[i64]) -> i64 error[PlanningError] can[Abort.Panic, Memory.Allocate]:
             try validate(base, outputs, ends, inputs, goal, fuel)
+            if stable:
+                try check_generations(generations, outputs)
             raise PlanningError.InvalidWorkspace if optional.len == 0 or masks.len % optional.len != 0 or masks.len / optional.len != result.len
             given: mutable darray[u8] = [value for value in base]
             for vertex in optional |given|:
                 raise PlanningError.InvalidGraph if vertex < 0 or vertex.usize() >= base.len or given[vertex] == 0
                 given[vertex] <- 0
-            for row in 0..<result.len |given, result, arrivals: mutable darray[i64] = [0 for _ in base]|:
+            scratch: mutable darray[i64] = [0 for _ in base if stable]
+            for row in 0..<result.len |given, result, scratch, arrivals: mutable darray[i64] = [0 for _ in base]|:
                 for column, vertex in optional.enumerate() |given|:
                     value: u8 = masks[row * optional.len + column.usize()]
                     raise PlanningError.InvalidGraph if value > 1
                     given[vertex] <- value
-                result[row] <- search(given[0:given.count], outputs, ends, inputs, goal, fuel, arrivals[0:arrivals.count])
+                result[row] <-
+                    if stable:
+                        earliest(generations, given[0:given.count], outputs, ends, inputs, goal, fuel, arrivals[0:arrivals.count], scratch[0:scratch.count])
+                    else:
+                        search(outputs[0:0], 0, given[0:given.count], outputs, ends, inputs, goal, fuel, arrivals[0:arrivals.count])
             result.len.i64()
+
+        def depths(base: view[u8], optional: view[i64], masks: view[u8], outputs: view[i64], ends: view[i64], inputs: view[i64], goal: i64, fuel: i64, result: mutable view[i64]) -> i64 error[PlanningError] can[Abort.Panic, Memory.Allocate]:
+            masked(false, outputs[0:0], base, optional, masks, outputs, ends, inputs, goal, fuel, result)

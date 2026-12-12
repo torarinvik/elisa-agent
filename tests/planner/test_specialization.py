@@ -9,7 +9,7 @@ import pytest
 from nca import native
 from nca.abi import Calls, Contract, Manifest, Module
 from nca.optimize import GroundPlanner, _reference_min, _reference_pareto, plan_min, plan_pareto
-from nca.planner import Apply, Given, _shallow
+from nca.planner import Apply, Given, _plan, _shallow
 from nca.index import ProducerIndex
 from nca.router import infer
 
@@ -539,6 +539,11 @@ def test_shallow_matches_independent_search() -> None:
             fuel = rng.randrange(6)
             assert planner.shallow(goal, fuel=fuel) == _shallow(
                 index, index.size, available, goal, fuel, required)
+            expected = next(((k, d, route) for k in range(index.size + 1)
+                             for d in range(1, fuel + 1)
+                             if (route := _plan(index, k, available, goal, d,
+                                                required=required)) is not None), None)
+            assert planner.stable(goal, fuel=fuel) == expected
 
 
 def test_shallow_depth_masks_and_invalid_graphs() -> None:
@@ -576,3 +581,57 @@ def test_public_shallow_dispatch_and_position_fallback(monkeypatch: pytest.Monke
     generic = Declaration(Manifest("wrap", "1", Contract(("?x",), "box[?x]")))
     assert planner.plan([generic], ("a",), "box[a]") == Apply(
         generic, (Given("a"),), binding=(("x", "a"),))
+
+
+def test_stable_earlier_prefix_wins_even_after_shortcut(monkeypatch: pytest.MonkeyPatch) -> None:
+    from nca import planner
+
+    def unexpected(*args: object) -> None:
+        raise AssertionError("unexpected reference prefix search")
+
+    monkeypatch.setattr(planner, "_shallow", unexpected)
+    rules = [Declaration(Manifest(str(i), "1", Contract(args, goal))) for i, (args, goal)
+             in enumerate([(("x",), "goal"), (("a",), "x"), ((), "goal")])]
+    index = ProducerIndex(rules[:2])
+    route = Apply(rules[0], (Apply(rules[1], (Given("a"),)),))
+    assert planner.plan_stable_indexed(index, ("a",), "goal") == route
+    index.append(rules[2])
+    assert planner.plan_stable_indexed(index, ("a",), "goal") == route
+    assert planner.plan_stable(rules, ("a",), "goal") == route
+    graph = GroundPlanner(rules, ("a",))
+    assert graph.stable("goal", fuel=1) == (3, 1, Apply(rules[2], ()))
+    assert graph.stable("goal", fuel=10**9) == (2, 3, route)
+    assert graph.stable("goal", fuel=0) is None
+    assert graph.stable("a") == (0, 1, Given("a"))
+    assert list(graph.scoped_prefixes(bytes([0, 1]), "goal")) == [3, 2]
+    with pytest.raises(MemoryError):
+        graph.stable("goal", max_workspace_bytes=0)
+
+
+def test_stable_prefix_keeps_registration_numbers_after_specialization() -> None:
+    rules = [Declaration(Manifest(str(i), "1", Contract(args, goal))) for i, (args, goal)
+             in enumerate([(("?a",), "unrelated[?a]"), (("?a",), "box[?a]")])]
+    graph = GroundPlanner(rules, ("a",), goals=("box[a]",), specialization_fuel=3)
+    assert graph.stable("box[a]", fuel=3) == (
+        2, 2, Apply(rules[1], (Given("a"),), binding=(("a", "a"),)))
+    assert list(graph.scoped_prefixes(bytes([0, 1]), "box[a]", fuel=2)) == [-1, 2]
+
+
+def test_map_generation_uses_source_availability_and_rejects_corrupt_ports() -> None:
+    kernel = native.load("planning")
+    assert kernel is not None
+    # Both structural rules see the same declared provider in this
+    # scope, but the second source is already supplied by the caller.
+    outputs = [1, 2, 2, 3]
+    ends = [0, 2, 4, 6]
+    inputs = [0, 1, 1, 0, 0, 1]
+    result = array("q", [0]) * 4
+    kernel.generations(bytes([1, 0, 0, 0]), outputs, ends, inputs, [5],
+                       [0, -1, -1], [], [1], result)
+    assert list(result) == [5, 5, 0, 5]
+    with pytest.raises(kernel.PlanningError):
+        kernel.generations(bytes(4), outputs, ends, inputs, [5], [0, -1, -1], [], [1], result)
+    with pytest.raises(kernel.PlanningError):
+        kernel.generations(bytes(4), outputs, ends, inputs, [5], [-1, -1, -1], [], [1], result)
+    with pytest.raises(kernel.PlanningError):
+        kernel.stable([1, -1, 0, 1], bytes(4), outputs, ends, inputs, 2, 3, 12, array("q", [0]))

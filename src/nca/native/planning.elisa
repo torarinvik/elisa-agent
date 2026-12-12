@@ -69,7 +69,19 @@ def shallow(schedule: view[i64], given: view[u8], outputs: view[i64], ends: view
 def depths(base: view[u8], optional: view[i64], masks: view[u8], outputs: view[i64], ends: view[i64], inputs: view[i64], goal: i64, fuel: i64, result: mutable view[i64]) -> i64 error[PlanningError] can[Abort.Panic, Memory.Allocate]:
     Shallow::depths(base, optional, masks, outputs, ends, inputs, goal, fuel, result)
 
+def generations(given: view[u8], outputs: view[i64], ends: view[i64], inputs: view[i64], registrations: view[i64], origins: view[i64], records: view[i64], variants: view[i64], result: mutable view[i64]) -> void error[PlanningError] can[Abort.Panic, Memory.Allocate]:
+    try Shallow::generations(given, outputs, ends, inputs, registrations, origins, records, variants, result)
+
+def stable(generations: view[i64], given: view[u8], outputs: view[i64], ends: view[i64], inputs: view[i64], goal: i64, fuel: i64, cells: i64, prefix: mutable view[i64]) -> darray[i64] error[PlanningError] can[Abort.Panic, Memory.Allocate]:
+    Shallow::stable(generations, given, outputs, ends, inputs, goal, fuel, cells, prefix)
+
+def prefixes(generations: view[i64], base: view[u8], optional: view[i64], masks: view[u8], outputs: view[i64], ends: view[i64], inputs: view[i64], goal: i64, fuel: i64, result: mutable view[i64]) -> i64 error[PlanningError] can[Abort.Panic, Memory.Allocate]:
+    Shallow::masked(true, generations, base, optional, masks, outputs, ends, inputs, goal, fuel, result)
+
 export pymodule planning:
+    fn generations
+    fn stable
+    fn prefixes
     fn shallow
     fn depths
     fn audit_levels

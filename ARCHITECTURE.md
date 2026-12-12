@@ -407,8 +407,25 @@ recurrence. Differential tests check the packed graph and witness order.
 The public planner warns on reference search unless disabled explicitly.
 This includes implicit repeated argument obligations, position constraints
 on free input patterns, unsupported specializations and exceeded decision
-budgets. Installed native-only methods raise instead. Stable library-prefix
-selection still uses the indexed Python search.
+budgets. Installed native-only methods raise instead. The same limits apply to stable
+planning, which also uses reference search when the binding schedule
+depends on competing producers.
+
+`GroundPlanner.stable(goal, fuel=...)` returns the earliest feasible
+prefix length, the shallowest depth there and its route, or `None`.
+`planner.plan_stable_indexed` caches that route and its prefix in the
+producer index. On a cache miss [Elisa](src/nca/native/shallow.elisa.inc)
+uses two vertex arrays to propagate minimum prefixes, then runs shallow
+search restricted to the selected prefix. Position variants inherit their
+base rule's generation. Specializations retain original registration
+numbers even when earlier declarations have no matching instances.
+`scoped_prefixes` computes just the prefix lengths for independent input
+masks in one call. Zero denotes a given, −1 an unreachable target.
+
+[`PrefixSearch.minimum_le`](lean/NCA/Planning/Routing.lean) proves the
+threshold equivalence of §3.2 for arbitrary rules and a sentinel above
+every queried prefix. The native encoding of absence, generation mapping,
+witness selection and cache integration are tested separately.
 
 `plan_min` packs a fresh problem and reconstructs the winning Python tree.
 It warns when using the Python reference for unsupported requests or
@@ -665,6 +682,9 @@ defaults. For search, run
 `python benchmarks/episode_cpu.py planning:batched --kernel planning`.
 Use `planning:shallow_depths --kernel planning --entry depths` for every
 subset of eight installed inputs, including comparison of all 256 depths.
+Run `planning:ordered_prefixes` and `planning:stable_prefixes` with
+`--kernel planning --entry prefixes` to check both declaration orders
+against an exhaustive prefix scan for those scopes.
 Use `planning:specialized` for nested output-determined types.
 `planning:competing --kernel planning --entry ordered_solve --entry extract` alternates
 depths on a prepared graph and inspects each winning Python tree.

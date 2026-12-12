@@ -345,11 +345,29 @@ def package_risk() -> Callable[[], int]:
 
 def shallow_depths() -> Callable[[], int]:
     """Find first feasible depths under every subset of eight available types."""
+    return _reachability(False)
+
+
+def stable_prefixes() -> Callable[[], int]:
+    """Check prefix lengths against direct search in seeded declaration order."""
+    return _reachability(True, shuffle=True)
+
+
+def ordered_prefixes() -> Callable[[], int]:
+    """The same scopes with the original library order."""
+    return _reachability(True)
+
+
+def _reachability(stable: bool, *, shuffle: bool = False) -> Callable[[], int]:
+    from random import Random
+
     from nca.index import ProducerIndex
     from nca.planner import _plan
 
     modules = library()
     available = tuple(f"t{i}" for i in range(8))
+    if shuffle:
+        Random(37).shuffle(modules)
     planner = GroundPlanner(modules, available)
     masks = bytearray()
     expected = array("q")
@@ -358,12 +376,17 @@ def shallow_depths() -> Callable[[], int]:
         masks.extend(row)
         scope = tuple(t for t, enabled in zip(available, row, strict=True) if enabled)
         index = ProducerIndex(modules)
-        expected.append(next((d for d in range(1, 13)
-                              if _plan(index, index.size, scope, "t24", d) is not None), 0))
+        if stable:
+            expected.append(next((k for k in range(index.size + 1)
+                                  if _plan(index, k, scope, "t24", 12) is not None), -1))
+        else:
+            expected.append(next((d for d in range(1, 13)
+                                  if _plan(index, index.size, scope, "t24", d) is not None), 0))
+    query = planner.scoped_prefixes if stable else planner.scoped_depths
 
     def run() -> int:
-        if planner.scoped_depths(masks, "t24", fuel=12) != expected:
-            raise RuntimeError("incorrect shallow depth")
+        if query(masks, "t24", fuel=12) != expected:
+            raise RuntimeError("incorrect first feasible prefix or depth")
         return len(expected)
 
     return run
