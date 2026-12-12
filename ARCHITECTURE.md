@@ -800,6 +800,27 @@ Include the planning definitions and the math declarations from
 the Python reference for builds without native planning. The prepared
 interface requires Elisa. Set `NCA_NATIVE=required` to reject missing kernels.
 
+## Finite causal queries
+
+Use `Causal.prepare(domains)` to install a finite structural model from
+the existing mechanism callbacks. The snapshot contains one response
+table per variable, indexed by its ordered parent values and local noise.
+`batch.evaluate(queries)` accepts a sequence of `CausalQuery` values. The
+`observed` settings describe the world in which `evidence` was seen. The
+`hypothetical` settings describe the world whose outcome is requested.
+Matching settings describe conditioning within one world. Different
+settings replay the same compatible noise choices in the hypothetical
+world. A per-query `max_cases` limits the joint noise enumeration.
+
+The [Elisa solver](src/nca/native/causal.elisa.inc) validates the tables,
+enumerates joint noise choices without building the Cartesian product in
+memory, and normalizes the compatible outcome masses in log space.
+`counterfactual_mass` proves that the hypothetical bins sum to the
+observed evidence mass in the real-valued specification. The
+[standalone test](tests/native/causal.elisa) exercises both worlds without
+CPython. The callback-driven `Causal` methods and structure learning still
+use Python.
+
 ## Measuring native CPU time
 
 Run `python benchmarks/episode_cpu.py module:factory` with the compiler and
@@ -884,6 +905,12 @@ Use `python benchmarks/episode_cpu.py planning:choice --kernel planning --entry 
 to alternate the initial state over three installed models and check all
 six choice measures. `planning:fresh_choice` includes rebuilding the three
 models and goal values from Python callbacks on every episode.
+
+Use `python benchmarks/episode_cpu.py causal:queries --kernel causal` to
+alternate batches of observational, interventional, and counterfactual
+queries. The control includes packing new queries and checks the returned
+distributions against independent callback-based enumeration. It currently
+exceeds the CPU allowance.
 
 The gate checks the crossing count and fails if **any** sample spends more than
 1% outside the call. This conservative residual includes Python, binding
@@ -1402,7 +1429,7 @@ correctness of interactions between mechanisms.
 | [88.1–88.6](theory/believing/88-competing-explanations.md) | `mixture_step`, `mixture_ge_member` (88.1), `share_sums`, `share_floor` (88.2), `odds_grow` (88.3) in `Reliability/Explanations.lean` | `evidence/explanations.py`: `Explanations`, `Explanation`, `Revision`, `OPEN` | 88.1–88.3 proved. 88.6 is the Bayes step of 88.1 applied to the explanations "all work" and "one is broken"; it is used by the external package `nca-beliefs` and checked by its tests |
 | [89.1–89.8](theory/acting/89-acting-on-what-is-believed.md) | `look_never_lowers` (89.1), `look_worthless` (89.2), `branch_never_worse` (89.3), `log_score_proper` (89.4), `forecast_after_scores_most` (89.5), `legs_cost_less` (89.6), `estimates_lose_little` (89.7), `rollout_improves` (89.8) in `Planning/Acting.lean` | `planner/looking.py`: `Look`, `where_to_look`, `look_worth`; `planner/branching.py`: `Branching`, `Branch`, `rollout`, `narrowed`; `planner/foretelling.py`: `Foretelling`, `Forecast`; `planner/waypoints.py`: `Waypoints`, `plan_through`; `planner/horizon.py`: `Horizon`, `hindsight` | All proved. That a plan of legs finds a way where one exists through the waypoints is checked by test, not proved |
 | [90.1–90.5](theory/agency/90-meaningful-choice.md) | `average_at_most_best`, `parts_ordered` (90.1), `no_choice_no_worth` (90.2), `more_choices_add_nothing` (90.3), `floored_unbeaten` (90.4), `price_chooses_same` (90.5), `choice_bellman_step` in `Agency/Choice.lean` | `native/choice.elisa.inc`: `AgencyChoice::evaluate`; `planner/agency.py`: `ChoiceModel`, `meaningful_choice`, `Choice`, `Plans`, `judged`, `reachable`, `floored`, `priced`, `least_price`, `shortfall`; exploring for choices (90.3) is `planner/looking.py` with `priced` values | All proved |
-| [91.1–91.4](theory/causes/91-watching-doing-and-what-would-have-been.md) | `watching_is_doing` (91.1), `watching_cannot_tell_direction` (91.2), `unchanged_is_what_was` (91.3), `doing_does_not_settle` (91.4) in `Causes/Rungs.lean` | `evidence/causes.py`: `Causal`, `Mechanism`, `Structures`, `structures` | All proved. That rows made by doing tell apart what watching cannot is checked by test |
+| [91.1–91.4](theory/causes/91-watching-doing-and-what-would-have-been.md) | `watching_is_doing` (91.1), `watching_cannot_tell_direction` (91.2), `unchanged_is_what_was` (91.3), `doing_does_not_settle` (91.4), `counterfactual_mass` in `Causes/Rungs.lean` | `native/causal.elisa.inc`: `Causal::infer`; `evidence/causes.py`: `Causal`, `CausalBatch`, `Mechanism`, `Structures`, `structures` | All proved. That rows made by doing tell apart what watching cannot is checked by test |
 | [92.1–92.3](theory/agency/92-what-others-want.md) | `shift_says_nothing` (92.1), `favouring_moves_raise` (92.2), `gradient_is_expectation` (92.3), `goal_update_scale`, `stochastic_action_derivative`, `log_policy_derivative` in `Agency/Wanting.lean` | `planner/wanting.py`: `Watching`, `MaximumEntropy`; `native/inverse.elisa.inc`: `Inverse::solve`; `planner/agency.py`: `Plans` with `along` | One stochastic action derivative step for fixed transitions and differentiable suffixes, and the log policy derivative for differentiable scores, proved over the reals. Floating-point recursion checked by finite differences and differential tests. |
 
 ### Additional theorem declarations
@@ -1555,6 +1582,7 @@ strict floating-point compilation for conservative numeric bounds.
 | `polynomial.elisa` | `learning.projections`: supplied polynomial feature evaluation |
 | `prototypes.elisa` | `learning.projections`: certified nearest-prototype selection |
 | `records.elisa` | `learning.features`, `learning.categorical`: record lookup and empirical category scores |
+| `causal.elisa` | `evidence.causes.CausalBatch`: finite observational, interventional and counterfactual inference |
 | `planning.elisa` | `optimize.plan_min`, `planner.ground`: depth-bounded minimum costs and decisions |
 | `assignment.elisa` | `planner.terms`: stable position-assignment ordering for bounded cached tables |
 

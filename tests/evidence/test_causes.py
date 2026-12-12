@@ -6,7 +6,8 @@ from random import Random
 
 import pytest
 
-from nca.evidence.causes import Causal, Mechanism, Structures, structures
+from nca import native
+from nca.evidence.causes import Causal, CausalQuery, Mechanism, Structures, structures
 
 COIN = {0: 0.5, 1: 0.5}
 
@@ -124,3 +125,53 @@ def test_rare_positive_evidence_remains_conditionable() -> None:
     seen = {"x": 1, "y": 1}
     assert model.chances("x", given=seen) == {1: 1.0}
     assert model.would_have("y", seen=seen, settings={"x": 0}) == {1: 1.0}
+
+
+def test_installed_batch_conditions_and_intervenes_using_the_same_noise() -> None:
+    if native.load("causal") is None:
+        pytest.skip("requires the native causal extension")
+    model = Causal({"x": Mechanism((), COIN, lambda _, noise: noise),
+                    "u": Mechanism((), COIN, lambda _, noise: noise),
+                    "y": Mechanism(("x", "u"), {0: 1.0}, lambda parents, _: parents[0] ^ parents[1])})
+    batch = model.prepare(dict.fromkeys(model.mechanisms, (0, 1)))
+    intervention = {"x": 0}
+    results = batch.evaluate([
+        CausalQuery("y", evidence={"x": 1, "y": 1}, hypothetical=intervention),
+        CausalQuery("y", observed=intervention, hypothetical=intervention),
+        CausalQuery("x", evidence={"y": 1}),
+    ])
+    assert results == [{0: 1.0}, COIN, COIN]
+    assert batch.evaluate([]) == []
+    with pytest.raises(ValueError, match="evidence has no chance"):
+        batch.evaluate([CausalQuery("x", evidence={"x": 1}, observed=intervention)])
+    with pytest.raises(ValueError, match="noise case budget"):
+        model.prepare(dict.fromkeys(model.mechanisms, (0, 1)), max_cases=3).evaluate([CausalQuery("y")])
+
+
+def test_installed_batch_preserves_underflowing_evidence_and_checks_snapshot_domains() -> None:
+    if native.load("causal") is None:
+        pytest.skip("requires the native causal extension")
+    model = Causal({v: Mechanism((), {0: 1.0, 1: 1e-200}, lambda _, noise: noise) for v in ("x", "y")})
+    with pytest.raises(ValueError, match="outside its declared domain"):
+        model.prepare({"x": [0], "y": [0, 1]})
+    batch = model.prepare({"x": [0, 1], "y": [0, 1]})
+    query = CausalQuery("y", evidence={"x": 1, "y": 1}, hypothetical={"x": 0})
+    assert batch.evaluate([query]) == [{1: 1.0}]
+
+
+def test_installed_mechanisms_with_unequal_radices_match_the_callback_reference() -> None:
+    if native.load("causal") is None:
+        pytest.skip("requires the native causal extension")
+    model = Causal({
+        "source": Mechanism((), {"a": .6, "b": .3, "c": .1}, lambda _, noise: noise),
+        "step": Mechanism(("source",), {"yes": .25, "no": .75},
+                          lambda parents, noise: (parents[0] == "a") == (noise == "yes")),
+        "result": Mechanism(("step", "source"), {0: 1.},
+                            lambda parents, _: parents[1] if parents[0] else "c"),
+    })
+    batch = model.prepare({"source": ("a", "b", "c"), "step": (False, True), "result": ("a", "b", "c")})
+    queries = [CausalQuery("result", {"source": source}, hypothetical={"step": step})
+               for source in ("a", "b", "c") for step in (False, True)]
+    results = batch.evaluate(queries)
+    for found, query in zip(results, queries, strict=True):
+        assert found == pytest.approx(model.would_have("result", seen=query.evidence, settings=query.hypothetical))

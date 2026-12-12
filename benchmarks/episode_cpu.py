@@ -123,7 +123,7 @@ def measure(run: Callable[[], int], clock: Any, batches: int,
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("provider", help="installed module:factory")
-    parser.add_argument("--kernel", choices=("episodes", "planning"), default="episodes")
+    parser.add_argument("--kernel", choices=("episodes", "planning", "causal"), default="episodes")
     parser.add_argument("--entry", choices=("inverse", "inverse_paths", "infer_goals", "meaningful_choice", "solve", "pareto", "join", "install", "scoped",
                                             "ordered_solve", "ordered_pareto", "populate",
                                             "witnesses", "ordered_witnesses", "stable", "shallow", "prefixes", "depths", "extract", "risk_prices", "route_bounds"),
@@ -134,7 +134,7 @@ def main() -> int:
     args = parser.parse_args()
     if args.entry and args.kernel != "planning":
         parser.error("--entry requires the planning kernel")
-    entries = args.entry or (["solve"] if args.kernel == "planning" else ["run"])
+    entries = args.entry or [{"planning": "solve", "episodes": "run", "causal": "infer"}[args.kernel]]
     if len(set(entries)) != len(entries):
         parser.error("specify each entry once")
     if args.calls_per_batch < 1:

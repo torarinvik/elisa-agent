@@ -1,0 +1,17 @@
+include "../../src/nca/native/causal.elisa.inc"
+
+# Two noise-driven roots and their parity. Seeing both x and y set to one
+# fixes the other root to zero. Setting x to zero then changes y to zero.
+def main() -> i32 can[Memory.Allocate, Abort.Panic]:
+    domains: i64[3] = [2, 2, 2]
+    parent_ends: i64[3] = [0, 0, 2]
+    parents: i64[2] = [0, 1]
+    noise_ends: i64[3] = [2, 4, 5]
+    noise: f64[5] = [0.5, 0.5, 0.5, 0.5, 1.0]
+    responses: i64[8] = [0, 1, 0, 1, 0, 1, 1, 0]
+    requests: i64[10] = [2, -1, -1, -1, 1, -1, 1, 0, -1, -1]
+    catch Causal::infer(domains[0:3], parent_ends[0:3], parents[0:2], noise_ends[0:3], noise[0:5], responses[0:8], requests[0:10], 4):
+        row:
+            0 if row.count == 2 and row[0] == 1.0 and row[1] == -1.0 else 1
+        error failure:
+            2

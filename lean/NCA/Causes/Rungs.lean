@@ -33,6 +33,20 @@ theorem unchanged_is_what_was {U X Y : Type*} [DecidableEq Y] (noises : Finset U
   · simp [h]
   · simp [consistent u hu h]
 
+/-- Conditioning and predicting use the same noise assignment. Summing the
+bins of the hypothetical outcome preserves exactly the observed evidence mass. -/
+theorem counterfactual_mass {U Y : Type*} [Fintype Y] [DecidableEq Y]
+    (noises : Finset U) (mass : U → ℝ) (consistent : U → Prop) [DecidablePred consistent]
+    (hypothetical : U → Y) :
+    ∑ y : Y, ∑ u ∈ noises, (if consistent u ∧ hypothetical u = y then mass u else 0) =
+      ∑ u ∈ noises, (if consistent u then mass u else 0) := by
+  rw [Finset.sum_comm]
+  apply Finset.sum_congr rfl
+  intro u _
+  by_cases h : consistent u
+  · simp [h]
+  · simp [h]
+
 /-- 91.4: `Y = X ⊕ U` and `Y = U`, with `U` a fair coin, answer doing alike for both values of `X`; having seen
 `X = 1, Y = 1`, the first says `Y` would have been `0` had `X` been `0`, the second that it would have been `1`. -/
 theorem doing_does_not_settle :

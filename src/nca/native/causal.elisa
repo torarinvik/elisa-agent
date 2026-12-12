@@ -1,0 +1,7 @@
+include "./causal.elisa.inc"
+
+def infer(domains: view[i64], parent_ends: view[i64], parents: view[i64], noise_ends: view[i64], noise: view[f64], responses: view[i64], requests: view[i64], max_cases: i64) -> darray[f64] error[CausalError] can[Memory.Allocate, Abort.Panic]:
+    Causal::infer(domains, parent_ends, parents, noise_ends, noise, responses, requests, max_cases)
+
+export pymodule causal:
+    fn infer

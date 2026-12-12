@@ -15,13 +15,15 @@ few variables with few values. The variables, values and mechanisms are the call
 
 from __future__ import annotations
 
+from array import array
 from collections import Counter
 from collections.abc import Callable, Hashable, Iterable, Iterator, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from itertools import combinations, product
 from math import exp, fsum, isclose, isfinite, log, log1p
 from types import MappingProxyType
 
+from nca import native
 from nca.evidence.experiments import expected_test_gain
 
 Variable = Hashable
@@ -36,6 +38,16 @@ class Mechanism:
     parents: tuple[Variable, ...]
     noise: Mapping[Hashable, float]
     make: Callable[[tuple[Value, ...], Hashable], Value]
+
+
+@dataclass(frozen=True)
+class CausalQuery:
+    """Query a value under hypothetical settings, conditional on the observed world."""
+
+    variable: Variable
+    evidence: Row = field(default_factory=dict)
+    observed: Row = field(default_factory=dict)
+    hypothetical: Row = field(default_factory=dict)
 
 
 class Causal:
@@ -53,6 +65,11 @@ class Causal:
                 raise ValueError("duplicate parent")
             frozen[variable] = Mechanism(tuple(mechanism.parents), MappingProxyType(noise), mechanism.make)
         self.mechanisms = MappingProxyType(frozen)
+
+    def prepare(self, domains: Mapping[Variable, Sequence[Value]], *,
+                max_cases: int = (1 << 63) - 1) -> CausalBatch:
+        """Install finite local response tables for repeated native queries."""
+        return CausalBatch(self.mechanisms, domains, max_cases)
 
     def made(self, noises: Mapping[Variable, Hashable], settings: Row | None = None) -> dict[Variable, Value]:
         """Every variable's value for a choice of noises, with the variables in ``settings`` made so."""
@@ -110,6 +127,84 @@ class Causal:
         scaled = {value: exp(weight - peak) for value, weight in totals.items()}
         total = fsum(scaled.values())
         return {value: weight / total for value, weight in scaled.items()}
+
+
+class CausalBatch:
+    """An installed finite causal model. Settings and evidence use declared domain values."""
+
+    def __init__(self, mechanisms: Mapping[Variable, Mechanism], domains: Mapping[Variable, Sequence[Value]],
+                 max_cases: int) -> None:
+        kernel = native.load("causal")
+        if kernel is None:
+            raise RuntimeError("installed causal models require the native causal extension")
+        if not mechanisms or mechanisms.keys() != domains.keys():
+            raise ValueError("require a nonempty domain for each mechanism")
+        if not 1 <= max_cases < 1 << 63:
+            raise ValueError("case budget must be a positive i64")
+        self._kernel, self._max_cases = kernel, max_cases
+        self._names = {variable: index for index, variable in enumerate(mechanisms)}
+        self._values = tuple(tuple(domains[variable]) for variable in mechanisms)
+        self._codes = tuple({value: index for index, value in enumerate(values)} for values in self._values)
+        if any(not codes or len(codes) != len(values)
+               for codes, values in zip(self._codes, self._values, strict=True)):
+            raise ValueError("domains must contain distinct values and be nonempty")
+        self._sizes = array("q", map(len, self._values))
+        self._parents, self._parent_ends = array("q"), array("q")
+        self._noise, self._noise_ends = array("d"), array("q")
+        self._responses = array("q")
+        for variable, mechanism in mechanisms.items():
+            parent_ids = tuple(self._names[parent] for parent in mechanism.parents)
+            self._parents.extend(parent_ids)
+            self._parent_ends.append(len(self._parents))
+            support = [(noise, probability) for noise, probability in mechanism.noise.items() if probability > 0.]
+            self._noise.extend(probability for _, probability in support)
+            self._noise_ends.append(len(self._noise))
+            codes = self._codes[self._names[variable]]
+            for row in product(*(self._values[parent] for parent in parent_ids)):
+                for noise, _ in support:
+                    value = mechanism.make(row, noise)
+                    if value not in codes:
+                        raise ValueError("mechanism returned a value outside its declared domain")
+                    self._responses.append(codes[value])
+
+    def _row(self, mapping: Row) -> list[int]:
+        row = [-1] * len(self._names)
+        for variable, value in mapping.items():
+            if variable not in self._names:
+                raise ValueError("unknown causal variable")
+            column = self._names[variable]
+            if value not in self._codes[column]:
+                raise ValueError("value outside the declared domain")
+            row[column] = self._codes[column][value]
+        return row
+
+    def evaluate(self, queries: Sequence[CausalQuery]) -> list[dict[Value, float]]:
+        """Answer observational, interventional and counterfactual queries in one native call."""
+        requests = array("q")
+        targets = []
+        for query in queries:
+            if query.variable not in self._names:
+                raise ValueError("unknown causal variable")
+            targets.append(self._names[query.variable])
+            requests.append(targets[-1])
+            for row in (query.observed, query.evidence, query.hypothetical):
+                requests.extend(self._row(row))
+        try:
+            probabilities = iter(self._kernel.infer(self._sizes, self._parent_ends, self._parents,
+                                                    self._noise_ends, self._noise, self._responses,
+                                                    requests, self._max_cases))
+        except self._kernel.CausalError as error:
+            if error.code == 3:
+                raise ValueError("causal model exceeds its noise case budget") from error
+            if error.code == 4:
+                raise ValueError("evidence has no chance") from error
+            raise ValueError(f"invalid causal model or query: {error}") from error
+        results = []
+        for target in targets:
+            masses = (next(probabilities) for _ in self._values[target])
+            results.append({value: mass for value, mass in zip(self._values[target], masses, strict=True)
+                            if mass >= 0.})
+        return results
 
 
 Structure = Mapping[Variable, tuple[Variable, ...]]
