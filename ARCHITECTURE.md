@@ -836,7 +836,11 @@ training; none makes training data fresh certification evidence.
 
 `src/nca/native/` contains optional Elisa CPython extensions. Build with
 `.venv/bin/python -m nca.native`; `NCA_NATIVE=0` selects the reference paths.
-Strict floating-point compilation is required for conservative numeric bounds.
+The default (`1`) permits absent extensions. Use `NCA_NATIVE=required` to
+reject missing or non-extension modules on load. Broken dependencies raise in
+both enabled modes. Loading a kernel alone does not establish that a workload
+ran entirely in Elisa. The builder enables strict ownership diagnostics and
+strict floating-point compilation for conservative numeric bounds.
 
 | Kernel | Core callers |
 |---|---|

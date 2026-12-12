@@ -27,6 +27,10 @@ def test_builder_finds_kernels_in_an_independently_installed_package(
     monkeypatch.setattr(native, "build", build)
     native.main()
     assert calls == [(Path("/compiler"), [first])]
+    monkeypatch.setattr(sys, "argv", [*sys.argv, "missing"])
+    with pytest.raises(SystemExit):
+        native.main()
+    assert len(calls) == 1
 
 
 def test_builder_rejects_a_missing_package(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -50,6 +54,7 @@ def test_build_requires_strict_floating_point_for_reference_equivalence(
     command, check, environment = calls[0]
     assert command[0] == str(compiler) and command[-1] == str(source)
     assert "-fstrict-fp" in command
+    assert "-Wnever-leak=strict" in command
     assert check and environment["PYTHON_BIN"] == sys.executable
 
 
@@ -106,3 +111,28 @@ def test_assignment_kernel_matches_every_cacheable_shape() -> None:
                 max(choices[i].count(j) for j in range(arity)), choices[i]))
             assert kernel.order(arity, size, 4096) == expected
             size += 1
+
+
+def test_required_backend_distinguishes_absence_from_optional_execution(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("NCA_NATIVE", raising=False)
+    assert native.load("missing_hypothetical_kernel") is None
+    monkeypatch.setenv("NCA_NATIVE", "required")
+    with pytest.raises(ModuleNotFoundError, match="missing_hypothetical_kernel"):
+        native.load("missing_hypothetical_kernel")
+    with pytest.raises(ImportError, match="extension"):
+        native.load("native", "nca")
+    monkeypatch.setenv("NCA_NATIVE", "0")
+    assert native.load("native", "nca") is None
+    monkeypatch.setenv("NCA_NATIVE", "requierd")
+    with pytest.raises(ValueError, match="NCA_NATIVE"):
+        native.load("missing_hypothetical_kernel")
+
+
+def test_broken_kernel_import_is_never_treated_as_absent(monkeypatch: pytest.MonkeyPatch) -> None:
+    def broken(name: str) -> None:
+        raise ModuleNotFoundError("missing dependency", name="dependency")
+
+    monkeypatch.setenv("NCA_NATIVE", "1")
+    monkeypatch.setattr(native.importlib, "import_module", broken)
+    with pytest.raises(ModuleNotFoundError, match="missing dependency"):
+        native.load("hypothetical_kernel")

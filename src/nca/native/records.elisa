@@ -37,13 +37,13 @@ def modal_score(values: view[i64]) -> i64 can[Memory.Allocate, Abort.Panic]:
     return 0 if n == 0
     order: mutable darray[i64] = [i for i in 0..<n]
     for step in 0..<(n / 2):
-        sift_pairs(values, order, n / 2 - step - 1, n)
+        sift_pairs(values, order[0:order.count], n / 2 - step - 1, n)
     for step in 0..<(n - 1):
         end: i64 = n - step - 1
         saved: i64 = order[0]
         order[0] <- order[end]
         order[end] <- saved
-        sift_pairs(values, order, 0, end)
+        sift_pairs(values, order[0:order.count], 0, end)
     total, best =
         for i in 0..<n |total: i64 = 0, best: i64 = 0, run: i64 = 0| -> (total, best):
             at: i64 = order[i]

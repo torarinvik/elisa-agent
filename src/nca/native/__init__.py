@@ -11,12 +11,15 @@ self-hosted compiler for the running interpreter:
 
 which uses ``elisac-stage1`` from ``PATH`` (or ``--compiler``, or
 ``ELISA_STAGE1``). ``NCA_NATIVE=0`` disables the kernels at run time.
+``NCA_NATIVE=required`` requires every requested module to be a compiled
+extension. The default (``1``) permits missing kernels for reference runs.
 """
 
 from __future__ import annotations
 
 import argparse
 import importlib
+import importlib.machinery
 import importlib.util
 import os
 import shutil
@@ -26,15 +29,25 @@ import sysconfig
 from pathlib import Path
 from types import ModuleType
 
+
 def load(name: str, package: str = __name__) -> ModuleType | None:
-    """The built kernel ``name`` of ``package``, or ``None`` if it is not built
-    or disabled."""
-    if os.environ.get("NCA_NATIVE", "1") == "0":
+    """Load a kernel, preserving failures inside installed modules in every enabled mode."""
+    mode = os.environ.get("NCA_NATIVE", "1")
+    if mode == "0":
         return None
+    if mode not in ("1", "required"):
+        raise ValueError("NCA_NATIVE must be 0, 1 or required")
+    qualified = f"{package}.{name}"
     try:
-        return importlib.import_module(f"{package}.{name}")
-    except ImportError:
+        module = importlib.import_module(qualified)
+    except ModuleNotFoundError as error:
+        if mode == "required" or error.name != qualified:
+            raise
         return None
+    if mode == "required" and not isinstance(getattr(module.__spec__, "loader", None),
+                                             importlib.machinery.ExtensionFileLoader):
+        raise ImportError(f"{qualified} is not a compiled extension")
+    return module
 
 
 def build(compiler: Path, sources: list[Path]) -> None:
@@ -47,7 +60,8 @@ def build(compiler: Path, sources: list[Path]) -> None:
     environment = dict(os.environ, PYTHON_BIN=sys.executable)
     for source in sources:
         out = source.with_suffix(suffix)
-        subprocess.run([str(compiler), "-fstrict-fp", "-emit", "pymodule-so", "-o", str(out), str(source)],
+        subprocess.run([str(compiler), "-Wnever-leak=strict", "-fstrict-fp",
+                        "-emit", "pymodule-so", "-o", str(out), str(source)],
                        check=True, env=environment)
 
 
@@ -77,8 +91,16 @@ def main() -> None:
                 relative = ".".join(source.relative_to(root).with_suffix("").parts)
                 sources[source] = f"{name}.{relative}"
     if args.names:
-        sources = {s: name for s, name in sources.items()
-                   if s.stem in args.names or name in args.names
-                   or name.removeprefix("nca.") in args.names}
-    build(args.compiler, sorted(sources))
-
+        requested = set(args.names)
+        selected = []
+        missing = requested.copy()
+        for source, name in sources.items():
+            aliases = {source.stem, name, name.removeprefix("nca.")}
+            if requested.intersection(aliases):
+                selected.append(source)
+                missing.difference_update(aliases)
+        if missing:
+            parser.error(f"unknown kernels: {', '.join(sorted(missing))}")
+    else:
+        selected = list(sources)
+    build(args.compiler, sorted(selected))
