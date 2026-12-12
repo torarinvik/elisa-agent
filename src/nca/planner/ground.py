@@ -11,6 +11,9 @@ from nca import native
 from nca.abi import Calls, Module, TypeId, elem_type, parse_type, type_variables
 from nca.planner.terms import Apply, Given, Map, Plan
 
+DEFAULT_EXPANSION_BYTES = 64 * 1024 * 1024
+"""Additional packed graph storage for required input positions."""
+
 
 def _nonnegative(value: float) -> bool:
     return isinstance(value, (int, float)) and 0 <= value <= sys.float_info.max
@@ -44,7 +47,9 @@ class GroundPlanner:
     """
 
     def __init__(self, modules: Sequence[Module], available: Sequence[TypeId], *,
-                 goals: Sequence[TypeId] = (), expected: bool = False) -> None:
+                 goals: Sequence[TypeId] = (), expected: bool = False,
+                 required: frozenset[int] = frozenset(),
+                 max_expansion_bytes: int = DEFAULT_EXPANSION_BYTES) -> None:
         if not supported(modules, expected):
             raise ValueError("expected ground contracts with complete nonnegative costs")
         kernel = native.load("planning")
@@ -52,6 +57,10 @@ class GroundPlanner:
             raise RuntimeError("ground planning requires the native planning extension")
         self._solve = kernel.solve
         root = tuple(available)
+        if any(not 0 <= i < len(root) for i in required):
+            raise ValueError("required position outside available inputs")
+        if not 0 <= max_expansion_bytes <= sys.maxsize:
+            raise ValueError("invalid expansion budget")
         scopes = dict.fromkeys([root, *(inputs for m in modules
                                        for inputs, _ in m.manifest.contract.slots)])
         outputs = tuple(m.manifest.contract.output for m in modules)
@@ -126,6 +135,35 @@ class GroundPlanner:
                         register(vertex(scope, target), _Production(None, element, pair, 1),
                                  0., (Calls(per_element=1.),))
 
+        self._base_width = self._width
+        self._offset = 0
+        self._origins = array("q")
+        self._positions: tuple[int | None, ...] = ()
+        if required:
+            ordered = sorted(required)
+            first = {root[i]: i for i in reversed(range(len(root)))}
+            self._positions = tuple(None if first[root[i]] == i else i for i in ordered)
+            vertices = array("q", (self._targets[root[i]] for i in ordered))
+            base = dict(vertices=self._width, rules=len(self._outputs), ports=len(self._inputs))
+            try:
+                extra = kernel.size(len(types), len(ordered), self._outputs, self._splits,
+                                    self._ends, max_expansion_bytes)
+            except kernel.PlanningError as error:
+                if error.code == 4:
+                    raise MemoryError("required positions exceed max_expansion_bytes") from error
+                raise
+            self._given.extend(bytes(extra["vertices"]))
+            for indices in (self._outputs, self._splits, self._ends, self._origins):
+                indices.extend(array("q", [0]) * extra["rules"])
+            self._prices.extend(array("d", [0.]) * extra["rules"])
+            self._inputs.extend(array("q", [0]) * extra["ports"])
+            for coefficients in (self._fixed, self._rates):
+                coefficients.extend(array("d", [0.]) * extra["ports"])
+            self._offset = kernel.expand(len(types), vertices, base, self._given, self._outputs,
+                                         self._splits, self._ends, self._inputs, self._prices,
+                                         self._fixed, self._rates, self._origins)
+            self._width = len(self._given)
+
     def solve(self, lengths: Sequence[int], *, fuel: int = 8) -> Plans:
         """Compute all goals for each length with a single native call."""
         if fuel < 0:
@@ -160,7 +198,7 @@ class Plans:
         """Borrow costs in query order. Unreachable goals have price -1."""
         if not self._valid:
             raise RuntimeError("invalid planning batch")
-        start = self._library._targets[goal]
+        start = self._library._offset + self._library._targets[goal]
         return memoryview(self._costs)[start::self._library._width].toreadonly()
 
     def cost(self, query: int, goal: TypeId) -> float | None:
@@ -169,7 +207,7 @@ class Plans:
         library = self._library
         if not 0 <= query < len(self._costs) // library._width:
             raise IndexError(query)
-        cost = self._costs[query * library._width + library._targets[goal]]
+        cost = self._costs[query * library._width + library._offset + library._targets[goal]]
         return None if cost < 0 else cost
 
     def result(self, query: int, goal: TypeId) -> tuple[Plan, float] | None:
@@ -178,7 +216,7 @@ class Plans:
             return None
         library = self._library
         width = library._width
-        root = (self._fuel, library._targets[goal])
+        root = (self._fuel, library._offset + library._targets[goal])
         pending = [root]
         built: dict[tuple[int, int], Plan] = {}
         while pending:
@@ -189,10 +227,19 @@ class Plans:
                 continue
             index = self._choices[(query * self._fuel + depth - 1) * width + node]
             if index < 0:
-                built[key] = Given(library._names[node % len(library._names)])
+                position = None
+                if node >= library._base_width:
+                    subset = (node - library._base_width) // len(library._names) + 1
+                    position = library._positions[subset.bit_length() - 1]
+                built[key] = Given(library._names[node % len(library._names)], position)
                 continue
-            rule = library._rules[index]
-            children = [(depth - 1, child) for child in rule.children]
+            if index < len(library._rules):
+                rule = library._rules[index]
+                vertices: Sequence[int] = rule.children
+            else:
+                rule = library._rules[library._origins[index - len(library._rules)]]
+                vertices = library._inputs[library._ends[index - 1]:library._ends[index]]
+            children = [(depth - 1, child) for child in vertices]
             missing = [child for child in children if child not in built]
             if missing:
                 pending.extend(missing)

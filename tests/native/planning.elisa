@@ -1,5 +1,38 @@
 include "../../src/nca/native/planning.elisa.inc"
 
+# Two occurrences of vertex zero must be used by different leaves.
+def constrained() -> i32 can[Memory.Allocate, Abort.Panic]:
+    given: mutable u8[8] = []
+    given[0] <- 1
+    outputs: mutable i64[9] = []
+    outputs[0] <- 1
+    splits: mutable i64[9] = []
+    ends: mutable i64[9] = []
+    ends[0] <- 2
+    prices: mutable f64[9] = []
+    prices[0] <- 1.0
+    inputs: mutable i64[18] = []
+    fixed: mutable f64[18] = []
+    rates: mutable f64[18] = []
+    _ =
+        required: i64[2] = []
+        origins: mutable i64[8] = []
+        base: Expansion = Expansion{vertices: 2, rules: 1, ports: 2}
+        catch Requirements::expand(2, required[0:2], base, given[0:8], outputs[0:9], splits[0:9], ends[0:9], inputs[0:18], prices[0:9], fixed[0:18], rates[0:18], origins[0:8]):
+            first:
+                return 4 if first != 6 or inputs[10] != 2 or inputs[11] != 4
+                first
+            error failure:
+                return 5
+    costs: mutable f64[8] = []
+    choices: mutable i64[16] = []
+    lengths: i64[1] = [1]
+    catch Planning::solve(given[0:8], outputs[0:9], splits[0:9], ends[0:9], inputs[0:18], prices[0:9], fixed[0:18], rates[0:18], lengths[0:1], 2, true, costs[0:8], choices[0:16]):
+        count:
+            6 if count != 1 or costs[7] != 1.0 or choices[15] != 5 else 0
+        error failure:
+            7
+
 # Two ways to reach vertex 2. The first needs vertex 1 as a callable
 # and vertex 0 as an argument. The second is a constant producer.
 def main() -> i32 can[Memory.Allocate, Abort.Panic]:
@@ -20,6 +53,9 @@ def main() -> i32 can[Memory.Allocate, Abort.Panic]:
                 count
             error failure:
                 return 1
-    return 2 if queries != 2 or costs[2] != 5.0 or costs[5] != 6.0
-    return 3 if choices[5] != 2 or choices[8] != 1 or choices[17] != 2
-    0
+    if queries != 2 or costs[2] != 5.0 or costs[5] != 6.0:
+        2
+    elif choices[5] != 2 or choices[8] != 1 or choices[17] != 2:
+        3
+    else:
+        constrained()

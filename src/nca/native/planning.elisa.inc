@@ -5,6 +5,7 @@ error PlanningError:
     InvalidGraph
     InvalidWorkspace
     InvalidCost
+    ResourceLimit
 
 module Planning:
     private:
@@ -95,3 +96,5 @@ module Planning:
                     for vertex in 0..<given.len |costs|:
                         costs[base + vertex] <- scratch[vertex]
             lengths.len.i64()
+
+include "./requirements.elisa.inc"

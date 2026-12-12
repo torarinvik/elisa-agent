@@ -363,11 +363,30 @@ numerical failure.
 `plan_min` packs a fresh problem and reconstructs the winning Python tree.
 It warns when using the Python reference for unsupported requests or
 absent extensions, unless the caller explicitly disabled native code.
-Polymorphic search, required position constraints and the Pareto planner
-still need Python. Use `GroundPlanner` to require native search.
+Polymorphic search and the Pareto planner still need Python. Use `GroundPlanner` to require native search.
 The proof in §13.10 covers the natural-cost recurrence for applications,
 givens and maps. Slot costs, floating-point behavior, table packing and
 reconstruction are tested separately.
+
+Pass `required=frozenset({...})` to require particular zero-based input
+positions, including distinct occurrences of the same type. At installation,
+[Requirements::size and expand](src/nca/native/requirements.elisa.inc)
+extend the packed graph. Root types occupy its first contiguous block.
+Each nonempty subset of r obligations gets another such block, with the
+full set last. Only singleton blocks can supply a given. An ordinary
+argument can inherit any share of the obligations. A map passes them
+all to its source. Callable slots and map bodies keep their own scopes.
+The coverage equivalence in §13.11 concerns the partition of obligations.
+Differential tests check assignment order, packing and decoding.
+
+A root rule with *a* ordinary arguments adds (a + 1)^r − 1 rules, each
+copy retaining all ports. Without branching, multiple obligations need
+only one unreachable block. `max_expansion_bytes` defaults to 64 MiB
+and covers extra packed flags (one byte each), rules including origins
+(40 bytes each) and ports (24 bytes each). Exceeding it raises
+`MemoryError` before expansion. Account separately for temporary buffers,
+allocator overhead and the solve workspace calculated above using the
+expanded graph.
 
 ## Measuring native CPU time
 
@@ -381,6 +400,7 @@ an isolated binding with a process CPU clock around the emitted Elisa call.
 The object uses O2 and position-independent code to match the extension
 defaults. For search, run
 `python benchmarks/episode_cpu.py planning:batched --kernel planning`.
+Use `planning:constrained` to require all three input positions.
 Use `planning:single` to include repeated registration and Python tree
 construction. This path currently exceeds the CPU budget.
 The gate checks the crossing count and fails if **any** sample spends more than
@@ -597,6 +617,7 @@ correctness of interactions between mechanisms.
 | [13.8](theory/foundations/13-efficiency.md) | `planPareto_cover` | `Pareto` |
 | [13.9](theory/foundations/13-efficiency.md) | `planPareto_within` | `Pareto` |
 | [13.10](theory/foundations/13-efficiency.md) | `scan_best`, `minLayers_eq` | `MinCost` |
+| [13.11](theory/foundations/13-efficiency.md) | `positionCoverage` | `MinCost` |
 | [14.1](theory/foundations/14-kernel-mediated-requests-and-refinement.md) | `resolve_sound` | `Request` |
 | [14.2](theory/foundations/14-kernel-mediated-requests-and-refinement.md) | `resolve_avoids` | `Request` |
 | [14.3](theory/foundations/14-kernel-mediated-requests-and-refinement.md) | `RequestChain.length_le` | `Request` |

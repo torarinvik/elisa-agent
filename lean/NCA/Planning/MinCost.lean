@@ -306,4 +306,29 @@ theorem minLayers_eq (lib : List (Contract Ty)) (κ : Contract Ty → Nat) (L n 
     funext avail t
     simp only [minLayer, planMin, scan_best]
 
+/-- Each obligatory position needs a witness in just one ordinary argument.
+Other arguments may also use that input. This includes nullary rules. -/
+theorem positionCoverage {I : Type} (required : Set Nat) (used : I → Set Nat) :
+    (∀ p ∈ required, ∃ i, p ∈ used i) ↔
+      ∃ parts : I → Set Nat, (∀ i, parts i ⊆ used i) ∧
+        (∀ p i, p ∈ parts i → p ∈ required) ∧
+        (∀ p ∈ required, ∃! i, p ∈ parts i) := by
+  constructor
+  · intro h
+    let f := fun p : {p // p ∈ required} => Classical.choose (h p.val p.property)
+    refine ⟨fun i => {p | ∃ hp : p ∈ required, f ⟨p, hp⟩ = i}, ?_, ?_, ?_⟩
+    · intro i p hp
+      obtain ⟨hm, rfl⟩ := hp
+      exact Classical.choose_spec (h p hm)
+    · intro p i hp
+      exact hp.choose
+    · intro p hp
+      refine ⟨f ⟨p, hp⟩, ⟨hp, rfl⟩, ?_⟩
+      intro j hj
+      obtain ⟨_, heq⟩ := hj
+      exact heq.symm
+  · rintro ⟨parts, sub, _, cover⟩ p hp
+    obtain ⟨i, hi, _⟩ := cover p hp
+    exact ⟨i, sub i hi⟩
+
 end NCA

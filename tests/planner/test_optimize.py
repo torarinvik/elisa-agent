@@ -271,3 +271,103 @@ def test_ground_validation_and_refresh() -> None:
             kernel.solve(b"\1\0", [target], [split], [end], [source], [price], [0.], [0.],
                          [1], 1, True, costs, choices)
         assert list(costs) == list(choices) == [8, 9]
+
+
+def test_position_obligations_match_reference(monkeypatch: pytest.MonkeyPatch) -> None:
+    from nca import native
+    from nca.optimize import GroundPlanner, _reference_min
+    from nca.planner import terms
+
+    if native.load("planning") is None:
+        pytest.skip("native planning disabled")
+    # Keep the order oracle independent of the shared Elisa histogram.
+    monkeypatch.setattr(terms, "_ASSIGNMENT_NATIVE", None)
+    terms._assignment_table.cache_clear()
+    rng = random.Random(803)
+    goals = ("a", "b", "c", "d", "seq[b]")
+    available = ("a", "b", "a", "seq[a]")
+    for sample in range(36):
+        modules = higher_order_library(rng)
+        for mask in range(1, 16):
+            required = frozenset(i for i in range(4) if mask & (1 << i))
+            expected = sample % 2 == 0
+            planner = GroundPlanner(modules, available, goals=goals, expected=expected,
+                                    required=required)
+            plans = planner.solve((0, 3), fuel=4)
+            for goal in goals:
+                for query, length in enumerate((0, 3)):
+                    result = plans.result(query, goal)
+                    assert result == _reference_min(modules, available, goal, length, 4,
+                                                    expected, required)
+                    if result:
+                        assert required <= terms.uses(result[0], available)
+    terms._assignment_table.cache_clear()
+
+
+def test_required_duplicate_inputs_slots_and_maps() -> None:
+    available = ("a", "a", "seq[a]", "seq[a]")
+    module = Stub(Manifest("join", "1", Contract(("a", "a"), "b")))
+    result = plan_min([module], available, "b", 3, required=frozenset({0, 1}))
+    assert result == (Apply(module, (Given("a"), Given("a", 1))), 1.)
+    assert plan_min([module], available, "b", 3, required=frozenset({0, 1, 2})) is None
+    mapped = plan_min([module], available, "seq[b]", 3, required=frozenset({3}))
+    assert mapped == (Map("a", Apply(module, (Given("a"), Given("a"))), Given("seq[a]", 3)), 3.)
+    # A filling receives its own arguments even when the scope is identical.
+    higher = Stub(Manifest("f", "1", Contract(("a",), "b", ((available, "a"),)),
+                           calls=(Calls(1.),)))
+    assert plan_min([higher], available, "b", 1, required=frozenset({1})) == (
+        Apply(higher, (Given("a", 1),), (Given("a"),)), 1.)
+    assert plan_min([higher], available, "b", 1, required=frozenset({0, 1})) is None
+    assert plan_min([], available, "a", 1, required=frozenset({-1})) is None
+    assert plan_min([], available, "a", 1, required=frozenset({4})) is None
+
+
+def test_position_expansion_resources() -> None:
+    from nca import native
+    from nca.optimize import GroundPlanner
+
+    kernel = native.load("planning")
+    if kernel is None:
+        pytest.skip("native planning disabled")
+    join = Stub(Manifest("join", "1", Contract(("a", "a"), "b")))
+    # Two bytes for vertices, two 40-byte rules, four 24-byte dependencies.
+    with pytest.raises(MemoryError, match="max_expansion_bytes"):
+        GroundPlanner([join], ("a",), required=frozenset({0}), max_expansion_bytes=177)
+    planner = GroundPlanner([join], ("a",), required=frozenset({0}), max_expansion_bytes=178)
+    assert planner.solve([0]).cost(0, "b") == 1.
+    available = ("a",) * 10000
+    assert GroundPlanner([], available, required=frozenset({9999})).solve([0]).result(
+        0, "a") == (Given("a", 9999), 0.)
+    many = frozenset(range(len(available)))
+    assert GroundPlanner([], available, required=many).solve([0]).result(0, "a") is None
+    with pytest.raises(MemoryError):
+        GroundPlanner([join], available, required=many)
+    with pytest.raises(kernel.PlanningError):
+        kernel.size(1, 63, [0], [0], [2], 2**63 - 1)
+    with pytest.raises(kernel.PlanningError):
+        kernel.size(1, 1, [0], [0], [2**63 - 1], 2**63 - 1)
+    with pytest.raises(kernel.PlanningError):
+        kernel.size(1, 1, [0], [-1], [2], 256)
+
+
+def test_invalid_expansion_leaves_buffers_untouched() -> None:
+    from array import array
+
+    from nca import native
+
+    kernel = native.load("planning")
+    if kernel is None:
+        pytest.skip("native planning disabled")
+    base = dict(vertices=2, rules=1, ports=1)
+    for source, capacity in ((1, 3), (0, 2)):
+        # An ordinary root argument must stay in root scope. Otherwise
+        # the second case is valid except for a missing destination byte.
+        given = bytearray([1] * capacity)
+        buffers = [array("q", pair) for pair in ([0, 8], [0, 8], [1, 8], [source, 8])]
+        coefficients = [array("d", [1., 8.]) for _ in range(3)]
+        origins = array("q", [8])
+        workspace: tuple[bytearray | array[int] | array[float], ...] = (given, *buffers, *coefficients, origins)
+        before = tuple(map(bytes, workspace))
+        with pytest.raises(kernel.PlanningError):
+            kernel.expand(1, [0], base, *workspace)
+        assert tuple(map(bytes, workspace)) == before

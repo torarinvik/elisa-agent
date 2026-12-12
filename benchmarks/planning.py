@@ -35,12 +35,21 @@ def library() -> list[Module]:
 
 def batched() -> Callable[[], int]:
     """Check all 32 target costs on every pass. Verify plan identities at setup."""
+    return _batch(("t0",), frozenset(), 32)
+
+
+def constrained() -> Callable[[], int]:
+    """Require both occurrences of t0 and the third position, t1."""
+    return _batch(("t0", "t0", "t1"), frozenset({0, 1, 2}), 8)
+
+
+def _batch(available: tuple[str, ...], required: frozenset[int], count: int) -> Callable[[], int]:
     modules = library()
-    lengths = array("q", range(1, 33))
-    plans = GroundPlanner(modules, ("t0",)).solve(lengths, fuel=12)
+    lengths = array("q", range(1, count + 1))
+    plans = GroundPlanner(modules, available, required=required).solve(lengths, fuel=12)
     expected = array("d")
     for index, length in enumerate(lengths):
-        reference = _reference_min(modules, ("t0",), "t24", length, 12)
+        reference = _reference_min(modules, available, "t24", length, 12, required=required)
         if reference is None or plans.result(index, "t24") != reference:
             raise RuntimeError("planning disagrees with the independent search")
         expected.append(reference[1])

@@ -44,10 +44,10 @@ from itertools import product
 
 from nca import native
 from nca.abi import Binding, Manifest, Module, TypeId, elem_type, parse_type, seq_type, type_variables
-from nca.planner.ground import GroundPlanner, supported
 from nca.index import ProducerIndex
 from nca.planner import (Apply, Given, Map, Plan, _ground_slots_possible, assignments,
                          free_bindings, map_candidates, slot_goals)
+from nca.planner.ground import DEFAULT_EXPANSION_BYTES, GroundPlanner, supported
 
 
 def slot_calls(manifest: Manifest, length: int, expected: bool = False) -> list[float]:
@@ -83,16 +83,18 @@ def _given(available: Sequence[TypeId], goal: TypeId, required: frozenset[int]) 
 
 def plan_min(modules: Sequence[Module], available: Sequence[TypeId], goal: TypeId,
              length: int, fuel: int = 8, expected: bool = False,
-             required: frozenset[int] = frozenset()) -> tuple[Plan, float] | None:
+             required: frozenset[int] = frozenset(), *,
+             max_expansion_bytes: int = DEFAULT_EXPANSION_BYTES) -> tuple[Plan, float] | None:
     """The cheapest plan for ``goal`` and its cost (the first among equal costs)
     that uses every available input whose position is in ``required``."""
-    if fuel <= 0:
+    if fuel <= 0 or any(not 0 <= i < len(available) for i in required):
         return None
-    if (not required and type(length) is int and 0 <= length < 2**63
+    if (type(length) is int and 0 <= length < 2**63
             and supported(modules, expected)
             and not any(type_variables(parse_type(t)) for t in (*available, goal))
             and native.load("planning") is not None):
-        planner = GroundPlanner(modules, available, goals=(goal,), expected=expected)
+        planner = GroundPlanner(modules, available, goals=(goal,), expected=expected,
+                                required=required, max_expansion_bytes=max_expansion_bytes)
         return planner.solve((length,), fuel=fuel).result(0, goal)
     if os.getenv("NCA_NATIVE") != "0":
         warnings.warn("plan_min is using Python search for an unsupported problem or missing "

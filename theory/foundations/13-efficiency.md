@@ -98,4 +98,17 @@ the same argument plans and each map the same source and body. The ordered
 candidate lists agree, so the scan gives the same result. This reasoning
 requires separate read and write layers, even when all prices are zero.
 
-[Theory index](../THEORY.md)
+**13.11. Coverage by ordinary arguments.** Let R be a set of required
+input positions and Uᵢ the positions actually used by ordinary argument i.
+Then R is contained in the union of Uᵢ exactly when there are pairwise
+disjoint sets Pᵢ with union R and Pᵢ ⊆ Uᵢ for each i. Actual uses may overlap.
+
+For each position in R choose one argument that uses it and put the
+position in that argument's part. Conversely membership in a part supplies
+a witness of use. This includes the empty family, which covers only the
+empty set. A callable with local inputs contributes no outer uses.
+For a finite family of *a* arguments and r positions, allowing each position
+to be omitted or assigned to one argument gives (a + 1)^r assignments
+across all subsets, exactly one of which omits every position.
+
+[Theory index](../../THEORY.md)
