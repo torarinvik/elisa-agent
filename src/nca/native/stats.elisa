@@ -39,15 +39,15 @@ def clopper_zero_upper(n: i64, alpha: f64) -> f64:
 # Upper bound on min(1, sum of unordered products) without subtraction.
 def pair_risk_upper(risks: view[f64]) -> f64:
     total: f64 =
-        for i in 0..<risks.len.i64() |total: f64 = 0.0, prefix: f64 = 0.0| -> total:
-            value: f64 = risks[i]
+        for value in risks |total: f64 = 0.0, prefix: f64 = 0.0| -> total:
             total <- upper_add(total, upper_product(prefix, value))
             sum: f64 = prefix + value
-            if prefix == 0.0 or value == 0.0 or sum == -log(0.0):
-                prefix <- sum
-            else:
-                prefix <- nextafter(sum, -log(0.0))
-    return total
+            prefix <-
+                if prefix == 0.0 or value == 0.0 or sum == -log(0.0):
+                    sum
+                else:
+                    nextafter(sum, -log(0.0))
+    total
 
 # Sum products whose indices are separated by at least gap, without subtraction.
 def pair_gap_sum(risks: view[f64], gap: i64) -> f64:
