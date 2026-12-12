@@ -277,7 +277,7 @@ class PortExpert:
 
 
 class GraphSession:
-    """Execute packed ground plans with ordered native input ports.
+    """Execute packed plans with ordered native input ports.
 
     Each observation has one nonempty byte span for every declared input
     type, in order. The same type can feed several ports through repeated
@@ -298,31 +298,42 @@ class GraphSession:
             raise ValueError("graph observations require distinct input types")
         types = [*inputs, *outputs]
         modules: list[Module] = []
+        polymorphic = False
         with effect_scope(allow):
             for module, implementation in entries:
                 contract = module.manifest.contract
-                if contract.variables or contract.slots:
-                    raise ValueError("graph execution requires ground expert contracts without slots")
+                if contract.slots:
+                    raise ValueError("graph execution requires expert contracts without slots")
                 if implementation.abi != 2 and (implementation.abi != 1 or len(contract.inputs) != 1):
                     raise ValueError("native graphs require ABI v2 or a unary ABI v1 expert")
                 if type(implementation.cost) is not int or not 0 < implementation.cost < 2**63:
                     raise ValueError("native costs must be positive signed 64-bit integers")
                 check_effects(module.manifest.effects)
-                types.extend((*contract.inputs, contract.output))
+                polymorphic |= bool(contract.variables)
+                if not contract.variables:
+                    types.extend((*contract.inputs, contract.output))
                 modules.append(module)
         self._planner = MapPlanner(modules, types)
         self._input_types = tuple(inputs)
         self._run = run
         handle = self._planner.type_handle
         paths = tuple(os.fspath(implementation.library.resolve()) for _, implementation in entries)
-        self._experts = tuple(dict(
-            library=library,
-            inputs=tuple(handle(t) for t in module.manifest.contract.inputs),
-            output=handle(module.manifest.contract.output), cost=implementation.cost,
-            abi=implementation.abi,
-        ) for (module, implementation), library in zip(entries, paths, strict=True))
+        self._experts: tuple[dict[str, object], ...] = ()
+        self._contracts = None
+        if polymorphic:
+            arities, patterns, ends = self._planner.contract_columns()
+            self._contracts = dict(arities=arities, patterns=patterns, ends=ends,
+                                   costs=tuple(implementation.cost for _, implementation in entries))
+        else:
+            self._experts = tuple(dict(
+                library=library,
+                inputs=tuple(handle(t) for t in module.manifest.contract.inputs),
+                output=handle(module.manifest.contract.output), cost=implementation.cost,
+                abi=implementation.abi,
+            ) for (module, implementation), library in zip(entries, paths, strict=True))
         self._givens = tuple(dict(handle=handle(t), tokens=tuple(self._planner.type_tokens(t))) for t in inputs)
         self._prepare = getattr(kernel, "prepare_graph", None)
+        self._prepare_typed = getattr(kernel, "prepare_typed_graph", None)
         self._run_prepared = getattr(kernel, "run_prepared_graph", None)
         self._prepare_map = getattr(kernel, "prepare_sequence_map", None)
         self._run_map = getattr(kernel, "run_sequence_map", None)
@@ -351,7 +362,7 @@ class GraphSession:
                 workspace: Workspace | None = None, intermediate_capacity: int | None = None,
                 tape_cells: int = 1 << 20) -> PreparedGraph:
         """Compile a snapshot of a witness for execution across changing batches."""
-        if self._prepare is None or self._run_prepared is None:
+        if self._run_prepared is None:
             raise RuntimeError("Prepared graph execution requires an updated episodes extension")
         if steps < 0 or capacity <= 0:
             raise ValueError("expected nonnegative steps and positive capacity")
@@ -365,7 +376,17 @@ class GraphSession:
         options = dict(target=self._planner.type_handle(output_type), budget=budget,
                        confidence=confidence, capacity=capacity, intermediate_capacity=intermediate,
                        tape_cells=tape_cells)
-        program = array("q", self._prepare(self._experts, self._givens, options, self._planner.witness(row)))
+        witness = self._planner.witness(row)
+        if self._contracts is not None:
+            if self._prepare_typed is None:
+                raise RuntimeError("Polymorphic graph execution requires an updated episodes extension")
+            words = self._prepare_typed(
+                self._contracts, self._givens, options, self._planner.type_tokens(output_type), witness)
+        else:
+            if self._prepare is None:
+                raise RuntimeError("Prepared graph execution requires an updated episodes extension")
+            words = self._prepare(self._experts, self._givens, options, witness)
+        program = array("q", words)
         return PreparedGraph(self._run_prepared, memoryview(program).toreadonly(), self._paths,
                              self._call_columns, confidence, capacity, scratch, workspace)
 
@@ -375,6 +396,8 @@ class GraphSession:
                              intermediate_capacity: int | None = None,
                              tape_cells: int = 1 << 20) -> PreparedSequenceMap:
         """Prepare a ground map over one supplied sequence of typed values."""
+        if self._contracts is not None:
+            raise ValueError("sequence map execution requires ground expert contracts")
         if self._prepare_map is None or self._run_map is None:
             raise RuntimeError("Sequence map execution requires an updated episodes extension")
         source = seq_type(input_element)
@@ -404,6 +427,8 @@ class GraphSession:
         uses the remaining budget after source execution and sees only its
         current element. Scratch is reused between both stages.
         """
+        if self._contracts is not None:
+            raise ValueError("computed map execution requires ground expert contracts")
         if self._prepare_computed is None or self._run_computed is None:
             raise RuntimeError("Computed map execution requires an updated episodes extension")
         if element_capacity <= 0 or len(sequence) < 8:
@@ -441,6 +466,11 @@ class GraphSession:
             raise ValueError("workspace does not fit this batch")
         if scratch is observations.data or scratch is storage or storage is observations.data:
             raise ValueError("graph input, scratch and output buffers must be disjoint")
+        if self._contracts is not None:
+            return self.prepare(row, steps=steps, output_type=output_type, capacity=capacity,
+                                budget=budget, confidence=confidence, scratch=scratch,
+                                workspace=workspace, intermediate_capacity=intermediate_capacity,
+                                tape_cells=tape_cells).run(observations)
         intermediate = capacity if intermediate_capacity is None else intermediate_capacity
         options = dict(target=self._planner.type_handle(output_type), budget=budget,
                        confidence=confidence, capacity=capacity, intermediate_capacity=intermediate,

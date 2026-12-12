@@ -12,6 +12,9 @@ def run_graph(experts: darray[PortExpert], givens: darray[PortType], episode: Gr
 def prepare_graph(experts: darray[PortExpert], givens: darray[PortType], episode: GraphEpisode, witness: view[i64]) -> darray[i64] error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
     Native::prepare_graph(experts, givens, episode, witness)
 
+def prepare_typed_graph(contracts: GraphContracts, givens: darray[PortType], episode: GraphEpisode, target: view[i64], witness: view[i64]) -> darray[i64] error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
+    Native::prepare_typed_graph(contracts, givens, episode, target, witness)
+
 def run_prepared_graph(program: view[i64], paths: view[u8], columns: view[i64], confidence: f64, payload: view[u8], ends: view[i64], scratch: mutable view[u8], output: mutable view[u8], lengths: mutable view[i64], choices: mutable view[i64], counters: mutable view[i64]) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
     try Native::run_prepared_graph(program, paths, columns, confidence, payload, ends, scratch, output, lengths, choices, counters)
 
@@ -44,6 +47,7 @@ export pymodule episodes:
     fn run_witness
     fn run_graph
     fn prepare_graph
+    fn prepare_typed_graph
     fn run_prepared_graph
     fn prepare_sequence_map
     fn run_sequence_map

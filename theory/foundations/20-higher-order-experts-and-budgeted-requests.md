@@ -658,6 +658,15 @@ the test. Then s + kc ≤ B
 (`NCA.Episode.computed_map_reservation`). If the test fails, the source
 charge still applies. No body call is needed when k = 0.
 
+A type pattern with a ground substitution expands to a list of token
+blocks. A constructor contributes one token. A variable contributes
+the entire word for its bound term. A streaming comparison consumes
+each block from the front of an observed word and accepts when the
+last block leaves an empty suffix. This is equivalent to equality
+with the concatenation of all blocks (`NCA.Episode.instanceMatches_iff`).
+The comparison law assumes that each block came from the declared
+pattern and a well-formed ground substitution.
+
 ## 20.25 Minimum-price chains and partial execution
 
 Consider a finite ordered library of one-input experts with strictly positive

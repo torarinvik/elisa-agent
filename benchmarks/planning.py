@@ -691,7 +691,12 @@ def prepared_graph_execution() -> Callable[[], int]:
     return _graph_execution(prepared=True)
 
 
-def _graph_execution(*, prepared: bool) -> Callable[[], int]:
+def polymorphic_graph_execution() -> Callable[[], int]:
+    """Exercise the same prepared join using a polymorphic declaration."""
+    return _graph_execution(prepared=True, polymorphic=True)
+
+
+def _graph_execution(*, prepared: bool, polymorphic: bool = False) -> Callable[[], int]:
     import os
     from pathlib import Path
 
@@ -700,14 +705,20 @@ def _graph_execution(*, prepared: bool) -> Callable[[], int]:
     library = Path(os.environ["NCA_BENCH_PORT_EXPERT"])
     expert = PortExpert(library)
     steps = 256
+    if polymorphic:
+        target = "joined[middle-a,middle-b]"
+        join = Contract(("?left", "?right"), "joined[?left,?right]")
+    else:
+        target = "target"
+        join = Contract(("middle-a", "middle-b"), target)
     session = GraphSession([
         (Declaration(Manifest("left", "1", Contract(("source-a",), "middle-a"))), expert),
         (Declaration(Manifest("right", "1", Contract(("source-b",), "middle-b"))), expert),
-        (Declaration(Manifest("join", "1", Contract(("middle-a", "middle-b"), "target"))), expert),
-    ], ["source-a", "source-b"], ["target"])
+        (Declaration(Manifest("join", "1", join)), expert),
+    ], ["source-a", "source-b"], [target])
     planner = session.planner
     planner.run(array("q", [planner.type_handle("source-a"), planner.type_handle("source-b")]),
-                array("q", [2, planner.type_handle("target"), 3]))
+                array("q", [2, planner.type_handle(target), 3]))
     data = bytes((i * 3) % 256 for i in range(2 * steps))
     observations = Packed(data, array("q", range(1, 2 * steps + 1)))
     scratch = bytearray(4)
@@ -715,7 +726,7 @@ def _graph_execution(*, prepared: bool) -> Callable[[], int]:
     expected = bytes(value ^ 1 for value in data)
 
     if prepared:
-        graph = session.prepare(0, steps=steps, output_type="target", capacity=2,
+        graph = session.prepare(0, steps=steps, output_type=target, capacity=2,
                                 intermediate_capacity=1, budget=3 * steps, confidence=1.,
                                 scratch=scratch, workspace=workspace)
 
@@ -723,7 +734,7 @@ def _graph_execution(*, prepared: bool) -> Callable[[], int]:
             return graph.run(observations)
     else:
         def execute() -> Result:
-            return session.run(0, observations, steps=steps, output_type="target",
+            return session.run(0, observations, steps=steps, output_type=target,
                                capacity=2, intermediate_capacity=1, budget=3 * steps,
                                confidence=1., scratch=scratch, workspace=workspace)
 

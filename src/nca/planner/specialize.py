@@ -592,6 +592,13 @@ class MapPlanner(_MapWitnessResults):
         start = self._type_limits[handle - 1] if handle else 0
         return self._type_terms[start:self._type_limits[handle]]
 
+    def contract_columns(self) -> tuple[memoryview, memoryview, memoryview]:
+        """Borrow constructor arities and the registered expert patterns and ends."""
+        arities, patterns, ends, _, _ = self._columns
+        expert_ends = memoryview(ends)[:-1].toreadonly()
+        end = expert_ends[-1] if expert_ends else 0
+        return memoryview(arities).toreadonly(), memoryview(patterns)[:end].toreadonly(), expert_ends
+
     def run(self, givens: array[int] | memoryview, requests: array[int] | memoryview) -> memoryview:
         """Execute a batch and return packed witnesses until the next run."""
         self._ready = False

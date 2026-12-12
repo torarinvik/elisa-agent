@@ -195,6 +195,10 @@ extend Native:
                         cost <- cost + expert.cost if expert.cost <= budget - cost else -1
                 raise EpisodeError.InvalidContract if index + 1 == codes.len and height != 1
 
+        def pack_graph(tape: GraphTape::Tape, given_count: i64, episode: GraphEpisode) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
+            for code in tape.codes |program: mutable darray[i64] = [given_count, episode.budget, episode.capacity, episode.intermediate_capacity]| -> program:
+                program.push(code)
+
     public:
         # The typed witness is checked against the installed catalog before execution.
         def run_graph(experts: darray[PortExpert], givens: darray[PortType], episode: GraphEpisode, witness: view[i64], payload: view[u8], ends: view[i64], scratch: mutable view[u8], output: mutable view[u8], lengths: mutable view[i64], choices: mutable view[i64]) -> Outcome error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
@@ -207,8 +211,11 @@ extend Native:
         # order when it supplies the packed call descriptors to execution.
         def prepare_graph(experts: darray[PortExpert], givens: darray[PortType], episode: GraphEpisode, witness: view[i64]) -> darray[i64] error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
             tape: GraphTape::Tape = try GraphTape::compile(witness, givens, experts, episode)
-            for code in tape.codes |program: mutable darray[i64] = [givens.count.i64(), episode.budget, episode.capacity, episode.intermediate_capacity]| -> program:
-                program.push(code)
+            pack_graph(tape, givens.count.i64(), episode)
+
+        def prepare_typed_graph(contracts: GraphContracts, givens: darray[PortType], episode: GraphEpisode, target: view[i64], witness: view[i64]) -> darray[i64] error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
+            tape: GraphTape::Tape = try GraphTape::compile_typed(witness, givens, contracts, target, episode)
+            pack_graph(tape, givens.count.i64(), episode)
 
         # This entry checks storage, stack discipline and pricing. The host
         # must keep an installed tape paired with its original typed catalog.

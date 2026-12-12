@@ -87,6 +87,28 @@ theorem computed_map_reservation {budget source price count : Nat}
   have bodyFits := (Nat.le_div_iff_mul_le positive).mp fits
   omega
 
+/-- Compare a prefix instance one constructor or substituted subtree at a time. -/
+def instanceMatches {Token : Type}
+    (pieces : List (List Token)) (actual : List Token) : Prop :=
+  match pieces with
+  | [] => actual = []
+  | piece :: rest =>
+    actual.take piece.length = piece ∧ instanceMatches rest (actual.drop piece.length)
+
+/-- The streaming port comparison accepts exactly the expanded type word. -/
+theorem instanceMatches_iff {Token : Type}
+    (pieces : List (List Token)) (actual : List Token) :
+    instanceMatches pieces actual ↔ actual = pieces.flatten := by
+  induction pieces generalizing actual with
+  | nil => rfl
+  | cons piece rest ih =>
+    simp only [instanceMatches, ih, List.flatten_cons]
+    constructor
+    · rintro ⟨headEq, tailEq⟩
+      exact (List.take_append_drop piece.length actual).symm.trans (congrArg₂ List.append headEq tailEq)
+    · rintro rfl
+      simp
+
 /-- A partial traversal of a fully affordable path pays exactly for the
 invoked prefix. The unused suffix cannot affect this bill. -/
 theorem prefix_spending (budget : Nat) (s : Ledger) (events suffix : List Event)

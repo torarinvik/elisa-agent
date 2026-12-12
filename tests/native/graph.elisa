@@ -96,7 +96,37 @@ def computed_map_episode() -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.Point
             4
 
 
+def polymorphic_episode() -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+    prepared: darray[i64] =
+        # a -> box[a] via the registered ?item -> box[?item] contract.
+        contracts: GraphContracts = GraphContracts{arities: [0, 1], patterns: [1, -1, -1], ends: [3], costs: [2]}
+        given: PortType = PortType{handle: 0, tokens: [0]}
+        target: i64[2] = [1, 0]
+        witness: i64[9] = [-1, 0, 1, 0, 0, 1, 1, 0, 0]
+        episode: GraphEpisode = GraphEpisode{target: 1, budget: 4, confidence: 1.0, capacity: 1, intermediate_capacity: 1, tape_cells: 16}
+        catch Native::prepare_typed_graph(contracts, [given], episode, target[0:2], witness[0:9]):
+            program:
+                program
+            error failure:
+                return 1
+    paths: u8[11] = [46, 47, 112, 111, 114, 116, 115, 46, 115, 111, 0]
+    columns: i64[4] = [11, 1, 2, 2]
+    payload: u8[2] = [65, 67]
+    ends: i64[2] = [1, 2]
+    scratch: mutable u8[1] = []
+    output: mutable u8[2] = []
+    lengths: mutable i64[2] = []
+    choices: mutable i64[2] = []
+    counters: mutable i64[3] = []
+    catch Native::run_prepared_graph(prepared[0:prepared.count], paths[0:11], columns[0:4], 1.0, payload[0:2], ends[0:2], scratch[0:1], output[0:2], lengths[0:2], choices[0:2], counters[0:3]):
+        _:
+            0 if counters[0] == 4 and counters[1] == 2 and counters[2] == 2 and output[0] == 64 and output[1] == 66 else 2
+        error failure:
+            3
+
+
 def main() -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+    return 7 if polymorphic_episode() != 0
     return 6 if computed_map_episode() != 0
     return 5 if mapped_episode() != 0
     words: darray[i64] =

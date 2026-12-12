@@ -247,9 +247,9 @@ ordinals, registration indices and the full type chain before opening a
 library. A chain that exceeds the budget makes no calls. If an expert
 abstains, only invocations already made consume budget. A given-only
 row forwards the observation as a zero-cost result with no feedback.
-Maps, polymorphic calls and joins require a broader execution ABI.
+Maps, polymorphic calls and joins use the graph or sequence interfaces.
 
-[`GraphSession`](src/nca/episodes.py) consumes packed ground witnesses
+[`GraphSession`](src/nca/episodes.py) consumes packed witnesses
 with multiple input ports. It compiles a child-first witness into an
 ordered invocation tape in Elisa. A repeated child ordinal is expanded
 at every occurrence, preserving evaluation order, calls and prices.
@@ -257,6 +257,17 @@ The full plan price and workspace requirements are checked before any
 expert library is opened. Caller-supplied scratch holds an observation
 and a capacity-sized slot per intermediate application occurrence.
 The operation limit bounds tape expansion independently of byte capacity.
+For polymorphic registrations it also bounds the total retained type
+tokens. Elisa reads each binding as a complete ground prefix term,
+compares the substituted input patterns with the children's types, and
+checks the substituted root against the requested result. The checked
+tape keeps the original registration indices and uses the same ABI and
+executor as a ground tape. Use `prepare` to amortize instantiation over
+recurring batches. The current planner requires variables determined
+by both inputs and output, with no callable slots.
+[`instanceMatches_iff`](lean/NCA/Execution/Episode.lean) proves the
+comparison law for already parsed token blocks. Executable tests
+cover actual parsing, mismatched bindings and execution.
 
 `GraphSession.prepare` snapshots a validated witness and its budget
 into an invocation tape. `PreparedGraph.run` accepts new observations
@@ -276,8 +287,8 @@ borrowed for the call. Unary ABI v1 registrations can run beside v2
 registrations. The planner and runner share a local type catalog, and
 input types in a graph observation must be distinct because this witness
 format names givens by type. Graph execution does not assign per-expert
-reward from the final answer. Sequence maps, callable slots and
-polymorphic registrations are outside this execution path.
+reward from the final answer. Sequence maps use their own entry points.
+Callable slots remain outside this execution path.
 
 ```elisa
 export fn nca_step_v2(storage: view[u8], starts: view[i64], stops: view[i64], previous: view[u8], output: mutable view[u8], confidence: mutable f64&) -> i64 = apply
@@ -1241,6 +1252,11 @@ uses the same observations, experts, buffer sizes and result checks as
 `planning:graph_execution`. It compiles the checked tape once at setup.
 This execution control met the CPU and growth allowances across five
 samples of 1,024 groups. It excludes planning and installation.
+`planning:polymorphic_graph_execution --kernel episodes --entry run_prepared_graph`
+uses the same control with a two-variable join contract. It instantiates
+the contract and checks the packed witness once during setup. Five
+1,024-group samples used 0.784–0.836% CPU outside Elisa and passed
+the growth allowance.
 `planning:sequence_execution --kernel episodes --entry run_sequence_map`
 uses the same native port test expert and profiles a prepared two-expert
 body mapped over 256 elements. It times validation, unpacking, dispatch,

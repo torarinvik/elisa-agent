@@ -404,6 +404,56 @@ def test_graph_executes_nullary_plan_without_a_payload(port_library: Path) -> No
 
 
 @pytest.mark.skipif(os.getenv("NCA_NATIVE") == "0", reason="native execution disabled")
+def test_graph_executes_polymorphic_witness_without_decoding(
+        library: Path, port_library: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    source, target = "box[pair[a,a]]", "marked[pair[a,a]]"
+    session = GraphSession([
+        (Declaration("project", "box[?value]", "?value"), PortExpert(library, cost=2, abi=1)),
+        (Declaration("mark", "?value", "marked[?value]"), PortExpert(port_library)),
+    ], [source], [target])
+    planner = session.planner
+    planner.run(array("q", [planner.type_handle(source)]),
+                array("q", [1, planner.type_handle(target), 3]))
+    assert planner.result(0) is not None
+
+    def reject(index: int) -> Never:
+        raise AssertionError(f"decoded witness {index} in Python")
+
+    monkeypatch.setattr(planner, "result", reject)
+    observation = Packed(b"AC", array("q", [1, 2]))
+    ready = session.prepare(0, steps=2, output_type=target, capacity=1, budget=6,
+                            confidence=1., scratch=bytearray(2))
+    direct = session.run(0, observation, steps=2, output_type=target, capacity=1,
+                         budget=6, confidence=1., scratch=bytearray(2))
+    planner.run(array("q"), array("q", [0, planner.type_handle(target), 1]))
+    for result in direct, ready.run(observation):
+        assert (result.spent, result.attempts, result.accepted) == (6, 4, 2)
+        assert [result.value(i) for i in range(2)] == [b"@", b"B"]
+
+
+@pytest.mark.skipif(os.getenv("NCA_NATIVE") == "0", reason="native execution disabled")
+@pytest.mark.parametrize("binding, child, target", [
+    ([1, 2], 0, [1, 0]),     # Wrong input type after substitution.
+    ([1, -1], 0, [1, 0]),    # Non-ground binding.
+    ([1, 1], 0, [1, 0]),     # Incomplete constructor.
+    ([2, 0, 0], 0, [1, 0]),  # Two terms in a binding.
+    ([1, 0], 1, [1, 0]),     # Self-edge.
+    ([1, 0], 0, [1, 2]),     # Wrong result type.
+])
+def test_graph_rejects_forged_polymorphic_types(binding: list[int], child: int, target: list[int]) -> None:
+    kernel = native.load("episodes")
+    assert kernel is not None
+    contracts = dict(arities=[0, 1, 0], patterns=[1, -1, -1], ends=[3], costs=[1])
+    givens = [dict(handle=0, tokens=[0])]
+    episode = dict(target=1, capacity=1, intermediate_capacity=1, budget=3,
+                   confidence=1., tape_cells=64)
+    witness = array("q", [-1, 0, 1, 0, 0, 1, *binding, child])
+    with pytest.raises(kernel.EpisodeError) as rejected:
+        kernel.prepare_typed_graph(contracts, givens, episode, array("q", target), witness)
+    assert rejected.value.code == 1
+
+
+@pytest.mark.skipif(os.getenv("NCA_NATIVE") == "0", reason="native execution disabled")
 @pytest.mark.parametrize("witness", [
     [-1, 0, 1, 0, -1, 0, 1, 1, 0, 2, 1, 0],
     [-1, 0, 1, 0, -1, 0, 1, 1, 0, 2, 0, 0],
