@@ -288,3 +288,26 @@ module BranchSearch:
                 else:
                     try search(actions, outcomes, targets, observations, rewards, leaves, initial, depth, budget, discount, false, alternatives, false, ends, probabilities)
             BranchOptions{decision: run.decision, values: run.root_values}
+
+        # Condition a two-row workspace on a realized observation. Its
+        # first row holds the prior on entry and the normalized posterior
+        # on return. The installed model and action must be validated.
+        def revise(actions: i64, action: i64, seen: i64, ends: view[i64], targets: view[i64], observations: view[i64], probabilities: view[f64], workspace: mutable view[f64]) -> void error[BranchError] can[Abort.Panic]:
+            states: i64 = workspace.len.i64() / 2
+            if ends.len > 0:
+                _ = |workspace|
+                    chance: BranchMass = try stochastic_child(states, 0, actions, action, seen, ends, targets, observations, probabilities, workspace)
+                    if chance.probability < 0.0:
+                        raise BranchError.InvalidBelief
+                    else:
+                        chance.probability
+                for index in 0..<states |workspace|:
+                    workspace[index] <- workspace[states + index]
+            else:
+                raise BranchError.InvalidBelief if not child_row(states, 0, actions, action, seen, targets, observations, workspace)
+                mass: f64 =
+                    for weight in workspace[states:states * 2] |total: mutable f64 = 0.0| -> total:
+                        total += weight
+                raise BranchError.InvalidBelief if not (mass > 0.0 and finite(mass))
+                for index in 0..<states |workspace|:
+                    workspace[index] <- workspace[states + index] / mass

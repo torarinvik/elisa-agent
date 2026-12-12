@@ -65,6 +65,13 @@ theorem depth_audit_regret {A : Type*} (deepValue : A → ℝ) (deep shallow : A
     0 ≤ deepValue deep - deepValue shallow ∧ deepValue deep - deepValue deep = 0 :=
   ⟨sub_nonneg.mpr (optimal shallow), sub_self _⟩
 
+/-- A supported observation leaves a unit-mass belief after
+normalizing the joint masses of its possible successors. -/
+theorem observation_posterior_mass {S : Type*} (states : Finset S) (joint : S → ℝ)
+    (supported : 0 < ∑ s ∈ states, joint s) :
+    (∑ s ∈ states, joint s / (∑ t ∈ states, joint t)) = 1 := by
+  rw [← Finset.sum_div, div_self supported.ne']
+
 /-- 89.1: with `w o h = b(h) ℓ(o | h)` split over the outcomes and `best o` at least what every action is worth
 once `o` is seen (weighted by its chance), every action is worth now at most what acting after a free look is. -/
 theorem look_never_lowers {O H A : Type*} (outcomes : Finset O) (worlds : Finset H) (b : H → ℝ)

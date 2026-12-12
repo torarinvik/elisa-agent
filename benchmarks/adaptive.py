@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 from array import array
-from collections.abc import Callable
+from collections.abc import Callable, Hashable, Sequence
 from math import fsum
 
 from branching import _fixture as _decision_fixture
 
-from nca.planner.branching import Belief, Branching, ContingentModel, Step, outcomes
+from nca.planner.branching import Belief, Branching, ContingentModel, Step, narrowed, outcomes
 from nca.planner.horizon import AdaptivePlanner, Horizon
 
 
@@ -71,5 +71,60 @@ def _workload(*, encoded: bool) -> Callable[[], int]:
         if any(abs(found - want) > 1e-12 for found, want in zip(result.values, values, strict=True)):
             raise RuntimeError("adaptive values disagree with the independent reference")
         return len(episode)
+
+    return run
+
+
+def _simulate_reference(horizon: Horizon, step: Step[int, int], leaf: Callable[[Belief], float],
+                        contexts: Sequence[int], initial: Belief, actual: tuple[Hashable, Hashable]
+                        ) -> tuple[list[tuple[int, int, float, int, float]], tuple[Hashable, Hashable], Belief]:
+    trace = []
+    belief = initial
+    world, state = actual
+    for context in contexts:
+        depth, action, value = _reference(horizon, step, leaf, [(context, belief)])[0]
+        after, observation, reward = step(world, state, action)
+        belief = narrowed(belief, action, observation, step)
+        trace.append((depth, action, value, observation, reward))
+        state = after
+    return trace, (world, state), belief
+
+
+def simulations() -> Callable[[], int]:
+    return _simulations(encoded=False)
+
+
+def encoded_simulations() -> Callable[[], int]:
+    return _simulations(encoded=True)
+
+
+def _simulations(*, encoded: bool) -> Callable[[], int]:
+    model, step, leaf, beliefs = _decision_fixture()
+    reference = Horizon([0, 1, 4], lambda depth: depth * .035, rate=1., settle=1, check=8)
+    planner = AdaptivePlanner(reference.prepare((0, 1)), model, reflex=0)
+    contexts = array("q", [0, 1]) * 8
+    initial = beliefs[0]
+    actual = next(iter(initial))
+    mass = array("d", initial.values())
+    _simulate_reference(reference, step, leaf, contexts, initial, actual)
+    planner.simulate_encoded(contexts, mass, 0)
+    trace, final_state, posterior = _simulate_reference(reference, step, leaf, contexts, initial, actual)
+    assert _simulate_reference(reference, step, leaf, contexts, initial, actual) == (trace, final_state, posterior)
+
+    def run() -> int:
+        result = (planner.simulate_encoded(contexts, mass, 0) if encoded
+                  else planner.simulate(contexts, initial, actual))
+        decisions = result.decisions
+        for index, (depth, action, value, observation, reward) in enumerate(trace):
+            if (decisions.depths[index], decisions.action(index), result.observation(index),
+                    result.rewards[index]) != (depth, action, observation, reward):
+                raise RuntimeError("closed-loop decisions or observations disagree with the reference")
+            if abs(decisions.values[index] - value) > 1e-12:
+                raise RuntimeError("closed-loop value disagrees with the reference")
+        final = result.belief()
+        if (result.last_state != final_state or final.keys() != posterior.keys()
+                or any(abs(mass - posterior[key]) > 1e-12 for key, mass in final.items())):
+            raise RuntimeError("closed-loop posterior disagrees with the reference")
+        return len(contexts)
 
     return run

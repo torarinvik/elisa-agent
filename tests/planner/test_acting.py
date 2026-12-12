@@ -497,3 +497,71 @@ def test_adaptive_planner_audits_shallow_actions_at_the_deep_horizon(noisy: bool
         count, actual = batch.state(context)
         assert count == 2
         assert actual == pytest.approx(losses)
+
+
+@pytest.mark.parametrize("noisy", [False, True])
+def test_adaptive_simulation_conditions_on_realized_observations(noisy: bool) -> None:
+    if native.load("adaptive") is None or native.load("branching") is None or native.load("horizon") is None:
+        pytest.skip("requires the native adaptive planner")
+    pairs = (("left", 0), ("right", 0))
+
+    def step(world: Hashable, state: Hashable, action: str) -> tuple[Hashable, str, float]:
+        if action == "peek":
+            return state, str(world), 0.
+        return state, "quiet", 1. if action == world else -1.
+
+    def stochastic(world: Hashable, state: Hashable, action: str) -> list[Transition[str]]:
+        after, observation, reward = step(world, state, action)
+        if action == "peek":
+            wrong = "left" if world == "right" else "right"
+            return [Transition(after, observation, reward, .75), Transition(after, wrong, reward, .25)]
+        return [Transition(after, observation, reward, 1.)]
+
+    actions, leaves = ("left", "right", "peek"), dict.fromkeys(pairs, 0.)
+    model = (ContingentModel.stochastic(pairs, actions, stochastic, leaves, discount=.9)
+             if noisy else ContingentModel(pairs, actions, step, leaves, discount=.9))
+    horizon = Horizon([0, 1, 2], lambda depth: .02 * depth, rate=1., settle=1, check=4).prepare(("room",))
+    adaptive = AdaptivePlanner(horizon, model, reflex="right")
+    if noisy:
+        with pytest.raises(ValueError, match="invalid adaptive"):
+            adaptive.simulate(["room"] * 3, dict.fromkeys(pairs, .5), ("right", 0), draws=(.1, .2, 1.))
+        assert horizon.state("room") == (0, {})
+    simulation = adaptive.simulate(["room"] * 3, dict.fromkeys(pairs, .5), ("right", 0),
+                                   draws=(.1, .2, .3) if noisy else ())
+    assert simulation.decisions.depths == [2, 2, 0]
+    assert [simulation.decisions.action(i) for i in range(3)] == ["peek", "right", "right"]
+    assert [simulation.observation(i) for i in range(3)] == ["right", "quiet", "quiet"]
+    assert simulation.rewards == [0., 1., 1.]
+    assert simulation.last_state == ("right", 0)
+    expected = {("left", 0): .25, ("right", 0): .75} if noisy else {("right", 0): 1.}
+    assert simulation.belief() == pytest.approx(expected)
+    assert horizon.state("room")[0] == 3
+    if noisy:
+        misleading = AdaptivePlanner(
+            Horizon([0, 1, 2], lambda depth: .02 * depth, rate=1., settle=1, check=4).prepare(("room",)),
+            model, reflex="right",
+        ).simulate(["room"] * 3, dict.fromkeys(pairs, .5), ("right", 0), draws=(.9, .1, .1))
+        assert [misleading.decisions.action(i) for i in range(3)] == ["peek", "left", "left"]
+        assert misleading.rewards == [0., -1., -1.]
+        assert misleading.belief() == pytest.approx({("left", 0): .75, ("right", 0): .25})
+
+
+def test_simulation_rolls_back_a_visit_when_a_later_belief_exhausts_the_budget() -> None:
+    if native.load("adaptive") is None or native.load("branching") is None or native.load("horizon") is None:
+        pytest.skip("requires the native adaptive planner")
+    pairs = (("world", 0), ("world", 1))
+    model = ContingentModel.stochastic(
+        pairs, ("move",),
+        lambda *_: [Transition(0, "same", 0., .5), Transition(1, "same", 0., .5)],
+        dict.fromkeys(pairs, 0.),
+    )
+    horizon = Horizon([1], lambda _: 0.).prepare(("context",))
+    adaptive = AdaptivePlanner(horizon, model, reflex="move")
+    with pytest.raises(BudgetExceeded):
+        adaptive.simulate(["context", "context"], {pairs[0]: 1.}, pairs[0], draws=(.25, .75), budget=2)
+    assert horizon.state("context") == (0, {})
+    completed = adaptive.simulate(["context", "context"], {pairs[0]: 1.}, pairs[0],
+                                  draws=(.25, .75), budget=4)
+    assert completed.decisions.steps == [2, 4]
+    assert completed.last_state == pairs[1]
+    assert completed.belief() == {pairs[0]: .5, pairs[1]: .5}

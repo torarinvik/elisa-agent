@@ -3,5 +3,9 @@ include "./adaptive.elisa.inc"
 def run(depths: view[i64], costs: view[f64], rate: f64, settle: i64, period: i64, contexts: view[i64], beliefs: view[f64], visits: mutable view[i64], losses: mutable view[f64], reflex: i64, budget: i64, actions: i64, outcomes: i64, ends: view[i64], targets: view[i64], observations: view[i64], chances: view[f64], rewards: view[f64], leaves: view[f64], discount: f64) -> AdaptiveEpisode error[AdaptiveError] can[Memory.Allocate, Abort.Panic]:
     AdaptivePlanning::run(depths, costs, rate, settle, period, contexts, beliefs, visits, losses, reflex, budget, actions, outcomes, ends, targets, observations, chances, rewards, leaves, discount)
 
+def simulate(depths: view[i64], costs: view[f64], rate: f64, settle: i64, period: i64, contexts: view[i64], belief: view[f64], actual: i64, draws: view[f64], visits: mutable view[i64], losses: mutable view[f64], reflex: i64, budget: i64, actions: i64, outcomes: i64, ends: view[i64], targets: view[i64], observations: view[i64], chances: view[f64], rewards: view[f64], leaves: view[f64], discount: f64) -> AdaptiveSimulation error[AdaptiveError] can[Memory.Allocate, Abort.Panic]:
+    AdaptivePlanning::simulate(depths, costs, rate, settle, period, contexts, belief, actual, draws, visits, losses, reflex, budget, actions, outcomes, ends, targets, observations, chances, rewards, leaves, discount)
+
 export pymodule adaptive:
     fn run
+    fn simulate

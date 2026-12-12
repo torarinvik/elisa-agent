@@ -13,7 +13,7 @@ from array import array
 from collections.abc import Callable, Hashable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from math import inf
-from typing import Generic, TypeVar
+from typing import Generic, NoReturn, TypeVar
 
 from nca import native
 from nca.planner.branching import Belief, ContingentModel
@@ -166,6 +166,26 @@ class AdaptiveDecisions(Generic[Action]):
         return self.action_labels[self.action_codes[index]]
 
 
+@dataclass(frozen=True)
+class AdaptiveSimulation(Generic[Action, Observation]):
+    """Actions and realized observations from a simulated episode."""
+
+    decisions: AdaptiveDecisions[Action]
+    observation_codes: Sequence[int]
+    rewards: Sequence[float]
+    last_state: tuple[Hashable, Hashable]
+    final_belief: Sequence[float]
+    state_labels: Sequence[tuple[Hashable, Hashable]]
+    observation_labels: Sequence[Observation]
+
+    def observation(self, index: int) -> Observation:
+        return self.observation_labels[self.observation_codes[index]]
+
+    def belief(self) -> dict[tuple[Hashable, Hashable], float]:
+        """Decode the final belief in the installed state order."""
+        return {state: mass for state, mass in zip(self.state_labels, self.final_belief, strict=True) if mass > 0.}
+
+
 class AdaptivePlanner(Generic[Action, Observation]):
     """Run native horizon selection, contingent search and deep audits together."""
 
@@ -177,6 +197,16 @@ class AdaptivePlanner(Generic[Action, Observation]):
         self._kernel = kernel
         self._horizons, self._model = horizons, model
         self._reflex = model._actions.index(reflex)
+        self._states = tuple(model._pairs)
+
+    @staticmethod
+    def _raise(error: BaseException) -> NoReturn:
+        code = getattr(error, "code", None)
+        if code == 2:
+            raise BudgetExceeded("adaptive contingent search budget exhausted") from error
+        if code == 3:
+            raise OverflowError("context visit counter exhausted") from error
+        raise ValueError(f"invalid adaptive model or episode: {error}") from error
 
     def run(self, episode: Iterable[tuple[Hashable, Belief]], *, budget: int = 100_000) -> AdaptiveDecisions[Action]:
         """Plan from successive labeled beliefs and learn from deepest searches."""
@@ -203,9 +233,33 @@ class AdaptivePlanner(Generic[Action, Observation]):
                 len(model._actions), len(model._outcomes), model._ends, model._targets, model._observations,
                 model._probabilities, model._rewards, model._leaves, model._discount)
         except self._kernel.AdaptiveError as error:
-            if error.code == 2:
-                raise BudgetExceeded("adaptive contingent search budget exhausted") from error
-            if error.code == 3:
-                raise OverflowError("context visit counter exhausted") from error
-            raise ValueError(f"invalid adaptive model or episode: {error}") from error
+            self._raise(error)
         return AdaptiveDecisions(result["actions"], result["depths"], result["values"], result["steps"], model._actions)
+
+    def simulate(self, contexts: Iterable[Hashable], belief: Belief, actual: tuple[Hashable, Hashable], *,
+                 draws: Sequence[float] = (), budget: int = 100_000) -> AdaptiveSimulation[Action, Observation]:
+        """Plan, act in the installed model and condition on each realized observation."""
+        try:
+            codes = array("q", (self._horizons._contexts[context] for context in contexts))
+            state = self._model._pairs[actual]
+        except KeyError as error:
+            raise ValueError("unknown planning context or hidden state") from error
+        return self.simulate_encoded(codes, self._model._encode(belief), state, draws=draws, budget=budget)
+
+    def simulate_encoded(self, contexts: Sequence[int], belief: Sequence[float], actual: int, *,
+                         draws: Sequence[float] = (), budget: int = 100_000) -> AdaptiveSimulation[Action, Observation]:
+        """Simulate from numeric inputs, using one draw per stochastic visit."""
+        horizon, model = self._horizons, self._model
+        try:
+            result = self._kernel.simulate(
+                horizon._depths, horizon._costs, horizon._rate, horizon._settle, horizon._check,
+                contexts, belief, actual, draws, horizon._visits, horizon._losses, self._reflex, budget,
+                len(model._actions), len(model._outcomes), model._ends, model._targets, model._observations,
+                model._probabilities, model._rewards, model._leaves, model._discount)
+        except self._kernel.AdaptiveError as error:
+            self._raise(error)
+        decisions = AdaptiveDecisions(result["actions"], result["depths"], result["values"], result["steps"],
+                                      model._actions)
+        return AdaptiveSimulation(decisions, result["observations"], result["rewards"],
+                                  self._states[result["last_state"]], result["final_belief"], self._states,
+                                  model._outcomes)

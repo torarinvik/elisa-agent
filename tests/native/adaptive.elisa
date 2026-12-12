@@ -2,7 +2,7 @@ include "../../src/nca/native/adaptive.elisa.inc"
 
 extern fabs(x: f64) -> f64
 
-def main() -> i32 can[Memory.Allocate, Abort.Panic]:
+def audited_visits() -> i32 can[Memory.Allocate, Abort.Panic]:
     depths: i64[3] = [0, 1, 2]
     costs: f64[3] = [0.0, 0.04, 0.08]
     contexts: i64[2] = [0, 0]
@@ -23,3 +23,31 @@ def main() -> i32 can[Memory.Allocate, Abort.Panic]:
                 0 if visits[0] == 2 and fabs(losses[0] - 2.0) < 1e-15 and losses[1] == 0.0 else 3
         error failure:
             4
+
+def simulated_visits() -> i32 can[Memory.Allocate, Abort.Panic]:
+    depths: i64[3] = [0, 1, 2]
+    costs: f64[3] = [0.0, 0.02, 0.04]
+    contexts: i64[3] = [0, 0, 0]
+    initial: f64[2] = [0.5, 0.5]
+    visits: mutable i64[1] = []
+    losses: mutable f64[3] = [-1.0, -1.0, -1.0]
+    targets: i64[6] = [0, 0, 0, 1, 1, 1]
+    observations: i64[6] = [2, 2, 0, 2, 2, 1]
+    rewards: f64[6] = [1.0, -1.0, 0.0, -1.0, 1.0, 0.0]
+    leaves: f64[2] = []
+    catch AdaptivePlanning::simulate(depths[0:3], costs[0:3], 1.0, 1, 4, contexts[0:3], initial[0:2], 1, leaves[0:0], visits[0:1], losses[0:3], 1, 30, 3, 3, targets[0:0], targets[0:6], observations[0:6], rewards[0:0], rewards[0:6], leaves[0:2], 0.9):
+        result:
+            if result.actions.count != 3 or result.actions[0] != 2 or result.actions[1] != 1 or result.actions[2] != 1:
+                5
+            elif result.observations[0] != 1 or result.rewards[0] != 0.0 or result.rewards[2] != 1.0:
+                6
+            else:
+                0 if result.final_belief[0] == 0.0 and result.final_belief[1] == 1.0 and visits[0] == 3 else 7
+        error failure:
+            8
+
+def and_then(status: i32, check: fn() -> i32 can[Memory.Allocate, Abort.Panic]) -> i32 can[Memory.Allocate, Abort.Panic]:
+    check() if status == 0 else status
+
+def main() -> i32 can[Memory.Allocate, Abort.Panic]:
+    audited_visits().and_then(simulated_visits)
