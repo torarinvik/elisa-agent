@@ -631,3 +631,46 @@ def _watching(*, changing: bool = False, install_each_time: bool = False) -> Cal
         return len(observations)
 
     return run
+
+
+def choice() -> Callable[[], int]:
+    """Alternate starting states in a single installed three-world model."""
+    return _choice()
+
+
+def fresh_choice() -> Callable[[], int]:
+    """Include registration of transitions and valuations on every evaluation."""
+    return _choice(install_each_time=True)
+
+
+def _choice(*, install_each_time: bool = False) -> Callable[[], int]:
+    from nca.planner.agency import ChoiceModel, Model
+
+    def world(direction: int, slip: float) -> Model[int, int]:
+        return lambda state, action: {(state + direction * action) % 37: 1 - slip,
+                                      (state + direction * action + 1) % 37: slip}
+
+    def value(goal: int, state: int) -> float:
+        return -min((goal - state) % 37, (state - goal) % 37) / 37
+
+    def install() -> ChoiceModel[int, int]:
+        return ChoiceModel(range(37), (-2, -1, 0, 1, 3), dict.fromkeys(range(0, 37, 3), 1.), value,
+                           alone=world(1, .125), among=world(1, .375), held=world(-1, .25), default=0)
+
+    model = None if install_each_time else install()
+    # Independent recursive reference for each starting state.
+    references = ((3.6109179126442243, 0., -.0033783783783783786, -.413870884180972, -.39906993925116974,
+                   -.24549557811390169), (3.6109179126442243, 0., -.0033783783783783786, -.40678552697167775,
+                                         -.39040067808458473, -.26056383851627535))
+    episode = 0
+
+    def run() -> int:
+        nonlocal episode
+        choice = (model or install()).evaluate(13 * episode, 15)
+        measures = (choice.count, choice.best, choice.reach, choice.understood, choice.free, choice.default)
+        if not all(abs(x - y) < 1e-11 for x, y in zip(measures, references[episode], strict=True)):
+            raise RuntimeError("meaningful choice disagrees with recursive reference")
+        episode = 1 - episode
+        return 15
+
+    return run

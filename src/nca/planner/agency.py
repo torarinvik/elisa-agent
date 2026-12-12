@@ -15,10 +15,13 @@ floors do. The entities, states, actions, goals and models are the caller's.
 
 from __future__ import annotations
 
+from array import array
 from collections.abc import Callable, Hashable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from math import fsum, log
 from typing import Generic, TypeVar
+
+from nca import native
 
 S = TypeVar("S", bound=Hashable)
 A = TypeVar("A", bound=Hashable)
@@ -103,6 +106,48 @@ class Choice:
     def meaningful(self) -> float:
         """What being able to choose is worth over not choosing: ``free`` less ``default``."""
         return self.free - self.default
+
+
+class ChoiceModel(Generic[S, A]):
+    """A finite snapshot of three worlds for evaluating terminal-value choices in Elisa."""
+
+    def __init__(self, states: Iterable[S], actions: Sequence[A], goals: Mapping[G, float],
+                 value: Callable[[G, S], float], *, alone: Model[S, A], among: Model[S, A],
+                 held: Model[S, A], default: A) -> None:
+        kernel = native.load("planning")
+        if kernel is None:
+            raise RuntimeError("installed choice models require the native planning extension")
+        self._kernel = kernel
+        self._states = {state: index for index, state in enumerate(dict.fromkeys(states))}
+        moves = tuple(dict.fromkeys(actions))
+        if not self._states or not moves or not goals:
+            raise ValueError("need states, actions and goals")
+        columns = tuple(dict.fromkeys((*moves, default)))
+        self._actions, self._width, self._default = len(moves), len(columns), columns.index(default)
+        self._ends = array("q")
+        self._targets = array("q")
+        self._chances = array("d")
+        for model in (alone, among, held):
+            for state in self._states:
+                for action in columns:
+                    for target, chance in model(state, action).items():
+                        if target not in self._states:
+                            raise ValueError("transition reaches a state outside the model")
+                        self._targets.append(self._states[target])
+                        self._chances.append(chance)
+                    self._ends.append(len(self._targets))
+        self._values = array("d", (value(goal, state) for state in self._states for goal in goals))
+        self._weights = array("d", goals.values())
+
+    def evaluate(self, start: S, steps: int) -> Choice:
+        """Evaluate reachability, model-optimal policies, and their world-specific returns."""
+        try:
+            result = self._kernel.meaningful_choice(
+                self._actions, self._width, self._ends, self._targets, self._chances, self._values,
+                self._weights, self._states[start], steps, self._default)
+        except self._kernel.PlanningError as error:
+            raise ValueError(f"invalid meaningful choice model or request: {error}") from error
+        return Choice(*result)
 
 
 def meaningful_choice(start: S, actions: Sequence[A], goals: Mapping[G, float], value: Callable[[G, S], float],

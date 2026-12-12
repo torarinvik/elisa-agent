@@ -6,6 +6,7 @@ include "../../src/nca/native/positions.elisa.inc"
 include "../../src/nca/native/scopes.elisa.inc"
 include "../../src/nca/native/route_risk.elisa.inc"
 include "../../src/nca/native/inverse.elisa.inc"
+include "../../src/nca/native/choice.elisa.inc"
 
 # Two tied bindings. The earlier producer of vertex one needs a
 # helper, so vertex two comes first only at the shallower depth.
@@ -365,6 +366,18 @@ def rare_goal_evidence() -> i32 can[Memory.Allocate, Abort.Panic]:
         error failure:
             84
 
+def believed_choice() -> i32 can[Memory.Allocate, Abort.Panic]:
+    ends: i64[12] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+    targets: i64[12] = [0, 1, 0, 1, 0, 1, 0, 1, 1, 0, 1, 0]
+    chances: f64[12] = [1.0 for _ in 0..<12]
+    values: f64[2] = [0.0, 1.0]
+    weights: f64[1] = [1.0]
+    catch AgencyChoice::evaluate(2, 2, ends[0:12], targets[0:12], chances[0:12], values[0:2], weights[0:1], 0, 3, 1):
+        parts:
+            0 if parts.count == 6 and parts[0] == log(2.0) and parts[1] == 1.0 and parts[2] == 1.0 and parts[3] == 0.0 and parts[4] == 0.0 and parts[5] == 1.0 else 85
+        error failure:
+            86
+
 def and_then(status: i32, check: fn() -> i32 can[Memory.Allocate, Abort.Panic]) -> i32 can[Memory.Allocate, Abort.Panic]:
     check() if status == 0 else status
 
@@ -386,4 +399,5 @@ def main() -> i32 can[Memory.Allocate, Abort.Panic]:
         .and_then(scoped_template)
         .and_then(changing_inputs)
         .and_then(stochastic_fit)
-        .and_then(rare_goal_evidence))
+        .and_then(rare_goal_evidence)
+        .and_then(believed_choice))

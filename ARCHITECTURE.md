@@ -728,6 +728,25 @@ graph. The packing, floating-point evaluation and availability checks
 are tested separately. The numerical result follows Python summation
 semantics and does not guarantee outward rounding of the route total.
 
+## Meaningful choice
+
+`ChoiceModel` snapshots three stationary transition models and terminal
+goal values for a caller-declared finite set of states. Its `evaluate(start,
+steps)` method returns the same six fields as the callback-based
+`meaningful_choice` reference, using one Elisa call. Supply transition rows
+for each state, available move and default move in all three worlds. Values
+and transitions can be replaced by installing a new snapshot.
+
+The native solver counts distinct positive-probability final states in the
+world without other actors. It computes terminal-value policies in the
+actual and believed worlds, choosing the first available action on a
+believed tie. It evaluates the believed policy in both actual worlds and
+the default policy in the world with other actors. Five value columns
+share two rolling horizon layers. `choice_bellman_step` proves that one
+real-valued accessibility update bounds the judged continuation in the
+same world, given that the previous layer obeys the bound. Standalone and
+differential tests check the floating-point solver.
+
 ## Goal inference and stochastic inverse planning
 
 [Watching](src/nca/planner/wanting.py) offers an installed batch interface
@@ -860,6 +879,11 @@ to check posterior weights from 768 observations on an installed model.
 `planning:changing_watching` includes repeated observation packing, and
 `planning:fresh_watching` also includes callback discovery and valuation.
 All three controls currently exceed the CPU allowance.
+
+Use `python benchmarks/episode_cpu.py planning:choice --kernel planning --entry meaningful_choice`
+to alternate the initial state over three installed models and check all
+six choice measures. `planning:fresh_choice` includes rebuilding the three
+models and goal values from Python callbacks on every episode.
 
 The gate checks the crossing count and fails if **any** sample spends more than
 1% outside the call. This conservative residual includes Python, binding
@@ -1377,7 +1401,7 @@ correctness of interactions between mechanisms.
 | [87.1–87.6](theory/exploring/87-what-to-explore-and-practise.md) | `shown_never_lowers` (87.1), `given_up_bounded` (87.2), `allowance_recovers` (87.3), `returns_few` (87.4), `refuted_stays` (87.5), `out_of_turn_costs` (87.6) in `Reliability/Exploring.lean` | `exploring/worth.py`: `Offer`, `Weighing`; `exploring/allowance.py`: `Exploring`, `Counts`; `exploring/practice.py`: `Practice`, `Windows`; `exploring/hypotheses.py`: `Hypotheses`; `exploring/wondering.py`: `Wondering`; `choosing.Chooser(exploring=)` | 87.1–87.3, 87.5 and 87.6 proved. Of 87.4 the count of returns is proved; that each thing is practised within `K·m` turns is argued and checked by test |
 | [88.1–88.6](theory/believing/88-competing-explanations.md) | `mixture_step`, `mixture_ge_member` (88.1), `share_sums`, `share_floor` (88.2), `odds_grow` (88.3) in `Reliability/Explanations.lean` | `evidence/explanations.py`: `Explanations`, `Explanation`, `Revision`, `OPEN` | 88.1–88.3 proved. 88.6 is the Bayes step of 88.1 applied to the explanations "all work" and "one is broken"; it is used by the external package `nca-beliefs` and checked by its tests |
 | [89.1–89.8](theory/acting/89-acting-on-what-is-believed.md) | `look_never_lowers` (89.1), `look_worthless` (89.2), `branch_never_worse` (89.3), `log_score_proper` (89.4), `forecast_after_scores_most` (89.5), `legs_cost_less` (89.6), `estimates_lose_little` (89.7), `rollout_improves` (89.8) in `Planning/Acting.lean` | `planner/looking.py`: `Look`, `where_to_look`, `look_worth`; `planner/branching.py`: `Branching`, `Branch`, `rollout`, `narrowed`; `planner/foretelling.py`: `Foretelling`, `Forecast`; `planner/waypoints.py`: `Waypoints`, `plan_through`; `planner/horizon.py`: `Horizon`, `hindsight` | All proved. That a plan of legs finds a way where one exists through the waypoints is checked by test, not proved |
-| [90.1–90.5](theory/agency/90-meaningful-choice.md) | `average_at_most_best`, `parts_ordered` (90.1), `no_choice_no_worth` (90.2), `more_choices_add_nothing` (90.3), `floored_unbeaten` (90.4), `price_chooses_same` (90.5) in `Agency/Choice.lean` | `planner/agency.py`: `meaningful_choice`, `Choice`, `Plans`, `judged`, `reachable`, `floored`, `priced`, `least_price`, `shortfall`; exploring for choices (90.3) is `planner/looking.py` with `priced` values | All proved |
+| [90.1–90.5](theory/agency/90-meaningful-choice.md) | `average_at_most_best`, `parts_ordered` (90.1), `no_choice_no_worth` (90.2), `more_choices_add_nothing` (90.3), `floored_unbeaten` (90.4), `price_chooses_same` (90.5), `choice_bellman_step` in `Agency/Choice.lean` | `native/choice.elisa.inc`: `AgencyChoice::evaluate`; `planner/agency.py`: `ChoiceModel`, `meaningful_choice`, `Choice`, `Plans`, `judged`, `reachable`, `floored`, `priced`, `least_price`, `shortfall`; exploring for choices (90.3) is `planner/looking.py` with `priced` values | All proved |
 | [91.1–91.4](theory/causes/91-watching-doing-and-what-would-have-been.md) | `watching_is_doing` (91.1), `watching_cannot_tell_direction` (91.2), `unchanged_is_what_was` (91.3), `doing_does_not_settle` (91.4) in `Causes/Rungs.lean` | `evidence/causes.py`: `Causal`, `Mechanism`, `Structures`, `structures` | All proved. That rows made by doing tell apart what watching cannot is checked by test |
 | [92.1–92.3](theory/agency/92-what-others-want.md) | `shift_says_nothing` (92.1), `favouring_moves_raise` (92.2), `gradient_is_expectation` (92.3), `goal_update_scale`, `stochastic_action_derivative`, `log_policy_derivative` in `Agency/Wanting.lean` | `planner/wanting.py`: `Watching`, `MaximumEntropy`; `native/inverse.elisa.inc`: `Inverse::solve`; `planner/agency.py`: `Plans` with `along` | One stochastic action derivative step for fixed transitions and differentiable suffixes, and the log policy derivative for differentiable scores, proved over the reals. Floating-point recursion checked by finite differences and differential tests. |
 

@@ -1,40 +1,26 @@
+include "./stochastic.elisa.inc"
+
 extern exp(x: f64) -> f64
-extern fabs(x: f64) -> f64
 
 # Soft Bellman values and their weight derivatives (§92.2). Transition
 # rows are indexed by state * actions + choice. Empty rows are permitted
 # only for states reached exclusively at the terminal horizon.
 module Inverse:
     private:
-        def finite(value: f64) -> bool:
-            value - value == 0.0
-
         def validate(actions: i64, ends: view[i64], targets: view[i64], chances: view[f64], features: view[f64], observations: view[i64], limits: view[i64], root: i64, weights: view[f64]) -> i64 error[PlanningError] can[Abort.Panic]:
             raise PlanningError.InvalidGraph if actions <= 0 or ends.len == 0 or ends.len.i64() % actions != 0
             states: i64 = ends.len.i64() / actions
             raise PlanningError.InvalidGraph if root < -1 or root >= states or (root >= 0 and limits.len == 0)
-            raise PlanningError.InvalidGraph if targets.len != chances.len or (any target in targets where target < 0 or target >= states)
             raise PlanningError.InvalidGraph if any choice in observations where choice < 0 or choice >= ends.len.i64()
-            raise PlanningError.InvalidCost if (any weight in weights where not finite(weight)) or (any value in features where not finite(value))
+            raise PlanningError.InvalidCost if (any weight in weights where not Stochastic::finite(weight)) or (any value in features where not Stochastic::finite(value))
             raise PlanningError.ResourceLimit if weights.len.i64() >= 9223372036854775807 / 16 / max(max(actions, states), 1)
             raise PlanningError.InvalidGraph if features.len.i64() != states * weights.len.i64()
-            complete: bool =
-                consumed: i64 =
-                    for end in ends |start: mutable i64 = 0| -> start:
-                        raise PlanningError.InvalidGraph if end < start or end > targets.len.i64()
-                        if end > start:
-                            mass: f64 =
-                                for chance in chances[start:end] |total: mutable f64 = 0.0| -> total:
-                                    raise PlanningError.InvalidGraph if not (chance >= 0.0 and chance <= 1.0)
-                                    total += chance
-                            raise PlanningError.InvalidGraph if mass < 0.999999999999 or mass > 1.000000000001
-                        start <- end
-                consumed == targets.len.i64()
+            try Stochastic::validate_rows(states, ends, targets, chances, true)
             seen: i64 =
                 for limit in limits |start: mutable i64 = 0| -> start:
                     raise PlanningError.InvalidGraph if limit < start or limit > observations.len.i64()
                     start <- limit
-            if complete and seen == observations.len.i64():
+            if seen == observations.len.i64():
                 states
             else:
                 raise PlanningError.InvalidGraph
@@ -67,20 +53,12 @@ module Inverse:
                     for row in first..<(first + actions):
                         raise PlanningError.InvalidGraph if ends[row] == (0 if row == 0 else ends[row - 1])
 
-        # Compensate signed sums, including cancellations in feature rewards.
-        @inline(always)
-        def residual(before: f64, term: f64, total: f64) -> f64:
-            if fabs(before) >= fabs(term):
-                (before - total) + term
-            else:
-                (term - total) + before
-
         def reward(weights: view[f64], features: view[f64]) -> f64 can[Abort.Panic]:
             requires weights.len == features.len
             total, correction =
                 for index, weight in weights.enumerate() |value: mutable f64 = 0.0, carry: mutable f64 = 0.0| -> (value, carry):
                     term: f64 = weight * features[index]
-                    carry += residual(value, term, value + term)
+                    carry += Stochastic::residual(value, term, value + term)
                     value += term
             total + correction
 
@@ -93,7 +71,7 @@ module Inverse:
                         target: i64 = targets[edge]
                         immediate: f64 = rewards[target] if column == 0 else features[target * width + column - 1]
                         chances[edge] * (immediate + (0.0 if terminal else previous[target * (width + 1) + column]))
-                    carry += residual(value, term, value + term)
+                    carry += Stochastic::residual(value, term, value + term)
                     value += term
             total + correction
 
@@ -117,7 +95,7 @@ module Inverse:
                         for action in 0..<actions |policy, total: mutable f64 = 0.0| -> total:
                             policy[action] <- exp(scores[action * stride] - top)
                             total += policy[action]
-                    raise PlanningError.InvalidCost if not (scale >= 1.0 and finite(top))
+                    raise PlanningError.InvalidCost if not (scale >= 1.0 and Stochastic::finite(top))
                     normalizer: f64 = log(scale)
                     history[next + state * stride] <- top + normalizer
                     for action in 0..<actions |policy, likelihood, result|:
@@ -130,10 +108,10 @@ module Inverse:
                         total, correction =
                             for action, probability in policy.enumerate() |value: mutable f64 = 0.0, carry: mutable f64 = 0.0| -> (value, carry):
                                 term: f64 = probability * scores[action * stride + column]
-                                carry += residual(value, term, value + term)
+                                carry += Stochastic::residual(value, term, value + term)
                                 value += term
                         total + correction
-                    raise PlanningError.InvalidCost if not finite(expected)
+                    raise PlanningError.InvalidCost if not Stochastic::finite(expected)
                     history[next + state * stride + column] <- expected
                     result[width + column] <- expected if state == root
                     for action in 0..<actions |gradient|:
@@ -157,10 +135,10 @@ module Inverse:
                                     term: f64 =
                                         target: i64 = targets[edge]
                                         chances[edge] * ((values[target] if immediate else 0.0) + (0.0 if terminal else history[prior + target]))
-                                    carry += residual(sum, term, sum + term)
+                                    carry += Stochastic::residual(sum, term, sum + term)
                                     sum += term
                             total + correction
-                        raise PlanningError.InvalidCost if not finite(worth)
+                        raise PlanningError.InvalidCost if not Stochastic::finite(worth)
                         scores[row] <- worth
                         best <- worth if row == first or worth > best
 
@@ -168,7 +146,7 @@ module Inverse:
             difference: f64 = worth - best
             if sureness == 0.0:
                 0.0
-            elif finite(difference) or sureness >= 1.0:
+            elif Stochastic::finite(difference) or sureness >= 1.0:
                 sureness * difference
             else:
                 sureness * worth - sureness * best
@@ -185,7 +163,7 @@ module Inverse:
         # log likelihood, penalized gradient, root expectations and policy.
         # Positive rounds return only the fitted weights.
         def solve(actions: i64, ends: view[i64], targets: view[i64], chances: view[f64], features: view[f64], observations: view[i64], limits: view[i64], root: i64, initial: view[f64], spread: f64, rate: f64, rounds: i64) -> darray[f64] error[PlanningError] can[Memory.Allocate, Abort.Panic]:
-            raise PlanningError.InvalidCost if rounds < 0 or not (spread > 0.0 and finite(spread) and finite(rate))
+            raise PlanningError.InvalidCost if rounds < 0 or not (spread > 0.0 and Stochastic::finite(spread) and Stochastic::finite(rate))
             states: i64 = try validate(actions, ends, targets, chances, features, observations, limits, root, initial)
             width: i64 = initial.len.i64()
             stride: i64 = width + 1
@@ -215,7 +193,7 @@ module Inverse:
                     return result
                 for index, step in gradient.enumerate() |weights|:
                     weights[index] <- weights[index] + rate * step
-                    raise PlanningError.InvalidCost if not finite(weights[index])
+                    raise PlanningError.InvalidCost if not Stochastic::finite(weights[index])
 
         # Group chronological observations by remaining horizon in linear
         # time. The end offsets may repeat when an input path has no moves.
@@ -250,7 +228,7 @@ module Inverse:
         def infer_goals(actions: i64, ends: view[i64], targets: view[i64], chances: view[f64], values: view[f64], requests: view[i64], priors: view[f64], sureness: f64, along: bool) -> darray[f64] error[PlanningError] can[Memory.Allocate, Abort.Panic]:
             posterior: mutable darray[f64] =
                 goals: i64 = priors.len.i64()
-                raise PlanningError.InvalidCost if goals == 0 or not finite(sureness) or sureness < 0.0 or (any prior in priors where prior < 0.0) or not (any prior in priors where prior > 0.0)
+                raise PlanningError.InvalidCost if goals == 0 or not Stochastic::finite(sureness) or sureness < 0.0 or (any prior in priors where prior < 0.0) or not (any prior in priors where prior > 0.0)
                 raise PlanningError.InvalidGraph if requests.len.i64() % 2 != 0
                 count: i64 = requests.len.i64() / 2
                 raise PlanningError.ResourceLimit if count >= 9223372036854775807 / 16 / goals
@@ -300,7 +278,7 @@ module Inverse:
                         for goal in 0..<goals |weights, best: mutable f64 = log(0.0)| -> best:
                             weights[goal] <- weights[goal] + likelihoods[event * goals + goal]
                             best <- weights[goal] if weights[goal] > best
-                    raise PlanningError.InvalidCost if not finite(best)
+                    raise PlanningError.InvalidCost if not Stochastic::finite(best)
                     for goal in 0..<goals |weights|:
                         weights[goal] -= best
             scale: f64 = |posterior|

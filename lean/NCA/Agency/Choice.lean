@@ -21,6 +21,16 @@ theorem parts_ordered {Policy : Type*} (J : Policy → ℝ) (best believed : Pol
     (optimal : ∀ π, J π ≤ J best) (bounded : ∀ π, J π ≤ B) : J believed ≤ J best ∧ J best ≤ B :=
   ⟨optimal believed, bounded best⟩
 
+/-- One layer of the coupled Bellman updates preserves accessibility
+over understanding. The taken move may come from any belief model. -/
+theorem choice_bellman_step {S A : Type*} (support : Finset S) (transition : A → S → ℝ)
+    (optimal judged : S → ℝ) (taken : A) (best : ℝ)
+    (nonnegative : ∀ s ∈ support, 0 ≤ transition taken s)
+    (bounded : ∀ s ∈ support, judged s ≤ optimal s)
+    (bestBounds : ∑ s ∈ support, transition taken s * optimal s ≤ best) :
+    ∑ s ∈ support, transition taken s * judged s ≤ best :=
+  (Finset.sum_le_sum fun s hs => mul_le_mul_of_nonneg_left (bounded s hs) (nonnegative s hs)).trans bestBounds
+
 /-- 90.2: where choosing ends as not choosing does for every goal, the choice is worth nothing. -/
 theorem no_choice_no_worth {G : Type*} (goals : Finset G) (w F D : G → ℝ) (same : ∀ θ ∈ goals, F θ = D θ) :
     ∑ θ ∈ goals, w θ * (F θ - D θ) = 0 := by

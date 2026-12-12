@@ -6,6 +6,7 @@ include "./positions.elisa.inc"
 include "./scopes.elisa.inc"
 include "./route_risk.elisa.inc"
 include "./inverse.elisa.inc"
+include "./choice.elisa.inc"
 
 def solve(given: view[u8], outputs: view[i64], splits: view[i64], ends: view[i64], inputs: view[i64], prices: view[f64], fixed: view[f64], rates: view[f64], lengths: view[i64], fuel: i64, compensated: bool, costs: mutable view[f64], choices: mutable view[i64]) -> i64 error[PlanningError] can[Memory.Allocate, Abort.Panic]:
     Planning::solve(given, outputs, splits, ends, inputs, prices, fixed, rates, lengths, fuel, compensated, costs, choices)
@@ -104,7 +105,11 @@ def inverse_paths(actions: i64, ends: view[i64], targets: view[i64], chances: vi
 def infer_goals(actions: i64, ends: view[i64], targets: view[i64], chances: view[f64], values: view[f64], requests: view[i64], priors: view[f64], sureness: f64, along: bool) -> darray[f64] error[PlanningError] can[Memory.Allocate, Abort.Panic]:
     Inverse::infer_goals(actions, ends, targets, chances, values, requests, priors, sureness, along)
 
+def meaningful_choice(actions: i64, width: i64, ends: view[i64], targets: view[i64], chances: view[f64], values: view[f64], weights: view[f64], start: i64, steps: i64, default_action: i64) -> darray[f64] error[PlanningError] can[Memory.Allocate, Abort.Panic]:
+    AgencyChoice::evaluate(actions, width, ends, targets, chances, values, weights, start, steps, default_action)
+
 export pymodule planning:
+    fn meaningful_choice
     fn infer_goals
     fn inverse_paths
     fn inverse

@@ -8,13 +8,16 @@ from random import Random
 
 import pytest
 
-from nca.planner.agency import Choice, floored, least_price, meaningful_choice, priced, reachable, shortfall
+from nca import native
+from nca.planner.agency import (
+    Choice, ChoiceModel, Model, floored, least_price, meaningful_choice, priced, reachable, shortfall,
+)
 
 MOVES = ("left", "stay", "right")
 STEP = {"left": -1, "stay": 0, "right": 1}
 
 
-def line(length: int, *, slip: float = 0.0, swapped: bool = False) -> object:
+def line(length: int, *, slip: float = 0.0, swapped: bool = False) -> Model[int, str]:
     """Places 0 to ``length - 1`` in a row; a move fails with chance ``slip``; ``swapped`` believes left is right."""
     def model(place: int, move: str) -> Mapping[int, float]:
         direction = -STEP[move] if swapped else STEP[move]
@@ -23,14 +26,14 @@ def line(length: int, *, slip: float = 0.0, swapped: bool = False) -> object:
     return model
 
 
-def choice_on_line(length: int, goals: Mapping[int, float], **models: object) -> Choice:
+def choice_on_line(length: int, goals: Mapping[int, float], **models: Model[int, str]) -> Choice:
     plain = line(length)
     chosen = {"alone": plain, "among": plain, "held": plain} | models
     return meaningful_choice(2, MOVES, goals, lambda goal, place: 1.0 if place == goal else 0.0, 3,
                              default="stay", **chosen)  # type: ignore[arg-type]
 
 
-def random_model(random: Random, states: int, actions: int) -> object:
+def random_model(random: Random, states: int, actions: int) -> Model[int, int]:
     table = {}
     for state in range(states):
         for action in range(actions):
@@ -40,6 +43,39 @@ def random_model(random: Random, states: int, actions: int) -> object:
     return lambda state, action: table[(state, action)]
 
 
+def test_installed_choice_matches_recursive_reference() -> None:
+    if native.load("planning") is None:
+        pytest.skip("requires the native planning extension")
+    random = Random(31)
+    for _ in range(20):
+        alone, among, held = (random_model(random, 6, 4) for _ in range(3))
+        goals = {0: 1., 1: .25, 2: 0., 3: 2.}
+        values = {(goal, state): random.uniform(-1., 1.) for goal in goals for state in range(6)}
+
+        def value(goal: int, state: int) -> float:
+            return values[goal, state]
+
+        model = ChoiceModel(range(6), range(3), goals, value, alone=alone, among=among, held=held, default=3)
+        for start, steps in ((0, 1), (5, 2), (1, 6)):
+            actual = model.evaluate(start, steps)
+            expected = meaningful_choice(start, range(3), goals, value, steps, alone=alone, among=among, held=held,
+                                         default=3)
+            assert vars(actual) == pytest.approx(vars(expected), abs=1e-12)
+
+
+def test_installed_choice_keeps_the_first_believed_tie_and_ignores_zero_probability() -> None:
+    if native.load("planning") is None:
+        pytest.skip("requires the native planning extension")
+
+    def world(_state: int, action: int) -> dict[int, float]:
+        return {action: 1., 2: 0.}
+
+    model = ChoiceModel(range(3), (0, 1), {"one": 1.}, lambda _, state: float(state),
+                        alone=world, among=world, held=lambda *_: {0: 1.}, default=1)
+    result = model.evaluate(0, 5000)
+    assert result == Choice(log(2), 1., 1., 0., 0., 1.)
+
+
 def test_the_parts_are_ordered_in_random_worlds() -> None:
     random = Random(0)
     for _ in range(60):
@@ -47,7 +83,7 @@ def test_the_parts_are_ordered_in_random_worlds() -> None:
         values = {goal: [random.random() for _ in range(6)] for goal in range(3)}
         choice = meaningful_choice(0, range(3), {goal: random.random() + 0.1 for goal in values},
                                    lambda goal, state: values[goal][state], random.randint(1, 4), alone=alone,
-                                   among=among, held=held, default=0)  # type: ignore[arg-type]
+                                   among=among, held=held, default=0)
         assert choice.best >= choice.reach - 1e-12 >= choice.understood - 2e-12
 
 
