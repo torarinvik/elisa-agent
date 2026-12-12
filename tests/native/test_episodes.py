@@ -1,5 +1,6 @@
 """Cross the same shared-library boundary from Elisa and CPython."""
 
+import itertools
 import os
 import subprocess
 import sys
@@ -120,3 +121,51 @@ def test_workspace_resets_rejected_slots(library: Path) -> None:
     with pytest.raises(ValueError, match="workspace"):
         session.run([b"b"], input_type="a", output_type="b", capacity=2, confidence=0.,
                     budget=1, feedback=[-1.], workspace=buffers)
+
+
+@pytest.mark.skipif(os.getenv("NCA_NATIVE") == "0", reason="native execution disabled")
+def test_episode_accounting_exhaustive(library: Path) -> None:
+    """Compare §20.24 with every length-three feedback stream on two registrations."""
+    messages = [b"\x01", b"\x02", b"\x04"]
+    for costs, budget, rewards in itertools.product(
+            [(1, 1), (2, 1), (1, 3)], range(6), itertools.product((-1., 0., 1.), repeat=3)):
+        session = Session([Expert(library, "a", "b", cost=c) for c in costs])
+        result = session.run(messages, input_type="a", output_type="b", capacity=1,
+                             confidence=0.6, budget=budget, feedback=rewards)
+        counts = [0, 0]
+        sums = [0., 0.]
+        spent = attempts = accepted = previous = 0
+        for step, reward in enumerate(rewards):
+            eligible = [i for i, price in enumerate(costs) if spent + price <= budget]
+            if not eligible:
+                assert result.choices[step] == -1 and result.value(step) is None
+                continue
+            beliefs = [(1. + sums[i]) / (1 + counts[i]) for i in range(2)]
+            selected = max(eligible, key=lambda i: beliefs[i] / costs[i])
+            assert result.choices[step] == selected
+            spent += costs[selected]
+            attempts += 1
+            if beliefs[selected] >= 0.6:
+                accepted += 1
+                previous ^= messages[step][0]
+                assert result.value(step) == bytes([previous])
+                if reward >= 0:
+                    counts[selected] += 1
+                    sums[selected] += reward
+            else:
+                assert result.value(step) is None
+        assert (result.spent, result.attempts, result.accepted) == (spent, attempts, accepted)
+        assert [session.evidence(i) for i in range(2)] == list(zip(counts, sums))
+        assert sum(counts) <= accepted <= attempts <= spent <= budget
+
+
+@pytest.mark.skipif(os.getenv("NCA_NATIVE") == "0", reason="native execution disabled")
+def test_exact_signed_budget_boundary(library: Path) -> None:
+    limit = 2**63 - 1
+    for price in (limit, limit - 1, limit // 2, limit // 2 + 1):
+        session = Session([Expert(library, "a", "b", cost=price)])
+        result = session.run([b"a"] * 3, input_type="a", output_type="b", capacity=1,
+                             confidence=0., budget=limit, feedback=[-1.] * 3)
+        expected = limit // price
+        assert result.attempts == expected and result.spent == expected * price
+        assert result.choices[expected] == -1

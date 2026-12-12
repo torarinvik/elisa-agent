@@ -616,3 +616,30 @@ each unfinished step strictly decreases that measure. This is an abstract
 transition model: identifying the concrete tree-walk stack measure and proving
 the Python implementation refines it remain open. Slot execution and expert
 behavior remain part of the runtime's trusted boundary.
+
+## 20.24 Accounting for budgeted episodes
+
+Let a finite trace record either no selection or a candidate with positive
+integer price, an acceptance bit and a feedback-availability bit. The latter
+bits may depend on the entire history. Start with budget B ≥ 0 and zero
+counters for spent units S, attempts A, accepted answers H and evidence
+updates U. No selection or an unaffordable candidate leaves the counters
+unchanged. A price c is affordable if c ≤ B − S. Charge c and count one
+attempt even if the answer is rejected. Count one acceptance for an accepted
+answer and one update only if that answer also has feedback.
+
+**Prefix invariant.** At every prefix, 0 ≤ U ≤ H ≤ A ≤ S ≤ B. If B ≤ 2⁶³ − 1,
+the charge addition and remaining-budget subtraction are representable in
+signed 64-bit arithmetic.
+
+*Proof.* The zero ledger satisfies every inequality. For an affordable
+invocation, the update increment is at most the acceptance increment, which
+is at most one. The attempt increment is one and c ≥ 1. Affordability gives
+S + c ≤ B, since S ≤ B before the step. A skipped step changes nothing.
+Induction gives the prefix claim, and the bounds on S and B give the
+representability claim. ∎
+
+This accounts for declared prices on completed calls. It imposes no bound
+on elapsed time, resources consumed inside an expert or effects of failed
+calls. A discarded episode publishes no new evidence if it stages changes
+in disjoint storage and commits only after every call and release succeeds.

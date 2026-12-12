@@ -225,6 +225,14 @@ An invocation consumes its cost even on abstention. A nonempty answer becomes
 working memory if reliability times reported confidence meets the threshold.
 Only accepted answers with observed feedback update evidence. Feedback is
 in [0, 1] or -1 for missing. This heuristic has no calibration guarantee.
+[§20.24](theory/foundations/20-higher-order-experts-and-budgeted-requests.md#2024-accounting-for-budgeted-episodes)
+models the counters in `Native::run`. The Lean ledger counts each accepted
+non-missing reward as one update across all experts. It treats selection
+and acceptance as inputs. [The differential tests](tests/native/test_episodes.py)
+check the concrete selection, working memory, feedback and signed budget
+boundary. The proof does not verify the loader, floating-point scores or
+generated code.
+
 Libraries open on demand and close at episode end. A failed batch leaves
 evidence unchanged. Discard scratch outputs on error. External side effects
 cannot be rolled back. Supply disjoint buffers and one capacity-sized output
@@ -538,6 +546,7 @@ correctness of interactions between mechanisms.
 | [20.6](theory/foundations/20-higher-order-experts-and-budgeted-requests.md) | `serve_spent` | `Continuation` |
 | [20.7](theory/foundations/20-higher-order-experts-and-budgeted-requests.md) | `Prog.runB_le` | `Continuation` |
 | [20.23](theory/foundations/20-higher-order-experts-and-budgeted-requests.md) | `fuelWalk_finished`, `fuelWalk_completes` | `Continuation` |
+| [20.24](theory/foundations/20-higher-order-experts-and-budgeted-requests.md) | `Episode.episode_bounds`, `Episode.exact_charge` | `Execution/Episode` |
 | [20.8](theory/foundations/20-higher-order-experts-and-budgeted-requests.md) | `choice_cost_le` | `Slots` |
 | [20.9](theory/foundations/20-higher-order-experts-and-budgeted-requests.md) | `PTyped.erase`, `WellTyped.positional` | `Relevance` |
 | [20.10](theory/foundations/20-higher-order-experts-and-budgeted-requests.md) | `PPlan.uses_apply`, `PPlan.given_not_relevant`, `PTyped.uses_lt` | `Relevance` |
