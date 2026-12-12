@@ -182,3 +182,66 @@ def test_hindsight_gives_every_wait_the_log_shows_and_marks_those_it_cuts_short(
     assert lessons[2].use.last == (7, 4)
     others = [lesson for lesson in hindsight(memory.accesses, memory.step) if lesson.use.written != 1]
     assert len(others) == 9 and not any(lesson.known for lesson in others)
+
+
+@pytest.mark.parametrize("budget,entries,spare,history", [(7, 4, 0.25, 3), (0, 1, 0.0, 0), (30, 5, 0.0, 100)])
+def test_guard_tracks_independent_stores_in_touch_order(tmp_path: Path, budget: int, entries: int,
+                                                       spare: float, history: int) -> None:
+    guard = Guarded(Counting(), window=4)
+    stores = [Store(tmp_path / f"{i}.db", capacity_bytes=100000) for i in range(3)]
+    try:
+        memories = [WorkingMemory({"x": 9}, store=store, codecs={"x": JSON}, resident_bytes=budget,
+                                  resident_entries=entries, log=history, spare=spare, keeping=rule)
+                    for store, rule in zip(stores, [Counting(), Recent(), guard], strict=True)]
+        expected = [0.0, 0.0]
+        for step in range(40):
+            for index, memory in enumerate(memories):
+                before = memory.paging.misses
+                if step % 7 != 6:
+                    memory.write("x", "x" * (step % 5))
+                    memory.at("x", step)  # A pending page never costs a fetch.
+                    for age in (1, 4, 1, 2, 8, 2):
+                        address = step - age
+                        if address >= 0 and address % 7 != 6:
+                            memory.at("x", address)
+                    if step % 3 == 2:
+                        memory.recent("x", 4)
+                memory.advance()
+                if index < 2:
+                    expected[index] = 0.75 * expected[index] + (memory.paging.misses - before)
+            assert guard.misses == pytest.approx(expected)
+            assert guard.trusted == (expected[0] < expected[1])
+    finally:
+        for store in stores:
+            store.close()
+
+
+@pytest.mark.parametrize("window", [0, -1, True, 0.5])
+def test_guard_requires_a_positive_step_window(window: int) -> None:
+    with pytest.raises(ValueError, match="window"):
+        Guarded(Recent(), window=window)
+
+
+def test_guard_observes_prefetched_pages_without_counting_them_as_reads(tmp_path: Path) -> None:
+    class Next:
+        def after(self, channel: str, address: int) -> Iterable[int]:
+            return (address + 1,)
+
+        def seen(self, step: int, reads: Sequence[tuple[str, int]]) -> None:
+            assert reads == (("x", 0), ("x", 1))
+
+    guard = Guarded(Recent())
+    store = Store(tmp_path / "ahead.db", capacity_bytes=1000)
+    try:
+        writer = WorkingMemory({"x": None}, store=store, codecs={"x": JSON})
+        for step in range(2):
+            writer.write("x", step)
+            writer.advance()
+        memory = WorkingMemory({"x": None}, store=store, codecs={"x": JSON}, resident_entries=2,
+                               ahead=Next(), keeping=guard)
+        assert memory.at("x", 0) == 0 and memory.at("x", 1) == 1
+        memory.advance()
+        assert memory.paging.fetched_ahead == memory.paging.misses == 1
+        assert guard.misses == [1.0, 1.0]
+    finally:
+        store.close()

@@ -28,7 +28,7 @@ from dataclasses import dataclass
 from nca.memory.backend import MemoryBackend
 from nca.memory.records import MemoryRecord
 from nca.objects import Ref
-from nca.memory.keeping import Access, Ahead, Keeping, Use
+from nca.memory.keeping import Access, Ahead, Guarded, Keeping, Use, _victims
 from nca.memory.store import Store
 from nca.memory.journal import CachedPageReadResult, PageJournal
 
@@ -249,17 +249,20 @@ class WorkingMemory:
         previous, self.step = self.step, following
         self.scratch.advance(following)
         if following > previous + 1:
-            for channel, address in tuple(self._resident):
+            keys = list(self._resident)
+            if isinstance(self.keeping, Guarded):
+                keys.extend(self.keeping._resident_keys())
+            for channel, address in keys:
                 capacity = self.capacities[channel]
                 if capacity is not None and previous - capacity < address <= following - capacity:
-                    self._leave(channel, address)
+                    self._expire(channel, address)
         for name, held in self._held.items():
             capacity = self.capacities[name]
             if capacity is None:
                 continue
             if name in self._codecs:
                 if following == previous + 1:
-                    self._leave(name, following - capacity)
+                    self._expire(name, following - capacity)
                 continue
             while held and next(iter(held)) + capacity <= following:
                 address, _ = held.popitem(last=False)
@@ -267,9 +270,12 @@ class WorkingMemory:
                     self._unindex(name, address)
         reads = tuple(self._read)
         self._read.clear()
-        for rule in (self.keeping, self.ahead):
-            if rule is not None and reads:
-                rule.seen(previous, reads)
+        if isinstance(self.keeping, Guarded):
+            self.keeping._advance(previous, reads, following - previous)
+        elif self.keeping is not None and reads:
+            self.keeping.seen(previous, reads)
+        if self.ahead is not None and reads:
+            self.ahead.seen(previous, reads)
         self._trim()
         return following
 
@@ -285,22 +291,12 @@ class WorkingMemory:
         self._trim()
 
     def _trim(self) -> None:
-        if ((self.resident_bytes is None or self.paging.resident_bytes <= self.resident_bytes)
-                and (self.resident_entries is None or self.paging.resident_entries <= self.resident_entries)):
-            return
-        held = list(self._resident)
-        if self.keeping is not None:
-            waits = self.keeping.foretell(self.step, held, [self._uses[key] for key in held])
-            held = [held[place] for place in sorted(range(len(held)), key=lambda place: -waits[place])]
-        room = self.resident_bytes
-        slots = self.resident_entries
-        if self.spare:
-            room = int(room * (1.0 - self.spare)) if room is not None else None
-            slots = int(slots * (1.0 - self.spare)) if slots is not None else None
-        for key in held:
-            if ((room is None or self.paging.resident_bytes <= room)
-                    and (slots is None or self.paging.resident_entries <= slots)):
-                break
+        if isinstance(self.keeping, Guarded):
+            self.keeping._trim(self.step, self.resident_bytes, self.resident_entries, self.spare,
+                               self.accesses.maxlen or 0)
+        for key in _victims(self.step, self.keeping, self._resident, self._uses, self.paging.resident_bytes,
+                            self.paging.resident_entries, self.resident_bytes, self.resident_entries,
+                            self.spare, lambda key: len(self._resident[key])):
             self._leave(*key)
 
     def write(self, channel: str, item: object, key: bytes | None = None) -> Entry:
@@ -316,6 +312,8 @@ class WorkingMemory:
             encoded = bytes(self._codecs[channel].encode(item))
             self._unwritten[channel, self.step] = encoded, key
             self._settle(channel, self.step, encoded)
+            if isinstance(self.keeping, Guarded):
+                self.keeping._touch((channel, self.step), len(encoded))
             self._trim()
             if self.accesses.maxlen:
                 self.accesses.append(Access(self.step, channel, self.step, self.reader, True, True))
@@ -333,6 +331,11 @@ class WorkingMemory:
             del addresses[step]
             if not addresses:
                 del self._keys[channel][key]
+
+    def _expire(self, channel: str, step: int) -> None:
+        self._leave(channel, step)
+        if isinstance(self.keeping, Guarded):
+            self.keeping._expire((channel, step), self.accesses.maxlen or 0)
 
     def _leave(self, channel: str, step: int) -> None:
         """Take an entry out of RAM, if it is there."""
@@ -396,6 +399,10 @@ class WorkingMemory:
                 began = time.perf_counter()
                 rows = self.store.read_some(channel, [step, *more]) if more else self.store.read(channel, step)
                 self._take(channel, rows, began)
+                if more and isinstance(self.keeping, Guarded):
+                    for other, encoded in rows:
+                        if other != step:
+                            self.keeping._touch((channel, other), len(encoded))
                 self.paging.fetched_ahead += sum(address != step for address, _ in rows)
         try:
             return self._read_page(channel, step, resident)
@@ -407,6 +414,8 @@ class WorkingMemory:
         encoded = self._resident.get(address)
         if encoded is None:
             return None
+        if isinstance(self.keeping, Guarded):
+            self.keeping._touch(address, len(encoded), read=self.step, pending=address in self._unwritten)
         self._resident.move_to_end(address)
         self._uses[address] = self._uses[address].read(self.step)
         if self.keeping is not None or self.ahead is not None:
@@ -499,7 +508,7 @@ class WorkingMemory:
             before = self.step - capacity + 1 if capacity is not None else None
             self.store.pin(channel, step, False, before=before)
             if not self.serves(channel, self.step - step):
-                self._leave(channel, step)
+                self._expire(channel, step)
         elif self._pinned[channel].pop(step, None) is not None and step not in self._held[channel]:
             self._unindex(channel, step)
 

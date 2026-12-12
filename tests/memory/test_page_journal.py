@@ -14,7 +14,7 @@ import pytest
 
 from nca import native
 from nca.effects import effect_scope, expert_scope
-from nca.memory import Codec, MemoryFull, MemoryRecord, PageFrame, PageJournal, Store, WorkingMemory
+from nca.memory import Codec, Guarded, MemoryFull, MemoryRecord, PageFrame, PageJournal, Recent, Store, WorkingMemory
 
 
 @pytest.fixture
@@ -379,6 +379,24 @@ def test_snapshot_cache_fails_atomically_and_does_not_reuse_old_data(journal_pat
 def encode_bytes(value: object) -> bytes:
     assert isinstance(value, bytes)
     return value
+
+
+def test_guard_expires_shadow_pages_and_discounts_idle_steps(journal_path: tuple[Path, Store]) -> None:
+    _, store = journal_path
+    guard = Guarded(Recent(), window=2)
+    memory = WorkingMemory({"x": 3}, store=store, codecs={"x": Codec(encode_bytes, bytes)},
+                           resident_entries=1, keeping=guard)
+    memory.write("x", b"a")
+    memory.pin("x", 0)
+    memory.advance()
+    memory.write("x", b"b")
+    memory.flush()
+    assert memory.at("x", 0) == b"a"
+    memory.advance_encoded(array("q", [-1, -1] * 4), b"")
+    assert guard.misses == [0.125, 0.125]
+    assert memory.at("x", 0) == b"a"
+    memory.advance()
+    assert guard.misses == [1.0625, 1.0625]
 
 
 def test_live_encoded_steps_match_individual_advances(journal_path: tuple[Path, Store], tmp_path: Path) -> None:
