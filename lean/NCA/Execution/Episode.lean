@@ -143,4 +143,34 @@ theorem Certificate.optimal [SeqTypes Ty] {lib : List (Contract Ty)} {source tar
   obtain ⟨installed, lower⟩ := cert.lower path
   exact (cert.goal _ installed reaches).trans lower
 
+/-- Threading the same transition through a batch boundary preserves the
+whole state, including evidence and the previous answer when modeled in S. -/
+theorem stream_append {S I : Type} (step : S → I → S) (state : S) (xs ys : List I) :
+    stateRun step state (xs ++ ys) =
+      stateRun step (stateRun step state xs) ys := by
+  induction xs generalizing state with
+  | nil => rfl
+  | cons x xs ih => exact ih (step state x)
+
+/-- Charging from a fresh ledger with the remaining budget incurs exactly
+the additional cost of continuing the original ledger. -/
+theorem stream_spending (budget : Nat) (s : Ledger) (trace : List (Option Event)) :
+    (stateRun (charge budget) s trace).spent =
+      s.spent + (stateRun (charge (budget - s.spent)) empty trace).spent := by
+  suffices h : ∀ (start offset : Nat) (a b : Ledger),
+      a.spent = offset + b.spent →
+      (stateRun (charge start) a trace).spent =
+        offset + (stateRun (charge (start - offset)) b trace).spent from
+    h budget s.spent s empty (by simp [empty])
+  induction trace with
+  | nil => intro start offset a b eq; exact eq
+  | cons e rest ih =>
+    intro start offset a b eq
+    apply ih
+    cases e with
+    | none => exact eq
+    | some event =>
+      simp only [charge, eq, Nat.sub_sub]
+      split <;> simp [eq, Nat.add_assoc]
+
 end NCA.Episode

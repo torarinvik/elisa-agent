@@ -72,15 +72,22 @@ module Native:
             length: i64
             confidence: f64
 
-        def invoke(expert: Loaded, message: view[u8], storage: mutable view[u8], offset: usize, capacity: usize, prior: usize, prior_length: usize) -> Reply can[Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+        def invoke(expert: Loaded, carry: view[u8], message: view[u8], storage: mutable view[u8], offset: usize, capacity: usize, prior: usize, prior_length: usize) -> Reply can[Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             requires message.len > 0
             requires capacity > 0
             requires offset <= storage.len and capacity <= storage.len - offset
             requires prior <= offset and prior_length <= offset - prior
             chance: mutable f64 = 0.0
             length: i64 =
-                previous: u8& = &storage[prior] if prior_length > 0 else &message[0]
-                expert.step.call_as[fn(u8&, usize, u8&, usize, mutable u8&, usize, mutable f64&) -> i64](&message[0], message.len, previous, prior_length, &storage[offset], capacity, &chance) can[Unsafe.PointerCast, Unsafe.PointerArithmetic]
+                previous: u8& =
+                    if prior_length > 0:
+                        &storage[prior]
+                    elif carry.len > 0:
+                        &carry[0]
+                    else:
+                        &message[0]
+                size: usize = prior_length if prior_length > 0 else carry.len
+                expert.step.call_as[fn(u8&, usize, u8&, usize, mutable u8&, usize, mutable f64&) -> i64](&message[0], message.len, previous, size, &storage[offset], capacity, &chance) can[Unsafe.PointerCast, Unsafe.PointerArithmetic]
             Reply{length: length if length >= 0 and length.usize() <= capacity else -1, confidence: chance}
 
         struct Traversal:
@@ -92,7 +99,7 @@ module Native:
 
         # An empty path here denotes one dynamically selected expert. Unreachable
         # plans are rejected by the caller before any library is opened.
-        def traverse(experts: darray[Expert]&, loaded: mutable view[Loaded?], counts: view[i64], rewards: view[f64], path: view[i64], first: i64, threshold: f64, observation: view[u8], prior: usize, prior_length: usize, offset: usize, capacity: usize, output: mutable view[u8], scratch: mutable view[u8], alternate: mutable view[u8]) -> Traversal can[Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+        def traverse(carry: view[u8], experts: darray[Expert]&, loaded: mutable view[Loaded?], counts: view[i64], rewards: view[f64], path: view[i64], first: i64, threshold: f64, observation: view[u8], prior: usize, prior_length: usize, offset: usize, capacity: usize, output: mutable view[u8], scratch: mutable view[u8], alternate: mutable view[u8]) -> Traversal can[Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             requires first >= 0
             requires observation.len > 0
             requires capacity > 0
@@ -118,11 +125,11 @@ module Native:
                             else:
                                 alternate[0:size]
                         if final:
-                            invoke(expert, message, output, offset, capacity, prior, prior_length)
+                            invoke(expert, carry, message, output, offset, capacity, prior, prior_length)
                         elif hop % 2 == 0:
-                            invoke(expert, message, scratch, 0, scratch.len, 0, 0)
+                            invoke(expert, message[0:0], message, scratch, 0, scratch.len, 0, 0)
                         else:
-                            invoke(expert, message, alternate, 0, alternate.len, 0, 0)
+                            invoke(expert, message[0:0], message, alternate, 0, alternate.len, 0, 0)
                     if reply.length < 0 or not (reply.confidence >= 0.0 and reply.confidence <= 1.0):
                         failure <- Failure.InvalidResponse
                         break
@@ -142,6 +149,18 @@ module Native:
             execute(false, episode.capacity, experts, confirmed, paid, episode, observations, payload, ends, feedback, output, lengths, choices)
 
         def execute(minimum_cost: bool, intermediate_capacity: i64, experts: darray[Expert], confirmed: mutable view[i64], paid: mutable view[f64], episode: Episode, observations: darray[darray[u8]], payload: view[u8], ends: view[i64], feedback: view[f64], output: mutable view[u8], lengths: mutable view[i64], choices: mutable view[i64]) -> Outcome error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            state: mutable i64[1] = []
+            carry: mutable u8[1] = []
+            advance(state[0:0], carry[0:0], minimum_cost, intermediate_capacity, experts, confirmed, paid, episode, observations, payload, ends, feedback, output, lengths, choices)
+
+        # Empty buffers denote an independent batch. A stream keeps its cumulative
+        # spend and the length of the last accepted value in the two state cells.
+        def advance(state: mutable view[i64], carry: mutable view[u8], minimum_cost: bool, intermediate_capacity: i64, experts: darray[Expert], confirmed: mutable view[i64], paid: mutable view[f64], episode: Episode, observations: darray[darray[u8]], payload: view[u8], ends: view[i64], feedback: view[f64], output: mutable view[u8], lengths: mutable view[i64], choices: mutable view[i64]) -> Outcome error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            raise EpisodeError.InvalidContract if state.len != 0 and state.len != 2
+            if state.len == 2:
+                raise EpisodeError.InvalidContract if carry.len.i64() != episode.capacity
+                raise EpisodeError.InvalidContract if state[0] < 0 or state[0] > episode.budget
+                raise EpisodeError.InvalidContract if state[1] < 0 or state[1].usize() > carry.len
             raise EpisodeError.InvalidContract if episode.capacity <= 0 or intermediate_capacity <= 0
             raise EpisodeError.InvalidContract if not (episode.confidence >= 0.0 and episode.confidence <= 1.0)
             raise EpisodeError.InvalidObservation if observations.count != 0 and ends.len != 0
@@ -176,23 +195,25 @@ module Native:
             # are scratch until then. Keep integer counts exact in the f64 posterior.
             counts: mutable darray[i64] = [count for count in confirmed]
             rewards: mutable darray[f64] = [reward for reward in paid]
-            outcome =
-                spent, attempts, accepted, failed, released =
+            outcome, last, size =
+                spent, attempts, accepted, last, size, failed, released =
                     scratch: mutable darray[u8] = [0 for _ in 0..<(intermediate_capacity if route.indices.count > 1 else 0)]
                     alternate: mutable darray[u8] = [0 for _ in 0..<(intermediate_capacity if route.indices.count > 2 else 0)]
                     loaded: mutable darray[Loaded?] = [null for _ in 0..<experts.count]
-                    spent, attempts, accepted, failed =
-                        for position in 0..<feedback.len |counts, rewards, loaded, lengths, choices, output, scratch, alternate, previous: mutable usize = 0, previous_length: mutable usize = 0, spent: mutable i64 = 0, attempts: mutable i64 = 0, accepted: mutable i64 = 0, failed: mutable Failure = Failure.None| -> (spent, attempts, accepted, failed):
+                    spent, attempts, accepted, last, size, failed =
+                        retained: usize = state[1].usize() if state.len == 2 else 0
+                        remaining: i64 = episode.budget - state[0] if state.len == 2 else episode.budget
+                        for position in 0..<feedback.len |counts, rewards, loaded, lengths, choices, output, scratch, alternate, previous: mutable usize = 0, previous_length: mutable usize = 0, spent: mutable i64 = 0, attempts: mutable i64 = 0, accepted: mutable i64 = 0, failed: mutable Failure = Failure.None| -> (spent, attempts, accepted, previous, previous_length, failed):
                             lengths[position] <- 0
                             choices[position] <- -1
-                            continue if route.cost < 0 or route.cost > episode.budget - spent
+                            continue if route.cost < 0 or route.cost > remaining - spent
                             offset: usize = position * episode.capacity.usize()
                             result: Traversal =
                                 first: i64 =
                                     if minimum_cost:
                                         route.indices[0]
                                     else:
-                                        select_expert(experts, counts[0:counts.count], rewards[0:rewards.count], episode, episode.budget - spent)
+                                        select_expert(experts, counts[0:counts.count], rewards[0:rewards.count], episode, remaining - spent)
                                 continue if first < 0
                                 observation: view[u8] =
                                     if ends.len > 0:
@@ -200,7 +221,7 @@ module Native:
                                         payload[start:ends[position].usize()]
                                     else:
                                         observations[position][0:observations[position].count]
-                                traverse(experts, loaded[0:loaded.count], counts[0:counts.count], rewards[0:rewards.count], route.indices[0:route.indices.count], first, episode.confidence, observation, previous, previous_length, offset, episode.capacity.usize(), output, scratch[0:scratch.count], alternate[0:alternate.count])
+                                traverse(carry[0:retained], experts, loaded[0:loaded.count], counts[0:counts.count], rewards[0:rewards.count], route.indices[0:route.indices.count], first, episode.confidence, observation, previous, previous_length, offset, episode.capacity.usize(), output, scratch[0:scratch.count], alternate[0:alternate.count])
                             failed <- result.failure
                             break if failed != Failure.None
                             spent += result.cost
@@ -214,13 +235,20 @@ module Native:
                                 if feedback[position] >= 0.0:
                                     counts[result.choice] <- counts[result.choice] + 1
                                     rewards[result.choice] <- rewards[result.choice] + feedback[position]
-                    for entry in loaded |ok: mutable bool = true| -> (spent, attempts, accepted, failed, ok):
+                    for entry in loaded |ok: mutable bool = true| -> (spent, attempts, accepted, last, size, failed, ok):
                         if entry is expert:
                             ok <- false if close_library(expert.handle) != 0
                 raise EpisodeError.Unavailable if failed == Failure.Unavailable
                 raise EpisodeError.InvalidResponse if failed == Failure.InvalidResponse
                 raise EpisodeError.ReleaseFailed if not released
-                Outcome{spent: spent, attempts: attempts, accepted: accepted}
+                (Outcome{spent: spent, attempts: attempts, accepted: accepted}, last, size)
+            if state.len == 2:
+                state[0] <- state[0] + outcome.spent
+                if size > 0:
+                    state[1] <- size.i64()
+                    for byte in output[last:last + size] |carry, cursor: mutable usize = 0|:
+                        carry[cursor] <- byte
+                        cursor += 1
             for index in 0..<experts.count |confirmed, paid|:
                 confirmed[index] <- counts[index]
                 paid[index] <- rewards[index]

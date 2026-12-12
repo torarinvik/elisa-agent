@@ -686,3 +686,25 @@ the invoked prefix costs precisely the sum of its prices. The unused suffix
 has nonnegative cost, so every partial sum fits and each charge is exact
 by §20.24. Score multiplication is a selection heuristic. No independence
 or calibration of expert errors is asserted.
+
+### 20.26 Continuing an episode across batches
+
+Let the state include cumulative spend, evidence and the most recent
+accepted value, if any. For a fixed transition and successful batches
+$x,y$, threading the state through $x$ and then $y$ produces the same
+state as processing their concatenation. Induct on $x$ with arbitrary
+initial state. For the empty prefix both runs start $y$ in the same state.
+For a nonempty prefix, apply the induction hypothesis after its first step.
+
+In particular, suppose the original budget is $B$ and the prefix spent
+$s \le B$. Start a local ledger for the suffix at zero with budget $B-s$.
+After local spend $t$, the remaining balance $(B-s)-t$ equals $B-(s+t)$.
+Both ledgers therefore accept the same charges on the same event trace.
+Each charge increases each spend by the same amount, preserving the
+difference $s$. The local spend can be added back without exceeding $B$.
+
+Equivalence of observations across boundaries additionally requires the
+same registrations, options and initial evidence, deterministic steps
+without hidden state across loads, no intervening updates, and successful
+validation and execution for both partitions. A failed batch contributes
+no committed state. Earlier successful batches remain committed.

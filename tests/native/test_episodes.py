@@ -275,3 +275,57 @@ def test_native_routes_match_all_three_type_graphs(tmp_path: Path) -> None:
             else:
                 assert result is not None and (result.cost, result.indices[::-1]) == best
                 assert session.plan(start, end, budget=best[0] - 1) is None
+
+
+@pytest.mark.skipif(os.getenv("NCA_NATIVE") == "0", reason="native execution disabled")
+@pytest.mark.parametrize("composed", [False, True])
+def test_stream_matches_all_partitions(library: Path, composed: bool) -> None:
+    experts = ([Expert(library, "a", "mid"), Expert(library, "mid", "b", 2)] if composed
+               else [Expert(library, "a", "b"), Expert(library, "a", "b", 2)])
+    observations = [bytes([1 << i]) for i in range(6)]
+    for budget in range(12):
+        rewards = [-1.] * 6 if composed else [0., 0., 1., -1., 1., 1.]
+        reference = Session(experts)
+        whole = reference.run(observations, input_type="a", output_type="b", capacity=1,
+                              confidence=0.45, budget=budget, feedback=rewards, minimum_cost=composed)
+        for cuts in itertools.product([False, True], repeat=5):
+            session = Session(experts)
+            stream = session.stream(input_type="a", output_type="b", capacity=1,
+                                    confidence=0.45, budget=budget, minimum_cost=composed)
+            start = paid = attempts = accepted = 0
+            for stop, cut in enumerate((*cuts, True), 1):
+                if not cut:
+                    continue
+                assert stream.run([], feedback=[]).spent == 0
+                packed = Packed(b"".join(observations[start:stop]), array("q", range(1, stop - start + 1)))
+                chunk = stream.run(packed, feedback=rewards[start:stop])
+                assert chunk.choices == whole.choices[start:stop]
+                for i in range(start, stop):
+                    assert chunk.value(i - start) == whole.value(i)
+                paid += chunk.spent
+                attempts += chunk.attempts
+                accepted += chunk.accepted
+                assert stream.spent == paid <= budget
+                start = stop
+            assert (paid, attempts, accepted) == (whole.spent, whole.attempts, whole.accepted)
+            for i in range(len(experts)):
+                assert session.evidence(i) == reference.evidence(i)
+
+
+@pytest.mark.skipif(os.getenv("NCA_NATIVE") == "0", reason="native execution disabled")
+def test_stream_commits_only_successful_batches(library: Path) -> None:
+    session = Session([Expert(library, "a", "b")])
+    stream = session.stream(input_type="a", output_type="b", capacity=1, confidence=0., budget=4)
+    workspace = Workspace(2, 1)
+    first = stream.run([b"a", b"b"], feedback=[1., 0.], workspace=workspace)
+    assert first.value(-1) == b"\x03"
+    first.storage[:] = b"xx"
+    with pytest.raises(RuntimeError):
+        stream.run([b"x", b"yz"], feedback=[1., 1.], workspace=workspace)
+    assert stream.spent == 2 and session.evidence(0) == (2, 1.)
+    other = session.stream(input_type="a", output_type="b", capacity=1, confidence=0., budget=1)
+    assert other.run([b"a"], feedback=[-1.]).value(0) == b"a"
+    final = stream.run([b"c", b"d", b"e"], feedback=[1., 1., 1.])
+    assert final.value(0) == b"\x60" and final.value(1) == b"\x04"
+    assert final.value(2) is None
+    assert stream.spent == 4 and session.evidence(0) == (4, 3.)

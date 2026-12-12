@@ -1,4 +1,4 @@
-"""Batch API for trusted native experts. Each episode starts with empty working memory."""
+"""Batch API for trusted native experts. Streams retain working memory across batches."""
 
 from __future__ import annotations
 
@@ -137,6 +137,8 @@ class Session:
         if module is None:
             raise RuntimeError("Native episodes require an enabled, compiled episodes extension")
         self._run = module.run
+        self._empty_state = array("q")
+        self._empty_carry = bytearray()
         self._plan = module.plan
         self._experts = tuple(
             dict(library=os.fspath(item.library.resolve()), input_type=item.input_type,
@@ -166,6 +168,21 @@ class Session:
         Minimum-cost mode plans once per batch. Multi-expert routes require missing
         feedback. Intermediate spans default to the final output capacity.
         """
+        return self._batch(self._empty_state, self._empty_carry, observations, input_type,
+                           output_type, capacity, budget, confidence, feedback, workspace,
+                           minimum_cost, intermediate_capacity)
+
+    def stream(self, *, input_type: str, output_type: str, capacity: int, budget: int,
+               confidence: float, minimum_cost: bool = False,
+               intermediate_capacity: int | None = None) -> Stream:
+        """Start an episode with one budget across successive batches."""
+        return Stream(self, input_type, output_type, capacity, budget, confidence,
+                      minimum_cost, intermediate_capacity)
+
+    def _batch(self, state: array[int], carry: bytearray, observations: Sequence[bytes] | Packed,
+               input_type: str, output_type: str, capacity: int, budget: int, confidence: float,
+               feedback: Sequence[float], workspace: Workspace | None, minimum_cost: bool,
+               intermediate_capacity: int | None) -> Result:
         if capacity <= 0:
             raise ValueError("capacity must be positive")
         if isinstance(observations, Packed):
@@ -184,6 +201,39 @@ class Session:
         options = dict(input_type=input_type, output_type=output_type, capacity=capacity,
                        budget=budget, confidence=confidence)
         intermediate = capacity if intermediate_capacity is None else intermediate_capacity
-        outcome = self._run(minimum_cost, intermediate, self._experts, self._confirmed, self._paid,
-                            options, messages, data, ends, feedback, storage, lengths, choices)
+        outcome = self._run(state, carry, minimum_cost, intermediate, self._experts,
+                            self._confirmed, self._paid, options, messages, data, ends,
+                            feedback, storage, lengths, choices)
         return Result(**outcome, choices=choices, lengths=lengths, capacity=capacity, storage=storage)
+
+
+class Stream:
+    """One continuing episode. Streams of the same session share expert evidence."""
+
+    def __init__(self, session: Session, input_type: str, output_type: str, capacity: int,
+                 budget: int, confidence: float, minimum_cost: bool,
+                 intermediate_capacity: int | None) -> None:
+        if capacity <= 0 or budget < 0:
+            raise ValueError("expected positive capacity and nonnegative budget")
+        self._session = session
+        self._input_type = input_type
+        self._output_type = output_type
+        self._budget = budget
+        self._confidence = confidence
+        self._minimum_cost = minimum_cost
+        self._intermediate_capacity = intermediate_capacity
+        self._state = array("q", [0, 0])
+        self._carry = bytearray(capacity)
+
+    @property
+    def spent(self) -> int:
+        """Total cost across successful batches."""
+        return self._state[0]
+
+    def run(self, observations: Sequence[bytes] | Packed, *, feedback: Sequence[float],
+            workspace: Workspace | None = None) -> Result:
+        """Advance the stream. Result counters describe only this batch."""
+        return self._session._batch(
+            self._state, self._carry, observations, self._input_type, self._output_type,
+            len(self._carry), self._budget, self._confidence, feedback, workspace,
+            self._minimum_cost, self._intermediate_capacity)

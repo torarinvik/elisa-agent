@@ -3,7 +3,7 @@
 A provider named module:factory configures the session once. Its returned
 callable must do all recurring preparation, execution and result handling and
 return the number of steps processed. Each invocation must call Session.run
-exactly once. This gate is for CPU-only episodes with native experts.
+or Stream.run exactly once. This gate covers CPU-only native episodes.
 """
 
 from __future__ import annotations

@@ -250,6 +250,24 @@ In Python, pass a sequence of `nca.episodes.Expert` records to
 retains the session's evidence. `Result.value(i)` borrows the accepted output
 or returns `None`. The binding performs one native call per batch.
 
+Use `stream = session.stream(input_type=..., output_type=..., capacity=...,
+budget=..., confidence=...)` to continue an episode. Each
+`stream.run(observations, feedback=..., workspace=...)` charges the same
+budget. Read `stream.spent` for cumulative cost and `result.spent` for the
+batch. Streams from one session share evidence but retain separate budgets
+and previous answers. Serialize access to a session.
+
+In Elisa, call `Native::advance` with two zero-initialized i64 cells
+(cumulative spend and retained length) and one capacity-sized byte buffer.
+Keep these disjoint from scratch outputs. Reuse them with the same episode
+configuration, registrations and evidence. Only the last accepted value
+is copied at a boundary. No acceptance leaves the old value intact.
+Validation, invocation or release failures leave all three pieces of
+committed state unchanged. Libraries reopen on demand each batch.
+[§20.26](theory/foundations/20-higher-order-experts-and-budgeted-requests.md#2026-continuing-an-episode-across-batches)
+establishes the abstract transition and ledger laws. The executable tests
+compare partitions of a deterministic episode and exercise late failures.
+
 For sustained execution, pass `Packed(data, ends)` in place of individual
 byte strings. Use an `array("q")` of strictly increasing exclusive end
 offsets covering the entire byte buffer and an `array("d")` for feedback.
@@ -307,7 +325,7 @@ against walk enumeration, and exercise longer paths and overflow separately.
 Run `python benchmarks/episode_cpu.py module:factory` with the compiler and
 runtime environment above and a trusted installed workload. The factory
 performs one-time setup and returns a callable that prepares the batch,
-invokes the session once, checks the results and returns the step count.
+invokes the session or stream once, checks the results and returns the step count.
 Keep recurring preparation inside the callable. Use separate providers for
 different input representations. The gate forces required mode and builds
 an isolated binding with a process CPU clock around the emitted Elisa call.
@@ -609,6 +627,7 @@ correctness of interactions between mechanisms.
 | [20.23](theory/foundations/20-higher-order-experts-and-budgeted-requests.md) | `fuelWalk_finished`, `fuelWalk_completes` | `Continuation` |
 | [20.24](theory/foundations/20-higher-order-experts-and-budgeted-requests.md) | `Episode.episode_bounds`, `Episode.exact_charge` | `Execution/Episode` |
 | [20.25](theory/foundations/20-higher-order-experts-and-budgeted-requests.md) | `Episode.Chain.typed`, `Episode.Certificate.optimal`, `Episode.prefix_spending` | `Execution/Episode` |
+| [20.26](theory/foundations/20-higher-order-experts-and-budgeted-requests.md) | `Episode.stream_append`, `Episode.stream_spending` | `Execution/Episode` |
 | [20.8](theory/foundations/20-higher-order-experts-and-budgeted-requests.md) | `choice_cost_le` | `Slots` |
 | [20.9](theory/foundations/20-higher-order-experts-and-budgeted-requests.md) | `PTyped.erase`, `WellTyped.positional` | `Relevance` |
 | [20.10](theory/foundations/20-higher-order-experts-and-budgeted-requests.md) | `PPlan.uses_apply`, `PPlan.given_not_relevant`, `PTyped.uses_lt` | `Relevance` |
