@@ -400,3 +400,98 @@ def test_scope_validation_precedes_mutation() -> None:
             kernel.populate(types, 1, sequences, sources, limits, *columns)
         assert failure.value.code == code
         assert [list(column) for column in columns] == before
+
+
+def test_changing_rates_match_independent_frontiers() -> None:
+    from nca.abi import Slot
+    from nca.optimize import cheapest_within
+
+    slots: tuple[Slot, ...] = ((("a",), "b"),)
+    modules = [
+        Declaration(Manifest("first", "1", Contract(("a",), "b"), 1.)),
+        Declaration(Manifest("other", "1", Contract(("a",), "b"), 3.)),
+        Declaration(Manifest("combine", "1", Contract(("b", "b"), "c", slots), 2.,
+                             (Calls(.5, .25),))),
+    ]
+    lengths = [0, 1, 2, 3] * 4
+    for available, goal, required in [
+        (("a", "a"), "c", frozenset({0, 1})),
+        (("seq[a]",), "seq[b]", frozenset({0})),
+    ]:
+        planner = GroundPlanner(modules, available, goals=(goal,), required=required)
+        rng = Random(247)
+        rates = array("d")
+        expected = []
+        for length in lengths:
+            row = {m.manifest.ref: rng.choice([None, 0., .125, .5]) for m in modules}
+            for module in planner.risk_modules:
+                bound = row[module.manifest.ref]
+                rates.append(-1. if bound is None else bound)
+            options = _reference_pareto(modules, available, goal, length,
+                                        lambda m: row[m.manifest.ref], 4, False, required)
+            option = cheapest_within(options, .375)
+            expected.append(-1. if option is None else option.cost)
+        batch = planner.risk_prices(lengths, goal, rates, fuel=4, max_error=.375)
+        assert batch.prices().readonly and list(batch.prices()) == expected
+        batch.refresh(lengths, [-1.] * len(rates))
+        assert list(batch.prices()) == [-1.] * len(lengths)
+        batch.refresh(lengths, rates)
+        assert list(batch.prices()) == expected
+
+
+def test_risk_columns_follow_active_modules_and_preserve_unknowns() -> None:
+    absent = Declaration(Manifest("absent", "1", Contract(("missing[?a]",), "goal")))
+    finish = Declaration(Manifest("finish", "1", Contract(("x[?a]",), "goal"), 1.))
+    producer = Declaration(Manifest("source", "1", Contract((), "x[b]"), 2.))
+    alternate = Declaration(Manifest("alternate", "1", Contract((), "goal"), 4.))
+    planner = GroundPlanner([absent, finish, finish, producer, alternate], (), goals=("goal",),
+                            specialization_fuel=3)
+    assert planner.risk_modules == (finish, producer, alternate)
+    seen: list[Module] = []
+
+    def rate(module: Module) -> float | None:
+        seen.append(module)
+        return None if module is producer else 0.
+
+    assert list(planner.frontiers([1], "goal", rate, fuel=3).prices()) == [4.]
+    assert seen == [finish, producer, alternate]
+    batch = planner.risk_prices([1, 1, 1], "goal", [0., 0., 0., 0., -1., 0., -1., 0., -1.], fuel=3)
+    assert list(batch.prices()) == [3., 4., -1.]
+
+
+def test_risk_workspace_is_reused_and_invalid_rows_invalidate_results() -> None:
+    kernel = native.load("planning")
+    assert kernel is not None
+    planner = GroundPlanner([Declaration(Manifest("one", "1", Contract((), "goal")))], ())
+    lengths = [1] * 64
+    with pytest.raises(MemoryError):
+        planner.risk_prices(lengths, "goal", [0.] * 64, fuel=1, max_workspace_bytes=55)
+    batch = planner.risk_prices(lengths, "goal", [0.] * 64, fuel=1, max_workspace_bytes=56)
+    for bad in [[0.] * 63, [0.] * 65, *([0.] * 63 + [v] for v in (-2., float("inf"), float("nan")))]:
+        with pytest.raises(kernel.PlanningError):
+            batch.refresh(lengths, bad)
+        with pytest.raises(RuntimeError, match="invalid frontier"):
+            batch.prices()
+        batch.refresh(lengths, [0.] * 64)
+        assert list(batch.prices()) == [1.] * 64
+    assert not planner.risk_prices([], "goal", [], fuel=1).prices()
+    assert list(GroundPlanner([], ("a",)).risk_prices([1, 2], "a", []).prices()) == [0., 0.]
+    with pytest.raises(kernel.PlanningError):
+        planner.risk_prices([], "goal", [0.])
+
+
+def test_invalid_native_rate_tables_are_rejected() -> None:
+    kernel = native.load("planning")
+    assert kernel is not None
+    for ids, origins, records, variants in [
+        ([1], [0], [], []), ([0], [1], [], []), ([0], [-1], [0], []),
+        ([0], [0], [1], []), ([0], [0], [], [1]),
+    ]:
+        with pytest.raises(kernel.PlanningError):
+            kernel.risk_columns(ids, origins, records, variants,
+                                array("q", [0]) * (len(origins) + len(variants)))
+    for column, value in [(-2, 0.), (1, 0.), (0, -2.), (0, float("nan"))]:
+        buffer = array("d", [7., 8.])
+        with pytest.raises(kernel.PlanningError):
+            kernel.risk_project([-1, column], [value], buffer)
+        assert list(buffer) == [7., 8.]

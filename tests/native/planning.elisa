@@ -109,7 +109,16 @@ def tradeoffs() -> i32 can[Memory.Allocate, Abort.Panic]:
             elif roots[0] != 3 or links[3] != 2 or links[2] != -1 or children[1] != 0:
                 9
             else:
-                0
+                # The same four-node workspace must suffice for all three rows.
+                columns: i64[2] = [0, 1]
+                bounds: f64[6] = [0.125, 0.5, 0.25, 0.125, -1.0, 0.25]
+                batch: i64[3] = [3, 3, 3]
+                result: mutable f64[3] = []
+                catch Pareto::profiled(columns[0:2], 2, columns[0:0], given[0:2], outputs[0:2], splits[0:2], ends[0:2], inputs[0:2], prices[0:2], zeros[0:2], zeros[0:2], bounds[0:6], batch[0:3], 2, true, 1, 0.125, result[0:3], costs[0:4], risks[0:4], links[0:4], rules[0:4], starts[0:4], children[0:2]):
+                    final:
+                        0 if result[0] == 2.0 and result[1] == 1.0 and result[2] == -1.0 and final.nodes == 3 else 36
+                    error failure:
+                        37
         error failure:
             10
 

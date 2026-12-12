@@ -130,6 +130,15 @@ head has cost no larger than any tail entry by order. An infeasible
 head cannot improve the answer for the tail. In combination with the
 coverage assumption in 13.9 this suffices for optimal selection.
 
+For each request, restrict the allowed set to options whose required
+error bounds are available for that request. Suppose its ordered frontier
+contains only allowed options and covers every allowed option by one
+whose cost and error are both no greater. Each feasible allowed option
+then has a feasible representative of no greater cost. The first feasible
+frontier entry minimizes cost over the allowed set. If none exists,
+every allowed option exceeds the limit. These hypotheses are row-specific.
+A bound from a different request cannot justify retaining a pruned frontier.
+
 For a frontier with duplicates removed, increasing cost implies strictly
 decreasing error. A candidate dominated by an existing point can be
 discarded, keeping the earlier witness on equality. Otherwise the points

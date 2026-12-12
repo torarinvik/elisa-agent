@@ -289,4 +289,30 @@ theorem firstWithin_spec (τ : Nat) (xs : List (Option3 Ty))
         · exact absurd feasible h
         · exact minimal y hy feasible
 
+omit [DecidableEq Ty] [SeqTypes Ty] in
+/-- A row may exclude arbitrary options with unknown bounds. If its
+ordered frontier is sound and covers the remaining options, its threshold
+answer is optimal over that whole row, even after dominated entries vanish. -/
+theorem riskRow_spec (τ : Nat) (allowed : Option3 Ty → Prop) (row : List (Option3 Ty))
+    (ordered : row.Pairwise (fun x y => x.2.1 ≤ y.2.1))
+    (sound : ∀ x ∈ row, allowed x)
+    (cover : ∀ y, allowed y → ∃ x ∈ row, Dom x y) :
+    match firstWithin τ row with
+    | none => ∀ y, allowed y → τ < y.2.2
+    | some x => allowed x ∧ x.2.2 ≤ τ ∧ ∀ y, allowed y → y.2.2 ≤ τ → x.2.1 ≤ y.2.1 := by
+  have scan := firstWithin_spec τ row ordered
+  cases h : firstWithin τ row with
+  | none =>
+    rw [h] at scan
+    intro y hy
+    obtain ⟨x, hx, _, he⟩ := cover y hy
+    exact lt_of_lt_of_le (scan x hx) he
+  | some x =>
+    rw [h] at scan
+    obtain ⟨hx, feasible, least⟩ := scan
+    refine ⟨sound x hx, feasible, ?_⟩
+    intro y hy bound
+    obtain ⟨z, hz, cost, risk⟩ := cover y hy
+    exact le_trans (least z hz (le_trans risk bound)) cost
+
 end NCA

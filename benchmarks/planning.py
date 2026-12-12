@@ -219,3 +219,43 @@ def competing() -> Callable[[], int]:
         return 1
 
     return run
+
+
+def changing_risk() -> Callable[[], int]:
+    """Replay packed, length-specific error bounds on a fixed cyclic library."""
+    return _changing_risk(pack=False)
+
+
+def mapped_risk() -> Callable[[], int]:
+    """Include conversion of per-request mappings into packed rate rows."""
+    return _changing_risk(pack=True)
+
+
+def _changing_risk(*, pack: bool) -> Callable[[], int]:
+    from nca.optimize import _reference_pareto, cheapest_within
+
+    modules = library()
+    planner = GroundPlanner(modules, ("t0",))
+    lengths = array("q", range(1, 17))
+    mappings = []
+    expected = array("d")
+    for length in lengths:
+        rates = {m.manifest.ref: (i + length) % 5 / 128 for i, m in enumerate(modules)}
+        mappings.append(rates)
+        reference = _reference_pareto(modules, ("t0",), "t24", length, rates, fuel=12)
+        chosen = cheapest_within(reference, .15)
+        expected.append(-1. if chosen is None else chosen.cost)
+
+    def prepare() -> array[float]:
+        return array("d", (row[m.manifest.ref] for row in mappings for m in planner.risk_modules))
+
+    rows = prepare()
+    batch = planner.risk_prices(lengths, "t24", rows, fuel=12, max_error=.15)
+
+    def run() -> int:
+        batch.refresh(lengths, prepare() if pack else rows)
+        if batch.prices() != expected:
+            raise RuntimeError("incorrect length-dependent risk prices")
+        return len(lengths)
+
+    return run

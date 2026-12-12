@@ -6,7 +6,7 @@ import sys
 from array import array
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from functools import partial
+from functools import cached_property, partial
 from itertools import islice
 from types import ModuleType
 from typing import TYPE_CHECKING
@@ -90,6 +90,7 @@ class GroundPlanner:
         self._extract = kernel.extract
         self._solve = kernel.solve
         self._pareto = kernel.pareto
+        self._schedule = array("q")
         self._scoped = kernel.scoped
         root = tuple(available)
         if any(not 0 <= i < len(root) for i in required):
@@ -160,6 +161,7 @@ class GroundPlanner:
                               self._joined.records, self._origins, order)
             self._solve = partial(kernel.ordered_solve, order)
             self._pareto = partial(kernel.ordered_pareto, order)
+            self._schedule = order
 
         if self._depth_limit is not None:
             # Other vertices may be discovered too late for a root-depth solve.
@@ -337,6 +339,39 @@ class GroundPlanner:
                      lengths, fuel, sys.version_info >= (3, 12), self._targets[goal], result)
         return result
 
+    @cached_property
+    def _risk_layout(self) -> tuple[tuple[Module, ...], array[int]]:
+        kernel = native.load("planning")
+        if kernel is None:
+            raise RuntimeError("risk pricing requires the native planning extension")
+        if self._joined is None:
+            modules = tuple(item.module for item in self._instances)
+            origins, records = self._declarations, array("q")
+        else:
+            modules = self._joined.modules
+            origins, records = self._joined.origins, self._joined.records
+        first: dict[int, int] = {}
+        identities = array("q", (first.setdefault(id(m), i) for i, m in enumerate(modules)))
+        columns = array("q", [0]) * len(self._outputs)
+        active = kernel.risk_columns(identities, origins, records, self._origins, columns)
+        return tuple(modules[i] for i in active), columns
+
+    @property
+    def risk_modules(self) -> tuple[Module, ...]:
+        """Distinct modules represented by rules, in rate-column order."""
+        return self._risk_layout[0]
+
+    def risk_prices(self, lengths: Sequence[int], goal: TypeId, rates: Sequence[float], *,
+                    fuel: int = 8, max_error: float = float("inf"),
+                    max_workspace_bytes: int = DEFAULT_FRONTIER_BYTES) -> RiskPrices:
+        """Price one row of module bounds per length, in risk_modules order.
+
+        Supply flat row-major rates. Use -1 for an unknown bound. The
+        workspace retains only the prices and is reusable via refresh.
+        """
+        self._check_depth(fuel)
+        return RiskPrices(self, lengths, goal, rates, fuel, max_error, max_workspace_bytes)
+
     def frontiers(self, lengths: Sequence[int], goal: TypeId,
                   errors: Mapping[str, float] | Callable[[Module], float | None], *,
                   fuel: int = 8, max_error: float = float("inf"),
@@ -406,12 +441,12 @@ class Plans:
         return library._materialize(records)[0][1], cost
 
 
-class Frontiers:
-    """Reusable native Pareto decisions for one goal and risk threshold."""
+class _FrontierBatch:
+    _search: Callable[..., object]
+    _roots_arg: tuple[array[int], ...]
 
     def __init__(self, planner: GroundPlanner, lengths: Sequence[int], goal: TypeId,
-                 errors: Mapping[str, float] | Callable[[Module], float | None],
-                 fuel: int, limit: float, budget: int) -> None:
+                 fuel: int, limit: float, budget: int, *, retain: bool) -> None:
         if fuel < 0 or not limit >= 0 or not 0 <= budget <= sys.maxsize:
             raise ValueError("invalid fuel, risk limit or workspace budget")
         self._library = planner
@@ -421,32 +456,15 @@ class Frontiers:
         self._kernel = native.load("planning")
         if self._kernel is None:
             raise RuntimeError("frontiers require the native planning extension")
-        self._errors = array("d")
-        by_module: dict[int, float] = {}
-        for index in range(planner._base_rules):
-            if planner._joined is not None:
-                module = planner._joined.module(index)
-            elif (origin := planner._declarations[index]) < 0:
-                self._errors.append(0.)
-                continue
-            else:
-                module = planner._instances[origin].module
-            if id(module) not in by_module:
-                if getattr(module, "assess", None) is not None:
-                    raise ValueError("native frontiers require additive slot errors")
-                rate = errors(module) if callable(errors) else errors.get(module.manifest.ref, 0.)
-                if rate is not None and not _nonnegative(rate):
-                    raise ValueError("expected finite nonnegative error rates")
-                by_module[id(module)] = -1. if rate is None else rate
-            self._errors.append(by_module[id(module)])
-        self._errors.extend(self._errors[i] for i in planner._origins)
-        self._roots = array("q", [0]) * len(lengths)
+        if any(getattr(m, "assess", None) is not None for m in planner.risk_modules):
+            raise ValueError("native frontiers require additive slot errors")
+        capacity = len(lengths) if retain else min(1, len(lengths))
         self._best = array("d", [0.]) * len(lengths)
         # Five 8-byte columns and two child indices per reserved node on
         # average. The edge pool is shared by rules of arbitrary arity.
         self._maximum = budget // 56
-        self._reserve(min(self._maximum, len(lengths) * planner._width * fuel))
-        self.refresh(lengths)
+        self._reserve(min(self._maximum, capacity * planner._width * fuel))
+        self._valid = False
 
     def _reserve(self, nodes: int) -> None:
         self._costs = array("d", [0.]) * nodes
@@ -456,19 +474,18 @@ class Frontiers:
         self._starts = array("q", [0]) * nodes
         self._children = array("q", [0]) * (2 * nodes)
 
-    def refresh(self, lengths: Sequence[int]) -> None:
-        """Replace the batch. Grow the decision buffers on demand within budget."""
+    def _run(self, lengths: Sequence[int], rates: Sequence[float]) -> None:
         self._valid = False
         p = self._library
         kernel = self._kernel
         assert kernel is not None
         while True:
             try:
-                p._pareto(p._given, p._outputs, p._splits, p._ends, p._inputs, p._prices,
-                          p._fixed, p._rates, self._errors, lengths, self._fuel,
-                          sys.version_info >= (3, 12), self._goal, self._limit, self._roots,
-                          self._best, self._costs, self._risks, self._links, self._rules,
-                          self._starts, self._children)
+                self._search(p._given, p._outputs, p._splits, p._ends, p._inputs, p._prices,
+                             p._fixed, p._rates, rates, lengths, self._fuel,
+                             sys.version_info >= (3, 12), self._goal, self._limit, *self._roots_arg,
+                             self._best, self._costs, self._risks, self._links, self._rules,
+                             self._starts, self._children)
             except kernel.PlanningError as error:
                 if error.code != 4:
                     raise
@@ -484,6 +501,49 @@ class Frontiers:
         if not self._valid:
             raise RuntimeError("invalid frontier batch")
         return memoryview(self._best).toreadonly()
+
+class RiskPrices(_FrontierBatch):
+    """Reusable batch of risk-constrained prices with changing error rates."""
+
+    def __init__(self, planner: GroundPlanner, lengths: Sequence[int], goal: TypeId,
+                 rates: Sequence[float], fuel: int, limit: float, budget: int) -> None:
+        super().__init__(planner, lengths, goal, fuel, limit, budget, retain=False)
+        modules, columns = planner._risk_layout
+        assert self._kernel is not None
+        self._search = partial(self._kernel.risk_prices, columns, len(modules), planner._schedule)
+        self._roots_arg = ()
+        self.refresh(lengths, rates)
+
+    def refresh(self, lengths: Sequence[int], rates: Sequence[float]) -> None:
+        """Replace prices for the same batch size, invalidating them on failure."""
+        self._run(lengths, rates)
+
+
+class Frontiers(_FrontierBatch):
+    """Reusable native Pareto decisions for one goal and risk threshold."""
+
+    def __init__(self, planner: GroundPlanner, lengths: Sequence[int], goal: TypeId,
+                 errors: Mapping[str, float] | Callable[[Module], float | None],
+                 fuel: int, limit: float, budget: int) -> None:
+        super().__init__(planner, lengths, goal, fuel, limit, budget, retain=True)
+        modules, columns = planner._risk_layout
+        bounds = array("d")
+        for module in modules:
+            rate = errors(module) if callable(errors) else errors.get(module.manifest.ref, 0.)
+            if rate is not None and not _nonnegative(rate):
+                raise ValueError("expected finite nonnegative error rates")
+            bounds.append(-1. if rate is None else rate)
+        self._errors = array("d", [0.]) * len(columns)
+        assert self._kernel is not None
+        self._kernel.risk_project(columns, bounds, self._errors)
+        self._search = planner._pareto
+        self._roots = array("q", [0]) * len(lengths)
+        self._roots_arg = (self._roots,)
+        self.refresh(lengths)
+
+    def refresh(self, lengths: Sequence[int]) -> None:
+        """Replace the batch. Grow the decision buffers on demand within budget."""
+        self._run(lengths, self._errors)
 
     def result(self, query: int) -> list[Option]:
         """Materialize every non-dominated choice, including those above the limit."""

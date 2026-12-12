@@ -523,8 +523,32 @@ frontiers.refresh(array("q", [2, 4, 16]))
 Rates must be finite, nonnegative and valid for every queried length.
 Mappings default missing entries to zero. A rate function is evaluated
 once per module during preparation and may return `None` to exclude it.
-Prepare separate batches if rates depend on length. Custom `assess` functions and contracts requiring pattern search
-use Python and trigger a warning when native mode is enabled. Expected call counts price both objectives.
+When rates vary by request, use `risk_prices` to select a feasible price
+for each length. For example, given one mapping per request in `bounds`:
+
+```python
+rows = array("d", (row.get(m.manifest.ref, -1.) for row in bounds
+                   for m in planner.risk_modules))
+batch = planner.risk_prices(lengths, goal, rows, fuel=12, max_error=0.05)
+prices = batch.prices()  # read-only, borrowed until the next refresh
+batch.refresh(next_lengths, next_rows)  # same number of requests
+```
+
+Each row has one column per distinct active module object in first-rule
+order. Use −1 to exclude a module whose rate is unknown. All other entries
+must be finite and nonnegative. This example excludes missing bounds.
+`Pareto::columns` assigns the same column across bindings, contexts and
+required-position variants. Structural maps have zero direct error.
+`Pareto::project` expands a single snapshot for tree queries.
+`Pareto::profiled` reads each row directly and reuses the decision buffers
+between requests. Its workspace limit covers one query at a time. It
+retains prices only. Failed refreshes invalidate the batch until a
+successful refresh. Rebuild planning with Stage1 supporting indexed view
+iteration (Elisa-compiler a550b6b25 or later).
+
+Custom `assess` functions and unsupported pattern searches use Python
+through `plan_pareto` and trigger a warning when native mode is enabled.
+The native batch APIs reject custom assessments. Expected call counts price both objectives.
 Only justified upper bounds on calls and rates give worst-case guarantees.
 
 [Pareto::solve](src/nca/native/pareto.elisa.inc) takes the ground tables
@@ -534,7 +558,9 @@ Each frontier links nodes by increasing cost. An insertion skips dominated
 points, keeps the first witness on equality and unlinks points it dominates.
 Rule −(vertex + 1) marks a given. Each other node records the start of
 its child indices in port order. The first feasible node supplies the
-price. §13.12 proves the abstract threshold scan assuming order. Tests
+price. In §13.12, [`riskRow_spec`](lean/NCA/Planning/Pareto.lean) lifts the
+threshold result to all eligible options under ordering, soundness and
+coverage assumptions for each row. Tests
 check the concrete links, floating-point charges and reconstructed trees.
 
 The number of combinations may be exponential. The decision buffers
@@ -580,6 +606,11 @@ Use `planning:constrained` to require all three input positions and
 `planning:prices` for the same requests without decision storage.
 For risk-constrained selection run
 `python benchmarks/episode_cpu.py planning:pareto --kernel planning --entry pareto`.
+For length-dependent bounds, use `planning:changing_risk --kernel planning
+--entry risk_prices` for packed input or `planning:mapped_risk --kernel
+planning --entry risk_prices` to include packing Python mappings on every
+batch. Both compare all returned prices with independent reference answers.
+The mapping workload currently exceeds the allowance.
 Use `planning:single --kernel planning --entry populate --entry solve --entry extract`
 to include repeated registration and Python tree
 construction. This path currently exceeds the CPU budget.
