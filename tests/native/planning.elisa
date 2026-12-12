@@ -310,7 +310,7 @@ def shallow_search() -> i32 can[Memory.Allocate, Abort.Panic]:
         error failure:
             72
 
-def main() -> i32 can[Memory.Allocate, Abort.Panic]:
+def minimum_cost() -> i32 can[Memory.Allocate, Abort.Panic]:
     costs: mutable f64[6] = []
     choices: mutable i64[18] = []
     queries: i64 =
@@ -333,33 +333,25 @@ def main() -> i32 can[Memory.Allocate, Abort.Panic]:
     elif choices[5] != 2 or choices[8] != 1 or choices[17] != 2:
         3
     else:
-        binding: i32 =
-            result: i32 =
-                risk: i32 =
-                    status: i32 =
-                        first: i32 =
-                            extraction: i32 =
-                                forward: i32 = forward_search()
-                                witness() if forward == 0 else forward
-                            competing() if extraction == 0 else extraction
-                        constrained() if first == 0 else first
-                    tradeoffs() if status == 0 else status
-                specialization() if risk == 0 else risk
-            joined() if result == 0 else result
-        if binding != 0:
-            binding
-        else:
-            control: i32 =
-                charge: i32 =
-                    shallow: i32 =
-                        stable: i32 =
-                            positions: i32 =
-                                batch: i32 =
-                                    ordered: i32 = ordered_search()
-                                    batch_search() if ordered == 0 else ordered
-                                position_search() if batch == 0 else batch
-                            stable_search() if positions == 0 else positions
-                        shallow_search() if stable == 0 else stable
-                    route_charges() if shallow == 0 else shallow
-                scoped_template() if charge == 0 else charge
-            changing_inputs() if control == 0 else control
+        0
+
+def and_then(status: i32, check: fn() -> i32 can[Memory.Allocate, Abort.Panic]) -> i32 can[Memory.Allocate, Abort.Panic]:
+    check() if status == 0 else status
+
+def main() -> i32 can[Memory.Allocate, Abort.Panic]:
+    (minimum_cost()
+        .and_then(forward_search)
+        .and_then(witness)
+        .and_then(competing)
+        .and_then(constrained)
+        .and_then(tradeoffs)
+        .and_then(specialization)
+        .and_then(joined)
+        .and_then(ordered_search)
+        .and_then(batch_search)
+        .and_then(position_search)
+        .and_then(stable_search)
+        .and_then(shallow_search)
+        .and_then(route_charges)
+        .and_then(scoped_template)
+        .and_then(changing_inputs))

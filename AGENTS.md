@@ -128,6 +128,9 @@ These rules apply to all Elisa source in this repository.
 - When every branch updates the same binding, write one assignment with an
   `if` expression on the right. Each branch yields its value or threads
   the binding through its final call. Apply this to `elif` branches too.
+- Chain checks that stop at the first nonzero status using uniform call
+  syntax, as in `first().and_then(second).and_then(third)`. Pass each
+  subsequent check by name so it runs only after the preceding checks pass.
 - Use an implicit return for the last expression in a function.
 
 ### Data and types
