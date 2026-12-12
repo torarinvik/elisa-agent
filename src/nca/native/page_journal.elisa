@@ -1,0 +1,11 @@
+include "./page_journal.elisa.inc"
+
+def write(path: cstr, frames: darray[JournalFrame]) -> i64 error[PageJournalError] can[Abort.Panic, Memory.Allocate]:
+    try PageJournal::write(path, frames)
+
+def write_encoded(path: cstr, names: darray[sview], frames: view[i64], groups: view[i64], pages: view[i64], payload: view[u8]) -> i64 error[PageJournalError] can[Abort.Panic, Memory.Allocate]:
+    try PageJournal::write_encoded(path, &names, frames, groups, pages, payload)
+
+export pymodule page_journal:
+    fn write
+    fn write_encoded

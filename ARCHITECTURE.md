@@ -1127,6 +1127,13 @@ six byte budgets against explicit eviction simulations.
 Python `Access` objects on each call. The packed trace passes the CPU gate.
 The per-call labeled conversion exceeds the allowance.
 
+`page_journal:encoded --kernel page_journal --entry write_encoded`
+advances three durable channels with a fixed retention window in batches of
+256 clock steps. `page_journal:labeled --kernel page_journal --entry write`
+also converts Python frames at each call. SQLite CPU time is inside the
+native call. The packed control passes the CPU gate and the labeled
+control exceeds the allowance.
+
 The gate checks the crossing count and fails if **any** sample spends more than
 1% outside the call. This conservative residual includes Python, binding
 conversions and instrumentation. Use a dedicated process with synchronous
@@ -1798,6 +1805,7 @@ strict floating-point compilation for conservative numeric bounds.
 | `prototypes.elisa` | `learning.projections`: certified nearest-prototype selection |
 | `records.elisa` | `learning.features`, `learning.categorical`: record lookup and empirical category scores |
 | `residency.elisa` | `memory.ResidencyReplay`: one-pass miss counts across byte budgets |
+| `page_journal.elisa` | `memory.PageJournal`: atomic durable frames through the system SQLite library |
 | `adaptive.elisa` | `planner.horizon.AdaptivePlanner`: horizon selection, contingent search, audits and closed-loop simulation |
 | `horizon.elisa` | `planner.horizon.HorizonBatch`: persistent depth selection and audit updates |
 | `branching.elisa` | `planner.branching.ContingentModel`: finite contingent decisions and policy trees |
@@ -1805,6 +1813,13 @@ strict floating-point compilation for conservative numeric bounds.
 | `causal.elisa` | `evidence.causes.CausalBatch`: finite observational, interventional and counterfactual inference |
 | `planning.elisa` | `optimize.plan_min`, `planner.ground`: depth-bounded minimum costs and decisions |
 | `assignment.elisa` | `planner.terms`: stable position-assignment ordering for bounded cached tables |
+
+The page journal requires the system SQLite library at build time. A host
+provisions a version 4 store, then submits one or more frames through
+`PageJournal.write` or `write_encoded`. The native writer opens one
+connection per batch. The current `WorkingMemory` API still uses its
+Python `Store.write` path. Within one CPython interpreter, serialize writers
+around the journal call because the generated binding retains the GIL.
 
 Numerical bounds rely on compiler, ABI and IEEE behavior stated in the relevant
 chapters and source docstrings. Differential tests provide implementation
@@ -1884,6 +1899,7 @@ with the commands above.
 | §83 which experts to ask | `NCA.unfitting_changes_nothing`, `NCA.installing_keeps_order`, `NCA.shortlist_gains_only_newest`, `NCA.shortlisted_if_few_score_more`, `NCA.some_confirms_iff`, `NCA.only_confirmer_found`, `NCA.mistakes_bounded` | `choosing.py`; `tests/runtime/test_choosing.py` checks over random keys with many ties that installing an expert moves the others one place at most and that a shortlist gains only the new one, that every order finds the only expert that confirms at a cost of its place in the order, and that an expert which always confirms is passed over once it has failed. Lean's order inserts by score; the code sorts stably. 83.4 and 83.5 have no implementation. The learned description is external (`nca-recogniser`) and meets the assumptions of 83.6 only as far as it is measured to. |
 | §84 routers that call routers | `NCA.asked_before_is_likelier`, `NCA.asked_over_levels`, `NCA.likelier_for_its_cost_first` | `choosing.py` (`Router`, `Choice`, `Chain`); `tests/runtime/test_choosing.py` checks the level bound on uniform-depth trees and a counterexample to using only target depth on uneven trees. It also checks that a wrong branch is left when something else is likelier, that routers leading to one another ask nothing twice, and that the likelier for its cost comes first. Lean's search is over a list of what waits; the code keeps a heap of branches. The stopping rule of 84.5 has no implementation: the thinking loop's budget ends a search. |
 | §64.10 one address wherever an entry lies | `NCA.Paged.read_after_moving_out`, `NCA.Paged.read_after_fetching`, `NCA.Paged.read_after_paging`, `NCA.Paged.moved_out_differs_from_forgotten`, `NCA.Paged.read_after_write` (`Execution/Paged.lean`) | `memory/working.py`, `memory/store.py`; `tests/memory/test_paging.py` compares a paged channel with one held in RAM over random reads, pins and releases at every retention limit and four resident budgets, and checks the budget, reopening, keys, the shared byte limit and the access log. Lean's store is a map; SQLite's faithfulness and crash recovery are assumed. |
+| §64.10 durable journal accounting | `NCA.chargePageFrame_spec`, `NCA.chargePageJournal_safe` (`Execution/Paged.lean`) | `PageJournal::write` opens an existing version 4 file and commits expiry, page writes, the shared balance and clock under one SQLite writer transaction. `tests/memory/test_page_journal.py` compares database state against the Python store and checks rollback on a late rejection. Lean covers the abstract charge and clock model. SQLite provides concurrency and durability. |
 | §85 what to keep resident | `NCA.first_miss_without`, `NCA.later_used_misses_later` (`Memory/Keeping.lean`) | `memory/keeping.py`; `tests/memory/test_keeping.py` checks that no rule changes a read, that the fixed rule is least recently used, that a guarded rule is followed only where it misses less, groups, and the lessons of a log. Fitted rules live in packages. |
 | §86 when to change and when to add | `NCA.permission_le_need`, `NCA.need_after`, `NCA.need_passes`, `NCA.permission_stays_below` (`Reliability/Need.lean`) | `retention/plasticity.py`, `retention/reasons.py`; `tests/retention/test_plasticity.py`, `tests/retention/test_reasons.py` and `test_an_expert_installed_is_given_its_place`. Making an expert, judging what is familiar and trying other experts are the host's. |
 | §87 what to explore and practise | `NCA.shown_never_lowers`, `NCA.given_up_bounded`, `NCA.allowance_recovers`, `NCA.returns_few`, `NCA.refuted_stays`, `NCA.out_of_turn_costs` (`Reliability/Exploring.lean`) | `exploring/`: `Weighing` orders offers by one worth within a risk limit, `Exploring` pays gaps from an allowance and trusts signals by what they found, `Practice` follows progress and returns to what was set aside, `Hypotheses` keeps what was shown apart from what was proposed in a store channel, `Wondering` is a concept that answers from them or has the kernel make a test; `choosing.Chooser(exploring=)` asks one expert out of its turn within the allowance and credits it in `judge`; `tests/exploring/test_exploring.py`, and the two out-of-turn tests in `tests/runtime/test_choosing.py`. The estimates of usefulness, knowledge, cost and risk, the signals, the scores and the maker of hypotheses are the host's. |

@@ -60,9 +60,16 @@ def build(compiler: Path, sources: list[Path]) -> None:
     environment = dict(os.environ, PYTHON_BIN=sys.executable)
     for source in sources:
         out = source.with_suffix(suffix)
-        subprocess.run([str(compiler), "-Wnever-leak=strict", "-fstrict-fp",
+        subprocess.run([str(compiler), *link_flags(source), "-Wnever-leak=strict", "-fstrict-fp",
                         "-emit", "pymodule-so", "-o", str(out), str(source)],
                        check=True, env=environment)
+
+
+def link_flags(source: Path) -> tuple[str, ...]:
+    """Platform library dependencies of core kernels."""
+    if source.resolve() == Path(__file__).with_name("page_journal.elisa").resolve():
+        return ("-l", "sqlite3")
+    return ()
 
 
 def build_expert(compiler: Path, source: Path, runtime: Path, output: Path) -> None:

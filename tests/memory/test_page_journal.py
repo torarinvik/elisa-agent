@@ -1,0 +1,192 @@
+"""The native page journal and Python store share a durable format and accounting."""
+
+import sqlite3
+import subprocess
+import sys
+from array import array
+from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from random import Random
+
+import pytest
+
+from nca import native
+from nca.effects import effect_scope, expert_scope
+from nca.memory import MemoryFull, MemoryRecord, PageFrame, PageJournal, Store
+
+
+@pytest.fixture
+def journal_path(tmp_path: Path) -> Iterator[tuple[Path, Store]]:
+    if native.load("page_journal") is None:
+        pytest.skip("native page journal unavailable or disabled")
+    path = tmp_path / "journal.sqlite"
+    store = Store(path, capacity_bytes=256)
+    try:
+        yield path, store
+    finally:
+        store.close()
+
+
+def snapshot(path: Path) -> tuple[list[tuple], ...]:
+    db = sqlite3.connect(path)
+    try:
+        return tuple(db.execute(query).fetchall() for query in (
+            "SELECT * FROM store_meta", "SELECT * FROM channels ORDER BY name",
+            "SELECT * FROM entries ORDER BY channel,address", "SELECT * FROM parents ORDER BY channel,parent,child"
+        ))
+    finally:
+        db.close()
+
+
+def test_journal_matches_store_with_pins_expiry_keys_and_empty_values(
+        journal_path: tuple[Path, Store], tmp_path: Path) -> None:
+    path, store = journal_path
+    reference_path = tmp_path / "reference.sqlite"
+    reference = Store(reference_path, capacity_bytes=256)
+    try:
+        for db in (store, reference):
+            db.write([("pages", 0, b"pinned", b"k")], 0)
+            db.pin("pages", 0, True)
+        rng = Random(72)
+        frames = []
+        for step in range(1, 32):
+            writes = [(name, step, rng.randbytes(rng.randrange(5)), key)
+                      for name, key in (("pages", b""), ("å\x00", None), ("", b"\x00"))]
+            if step % 3 == 0:
+                # Retention discards this before checking for duplicate addresses.
+                writes.append(("pages", step - 8, b"expired", None))
+            frames.append(PageFrame(step, writes, {name: step - 4 for name, _, _, _ in writes}))
+        for frame in frames:
+            reference.write(frame.rows, frame.clock, expire=frame.expire)
+        assert PageJournal(path).write(frames) == reference.clock()
+        assert snapshot(path) == snapshot(reference_path)
+        assert store.pinned("pages", 0) and store.newest("pages", b"") == 31
+        assert store.read("å\x00", 0, 23) == []
+        reopened = Store(path, capacity_bytes=256)
+        try:
+            assert reopened.clock() == 31 and reopened.usage() == reference.usage()
+        finally:
+            reopened.close()
+    finally:
+        reference.close()
+
+
+def test_late_failure_rolls_back_earlier_inserts_and_expiry(journal_path: tuple[Path, Store]) -> None:
+    path, store = journal_path
+    store.write([("pages", 1, b"first", None)], 1)
+    initial = snapshot(path)
+    journal = PageJournal(path)
+    first = PageFrame(2, [("pages", 2, b"next", b"k")], {"pages": 2})
+    with pytest.raises(MemoryFull):
+        journal.write([first, PageFrame(3, [("pages", 3, b"x" * 256, b"k")])])
+    with pytest.raises(sqlite3.IntegrityError):
+        journal.write([first, PageFrame(3, [("pages", 2, b"duplicate", None)])])
+    with pytest.raises(ValueError, match="rewind"):
+        journal.write([first, PageFrame(1)])
+    assert snapshot(path) == initial
+    assert journal.write([first]) == 2
+    assert store.read("pages", 0, 2) == [(2, b"next")]
+
+
+def test_journal_respects_record_channel_ownership_and_shared_capacity(journal_path: tuple[Path, Store]) -> None:
+    path, store = journal_path
+    records = store.records(channel="records", read_effect="read", write_effect="write")
+    with effect_scope(frozenset({"read", "write"})), expert_scope(frozenset({"read", "write"})):
+        record = MemoryRecord("observation", b"held", "host", 0.)
+        ref = records.append(record)
+        initial = snapshot(path)
+        journal = PageJournal(path)
+        with pytest.raises(ValueError, match="another kind"):
+            journal.write([PageFrame(1, [("records", 8, b"wrong", None)], {"records": 8})])
+        with pytest.raises(MemoryFull):
+            journal.write([PageFrame(1, [("pages", 1, b"x" * 256, None)])])
+        assert journal.write([PageFrame(1, expire={"records": 100})]) == 1
+        assert snapshot(path)[1:] == initial[1:]
+        assert records.get(ref) == record
+
+
+def test_encoded_journal_preserves_empty_keys_and_checks_all_spans(journal_path: tuple[Path, Store]) -> None:
+    path, store = journal_path
+    journal = PageJournal(path)
+    frames = array("q", [1, 1, 2, 2])
+    groups = array("q", [0, 0, 0, 1, 0, 1, 1, 3])
+    pages = array("q", [0, 2, -1, 1, 2, 2, 2, 3, -1])
+    assert journal.write_encoded(("a",), frames, groups, pages, b"abx") == 2
+    assert store.read("a", 0, 2) == [(1, b""), (2, b"x")]
+    assert store.newest("a", b"") == 1
+    initial = snapshot(path)
+    for bad_frames, bad_groups, bad_pages in (
+        ([2], groups, pages), ([2, -1, 2, 2], groups, pages),
+        (frames, [0, 0, 0, 1, 1, 1, 1, 3], pages),
+        (frames, groups, [0, 2, -1, 1, 0, 2, 2, 3, -1]),
+        (frames, groups, [0, 2, -1, 1, 2, 2, 2, 4, -1]),
+        (frames, groups, [0, 2, -1, 1, 2, 2, 2, 3, -2]),
+    ):
+        with pytest.raises(ValueError, match="invalid"):
+            journal.write_encoded(("a",), array("q", bad_frames), array("q", bad_groups),
+                                  array("q", bad_pages), b"abx")
+        assert snapshot(path) == initial
+    with pytest.raises(ValueError, match="invalid"):
+        journal.write_encoded(("a", "a"), array("q", [2, 2]), array("q", [0, 1, 2, 0, 1, 0, 0, 0]),
+                              array("q"), b"")
+    assert snapshot(path) == initial
+
+
+def test_journal_requires_an_existing_compatible_store(journal_path: tuple[Path, Store]) -> None:
+    path, _ = journal_path
+    absent = path.with_name("absent.sqlite")
+    with pytest.raises(sqlite3.OperationalError):
+        PageJournal(absent).write([])
+    assert not absent.exists()
+    db = sqlite3.connect(path)
+    try:
+        with db:
+            db.execute("UPDATE store_meta SET version=3")
+        initial = snapshot(path)
+        with pytest.raises(ValueError, match="version 4"):
+            PageJournal(path).write([PageFrame(1, [("data", 1, b"x", None)])])
+        assert snapshot(path) == initial
+    finally:
+        db.close()
+
+
+def test_journal_accepts_paths_with_uri_delimiters(journal_path: tuple[Path, Store]) -> None:
+    path = journal_path[0].with_name("notes%section#one.sqlite")
+    store = Store(path, capacity_bytes=8)
+    try:
+        assert PageJournal(path).write([PageFrame(1, [("", 1, b"x", None)])]) == 1
+        assert store.read("", 1) == [(1, b"x")]
+    finally:
+        store.close()
+
+
+def test_native_and_python_processes_serialize_shared_admission(journal_path: tuple[Path, Store]) -> None:
+    path, store = journal_path
+    writer = """
+from pathlib import Path
+from sys import argv
+from nca.memory import MemoryFull, PageFrame, PageJournal
+
+try:
+    PageJournal(Path(argv[1])).write([PageFrame(0, [("native", 0, b"x" * 160, None)])])
+except MemoryFull:
+    raise SystemExit(1)
+"""
+
+    def write_native() -> bool:
+        result = subprocess.run([sys.executable, "-c", writer, str(path)], capture_output=True, timeout=8)
+        assert result.returncode in (0, 1) and not result.stderr, result.stderr
+        return result.returncode == 0
+
+    with ThreadPoolExecutor(1) as workers:
+        native_write = workers.submit(write_native)
+        python_written = True
+        try:
+            store.write([("python", 0, b"y" * 160, None)], 0)
+        except MemoryFull:
+            python_written = False
+        assert native_write.result() != python_written
+    assert store.usage() == (160, 256)
+    _, channels, entries, _ = snapshot(path)
+    assert len(channels) == len(entries) == 1

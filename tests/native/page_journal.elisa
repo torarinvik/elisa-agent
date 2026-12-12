@@ -1,0 +1,13 @@
+include "../../src/nca/native/page_journal.elisa.inc"
+
+def main() -> i32 can[Abort.Panic, Memory.Allocate]:
+    encoded: u8[3] = [0, 255, 42]
+    frames: darray[JournalFrame] =
+        page: JournalPage = JournalPage{address: 1, encoded: encoded[0:3], keyed: true, key: encoded[0:0]}
+        changes: JournalChannel = JournalChannel{name: "events", expires: true, cutoff: 1, pages: [page]}
+        [JournalFrame{clock: 1, channels: [changes]}]
+    catch PageJournal::write("./journal.sqlite", frames):
+        clock:
+            0 if clock == 1 else 1
+        error failure:
+            2

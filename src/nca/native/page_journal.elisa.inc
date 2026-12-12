@@ -1,0 +1,278 @@
+include "std:collections.elisa"
+
+extern JournalDatabase
+extern JournalStatement
+extern sqlite3_open_v2(path: cstr, slot: mutable JournalDatabase?&, flags: i32, vfs: u8&?) -> i32
+extern sqlite3_close(database: JournalDatabase) -> i32
+extern sqlite3_busy_timeout(database: JournalDatabase, milliseconds: i32) -> i32
+extern sqlite3_exec(database: JournalDatabase, sql: cstr, callback: void&?, context: void&?, message: void&?) -> i32
+extern sqlite3_prepare_v2(database: JournalDatabase, sql: cstr, length: i32, slot: mutable JournalStatement?&, remainder: void&?) -> i32
+extern sqlite3_step(statement: JournalStatement) -> i32
+extern sqlite3_reset(statement: JournalStatement) -> i32
+extern sqlite3_finalize(statement: JournalStatement) -> i32
+extern sqlite3_column_int64(statement: JournalStatement, column: i32) -> i64
+extern sqlite3_bind_int64(statement: JournalStatement, parameter: i32, value: i64) -> i32
+extern sqlite3_bind_text64(statement: JournalStatement, parameter: i32, data: u8&, length: u64, destroy: isize, encoding: u8) -> i32
+extern sqlite3_bind_blob64(statement: JournalStatement, parameter: i32, data: u8&, length: u64, destroy: isize) -> i32
+extern sqlite3_bind_zeroblob64(statement: JournalStatement, parameter: i32, length: u64) -> i32
+extern sqlite3_bind_null(statement: JournalStatement, parameter: i32) -> i32
+extern sqlite3_changes(database: JournalDatabase) -> i32
+extern sqlite3_get_autocommit(database: JournalDatabase) -> i32
+
+error PageJournalError:
+    Database(code: i32)
+    IncompatibleStore
+    InvalidFrame
+    Rewind
+    Capacity
+    ChannelKind
+    InconsistentCharge
+
+struct JournalPage:
+    address: i64
+    encoded: view[u8]
+    keyed: bool
+    key: view[u8]
+
+struct JournalChannel:
+    name: sview
+    expires: bool
+    cutoff: i64
+    pages: darray[JournalPage]
+
+struct JournalFrame:
+    clock: i64
+    channels: darray[JournalChannel]
+
+module PageJournal:
+    private:
+        const SqliteOk: i32 = 0
+        const SqliteRow: i32 = 100
+        const SqliteDone: i32 = 101
+        const SqliteReadWrite: i32 = 2
+        const SqliteOpenUri: i32 = 64
+        const SqliteTransient: isize = -1
+        const SqliteUtf8: u8 = 1
+
+        struct Balance:
+            bytes: i64
+            entries: i64
+
+        struct Snapshot:
+            clock: i64
+            used: i64
+            capacity: i64
+
+        struct Statements:
+            expired: JournalStatement
+            delete_pages: JournalStatement
+            claim: JournalStatement
+            count: JournalStatement
+            insert_page: JournalStatement
+
+        def checked(status: i32) -> void error[PageJournalError]:
+            raise PageJournalError.Database(status) if status != SqliteOk
+
+        def command(database: JournalDatabase, sql: cstr) -> void error[PageJournalError]:
+            try checked(sqlite3_exec(database, sql, null, null, null))
+
+        def prepare(database: JournalDatabase, sql: cstr) -> JournalStatement error[PageJournalError]:
+            slot: mutable JournalStatement? = null
+            try checked(sqlite3_prepare_v2(database, sql, -1, &slot, null))
+            get slot else raise PageJournalError.IncompatibleStore
+
+        def done(statement: JournalStatement) -> void error[PageJournalError]:
+            status: i32 = sqlite3_step(statement)
+            _ = sqlite3_reset(statement)
+            raise PageJournalError.Database(status) if status != SqliteDone
+
+        def row(statement: JournalStatement) -> void error[PageJournalError]:
+            status: i32 = sqlite3_step(statement)
+            raise PageJournalError.IncompatibleStore if status == SqliteDone
+            raise PageJournalError.Database(status) if status != SqliteRow
+
+        def bind_name(statement: JournalStatement, name: sview) -> void error[PageJournalError]:
+            try checked(sqlite3_bind_text64(statement, 1, name.data, name.len.u64(), SqliteTransient, SqliteUtf8))
+
+        def bind_bytes(statement: JournalStatement, parameter: i32, bytes: view[u8]) -> void error[PageJournalError] can[Abort.Panic]:
+            status: i32 =
+                if bytes.len == 0:
+                    sqlite3_bind_zeroblob64(statement, parameter, 0)
+                else:
+                    sqlite3_bind_blob64(statement, parameter, &bytes[0], bytes.len.u64(), SqliteTransient)
+            try checked(status)
+
+        def snapshot(database: JournalDatabase) -> Snapshot error[PageJournalError]:
+            read: JournalStatement = try prepare(database, "SELECT clock, used, capacity FROM store_meta WHERE id=1 AND version=4 AND typeof(clock)='integer' AND typeof(used)='integer' AND typeof(capacity)='integer' AND clock>=0 AND used>=0 AND used<=capacity")
+            defer function:
+                _ = sqlite3_finalize(read)
+            try row(read)
+            Snapshot{clock: sqlite3_column_int64(read, 0), used: sqlite3_column_int64(read, 1), capacity: sqlite3_column_int64(read, 2)}
+
+        def count(statement: JournalStatement, name: sview, bytes: i64, entries: i64, position: i64) -> void error[PageJournalError]:
+            try bind_name(statement, name)
+            try checked(sqlite3_bind_int64(statement, 2, bytes))
+            try checked(sqlite3_bind_int64(statement, 3, entries))
+            try checked(sqlite3_bind_int64(statement, 4, position))
+            try done(statement)
+
+        def forget(database: JournalDatabase, statements: Statements, name: sview, cutoff: i64, used: i64) -> i64 error[PageJournalError]:
+            freed: Balance =
+                query: JournalStatement = statements.expired
+                defer block:
+                    _ = sqlite3_reset(query)
+                try bind_name(query, name)
+                try checked(sqlite3_bind_int64(query, 2, cutoff))
+                try row(query)
+                Balance{bytes: sqlite3_column_int64(query, 0), entries: sqlite3_column_int64(query, 1)}
+            return used if freed.entries == 0
+            raise PageJournalError.InconsistentCharge if freed.bytes < 0 or freed.bytes > used
+            try bind_name(statements.delete_pages, name)
+            try checked(sqlite3_bind_int64(statements.delete_pages, 2, cutoff))
+            try done(statements.delete_pages)
+            try count(statements.count, name, -freed.bytes, -freed.entries, 0)
+            raise PageJournalError.InconsistentCharge if sqlite3_changes(database) != 1
+            used - freed.bytes
+
+        def insert(statement: JournalStatement, name: sview, page: JournalPage) -> void error[PageJournalError] can[Abort.Panic]:
+            try bind_name(statement, name)
+            try checked(sqlite3_bind_int64(statement, 2, page.address))
+            try bind_bytes(statement, 3, page.encoded)
+            if page.keyed:
+                try bind_bytes(statement, 4, page.key)
+            else:
+                try checked(sqlite3_bind_null(statement, 4))
+            try done(statement)
+
+        def admit(database: JournalDatabase, statements: Statements, channel: JournalChannel, room: i64) -> i64 error[PageJournalError] can[Abort.Panic]:
+            return 0 if channel.pages.count == 0
+            try bind_name(statements.claim, channel.name)
+            try done(statements.claim)
+            raise PageJournalError.ChannelKind if sqlite3_changes(database) != 1
+            charged, entries, position =
+                for page in channel.pages |charged: mutable i64 = 0, entries: mutable i64 = 0, position: mutable i64 = channel.pages[0].address| -> (charged, entries, position):
+                    if not channel.expires or page.address >= channel.cutoff:
+                        charged <- |entries, position|
+                            key_size: i64 = page.key.len.i64() if page.keyed else 0
+                            raise PageJournalError.Capacity if page.encoded.len.i64() > room - charged or key_size > room - charged - page.encoded.len.i64()
+                            try insert(statements.insert_page, channel.name, page)
+                            entries += 1
+                            position <- page.address if page.address > position
+                            charged + page.encoded.len.i64() + key_size
+            try count(statements.count, channel.name, charged, entries, position)
+            raise PageJournalError.InconsistentCharge if sqlite3_changes(database) != 1
+            charged
+
+        def advance(database: JournalDatabase, statements: Statements, frame: JournalFrame, current: Snapshot) -> Snapshot error[PageJournalError] can[Abort.Panic, Memory.Allocate]:
+            raise PageJournalError.Rewind if frame.clock < current.clock
+            used: i64 =
+                expired: i64 =
+                    for channel in frame.channels |used: mutable i64 = current.used, names: mutable set[sview] = {}| -> used:
+                        raise PageJournalError.InvalidFrame if channel.name in names
+                        names <- names.add(channel.name)
+                        used <- try forget(database, statements, channel.name, channel.cutoff, used) if channel.expires
+                for channel in frame.channels |used: mutable i64 = expired| -> used:
+                    used += try admit(database, statements, channel, current.capacity - used)
+            Snapshot{clock: frame.clock, used: used, capacity: current.capacity}
+
+        def apply_frames(database: JournalDatabase, frames: darray[JournalFrame], initial: Snapshot) -> i64 error[PageJournalError] can[Abort.Panic, Memory.Allocate]:
+            final: Snapshot =
+                expired: JournalStatement = try prepare(database, "SELECT COALESCE(SUM(LENGTH(encoded) + COALESCE(LENGTH(key), 0)), 0), COUNT(*) FROM entries WHERE channel=?1 AND address<?2 AND pinned=0 AND ref IS NULL")
+                defer block:
+                    _ = sqlite3_finalize(expired)
+                delete_pages: JournalStatement = try prepare(database, "DELETE FROM entries WHERE channel=?1 AND address<?2 AND pinned=0 AND ref IS NULL")
+                defer block:
+                    _ = sqlite3_finalize(delete_pages)
+                claim: JournalStatement = try prepare(database, "INSERT INTO channels VALUES (?1, 0, 0, 0, 'pages') ON CONFLICT(name) DO UPDATE SET kind='pages' WHERE kind IS NULL OR kind='pages'")
+                defer block:
+                    _ = sqlite3_finalize(claim)
+                change: JournalStatement = try prepare(database, "UPDATE channels SET used=used+?2, entries=entries+?3, position=MAX(position, ?4) WHERE name=?1 AND used+?2>=0 AND entries+?3>=0")
+                defer block:
+                    _ = sqlite3_finalize(change)
+                add_page: JournalStatement = try prepare(database, "INSERT INTO entries (channel, address, encoded, key) VALUES (?1, ?2, ?3, ?4)")
+                defer block:
+                    _ = sqlite3_finalize(add_page)
+                statements: Statements = Statements{expired: expired, delete_pages: delete_pages, claim: claim, count: change, insert_page: add_page}
+                for frame in frames |current: mutable Snapshot = initial| -> current:
+                    current <- try advance(database, statements, frame, current)
+            _ =
+                update: JournalStatement = try prepare(database, "UPDATE store_meta SET clock=?1, used=?2 WHERE id=1")
+                defer block:
+                    _ = sqlite3_finalize(update)
+                try checked(sqlite3_bind_int64(update, 1, final.clock))
+                try checked(sqlite3_bind_int64(update, 2, final.used))
+                try done(update)
+            final.clock
+
+        def open_database(path: cstr) -> JournalDatabase error[PageJournalError]:
+            slot: mutable JournalDatabase? = null
+            status: i32 = sqlite3_open_v2(path, &slot, SqliteReadWrite | SqliteOpenUri, null)
+            if status == SqliteOk:
+                get slot else raise PageJournalError.IncompatibleStore
+            else:
+                if slot is failed:
+                    _ = sqlite3_close(failed)
+                raise PageJournalError.Database(status)
+
+        def byte_end(pages: view[i64], page: i64) -> i64 can[Abort.Panic]:
+            requires page >= 0 and page < pages.len.i64() / 3
+            stop: i64 = pages[3 * page + 2]
+            pages[3 * page + 1] if stop == -1 else stop
+
+        def decode_pages(pages: view[i64], payload: view[u8], start: i64, end: i64) -> darray[JournalPage] error[PageJournalError] can[Abort.Panic, Memory.Allocate]:
+            raise PageJournalError.InvalidFrame if start < 0 or end < start or end > pages.len.i64() / 3
+            for page in start..<end |writes: mutable darray[JournalPage] = []| -> writes:
+                value: JournalPage =
+                    first: i64 = byte_end(pages, page - 1) if page > 0 else 0
+                    encoded_end: i64 = pages[3 * page + 1]
+                    stop: i64 = byte_end(pages, page)
+                    raise PageJournalError.InvalidFrame if first < 0 or encoded_end < first or stop < encoded_end or stop > payload.len
+                    JournalPage{address: pages[3 * page], encoded: payload[first:encoded_end], keyed: pages[3 * page + 2] != -1, key: payload[encoded_end:stop]}
+                writes.push(value)
+
+        def decode_channels(names: darray[sview]&, groups: view[i64], pages: view[i64], payload: view[u8], start: i64, end: i64) -> darray[JournalChannel] error[PageJournalError] can[Abort.Panic, Memory.Allocate]:
+            raise PageJournalError.InvalidFrame if start < 0 or end < start or end > groups.len.i64() / 4
+            for group in start..<end |changes: mutable darray[JournalChannel] = []| -> changes:
+                channel: JournalChannel =
+                    name: i64 = groups[4 * group]
+                    expires: i64 = groups[4 * group + 1]
+                    raise PageJournalError.InvalidFrame if name < 0 or name >= names.count or (expires != 0 and expires != 1)
+                    writes: darray[JournalPage] =
+                        first: i64 = groups[4 * group - 1] if group > 0 else 0
+                        try decode_pages(pages, payload, first, groups[4 * group + 3])
+                    JournalChannel{name: names[name], expires: expires == 1, cutoff: groups[4 * group + 2], pages: writes}
+                changes.push(channel)
+
+        # Frame rows carry (clock, group end). Group rows carry (name index,
+        # expiry flag, cutoff, page end). Page rows carry (address, encoded
+        # end, key end). A key end of -1 encodes SQL NULL. The other ends are
+        # exclusive, in a single contiguous payload. Input views are borrowed.
+        def decode(names: darray[sview]&, frames: view[i64], groups: view[i64], pages: view[i64], payload: view[u8]) -> darray[JournalFrame] error[PageJournalError] can[Abort.Panic, Memory.Allocate]:
+            raise PageJournalError.InvalidFrame if frames.len % 2 != 0 or groups.len % 4 != 0 or pages.len % 3 != 0
+            raise PageJournalError.InvalidFrame if (frames[frames.len - 1] if frames.len > 0 else 0) != groups.len.i64() / 4
+            raise PageJournalError.InvalidFrame if (groups[groups.len - 1] if groups.len > 0 else 0) != pages.len.i64() / 3
+            raise PageJournalError.InvalidFrame if (byte_end(pages, pages.len.i64() / 3 - 1) if pages.len > 0 else 0) != payload.len
+            for frame in 0..<(frames.len.i64() / 2) |result: mutable darray[JournalFrame] = []| -> result:
+                changes: darray[JournalChannel] =
+                    first: i64 = frames[2 * frame - 1] if frame > 0 else 0
+                    try decode_channels(names, groups, pages, payload, first, frames[2 * frame + 1])
+                result.push(JournalFrame{clock: frames[2 * frame], channels: changes})
+
+    public:
+        def write_encoded(path: cstr, names: darray[sview]&, frames: view[i64], groups: view[i64], pages: view[i64], payload: view[u8]) -> i64 error[PageJournalError] can[Abort.Panic, Memory.Allocate]:
+            try write(path, try decode(names, frames, groups, pages, payload))
+
+        # Apply all frames to an existing store in one writer transaction.
+        def write(path: cstr, frames: darray[JournalFrame]) -> i64 error[PageJournalError] can[Abort.Panic, Memory.Allocate]:
+            database: JournalDatabase = try open_database(path)
+            defer function:
+                _ = sqlite3_close(database)
+            try checked(sqlite3_busy_timeout(database, 5000))
+            try command(database, "PRAGMA synchronous=FULL")
+            try command(database, "BEGIN IMMEDIATE")
+            defer function:
+                if sqlite3_get_autocommit(database) == 0:
+                    _ = sqlite3_exec(database, "ROLLBACK", null, null, null)
+            clock: i64 = try apply_frames(database, frames, try snapshot(database))
+            try command(database, "COMMIT")
+            clock

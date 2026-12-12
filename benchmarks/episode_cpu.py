@@ -85,13 +85,14 @@ def build(directory: Path, kernel: str, entries: list[str]) -> Path:
     for mode, target in [("obj", obj), ("pymodule-c", wrapper)]:
         subprocess.run([compiler, "-O2", "-Wnever-leak=strict", "-fstrict-fp", "-emit", mode,
                         "-o", target, source], env=environment, check=True, timeout=25)
-    if kernel == "planning":
+    if kernel in ("planning", "page_journal"):
         localize_collections(obj, Path(runtime))
     wrapper.write_text(instrument(wrapper.read_text(), kernel, entries))
     library = directory / (kernel + sysconfig.get_config_var("EXT_SUFFIX"))
     flags = ["-bundle", "-undefined", "dynamic_lookup"] if sys.platform == "darwin" else ["-shared"]
     subprocess.run(["cc", "-O2", "-fPIC", *flags, "-I", sysconfig.get_path("include"),
-                    wrapper, obj, runtime, "-ldl", "-lm", "-o", library], check=True, timeout=20)
+                    wrapper, obj, runtime, *native.link_flags(source), "-ldl", "-lm", "-o", library],
+                   check=True, timeout=20)
     return library
 
 
@@ -123,12 +124,12 @@ def measure(run: Callable[[], int], clock: Any, batches: int,
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("provider", help="installed module:factory")
-    parser.add_argument("--kernel", choices=("episodes", "planning", "causal", "forecasting", "branching", "horizon", "adaptive", "residency"), default="episodes")
+    parser.add_argument("--kernel", choices=("episodes", "planning", "causal", "forecasting", "branching", "horizon", "adaptive", "residency", "page_journal"), default="episodes")
     causal_entries = ("learn_structures", "observe_structures", "structure_telling",
                       "enumerate_structures", "compile_structures")
     branching_entries = ("plan", "stochastic_decide", "stochastic_plan")
     parser.add_argument("--entry", choices=(*causal_entries, *branching_entries, "simulate", "inverse", "inverse_paths", "infer_goals", "meaningful_choice", "solve", "pareto", "join", "install", "scoped",
-                                            "ordered_solve", "ordered_pareto", "populate",
+                                            "ordered_solve", "ordered_pareto", "populate", "write", "write_encoded",
                                             "witnesses", "ordered_witnesses", "stable", "shallow", "prefixes", "depths", "extract", "risk_prices", "route_bounds"),
                         action="append", help="native operation (repeat for multiple operations)")
     parser.add_argument("--batches", type=int, default=32)
@@ -140,9 +141,10 @@ def main() -> int:
     if any((entry in causal_entries) != (args.kernel == "causal")
            or (entry in branching_entries) != (args.kernel == "branching")
            or (entry == "simulate") != (args.kernel == "adaptive")
+           or (entry in ("write", "write_encoded")) != (args.kernel == "page_journal")
            for entry in args.entry or ()):
         parser.error("entry does not belong to the selected kernel")
-    entries = args.entry or [{"planning": "solve", "episodes": "run", "causal": "infer", "forecasting": "score", "branching": "decide", "horizon": "run", "adaptive": "run", "residency": "replay"}[args.kernel]]
+    entries = args.entry or [{"planning": "solve", "episodes": "run", "causal": "infer", "forecasting": "score", "branching": "decide", "horizon": "run", "adaptive": "run", "residency": "replay", "page_journal": "write"}[args.kernel]]
     if len(set(entries)) != len(entries):
         parser.error("specify each entry once")
     if args.calls_per_batch < 1:

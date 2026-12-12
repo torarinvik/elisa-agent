@@ -126,4 +126,57 @@ theorem Paged.read_after_write (memory : Paged K V) (faithful : memory.Faithful)
   rw [Paged.read_eq_stored _ (memory.write_faithful faithful written value), Paged.read_eq_stored _ faithful]
   simp [Paged.write, other]
 
+/-- The per-frame clock and byte charges after identifying expired and admitted pages. -/
+structure PageCharge where
+  clock : Nat
+  expired : Nat
+  admitted : Nat
+
+/-- An admitted frame advances the clock without exceeding the shared byte budget. -/
+def chargePageFrame (capacity : Nat) (state : Nat × Nat) (frame : PageCharge) :
+    Option (Nat × Nat) :=
+  if state.1 ≤ frame.clock ∧ frame.expired ≤ state.2 ∧
+      state.2 - frame.expired + frame.admitted ≤ capacity
+  then some (frame.clock, state.2 - frame.expired + frame.admitted)
+  else none
+
+/-- In the accounting model, admission charges exactly the retained and newly admitted bytes. -/
+theorem chargePageFrame_spec {capacity : Nat} {state next : Nat × Nat} {frame : PageCharge}
+    (admitted : chargePageFrame capacity state frame = some next) :
+    state.1 ≤ next.1 ∧ next.2 = state.2 - frame.expired + frame.admitted ∧ next.2 ≤ capacity := by
+  unfold chargePageFrame at admitted
+  split at admitted
+  · obtain ⟨clock, _, room⟩ := ‹_ ∧ _ ∧ _›
+    simp only [Option.some.injEq] at admitted
+    subst next
+    exact ⟨clock, rfl, room⟩
+  · simp at admitted
+
+/-- Evaluate a journal on a tentative balance. Any rejected frame rejects the batch. -/
+def chargePageJournal (capacity : Nat) (state : Nat × Nat) :
+    List PageCharge → Option (Nat × Nat)
+  | [] => some state
+  | frame :: rest => (chargePageFrame capacity state frame).bind
+      (fun next => chargePageJournal capacity next rest)
+
+/-- A committed journal respects the capacity and preserves clock order. -/
+theorem chargePageJournal_safe {capacity : Nat} {state next : Nat × Nat}
+    (frames : List PageCharge) (bounded : state.2 ≤ capacity)
+    (admitted : chargePageJournal capacity state frames = some next) :
+    state.1 ≤ next.1 ∧ next.2 ≤ capacity := by
+  induction frames generalizing state with
+  | nil =>
+    simp [chargePageJournal] at admitted
+    subst next
+    exact ⟨le_refl _, bounded⟩
+  | cons frame rest ih =>
+    cases step : chargePageFrame capacity state frame with
+    | none => simp [chargePageJournal, step] at admitted
+    | some after =>
+      obtain ⟨clock, _, budget⟩ := chargePageFrame_spec step
+      have continued : chargePageJournal capacity after rest = some next := by
+        simpa [chargePageJournal, step] using admitted
+      obtain ⟨monotone, safe⟩ := ih budget continued
+      exact ⟨le_trans clock monotone, safe⟩
+
 end NCA

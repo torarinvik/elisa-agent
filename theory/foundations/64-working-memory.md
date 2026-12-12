@@ -166,3 +166,17 @@ by content. Where a writer gives an entry a key, the newest entry of a key can b
 store at a cost that grows with the logarithm of what is held, which is the read of chapter 73 with a match
 that says yes or no. In Lean this is `NCA.Paged.read_after_paging`, with
 `NCA.Paged.moved_out_differs_from_forgotten` and `NCA.Paged.read_after_write`.
+
+### Durable journal accounting
+
+A journal groups updates by frame and channel. At each frame let `u` be
+the current logical bytes, `e` the bytes released by expiry, and `a`
+the new charge for admitted page encodings and keys. Only unpinned pages
+below their channel cutoff contribute to `e`. Typed records and their
+charges are included in the shared balance. Admit a frame when its
+clock does not rewind, `e ≤ u`, and `u − e + a` fits the capacity.
+Apply the next frame to the tentative balance. A rejected frame rejects
+the journal. `NCA.chargePageFrame_spec` and `NCA.chargePageJournal_safe`
+prove exact accounting for a frame and the capacity and clock invariants
+of a successful journal in this model. Determining charges from actual
+rows and committing all updates together depend on the storage engine.
