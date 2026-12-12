@@ -8,7 +8,7 @@ from pathlib import Path
 from random import Random
 from tempfile import TemporaryDirectory
 
-from nca.memory import PageFrame, PageJournal, Store
+from nca.memory import Codec, PageFrame, PageJournal, Store, WorkingMemory
 
 CHANNELS = ("events", "notes", "observations")
 WINDOW = 65
@@ -157,3 +157,29 @@ def cached_points() -> Callable[[], int]:
 def uncached_points() -> Callable[[], int]:
     """Replay the same native point trace while bypassing residency."""
     return point_reads(0, 0, 24_576)
+
+
+def working_steps() -> Callable[[], int]:
+    """Advance live working memory with three encoded channels per step."""
+    def encode(value: object) -> bytes:
+        assert isinstance(value, bytes)
+        return value
+
+    directory = TemporaryDirectory()
+    store = Store(Path(directory.name) / "memory.sqlite", capacity_bytes=CAPACITY)
+    memory = WorkingMemory(dict.fromkeys(CHANNELS, WINDOW), store=store, resident_bytes=0,
+                           codecs=dict.fromkeys(CHANNELS, Codec(encode, bytes)))
+    sizes = array("q", [128, 2]) * (BATCH * len(CHANNELS))
+    payload = pack(fixture(0))[-1]
+
+    def run() -> int:
+        expected = memory.step + BATCH
+        if memory.advance_encoded(sizes, payload) != expected or memory.scratch.step != expected:
+            raise RuntimeError(f"wrong working-memory clock in {directory.name}")
+        return BATCH
+
+    run()
+    assert store.usage() == ((WINDOW - 1) * len(CHANNELS) * 130, CAPACITY)
+    for index, name in enumerate(CHANNELS):
+        assert memory.at(name, BATCH - 1) == bytes([(BATCH - 1 + index) % 256]) * 128
+    return run

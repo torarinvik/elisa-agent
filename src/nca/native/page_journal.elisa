@@ -16,7 +16,12 @@ def write(path: cstr, frames: darray[JournalFrame]) -> i64 error[PageJournalErro
 def write_encoded(path: cstr, names: darray[sview], frames: view[i64], groups: view[i64], pages: view[i64], payload: view[u8]) -> i64 error[PageJournalError] can[Abort.Panic, Memory.Allocate]:
     try PageJournal::write_encoded(path, &names, frames, groups, pages, payload)
 
+@python_release_gil
+def advance_encoded(path: cstr, start: i64, names: darray[sview], limits: view[i64], sizes: view[i64], payload: view[u8]) -> i64 error[PageJournalError] can[Abort.Panic, Memory.Allocate]:
+    try PageJournal::advance_encoded(path, start, &names, limits, sizes, payload)
+
 export pymodule page_journal:
+    fn advance_encoded
     fn read_into
     fn read_cached_into
     fn write

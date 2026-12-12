@@ -179,6 +179,30 @@ theorem chargePageJournal_safe {capacity : Nat} {state next : Nat × Nat}
       obtain ⟨monotone, safe⟩ := ih budget continued
       exact ⟨le_trans clock monotone, safe⟩
 
+/-- Give each (expired, admitted) pair the clock immediately after its write. -/
+def consecutiveCharges (start : Nat) : List (Nat × Nat) → List PageCharge
+  | [] => []
+  | (expired, added) :: rest =>
+      ⟨start + 1, expired, added⟩ :: consecutiveCharges (start + 1) rest
+
+/-- A successful batch advances exactly once per step, including empty steps. -/
+theorem consecutiveCharges_clock {capacity start used : Nat} {next : Nat × Nat}
+    (changes : List (Nat × Nat))
+    (admitted : chargePageJournal capacity (start, used) (consecutiveCharges start changes) = some next) :
+    next.1 = start + changes.length := by
+  induction changes generalizing start used with
+  | nil =>
+    simp [consecutiveCharges, chargePageJournal] at admitted
+    simp [← admitted]
+  | cons change rest ih =>
+    obtain ⟨expired, added⟩ := change
+    simp only [consecutiveCharges, chargePageJournal, chargePageFrame] at admitted
+    split at admitted
+    · simp only [Option.bind_some] at admitted
+      rw [ih admitted, List.length_cons]
+      omega
+    · simp at admitted
+
 /-- An addressed durable page in a snapshot ordered by address within a channel. -/
 structure SnapshotPage (K V : Type) where
   channel : K

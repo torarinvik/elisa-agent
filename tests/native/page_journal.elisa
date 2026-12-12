@@ -40,7 +40,14 @@ def main() -> i32 can[Abort.Panic, Memory.Allocate, Global.Read, Global.Write]:
                     limit: ResidentBudget = ResidentBudget{bytes: 3, entries: 1}
                     catch (PageJournal::read_cached_into("./journal.sqlite", &names, points[0:4], point_rows[0:6], point_bytes[0:6], limit) can Global{Read,Write}):
                         cached:
-                            0 if cached.clock == 1 and cached.rows == 2 and cached.bytes == 6 and cached.hits == 1 and cached.fetches == 1 and point_bytes[4] == 255 else 8
+                            return 8 if cached.clock != 1 or cached.rows != 2 or cached.bytes != 6 or cached.hits != 1 or cached.fetches != 1 or point_bytes[4] != 255
+                            limits: i64[1] = [2]
+                            sizes: i64[4] = [-1, -1, 3, 0]
+                            catch PageJournal::advance_encoded("./journal.sqlite", 1, &names, limits[0:1], sizes[0:4], encoded[0:3]):
+                                final_clock:
+                                    0 if final_clock == 3 else 10
+                                error failure:
+                                    11
                         error failure:
                             9
                 error failure:

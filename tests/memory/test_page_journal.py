@@ -14,7 +14,7 @@ import pytest
 
 from nca import native
 from nca.effects import effect_scope, expert_scope
-from nca.memory import MemoryFull, MemoryRecord, PageFrame, PageJournal, Store
+from nca.memory import Codec, MemoryFull, MemoryRecord, PageFrame, PageJournal, Store, WorkingMemory
 
 
 @pytest.fixture
@@ -374,3 +374,77 @@ def test_snapshot_cache_fails_atomically_and_does_not_reuse_old_data(journal_pat
     assert journal.read_cached_into(("pages",), valid, rows, payload,
                                     resident_bytes=12, resident_entries=1)["hits"] == 1
     assert payload == b"otherother!!"
+
+
+def encode_bytes(value: object) -> bytes:
+    assert isinstance(value, bytes)
+    return value
+
+
+def test_live_encoded_steps_match_individual_advances(journal_path: tuple[Path, Store], tmp_path: Path) -> None:
+    path, store = journal_path
+    reference_path = tmp_path / "separate.sqlite"
+    reference = Store(reference_path, capacity_bytes=256)
+    codec = Codec(encode_bytes, bytes)
+    try:
+        memories = [WorkingMemory({"first": 3, "local": 2, "second": None}, store=db,
+                                  codecs={"second": codec, "first": codec}) for db in (store, reference)]
+        batch, single = memories
+        for memory in memories:
+            memory.write("first", b"pin")
+            memory.pin("first", 0)
+            memory.advance()
+            memory.write("first", b"old")
+            memory.write("local", b"local", b"key")
+            memory.scratch.note("temporary", 1, life=3)
+            memory.advance()
+        sizes, payload = array("q"), bytearray()
+        rng = Random(72)
+        for _ in range(36):
+            for channel in ("first", "second"):
+                if rng.random() < .25:
+                    sizes.extend((-1, -1))
+                    continue
+                data = rng.randbytes(rng.randrange(6))
+                key = rng.choice((None, b"", b"k"))
+                single.write(channel, data, key)
+                sizes.extend((len(data), -1 if key is None else len(key)))
+                payload.extend(data + (key or b""))
+            single.advance()
+        assert batch.advance_encoded(sizes, bytes(payload)) == single.step
+        assert snapshot(path) == snapshot(reference_path)
+        assert batch.scratch.step == single.step and "temporary" not in batch.scratch
+        assert batch.newest("local", b"key") is None
+        assert batch.paging.resident_entries == 0
+        assert batch.at("first", 0) == b"pin"
+        for channel in ("first", "second"):
+            width = 3 if channel == "first" else 50
+            assert batch.recent(channel, width) == single.recent(channel, width)
+            assert batch.newest(channel, b"") == single.newest(channel, b"")
+    finally:
+        reference.close()
+
+
+def test_live_batch_failure_preserves_pending_state_clock_and_expiry(journal_path: tuple[Path, Store]) -> None:
+    path, store = journal_path
+    memory = WorkingMemory({"page": 2}, store=store, codecs={"page": Codec(encode_bytes, bytes)})
+    memory.write("page", b"old")
+    memory.scratch.note("note", 1, life=2)
+    with pytest.raises(ValueError, match="flush"):
+        memory.advance_encoded(array("q", [1, -1]), b"x")
+    memory.advance()
+    initial = snapshot(path)
+    with pytest.raises(MemoryFull):
+        memory.advance_encoded(array("q", [1, -1, 257, -1]), b"x" * 258)
+    for sizes, data in (([1], b"x"), ([-1, 0], b""), ([1, -2], b"x"), ([0, 0], b"x"), ([1, 1], b"x")):
+        with pytest.raises(ValueError, match="invalid"):
+            memory.advance_encoded(array("q", sizes), data)
+    assert snapshot(path) == initial
+    assert memory.step == memory.scratch.step == 1 and "note" in memory.scratch
+    assert memory.at("page", 0) == b"old"
+    assert memory.advance_encoded(array("q", [1, -1]), b"x") == 2
+    assert memory.at("page", 1) == b"x"
+    store.write([], 3)
+    with pytest.raises(ValueError, match="clock changed"):
+        memory.advance_encoded(array("q", [1, -1]), b"y")
+    assert memory.step == 2 and store.read("page", 2) == []

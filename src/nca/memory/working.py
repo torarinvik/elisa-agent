@@ -20,6 +20,7 @@ was given.
 from __future__ import annotations
 
 import time
+from array import array
 from collections import OrderedDict, deque
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -29,6 +30,7 @@ from nca.memory.records import MemoryRecord
 from nca.objects import Ref
 from nca.memory.keeping import Access, Ahead, Keeping, Use
 from nca.memory.store import Store
+from nca.memory.journal import PageJournal
 
 
 @dataclass(frozen=True)
@@ -181,14 +183,47 @@ class WorkingMemory:
         expire = {name: following - capacity + 1 for name, capacity in self.capacities.items()
                   if name in self._codecs and capacity is not None}
         self._persist(following, expire)
+        return self._finish_advance(following)
+
+    def advance_encoded(self, sizes: array[int] | memoryview, payload: bytes | memoryview) -> int:
+        """Commit a sequence of already encoded steps in one native transaction.
+
+        Supply signed 64-bit (value length, key length) pairs in step order,
+        one per paged channel in channel registration order. Concatenate each
+        value then its key in payload. Use -1 for a missing key and (-1, -1)
+        for an absent page. Zero lengths mean present empty bytes.
+
+        Flush pending writes first. Batch writes bypass the access log and
+        resident cache. Reads load committed pages on demand. Use exclusive
+        access to the memory and buffers for the duration of the call.
+        """
+        if self.store is None or not self._codecs:
+            raise ValueError("encoded steps require paged channels")
+        if self._unwritten:
+            raise ValueError("flush pending writes before advancing encoded steps")
+        names = tuple(name for name in self.capacities if name in self._codecs)
+        limits = array("q", (self.capacities[name] or 0 for name in names))
+        journal = PageJournal(self.store._journal_path())
+        following = journal.advance_encoded(self.step, names, limits, sizes, payload)
+        if following == self.step:
+            return self.step
+        return self._finish_advance(following)
+
+    def _finish_advance(self, following: int) -> int:
         previous, self.step = self.step, following
         self.scratch.advance(following)
+        if following > previous + 1:
+            for channel, address in tuple(self._resident):
+                capacity = self.capacities[channel]
+                if capacity is not None and previous - capacity < address <= following - capacity:
+                    self._leave(channel, address)
         for name, held in self._held.items():
             capacity = self.capacities[name]
             if capacity is None:
                 continue
             if name in self._codecs:
-                self._leave(name, following - capacity)
+                if following == previous + 1:
+                    self._leave(name, following - capacity)
                 continue
             while held and next(iter(held)) + capacity <= following:
                 address, _ = held.popitem(last=False)

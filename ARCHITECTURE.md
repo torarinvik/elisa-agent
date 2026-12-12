@@ -1134,6 +1134,12 @@ also converts Python frames at each call. SQLite CPU time is inside the
 native call. The packed control passes the CPU gate and the labeled
 control exceeds the allowance.
 
+`page_journal:working_steps --kernel page_journal --entry advance_encoded`
+advances a live working memory by 256 steps per call across three paged
+channels. The gate includes channel and retention setup, transaction
+dispatch, clock publication and scratchpad advancement. It assumes packed
+inputs, an empty scratchpad and zero resident bytes.
+
 `page_journal:encoded_reads --kernel page_journal --entry read_into`
 fetches 8,192 packed address ranges across three channels in one
 read snapshot. A reference check compares all addresses and payload
@@ -1836,9 +1842,19 @@ store after other connections have closed. `PageJournal.read_cached_into`
 reads point addresses and reuses payload spans already staged for the same
 snapshot. Its least-recently-used directory is bounded by resident bytes
 and entries and discarded after the read. Row or byte overflow leaves
-both output buffers intact. `WorkingMemory` still uses the Python
-`Store` for live page reads and writes. The journal binding releases the
-GIL during execution. Keep borrowed buffers unchanged until the call returns.
+both output buffers intact. The journal binding releases the GIL during
+execution. Keep borrowed buffers unchanged until the call returns.
+
+`WorkingMemory.advance_encoded` commits consecutive steps in one native
+transaction. Each step supplies a pair of signed 64-bit byte lengths per
+paged channel in registration order. Each value precedes its key in the
+payload. A length of −1 indicates absence. Elisa assigns addresses from
+the starting clock, expires unpinned pages at each step and checks the
+starting clock under the writer lock. The host publishes the final clock,
+expires notes and trims local history after commit. Use an open store at
+its provisioned path and flush pending writes before submitting a batch.
+Batch writes bypass the resident cache and access log. Individual steps
+and decoded reads still use the Python store.
 
 Numerical bounds rely on compiler, ABI and IEEE behavior stated in the relevant
 chapters and source docstrings. Differential tests provide implementation
@@ -1920,6 +1936,7 @@ with the commands above.
 | §64.10 one address wherever an entry lies | `NCA.Paged.read_after_moving_out`, `NCA.Paged.read_after_fetching`, `NCA.Paged.read_after_paging`, `NCA.Paged.moved_out_differs_from_forgotten`, `NCA.Paged.read_after_write` (`Execution/Paged.lean`) | `memory/working.py`, `memory/store.py`; `tests/memory/test_paging.py` compares a paged channel with one held in RAM over random reads, pins and releases at every retention limit and four resident budgets, and checks the budget, reopening, keys, the shared byte limit and the access log. Lean's store is a map; SQLite's faithfulness and crash recovery are assumed. |
 | §64.10 durable journal accounting | `NCA.chargePageFrame_spec`, `NCA.chargePageJournal_safe` (`Execution/Paged.lean`) | `PageJournal::write` opens an existing version 4 file and commits expiry, page writes, the shared balance and clock under one SQLite writer transaction. `tests/memory/test_page_journal.py` compares database state against the Python store and checks rollback on a late rejection. Lean covers the abstract charge and clock model. SQLite provides concurrency and durability. |
 | §64.10 snapshot range reads | `NCA.readPageRange_spec`, `NCA.readPageRange_order` (`Execution/Paged.lean`) | `PageJournal::read_into` reads inclusive ranges against one SQLite snapshot, excluding expert records. Lean proves the abstract selection and order properties. The store differential and standalone tests check the concrete reader, including output-capacity failure and visibility of committed data. |
+| §64.10 consecutive working-memory steps | `NCA.consecutiveCharges_clock` (`Execution/Paged.lean`) | Each admitted step advances the abstract clock once. Differential tests compare live batched and individual commits, including empty steps, pins, retention, keys and late failures. |
 | §85.2 point-read residency | `NCA.bounded_resident_entries`, `NCA.bounded_resident_bytes`, `NCA.bounded_resident_oversized` (`Memory/Keeping.lean`) | Lean bounds the abstract recency prefix. The native journal's directory and snapshot behavior are checked by the reference LRU and standalone tests. |
 | §85 what to keep resident | `NCA.first_miss_without`, `NCA.later_used_misses_later` (`Memory/Keeping.lean`) | `memory/keeping.py`; `tests/memory/test_keeping.py` checks that no rule changes a read, that the fixed rule is least recently used, that a guarded rule is followed only where it misses less, groups, and the lessons of a log. Fitted rules live in packages. |
 | §86 when to change and when to add | `NCA.permission_le_need`, `NCA.need_after`, `NCA.need_passes`, `NCA.permission_stays_below` (`Reliability/Need.lean`) | `retention/plasticity.py`, `retention/reasons.py`; `tests/retention/test_plasticity.py`, `tests/retention/test_reasons.py` and `test_an_expert_installed_is_given_its_place`. Making an expert, judging what is familiar and trying other experts are the host's. |

@@ -39,6 +39,7 @@ class Store:
             raise ValueError("legacy_cursor must be a nonnegative integer")
         if isinstance(capacity_bytes, bool) or not isinstance(capacity_bytes, int) or capacity_bytes < 0:
             raise ValueError("capacity_bytes must be a nonnegative integer")
+        self._path = Path(path).absolute()
         self._db = sqlite3.connect(path)
         try:
             mode = self._db.execute("PRAGMA journal_mode=WAL").fetchone()[0]
@@ -121,6 +122,12 @@ class Store:
         self._db.execute("UPDATE store_meta SET capacity=?, used=used+?", (capacity, used))
         for table in ("memory_records", "memory_parents", "memory_meta"):
             self._db.execute(f"DROP TABLE IF EXISTS {table}")
+
+    def _journal_path(self) -> Path:
+        # Accessing the connection also checks its thread and open state.
+        if self._db.in_transaction:
+            raise sqlite3.ProgrammingError("cannot start a page journal inside a store transaction")
+        return self._path
 
     def close(self) -> None:
         """Host lifecycle operation; close after outstanding calls finish."""

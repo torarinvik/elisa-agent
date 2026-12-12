@@ -96,6 +96,20 @@ class PageJournal:
             raise
         return clock
 
+    def advance_encoded(self, start: int, names: Sequence[str], limits: array[int] | memoryview,
+                        sizes: array[int] | memoryview, payload: bytes | memoryview) -> int:
+        """Commit consecutive working-memory steps if the durable clock equals start.
+
+        Each step supplies one (value length, key length) pair per channel.
+        Use -1 for absence. Retention limits count steps, with zero for unlimited.
+        """
+        try:
+            clock: int = self._kernel.advance_encoded(self._path, start, names, limits, sizes, payload)
+        except self._kernel.PageJournalError as error:
+            self._raise(error.code, error.payload)
+            raise
+        return clock
+
     def write_encoded(self, names: Sequence[str], frames: array[int] | memoryview,
                       groups: array[int] | memoryview, pages: array[int] | memoryview,
                       payload: bytes | memoryview) -> int:
@@ -171,5 +185,7 @@ class PageJournal:
             raise MemoryFull("the store's logical-byte capacity is exhausted")
         if code == 6:
             raise ValueError("channel already bound to another kind of data")
+        if code == 9:
+            raise ValueError("store clock changed before the batch could start")
         if code == 8:
             raise BufferError("page journal read outputs are too small")

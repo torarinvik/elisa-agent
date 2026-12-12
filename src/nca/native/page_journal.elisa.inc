@@ -33,6 +33,7 @@ error PageJournalError:
     ChannelKind
     InconsistentCharge
     OutputCapacity
+    ClockChanged
 
 struct JournalPage:
     address: i64
@@ -243,6 +244,38 @@ module PageJournal:
                     _ = sqlite3_close(failed)
                 raise PageJournalError.Database(status)
 
+        # One pair of byte sizes per paged channel per step. A negative
+        # one denotes absence, so zero is a present empty value or key.
+        def step_frames(start: i64, names: darray[sview]&, limits: view[i64], sizes: view[i64], payload: view[u8]) -> darray[JournalFrame] error[PageJournalError] can[Abort.Panic, Memory.Allocate]:
+            raise PageJournalError.InvalidFrame if start < 0 or names.count == 0 or names.count != limits.len
+            raise PageJournalError.InvalidFrame if sizes.len % 2 != 0 or sizes.len / 2 % names.count != 0
+            raise PageJournalError.InvalidFrame if any limit in limits where limit < 0
+            frames, consumed =
+                steps: i64 = sizes.len.i64() / 2 / names.count.i64()
+                raise PageJournalError.InvalidFrame if steps > 9223372036854775807 - start
+                for step in 0..<steps |frames: mutable darray[JournalFrame] = [], cursor: mutable i64 = 0| -> (frames, cursor):
+                    frame: JournalFrame = |cursor|
+                        clock: i64 = start + step + 1
+                        channels: darray[JournalChannel] = |cursor|
+                            for index, limit in limits.enumerate() |changes: mutable darray[JournalChannel] = [], cursor| -> changes:
+                                pages: darray[JournalPage] = |cursor|
+                                    size, key =
+                                        pair: i64 = 2 * (step * names.count.i64() + index.i64())
+                                        (sizes[pair], sizes[pair + 1])
+                                    raise PageJournalError.InvalidFrame if size < -1 or key < -1 or (size == -1 and key != -1)
+                                    if size == -1:
+                                        []
+                                    else:
+                                        raise PageJournalError.InvalidFrame if size > payload.len.i64() - cursor or key > payload.len.i64() - cursor - size
+                                        first: i64 = cursor
+                                        cursor += size + (key if key >= 0 else 0)
+                                        [JournalPage{address: clock - 1, encoded: payload[first:first + size], keyed: key >= 0, key: payload[first + size:cursor]}]
+                                changes.push(JournalChannel{name: names[index], expires: limit > 0, cutoff: clock - limit + 1 if limit > 0 else 0, pages: pages})
+                        JournalFrame{clock: clock, channels: channels}
+                    frames.push(frame)
+            raise PageJournalError.InvalidFrame if consumed != payload.len
+            frames
+
         def byte_end(pages: view[i64], page: i64) -> i64 can[Abort.Panic]:
             requires page >= 0 and page < pages.len.i64() / 3
             stop: i64 = pages[3 * page + 2]
@@ -390,6 +423,23 @@ module PageJournal:
             if result.payload.count > 0:
                 _ = memcpy((&payload[0]).cast[mutable void&], (&result.payload[0]).cast[void&], result.payload.count)
 
+        def commit(path: cstr, frames: darray[JournalFrame], expected: i64) -> i64 error[PageJournalError] can[Abort.Panic, Memory.Allocate]:
+            database: JournalDatabase = try open_database(path)
+            defer function:
+                _ = sqlite3_close(database)
+            try checked(sqlite3_busy_timeout(database, 5000))
+            try command(database, "PRAGMA synchronous=FULL")
+            try command(database, "BEGIN IMMEDIATE")
+            defer function:
+                if sqlite3_get_autocommit(database) == 0:
+                    _ = sqlite3_exec(database, "ROLLBACK", null, null, null)
+            clock: i64 =
+                initial: Snapshot = try snapshot(database)
+                raise PageJournalError.ClockChanged if expected >= 0 and expected != initial.clock
+                try apply_frames(database, frames, initial)
+            try command(database, "COMMIT")
+            clock
+
     public:
         # Disjoint outputs receive (request index, address, payload end)
         # triples and concatenated BLOBs from one SQLite snapshot.
@@ -430,15 +480,7 @@ module PageJournal:
 
         # Apply all frames to an existing store in one writer transaction.
         def write(path: cstr, frames: darray[JournalFrame]) -> i64 error[PageJournalError] can[Abort.Panic, Memory.Allocate]:
-            database: JournalDatabase = try open_database(path)
-            defer function:
-                _ = sqlite3_close(database)
-            try checked(sqlite3_busy_timeout(database, 5000))
-            try command(database, "PRAGMA synchronous=FULL")
-            try command(database, "BEGIN IMMEDIATE")
-            defer function:
-                if sqlite3_get_autocommit(database) == 0:
-                    _ = sqlite3_exec(database, "ROLLBACK", null, null, null)
-            clock: i64 = try apply_frames(database, frames, try snapshot(database))
-            try command(database, "COMMIT")
-            clock
+            try commit(path, frames, -1)
+
+        def advance_encoded(path: cstr, start: i64, names: darray[sview]&, limits: view[i64], sizes: view[i64], payload: view[u8]) -> i64 error[PageJournalError] can[Abort.Panic, Memory.Allocate]:
+            try commit(path, try step_frames(start, names, limits, sizes, payload), start)
