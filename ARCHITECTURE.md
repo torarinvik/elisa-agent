@@ -413,7 +413,9 @@ pairs each scoped type with its ordered position requirements. Starting
 from all root targets, it interns child states and distributes the union
 of inherited and local requirements in stable assignment order. Slots
 restart with empty requirements. An unconstrained free pattern preserves
-the arguments determined by pattern search. The installed graph retains
+the arguments determined by pattern search. An output-determined
+producer closed inside a pattern follows the ordinary repeated-position
+rule. The installed graph retains
 the base declaration and generation of every rule and the scope-local
 position of each given. The packed columns, including temporary claims,
 have their own `max_expansion_bytes` cap. Cost and risk queries still use
@@ -538,8 +540,9 @@ feasible outputs at each depth. Stable sorting puts declarations first,
 then the input ranks in port order. Position variants follow their base
 rule in the same assignment order. The minimum and Pareto solvers apply
 the same permutations, independently of prices and missing error rates.
-A schedule uses one eight-byte index per expanded rule per layer, up to
-the lesser of the requested fuel and the base vertex count plus two.
+A schedule uses one eight-byte index per expanded rule per layer.
+For ground outputs it ends at the lesser of the requested fuel and
+the base vertex count plus two.
 Each schedule has its own cap equal to `max_specialization_bytes`.
 For stable witnesses, `Precedence::restricted` recomputes input ranks
 using only producers within the selected prefix. A later helper could
@@ -548,6 +551,26 @@ sorting by the base permutation preserves the assignment order even
 when variants of a rule occupy disjoint runs.
 [producerRank_stable](lean/NCA/Planning/MinCost.lean) proves the abstract
 stabilization bound in §2.17. Tests check concrete winner order.
+
+[Specialize::forward](src/nca/native/specialize.elisa.inc) handles a
+mixture of free inputs and generic outputs in one scope without
+sequences or slots when every variable occurs in an input. The program
+numbers variables in first input occurrence order even though each
+record begins with its output. Each layer matches the preceding pool,
+substitutes complete bindings into outputs and retains the resulting
+instances in declaration order. Expansion stops at the depth bound or
+a fixed pool. Goal lookup runs afterwards so a query cannot seed a
+derivation. Python retains the given names and native goal identifiers,
+decoding bindings only for inspected routes.
+
+A declaration can now produce several output types. Their ranks use the
+previous layer's ordering. Price and risk schedules retain every layer
+through the requested depth for this fragment. Ordered witness search
+computes its successful depth before allocating the corresponding
+schedule. [Derivable.forwardJoin](lean/NCA/Planning/MinCost.lean) proves
+the retention implication in §2.18 for ground derivations. Tests compare
+the concrete enumeration, tie order, input positions and prices with
+recursive search.
 
 Other free-variable cases use reference search. When
 sequences occur, a generic sequence output or a bare variable output can
@@ -741,7 +764,9 @@ exclude graph installation and Python tree decoding.
 Use `planning:specialized` for nested output-determined types.
 `planning:competing_catalog --kernel planning --entry ordered_witnesses`
 alternates depths two and three for 68 packed queries with competing
-producers. This installed workload met the allowance.
+producers. Use `planning:forward_catalog` with the same flags and
+`--batches 8` for mixed input and output patterns at depths four and
+eight. Both installed workloads met the allowance.
 `planning:competing --kernel planning --entry ordered_solve --entry extract` alternates
 depths on a prepared graph and inspects each winning Python tree.
 This path currently exceeds the allowance.

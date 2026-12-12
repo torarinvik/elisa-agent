@@ -3,13 +3,13 @@
 # depth. Required positions and unknown error rates affect pricing later.
 module Precedence:
     private:
-        def rank(given: view[u8], outputs: view[i64], ends: view[i64], inputs: view[i64], prior: view[i64], absent: i64) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
+        def rank(given: view[u8], outputs: view[i64], ends: view[i64], inputs: view[i64], order: view[i64], prior: view[i64], absent: i64) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
             initial: mutable darray[i64] = [i.i64() if given[i] != 0 else absent for i in 0..<given.len]
-            for target in outputs |initial, rule: mutable i64 = 0, start: mutable i64 = 0| -> initial:
+            for position, rule in order.enumerate() |initial| -> initial:
+                target: i64 = outputs[rule]
+                start: i64 = ends[rule - 1] if rule > 0 else 0
                 if initial[target] == absent and (all v in inputs[start:ends[rule]] where prior[v] != absent):
-                    initial[target] <- given.len.i64() + rule
-                start <- ends[rule]
-                rule += 1
+                    initial[target] <- given.len.i64() + position
 
         # Stable least-significant-key passes. Distinct instances of the
         # same declaration first differ at a port introducing a binding.
@@ -65,7 +65,7 @@ module Precedence:
                             position += 1
             absent: i64 = given.len.i64() + outputs.len.i64()
             for depth in 0..<(schedule.len / width) |schedule, prior: mutable darray[i64] = [absent for _ in given]| -> (schedule.len / width).i64():
-                _ = |schedule|
+                prior <- |schedule|
                     order: darray[i64] = sorted_rules(groups[0:groups.count], ends, inputs, prior[0:prior.count], absent, arity)
                     if projected:
                         # Stable grouping preserves assignment order within
@@ -86,7 +86,7 @@ module Precedence:
                             for variant in boundaries[rule]..<boundaries[rule + 1] |schedule, suffix|:
                                 schedule[suffix] <- variant
                                 suffix += 1
-                prior <- rank(given, outputs[0:active], ends[0:active], inputs, prior[0:prior.count], absent)
+                    rank(given, outputs, ends, inputs, order[0:active], prior[0:prior.count], absent)
 
     public:
         # The suffix consists of position variants grouped by base rule.

@@ -529,4 +529,36 @@ the same order as searching the inputs from left to right and retaining
 each complete binding once. Screening for required positions and
 available error bounds happens after this enumeration.
 
+## 2.18 Input-determined output types
+
+In one scope without maps or callable slots, suppose every variable
+in a declaration occurs in an input. Outputs may contain variables.
+Start with an empty set P₀. Form Pₙ₊₁ from the givens and the outputs
+of all instances whose inputs are in Pₙ. Every layer is finite for a
+finite library and finite givens. Each tuple of input terms determines
+at most one binding per declaration by matching at the variable
+occurrences. No bound on the size of the universe of types is required.
+
+**Theorem 2.18.** Suppose the retained library contains every instance
+enabled by Pₙ for n below the fuel limit. Every derivation within the
+limit has its output in the corresponding layer and remains a derivation
+in the retained library.
+
+Induct on the derivation. Givens belong to every positive layer. For an
+application, the induction hypotheses place all inputs in the preceding
+layer and preserve their derivations. The enabled instance is retained
+and its output enters the next layer. This argument applies to every
+finite ground library under the stated inclusion assumption. It does
+not establish any tie order.
+
+For binding order, rank distinct outputs by the first applicable
+instance, ordering instances of one declaration by the previous layer's
+input ranks as in §2.17. The order can keep changing after the set of
+types stabilizes. For example, let the first declaration swap the two
+parameters of a binary constructor, followed by two nullary declarations
+giving the two orientations. Once both orientations are reachable the
+first declaration reverses their order at every layer. The fixed-set
+rank argument of Theorem 2.17 requires ranks determined by membership
+alone.
+
 [Theory index](../../THEORY.md)

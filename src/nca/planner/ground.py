@@ -136,7 +136,7 @@ class GroundPlanner:
             vertices = array("q", (self._targets[root[i]] for i in ordered))
             base = dict(vertices=self._width, rules=len(self._outputs), ports=len(self._inputs))
             try:
-                extra = kernel.size(len(self._names), len(ordered), self._outputs, self._splits,
+                extra = kernel.size(self._type_count, len(ordered), self._outputs, self._splits,
                                     self._ends, max_expansion_bytes)
             except kernel.PlanningError as error:
                 if error.code == 4:
@@ -149,16 +149,17 @@ class GroundPlanner:
             self._inputs.extend(array("q", [0]) * extra["ports"])
             for coefficients in (self._fixed, self._rates):
                 coefficients.extend(array("d", [0.]) * extra["ports"])
-            self._offset = kernel.expand(len(self._names), vertices, base, self._given, self._outputs,
+            self._offset = kernel.expand(self._type_count, vertices, base, self._given, self._outputs,
                                          self._splits, self._ends, self._inputs, self._prices,
                                          self._fixed, self._rates, self._origins)
             self._width = len(self._given)
 
         if (self._joined is not None and self._base_rules and self._depth_limit
                 and self._joined.needs_order(root)):
-            # Each strict step adds at least one reachable vertex. Allow
-            # another step for earlier producers to fire after saturation.
-            rows = min(self._depth_limit, self._base_width + 2)
+            # Ground outputs stabilize one step after reachability. A
+            # generic producer can keep passing on changes in input order.
+            rows = (self._depth_limit if self._joined.forward else
+                    min(self._depth_limit, self._base_width + 2))
             if rows * len(self._outputs) > max_specialization_bytes // 8:
                 raise MemoryError("binding order exceeds max_specialization_bytes")
             order = array("q", [0]) * (rows * len(self._outputs))
@@ -182,19 +183,28 @@ class GroundPlanner:
         # Goals outside the pool have no producers and stay unreachable.
         types = dict.fromkeys(root)
         given = len(types)
-        types.update(dict.fromkeys(m.manifest.contract.output for m in graph.modules))
-        if len(types) != graph.vertices:
-            raise RuntimeError("inconsistent native vertex catalog")
-        types.update(dict.fromkeys(goals))
+        if graph.goal_vertices is None:
+            types.update(dict.fromkeys(m.manifest.contract.output for m in graph.modules))
+            if len(types) != graph.vertices:
+                raise RuntimeError("inconsistent native vertex catalog")
+            types.update(dict.fromkeys(goals))
+            self._width = len(types)
+        else:
+            # Generated terms stay encoded. Only givens need names for
+            # materialization, and queries carry native vertex numbers.
+            self._width = graph.vertices
         self._names = tuple(types)
         self._targets = {name: i for i, name in enumerate(types)}
-        self._width = len(types)
+        if graph.goal_vertices is not None:
+            self._targets.update(zip(goals, graph.goal_vertices, strict=True))
+        self._type_count = self._width
         self._given = bytearray([1]) * given + bytearray(self._width - given)
         self._optional = array("q", range(given)) if not required and given == len(root) else None
         self._joined = graph
         self._scopes: tuple[tuple[str, ...], ...] = (root,)
         self._implicit_positions = bool(required) or any(
-            not c.free and any(c.inputs.count(t) > 1 for t in root)
+            not c.free and len(c.inputs) > 1 and (c.polymorphic or any(
+                c.inputs.count(t) > 1 for t in root))
             for c in (m.manifest.contract for m in graph.modules))
         self._outputs = graph.outputs
         self._ends = graph.limits
@@ -226,7 +236,8 @@ class GroundPlanner:
             raise ValueError("include at least one goal or registered type")
         self._names = tuple(types)
         self._targets = {name: i for i, name in enumerate(types)}
-        self._width = len(scopes) * len(types)
+        self._type_count = len(types)
+        self._width = len(scopes) * self._type_count
         scope_ids = {scope: i for i, scope in enumerate(scopes)}
         self._instances = instances
         # The recursive planner additionally requires supplied positions
@@ -312,9 +323,9 @@ class GroundPlanner:
     def _given_plan(self, node: int) -> Given:
         position = None
         if node >= self._base_width:
-            subset = (node - self._base_width) // len(self._names) + 1
+            subset = (node - self._base_width) // self._type_count + 1
             position = self._positions[subset.bit_length() - 1]
-        return Given(self._names[node % len(self._names)], position)
+        return Given(self._names[node % self._type_count], position)
 
     @cached_property
     def _positional(self) -> PositionGraph | None:
@@ -323,7 +334,7 @@ class GroundPlanner:
         patterns = (b"" if self._joined is None else
                     bytes(bool(m.manifest.contract.free) for m in self._joined.modules))
         return PositionGraph.install(
-            self._kernel, len(self._names), self._scopes, self._names, self._required,
+            self._kernel, self._type_count, self._scopes, self._names, self._required,
             self._expansion_budget, self._outputs, self._splits, self._ends, self._inputs,
             self._generations, self._base_rules, patterns)
 
@@ -343,7 +354,7 @@ class GroundPlanner:
                 else:
                     node = -1 - index
                     position = graph.positions[node]
-                    built.append(Given(self._names[graph.vertices[node] % len(self._names)],
+                    built.append(Given(self._names[graph.vertices[node] % self._type_count],
                                        None if position < 0 else position))
             else:
                 if graph is not None:

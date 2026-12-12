@@ -74,8 +74,6 @@ module Shallow:
         def check_generations(generations: view[i64], outputs: view[i64]) -> void error[PlanningError] can[Abort.Panic]:
             raise PlanningError.InvalidGraph if generations.len != outputs.len or (any value in generations where value < 0)
 
-        # Reconsider earlier rules at every remaining depth. A sibling
-        # may give this child more depth than its earliest arrival.
         def witness(generations: view[i64], limit: i64, schedule: view[i64], given: view[u8], outputs: view[i64], ends: view[i64], inputs: view[i64], goal: i64, fuel: i64, cells: i64) -> darray[i64] error[PlanningError] can[Abort.Panic, Memory.Allocate]:
             raise PlanningError.InvalidWorkspace if cells < 0
             arrivals: mutable darray[i64] = [0 for _ in given]
@@ -84,6 +82,12 @@ module Shallow:
                 empty: darray[i64] = []
                 return empty
             raise PlanningError.ResourceLimit if depth > cells / given.len.i64()
+            reconstruct(generations, limit, schedule, given, outputs, ends, inputs, goal, depth, arrivals[0:arrivals.count])
+
+        # Reconsider earlier rules at every remaining depth. A sibling
+        # may give this child more depth than its earliest arrival.
+        def reconstruct(generations: view[i64], limit: i64, schedule: view[i64], given: view[u8], outputs: view[i64], ends: view[i64], inputs: view[i64], goal: i64, depth: i64, arrivals: view[i64]) -> darray[i64] error[PlanningError] can[Abort.Panic, Memory.Allocate]:
+            requires depth > 0 and given.len == arrivals.len
             choices: darray[i64] =
                 for layer in 0..<depth |choices: mutable darray[i64] = []| -> choices:
                     for _ in given |choices|:
@@ -96,7 +100,7 @@ module Shallow:
                         index: i64 = layer * given.len.i64() + vertex
                         if given[vertex] == 0 and choices[index] < 0:
                             start: i64 = ends[rule - 1] if rule > 0 else 0
-                            if ready(inputs[start:ends[rule]], arrivals[0:arrivals.count], layer + 1):
+                            if ready(inputs[start:ends[rule]], arrivals, layer + 1):
                                 choices[index] <- rule
             Witness::extract(given, outputs, ends, inputs, choices[0:choices.count], inputs[0:0], inputs[0:0], inputs[0:0], 0, (depth - 1) * given.len.i64() + goal, goal)
 
@@ -180,14 +184,24 @@ module Shallow:
             if limit < 0:
                 empty: darray[i64] = []
                 return empty
-            # Each strict step adds at least one vertex. This bounds
-            # saturation. Allow a further row for producer ranks.
+            # Eligibility ignores tie order. Discover the actual depth
+            # before building any prefix-dependent permutations.
+            arrivals: mutable darray[i64] = [0 for _ in given]
+            depth: i64 = search(generations, limit, given, outputs, ends, inputs, goal, fuel, arrivals[0:arrivals.count])
+            if depth == 0:
+                empty: darray[i64] = []
+                return empty
+            raise PlanningError.ResourceLimit if depth > cells / given.len.i64()
             schedule: mutable darray[i64] =
-                rows: i64 = fuel if fuel < base.len.i64() + 2 else base.len.i64() + 2
+                rows: i64 =
+                    # A declaration with multiple outputs can transmit a
+                    # new ordering even after reachability stabilizes.
+                    dynamic: bool = any i in 1..<installed.len where installed[i] == installed[i - 1] and producers[i] != producers[i - 1]
+                    depth if dynamic or depth < base.len.i64() + 2 else base.len.i64() + 2
                 raise PlanningError.ResourceLimit if rows > capacity / outputs.len.i64()
                 [0 for _ in 0..<(rows * outputs.len.i64())]
             _ = try Precedence::restricted(base, producers, boundaries, ports, installed, limit, origins, schedule[0:schedule.count])
-            witness(generations, limit, schedule[0:schedule.count], given, outputs, ends, inputs, goal, fuel, cells)
+            reconstruct(generations, limit, schedule[0:schedule.count], given, outputs, ends, inputs, goal, depth, arrivals[0:arrivals.count])
 
         def masked(stable: bool, generations: view[i64], base: view[u8], optional: view[i64], masks: view[u8], outputs: view[i64], ends: view[i64], inputs: view[i64], goal: i64, fuel: i64, result: mutable view[i64]) -> i64 error[PlanningError] can[Abort.Panic, Memory.Allocate]:
             try validate(base, outputs, ends, inputs, goal, fuel)

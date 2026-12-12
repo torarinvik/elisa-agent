@@ -164,10 +164,33 @@ module Specialize:
                         targets.push(offset)
                         pool[offset] if offset == used else used
                     start <- stop
+            enumerate_inputs(arities, program, ends, targets[0:targets.count], used, used, pool, records)
+
+        # Only dependencies in the preceding layer can supply a binding.
+        # The first layer admits nullary producers alongside the givens.
+        def derive(arities: view[i64], program: view[i64], ends: view[i64], available: view[i64], fuel: i64, pool: mutable view[i64], records: mutable view[i64]) -> Specialization error[PlanningError] can[Memory.Allocate, Abort.Panic]:
+            raise PlanningError.InvalidGraph if fuel < 0 or (ends[ends.len - 1] if ends.len > 0 else 0) != program.len.i64()
+            initial: i64 = try seed(available, arities, pool)
+            for layer in 0..<fuel |state: mutable Specialization = Specialization{terms: initial, records: 0}, pool, records| -> state:
+                boundary: i64 = 0 if layer == 0 else state.terms
+                state <- try enumerate_inputs(arities, program, ends, ends[0:0], boundary, state.terms, pool, records)
+                break if state.terms == boundary
+
+    private:
+        # Variables are numbered by first occurrence across the inputs.
+        # A fixed catalog supplies targets directly. For forward closure,
+        # substitute the complete binding into the output at each leaf.
+        def enumerate_inputs(arities: view[i64], program: view[i64], ends: view[i64], targets: view[i64], boundary: i64, initial: i64, pool: mutable view[i64], records: mutable view[i64]) -> Specialization error[PlanningError] can[Memory.Allocate, Abort.Panic]:
+            requires boundary >= 0 and boundary <= initial and initial.usize() <= pool.len
+            requires targets.len == 0 or targets.len == ends.len
             bindings: mutable darray[i64] = [0 for _ in 0..<(2 * program.len)]
-            for rule in 0..<ends.len |records, bindings, written: mutable i64 = 0| -> Specialization{terms: used, records: written}:
+            for rule in 0..<ends.len |used: mutable i64 = initial, pool, records, bindings, written: mutable i64 = 0| -> Specialization{terms: used, records: written}:
+                start: i64 = ends[rule - 1] if rule > 0 else 0
+                raise PlanningError.InvalidGraph if ends[rule] <= start or ends[rule].usize() > program.len
+                output: i64 = try end_of(program, arities, start)
+                raise PlanningError.InvalidGraph if output > ends[rule]
                 stops, widths =
-                    while true |cursor: mutable i64 = try end_of(program, arities, (ends[rule - 1] if rule > 0 else 0)), count: mutable i64 = 0, stops: mutable darray[i64] = [], widths: mutable darray[i64] = []| -> (stops, widths):
+                    while true |cursor: mutable i64 = output, count: mutable i64 = 0, stops: mutable darray[i64] = [], widths: mutable darray[i64] = []| -> (stops, widths):
                         stops.push(cursor)
                         widths.push(2 * count)
                         break if cursor == ends[rule]
@@ -177,15 +200,23 @@ module Specialize:
                             count <- try width_after(program[cursor:stop], count)
                             stop
                 size: i64 = stops.count.i64() - 1
+                for token in program[start:output]:
+                    raise PlanningError.InvalidGraph if token < 0 and -1 - token >= widths[size] / 2
                 order: darray[i64] =
                     keys: darray[i64] = [readiness(program[stops[i]:stops[i + 1]]) for i in 0..<size]
                     StableBuckets::order(keys[0:keys.count], widths[size] / 2)
                 choices: mutable darray[i64] = [0 for _ in 0..<size]
-                while depth >= 0 |depth: mutable i64 = 0, choices, records, written, bindings|:
+                while depth >= 0 |depth: mutable i64 = 0, choices, records, written, bindings, pool, used|:
                     if depth == size:
                         raise PlanningError.ResourceLimit if records.len.i64() - written < 2 + widths[size] + size
                         records[written] <- rule.i64()
-                        records[written + 1] <- targets[rule]
+                        records[written + 1] <- |pool, used|
+                            if targets.len > 0:
+                                targets[rule]
+                            else:
+                                offset: i64 = try intern(program[start:output], bindings[0:widths[size]], pool, used)
+                                used <- pool[offset] if offset == used
+                                offset
                         written += 2
                         for value in bindings[0:widths[size]] |records, written|:
                             records[written] <- value
@@ -194,7 +225,7 @@ module Specialize:
                             records[written] <- value
                             written += 1
                         depth <- depth - 1
-                    elif choices[order[depth]] == used:
+                    elif choices[order[depth]] == boundary:
                         choices[order[depth]] <- 0
                         depth <- depth - 1
                     elif (try matches(program[stops[order[depth]]:stops[order[depth] + 1]], pool, choices[order[depth]], widths[order[depth]], arities, bindings[0:bindings.count])):
@@ -203,22 +234,45 @@ module Specialize:
                     if depth >= 0:
                         choices[order[depth]] <- pool[choices[order[depth]]]
 
+        # Append any missing targets only after expansion. They are
+        # queryable vertices but never seed derivations.
+        def locate(goals: view[i64], arities: view[i64], pool: mutable view[i64], used: i64, identifiers: mutable view[i64]) -> i64 error[PlanningError] can[Abort.Panic]:
+            for token in goals:
+                raise PlanningError.InvalidGraph if token < 0
+            for index in 0..<identifiers.len |cursor: mutable i64 = 0, size: mutable i64 = used, pool, identifiers| -> size:
+                cursor <- |identifiers, pool, size|
+                    stop: i64 = try end_of(goals, arities, cursor)
+                    identifiers[index] <- |pool, size|
+                        offset: i64 = try intern(goals[cursor:stop], goals[0:0], pool, size)
+                        size <- pool[offset] if offset == size
+                        offset
+                    stop
+                raise PlanningError.InvalidWorkspace if index + 1 == identifiers.len and cursor.usize() != goals.len
+
         # Compact pool offsets to dense vertex numbers in first-seen order.
         # Binding spans stay in the original records for lazy inspection.
-        def install(arities: view[i64], program: view[i64], ends: view[i64], available: view[i64], charges: view[f64], pool: mutable view[i64], records: mutable view[i64], origins: mutable view[i64], outputs: mutable view[i64], limits: mutable view[i64], inputs: mutable view[i64], prices: mutable view[f64]) -> InstalledGraph error[PlanningError] can[Memory.Allocate, Abort.Panic]:
+        def build(fuel: i64, goals: view[i64], identifiers: mutable view[i64], arities: view[i64], program: view[i64], ends: view[i64], available: view[i64], charges: view[f64], pool: mutable view[i64], records: mutable view[i64], origins: mutable view[i64], outputs: mutable view[i64], limits: mutable view[i64], inputs: mutable view[i64], prices: mutable view[f64]) -> InstalledGraph error[PlanningError] can[Memory.Allocate, Abort.Panic]:
             raise PlanningError.InvalidGraph if charges.len != ends.len
             for cost in charges:
                 raise PlanningError.InvalidCost if not (cost >= 0.0 and cost - cost == 0.0)
-            space: Specialization = try join(arities, program, ends, available, pool, records)
-            vertices: mutable darray[i64] = [0 for _ in 0..<space.terms]
+            space: Specialization =
+                if fuel < 0:
+                    try join(arities, program, ends, available, pool, records)
+                else:
+                    try derive(arities, program, ends, available, fuel, pool, records)
+            raise PlanningError.InvalidWorkspace if identifiers.len == 0 and goals.len > 0
+            terms: i64 = try locate(goals, arities, pool, space.terms, identifiers)
+            vertices: mutable darray[i64] = [0 for _ in 0..<terms]
             count: i64 =
-                while position < space.terms |position: mutable i64 = 0, count: mutable i64 = 0, vertices| -> count:
+                while position < terms |position: mutable i64 = 0, count: mutable i64 = 0, vertices| -> count:
                     vertices[position] <- count
                     count += 1
                     position <- pool[position]
-            for rule in 0..<ends.len |start: mutable i64 = 0, cursor: mutable i64 = 0, nodes: mutable i64 = 0, ports: mutable i64 = 0, origins, outputs, limits, inputs, prices| -> InstalledGraph{vertices: count, rules: nodes, ports: ports, terms: space.terms, records: space.records}:
+            for index in 0..<identifiers.len |identifiers|:
+                identifiers[index] <- vertices[identifiers[index]]
+            for rule in 0..<ends.len |start: mutable i64 = 0, cursor: mutable i64 = 0, nodes: mutable i64 = 0, ports: mutable i64 = 0, origins, outputs, limits, inputs, prices| -> InstalledGraph{vertices: count, rules: nodes, ports: ports, terms: terms, records: space.records}:
                 if cursor < space.records and records[cursor] == rule.i64():
-                    width: i64 = 2 * (try width_after(program[start:ends[rule]], 0))
+                    width: i64 = 2 * readiness(program[start:ends[rule]])
                     size: i64 =
                         while offset < ends[rule] |offset: mutable i64 = try end_of(program, arities, start), size: mutable i64 = 0| -> size:
                             offset <- try end_of(program, arities, offset)
@@ -237,3 +291,12 @@ module Specialize:
                         limits[nodes] <- ports
                         nodes += 1
                 start <- ends[rule]
+
+    public:
+        def install(arities: view[i64], program: view[i64], ends: view[i64], available: view[i64], charges: view[f64], pool: mutable view[i64], records: mutable view[i64], origins: mutable view[i64], outputs: mutable view[i64], limits: mutable view[i64], inputs: mutable view[i64], prices: mutable view[f64]) -> InstalledGraph error[PlanningError] can[Memory.Allocate, Abort.Panic]:
+            identifiers: mutable darray[i64] = []
+            build(-1, ends[0:0], identifiers[0:0], arities, program, ends, available, charges, pool, records, origins, outputs, limits, inputs, prices)
+
+        def forward(fuel: i64, goals: view[i64], identifiers: mutable view[i64], arities: view[i64], program: view[i64], ends: view[i64], available: view[i64], charges: view[f64], pool: mutable view[i64], records: mutable view[i64], origins: mutable view[i64], outputs: mutable view[i64], limits: mutable view[i64], inputs: mutable view[i64], prices: mutable view[f64]) -> InstalledGraph error[PlanningError] can[Memory.Allocate, Abort.Panic]:
+            raise PlanningError.InvalidGraph if fuel < 0
+            build(fuel, goals, identifiers, arities, program, ends, available, charges, pool, records, origins, outputs, limits, inputs, prices)

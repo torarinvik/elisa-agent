@@ -218,6 +218,7 @@ class _Open:
     module: Module
     args: tuple["_Partial", ...]
     renaming: tuple[tuple[str, ScopedName], ...]
+    available: tuple[TypeId, ...]
     fuel: int
 
 
@@ -264,7 +265,7 @@ def _solutions(index: ProducerIndex, limit: int, available: Sequence[TypeId], pa
         names = tuple(renaming.items())
         for args, solved in _solve_inputs(index, limit, available, inputs, extended,
                                           fuel, memo):
-            yield _Open(module, args, names, fuel), solved
+            yield _Open(module, args, names, tuple(available), fuel), solved
     # A map requires a source and body at a strictly smaller positive depth.
     if fuel > 1 and isinstance(goal, App) and goal.name == "seq" and len(goal.args) == 1:
         elements, order = index.element_candidates(available, limit)
@@ -331,15 +332,25 @@ def _close(index: ProducerIndex, limit: int, node: _Partial, binding: dict[VarNa
     values = {v: resolve(Var(r), binding) for v, r in node.renaming}
     if any(type_variables(t) for t in values.values()):
         return None
-    args = [_close(index, limit, a, binding, memo) for a in node.args]
-    if any(a is None for a in args):
-        return None
     applied = tuple(sorted((v, format_type(t)) for v, t in values.items()))
-    contract = node.module.manifest.contract.instance(applied)
+    original = node.module.manifest.contract
+    contract = original.instance(applied)
+    # An output-determined producer has the same ordinary argument
+    # obligations whether queried directly or closed inside a pattern.
+    if not original.free and any(contract.inputs.count(t) > 1 for t in node.available):
+        arguments = _plan_args(index, limit, node.available, contract.inputs,
+                               frozenset(), node.fuel, memo)
+        if arguments is None:
+            return None
+    else:
+        args = [_close(index, limit, a, binding, memo) for a in node.args]
+        if any(a is None for a in args):
+            return None
+        arguments = tuple(a for a in args if a is not None)
     slots = _plan_all(index, limit, slot_goals(contract), node.fuel, memo)
     if slots is None:
         return None
-    return Apply(node.module, tuple(a for a in args if a is not None), slots, applied)
+    return Apply(node.module, arguments, slots, applied)
 
 
 def _free_instances(index: ProducerIndex, limit: int, available: Sequence[TypeId],

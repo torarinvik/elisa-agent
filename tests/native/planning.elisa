@@ -37,6 +37,29 @@ def changing_inputs() -> i32 can[Memory.Allocate, Abort.Panic]:
         error failure:
             18
 
+# The consumer precedes the generic producer. A goal cannot supply
+# its own arguments, and only previous layers supply new types.
+def forward_search() -> i32 can[Memory.Allocate, Abort.Panic]:
+    arities: i64[4] = [0, 1, 0, 0]
+    program: i64[6] = [2, 1, -1, 1, -1, -1]
+    ends: i64[2] = [3, 6]
+    available: i64[1] = [0]
+    goals: i64[3] = [2, 3, 2]
+    identifiers: mutable i64[3] = []
+    pool: mutable i64[32] = []
+    records: mutable i64[32] = []
+    charges: f64[2] = [2.0, 1.0]
+    origins: mutable i64[4] = []
+    outputs: mutable i64[4] = []
+    limits: mutable i64[4] = []
+    inputs: mutable i64[4] = []
+    prices: mutable f64[4] = []
+    catch Specialize::forward(3, goals[0:3], identifiers[0:3], arities[0:4], program[0:6], ends[0:2], available[0:1], charges[0:2], pool[0:32], records[0:32], origins[0:4], outputs[0:4], limits[0:4], inputs[0:4], prices[0:4]):
+        used:
+            0 if used.vertices == 5 and used.rules == 3 and identifiers[0] == 2 and identifiers[1] == 4 and identifiers[2] == 2 and outputs[0] == 2 and inputs[0] == 1 else 85
+        error failure:
+            86
+
 # Only the second candidate has a matching partner.
 def joined() -> i32 can[Memory.Allocate, Abort.Panic]:
     arities: i64[5] = [0, 0, 1, 1, 0]
@@ -217,7 +240,7 @@ def ordered_search() -> i32 can[Memory.Allocate, Abort.Panic]:
     inputs: i64[6] = [1, 3, 2, 3, 5, 4]
     generations: i64[8] = [1, 1, 2, 3, 4, 5, 6, 7]
     prefix: mutable i64[1] = []
-    catch Shallow::ordered_witness(given[0:6], outputs[0:8], ends[0:8], inputs[0:6], generations[0:8], inputs[0:0], generations[0:8], given[0:6], outputs[0:8], ends[0:8], inputs[0:6], 0, 4, 18, 32, true, prefix[0:1]):
+    catch Shallow::ordered_witness(given[0:6], outputs[0:8], ends[0:8], inputs[0:6], generations[0:8], inputs[0:0], generations[0:8], given[0:6], outputs[0:8], ends[0:8], inputs[0:6], 0, 4, 18, 24, true, prefix[0:1]):
         records:
             0 if prefix[0] == 6 and records.count == 14 and records[5] == 3 and records[7] == 1 else 83
         error failure:
@@ -315,7 +338,9 @@ def main() -> i32 can[Memory.Allocate, Abort.Panic]:
                 risk: i32 =
                     status: i32 =
                         first: i32 =
-                            extraction: i32 = witness()
+                            extraction: i32 =
+                                forward: i32 = forward_search()
+                                witness() if forward == 0 else forward
                             competing() if extraction == 0 else extraction
                         constrained() if first == 0 else first
                     tradeoffs() if status == 0 else status

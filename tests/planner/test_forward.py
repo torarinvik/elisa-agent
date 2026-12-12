@@ -1,0 +1,128 @@
+"""Input-determined generic producers in the native planner."""
+
+from array import array
+from dataclasses import dataclass
+from random import Random
+
+import pytest
+
+from nca import native
+from nca.abi import Contract, Manifest, Module
+from nca.index import ProducerIndex
+from nca.optimize import _reference_min, _reference_pareto
+from nca.planner import Apply, Given, _plan, _shallow
+from nca.planner.ground import GroundPlanner, UnsupportedContract
+from nca.planner.witnesses import WitnessBatch
+
+pytestmark = pytest.mark.skipif(native.load("planning") is None, reason="native planner disabled")
+
+
+@dataclass
+class Declaration:
+    manifest: Manifest
+
+    def invoke(self) -> None:
+        raise AssertionError("planning cannot execute an expert")
+
+
+def test_forward_instances_match_search_and_pricing() -> None:
+    rng = Random(7319)
+    available = ("a", "b")
+    for trial in range(40):
+        rules = [(("?t",), "wrap[?t]"), (("wrap[?u]",), "?u"),
+                 (("wrap[?x]", "tag[?x]"), "goal"), ((), "tag[a]"),
+                 (("b",), "tag[b]"), (("tag[?x]",), "wrap[?x]"),
+                 (("wrap[?t]", "tag[?u]"), "pair[?u,?t]"),
+                 (("pair[?x,?y]",), "goal"), (("a",), "wrap[b]")]
+        rng.shuffle(rules)
+        modules: list[Module] = [Declaration(Manifest(str(i), "1", Contract(args, output),
+                                                     rng.choice((0., 1., 2.))))
+                                 for i, (args, output) in enumerate(rules)]
+        errors = {m.manifest.ref: rng.choice((0., .125, .25)) for m in modules}
+        required = (frozenset[int](), frozenset({0}), frozenset({0, 1}))[trial % 3]
+        planner = GroundPlanner(modules, available, goals=("goal",), specialization_fuel=4,
+                                required=required)
+        batch = WitnessBatch([planner])
+        queries = batch.pack([(0, "goal", 4, False), (0, "goal", 4, True)])
+        index = ProducerIndex(modules)
+        for fuel in range(1, 5):
+            batch.refresh(queries, fuel=fuel)
+            answer = _shallow(index, index.size, available, "goal", fuel, required)
+            assert planner.shallow("goal", fuel=fuel) == answer
+            shallow = batch.result(0)
+            assert (None if shallow is None else shallow[2]) == answer
+            expected = next(((k, d, route) for k in range(index.size + 1)
+                             for d in range(1, fuel + 1)
+                             if (route := _plan(index, k, available, "goal", d,
+                                                required=required)) is not None), None)
+            assert batch.result(1) == planner.stable("goal", fuel=fuel) == expected
+            assert planner.solve([1], fuel=fuel).result(0, "goal") == _reference_min(
+                modules, available, "goal", 1, fuel, required=required)
+            assert planner.frontiers([1], "goal", errors, fuel=fuel).result(0) == _reference_pareto(
+                modules, available, "goal", 1, errors, fuel, required=required)
+
+
+def test_rank_can_alternate_after_the_type_set_stops_growing() -> None:
+    rules = [(("p[?a,?b]",), "goal"), (("p[?a,?b]",), "p[?b,?a]"),
+             ((), "p[x,y]"), ((), "p[y,x]")]
+    modules: list[Module] = [Declaration(Manifest(str(i), "1", Contract(args, output), 0.))
+                             for i, (args, output) in enumerate(rules)]
+    planner = GroundPlanner(modules, (), goals=("goal",), specialization_fuel=11)
+    for fuel in range(2, 12):
+        result = planner.solve([1], fuel=fuel).result(0, "goal")
+        assert result == _reference_min(modules, (), "goal", 1, fuel)
+        assert result is not None and isinstance(result[0], Apply)
+        assert result[0].binding[0][1] == ("x" if fuel % 2 == 0 else "y")
+
+
+def test_forward_goals_do_not_seed_expansion_or_require_decoding(monkeypatch: pytest.MonkeyPatch) -> None:
+    from nca.planner import specialize
+
+    wrap = Declaration(Manifest("wrap", "1", Contract(("?x",), "box[?x]")))
+    drop = Declaration(Manifest("drop", "1", Contract(("box[?x]",), "goal")))
+    modules = [drop, wrap]
+    goals = ("goal", "missing", "goal", "a", "box[missing]")
+    with monkeypatch.context() as context:
+        def reject(*args: object) -> str:
+            raise AssertionError("installation decoded an intermediate type")
+
+        context.setattr(specialize, "_decode", reject)
+        planner = GroundPlanner(modules, ("a",), goals=goals, specialization_fuel=3)
+        assert planner.shallow("goal", fuel=2) is None
+        assert planner.shallow("box[missing]", fuel=3) is None
+        assert planner.shallow("a", fuel=1) == Given("a")
+    wrapped = Apply(wrap, (Given("a"),), binding=(("x", "a"),))
+    assert planner.stable("goal", fuel=3) == (2, 3, Apply(drop, (wrapped,), binding=(("x", "a"),)))
+    with pytest.raises(MemoryError):
+        GroundPlanner(modules, ("a",), goals=goals, specialization_fuel=3,
+                      max_specialization_bytes=80)
+    ambiguous = Declaration(Manifest("open", "1", Contract((), "box[?x]")))
+    with pytest.raises(UnsupportedContract):
+        GroundPlanner([drop, ambiguous], (), goals=goals, specialization_fuel=3)
+
+
+def test_forward_rejects_unbound_variables_and_incomplete_query_buffers() -> None:
+    kernel = native.load("planning")
+    assert kernel is not None
+    for fuel, program, queries, count in [
+        (-1, [0], [], 0), (2, [-1], [], 0), (2, [-2, -1], [], 0),
+        (2, [-1, -2], [], 0), (2, [0], [-1], 1), (2, [0], [0], 0),
+        (2, [0], [0, 0], 1), (2, [0], [], 1), (2, [0], [1], 1),
+    ]:
+        with pytest.raises(kernel.PlanningError):
+            kernel.forward(fuel, queries, array("q", [0]) * count, [0], program,
+                           [len(program)], [], [1.], *(array("q", [0]) * 16 for _ in range(6)),
+                           array("d", [0.]) * 16)
+
+
+def test_output_determined_positions_survive_pattern_closure() -> None:
+    pair = Declaration(Manifest("pair", "1", Contract(("?x", "?x"), "wrap[?x]")))
+    drop = Declaration(Manifest("drop", "1", Contract(("wrap[?x]",), "goal")))
+    modules = [drop, pair]
+    available = ("a", "a")
+    graph = GroundPlanner(modules, available, goals=("wrap[a]", "goal"), specialization_fuel=3)
+    wrapped = Apply(pair, (Given("a"), Given("a", 1)), binding=(("x", "a"),))
+    expected = Apply(drop, (wrapped,), binding=(("x", "a"),))
+    assert _shallow(ProducerIndex(modules), 2, available, "goal", 3) == expected
+    assert graph.shallow("wrap[a]", fuel=3) == wrapped
+    assert graph.stable("goal", fuel=3) == (2, 3, expected)

@@ -10,6 +10,7 @@ from types import ModuleType
 
 from nca.abi import (
     App, Binding, Contract, Module, Term, TypeId, Var, canonical_type, elem_type, parse_type, seq_type,
+    type_variables,
 )
 
 DEFAULT_SPECIALIZATION_BYTES = 64 * 1024 * 1024
@@ -38,10 +39,18 @@ def supported_instances(modules: Sequence[Module], available: Sequence[TypeId],
     """Check whether native enumeration preserves the reference binding order."""
     contracts = [m.manifest.contract for m in modules]
     if any(c.free for c in contracts):
-        return (not any(c.polymorphic or c.slots or elem_type(c.output) is not None
-                        for c in contracts)
-                and all(elem_type(t) is None for t in available)
-                and all(canonical_type(t) == t for t in (*available, *goals)))
+        if any(c.slots for c in contracts) or not all(
+                canonical_type(t) == t for t in (*available, *goals)):
+            return False
+        if any(c.polymorphic for c in contracts):
+            # Forward closure needs every output variable supplied by
+            # an argument. Sequence mapping introduces additional scopes.
+            return (not any(_contains_sequence(parse_type(t))
+                            for t in (*available, *goals, *(t for c in contracts for t in _types(c))))
+                    and all(c.variables <= frozenset().union(
+                        *(type_variables(parse_type(t)) for t in c.inputs)) for c in contracts))
+        return (not any(elem_type(c.output) is not None for c in contracts)
+                and all(elem_type(t) is None for t in available))
     if not any(c.polymorphic and (isinstance(parse_type(c.output), Var)
                                   or elem_type(c.output) is not None) for c in contracts):
         return True
@@ -67,10 +76,17 @@ class _Program:
         for arg in term.args:
             self.encode(destination, arg, names)
 
-    def register(self, types: tuple[TypeId, ...]) -> None:
+    def register(self, types: tuple[TypeId, ...], *, forward: bool = False) -> None:
         names: dict[str, int] = {}
-        for t in types:
-            self.encode(self.tokens, parse_type(t), names)
+        if forward:
+            inputs = array("q")
+            for t in types[1:]:
+                self.encode(inputs, parse_type(t), names)
+            self.encode(self.tokens, parse_type(types[0]), names)
+            self.tokens.extend(inputs)
+        else:
+            for t in types:
+                self.encode(self.tokens, parse_type(t), names)
         self.names.append(tuple(names))
         self.ends.append(len(self.tokens))
 
@@ -101,9 +117,16 @@ class JoinedGraph:
     inputs: array[int]
     prices: array[float]
     vertices: int
+    goal_vertices: array[int] | None
+
+    @property
+    def forward(self) -> bool:
+        return self.goal_vertices is not None
 
     def needs_order(self, available: Sequence[TypeId]) -> bool:
         """Can a later declaration be the first viable producer at some depth?"""
+        if self.forward:
+            return True
         first: dict[TypeId, Contract] = {}
         for module in self.modules:
             contract = module.manifest.contract
@@ -133,10 +156,11 @@ def specialize(kernel: ModuleType, modules: Sequence[Module],
     program = _Program()
     seeds = array("q")
     join = any(m.manifest.contract.free for m in modules)
+    forward = join and any(m.manifest.contract.polymorphic for m in modules)
     targets = dict.fromkeys(available if join else goals)
     for module in modules:
         contract = module.manifest.contract
-        program.register(_types(contract))
+        program.register(_types(contract), forward=forward)
         if not contract.polymorphic and elem_type(contract.output) is not None:
             targets[contract.output] = None
     # Mapping a sequence introduces its element as the body goal. Ground
@@ -145,6 +169,11 @@ def specialize(kernel: ModuleType, modules: Sequence[Module],
         program.register((seq_type("?element"), "?element"))
     for target in targets:
         program.encode(seeds, parse_type(target), {})
+    queries = array("q")
+    identifiers = array("q", [0]) * len(goals) if forward else None
+    if forward:
+        for goal in goals:
+            program.encode(queries, parse_type(goal), {})
     catalog = tuple(program.constructors)
     arities = array("q", (arity for _, arity in catalog))
     charges = array("d", (m.manifest.cost for m in modules)) if join else array("d")
@@ -161,8 +190,10 @@ def specialize(kernel: ModuleType, modules: Sequence[Module],
                 limits = array("q", [0]) * (capacity // 2)
                 prices = array("d", [0.]) * (capacity // 2)
                 inputs = array("q", [0]) * capacity
-                used = kernel.install(arities, program.tokens, program.ends, seeds, charges,
-                                      pool, records, origins, outputs, limits, inputs, prices)
+                columns = (arities, program.tokens, program.ends, seeds, charges,
+                           pool, records, origins, outputs, limits, inputs, prices)
+                used = (kernel.forward(fuel, queries, identifiers, *columns)
+                        if forward else kernel.install(*columns))
             else:
                 used = kernel.specialize(arities, program.tokens, program.ends, seeds, fuel,
                                          pool, records)
@@ -182,7 +213,7 @@ def specialize(kernel: ModuleType, modules: Sequence[Module],
             del column[used["rules"]:]
         del inputs[used["ports"]:]
         return JoinedGraph(tuple(modules), program.names, catalog, pool, records, origins,
-                           outputs, limits, inputs, prices, used["vertices"])
+                           outputs, limits, inputs, prices, used["vertices"], identifiers)
 
     terms: dict[int, TypeId] = {}
     cursor = 0

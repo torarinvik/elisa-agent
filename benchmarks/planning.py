@@ -452,31 +452,45 @@ def _argument_requests(packed: bool) -> Callable[[], int]:
 
 def route_catalog() -> Callable[[], int]:
     """Repack all requests, then compare the whole catalog."""
-    return _catalog(False)
+    return _cyclic_catalog(False)
 
 
 def installed_catalog() -> Callable[[], int]:
     """Reuse query identities and pass the depth bound at dispatch."""
-    return _catalog(True)
+    return _cyclic_catalog(True)
 
 
 def competing_catalog() -> Callable[[], int]:
     """Inspect both policies for all targets as producer eligibility changes."""
-    return _catalog(True, competing=True)
+    modules = _competitors()
+    goals = tuple(dict.fromkeys(m.manifest.contract.output for m in modules))
+    return _catalog(modules, (), goals, (2, 3), installed=True)
 
 
-def _catalog(installed: bool, *, competing: bool = False) -> Callable[[], int]:
+def forward_catalog() -> Callable[[], int]:
+    """Combine recursively generated outputs with a free input pattern."""
+    modules: list[Module] = [
+        Declaration(Manifest("wrap", "1", Contract(("?x",), "wrap[?x]"))),
+        Declaration(Manifest("drop", "1", Contract(("wrap[?x]",), "goal"))),
+    ]
+    available = tuple(f"t{i}" for i in range(32))
+    goals = tuple(f"wrap[{t}]" for t in available) + ("goal", "missing")
+    return _catalog(modules, available, goals, (4, 8), installed=True)
+
+
+def _cyclic_catalog(installed: bool) -> Callable[[], int]:
+    goals = tuple(f"t{i}" for i in range(32))
+    return _catalog(library(), ("t0",), goals, (12,), installed=installed)
+
+
+def _catalog(modules: list[Module], available: tuple[str, ...], goals: tuple[str, ...],
+             depths: tuple[int, ...], *, installed: bool) -> Callable[[], int]:
     from itertools import cycle
 
     from nca.index import ProducerIndex
     from nca.planner import _plan
     from nca.planner.witnesses import WitnessBatch
 
-    modules = _competitors() if competing else library()
-    available = () if competing else ("t0",)
-    depths = (2, 3) if competing else (12,)
-    goals = (tuple(dict.fromkeys(m.manifest.contract.output for m in modules))
-             if competing else tuple(f"t{i}" for i in range(32)))
     planner = GroundPlanner(modules, available, goals=goals, specialization_fuel=max(depths))
     batch = WitnessBatch([planner], result_bytes=1024 * 1024)
     queries = [(0, goal, max(depths), stable) for goal in goals for stable in (False, True)]

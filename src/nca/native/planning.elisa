@@ -91,7 +91,11 @@ def ordered_witness(base: view[u8], producers: view[i64], boundaries: view[i64],
 def ordered_witnesses(orders: view[i64], base: view[u8], producers: view[i64], boundaries: view[i64], dependencies: view[i64], installed: view[i64], origins: view[i64], layout: view[i64], allowed: view[u8], given: view[u8], outputs: view[i64], ends: view[i64], inputs: view[i64], generations: view[i64], requests: view[i64], override_depth: i64, cells: i64, result: mutable view[i64]) -> i64 error[PlanningError] can[Abort.Panic, Memory.Allocate]:
     Shallow::ordered_batch(orders, base, producers, boundaries, dependencies, installed, origins, layout, allowed, given, outputs, ends, inputs, generations, requests, override_depth, cells, result)
 
+def forward(fuel: i64, goals: view[i64], identifiers: mutable view[i64], arities: view[i64], program: view[i64], ends: view[i64], available: view[i64], charges: view[f64], pool: mutable view[i64], records: mutable view[i64], origins: mutable view[i64], outputs: mutable view[i64], limits: mutable view[i64], inputs: mutable view[i64], prices: mutable view[f64]) -> InstalledGraph error[PlanningError] can[Memory.Allocate, Abort.Panic]:
+    Specialize::forward(fuel, goals, identifiers, arities, program, ends, available, charges, pool, records, origins, outputs, limits, inputs, prices)
+
 export pymodule planning:
+    fn forward
     fn ordered_witnesses
     fn ordered_witness
     fn witnesses
