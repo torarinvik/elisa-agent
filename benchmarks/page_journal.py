@@ -74,3 +74,41 @@ def labeled() -> Callable[[], int]:
         return BATCH
 
     return run
+
+
+def encoded_reads() -> Callable[[], int]:
+    """Read mixed point and range requests from a single durable snapshot."""
+    from random import Random
+
+    directory = TemporaryDirectory()
+    path = Path(directory.name) / "memory.sqlite"
+    store = Store(path, capacity_bytes=2_000_000)
+    try:
+        store.write([(name, address, bytes([address % 256]) * 128, None)
+                     for name in CHANNELS for address in range(3072)], 3072)
+        rng = Random(1904)
+        requests = [(rng.randrange(len(CHANNELS)), first, first + rng.choice((0, 0, 1, 3, 8)))
+                    for first in rng.choices(range(-10, 3090), k=8192)]
+        expected_rows = array("q")
+        expected_bytes = bytearray()
+        for index, (name, first, last) in enumerate(requests):
+            for address, encoded in store.read(CHANNELS[name], first, last):
+                expected_bytes.extend(encoded)
+                expected_rows.extend((index, address, len(expected_bytes)))
+    finally:
+        store.close()
+    journal = PageJournal(path)
+    ranges = array("q", (cell for request in requests for cell in request))
+    rows = array("q", [-1]) * len(expected_rows)
+    payload = bytearray(len(expected_bytes))
+    expected = {"clock": 3072, "rows": len(rows) // 3, "bytes": len(payload)}
+    assert journal.read_into(CHANNELS, ranges, rows, payload) == expected
+    assert rows == expected_rows and payload == expected_bytes
+    count = len(requests)
+
+    def run() -> int:
+        if journal.read_into(CHANNELS, ranges, rows, payload) != expected:
+            raise RuntimeError(f"snapshot counts changed in {directory.name}")
+        return count
+
+    return run

@@ -129,7 +129,7 @@ def main() -> int:
                       "enumerate_structures", "compile_structures")
     branching_entries = ("plan", "stochastic_decide", "stochastic_plan")
     parser.add_argument("--entry", choices=(*causal_entries, *branching_entries, "simulate", "inverse", "inverse_paths", "infer_goals", "meaningful_choice", "solve", "pareto", "join", "install", "scoped",
-                                            "ordered_solve", "ordered_pareto", "populate", "write", "write_encoded",
+                                            "ordered_solve", "ordered_pareto", "populate", "write", "write_encoded", "read_into",
                                             "witnesses", "ordered_witnesses", "stable", "shallow", "prefixes", "depths", "extract", "risk_prices", "route_bounds"),
                         action="append", help="native operation (repeat for multiple operations)")
     parser.add_argument("--batches", type=int, default=32)
@@ -141,7 +141,7 @@ def main() -> int:
     if any((entry in causal_entries) != (args.kernel == "causal")
            or (entry in branching_entries) != (args.kernel == "branching")
            or (entry == "simulate") != (args.kernel == "adaptive")
-           or (entry in ("write", "write_encoded")) != (args.kernel == "page_journal")
+           or (entry in ("write", "write_encoded", "read_into")) != (args.kernel == "page_journal")
            for entry in args.entry or ()):
         parser.error("entry does not belong to the selected kernel")
     entries = args.entry or [{"planning": "solve", "episodes": "run", "causal": "infer", "forecasting": "score", "branching": "decide", "horizon": "run", "adaptive": "run", "residency": "replay", "page_journal": "write"}[args.kernel]]

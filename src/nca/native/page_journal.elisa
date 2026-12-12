@@ -1,6 +1,10 @@
 include "./page_journal.elisa.inc"
 
 @python_release_gil
+def read_into(path: cstr, names: darray[sview], ranges: view[i64], rows: mutable view[i64], payload: mutable view[u8]) -> PageReadResult error[PageJournalError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+    try PageJournal::read_into(path, &names, ranges, rows, payload)
+
+@python_release_gil
 def write(path: cstr, frames: darray[JournalFrame]) -> i64 error[PageJournalError] can[Abort.Panic, Memory.Allocate]:
     try PageJournal::write(path, frames)
 
@@ -9,5 +13,6 @@ def write_encoded(path: cstr, names: darray[sview], frames: view[i64], groups: v
     try PageJournal::write_encoded(path, &names, frames, groups, pages, payload)
 
 export pymodule page_journal:
+    fn read_into
     fn write
     fn write_encoded

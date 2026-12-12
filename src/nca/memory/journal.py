@@ -1,4 +1,4 @@
-"""Atomic batches of durable working-memory writes through Elisa."""
+"""Atomic durable working-memory writes and snapshot reads through Elisa."""
 
 from __future__ import annotations
 
@@ -41,6 +41,14 @@ class _Frame(TypedDict):
     channels: list[_Channel]
 
 
+class PageReadResult(TypedDict):
+    """Clock of the read snapshot and the written row and byte counts."""
+
+    clock: int
+    rows: int
+    bytes: int
+
+
 def _frame(frame: PageFrame) -> _Frame:
     groups: dict[str, list[_Page]] = {name: [] for name in frame.expire}
     for name, address, encoded, key in frame.rows:
@@ -54,7 +62,7 @@ def _frame(frame: PageFrame) -> _Frame:
 
 
 class PageJournal:
-    """Write pages in an existing host-provisioned version 4 store.
+    """Read and write pages in an existing host-provisioned version 4 store.
 
     A batch opens one writer transaction. Each frame expires old unpinned
     pages before admitting its writes. If any frame fails, the entire batch
@@ -62,7 +70,7 @@ class PageJournal:
     the native extension. Keep the provisioned file at this path.
 
     The binding releases the GIL while SQLite serializes writers. Keep
-    inputs to `write_encoded` unchanged until it returns.
+    borrowed buffers unchanged until a call returns.
     """
 
     def __init__(self, path: str | Path) -> None:
@@ -97,20 +105,42 @@ class PageJournal:
             raise
         return clock
 
+    def read_into(self, names: Sequence[str], ranges: array[int] | memoryview,
+                  rows: array[int] | memoryview, payload: bytearray | memoryview) -> PageReadResult:
+        """Read inclusive ranges using one snapshot of the committed store.
+
+        The packed signed 64-bit input triples are (channel index, first address,
+        last address). The output triples are (range index, address, exclusive
+        payload end), in range order and then ascending address. Equal byte ends
+        represent empty pages. Use disjoint output buffers. The prefixes written
+        have lengths `3 * result["rows"]` and `result["bytes"]`.
+        Insufficient capacity raises `BufferError` and preserves both buffers.
+        """
+        try:
+            result: PageReadResult = self._kernel.read_into(self._path, names, ranges, rows, payload)
+        except self._kernel.PageJournalError as error:
+            self._raise(error.code, error.payload)
+            raise
+        return result
+
     @staticmethod
-    def _raise(code: int, sqlite_code: int) -> None:
+    def _raise(code: int, sqlite_code: int | None) -> None:
         # Match the order of PageJournalError in the Elisa definition.
         if code == 1:
+            if sqlite_code is None:
+                raise RuntimeError("the native journal did not report a SQLite error code")
             if sqlite_code & 255 == sqlite3.SQLITE_CONSTRAINT:
                 raise sqlite3.IntegrityError(f"page journal constraint violation ({sqlite_code})")
             raise sqlite3.OperationalError(f"page journal SQLite error ({sqlite_code})")
         if code == 2:
             raise ValueError("page journal requires a version 4 store with valid accounting")
         if code == 3:
-            raise ValueError("invalid page journal frame")
+            raise ValueError("invalid page journal input")
         if code == 4:
             raise ValueError("cannot rewind the store clock")
         if code == 5:
             raise MemoryFull("the store's logical-byte capacity is exhausted")
         if code == 6:
             raise ValueError("channel already bound to another kind of data")
+        if code == 8:
+            raise BufferError("page journal read outputs are too small")

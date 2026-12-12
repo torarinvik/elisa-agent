@@ -218,3 +218,90 @@ def test_native_wait_for_writer_allows_python_to_release_its_lock(
     finally:
         holder.close()
     assert store.read("pages", 1) == [(1, b"x")]
+
+
+def test_native_ranges_match_store_reads_and_preserve_unused_output(journal_path: tuple[Path, Store]) -> None:
+    path, store = journal_path
+    names = ("pages", "notes\x00", "", "records", "missing")
+    store.write([("pages", 0, b"pin", None), ("pages", 1, b"gone", None)], 1)
+    store.pin("pages", 0, True)
+    PageJournal(path).write([PageFrame(7, [
+        ("pages", 3, b"", None), ("pages", 5, b"\x00\xff", b"key"),
+        (names[1], 0, b"notes", None), ("", -7, b"negative", None),
+    ], {"pages": 3})])
+    records = store.records(channel="records", read_effect="read", write_effect="write")
+    with effect_scope(frozenset({"write"})), expert_scope(frozenset({"write"})):
+        records.append(MemoryRecord("observation", b"typed", "host", 0.))
+    requests = [(0, 0, 5), (0, 1, 1), (1, 0, 9), (2, -7, -1),
+                (3, 0, 10), (4, 0, 12), (0, 3, 2), (0, 0, 5)]
+    expected_rows: list[int] = []
+    expected_payload = bytearray()
+    for index, (channel, first, last) in enumerate(requests):
+        for address, encoded in store.read(names[channel], first, last):
+            expected_payload.extend(encoded)
+            expected_rows.extend((index, address, len(expected_payload)))
+    rows = array("q", [-1]) * (len(expected_rows) + 3)
+    payload = bytearray(b"!" * (len(expected_payload) + 1))
+    ranges = array("q", (value for request in requests for value in request))
+    result = PageJournal(path).read_into(names, ranges, rows, payload)
+    assert result == {"clock": 7, "rows": len(expected_rows) // 3, "bytes": len(expected_payload)}
+    assert list(rows) == [*expected_rows, -1, -1, -1]
+    assert payload == expected_payload + b"!"
+
+
+def test_native_range_failure_keeps_buffers_intact(journal_path: tuple[Path, Store]) -> None:
+    path, store = journal_path
+    store.write([("pages", 1, b"one", None), ("pages", 2, b"two", None)], 2)
+    journal = PageJournal(path)
+    ranges = array("q", [0, 1, 2])
+    for row_cells, byte_count in ((3, 6), (6, 5)):
+        rows = array("q", [-1]) * row_cells
+        payload = bytearray(b"!" * byte_count)
+        with pytest.raises(BufferError, match="too small"):
+            journal.read_into(("pages",), ranges, rows, payload)
+        assert rows == array("q", [-1]) * row_cells
+        assert payload == b"!" * byte_count
+    rows = array("q", [-1]) * 6
+    payload = bytearray(b"!" * 6)
+    with pytest.raises(ValueError, match="invalid"):
+        journal.read_into(("pages",), array("q", [0, 1, 2, 99, 1, 2]), rows, payload)
+    assert rows == array("q", [-1]) * 6 and payload == b"!!!!!!"
+    assert journal.read_into((), array("q"), array("q"), bytearray()) == {
+        "clock": 2, "rows": 0, "bytes": 0,
+    }
+
+
+def test_native_reads_ignore_uncommitted_pages_and_report_the_snapshot_clock(
+        journal_path: tuple[Path, Store]) -> None:
+    path, store = journal_path
+    store.write([("pages", 1, b"a", None)], 1)
+    writer = sqlite3.connect(path)
+    try:
+        writer.execute("BEGIN IMMEDIATE")
+        writer.execute("INSERT INTO entries (channel,address,encoded) VALUES ('pages',2,?)", (b"b",))
+        writer.execute("UPDATE channels SET position=2, used=2, entries=2 WHERE name='pages'")
+        writer.execute("UPDATE store_meta SET clock=2, used=2")
+        journal = PageJournal(path)
+        rows, payload = array("q", [-1]) * 6, bytearray(b"!!")
+        ranges = array("q", [0, 1, 2])
+        assert journal.read_into(("pages",), ranges, rows, payload) == {"clock": 1, "rows": 1, "bytes": 1}
+        assert payload == b"a!"
+        writer.commit()
+        assert journal.read_into(("pages",), ranges, rows, payload) == {"clock": 2, "rows": 2, "bytes": 2}
+        assert rows == array("q", [0, 1, 1, 0, 2, 2]) and payload == b"ab"
+    finally:
+        writer.close()
+
+
+def test_native_read_reopens_after_the_last_writer_closes(journal_path: tuple[Path, Store]) -> None:
+    path = journal_path[0].with_name("closed.sqlite")
+    store = Store(path, capacity_bytes=16)
+    try:
+        store.write([("pages", 0, b"durable", None)], 0)
+    finally:
+        store.close()
+    rows, payload = array("q", [-1]) * 3, bytearray(7)
+    assert PageJournal(path).read_into(("pages",), array("q", [0, 0, 0]), rows, payload) == {
+        "clock": 0, "rows": 1, "bytes": 7,
+    }
+    assert rows == array("q", [0, 0, 7]) and payload == b"durable"

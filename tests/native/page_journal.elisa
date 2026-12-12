@@ -8,6 +8,15 @@ def main() -> i32 can[Abort.Panic, Memory.Allocate]:
         [JournalFrame{clock: 1, channels: [changes]}]
     catch PageJournal::write("./journal.sqlite", frames):
         clock:
-            0 if clock == 1 else 1
+            return 1 if clock != 1
+            requests: i64[3] = [0, 0, 2]
+            rows: mutable i64[3] = []
+            payload: mutable u8[3] = []
+            names: darray[sview] = ["events"]
+            catch PageJournal::read_into("./journal.sqlite", &names, requests[0:3], rows[0:3], payload[0:3]):
+                result:
+                    0 if result.clock == 1 and result.rows == 1 and result.bytes == 3 and rows[0] == 0 and rows[1] == 1 and rows[2] == 3 and payload[0] == 0 and payload[1] == 255 and payload[2] == 42 else 3
+                error failure:
+                    4
         error failure:
             2

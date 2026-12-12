@@ -180,3 +180,11 @@ the journal. `NCA.chargePageFrame_spec` and `NCA.chargePageJournal_safe`
 prove exact accounting for a frame and the capacity and clock invariants
 of a successful journal in this model. Determining charges from actual
 rows and committing all updates together depend on the storage engine.
+
+A range read selects the pages of one channel at addresses between its
+endpoints, including both endpoints. In an address-ordered snapshot
+selection preserves address order. A batch repeats that selection
+against the same committed snapshot for each requested range.
+`NCA.readPageRange_spec` and `NCA.readPageRange_order` cover the range
+selection in this model. The single-snapshot property of the native
+reader depends on the database transaction.

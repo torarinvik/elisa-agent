@@ -179,4 +179,33 @@ theorem chargePageJournal_safe {capacity : Nat} {state next : Nat × Nat}
       obtain ⟨monotone, safe⟩ := ih budget continued
       exact ⟨le_trans clock monotone, safe⟩
 
+/-- An addressed durable page in a snapshot ordered by address within a channel. -/
+structure SnapshotPage (K V : Type) where
+  channel : K
+  address : Int
+  payload : V
+
+/-- An inclusive range in one channel. -/
+structure PageRange (K : Type) where
+  channel : K
+  first : Int
+  last : Int
+
+/-- Select the pages in one range while preserving their snapshot order. -/
+def readPageRange (stored : List (SnapshotPage K V)) (request : PageRange K) :
+    List (SnapshotPage K V) :=
+  stored.filter fun page =>
+    decide (page.channel = request.channel ∧ request.first ≤ page.address ∧ page.address ≤ request.last)
+
+theorem readPageRange_spec (stored : List (SnapshotPage K V)) (request : PageRange K)
+    (page : SnapshotPage K V) :
+    page ∈ readPageRange stored request ↔
+      page ∈ stored ∧ page.channel = request.channel ∧
+        request.first ≤ page.address ∧ page.address ≤ request.last := by
+  simp [readPageRange]
+
+theorem readPageRange_order (stored : List (SnapshotPage K V)) (request : PageRange K) :
+    (readPageRange stored request).Sublist stored := by
+  exact List.filter_sublist
+
 end NCA
