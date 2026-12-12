@@ -492,4 +492,29 @@ equal key. It is then a test with at most one matching term in a pool
 of distinct terms. Moving this test earlier can only discard branches
 that were already impossible, preserving the order of surviving bindings.
 
+## 2.17 Depth-dependent producer order
+
+In the setting of §2.15, let R₀ be empty. Rₙ₊₁ contains the givens
+and the outputs of rules whose inputs belong to Rₙ. Rank each member
+of Rₙ₊₁ by its first occurrence among the givens, followed by the
+eligible rules in declaration order. A later rule may become eligible
+at a smaller depth than an earlier rule for the same output. Membership
+is monotone, but the identity of the first producer can change.
+
+**Theorem 2.17.** In a universe of V vertices the ranks at depth V + 1
+remain fixed at all greater depths. Indeed the recurrence is monotone,
+starting at the empty set. Every strict inclusion adds at least one
+vertex, so Rₖ = Rₖ₊₁ for some k ≤ V. All subsequent reachable sets
+are equal by the recurrence. Ranks depend only on the preceding set.
+
+For a rule applied at depth n + 1, order its feasible bindings
+lexicographically by the depth-n ranks of their instantiated inputs.
+At the first differing input the earlier inputs have fixed the same
+variables. That input must therefore bind a new variable. The first
+successful solution for each possible type appears in rank order, and
+every solution of that type fixes the same new variables. This yields
+the same order as searching the inputs from left to right and retaining
+each complete binding once. Screening for required positions and
+available error bounds happens after this enumeration.
+
 [Theory index](../../THEORY.md)

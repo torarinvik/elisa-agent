@@ -196,3 +196,26 @@ def _masked(subsets: tuple[int, ...]) -> Callable[[], int]:
         return len(lengths)
 
     return run
+
+
+def competing() -> Callable[[], int]:
+    """Inspect the tied winner at alternating depths over one installed graph."""
+    from itertools import cycle
+
+    rules: list[tuple[tuple[str, ...], str, float]] = [(("x[?a]",), "goal", 1.)]
+    rules.extend((("source",), f"x[t{i}]", 0.) for i in range(32))
+    rules.extend(((), f"x[t{i}]", 1.) for i in reversed(range(32)))
+    rules.append(((), "source", 1.))
+    modules: list[Module] = [Declaration(Manifest(str(i), "1", Contract(args, out), cost))
+                             for i, (args, out, cost) in enumerate(rules)]
+    planner = GroundPlanner(modules, (), goals=("goal",), specialization_fuel=3)
+    requests = cycle([(fuel, _reference_min(modules, (), "goal", 1, fuel)) for fuel in (2, 3)])
+    lengths = array("q", [1])
+
+    def run() -> int:
+        fuel, expected = next(requests)
+        if expected is None or planner.solve(lengths, fuel=fuel).result(0, "goal") != expected:
+            raise RuntimeError("wrong depth-dependent winner")
+        return 1
+
+    return run

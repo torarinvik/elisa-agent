@@ -6,6 +6,7 @@ import sys
 from array import array
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from functools import partial
 from typing import TYPE_CHECKING
 
 from nca import native
@@ -95,6 +96,7 @@ class GroundPlanner:
         if kernel is None:
             raise RuntimeError("ground planning requires the native planning extension")
         self._solve = kernel.solve
+        self._pareto = kernel.pareto
         self._scoped = kernel.scoped
         root = tuple(available)
         if any(not 0 <= i < len(root) for i in required):
@@ -147,6 +149,23 @@ class GroundPlanner:
                                          self._splits, self._ends, self._inputs, self._prices,
                                          self._fixed, self._rates, self._origins)
             self._width = len(self._given)
+
+        if (self._joined is not None and self._base_rules and self._depth_limit
+                and self._joined.needs_order(root)):
+            # Each strict step adds at least one reachable vertex. Allow
+            # another step for earlier producers to fire after saturation.
+            rows = min(self._depth_limit, self._base_width + 2)
+            if rows * len(self._outputs) > max_specialization_bytes // 8:
+                raise MemoryError("binding order exceeds max_specialization_bytes")
+            order = array("q", [0]) * (rows * len(self._outputs))
+            ports = self._ends[self._base_rules - 1]
+            kernel.precedence(memoryview(self._given)[:self._base_width],
+                              memoryview(self._outputs)[:self._base_rules],
+                              memoryview(self._ends)[:self._base_rules],
+                              memoryview(self._inputs)[:ports], self._joined.origins,
+                              self._joined.records, self._origins, order)
+            self._solve = partial(kernel.ordered_solve, order)
+            self._pareto = partial(kernel.ordered_pareto, order)
 
         if self._depth_limit is not None:
             # Other vertices may be discovered too late for a root-depth solve.
@@ -443,11 +462,11 @@ class Frontiers:
         assert kernel is not None
         while True:
             try:
-                kernel.pareto(p._given, p._outputs, p._splits, p._ends, p._inputs, p._prices,
-                              p._fixed, p._rates, self._errors, lengths, self._fuel,
-                              sys.version_info >= (3, 12), self._goal, self._limit, self._roots,
-                              self._best, self._costs, self._risks, self._links, self._rules,
-                              self._starts, self._children)
+                p._pareto(p._given, p._outputs, p._splits, p._ends, p._inputs, p._prices,
+                          p._fixed, p._rates, self._errors, lengths, self._fuel,
+                          sys.version_info >= (3, 12), self._goal, self._limit, self._roots,
+                          self._best, self._costs, self._risks, self._links, self._rules,
+                          self._starts, self._children)
             except kernel.PlanningError as error:
                 if error.code != 4:
                     raise

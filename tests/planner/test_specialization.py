@@ -140,12 +140,19 @@ def test_free_join_preserves_order_depth_and_required_positions() -> None:
                 modules, available, "goal", 2, errors, fuel, required=required)
 
 
-def test_free_join_rejects_depth_dependent_order_and_exhaustion() -> None:
+def test_free_join_depth_dependent_order_and_exhaustion() -> None:
     modules = [Declaration(Manifest(str(i), "1", Contract(args, output))) for i, (args, output)
                in enumerate([(("x[?a]",), "goal"), (("b",), "x[a]"), ((), "x[b]"),
                              ((), "x[a]"), ((), "b")])]
-    with pytest.raises(ValueError, match="single-scope"):
-        GroundPlanner(modules, (), goals=("goal",), specialization_fuel=4)
+    modules[1] = Declaration(Manifest("early", "1", Contract(("b",), "x[a]"), 0.))
+    planner = GroundPlanner(modules, (), goals=("goal",), specialization_fuel=10)
+    for fuel, expected in ((2, "b"), (3, "a"), (10, "a")):
+        result = planner.solve([1], fuel=fuel).result(0, "goal")
+        assert result == _reference_min(modules, (), "goal", 1, fuel)
+        assert result is not None and isinstance(result[0], Apply)
+        assert result[0].binding == (("a", expected),)
+        assert planner.frontiers([1], "goal", {}, fuel=fuel).result(0) == _reference_pareto(
+            modules, (), "goal", 1, {}, fuel)
     assert plan_min(modules[:1], ("x[a]",), "goal", 1, max_specialization_bytes=80)
     with pytest.raises(MemoryError, match="max_specialization_bytes"):
         plan_min(modules[:1], ("x[a]",), "goal", 1, max_specialization_bytes=79)
@@ -258,3 +265,55 @@ def test_early_input_tests_preserve_binding_order_and_original_ports() -> None:
         1, 3, 6, 7, 3, 1, 4, 6, 7, 4, 2, 3, 5, 7, 3, 2, 4, 5, 7, 4]
     assert plan_min([module], available, "goal", 1, 2) == _reference_min(
         [module], available, "goal", 1, 2)
+
+
+def test_competing_producers_keep_binding_order_before_pricing() -> None:
+    rng = Random(3817)
+    available = ("seed", "seed", "other")
+    for trial in range(24):
+        rules = [
+            (("x[?u]", "y[?v]", "z[?u]"), "goal"),
+            (("x[?u]",), "middle"),
+            (("seed",), "helper"), (("other",), "extra"),
+        ]
+        for name in ("x[a]", "x[b]", "y[a]", "y[b]", "z[a]", "z[b]"):
+            rules.extend([(rng.choice([("helper",), ("middle",), ("extra",)]), name),
+                          (rng.choice([("seed",), ("other",), ()]), name)])
+        rng.shuffle(rules)
+        modules: list[Module] = [
+            Declaration(Manifest(str(i), "1", Contract(args, out), rng.choice((0., 0., 1.))))
+            for i, (args, out) in enumerate(rules)]
+        rates = {m.manifest.ref: rng.choice((None, 0., 0., .25)) for m in modules}
+
+        def error(module: Module) -> float | None:
+            return rates[module.manifest.ref]
+
+        required = (frozenset[int](), frozenset({1}), frozenset({0, 2}))[trial % 3]
+        planner = GroundPlanner(modules, available, goals=("goal",), specialization_fuel=5,
+                                required=required)
+        for fuel in (2, 3, 4, 5):
+            assert planner.solve([1], fuel=fuel).result(0, "goal") == _reference_min(
+                modules, available, "goal", 1, fuel, required=required)
+            assert planner.frontiers([1], "goal", error, fuel=fuel).result(0) == _reference_pareto(
+                modules, available, "goal", 1, error, fuel, required=required)
+
+
+def test_precedence_rejects_invalid_tables_and_oversized_schedules() -> None:
+    kernel = native.load("planning")
+    assert kernel is not None
+    for table in ([0], [-1, 1], [1, 2], [0, 1, 1, 1]):
+        with pytest.raises(kernel.PlanningError) as failure:
+            kernel.ordered_solve(table, [0], [0, 0], [0, 0], [0, 0], [], [1., 2.],
+                                 [], [], [1], 2, True, array("d", [0.]), array("q"))
+        assert failure.value.code == (2 if len(table) == 1 else 1)
+    for offsets, variants in [([0, 2], []), ([1, 0], []), ([0, 1], [1, 0]), ([0, 1], [2])]:
+        with pytest.raises(kernel.PlanningError) as failure:
+            kernel.precedence([0], [0, 0], [0, 0], [], offsets, [0, 1], variants,
+                              array("q", [0]) * (2 + len(variants)))
+        assert failure.value.code == 1
+    modules = [Declaration(Manifest(str(i), "1", Contract(args, output))) for i, (args, output)
+               in enumerate([(("x[?a]",), "goal"), (("b",), "x[a]"), ((), "x[b]"),
+                             ((), "x[a]"), ((), "b")])]
+    with pytest.raises(MemoryError, match="binding order"):
+        GroundPlanner(modules, ("c",), goals=("goal",), specialization_fuel=10,
+                      required=frozenset({0}), max_specialization_bytes=400)

@@ -432,10 +432,19 @@ schedules tests immediately after their variables are bound. Backtracking
 restores the binding prefix, while choices retain original port order.
 [Term.failed_input](lean/NCA/Types/Terms.lean) proves the rejection
 criterion in §2.16. Differential tests check the concrete order. The depth solver rejects
-unreachable combinations. If a type has multiple producers with different
-inputs, the first feasible producer may vary by depth. Unless the type is
-given or the first producer is nullary, this case uses reference search.
-Other free-variable cases also use reference search. When
+unreachable combinations. If competing producers can change binding order,
+[Precedence::build](src/nca/native/precedence.elisa.inc) ranks givens and
+feasible outputs at each depth. Stable sorting puts declarations first,
+then the input ranks in port order. Position variants follow their base
+rule in the same assignment order. The minimum and Pareto solvers apply
+the same permutations, independently of prices and missing error rates.
+A schedule uses one eight-byte index per expanded rule per layer, up to
+the lesser of the requested fuel and the base vertex count plus two.
+The schedule has its own cap equal to `max_specialization_bytes`.
+[producerRank_stable](lean/NCA/Planning/MinCost.lean) proves the abstract
+stabilization bound in §2.17. Tests check concrete winner order.
+
+Other free-variable cases use reference search. When
 sequences occur, a generic sequence output or a bare variable output can
 introduce additional map sources. This combination also uses pattern search.
 
@@ -525,6 +534,8 @@ The object uses O2 and position-independent code to match the extension
 defaults. For search, run
 `python benchmarks/episode_cpu.py planning:batched --kernel planning`.
 Use `planning:specialized` for nested output-determined types.
+`planning:competing --kernel planning --entry ordered_solve` alternates
+depths on a prepared graph and inspects each winning Python tree.
 Measure changing input scopes separately with
 `planning:binding_installation --kernel planning --entry install --calls-per-batch 2`.
 This includes signature packing, native graph construction and one retry per

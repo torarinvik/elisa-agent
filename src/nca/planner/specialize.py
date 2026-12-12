@@ -37,18 +37,9 @@ def supported_instances(modules: Sequence[Module], available: Sequence[TypeId],
     """Check whether native enumeration preserves the reference binding order."""
     contracts = [m.manifest.contract for m in modules]
     if any(c.free for c in contracts):
-        # With a single scope and no map sources, every argument is a given
-        # or a producer output. A later producer of the same type could become
-        # the first viable one at a different depth, changing tie order.
-        if any(c.polymorphic or c.slots for c in contracts):
-            return False
-        first: dict[TypeId, Contract] = {}
-        for contract in contracts:
-            prior = first.setdefault(contract.output, contract)
-            if (prior.inputs and prior.inputs != contract.inputs
-                    and contract.output not in available):
-                return False
-        return (all(elem_type(t) is None for t in (*available, *first))
+        return (not any(c.polymorphic or c.slots or elem_type(c.output) is not None
+                        for c in contracts)
+                and all(elem_type(t) is None for t in available)
                 and all(canonical_type(t) == t for t in (*available, *goals)))
     if not any(c.polymorphic and (isinstance(parse_type(c.output), Var)
                                   or elem_type(c.output) is not None) for c in contracts):
@@ -109,6 +100,17 @@ class JoinedGraph:
     inputs: array[int]
     prices: array[float]
     vertices: int
+
+    def needs_order(self, available: Sequence[TypeId]) -> bool:
+        """Can a later declaration be the first viable producer at some depth?"""
+        first: dict[TypeId, Contract] = {}
+        for module in self.modules:
+            contract = module.manifest.contract
+            prior = first.setdefault(contract.output, contract)
+            if (prior.inputs and prior.inputs != contract.inputs
+                    and contract.output not in available):
+                return True
+        return False
 
     def module(self, index: int) -> Module:
         return self.modules[self.records[self.origins[index]]]

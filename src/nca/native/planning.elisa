@@ -26,6 +26,15 @@ def scoped(base: view[u8], optional: view[i64], masks: view[u8], outputs: view[i
 def install(arities: view[i64], program: view[i64], ends: view[i64], available: view[i64], charges: view[f64], pool: mutable view[i64], records: mutable view[i64], origins: mutable view[i64], outputs: mutable view[i64], limits: mutable view[i64], inputs: mutable view[i64], prices: mutable view[f64]) -> InstalledGraph error[PlanningError] can[Memory.Allocate, Abort.Panic]:
     Specialize::install(arities, program, ends, available, charges, pool, records, origins, outputs, limits, inputs, prices)
 
+def precedence(given: view[u8], outputs: view[i64], ends: view[i64], inputs: view[i64], offsets: view[i64], records: view[i64], variants: view[i64], schedule: mutable view[i64]) -> i64 error[PlanningError] can[Memory.Allocate, Abort.Panic]:
+    Precedence::build(given, outputs, ends, inputs, offsets, records, variants, schedule)
+
+def ordered_solve(schedule: view[i64], given: view[u8], outputs: view[i64], splits: view[i64], ends: view[i64], inputs: view[i64], prices: view[f64], fixed: view[f64], rates: view[f64], lengths: view[i64], fuel: i64, compensated: bool, costs: mutable view[f64], choices: mutable view[i64]) -> i64 error[PlanningError] can[Memory.Allocate, Abort.Panic]:
+    Planning::ordered(schedule, given, outputs, splits, ends, inputs, prices, fixed, rates, lengths, fuel, compensated, costs, choices)
+
+def ordered_pareto(schedule: view[i64], given: view[u8], outputs: view[i64], splits: view[i64], ends: view[i64], inputs: view[i64], prices: view[f64], fixed: view[f64], rates: view[f64], errors: view[f64], lengths: view[i64], fuel: i64, compensated: bool, goal: i64, limit: f64, roots: mutable view[i64], best: mutable view[f64], costs: mutable view[f64], risks: mutable view[f64], links: mutable view[i64], rules: mutable view[i64], starts: mutable view[i64], children: mutable view[i64]) -> FrontierSpace error[PlanningError] can[Memory.Allocate, Abort.Panic]:
+    Pareto::ordered(schedule, given, outputs, splits, ends, inputs, prices, fixed, rates, errors, lengths, fuel, compensated, goal, limit, roots, best, costs, risks, links, rules, starts, children)
+
 export pymodule planning:
     fn solve
     fn size
@@ -35,3 +44,6 @@ export pymodule planning:
     fn join
     fn scoped
     fn install
+    fn precedence
+    fn ordered_solve
+    fn ordered_pareto

@@ -1,3 +1,4 @@
+import Mathlib.Data.Finset.Card
 import NCA.Planning.Cost
 import NCA.Planning.Loading
 
@@ -367,5 +368,34 @@ theorem Derivable.finiteJoin {lib kept : List (Contract Ty)}
     exact ⟨outputIn _ hc, .apply (keep _ hc fun x hx => (ih x hx noMaps givenIn).1)
       fun x hx => (ih x hx noMaps givenIn).2⟩
   | map ha _ _ _ _ => simp [noMaps] at ha
+
+/-- Every producer ranking determined by the preceding reachable set
+stabilizes after at most one additional layer beyond the vertex bound. -/
+theorem producerRank_stable {V R : Type} (reach : Nat → Finset V)
+    (step : Finset V → Finset V) (rank : Finset V → R) (bound : Nat)
+    (advance : ∀ n, reach (n + 1) = step (reach n))
+    (grow : ∀ n, reach n ⊆ reach (n + 1))
+    (limit : ∀ n, (reach n).card ≤ bound) (extra : Nat) :
+    rank (reach (bound + extra)) = rank (reach bound) := by
+  have fixed : ∃ k ≤ bound, reach k = reach (k + 1) := by
+    by_contra h
+    have strict : ∀ n, n ≤ bound + 1 → n ≤ (reach n).card := by
+      intro n
+      induction n with
+      | zero => exact fun _ => Nat.zero_le _
+      | succ n ih =>
+        intro hn
+        have ne : reach n ≠ reach (n + 1) := fun eq => h ⟨n, by omega, eq⟩
+        have lt := Finset.card_lt_card (show reach n ⊂ reach (n + 1) from
+          ⟨grow n, fun sub => ne (Finset.Subset.antisymm (grow n) sub)⟩)
+        exact Nat.succ_le_of_lt (lt_of_le_of_lt (ih (by omega)) lt)
+    exact Nat.not_succ_le_self bound (le_trans (strict _ le_rfl) (limit _))
+  obtain ⟨k, hk, eq⟩ := fixed
+  have stable : ∀ n, k ≤ n → reach n = reach k := by
+    intro n hn
+    induction n, hn using Nat.le_induction with
+    | base => rfl
+    | succ n _ ih => rw [advance, ih, ← advance, ← eq]
+  rw [stable _ (by omega : k ≤ bound + extra), stable bound hk]
 
 end NCA

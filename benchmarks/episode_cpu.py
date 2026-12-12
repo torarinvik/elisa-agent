@@ -101,7 +101,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("provider", help="installed module:factory")
     parser.add_argument("--kernel", choices=("episodes", "planning"), default="episodes")
-    parser.add_argument("--entry", choices=("solve", "pareto", "join", "install", "scoped"), help="planning operation")
+    parser.add_argument("--entry", choices=("solve", "pareto", "join", "install", "scoped", "ordered_solve", "ordered_pareto"), help="planning operation")
     parser.add_argument("--batches", type=int, default=32)
     parser.add_argument("--calls-per-batch", type=int, default=1)
     parser.add_argument("--samples", type=int, default=5)

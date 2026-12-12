@@ -46,16 +46,19 @@ module Planning:
             total + correction if correction != 0.0 and correction - correction == 0.0 else total
 
     private:
-        def layer(given: view[u8], outputs: view[i64], splits: view[i64], ends: view[i64], inputs: view[i64], prices: view[f64], fixed: view[f64], rates: view[f64], length: f64, compensated: bool, previous: view[f64], current: mutable view[f64], choices: mutable view[i64]) -> void error[PlanningError] can[Abort.Panic]:
+        @inline(always)
+        def layer(schedule: view[i64], depth: usize, given: view[u8], outputs: view[i64], splits: view[i64], ends: view[i64], inputs: view[i64], prices: view[f64], fixed: view[f64], rates: view[f64], length: f64, compensated: bool, previous: view[f64], current: mutable view[f64], choices: mutable view[i64]) -> void error[PlanningError] can[Abort.Panic]:
             requires previous.len == current.len and (choices.len == 0 or choices.len == current.len) and given.len == current.len
             for vertex in 0..<given.len |current, choices|:
                 current[vertex] <- 0.0 if given[vertex] != 0 else -1.0
                 if choices.len > 0:
                     choices[vertex] <- -1
-            for rule in 0..<outputs.len |current, choices, start: mutable usize = 0|:
+            base: usize = Precedence::row_start(schedule, outputs.len, depth)
+            for position in 0..<outputs.len |current, choices, cursor: mutable usize = 0|:
+                rule: usize = position if schedule.len == 0 else schedule[base + position].usize()
+                first: usize = cursor if schedule.len == 0 else (ends[rule - 1].usize() if rule > 0 else 0)
                 stop: usize = ends[rule].usize()
-                first: usize = start
-                start <- stop
+                cursor <- stop
                 target: i64 = outputs[rule]
                 if given[target] == 0 and (current[target] < 0.0 or prices[rule] < current[target]):
                     split: usize = splits[rule].usize()
@@ -71,7 +74,8 @@ module Planning:
                                 if choices.len > 0:
                                     choices[target] <- rule.i64()
 
-        def relax(given: view[u8], outputs: view[i64], splits: view[i64], ends: view[i64], inputs: view[i64], prices: view[f64], fixed: view[f64], rates: view[f64], length: f64, fuel: i64, compensated: bool, costs: mutable view[f64], scratch: mutable view[f64], choices: mutable view[i64]) -> void error[PlanningError] can[Abort.Panic]:
+        @inline(always)
+        def relax(schedule: view[i64], given: view[u8], outputs: view[i64], splits: view[i64], ends: view[i64], inputs: view[i64], prices: view[f64], fixed: view[f64], rates: view[f64], length: f64, fuel: i64, compensated: bool, costs: mutable view[f64], scratch: mutable view[f64], choices: mutable view[i64]) -> void error[PlanningError] can[Abort.Panic]:
             requires given.len == costs.len and given.len == scratch.len and fuel >= 0
             for vertex in 0..<given.len |costs|:
                 costs[vertex] <- -1.0
@@ -79,9 +83,9 @@ module Planning:
                 decision_width: usize = given.len if choices.len > 0 else 0
                 offset: usize = depth * decision_width
                 if depth % 2 == 0:
-                    try layer(given, outputs, splits, ends, inputs, prices, fixed, rates, length, compensated, costs, scratch, choices[offset:offset + decision_width])
+                    try layer(schedule, depth, given, outputs, splits, ends, inputs, prices, fixed, rates, length, compensated, costs, scratch, choices[offset:offset + decision_width])
                 else:
-                    try layer(given, outputs, splits, ends, inputs, prices, fixed, rates, length, compensated, scratch, costs, choices[offset:offset + decision_width])
+                    try layer(schedule, depth, given, outputs, splits, ends, inputs, prices, fixed, rates, length, compensated, scratch, costs, choices[offset:offset + decision_width])
             if fuel % 2 == 1:
                 for vertex in 0..<given.len |costs|:
                     costs[vertex] <- scratch[vertex]
@@ -91,7 +95,12 @@ module Planning:
         # An empty choices buffer requests prices only at every depth.
         # -1 cost denotes unreachable. A reachable vertex with choice -1 is given.
         def solve(given: view[u8], outputs: view[i64], splits: view[i64], ends: view[i64], inputs: view[i64], prices: view[f64], fixed: view[f64], rates: view[f64], lengths: view[i64], fuel: i64, compensated: bool, costs: mutable view[f64], choices: mutable view[i64]) -> i64 error[PlanningError] can[Memory.Allocate, Abort.Panic]:
+            ordered(outputs[0:0], given, outputs, splits, ends, inputs, prices, fixed, rates, lengths, fuel, compensated, costs, choices)
+
+        @inline(always)
+        def ordered(schedule: view[i64], given: view[u8], outputs: view[i64], splits: view[i64], ends: view[i64], inputs: view[i64], prices: view[f64], fixed: view[f64], rates: view[f64], lengths: view[i64], fuel: i64, compensated: bool, costs: mutable view[f64], choices: mutable view[i64]) -> i64 error[PlanningError] can[Memory.Allocate, Abort.Panic]:
             try validate(given.len, outputs, splits, ends, inputs, prices, fixed, rates)
+            try Precedence::validate(schedule, outputs.len)
             raise PlanningError.InvalidWorkspace if fuel < 0 or costs.len % given.len != 0 or costs.len / given.len != lengths.len
             raise PlanningError.InvalidWorkspace if choices.len % given.len != 0
             if lengths.len == 0:
@@ -105,7 +114,7 @@ module Planning:
             for query in 0..<lengths.len |costs, choices, scratch|:
                 base: usize = query * given.len
                 stride: usize = given.len * fuel.usize() if choices.len > 0 else 0
-                try relax(given, outputs, splits, ends, inputs, prices, fixed, rates, lengths[query].f64(), fuel, compensated, costs[base:base + given.len], scratch[0:scratch.count], choices[query * stride:(query + 1) * stride])
+                try relax(schedule, given, outputs, splits, ends, inputs, prices, fixed, rates, lengths[query].f64(), fuel, compensated, costs[base:base + given.len], scratch[0:scratch.count], choices[query * stride:(query + 1) * stride])
             lengths.len.i64()
 
         # One byte per optional input in each row. Constant givens in
@@ -128,9 +137,10 @@ module Planning:
                     raise PlanningError.InvalidGraph if masks[column] > 1
                     given[index] <- masks[column]
                     column += 1
-                try relax(given[0:given.count], outputs, splits, ends, inputs, prices, fixed, rates, length.f64(), fuel, compensated, costs[0:costs.count], scratch[0:scratch.count], decisions[0:0])
+                try relax(outputs[0:0], given[0:given.count], outputs, splits, ends, inputs, prices, fixed, rates, length.f64(), fuel, compensated, costs[0:costs.count], scratch[0:scratch.count], decisions[0:0])
                 result[row] <- costs[target]
                 row += 1
             lengths.len.i64()
 
 include "./requirements.elisa.inc"
+include "./precedence.elisa.inc"
