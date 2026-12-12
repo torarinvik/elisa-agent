@@ -10,11 +10,13 @@ worlds, states, actions, outcomes, rewards and the value at the horizon are the 
 
 from __future__ import annotations
 
+from array import array
 from collections.abc import Callable, Hashable, Mapping, Sequence
 from dataclasses import dataclass, field
 from math import fsum
 from typing import Generic, TypeVar
 
+from nca import native
 from nca.runtime import BudgetExceeded
 
 A = TypeVar("A", bound=Hashable)
@@ -30,6 +32,65 @@ class Branch(Generic[A, O]):
     action: A | None
     worth: float
     then: Mapping[O, Branch[A, O]] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class BranchDecision(Generic[A]):
+    """The first action, its contingent value, and the transitions charged."""
+
+    action: A | None
+    worth: float
+    steps: int
+
+
+class ContingentModel(Generic[A, O]):
+    """A stationary finite model with an additive terminal value."""
+
+    def __init__(self, pairs: Sequence[tuple[Hashable, Hashable]], actions: Sequence[A], step: Step[A, O],
+                 leaves: Mapping[tuple[Hashable, Hashable], float], *, discount: float = 1.0) -> None:
+        kernel = native.load("branching")
+        if kernel is None:
+            raise RuntimeError("installed contingent planning requires the native branching extension")
+        self._kernel = kernel
+        self._pairs = {pair: index for index, pair in enumerate(pairs)}
+        self._actions = tuple(actions)
+        if (not pairs or len(pairs) != len(self._pairs) or not actions
+                or leaves.keys() != self._pairs.keys() or not 0.0 < discount <= 1.0):
+            raise ValueError("require distinct states, actions, a terminal value for each state and a valid discount")
+        self._discount = discount
+        self._leaves = array("d", (leaves[pair] for pair in pairs))
+        self._targets, self._observations, self._rewards = array("q"), array("q"), array("d")
+        outcomes: dict[O, int] = {}
+        for world, state in pairs:
+            for action in actions:
+                after, seen, reward = step(world, state, action)
+                if (world, after) not in self._pairs:
+                    raise ValueError("transition leaves the installed contingent model")
+                self._targets.append(self._pairs[world, after])
+                self._observations.append(outcomes.setdefault(seen, len(outcomes)))
+                self._rewards.append(reward)
+        self._outcomes = len(outcomes)
+
+    def decide(self, belief: Belief, depth: int, *, budget: int = 100_000) -> BranchDecision[A]:
+        """Compute the best contingent value and first action for a labeled belief."""
+        initial = array("d", [0.]) * len(self._pairs)
+        for pair, weight in belief.items():
+            if pair not in self._pairs:
+                raise ValueError("belief contains a state outside the installed model")
+            initial[self._pairs[pair]] = weight
+        return self.decide_encoded(initial, depth, budget=budget)
+
+    def decide_encoded(self, belief: Sequence[float], depth: int, *, budget: int = 100_000) -> BranchDecision[A]:
+        """Evaluate a belief vector in the installed state order."""
+        try:
+            result = self._kernel.decide(len(self._actions), self._outcomes, self._targets, self._observations,
+                                         self._rewards, self._leaves, belief, depth, budget, self._discount)
+        except self._kernel.BranchError as error:
+            if error.code == 3:
+                raise BudgetExceeded("contingent search budget exhausted") from error
+            raise ValueError(f"invalid contingent model, belief or horizon: {error}") from error
+        action = self._actions[result["action"]] if result["action"] >= 0 else None
+        return BranchDecision(action, result["worth"], result["steps"])
 
 
 def outcomes(belief: Belief, action: A, step: Step[A, O]

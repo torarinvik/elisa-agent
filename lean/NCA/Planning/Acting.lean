@@ -15,6 +15,17 @@ theorem forecast_episode_surprise {T : Type*} (steps : Finset T) (chance : T →
     ∑ t ∈ steps, -Real.log (chance t) = -Real.log (∏ t ∈ steps, chance t) := by
   rw [Real.log_prod (fun t ht => (positive t ht).ne'), Finset.sum_neg_distrib]
 
+/-- A linear terminal value on an unnormalized branch equals its
+conditional terminal value multiplied by the branch's probability. -/
+theorem linear_branch_mass {S : Type*} (states : Finset S) (mass value : S → ℝ)
+    (probability : ℝ) (nonzero : probability ≠ 0) :
+    probability * (∑ s ∈ states, (mass s / probability) * value s) =
+      ∑ s ∈ states, mass s * value s := by
+  rw [Finset.mul_sum]
+  apply Finset.sum_congr rfl
+  intro s _
+  field_simp
+
 /-- 89.1: with `w o h = b(h) ℓ(o | h)` split over the outcomes and `best o` at least what every action is worth
 once `o` is seen (weighted by its chance), every action is worth now at most what acting after a free look is. -/
 theorem look_never_lowers {O H A : Type*} (outcomes : Finset O) (worlds : Finset H) (b : H → ℝ)

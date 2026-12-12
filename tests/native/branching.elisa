@@ -1,0 +1,17 @@
+include "../../src/nca/native/branching.elisa.inc"
+
+extern fabs(x: f64) -> f64
+
+# Peeking identifies the world without reward. A guess without that
+# information earns zero in expectation, even if followed by a guess.
+def main() -> i32 can[Memory.Allocate, Abort.Panic]:
+    targets: i64[6] = [0, 0, 0, 1, 1, 1]
+    observations: i64[6] = [0, 0, 0, 1, 0, 0]
+    rewards: f64[6] = [0.0, 1.0, -1.0, 0.0, -1.0, 1.0]
+    values: f64[2] = []
+    belief: f64[2] = [0.5, 0.5]
+    catch BranchSearch::decide(3, 2, targets[0:6], observations[0:6], rewards[0:6], values[0:2], belief[0:2], 2, 24, 0.9):
+        decision:
+            0 if decision.action == 0 and fabs(decision.worth - 0.9) < 1e-15 and decision.steps == 24 else 1
+        error failure:
+            2

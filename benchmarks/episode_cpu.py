@@ -123,7 +123,7 @@ def measure(run: Callable[[], int], clock: Any, batches: int,
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("provider", help="installed module:factory")
-    parser.add_argument("--kernel", choices=("episodes", "planning", "causal", "forecasting"), default="episodes")
+    parser.add_argument("--kernel", choices=("episodes", "planning", "causal", "forecasting", "branching"), default="episodes")
     causal_entries = ("learn_structures", "observe_structures", "structure_telling",
                       "enumerate_structures", "compile_structures")
     parser.add_argument("--entry", choices=(*causal_entries, "inverse", "inverse_paths", "infer_goals", "meaningful_choice", "solve", "pareto", "join", "install", "scoped",
@@ -134,12 +134,12 @@ def main() -> int:
     parser.add_argument("--calls-per-batch", type=int, default=1)
     parser.add_argument("--samples", type=int, default=5)
     args = parser.parse_args()
-    if args.entry and args.kernel in ("episodes", "forecasting"):
+    if args.entry and args.kernel in ("episodes", "forecasting", "branching"):
         parser.error("the selected kernel has one timed entry")
     if any((entry in causal_entries) != (args.kernel == "causal")
            for entry in args.entry or ()):
         parser.error("entry does not belong to the selected kernel")
-    entries = args.entry or [{"planning": "solve", "episodes": "run", "causal": "infer", "forecasting": "score"}[args.kernel]]
+    entries = args.entry or [{"planning": "solve", "episodes": "run", "causal": "infer", "forecasting": "score", "branching": "decide"}[args.kernel]]
     if len(set(entries)) != len(entries):
         parser.error("specify each entry once")
     if args.calls_per_batch < 1:

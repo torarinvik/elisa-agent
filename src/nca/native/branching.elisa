@@ -1,0 +1,7 @@
+include "./branching.elisa.inc"
+
+def decide(actions: i64, outcomes: i64, targets: view[i64], observations: view[i64], rewards: view[f64], leaves: view[f64], initial: view[f64], depth: i64, budget: i64, discount: f64) -> BranchDecision error[BranchError] can[Memory.Allocate, Abort.Panic]:
+    BranchSearch::decide(actions, outcomes, targets, observations, rewards, leaves, initial, depth, budget, discount)
+
+export pymodule branching:
+    fn decide

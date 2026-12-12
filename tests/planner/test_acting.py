@@ -1,5 +1,6 @@
 """Acting on what is believed (THEORY §89): looking, branching plans, forecasts, waypoints and depth."""
 from array import array
+from collections.abc import Hashable
 import itertools
 import math
 from random import Random
@@ -8,7 +9,7 @@ import pytest
 
 from nca import native
 from nca.evidence.explanations import OPEN
-from nca.planner.branching import Branching, narrowed, outcomes, rollout
+from nca.planner.branching import Belief, Branching, ContingentModel, narrowed, outcomes, rollout
 from nca.planner.dynamics import plan_actions
 from nca.planner.foretelling import Foretelling
 from nca.planner.horizon import Horizon, hindsight
@@ -156,6 +157,44 @@ def test_branching_keeps_to_its_budget() -> None:
     planner = Branching(["peek", "left", "right"], two_doors, leaf=lambda belief: 0.0, budget=5)
     with pytest.raises(BudgetExceeded):
         planner.plan({("left", "hall"): 0.5, ("right", "hall"): 0.5}, depth=3)
+
+
+def test_native_contingent_search_matches_recursive_values_and_first_actions() -> None:
+    if native.load("branching") is None:
+        pytest.skip("requires the native branching extension")
+    random = Random(95)
+    pairs: list[tuple[Hashable, Hashable]] = [(world, state) for world in range(3) for state in range(3)]
+    for _ in range(24):
+        table = {(world, state, action): (random.randrange(3), random.randrange(3), random.uniform(-1, 1))
+                 for world, state in pairs for action in range(3)}
+        leaves = {pair: random.uniform(-2, 2) for pair in pairs}
+
+        def step(world: Hashable, state: Hashable, action: int) -> tuple[int, int, float]:
+            return table[world, state, action]
+
+        def leaf(belief: Belief) -> float:
+            return math.fsum(leaves[world, state] * weight for (world, state), weight in belief.items())
+
+        models = ContingentModel(pairs, (0, 1, 2), step, leaves, discount=.8)
+        reference = Branching((0, 1, 2), step, leaf, discount=.8)
+        for depth in range(4):
+            belief = {(0, 1): .375, (0, 2): .125, (1, 0): .5, (2, 0): 0.}
+            expected = reference.plan(belief, depth)
+            decision = models.decide(belief, depth)
+            assert decision.action == expected.action
+            assert decision.worth == pytest.approx(expected.worth, abs=1e-12)
+
+
+def test_native_contingent_search_counts_the_budget_and_supports_deep_horizons() -> None:
+    if native.load("branching") is None:
+        pytest.skip("requires the native branching extension")
+    model = ContingentModel(((0, 0),), ("stay",), lambda *_: (0, 0, .125), {(0, 0): 1.})
+    decision = model.decide_encoded([1.], 5000, budget=5000)
+    assert decision.action == "stay" and decision.worth == 626. and decision.steps == 5000
+    with pytest.raises(BudgetExceeded):
+        model.decide_encoded([1.], 5000, budget=4999)
+    with pytest.raises(ValueError):
+        model.decide_encoded([float("nan")], 1)
 
 
 def test_forecasts_are_sealed_before_the_outcome_and_tell_models_apart() -> None:
