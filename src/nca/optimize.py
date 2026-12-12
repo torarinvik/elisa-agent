@@ -47,7 +47,7 @@ from nca.abi import Binding, Manifest, Module, TypeId, elem_type, parse_type, se
 from nca.index import ProducerIndex
 from nca.planner import (Apply, Given, Map, Plan, _ground_slots_possible, assignments,
                          free_bindings, map_candidates, slot_goals)
-from nca.planner.ground import DEFAULT_EXPANSION_BYTES, GroundPlanner, supported
+from nca.planner.ground import DEFAULT_EXPANSION_BYTES, DEFAULT_FRONTIER_BYTES, GroundPlanner, supported
 
 
 def slot_calls(manifest: Manifest, length: int, expected: bool = False) -> list[float]:
@@ -172,7 +172,9 @@ def _frontier(options: list[Option]) -> list[Option]:
 def plan_pareto(modules: Sequence[Module], available: Sequence[TypeId], goal: TypeId,
                 length: int, errors: Mapping[str, float] | Callable[[Module], float | None],
                 fuel: int = 8, expected: bool = False,
-                required: frozenset[int] = frozenset()) -> list[Option]:
+                required: frozenset[int] = frozenset(), *,
+                max_expansion_bytes: int = DEFAULT_EXPANSION_BYTES,
+                max_workspace_bytes: int = DEFAULT_FRONTIER_BYTES) -> list[Option]:
     """All non-dominated (cost, error bound) plans for ``goal``.
 
     ``errors`` maps a module's manifest ref to its per-invocation failure rate
@@ -182,7 +184,35 @@ def plan_pareto(modules: Sequence[Module], available: Sequence[TypeId], goal: Ty
     bodies counted ``length`` times, so combining the frontiers of sub-goals
     and discarding dominated results yields the exact frontier. Every plan
     uses the available inputs whose positions are in ``required``.
+
+    Native ground search snapshots rates once per registered module. Supply
+    rates valid for this length. The expansion and workspace budgets bound
+    the extra position graph and decision buffers respectively. Exhausting
+    either raises MemoryError. For repeated batches use GroundPlanner.frontiers.
     """
+    if fuel <= 0 or any(not 0 <= i < len(available) for i in required):
+        return []
+    if (type(length) is int and 0 <= length < 2**63
+            and supported(modules, expected)
+            and not any(type_variables(parse_type(t)) for t in (*available, goal))
+            and all(getattr(module, "assess", None) is None for module in modules)
+            and native.load("planning") is not None):
+        planner = GroundPlanner(modules, available, goals=(goal,), expected=expected,
+                                required=required, max_expansion_bytes=max_expansion_bytes)
+        return planner.frontiers((length,), goal, errors, fuel=fuel,
+                                 max_workspace_bytes=max_workspace_bytes).result(0)
+    if os.getenv("NCA_NATIVE") != "0":
+        warnings.warn("plan_pareto is using Python search for an unsupported problem or missing "
+                      "extension. Use GroundPlanner.frontiers for native-only search.",
+                      RuntimeWarning, stacklevel=2)
+    return _reference_pareto(modules, available, goal, length, errors, fuel, expected, required)
+
+
+def _reference_pareto(modules: Sequence[Module], available: Sequence[TypeId], goal: TypeId,
+                      length: int, errors: Mapping[str, float] | Callable[[Module], float | None],
+                      fuel: int = 8, expected: bool = False,
+                      required: frozenset[int] = frozenset()) -> list[Option]:
+    """Recursive oracle and compatibility path for non-additive or generic rules."""
     rate = errors if callable(errors) else (lambda m: errors.get(m.manifest.ref, 0.0))
     index = ProducerIndex(modules)
     memo: dict[tuple[tuple[TypeId, ...], TypeId, int, frozenset[int]], list[Option]] = {}

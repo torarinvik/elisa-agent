@@ -1,18 +1,25 @@
-"""Ground minimum-cost problems for the standalone Elisa planner."""
+"""Ground minimum-cost and Pareto problems for the standalone Elisa planner."""
 
 from __future__ import annotations
 
 import sys
 from array import array
-from collections.abc import Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 from nca import native
 from nca.abi import Calls, Module, TypeId, elem_type, parse_type, type_variables
 from nca.planner.terms import Apply, Given, Map, Plan
 
+if TYPE_CHECKING:
+    from nca.optimize import Option
+
 DEFAULT_EXPANSION_BYTES = 64 * 1024 * 1024
 """Additional packed graph storage for required input positions."""
+
+DEFAULT_FRONTIER_BYTES = 64 * 1024 * 1024
+"""Maximum retained decision buffer storage for a Pareto batch."""
 
 
 def _nonnegative(value: float) -> bool:
@@ -37,6 +44,12 @@ class _Production:
     element: TypeId | None
     children: tuple[int, ...]
     slots: int
+
+    def build(self, values: tuple[Plan, ...]) -> Plan:
+        if self.module is None:
+            assert self.element is not None
+            return Map(self.element, values[0], values[1])
+        return Apply(self.module, values[self.slots:], values[:self.slots])
 
 
 class GroundPlanner:
@@ -164,6 +177,25 @@ class GroundPlanner:
                                          self._fixed, self._rates, self._origins)
             self._width = len(self._given)
 
+    def _given_plan(self, node: int) -> Given:
+        position = None
+        if node >= self._base_width:
+            subset = (node - self._base_width) // len(self._names) + 1
+            position = self._positions[subset.bit_length() - 1]
+        return Given(self._names[node % len(self._names)], position)
+
+    def _production(self, index: int) -> _Production:
+        if index >= len(self._rules):
+            index = self._origins[index - len(self._rules)]
+        return self._rules[index]
+
+    def frontiers(self, lengths: Sequence[int], goal: TypeId,
+                  errors: Mapping[str, float] | Callable[[Module], float | None], *,
+                  fuel: int = 8, max_error: float = float("inf"),
+                  max_workspace_bytes: int = DEFAULT_FRONTIER_BYTES) -> Frontiers:
+        """Snapshot additive error rates and solve a batch of cost/risk queries."""
+        return Frontiers(self, lengths, goal, errors, fuel, max_error, max_workspace_bytes)
+
     def solve(self, lengths: Sequence[int], *, fuel: int = 8, retain_plans: bool = True) -> Plans:
         """Compute all goals in one call. Set retain_plans=False for costs only."""
         if fuel < 0:
@@ -230,17 +262,11 @@ class Plans:
                 continue
             index = self._choices[(query * self._fuel + depth - 1) * width + node]
             if index < 0:
-                position = None
-                if node >= library._base_width:
-                    subset = (node - library._base_width) // len(library._names) + 1
-                    position = library._positions[subset.bit_length() - 1]
-                built[key] = Given(library._names[node % len(library._names)], position)
+                built[key] = library._given_plan(node)
                 continue
-            if index < len(library._rules):
-                rule = library._rules[index]
-                vertices: Sequence[int] = rule.children
-            else:
-                rule = library._rules[library._origins[index - len(library._rules)]]
+            rule = library._production(index)
+            vertices: Sequence[int] = rule.children
+            if index >= len(library._rules):
                 vertices = library._inputs[library._ends[index - 1]:library._ends[index]]
             children = [(depth - 1, child) for child in vertices]
             missing = [child for child in children if child not in built]
@@ -248,9 +274,116 @@ class Plans:
                 pending.extend(missing)
                 continue
             values = tuple(built[child] for child in children)
-            if rule.module is None:
-                assert rule.element is not None
-                built[key] = Map(rule.element, values[0], values[1])
-            else:
-                built[key] = Apply(rule.module, values[rule.slots:], values[:rule.slots])
+            built[key] = rule.build(values)
         return built[root], cost
+
+
+class Frontiers:
+    """Reusable native Pareto decisions for one goal and risk threshold."""
+
+    def __init__(self, planner: GroundPlanner, lengths: Sequence[int], goal: TypeId,
+                 errors: Mapping[str, float] | Callable[[Module], float | None],
+                 fuel: int, limit: float, budget: int) -> None:
+        if fuel < 0 or not limit >= 0 or not 0 <= budget <= sys.maxsize:
+            raise ValueError("invalid fuel, risk limit or workspace budget")
+        self._library = planner
+        self._goal = planner._offset + planner._targets[goal]
+        self._fuel = fuel
+        self._limit = limit
+        self._kernel = native.load("planning")
+        if self._kernel is None:
+            raise RuntimeError("frontiers require the native planning extension")
+        self._errors = array("d")
+        by_module: dict[int, float] = {}
+        for rule in planner._rules:
+            module = rule.module
+            if module is None:
+                self._errors.append(0.)
+                continue
+            if id(module) not in by_module:
+                if getattr(module, "assess", None) is not None:
+                    raise ValueError("native frontiers require additive slot errors")
+                rate = errors(module) if callable(errors) else errors.get(module.manifest.ref, 0.)
+                if rate is not None and not _nonnegative(rate):
+                    raise ValueError("expected finite nonnegative error rates")
+                by_module[id(module)] = -1. if rate is None else rate
+            self._errors.append(by_module[id(module)])
+        self._errors.extend(self._errors[i] for i in planner._origins)
+        self._roots = array("q", [0]) * len(lengths)
+        self._best = array("d", [0.]) * len(lengths)
+        # Five 8-byte columns and two child indices per reserved node on
+        # average. The edge pool is shared by rules of arbitrary arity.
+        self._maximum = budget // 56
+        self._reserve(min(self._maximum, len(lengths) * planner._width * fuel))
+        self.refresh(lengths)
+
+    def _reserve(self, nodes: int) -> None:
+        self._costs = array("d", [0.]) * nodes
+        self._risks = array("d", [0.]) * nodes
+        self._links = array("q", [0]) * nodes
+        self._rules = array("q", [0]) * nodes
+        self._starts = array("q", [0]) * nodes
+        self._children = array("q", [0]) * (2 * nodes)
+
+    def refresh(self, lengths: Sequence[int]) -> None:
+        """Replace the batch. Grow the decision buffers on demand within budget."""
+        self._valid = False
+        p = self._library
+        kernel = self._kernel
+        assert kernel is not None
+        while True:
+            try:
+                kernel.pareto(p._given, p._outputs, p._splits, p._ends, p._inputs, p._prices,
+                              p._fixed, p._rates, self._errors, lengths, self._fuel,
+                              sys.version_info >= (3, 12), self._goal, self._limit, self._roots,
+                              self._best, self._costs, self._risks, self._links, self._rules,
+                              self._starts, self._children)
+            except kernel.PlanningError as error:
+                if error.code != 4:
+                    raise
+                if len(self._costs) >= self._maximum:
+                    raise MemoryError("frontier exceeds max_workspace_bytes") from error
+                self._reserve(min(self._maximum, max(1, len(self._costs) * 2)))
+            else:
+                self._valid = True
+                return
+
+    def prices(self) -> memoryview:
+        """Borrow cheapest prices meeting max_error, with -1 for no match."""
+        if not self._valid:
+            raise RuntimeError("invalid frontier batch")
+        return memoryview(self._best).toreadonly()
+
+    def result(self, query: int) -> list[Option]:
+        """Materialize every non-dominated choice, including those above the limit."""
+        from nca.optimize import Option
+
+        if not self._valid:
+            raise RuntimeError("invalid frontier batch")
+        if not 0 <= query < len(self._roots):
+            raise IndexError(query)
+        built: dict[int, Plan] = {}
+        options = []
+        node = self._roots[query]
+        while node >= 0:
+            pending = [node]
+            while pending:
+                current = pending[-1]
+                if current in built:
+                    pending.pop()
+                    continue
+                rule = self._rules[current]
+                if rule < 0:
+                    built[current] = self._library._given_plan(-1 - rule)
+                    continue
+                production = self._library._production(rule)
+                first = self._starts[current]
+                children = self._children[first:first + len(production.children)]
+                missing = [child for child in children if child not in built]
+                if missing:
+                    pending.extend(missing)
+                    continue
+                built[current] = production.build(tuple(built[child] for child in children))
+            options.append(Option(built[node], self._costs[node], self._risks[node]))
+            node = self._links[node]
+        return options

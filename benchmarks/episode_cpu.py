@@ -42,8 +42,7 @@ uint64_t episode_calls(void) { return calls; }
 """
 
 
-def instrument(source: str, kernel: str) -> str:
-    entry = {"episodes": "run", "planning": "solve"}[kernel]
+def instrument(source: str, kernel: str, entry: str) -> str:
     marker = f"int32_t native_status = elisa_pymodule_{kernel}_{entry}("
     if source.count(marker) != 1:
         raise RuntimeError("cannot identify one native invocation in the generated binding")
@@ -55,7 +54,7 @@ def instrument(source: str, kernel: str) -> str:
                 "#include <Python.h>", "#include <Python.h>\n" + CLOCK, 1)
 
 
-def build(directory: Path, kernel: str) -> Path:
+def build(directory: Path, kernel: str, entry: str) -> Path:
     """Use the ordinary emitter with a timed wrapper in an isolated directory."""
     compiler = os.environ["ELISA_STAGE1"]
     runtime = os.environ["ELISA_RUNTIME_OBJ"]
@@ -67,7 +66,7 @@ def build(directory: Path, kernel: str) -> Path:
     for mode, target in [("obj", obj), ("pymodule-c", wrapper)]:
         subprocess.run([compiler, "-O2", "-Wnever-leak=strict", "-fstrict-fp", "-emit", mode,
                         "-o", target, source], env=environment, check=True, timeout=25)
-    wrapper.write_text(instrument(wrapper.read_text(), kernel))
+    wrapper.write_text(instrument(wrapper.read_text(), kernel, entry))
     library = directory / (kernel + sysconfig.get_config_var("EXT_SUFFIX"))
     flags = ["-bundle", "-undefined", "dynamic_lookup"] if sys.platform == "darwin" else ["-shared"]
     subprocess.run(["cc", "-O2", "-fPIC", *flags, "-I", sysconfig.get_path("include"),
@@ -101,16 +100,20 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("provider", help="installed module:factory")
     parser.add_argument("--kernel", choices=("episodes", "planning"), default="episodes")
+    parser.add_argument("--entry", choices=("solve", "pareto"), help="planning operation")
     parser.add_argument("--batches", type=int, default=32)
     parser.add_argument("--samples", type=int, default=5)
     args = parser.parse_args()
+    if args.entry and args.kernel != "planning":
+        parser.error("--entry requires the planning kernel")
+    entry = (args.entry or "solve") if args.kernel == "planning" else "run"
     if args.batches < 2 or args.samples < 2:
         parser.error("use at least two batches and samples")
     if os.getenv("NCA_NATIVE") == "0":
         parser.error("native execution is disabled")
     os.environ["NCA_NATIVE"] = "required"
     with tempfile.TemporaryDirectory() as work:
-        library = build(Path(work), args.kernel)
+        library = build(Path(work), args.kernel, entry)
         native.__path__.insert(0, work)
         extension = native.load(args.kernel)
         if extension is None or Path(extension.__file__ or "").resolve() != library.resolve():
@@ -128,7 +131,7 @@ def main() -> int:
         tracemalloc.stop()
         rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
         compliant = all(sample["outside_percent"] <= 1.0 for sample in samples)
-        print(json.dumps(dict(provider=args.provider, kernel=args.kernel, samples=samples, python_peak_bytes=peak,
+        print(json.dumps(dict(provider=args.provider, kernel=args.kernel, entry=entry, samples=samples, python_peak_bytes=peak,
                               process_peak_bytes=rss if sys.platform == "darwin" else rss * 1024,
                               within_budget=compliant), indent=2))
         return 0 if compliant else 1

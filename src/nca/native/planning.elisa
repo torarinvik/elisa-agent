@@ -1,4 +1,4 @@
-include "./planning.elisa.inc"
+include "./pareto.elisa.inc"
 
 def solve(given: view[u8], outputs: view[i64], splits: view[i64], ends: view[i64], inputs: view[i64], prices: view[f64], fixed: view[f64], rates: view[f64], lengths: view[i64], fuel: i64, compensated: bool, costs: mutable view[f64], choices: mutable view[i64]) -> i64 error[PlanningError] can[Memory.Allocate, Abort.Panic]:
     Planning::solve(given, outputs, splits, ends, inputs, prices, fixed, rates, lengths, fuel, compensated, costs, choices)
@@ -10,7 +10,11 @@ def size(types: i64, count: i64, outputs: view[i64], splits: view[i64], ends: vi
 def expand(types: i64, required: view[i64], base: Expansion, given: mutable view[u8], outputs: mutable view[i64], splits: mutable view[i64], ends: mutable view[i64], inputs: mutable view[i64], prices: mutable view[f64], fixed: mutable view[f64], rates: mutable view[f64], origins: mutable view[i64]) -> i64 error[PlanningError] can[Abort.Panic, Memory.Allocate]:
     Requirements::expand(types, required, base, given, outputs, splits, ends, inputs, prices, fixed, rates, origins)
 
+def pareto(given: view[u8], outputs: view[i64], splits: view[i64], ends: view[i64], inputs: view[i64], prices: view[f64], fixed: view[f64], rates: view[f64], errors: view[f64], lengths: view[i64], fuel: i64, compensated: bool, goal: i64, limit: f64, roots: mutable view[i64], best: mutable view[f64], costs: mutable view[f64], risks: mutable view[f64], links: mutable view[i64], rules: mutable view[i64], starts: mutable view[i64], children: mutable view[i64]) -> FrontierSpace error[PlanningError] can[Memory.Allocate, Abort.Panic]:
+    Pareto::solve(given, outputs, splits, ends, inputs, prices, fixed, rates, errors, lengths, fuel, compensated, goal, limit, roots, best, costs, risks, links, rules, starts, children)
+
 export pymodule planning:
     fn solve
     fn size
     fn expand
+    fn pareto

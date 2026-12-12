@@ -401,3 +401,113 @@ def test_cost_only_batches_match_every_depth_without_decision_storage() -> None:
             with pytest.raises(RuntimeError, match="invalid planning batch"):
                 prices.cost(0, "a")
         assert not planner.solve([], retain_plans=False).costs("a")
+
+
+def test_native_frontiers_match_recursive_options() -> None:
+    from nca import native
+    from nca.optimize import GroundPlanner, _reference_pareto
+
+    if native.load("planning") is None:
+        pytest.skip("native planning disabled")
+    rng = random.Random(3105)
+    available = ("a", "a", "seq[a]")
+    for sample in range(120):
+        modules = higher_order_library(rng)
+        errors = {m.manifest.ref: rng.choice([0., .01, .05, .125, .3]) for m in modules}
+        required = frozenset(i for i in range(3) if sample & (1 << i))
+        expected = sample % 3 == 1
+        goal = rng.choice(("a", "b", "c", "d", "seq[b]"))
+        limit = rng.choice([0., .05, .25, .75])
+        planner = GroundPlanner(modules, available, goals=(goal,), expected=expected,
+                                required=required)
+        batch = planner.frontiers([0, 1, 3], goal, errors, fuel=4, max_error=limit)
+        for query, length in enumerate((0, 1, 3)):
+            reference = _reference_pareto(modules, available, goal, length, errors, 4,
+                                          expected, required)
+            assert batch.result(query) == reference
+            selected = cheapest_within(reference, limit)
+            assert batch.prices()[query] == (-1. if selected is None else selected.cost)
+
+
+def test_native_frontier_products_pruning_and_equal_prices() -> None:
+    from nca import native
+    from nca.optimize import GroundPlanner, _reference_pareto
+
+    if native.load("planning") is None:
+        pytest.skip("native planning disabled")
+    modules = [Stub(Manifest(str(i), "1", Contract(("a",), "b"), cost=cost))
+               for i, cost in enumerate([9., 4., 4., 1., 2., 3., 2., 0.])]
+    rates = dict(zip((m.manifest.ref for m in modules),
+                     [.5, .5, .125, .75, .625, .25, .625, None], strict=True))
+    modules.append(Stub(Manifest("join", "1", Contract(("b", "b"), "c",
+                        ((("a",), "b"),)), calls=(Calls(.5, .25),))))
+
+    def rate(module: object) -> float | None:
+        assert isinstance(module, Stub)
+        return rates.get(module.manifest.ref, 0.)
+
+    available = ("a", "a")
+    required = frozenset({0, 1})
+    planner = GroundPlanner(modules, available, required=required)
+    front = planner.frontiers([2, 3], "c", rate, fuel=3, max_error=.375)
+    for i, length in enumerate((2, 3)):
+        options = _reference_pareto(modules, available, "c", length, rate, 3, False, required)
+        assert len(options) > 3
+        assert front.result(i) == options
+        assert plan_pareto(modules, available, "c", length, rate, 3, required=required) == options
+    assert list(front.prices()) == [13., -1.]
+    assert front.prices().readonly
+    front.refresh([3, 2])
+    assert list(front.prices()) == [-1., 13.]
+
+
+def test_frontier_workspace_and_failed_refresh() -> None:
+    from nca import native
+    from nca.optimize import GroundPlanner
+
+    kernel = native.load("planning")
+    if kernel is None:
+        pytest.skip("native planning disabled")
+    modules = [Stub(Manifest(str(i), "1", Contract((), "a"), cost=float(20 - i)))
+               for i in range(20)]
+    planner = GroundPlanner(modules, ())
+    with pytest.raises(MemoryError, match="max_workspace_bytes"):
+        planner.frontiers([0], "a", {}, fuel=1, max_workspace_bytes=20 * 56 - 1)
+    batch = planner.frontiers([0], "a", {}, fuel=1, max_workspace_bytes=20 * 56)
+    assert batch.result(0) == [Option(Apply(modules[-1], ()), 1., 0.)]
+    with pytest.raises(IndexError):
+        batch.result(-1)
+    for bad in ([], [0, 1], [-1]):
+        with pytest.raises(kernel.PlanningError):
+            batch.refresh(bad)
+        with pytest.raises(RuntimeError, match="invalid frontier"):
+            batch.prices()
+        with pytest.raises(RuntimeError, match="invalid frontier"):
+            batch.result(0)
+        batch.refresh([0])
+        assert list(batch.prices()) == [1.]
+    assert planner.frontiers([1], "a", {}, fuel=0, max_workspace_bytes=0).result(0) == []
+    assert not planner.frontiers([], "a", {}).prices()
+    for error in (-1., float("inf"), float("nan")):
+        with pytest.raises(ValueError):
+            planner.frontiers([0], "a", {modules[0].manifest.ref: error})
+
+
+def test_custom_assessment_is_never_silently_treated_as_additive() -> None:
+    import os
+    from contextlib import nullcontext
+
+    from nca import native
+    from nca.optimize import GroundPlanner
+
+    class Custom(Stub):
+        def assess(self, fillings: tuple[Option, ...]) -> tuple[float, float]:
+            return 3., .5
+
+    module = Custom(Manifest("custom", "1", Contract((), "a"), cost=1.))
+    with (nullcontext() if os.getenv("NCA_NATIVE") == "0"
+          else pytest.warns(RuntimeWarning, match="Python search")):
+        assert plan_pareto([module], (), "a", 2, {}) == [Option(Apply(module, ()), 4., .5)]
+    if native.load("planning") is not None:
+        with pytest.raises(ValueError, match="additive"):
+            GroundPlanner([module], ()).frontiers([2], "a", {})

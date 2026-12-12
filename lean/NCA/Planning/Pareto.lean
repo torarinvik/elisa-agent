@@ -250,4 +250,43 @@ theorem planPareto_within (lib : List (Contract Ty)) (κ ε : Contract Ty → Na
   obtain ⟨o, ho, hc, he⟩ := planPareto_cover lib κ ε L n avail t p h hd
   exact ⟨o, ho, he.trans hτ, hc⟩
 
+/-- Scan a frontier in increasing price order. -/
+def firstWithin (τ : Nat) : List (Option3 Ty) → Option (Option3 Ty)
+  | [] => none
+  | x :: xs => if x.2.2 ≤ τ then some x else firstWithin τ xs
+
+omit [DecidableEq Ty] [SeqTypes Ty] in
+/-- A cost-ordered scan either finds a cheapest feasible option or certifies
+that every entry exceeds the threshold. It need not assume distinct prices. -/
+theorem firstWithin_spec (τ : Nat) (xs : List (Option3 Ty))
+    (ordered : xs.Pairwise (fun x y => x.2.1 ≤ y.2.1)) :
+    match firstWithin τ xs with
+    | none => ∀ y ∈ xs, τ < y.2.2
+    | some x => x ∈ xs ∧ x.2.2 ≤ τ ∧ ∀ y ∈ xs, y.2.2 ≤ τ → x.2.1 ≤ y.2.1 := by
+  induction xs with
+  | nil => simp [firstWithin]
+  | cons x xs ih =>
+    obtain ⟨least, tail⟩ := List.pairwise_cons.mp ordered
+    by_cases h : x.2.2 ≤ τ
+    · rw [firstWithin, if_pos h]
+      refine ⟨List.mem_cons_self, h, ?_⟩
+      intro y hy _
+      rcases List.mem_cons.mp hy with rfl | hy
+      · exact le_rfl
+      · exact least y hy
+    · rw [firstWithin, if_neg h]
+      specialize ih tail
+      cases he : firstWithin τ xs with
+      | none =>
+        rw [he] at ih
+        exact List.forall_mem_cons.mpr ⟨Nat.lt_of_not_ge h, ih⟩
+      | some z =>
+        rw [he] at ih
+        obtain ⟨hz, bound, minimal⟩ := ih
+        refine ⟨List.mem_cons_of_mem _ hz, bound, ?_⟩
+        intro y hy feasible
+        rcases List.mem_cons.mp hy with rfl | hy
+        · exact absurd feasible h
+        · exact minimal y hy feasible
+
 end NCA

@@ -95,3 +95,30 @@ def single() -> Callable[[], int]:
         return 1
 
     return run
+
+
+def pareto() -> Callable[[], int]:
+    """Evaluate all cost/error tradeoffs and select under a fixed risk limit."""
+    from nca.optimize import _reference_pareto, cheapest_within
+
+    modules = library()
+    errors = {m.manifest.ref: (1, 6, 2)[i % 3] / 128 for i, m in enumerate(modules)}
+    lengths = array("q", range(1, 9))
+    limit = .15
+    batch = GroundPlanner(modules, ("t0",)).frontiers(
+        lengths, "t24", errors, fuel=12, max_error=limit)
+    expected = array("d")
+    for index, length in enumerate(lengths):
+        reference = _reference_pareto(modules, ("t0",), "t24", length, errors, fuel=12)
+        if batch.result(index) != reference:
+            raise RuntimeError("incorrect plan frontier")
+        chosen = cheapest_within(reference, limit)
+        expected.append(-1. if chosen is None else chosen.cost)
+
+    def run() -> int:
+        batch.refresh(lengths)
+        if batch.prices() != expected:
+            raise RuntimeError("incorrect risk-constrained prices")
+        return len(lengths)
+
+    return run

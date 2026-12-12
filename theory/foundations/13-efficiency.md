@@ -111,4 +111,22 @@ For a finite family of *a* arguments and r positions, allowing each position
 to be omitted or assigned to one argument gives (a + 1)^r assignments
 across all subsets, exactly one of which omits every position.
 
+**13.12. Threshold scan.** Suppose a list of options is ordered by
+nondecreasing cost. For an error limit τ, take the first option whose
+error is at most τ. If found, it has minimum cost among feasible entries.
+If the scan exhausts the list, every entry has error strictly above τ.
+
+Induct on the list. The empty list has no feasible entry. A feasible
+head has cost no larger than any tail entry by order. An infeasible
+head cannot improve the answer for the tail. In combination with the
+coverage assumption in 13.9 this suffices for optimal selection.
+
+For a frontier with duplicates removed, increasing cost implies strictly
+decreasing error. A candidate dominated by an existing point can be
+discarded, keeping the earlier witness on equality. Otherwise the points
+it dominates form a contiguous run starting at the first cost at least
+its own and ending before the first strictly smaller error. Replacing
+that run by the candidate maintains both orders, including the case
+of an empty run.
+
 [Theory index](../../THEORY.md)

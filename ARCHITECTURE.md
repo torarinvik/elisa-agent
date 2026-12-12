@@ -367,7 +367,8 @@ numerical failure.
 `plan_min` packs a fresh problem and reconstructs the winning Python tree.
 It warns when using the Python reference for unsupported requests or
 absent extensions, unless the caller explicitly disabled native code.
-Polymorphic search and the Pareto planner still need Python. Use `GroundPlanner` to require native search.
+Polymorphic search still needs Python. Use `GroundPlanner` to require
+native search.
 The proof in §13.10 covers the natural-cost recurrence for applications,
 givens and maps. Slot costs, floating-point behavior, table packing and
 reconstruction are tested separately.
@@ -392,6 +393,48 @@ and covers extra packed flags (one byte each), rules including origins
 allocator overhead and the solve workspace calculated above using the
 expanded graph.
 
+### Cost and risk frontiers
+
+For additive costs and error bounds, `plan_pareto` returns Python options
+for a single request. Use the same ground catalog for repeated batches.
+
+```python
+frontiers = planner.frontiers(array("q", [1, 8, 32]), goal, errors,
+                              fuel=12, max_error=0.05)
+prices = frontiers.prices()  # borrowed, -1 if no feasible option
+options = frontiers.result(1)  # inspect all tradeoffs, even above 0.05
+frontiers.refresh(array("q", [2, 4, 16]))
+```
+
+Rates must be finite, nonnegative and valid for every queried length.
+Mappings default missing entries to zero. A rate function is evaluated
+once per module during preparation and may return `None` to exclude it.
+Prepare separate batches if rates depend on length. A custom `assess`
+function or generic contract requires the Python search and triggers a
+warning in enabled mode. Expected call counts price both objectives.
+Only justified upper bounds on calls and rates give worst-case guarantees.
+
+[Pareto::solve](src/nca/native/pareto.elisa.inc) takes the ground tables
+plus per-rule errors (−1 for unknown), target and limit. It enumerates
+products of previous-depth frontiers, including slots before arguments.
+Each frontier links nodes by increasing cost. An insertion skips dominated
+points, keeps the first witness on equality and unlinks points it dominates.
+Rule −(vertex + 1) marks a given. Each other node records the start of
+its child indices in port order. The first feasible node supplies the
+price. §13.12 proves the abstract threshold scan assuming order. Tests
+check the concrete links, floating-point charges and reconstructed trees.
+
+The number of combinations may be exponential. The decision buffers
+retain all accepted insertions until refresh, including superseded ones.
+`max_workspace_bytes` defaults to 64 MiB for five eight-byte columns
+per node and a shared child pool of two indices per reserved node.
+This ratio imposes no individual arity limit. On exhaustion the wrapper
+grows the buffers and retries within the budget, then raises `MemoryError`
+if still insufficient. Allow separately for reallocation, the graph,
+per-query roots and prices, two scratch rows of vertex indices and one
+index per port. Discard outputs on failure. Refresh invalidates borrowed
+prices and requires the original batch size.
+
 ## Measuring native CPU time
 
 Run `python benchmarks/episode_cpu.py module:factory` with the compiler and
@@ -406,6 +449,8 @@ defaults. For search, run
 `python benchmarks/episode_cpu.py planning:batched --kernel planning`.
 Use `planning:constrained` to require all three input positions and
 `planning:prices` for the same requests without decision storage.
+For risk-constrained selection run
+`python benchmarks/episode_cpu.py planning:pareto --kernel planning --entry pareto`.
 Use `planning:single` to include repeated registration and Python tree
 construction. This path currently exceeds the CPU budget.
 The gate checks the crossing count and fails if **any** sample spends more than
@@ -623,6 +668,7 @@ correctness of interactions between mechanisms.
 | [13.9](theory/foundations/13-efficiency.md) | `planPareto_within` | `Pareto` |
 | [13.10](theory/foundations/13-efficiency.md) | `scan_best`, `minLayers_eq` | `MinCost` |
 | [13.11](theory/foundations/13-efficiency.md) | `positionCoverage` | `MinCost` |
+| [13.12](theory/foundations/13-efficiency.md) | `firstWithin_spec` | `Pareto` |
 | [14.1](theory/foundations/14-kernel-mediated-requests-and-refinement.md) | `resolve_sound` | `Request` |
 | [14.2](theory/foundations/14-kernel-mediated-requests-and-refinement.md) | `resolve_avoids` | `Request` |
 | [14.3](theory/foundations/14-kernel-mediated-requests-and-refinement.md) | `RequestChain.length_le` | `Request` |

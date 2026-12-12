@@ -8,7 +8,7 @@ error PlanningError:
     ResourceLimit
 
 module Planning:
-    private:
+    public:
         def validate(count: usize, outputs: view[i64], splits: view[i64], ends: view[i64], inputs: view[i64], prices: view[f64], fixed: view[f64], rates: view[f64]) -> void error[PlanningError] can[Abort.Panic]:
             raise PlanningError.InvalidGraph if count == 0 or outputs.len != splits.len or outputs.len != ends.len or outputs.len != prices.len
             raise PlanningError.InvalidGraph if inputs.len != fixed.len or inputs.len != rates.len
@@ -45,6 +45,7 @@ module Planning:
                                 correction + ((value - total) + prior)
             total + correction if correction != 0.0 and correction - correction == 0.0 else total
 
+    private:
         def layer(given: view[u8], outputs: view[i64], splits: view[i64], ends: view[i64], inputs: view[i64], prices: view[f64], fixed: view[f64], rates: view[f64], length: f64, compensated: bool, previous: view[f64], current: mutable view[f64], choices: mutable view[i64]) -> void error[PlanningError] can[Abort.Panic]:
             requires previous.len == current.len and (choices.len == 0 or choices.len == current.len) and given.len == current.len
             for vertex in 0..<given.len |current, choices|:
