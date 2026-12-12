@@ -12,6 +12,18 @@ def main() -> i32 can[Memory.Allocate, Abort.Panic]:
     belief: f64[2] = [0.5, 0.5]
     catch BranchSearch::decide(3, 2, targets[0:6], observations[0:6], rewards[0:6], values[0:2], belief[0:2], 2, 24, 0.9):
         decision:
-            0 if decision.action == 0 and fabs(decision.worth - 0.9) < 1e-15 and decision.steps == 24 else 1
+            if decision.action != 0 or fabs(decision.worth - 0.9) >= 1e-15 or decision.steps != 24:
+                1
+            else:
+                catch BranchSearch::plan(3, 2, targets[0:6], observations[0:6], rewards[0:6], values[0:2], belief[0:2], 2, 24, 0.9):
+                    policy:
+                        if policy.actions.count != 5 or policy.actions[0] != 0 or policy.steps != 24:
+                            3
+                        elif policy.parents[1] != 0 or policy.parents[2] != 0 or policy.observations[1] != 1 or policy.observations[2] != 0:
+                            4
+                        else:
+                            0 if policy.actions[1] == 2 and policy.actions[2] == 1 and policy.values[1] == 1.0 and policy.values[2] == 1.0 else 5
+                    error failure:
+                        6
         error failure:
             2

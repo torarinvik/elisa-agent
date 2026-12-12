@@ -26,6 +26,13 @@ theorem linear_branch_mass {S : Type*} (states : Finset S) (mass value : S → �
   intro s _
   field_simp
 
+/-- A choice that is optimal at the branch's unnormalized mass is
+optimal after dividing all alternatives by its positive probability. -/
+theorem branch_choice_normalized {A : Type*} (worth : A → ℝ) (selected other : A)
+    (mass : ℝ) (positive : 0 < mass) (chosen : worth other ≤ worth selected) :
+    worth other / mass ≤ worth selected / mass :=
+  div_le_div_of_nonneg_right chosen positive.le
+
 /-- 89.1: with `w o h = b(h) ℓ(o | h)` split over the outcomes and `best o` at least what every action is worth
 once `o` is seen (weighted by its chance), every action is worth now at most what acting after a free look is. -/
 theorem look_never_lowers {O H A : Type*} (outcomes : Finset O) (worlds : Finset H) (b : H → ℝ)

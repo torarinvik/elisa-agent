@@ -14,7 +14,7 @@ from array import array
 from collections.abc import Callable, Hashable, Mapping, Sequence
 from dataclasses import dataclass, field
 from math import fsum
-from typing import Generic, TypeVar
+from typing import Any, Generic, Literal, TypeVar
 
 from nca import native
 from nca.runtime import BudgetExceeded
@@ -69,28 +69,57 @@ class ContingentModel(Generic[A, O]):
                 self._targets.append(self._pairs[world, after])
                 self._observations.append(outcomes.setdefault(seen, len(outcomes)))
                 self._rewards.append(reward)
-        self._outcomes = len(outcomes)
+        self._outcomes = tuple(outcomes)
 
-    def decide(self, belief: Belief, depth: int, *, budget: int = 100_000) -> BranchDecision[A]:
-        """Compute the best contingent value and first action for a labeled belief."""
+    def _encode(self, belief: Belief) -> array[float]:
         initial = array("d", [0.]) * len(self._pairs)
         for pair, weight in belief.items():
             if pair not in self._pairs:
                 raise ValueError("belief contains a state outside the installed model")
             initial[self._pairs[pair]] = weight
-        return self.decide_encoded(initial, depth, budget=budget)
+        return initial
 
-    def decide_encoded(self, belief: Sequence[float], depth: int, *, budget: int = 100_000) -> BranchDecision[A]:
-        """Evaluate a belief vector in the installed state order."""
+    def _search(self, operation: Literal["decide", "plan"], belief: Sequence[float], depth: int,
+                budget: int) -> dict[str, Any]:
         try:
-            result = self._kernel.decide(len(self._actions), self._outcomes, self._targets, self._observations,
-                                         self._rewards, self._leaves, belief, depth, budget, self._discount)
+            result: dict[str, Any] = getattr(self._kernel, operation)(
+                len(self._actions), len(self._outcomes), self._targets, self._observations,
+                self._rewards, self._leaves, belief, depth, budget, self._discount)
         except self._kernel.BranchError as error:
             if error.code == 3:
                 raise BudgetExceeded("contingent search budget exhausted") from error
             raise ValueError(f"invalid contingent model, belief or horizon: {error}") from error
+        return result
+
+    def decide(self, belief: Belief, depth: int, *, budget: int = 100_000) -> BranchDecision[A]:
+        """Compute the best contingent value and first action for a labeled belief."""
+        return self.decide_encoded(self._encode(belief), depth, budget=budget)
+
+    def decide_encoded(self, belief: Sequence[float], depth: int, *, budget: int = 100_000) -> BranchDecision[A]:
+        """Evaluate a belief vector in the installed state order."""
+        result = self._search("decide", belief, depth, budget)
         action = self._actions[result["action"]] if result["action"] >= 0 else None
         return BranchDecision(action, result["worth"], result["steps"])
+
+    def plan(self, belief: Belief, depth: int, *, budget: int = 100_000) -> Branch[A, O]:
+        """Return the selected action and continuations for all supported observations."""
+        return self.plan_encoded(self._encode(belief), depth, budget=budget)
+
+    def plan_encoded(self, belief: Sequence[float], depth: int, *, budget: int = 100_000) -> Branch[A, O]:
+        """Return the full policy for a belief vector in the installed state order."""
+        result = self._search("plan", belief, depth, budget)
+        actions, observations, parents, values = (
+            result[key] for key in ("actions", "observations", "parents", "values"))
+        children: list[dict[O, Branch[A, O]]] = [{} for _ in parents]
+        for index in reversed(range(len(parents))):
+            action = self._actions[actions[index]] if actions[index] >= 0 else None
+            branch = Branch(action, values[index], children[index])
+            parent = parents[index]
+            if parent >= 0:
+                children[parent][self._outcomes[observations[index]]] = branch
+            else:
+                return branch
+        raise RuntimeError("native contingent search returned no root")
 
 
 def outcomes(belief: Belief, action: A, step: Step[A, O]

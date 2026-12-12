@@ -58,3 +58,26 @@ def _decisions(*, encoded: bool = False) -> Callable[[], int]:
         return actual.steps
 
     return run
+
+
+def policies() -> Callable[[], int]:
+    """Compare the complete native policy against the recursive reference."""
+    model, step, value, beliefs = _fixture()
+    reference = [Branching(range(4), step, value, discount=.94).plan(belief, 5) for belief in beliefs]
+    requests = cycle(zip(beliefs, reference, strict=True))
+
+    def run() -> int:
+        belief, expected = next(requests)
+        pending = [(model.plan(belief, 5), expected)]
+        count = 0
+        while pending:
+            actual, other = pending.pop()
+            if actual.action != other.action or abs(actual.worth - other.worth) > 1e-12:
+                raise RuntimeError("native policy action or value disagrees with the reference")
+            if actual.then.keys() != other.then.keys():
+                raise RuntimeError("native policy has different supported observations")
+            count += 1
+            pending.extend((child, other.then[outcome]) for outcome, child in actual.then.items())
+        return count
+
+    return run

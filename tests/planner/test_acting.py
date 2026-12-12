@@ -9,7 +9,7 @@ import pytest
 
 from nca import native
 from nca.evidence.explanations import OPEN
-from nca.planner.branching import Belief, Branching, ContingentModel, narrowed, outcomes, rollout
+from nca.planner.branching import Belief, Branch, Branching, ContingentModel, narrowed, outcomes, rollout
 from nca.planner.dynamics import plan_actions
 from nca.planner.foretelling import Foretelling
 from nca.planner.horizon import Horizon, hindsight
@@ -159,11 +159,19 @@ def test_branching_keeps_to_its_budget() -> None:
         planner.plan({("left", "hall"): 0.5, ("right", "hall"): 0.5}, depth=3)
 
 
-def test_native_contingent_search_matches_recursive_values_and_first_actions() -> None:
+def test_native_contingent_search_matches_recursive_policy_tree() -> None:
     if native.load("branching") is None:
         pytest.skip("requires the native branching extension")
     random = Random(95)
     pairs: list[tuple[Hashable, Hashable]] = [(world, state) for world in range(3) for state in range(3)]
+
+    def same_tree(actual: Branch[int, int], expected: Branch[int, int]) -> None:
+        assert actual.action == expected.action
+        assert actual.worth == pytest.approx(expected.worth, abs=1e-12)
+        assert actual.then.keys() == expected.then.keys()
+        for observation in expected.then:
+            same_tree(actual.then[observation], expected.then[observation])
+
     for _ in range(24):
         table = {(world, state, action): (random.randrange(3), random.randrange(3), random.uniform(-1, 1))
                  for world, state in pairs for action in range(3)}
@@ -183,6 +191,7 @@ def test_native_contingent_search_matches_recursive_values_and_first_actions() -
             decision = models.decide(belief, depth)
             assert decision.action == expected.action
             assert decision.worth == pytest.approx(expected.worth, abs=1e-12)
+            same_tree(models.plan(belief, depth), expected)
 
 
 def test_native_contingent_search_counts_the_budget_and_supports_deep_horizons() -> None:
@@ -191,6 +200,11 @@ def test_native_contingent_search_counts_the_budget_and_supports_deep_horizons()
     model = ContingentModel(((0, 0),), ("stay",), lambda *_: (0, 0, .125), {(0, 0): 1.})
     decision = model.decide_encoded([1.], 5000, budget=5000)
     assert decision.action == "stay" and decision.worth == 626. and decision.steps == 5000
+    plan = model.plan_encoded([1.], 5000, budget=5000)
+    for _ in range(5000):
+        assert plan.action == "stay"
+        plan = plan.then[0]
+    assert plan.action is None and plan.worth == 1.
     with pytest.raises(BudgetExceeded):
         model.decide_encoded([1.], 5000, budget=4999)
     with pytest.raises(ValueError):

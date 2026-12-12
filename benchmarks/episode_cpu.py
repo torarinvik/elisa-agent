@@ -126,7 +126,7 @@ def main() -> int:
     parser.add_argument("--kernel", choices=("episodes", "planning", "causal", "forecasting", "branching"), default="episodes")
     causal_entries = ("learn_structures", "observe_structures", "structure_telling",
                       "enumerate_structures", "compile_structures")
-    parser.add_argument("--entry", choices=(*causal_entries, "inverse", "inverse_paths", "infer_goals", "meaningful_choice", "solve", "pareto", "join", "install", "scoped",
+    parser.add_argument("--entry", choices=(*causal_entries, "plan", "inverse", "inverse_paths", "infer_goals", "meaningful_choice", "solve", "pareto", "join", "install", "scoped",
                                             "ordered_solve", "ordered_pareto", "populate",
                                             "witnesses", "ordered_witnesses", "stable", "shallow", "prefixes", "depths", "extract", "risk_prices", "route_bounds"),
                         action="append", help="native operation (repeat for multiple operations)")
@@ -134,9 +134,10 @@ def main() -> int:
     parser.add_argument("--calls-per-batch", type=int, default=1)
     parser.add_argument("--samples", type=int, default=5)
     args = parser.parse_args()
-    if args.entry and args.kernel in ("episodes", "forecasting", "branching"):
+    if args.entry and args.kernel in ("episodes", "forecasting"):
         parser.error("the selected kernel has one timed entry")
     if any((entry in causal_entries) != (args.kernel == "causal")
+           or (entry == "plan") != (args.kernel == "branching")
            for entry in args.entry or ()):
         parser.error("entry does not belong to the selected kernel")
     entries = args.entry or [{"planning": "solve", "episodes": "run", "causal": "infer", "forecasting": "score", "branching": "decide"}[args.kernel]]
