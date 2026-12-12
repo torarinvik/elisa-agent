@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from math import exp
 
 import pytest
 
@@ -99,6 +100,23 @@ def test_rare_moves_retain_log_likelihood() -> None:
     assert watching.weights() == pytest.approx({0: 0.5, 4: 0.5})
     learner = MaximumEntropy(MOVES, line, lambda state: [float(state)])
     assert learner.likelihood([1000.0], [([2, 1], ["left"])]) == pytest.approx(-2000.0)
+
+
+def test_watching_centers_large_values_before_scaling() -> None:
+    watching = Watching({0: 1.0, 4: 3.0}, MOVES, line, lambda _goal, _state: 1e308, sureness=4.0)
+    assert watching.chances(0, 2, 1) == pytest.approx(dict.fromkeys(MOVES, 1 / 3))
+    watching.seen(2, "left", 1)
+    assert watching.weights() == pytest.approx({0: 0.25, 4: 0.75})
+
+
+@pytest.mark.parametrize("sureness", [0.0, 1e-308])
+def test_watching_scales_opposite_extreme_values(sureness: float) -> None:
+    def value(_goal: int, place: int) -> float:
+        return 1e308 if place == 3 else -1e308
+
+    watching = Watching({4: 1.0}, ("left", "right"), line, value, sureness=sureness)
+    expected = 1 / (1 + exp(-2 * (1e308 * sureness)))
+    assert watching.chances(4, 2, 1)["right"] == pytest.approx(expected)
 
 
 @pytest.mark.parametrize("seed", [3, 17, 49])

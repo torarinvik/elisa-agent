@@ -70,8 +70,26 @@ class Watching(Generic[G, S, A]):
         return _soft(self._scores(goal, state, left))
 
     def _scores(self, goal: G, state: S, left: int) -> dict[A, float]:
+        if left < 1:
+            raise ValueError("a move needs at least one step left")
         plans = self._plans[goal]
-        return {action: self.sureness * plans.worth_of(state, action, left) for action in self.actions}
+        worths = {action: plans.worth_of(state, action, left) for action in self.actions}
+        if not all(isfinite(worth) for worth in worths.values()):
+            raise ValueError("move values must be finite")
+        if self.sureness == 0.0:
+            return dict.fromkeys(worths, 0.0)
+
+        # Subtract the common offset before scaling, so the best score is
+        # exactly zero even when sureness times the absolute worth overflows.
+        best = max(worths.values())
+        scores = {}
+        for action, worth in worths.items():
+            difference = worth - best
+            if isfinite(difference) or self.sureness >= 1.0:
+                scores[action] = self.sureness * difference
+            else:
+                scores[action] = self.sureness * worth - self.sureness * best
+        return scores
 
     def seen(self, state: S, action: A, left: int) -> None:
         """Weigh the goals by a move seen from ``state`` with ``left`` steps to go."""
