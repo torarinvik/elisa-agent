@@ -348,11 +348,31 @@ opening a library. It executes the leaves as one batch in sequence
 order, with independent confidence and prior-answer state. The packer
 preserves branch order and empty branches, and rewrites byte lengths
 after mapping. Nesting is bounded by the supplied witness and storage
-budgets. A computed source in an inner map and a map used as an expert
-argument still require additional execution support.
+budgets.
 [`flattened_branch_price`](lean/NCA/Execution/Episode.lean) proves the
 price identity at each level. The framing and scope checks have
 standalone and Python API tests.
+
+`GraphSession.prepare_inner_computed_map` accepts a supplied outer
+sequence with a computed source in its body map. It checks both inner
+tapes and the entire outer frame before dispatch. Elisa runs sources
+in outer order, charging each source against the shared budget before
+checking that its produced leaf batch fits. An abstention or an
+unaffordable body suppresses publication of the outer result. Later
+sources may run while their prices fit. A source whose price exceeds
+the remainder ends traversal. The source buffer is reused for each
+item. `inner_capacity` bounds each mapped frame, and the output buffer
+must accommodate the sum of these capacities and outer framing.
+Libraries load on first use and are released once per outer call,
+including on an execution error. Expert inputs and confidence
+state are initialized separately for each source and leaf.
+Read a result through `value()` or its reported length. The rest of
+the output buffer is scratch.
+With `nested=True`, supplied maps can follow the inner source. Maps
+used as expert arguments and multiple levels of computed sources
+still require additional execution support.
+[`inner_map_reservation`](lean/NCA/Execution/Episode.lean) proves the
+budget invariant for a new branch after an already charged prefix.
 
 [Standalone integration test](tests/native/standalone.elisa) shows the Elisa
 entry point. To exercise it and the Python binding, set `ELISA_STAGE1` to an
@@ -1321,6 +1341,12 @@ leaves, followed by native validation, execution and repacking. It
 checks both accounting and the complete result in one crossing.
 Five 1,024-group samples used 0.536–0.556% CPU outside Elisa and
 passed the growth allowance.
+`planning:computed_inner_sequence_execution --kernel episodes --entry run_inner_computed_map`
+executes four sources producing 256 leaves in total, with two
+applications per leaf. The control compares exact bytes and accounting
+across one crossing. Planning, preparation and input construction are
+setup. Five 1,024-group samples used 0.539–0.554% CPU outside Elisa and
+met the growth allowance.
 `planning:nested_batch --kernel planning --entry coverage_batch --batches 16`
 checks the same 256 queries grouped by 16, including result comparison.
 For a sustained check use `--samples 3 --batches 1024 --max-growth-bytes 8388608`.

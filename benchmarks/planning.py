@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 from array import array
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from itertools import pairwise
 
 from nca.abi import Calls, Contract, Manifest, Module, Slot
 from nca.optimize import GroundPlanner, _reference_min
@@ -839,6 +840,52 @@ def polymorphic_sequence_execution() -> Callable[[], int]:
 def nested_computed_sequence_execution() -> Callable[[], int]:
     """Compute two branches of unequal size and map both in one call."""
     return _computed_sequence_execution(polymorphic=True, nested=True)
+
+
+def computed_inner_sequence_execution() -> Callable[[], int]:
+    """Run four distinct source calls and a two-expert body for each leaf."""
+    import os
+    from pathlib import Path
+
+    from nca.episodes import GraphSession, PortExpert
+
+    collect = PortExpert(Path(os.environ["NCA_BENCH_SEQUENCE_SOURCE"]))
+    transform = PortExpert(Path(os.environ["NCA_BENCH_PORT_EXPERT"]))
+    given, goal = "seq[box[source]]", "seq[seq[target]]"
+    session = GraphSession([
+        (Declaration(Manifest("collect", "1", Contract(("box[?item]",), "seq[?item]"))), collect),
+        (Declaration(Manifest("first", "1", Contract(("?item",), "marked[?item]"))), transform),
+        (Declaration(Manifest("second", "1", Contract(("marked[source]",), "target"))), transform),
+    ], [given], [goal])
+    planner = session.planner
+    planner.run(array("q", [planner.type_handle(given)]),
+                array("q", [1, planner.type_handle(goal), 5]))
+
+    def frame(items: Sequence[bytes]) -> bytes:
+        return len(items).to_bytes(8, "little") + b"".join(
+            len(item).to_bytes(8, "little") + item for item in items)
+
+    boundaries = (0, 32, 96, 168, 256)
+    groups = [bytes(range(first, last)) for first, last in pairwise(boundaries)]
+    payload = frame(groups)
+    expected = frame([frame([bytes([byte]) for byte in group]) for group in groups])
+    leaves = boundaries[-1]
+    price = len(groups) + 2 * leaves
+    capacity = 8 + 9 * max(map(len, groups))
+    storage = bytearray(8 + len(groups) * (8 + capacity))
+    prepared = session.prepare_inner_computed_map(
+        0, input_element="source", output_element="target", element_capacity=1,
+        source_capacity=capacity, inner_capacity=capacity, budget=price, confidence=1.,
+        scratch=bytearray(max(map(len, groups))), storage=storage)
+
+    def run() -> int:
+        result = prepared.run(payload)
+        if (result.spent != price or result.attempts != price or result.written != len(expected)
+                or not result.storage.startswith(expected)):
+            raise RuntimeError("unexpected result from the computed inner maps")
+        return leaves
+
+    return run
 
 
 def _computed_sequence_execution(*, polymorphic: bool, nested: bool = False) -> Callable[[], int]:

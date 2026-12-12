@@ -113,51 +113,66 @@ extend Native:
                 first <- stop
 
         def execute_graph(experts: view[GraphCall], codes: view[i64], cost: i64, applications: i64, ports: i64, given_count: i64, remember: bool, episode: GraphEpisode, payload: view[u8], ends: view[i64], scratch: mutable view[u8], output: mutable view[u8], lengths: mutable view[i64], choices: mutable view[i64]) -> Outcome error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            loaded: mutable darray[Loaded?] = [null for _ in experts]
+            catch walk_graph(experts, loaded[0:loaded.count], codes, cost, applications, ports, given_count, remember, episode, payload, ends, scratch, output, lengths, choices):
+                outcome:
+                    raise EpisodeError.ReleaseFailed if not release_graph_libraries(loaded[0:loaded.count])
+                    outcome
+                error failure:
+                    _ = release_graph_libraries(loaded[0:loaded.count])
+                    raise failure
+
+        def release_graph_libraries(loaded: view[Loaded?]) -> bool:
+            for entry in loaded |released: mutable bool = true| -> released:
+                if entry is expert:
+                    released <- false if close_library(expert.handle) != 0
+
+        def execute_graph_stage(experts: view[GraphCall], loaded: mutable view[Loaded?], codes: view[i64], cost: i64, applications: i64, ports: i64, given_count: i64, remember: bool, episode: GraphEpisode, payload: view[u8], ends: view[i64], scratch: mutable view[u8], output: mutable view[u8], lengths: mutable view[i64], choices: mutable view[i64]) -> Outcome error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            if loaded.len == 0:
+                try execute_graph(experts, codes, cost, applications, ports, given_count, remember, episode, payload, ends, scratch, output, lengths, choices)
+            else:
+                try walk_graph(experts, loaded, codes, cost, applications, ports, given_count, remember, episode, payload, ends, scratch, output, lengths, choices)
+
+        def walk_graph(experts: view[GraphCall], loaded: mutable view[Loaded?], codes: view[i64], cost: i64, applications: i64, ports: i64, given_count: i64, remember: bool, episode: GraphEpisode, payload: view[u8], ends: view[i64], scratch: mutable view[u8], output: mutable view[u8], lengths: mutable view[i64], choices: mutable view[i64]) -> Outcome error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             return Outcome{spent: 0, attempts: 0, accepted: 0} if lengths.len == 0
             if cost >= 0 and applications > 0:
                 payload_bytes: i64 = largest_row(ends, given_count)
                 raise EpisodeError.ResourceLimit if payload_bytes > scratch.len.i64()
                 raise EpisodeError.ResourceLimit if applications - 1 > (scratch.len.i64() - payload_bytes) / episode.intermediate_capacity
-            outcome, failure, released = |scratch, output, lengths, choices|
-                loaded: mutable darray[Loaded?] = [null for _ in experts]
-                frame: mutable GraphScratch = GraphScratch{values: [], starts: [0 for _ in 0..<ports], stops: [0 for _ in 0..<ports]}
-                row_ends: mutable darray[i64] = [0 for _ in 0..<given_count]
-                previous: mutable darray[u8] = [0 for _ in 0..<episode.capacity]
-                outcome, failure =
-                    for row in 0..<lengths.len |loaded, frame, row_ends, previous, scratch, output, lengths, choices, previous_length: mutable i64 = 0, spent: mutable i64 = 0, attempts: mutable i64 = 0, accepted: mutable i64 = 0, failure: mutable Failure = Failure.None| -> (Outcome{spent: spent, attempts: attempts, accepted: accepted}, failure):
-                        lengths[row] <- 0
-                        choices[row] <- -1
-                        continue if cost < 0 or cost > episode.budget - spent
-                        offset: i64 = row.i64() * episode.capacity
-                        # Each observation's offsets are local to its payload.
-                        result: Traversal = |loaded, frame, row_ends, scratch, output|
-                            start: i64 = ends[row.i64() * given_count - 1] if row > 0 and given_count > 0 else 0
-                            stop: i64 = |row_ends|
-                                offsets: view[i64] =
-                                    first: i64 = row.i64() * given_count
-                                    ends[first:first + given_count]
-                                for index, end in offsets.enumerate() |row_ends, stop: mutable i64 = start| -> stop:
-                                    row_ends[index] <- end - start
-                                    stop <- end
-                            graph_observation(codes, experts, loaded[0:loaded.count], episode, payload[start:stop], row_ends[0:row_ends.count], previous[0:previous_length], scratch, frame, output, offset)
-                        failure <- result.failure
-                        break if failure != Failure.None
-                        spent += result.cost
-                        attempts += result.calls
-                        choices[row] <- result.choice
-                        if result.length > 0:
-                            accepted += 1
-                            lengths[row] <- result.length
-                            if remember:
-                                previous_length <- result.length
-                                for index, byte in output[offset:offset + result.length].enumerate() |previous|:
-                                    previous[index] <- byte
-                for entry in loaded |released: mutable bool = true| -> (outcome, failure, released):
-                    if entry is expert:
-                        released <- false if close_library(expert.handle) != 0
+            frame: mutable GraphScratch = GraphScratch{values: [], starts: [0 for _ in 0..<ports], stops: [0 for _ in 0..<ports]}
+            row_ends: mutable darray[i64] = [0 for _ in 0..<given_count]
+            previous: mutable darray[u8] = [0 for _ in 0..<episode.capacity]
+            outcome, failure =
+                for row in 0..<lengths.len |loaded, frame, row_ends, previous, scratch, output, lengths, choices, previous_length: mutable i64 = 0, spent: mutable i64 = 0, attempts: mutable i64 = 0, accepted: mutable i64 = 0, failure: mutable Failure = Failure.None| -> (Outcome{spent: spent, attempts: attempts, accepted: accepted}, failure):
+                    lengths[row] <- 0
+                    choices[row] <- -1
+                    continue if cost < 0 or cost > episode.budget - spent
+                    offset: i64 = row.i64() * episode.capacity
+                    # Each observation's offsets are local to its payload.
+                    result: Traversal = |loaded, frame, row_ends, scratch, output|
+                        start: i64 = ends[row.i64() * given_count - 1] if row > 0 and given_count > 0 else 0
+                        stop: i64 = |row_ends|
+                            offsets: view[i64] =
+                                first: i64 = row.i64() * given_count
+                                ends[first:first + given_count]
+                            for index, end in offsets.enumerate() |row_ends, stop: mutable i64 = start| -> stop:
+                                row_ends[index] <- end - start
+                                stop <- end
+                        graph_observation(codes, experts, loaded, episode, payload[start:stop], row_ends[0:row_ends.count], previous[0:previous_length], scratch, frame, output, offset)
+                    failure <- result.failure
+                    break if failure != Failure.None
+                    spent += result.cost
+                    attempts += result.calls
+                    choices[row] <- result.choice
+                    if result.length > 0:
+                        accepted += 1
+                        lengths[row] <- result.length
+                        if remember:
+                            previous_length <- result.length
+                            for index, byte in output[offset:offset + result.length].enumerate() |previous|:
+                                previous[index] <- byte
             raise EpisodeError.Unavailable if failure == Failure.Unavailable
             raise EpisodeError.InvalidResponse if failure == Failure.InvalidResponse
-            raise EpisodeError.ReleaseFailed if not released
             outcome
 
         def packed_calls(paths: view[u8], columns: view[i64]) -> darray[GraphCall] error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:

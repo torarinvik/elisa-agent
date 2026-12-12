@@ -133,6 +133,14 @@ theorem computed_branch_reservation {Value : Type} (branches : List (List Value)
   rw [← flattened_branch_price branches price]
   exact computed_map_reservation sourceFits positive fits
 
+/-- The next computed branch preserves the budget of the entire outer prefix. -/
+theorem inner_map_reservation {budget spent source price count : Nat}
+    (prefixFits : spent ≤ budget) (sourceFits : source ≤ budget - spent)
+    (positive : 0 < price) (fits : count ≤ (budget - spent - source) / price) :
+    spent + source + count * price ≤ budget := by
+  have nextFits := computed_map_reservation sourceFits positive fits
+  omega
+
 /-- A partial traversal of a fully affordable path pays exactly for the
 invoked prefix. The unused suffix cannot affect this bill. -/
 theorem prefix_spending (budget : Nat) (s : Ledger) (events suffix : List Event)

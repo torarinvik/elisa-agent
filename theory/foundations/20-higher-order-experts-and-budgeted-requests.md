@@ -667,6 +667,14 @@ level and reserve the leaf price using the same division bound as
 for one sequence. If an outer source costs s, reserve from B − s
 (`NCA.Episode.computed_branch_reservation`).
 
+When each outer element has its own computed source, let S denote
+all spending before the element. A source price s must fit in B − S.
+After paying it, reserve k leaves of price c using
+k ≤ ⌊(B − S − s)/c⌋ for c > 0. This gives S + s + kc ≤ B
+(`NCA.Episode.inner_map_reservation`). If the body does not fit,
+charge the source alone. The same bound applies to the next element
+with that charge included in S.
+
 A type pattern with a ground substitution expands to a list of token
 blocks. A constructor contributes one token. A variable contributes
 the entire word for its bound term. A streaming comparison consumes

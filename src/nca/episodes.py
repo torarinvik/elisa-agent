@@ -344,6 +344,8 @@ class GraphSession:
         self._run_computed = getattr(kernel, "run_computed_map", None)
         self._prepare_nested = getattr(kernel, "prepare_nested_map", None)
         self._run_nested = getattr(kernel, "run_nested_map", None)
+        self._prepare_inner_computed = getattr(kernel, "prepare_inner_computed_map", None)
+        self._run_inner_computed = getattr(kernel, "run_inner_computed_map", None)
         encoded_paths = bytearray()
         columns = array("q")
         for (module, implementation), library in zip(entries, paths, strict=True):
@@ -506,6 +508,33 @@ class GraphSession:
             self._planner.type_tokens(output_type), options, self._planner.witness(row)))
         return PreparedSequenceMap(self._run_nested, memoryview(program).toreadonly(),
                                    self._paths, self._call_columns, confidence, scratch, storage)
+
+    def prepare_inner_computed_map(self, row: int, *, input_element: TypeId, output_element: TypeId,
+                                   element_capacity: int, source_capacity: int, inner_capacity: int,
+                                   budget: int, confidence: float, scratch: bytearray, storage: bytearray,
+                                   intermediate_capacity: int | None = None, tape_cells: int = 1 << 20,
+                                   nested: bool = False) -> PreparedSequenceMap:
+        """Prepare a supplied outer map with one computed sequence per outer element.
+
+        Types refer to the inner map's elements. Source and inner capacities
+        bound the complete produced and mapped frames for one outer item.
+        All items share the episode budget. With nested=True, the inner body
+        can contain additional supplied maps and element_capacity bounds a leaf.
+        """
+        if self._prepare_inner_computed is None or self._run_inner_computed is None:
+            raise RuntimeError("Computed inner maps require an updated episodes extension")
+        if len(self._input_types) != 1 or element_capacity <= 0:
+            raise ValueError("expected one input type and positive element capacity")
+        intermediate = element_capacity if intermediate_capacity is None else intermediate_capacity
+        options = dict(target=0, budget=budget, confidence=confidence, capacity=element_capacity,
+                       intermediate_capacity=intermediate, tape_cells=tape_cells)
+        program = array("q", self._prepare_inner_computed(
+            self._pattern_catalog(), self._planner.type_tokens(self._input_types[0]),
+            self._map_type(input_element, typed=True), self._map_type(seq_type(input_element), typed=True),
+            source_capacity, inner_capacity, options, self._planner.ground_tokens(output_element),
+            self._planner.witness(row), nested))
+        return PreparedSequenceMap(self._run_inner_computed, memoryview(program).toreadonly(), self._paths,
+                                   self._call_columns, confidence, scratch, storage)
 
     def run(self, row: int, observations: Packed, *, steps: int, output_type: TypeId,
             capacity: int, budget: int, confidence: float, scratch: bytearray,

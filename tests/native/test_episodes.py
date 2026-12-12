@@ -712,6 +712,91 @@ def sequence_source_library(port_library: Path) -> Path:
 
 
 @pytest.mark.skipif(os.getenv("NCA_NATIVE") == "0", reason="native execution disabled")
+def test_computed_inner_maps_share_budget_in_outer_order(
+        sequence_source_library: Path, port_library: Path) -> None:
+    given, target = "seq[box[a]]", "seq[seq[marked[a]]]"
+    session = GraphSession([
+        (Declaration("collect", "box[?item]", "seq[?item]"), PortExpert(sequence_source_library, cost=3)),
+        (Declaration("mark", "?item", "marked[?item]"), PortExpert(port_library, cost=2)),
+    ], [given], [target])
+    planner = session.planner
+    planner.run(array("q", [planner.type_handle(given)]),
+                array("q", [1, planner.type_handle(target), 4]))
+    assert planner.result(0) is not None
+    payload = framed_sequence(b"A", b"CD")
+    expected = framed_sequence(framed_sequence(b"@"), framed_sequence(b"B", b"E"))
+
+    def prepare(budget: int) -> PreparedSequenceMap:
+        return session.prepare_inner_computed_map(
+            0, input_element="a", output_element="marked[a]", element_capacity=1, source_capacity=26,
+            inner_capacity=26, budget=budget, confidence=1., scratch=bytearray(3), storage=bytearray(76))
+
+    prepared = prepare(12)
+    result = prepared.run(payload)
+    assert (result.spent, result.attempts, result.value()) == (12, 5, expected)
+    for budget, spent, attempts in ((11, 8, 3), (7, 5, 2), (3, 3, 1), (2, 0, 0)):
+        result = prepare(budget).run(payload)
+        assert (result.spent, result.attempts, result.value()) == (spent, attempts, None)
+    # The first source scores below threshold, but the next element still runs.
+    rejected = prepared.run(framed_sequence(b"\xff", b"C"))
+    assert (rejected.spent, rejected.attempts, rejected.value()) == (8, 3, None)
+    with pytest.raises(RuntimeError) as failed:
+        prepared.run(framed_sequence(b"A", b"BCD"))
+    assert getattr(failed.value, "code") == 4
+    assert prepared.run(payload).value() == expected
+    empty = prepared.run(framed_sequence())
+    assert (empty.spent, empty.attempts, empty.value()) == (0, 0, framed_sequence())
+
+
+@pytest.mark.skipif(os.getenv("NCA_NATIVE") == "0", reason="native execution disabled")
+def test_computed_inner_maps_check_outer_frame_before_dispatch() -> None:
+    kernel = native.load("episodes")
+    assert kernel is not None
+    path = b"/not-present/sequence-source.so\0"
+    columns = array("q", [len(path), 1, 1, 2])
+    # Two valid unary tapes and room for one source frame per outer item.
+    program = array("q", [17, 6, 1, 4, 17, 1, -1, 0, 1, 4, 1, 1, -1, 0])
+    counters = array("q", [99, 99, 99])
+    with pytest.raises(kernel.EpisodeError) as malformed:
+        kernel.run_inner_computed_map(program, path, columns, 1., framed_sequence(b"A") + b"x",
+                                      bytearray(1), bytearray(58), counters)
+    assert malformed.value.code == 2
+    assert counters.tolist() == [99, 99, 99]
+
+
+@pytest.mark.skipif(os.getenv("NCA_NATIVE") == "0", reason="native execution disabled")
+def test_computed_inner_map_can_have_supplied_maps_below_it(
+        sequence_source_library: Path, port_library: Path) -> None:
+    kernel = native.load("episodes")
+    assert kernel is not None
+    # Type tokens represent the outer item, inner leaf, result leaf and sequence.
+    contracts = dict(arities=[0, 0, 0, 1], patterns=[3, 3, 1, 0, 0, 2, 1],
+                     ends=[5, 7], costs=[1, 1])
+    element = dict(handle=0, tokens=[3, 1])
+    sequence = dict(handle=0, tokens=[3, 3, 1])
+    episode = dict(target=0, capacity=1, intermediate_capacity=1, budget=3,
+                   confidence=1., tape_cells=32)
+    # Each inner source uses its outer item twice, yielding two sub-branches.
+    witness = array("q", [-1, 0, 1, 0, 0, 2, 0, 0, -1, 0, 1, 1, 1, 1, 2,
+                          -1, 0, 2, 3, 1, -2, 2, 1, 1, 3, 4, -2, 2, 2, 3, 1, 5, 1,
+                          -1, 0, 2, 3, 0, -2, 2, 1, 0, 6, 7])
+    inner = framed_sequence(framed_sequence(b"@"), framed_sequence(b"@"))
+    prepared = kernel.prepare_inner_computed_map(
+        contracts, array("q", [3, 0]), element, sequence, len(inner), len(inner),
+        episode, array("q", [3, 2]), witness, True)
+    source_path = os.fsencode(sequence_source_library) + b"\0"
+    paths = source_path + os.fsencode(port_library) + b"\0"
+    calls = array("q", [len(source_path), 2, 1, 2, len(paths), 1, 1, 2])
+    expected = framed_sequence(inner)
+    output = bytearray(len(expected))
+    counters = array("q", [0, 0, 0])
+    kernel.run_inner_computed_map(array("q", prepared), paths, calls, 1.,
+                                  framed_sequence(b"A"), bytearray(1), output, counters)
+    assert counters.tolist() == [3, 3, len(expected)]
+    assert output == expected
+
+
+@pytest.mark.skipif(os.getenv("NCA_NATIVE") == "0", reason="native execution disabled")
 def test_nested_computed_map_reserves_leaves_after_source(
         sequence_source_library: Path, port_library: Path) -> None:
     source_types = ["box[a]", "other[a]"]
