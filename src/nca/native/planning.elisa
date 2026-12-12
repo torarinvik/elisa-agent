@@ -82,7 +82,11 @@ def prefixes(generations: view[i64], base: view[u8], optional: view[i64], masks:
 def positional(width: i64, limits: view[i64], supplied: view[i64], required: view[i64], outputs: view[i64], splits: view[i64], ends: view[i64], inputs: view[i64], vertices: mutable view[i64], given: mutable view[u8], positions: mutable view[i64], targets: mutable view[i64], origins: mutable view[i64], boundaries: mutable view[i64], children: mutable view[i64], claims: mutable view[i64], installed: view[i64], generations: mutable view[i64], patterns: view[u8]) -> Expansion error[PlanningError] can[Abort.Panic, Memory.Allocate]:
     Positions::expand(width, limits, supplied, required, outputs, splits, ends, inputs, vertices, given, positions, targets, origins, boundaries, children, claims, installed, generations, patterns)
 
+def witnesses(layout: view[i64], allowed: view[u8], given: view[u8], outputs: view[i64], ends: view[i64], inputs: view[i64], generations: view[i64], requests: view[i64], override_depth: i64, cells: i64, result: mutable view[i64]) -> i64 error[PlanningError] can[Abort.Panic, Memory.Allocate]:
+    Shallow::batch(layout, allowed, given, outputs, ends, inputs, generations, requests, override_depth, cells, result)
+
 export pymodule planning:
+    fn witnesses
     fn positional
     fn generations
     fn stable

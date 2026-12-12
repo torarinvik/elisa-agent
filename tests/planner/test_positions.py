@@ -99,3 +99,86 @@ def test_free_pattern_reuses_arguments_only_without_position_requirements() -> N
         assert result == Apply(module, (Given("x[t]"), Given("x[t]", 1 if required else None)),
                                binding=(("a", "t"),))
         assert graph.stable("goal", fuel=3) == (1, 2, result)
+
+
+def test_witness_batch_keeps_graphs_disjoint_and_invalidates_partial_results() -> None:
+    from nca.planner.witnesses import WitnessBatch
+
+    pair = Declaration(Manifest("pair", "1", Contract(("a", "a"), "c")))
+    shortcut = Declaration(Manifest("shortcut", "1", Contract((), "c")))
+    first = GroundPlanner([pair, shortcut], ("a", "a"))
+    second = GroundPlanner([], ("x",), goals=("y",))
+    batch = WitnessBatch([first, second])
+    queries = batch.pack([(0, "c", 2, True), (1, "x", 1, True), (0, "c", 2, False),
+                          (1, "y", 2, False)])
+    batch.refresh(queries)
+    before = batch.snapshot()
+    queries[0] = 1
+    assert batch.result(0) == (1, 2, Apply(pair, (Given("a"), Given("a", 1))))
+    assert batch.result(1) == (0, 1, Given("x"))
+    assert batch.result(2) == (None, 1, Apply(shortcut, ()))
+    assert batch.result(3) is None
+    queries[0] = 0
+    queries[-1] = 2
+    kernel = native.load("planning")
+    assert kernel is not None
+    with pytest.raises(kernel.PlanningError):
+        batch.refresh(queries)
+    with pytest.raises(RuntimeError):
+        batch.snapshot()
+    with pytest.raises(RuntimeError):
+        batch.result(0)
+    queries[-1] = 0
+    batch.refresh(queries)
+    assert batch.snapshot() == before
+    batch.refresh(array("q"))
+    assert batch.snapshot() == b""
+    with pytest.raises(IndexError):
+        batch.result(0)
+
+
+def test_witness_batch_limits_and_specialization() -> None:
+    from nca.planner.witnesses import WitnessBatch
+
+    rule = Declaration(Manifest("wrap", "1", Contract(("?a",), "box[?a]")))
+    graph = GroundPlanner([rule], ("a",), goals=("box[a]",), specialization_fuel=2)
+    batch = WitnessBatch([graph])
+    request = batch.pack([(0, "box[a]", 2, False)])
+    batch.refresh(request)
+    expected = batch.snapshot()
+    assert batch.result(0) == (None, 2, graph.shallow("box[a]", fuel=2))
+    exact = WitnessBatch([graph], result_bytes=len(expected))
+    exact.refresh(request)
+    assert exact.snapshot() == expected
+    for limited in (WitnessBatch([graph], result_bytes=len(expected)-1),
+                    WitnessBatch([graph], decision_bytes=0)):
+        with pytest.raises(MemoryError):
+            limited.refresh(request)
+    kernel = native.load("planning")
+    assert kernel is not None
+    request[2] = 3
+    with pytest.raises(kernel.PlanningError):
+        batch.refresh(request)
+    with pytest.raises(kernel.PlanningError):
+        batch.refresh(array("q", [0]))
+
+
+def test_witness_batch_overrides_depth_without_exposing_internal_goals() -> None:
+    from nca.planner.witnesses import WitnessBatch
+
+    pair = Declaration(Manifest("pair", "1", Contract(("a", "a"), "b")))
+    graph = GroundPlanner([pair], ("a", "a"))
+    batch = WitnessBatch([graph])
+    queries = batch.pack([(0, "b", 2, True), (0, "b", 2, False)])
+    batch.refresh(queries, fuel=1)
+    assert batch.result(0) is None and batch.result(1) is None
+    batch.refresh(queries, fuel=2)
+    assert batch.result(0) == (1, 2, graph.shallow("b"))
+    assert batch.result(1) == (None, 2, graph.shallow("b"))
+    with pytest.raises(ValueError):
+        batch.refresh(queries, fuel=-1)
+    kernel = native.load("planning")
+    assert kernel is not None
+    queries[1] = 2  # Internal single-position vertex.
+    with pytest.raises(kernel.PlanningError):
+        batch.refresh(queries)

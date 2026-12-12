@@ -180,3 +180,53 @@ module Shallow:
 
         def depths(base: view[u8], optional: view[i64], masks: view[u8], outputs: view[i64], ends: view[i64], inputs: view[i64], goal: i64, fuel: i64, result: mutable view[i64]) -> i64 error[PlanningError] can[Abort.Panic, Memory.Allocate]:
             masked(false, outputs[0:0], base, optional, masks, outputs, ends, inputs, goal, fuel, result)
+
+        # Four columns per installed graph: cumulative vertices, rules,
+        # ports and depth limit (-1 for unrestricted). Indices stay local
+        # to the graph. Requests are graph, target, fuel and stable flag.
+        # Result starts with one exclusive end per query. Each segment
+        # holds graph index and prefix (-1 for plain search or failure), then a witness.
+        def batch(layout: view[i64], allowed: view[u8], given: view[u8], outputs: view[i64], ends: view[i64], inputs: view[i64], generations: view[i64], requests: view[i64], override_depth: i64, cells: i64, result: mutable view[i64]) -> i64 error[PlanningError] can[Abort.Panic, Memory.Allocate]:
+            raise PlanningError.InvalidGraph if allowed.len != given.len or override_depth < -1
+            raise PlanningError.InvalidGraph if layout.len % 4 != 0 or requests.len % 4 != 0
+            raise PlanningError.InvalidGraph if outputs.len != ends.len or outputs.len != generations.len
+            raise PlanningError.InvalidWorkspace if cells < 0
+            raise PlanningError.ResourceLimit if result.len / 3 < requests.len / 4
+            for graph in 0..<layout.len / 4 |vertices: mutable i64 = 0, rules: mutable i64 = 0, ports: mutable i64 = 0|:
+                start: usize = graph * 4
+                raise PlanningError.InvalidGraph if layout[start] <= vertices or layout[start + 1] < rules or layout[start + 2] < ports or layout[start + 3] < -1
+                vertices <- layout[start]
+                rules <- layout[start + 1]
+                ports <- layout[start + 2]
+            if layout.len == 0:
+                raise PlanningError.InvalidGraph if given.len != 0 or outputs.len != 0 or inputs.len != 0
+            else:
+                raise PlanningError.InvalidGraph if layout[layout.len - 4].usize() != given.len or layout[layout.len - 3].usize() != outputs.len or layout[layout.len - 2].usize() != inputs.len
+            for query in 0..<requests.len / 4 |written: mutable i64 = requests.len.i64() / 4, result| -> written:
+                written <- |result|
+                    records: darray[i64] = |result|
+                        raise PlanningError.ResourceLimit if result.len.i64() - written < 2
+                        result[written] <- requests[query * 4]
+                        result[written + 1] <- -1
+                        graph: i64 =
+                            index: i64 = requests[query * 4]
+                            raise PlanningError.InvalidGraph if index < 0 or index.usize() >= layout.len / 4
+                            index * 4
+                        goal: i64 = requests[query * 4 + 1]
+                        fuel: i64 = requests[query * 4 + 2] if override_depth == -1 else override_depth
+                        raise PlanningError.InvalidGraph if layout[graph + 3] >= 0 and fuel > layout[graph + 3]
+                        vertices: i64 = layout[graph - 4] if graph > 0 else 0
+                        raise PlanningError.InvalidGraph if goal < 0 or goal >= layout[graph] - vertices or allowed[vertices + goal] == 0
+                        rules: i64 = layout[graph - 3] if graph > 0 else 0
+                        ports: i64 = layout[graph - 2] if graph > 0 else 0
+                        if requests[query * 4 + 3] == 0:
+                            try plan(outputs[0:0], given[vertices:layout[graph]], outputs[rules:layout[graph + 1]], ends[rules:layout[graph + 1]], inputs[ports:layout[graph + 2]], goal, fuel, cells)
+                        elif requests[query * 4 + 3] == 1:
+                            try stable(generations[rules:layout[graph + 1]], given[vertices:layout[graph]], outputs[rules:layout[graph + 1]], ends[rules:layout[graph + 1]], inputs[ports:layout[graph + 2]], goal, fuel, cells, result[written + 1:written + 2])
+                        else:
+                            raise PlanningError.InvalidGraph
+                    raise PlanningError.ResourceLimit if records.count.i64() > result.len.i64() - written - 2
+                    for word in records |result, stop: mutable i64 = written + 2| -> stop:
+                        result[stop] <- word
+                        stop += 1
+                result[query] <- written

@@ -394,8 +394,18 @@ def _reachability(stable: bool, *, shuffle: bool = False) -> Callable[[], int]:
 
 def repeated_arguments() -> Callable[[], int]:
     """Inspect both witnesses for every subset of three positional inputs."""
+    return _argument_requests(False)
+
+
+def packed_arguments() -> Callable[[], int]:
+    """The same requests with a single crossing and packed witness comparison."""
+    return _argument_requests(True)
+
+
+def _argument_requests(packed: bool) -> Callable[[], int]:
     from nca.index import ProducerIndex
     from nca.planner import _shallow
+    from nca.planner.witnesses import WitnessBatch
 
     modules = [Declaration(Manifest("combine", "1", Contract(("a", "a", "b"), "c")))]
     available = ("a", "a", "b")
@@ -408,11 +418,73 @@ def repeated_arguments() -> Callable[[], int]:
             raise RuntimeError("unexpected position order")
         requests.append((graph, expected))
 
+    if packed:
+        batch = WitnessBatch([graph for graph, _ in requests])
+        queries = batch.pack((i, "c", 4, stable) for i in range(8) for stable in (False, True))
+        batch.refresh(queries)
+        for index, (_, route) in enumerate(requests):
+            if (batch.result(2 * index) != (None, 2, route)
+                    or batch.result(2 * index + 1) != (1, 2, route)):
+                raise RuntimeError("incorrect packed witness")
+        reference = batch.snapshot()
+
+        def refresh() -> int:
+            batch.refresh(queries)
+            if batch.snapshot() != reference:
+                raise RuntimeError("packed witnesses changed")
+            return 2 * len(requests)
+
+        return refresh
+
     def run() -> int:
         for planner, route in requests:
             if (planner.shallow("c", fuel=4) != route
                     or planner.stable("c", fuel=4) != (1, 2, route)):
                 raise RuntimeError("unexpected positional witness")
         return 2 * len(requests)
+
+    return run
+
+
+def route_catalog() -> Callable[[], int]:
+    """Repack all requests, then compare the whole catalog."""
+    return _catalog(False)
+
+
+def installed_catalog() -> Callable[[], int]:
+    """Reuse query identities and pass the depth bound at dispatch."""
+    return _catalog(True)
+
+
+def _catalog(installed: bool) -> Callable[[], int]:
+    from nca.index import ProducerIndex
+    from nca.planner import _plan
+    from nca.planner.witnesses import WitnessBatch
+
+    modules = library()
+    available = ("t0",)
+    planner = GroundPlanner(modules, available)
+    batch = WitnessBatch([planner], result_bytes=1024 * 1024)
+    queries = [(0, f"t{i}", 12, stable) for i in range(32) for stable in (False, True)]
+    registered = batch.pack(queries)
+    batch.refresh(registered)
+    index = ProducerIndex(modules)
+    for i, (_, target, fuel, stable) in enumerate(queries):
+        prefixes = range(index.size + 1) if stable else (index.size,)
+        expected = next(((k if stable else None, d, route) for k in prefixes
+                         for d in range(1, fuel + 1)
+                         if (route := _plan(index, k, available, target, d)) is not None), None)
+        if batch.result(i) != expected:
+            raise RuntimeError("route catalog disagrees with prefix search")
+    reference = batch.snapshot()
+
+    def run() -> int:
+        if installed:
+            batch.refresh(registered, fuel=12)
+        else:
+            batch.refresh(batch.pack(queries))
+        if batch.snapshot() != reference:
+            raise RuntimeError("route catalog changed")
+        return len(queries)
 
     return run

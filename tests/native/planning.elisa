@@ -211,6 +211,20 @@ def route_charges() -> i32 can[Memory.Allocate, Abort.Panic]:
 
 # Two ways to reach vertex 2. The first needs vertex 1 as a callable
 # and vertex 0 as an argument. The second is a constant producer.
+def batch_search() -> i32 can[Memory.Allocate, Abort.Panic]:
+    given: u8[2] = [1, 0]
+    allowed: u8[2] = [1, 1]
+    one: i64[1] = [1]
+    zero: i64[1] = []
+    layout: i64[4] = [2, 1, 1, -1]
+    requests: i64[8] = [0, 1, 1, 0, 0, 1, 1, 1]
+    result: mutable i64[22] = []
+    catch Shallow::batch(layout[0:4], allowed[0:2], given[0:2], one[0:1], one[0:1], zero[0:1], one[0:1], requests[0:8], 2, 4, result[0:22]):
+        size:
+            0 if size == 22 and result[0] == 12 and result[1] == 22 and result[3] == -1 and result[13] == 1 and result[9] == 3 and result[19] == 3 else 81
+        error failure:
+            82
+
 def position_search() -> i32 can[Memory.Allocate, Abort.Panic]:
     vertices: mutable i64[5] = []
     given: mutable u8[5] = []
@@ -300,7 +314,9 @@ def main() -> i32 can[Memory.Allocate, Abort.Panic]:
                 charge: i32 =
                     shallow: i32 =
                         stable: i32 =
-                            positions: i32 = position_search()
+                            positions: i32 =
+                                batch: i32 = batch_search()
+                                position_search() if batch == 0 else batch
                             stable_search() if positions == 0 else positions
                         shallow_search() if stable == 0 else stable
                     route_charges() if shallow == 0 else shallow

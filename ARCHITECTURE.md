@@ -434,6 +434,28 @@ numbers even when earlier declarations have no matching instances.
 `scoped_prefixes` computes just the prefix lengths for independent input
 masks in one call. Zero denotes a given, −1 an unreachable target.
 
+For planners whose binding order is independent of the prefix,
+[`WitnessBatch`](src/nca/planner/witnesses.py) installs multiple graphs
+and runs shallow and stable requests in a single Elisa call.
+
+```python
+from nca.planner.witnesses import WitnessBatch
+
+batch = WitnessBatch([planner])
+requests = batch.pack([(0, goal, 4, False), (0, goal, 4, True)])
+batch.refresh(requests, fuel=6)  # Override both depths for this call.
+stable = batch.result(1)
+```
+
+Omit `fuel` to use the individual depths. Each result is
+`(prefix, depth, route)` or `None` for a miss. The shallow prefix is
+`None`. Only inspected routes become Python trees. Packed requests and
+`snapshot()` bytes use installation-local identifiers. Reinstall and
+repack after changing graphs or their order. The native kernel is
+required. Exceeding the batch output budget (`result_bytes`) or a
+search's decision storage budget (`decision_bytes`) raises `MemoryError`.
+Any failed refresh invalidates the whole result.
+
 [`PrefixSearch.minimum_le`](lean/NCA/Planning/Routing.lean) proves the
 threshold equivalence of §3.2 for arbitrary rules and a sentinel above
 every queried prefix. The native encoding of absence, generation mapping,
@@ -700,6 +722,15 @@ against an exhaustive prefix scan for those scopes.
 Use `planning:repeated_arguments --kernel planning --entry shallow --entry stable --calls-per-batch 8 --batches 256`
 to include constructing and checking both public witnesses for every
 subset of three input positions.
+Use `planning:packed_arguments --kernel planning --entry witnesses --batches 256`
+for the same sixteen searches with packed output comparison. Both
+small workloads exceed the allowance. For 64 searches across a cyclic
+library, use `planning:route_catalog --kernel planning --entry witnesses`
+to include packing each batch, or `planning:installed_catalog` with
+the same flags to reuse requests and set depth at dispatch. Both
+compare every output byte against results checked before timing.
+Only the installed catalog met the allowance. These packed controls
+exclude graph installation and Python tree decoding.
 Use `planning:specialized` for nested output-determined types.
 `planning:competing --kernel planning --entry ordered_solve --entry extract` alternates
 depths on a prepared graph and inspects each winning Python tree.
