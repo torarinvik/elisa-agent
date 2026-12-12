@@ -56,6 +56,24 @@ theorem firstSome_append_of_isSome {α β : Type} {f : α → Option β} {l₁ :
       simp only [List.cons_append, firstSome, ha] at h ⊢
       exact ih h
 
+/-- If the first feasible rule is the same in both traversal directions,
+then the list of feasible rule identifiers consists of that rule alone. -/
+theorem unique_feasible_of_reverse_agreement {α : Type} {rules : List α} {rule : α}
+    (distinct : rules.Nodup) (forward : rules.head? = some rule)
+    (backward : rules.reverse.head? = some rule) : rules = [rule] := by
+  cases rules with
+  | nil => simp at forward
+  | cons first rest =>
+    have same : first = rule := by simpa using forward
+    subst first
+    cases rest with
+    | nil => rfl
+    | cons next rest =>
+      have noRepeat : rule ∉ next :: rest := (List.nodup_cons.mp distinct).1
+      have last : (next :: rest).getLast? = some rule := by
+        simpa only [List.head?_reverse, List.getLast?_cons_cons] using backward
+      exact (noRepeat (List.mem_of_getLast? last)).elim
+
 theorem firstSome_congr {α β : Type} {f g : α → Option β} :
     ∀ {l : List α}, (∀ a ∈ l, f a = g a) → firstSome f l = firstSome g l
   | [], _ => rfl

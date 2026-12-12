@@ -350,6 +350,8 @@ module Specialize:
                     frame.stable <- frame.used == frame.boundary
                     frame.cursor <- 0
                 if frame.cursor == frame.boundary:
+                    # A new map result can enable ordinary rules on the next layer.
+                    frame.stable <- frame.stable and frame.used == frame.boundary
                     if parents.count == 0 and (try intersects(goals, arities, pool[0:frame.used])):
                         depth: i64 = frame.depth + 1
                         return ReachTrace{result: Reachability{reached: depth, single_depth: single if single < depth else depth}, previous: frame.boundary, cached: saved}

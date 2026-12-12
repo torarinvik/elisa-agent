@@ -3,6 +3,7 @@
 from array import array
 from dataclasses import dataclass
 from random import Random
+from warnings import catch_warnings, simplefilter
 
 import pytest
 
@@ -10,7 +11,7 @@ from nca import native
 from nca.abi import Contract, Manifest, Module
 from nca.index import ProducerIndex
 from nca.optimize import _reference_min, _reference_pareto
-from nca.planner import Apply, Given, MapBatch, _plan, _shallow, plan
+from nca.planner import Apply, CoverageBatch, Given, Map, MapBatch, _plan, _shallow, plan
 from nca.planner.ground import GroundPlanner, UnsupportedContract
 from nca.planner.witnesses import WitnessBatch
 
@@ -182,7 +183,8 @@ def test_first_map_miss_preserves_the_requested_depth() -> None:
     assert _shallow(index, 3, root, "target", 3) is None
     deeper = _shallow(index, 3, root, "target", 4)
     assert deeper is not None
-    with pytest.warns(RuntimeWarning, match="Python search"):
+    with catch_warnings():
+        simplefilter("error", RuntimeWarning)
         assert plan(modules, root, "target", 4) == deeper
     for inputs in [("box[seq[a]]", "box[seq[b]]"), ("box[seq[seq[a]]]",)]:
         with pytest.raises(UnsupportedContract, match="map source"):
@@ -308,7 +310,8 @@ def test_sole_source_probe_does_not_drop_a_nested_body_on_miss() -> None:
     assert winner is not None
     probe = GroundPlanner(modules, root, goals=(goal,), specialization_fuel=3, _probe=True)
     assert probe._priority_probe and probe.shallow(goal, fuel=3) is None
-    with pytest.warns(RuntimeWarning, match="Python search"):
+    with catch_warnings():
+        simplefilter("error", RuntimeWarning)
         assert plan(modules, root, goal, 3) == winner
 
 
@@ -455,6 +458,43 @@ def test_map_batch_accepts_first_declared_source_without_sequence_givens() -> No
     batch = MapBatch(modules, [(root, goal, 4)])
     batch.run()
     assert expected is not None and batch.result(0) == expected
+
+
+def test_map_batch_finds_nested_body_and_ordinary_winner() -> None:
+    modules: list[Module] = [
+        Declaration(Manifest("project", "1", Contract(("box[?x]",), "?x"))),
+        Declaration(Manifest("constant", "1", Contract((), "b"))),
+        Declaration(Manifest("collect", "1", Contract(("seq[b]",), "target"))),
+    ]
+    requests = [
+        (("seq[seq[a]]",), "seq[seq[b]]", 3),
+        (("box[seq[a]]",), "target", 4),
+        (("box[seq[a]]",), "target", 3),
+    ]
+    index = ProducerIndex(modules)
+    expected = [_shallow(index, index.size, root, goal, depth) for root, goal, depth in requests]
+    assert expected[0] is not None and expected[1] is not None and expected[2] is None
+    coverage = CoverageBatch(modules, [(root, (goal,), depth) for root, goal, depth in requests])
+    assert list(coverage.run())[::2] == [3, 4, 0]
+    batch = MapBatch(modules, requests)
+    batch.run()
+    assert [batch.result(i) for i in range(len(requests))] == expected
+
+
+def test_map_batch_finds_a_source_constructed_by_another_map() -> None:
+    modules: list[Module] = [
+        Declaration(Manifest("wrap", "1", Contract(("a",), "box[b]"))),
+        Declaration(Manifest("make", "1", Contract(("box[b]",), "box[seq[a]]"))),
+        Declaration(Manifest("project", "1", Contract(("box[?x]",), "?x"))),
+        Declaration(Manifest("consume", "1", Contract(("seq[a]",), "box[a]"))),
+    ]
+    root, goal = ("box[seq[a]]",), "seq[seq[a]]"
+    index = ProducerIndex(modules)
+    winner = _shallow(index, index.size, root, goal, 4)
+    assert isinstance(winner, Map) and isinstance(winner.source, Map)
+    batch = MapBatch(modules, [(root, goal, 4)])
+    batch.run()
+    assert batch.result(0) == winner
 
 
 def test_map_batch_validates_program_and_every_request_boundary() -> None:

@@ -496,29 +496,39 @@ def _request_kernel(available: Sequence[TypeId], goal: TypeId) -> ModuleType:
 def _native_shallow(modules: Sequence[Module], available: Sequence[TypeId], goal: TypeId,
                     fuel: int, required: frozenset[int]) -> Plan | None:
     kernel = _request_kernel(available, goal)
-    prepared = None
-    if (not required and any(m.manifest.contract.variables for m in modules)
-            and supported(modules, False, available, (goal,))):
-        prepared = _specialize(kernel, modules, available, (goal,), fuel, DEFAULT_SPECIALIZATION_BYTES)
-        if isinstance(prepared, FirstMap):
-            try:
-                route = map_witness(kernel, modules, available, goal, prepared,
-                                    DEFAULT_FRONTIER_BYTES // 8)
-            except kernel.PlanningError as error:
-                if error.code != 5:  # Repeated arguments need position expansion.
-                    raise
-            else:
-                if route is None and prepared.depth < fuel:
-                    raise UnsupportedContract(f"map source needs additional scopes beyond depth {prepared.depth}")
-                return route
-    planner = GroundPlanner(modules, available, goals=(goal,), required=required,
-                            specialization_fuel=fuel, _probe=True, _prepared=prepared)
-    depth = planner._depth_limit if planner._depth_limit is not None else fuel
-    route = planner.shallow(goal, fuel=depth)
-    complete = depth - int(planner._priority_probe)
-    if route is None and complete < fuel:
-        raise UnsupportedContract(f"map source needs additional scopes beyond depth {complete}")
-    return route
+    try:
+        prepared = None
+        if (not required and any(m.manifest.contract.variables for m in modules)
+                and supported(modules, False, available, (goal,))):
+            prepared = _specialize(kernel, modules, available, (goal,), fuel, DEFAULT_SPECIALIZATION_BYTES)
+            if isinstance(prepared, FirstMap):
+                try:
+                    route = map_witness(kernel, modules, available, goal, prepared,
+                                        DEFAULT_FRONTIER_BYTES // 8)
+                except kernel.PlanningError as error:
+                    if error.code != 5:  # Repeated arguments need position expansion.
+                        raise
+                else:
+                    if route is None and prepared.depth < fuel:
+                        raise UnsupportedContract(f"map source needs additional scopes beyond depth {prepared.depth}")
+                    return route
+        planner = GroundPlanner(modules, available, goals=(goal,), required=required,
+                                specialization_fuel=fuel, _probe=True, _prepared=prepared)
+        depth = planner._depth_limit if planner._depth_limit is not None else fuel
+        route = planner.shallow(goal, fuel=depth)
+        complete = depth - int(planner._priority_probe)
+        if route is None and complete < fuel:
+            raise UnsupportedContract(f"map source needs additional scopes beyond depth {complete}")
+        return route
+    except UnsupportedContract:
+        if required:
+            raise
+    try:
+        batch = MapBatch(modules, [(available, goal, fuel)])
+    except ValueError as error:
+        raise UnsupportedContract(str(error)) from error
+    batch.run()
+    return batch.result(0)
 
 
 def plan(

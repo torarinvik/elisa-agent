@@ -605,6 +605,20 @@ establish that premise. When ordinary rules precede maps, an ordinary
 body success at depth n needs complete children through n − 1.
 A body miss cannot exclude a map at depth n.
 
+**Order-independent scoped witnesses.** Suppose a finite decision graph
+retains all derivations through the depth limit and checks ordinary rules
+in their specified order before maps. Reverse the order of map alternatives
+at each vertex and compare the two shallow witnesses at the same depth.
+Reachability is independent of rule order. If the witnesses select
+the same rule identifiers, each selected map has just one feasible rule
+at its vertex and remaining depth. In a list of distinct feasible
+identifiers, agreement between the first element and the first element
+of the reverse implies a singleton list
+(`NCA.unique_feasible_of_reverse_agreement`). This argument still
+requires a separate check that the selected sources are enumerable.
+With that check, the witness also wins in any permitted map order.
+The result gives no order guarantee when the two witnesses differ.
+
 For binding order, rank distinct outputs by the first applicable
 instance, ordering instances of one declaration by the previous layer's
 input ranks as in §2.17. The order can keep changing after the set of

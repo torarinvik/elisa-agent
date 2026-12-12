@@ -638,6 +638,12 @@ program, including the final synthetic projection, and renumbers variables
 for input-order joins. Each request triple gives the exclusive input and
 goal ends followed by depth. Elisa discovers sources, constructs scopes,
 searches and writes a self-contained witness before reusing scratch.
+When the initial source search cannot certify a result, a scoped
+reachability trace supplies candidate sequence types for each singleton
+map body. The bounded decision search checks that each selected source
+can be enumerated and compares the witness under reversal of map
+alternatives. Agreement certifies uniqueness at each selected map
+decision by `NCA.unique_feasible_of_reverse_agreement`.
 An incomplete search raises `UnsupportedContract` for the whole batch.
 Inspect results only after a successful run.
 
