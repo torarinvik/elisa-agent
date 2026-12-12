@@ -113,8 +113,11 @@ import NCA.Reliability.Protocol
 import NCA.Planning.Transitions
 import NCA.Planning.Factorization
 import NCA.Planning.Identification
+import NCA.Routing.Choosing
+import NCA.Routing.Routers
 import NCA.Execution.Paged
 import NCA.Memory.Keeping
+import NCA.Reliability.Exploring
 import NCA.Reliability.Explanations
 import NCA.Planning.Acting
 import NCA.Agency.Choice

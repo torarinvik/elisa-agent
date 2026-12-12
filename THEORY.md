@@ -112,9 +112,18 @@ link for its definitions, arguments, and results.
 - [82. Rules learned by parts and exchanged](theory/foundations/82-rules-learned-by-parts-and-exchanged.md)
 - [82 (continued). Parts believed by signs](theory/foundations/82b-parts-believed-by-signs.md)
 
+## Choosing experts
+
+- [83. Which experts to ask](theory/routing/83-which-experts-to-ask.md)
+- [84. Routers that call routers](theory/routing/84-routers-that-call-routers.md)
+
 ## Memory that pages
 
 - [85. What to keep resident, learned in hindsight](theory/memory/85-what-to-keep-resident.md)
+
+## Exploring and practising
+
+- [87. What to explore and what to practise](theory/exploring/87-what-to-explore-and-practise.md)
 
 ## Beliefs about the world
 
