@@ -4,6 +4,13 @@ struct Specialization:
     terms: i64
     records: i64
 
+struct InstalledGraph:
+    vertices: i64
+    rules: i64
+    ports: i64
+    terms: i64
+    records: i64
+
 module Specialize:
     private:
         def equal(left: view[i64], right: view[i64]) -> bool can[Abort.Panic]:
@@ -185,3 +192,38 @@ module Specialize:
                         continue
                     if depth >= 0:
                         choices[depth] <- pool[choices[depth]]
+
+        # Compact pool offsets to dense vertex numbers in first-seen order.
+        # Binding spans stay in the original records for lazy inspection.
+        def install(arities: view[i64], program: view[i64], ends: view[i64], available: view[i64], charges: view[f64], pool: mutable view[i64], records: mutable view[i64], origins: mutable view[i64], outputs: mutable view[i64], limits: mutable view[i64], inputs: mutable view[i64], prices: mutable view[f64]) -> InstalledGraph error[PlanningError] can[Memory.Allocate, Abort.Panic]:
+            raise PlanningError.InvalidGraph if charges.len != ends.len
+            for cost in charges:
+                raise PlanningError.InvalidCost if not (cost >= 0.0 and cost - cost == 0.0)
+            space: Specialization = try join(arities, program, ends, available, pool, records)
+            vertices: mutable darray[i64] = [0 for _ in 0..<space.terms]
+            count: i64 =
+                while position < space.terms |position: mutable i64 = 0, count: mutable i64 = 0, vertices| -> count:
+                    vertices[position] <- count
+                    count += 1
+                    position <- pool[position]
+            for rule in 0..<ends.len |start: mutable i64 = 0, cursor: mutable i64 = 0, nodes: mutable i64 = 0, ports: mutable i64 = 0, origins, outputs, limits, inputs, prices| -> InstalledGraph{vertices: count, rules: nodes, ports: ports, terms: space.terms, records: space.records}:
+                if cursor < space.records and records[cursor] == rule.i64():
+                    width: i64 = 2 * (try width_after(program[start:ends[rule]], 0))
+                    size: i64 =
+                        while offset < ends[rule] |offset: mutable i64 = try end_of(program, arities, start), size: mutable i64 = 0| -> size:
+                            offset <- try end_of(program, arities, offset)
+                            size += 1
+                    while cursor < space.records and records[cursor] == rule.i64() |cursor, nodes, ports, origins, outputs, limits, inputs, prices|:
+                        raise PlanningError.ResourceLimit if nodes.usize() >= origins.len or nodes.usize() >= outputs.len or nodes.usize() >= limits.len or nodes.usize() >= prices.len
+                        raise PlanningError.ResourceLimit if inputs.len.i64() - ports < size
+                        origins[nodes] <- cursor
+                        outputs[nodes] <- vertices[records[cursor + 1]]
+                        prices[nodes] <- charges[rule]
+                        cursor += 2 + width
+                        for source in records[cursor:cursor + size] |ports, inputs|:
+                            inputs[ports] <- vertices[source]
+                            ports += 1
+                        cursor += size
+                        limits[nodes] <- ports
+                        nodes += 1
+                start <- ends[rule]

@@ -13,6 +13,7 @@ from nca.abi import Binding, Calls, Module, TypeId, elem_type, parse_type, type_
 from nca.planner.specialize import (
     DEFAULT_SPECIALIZATION_BYTES,
     Instance,
+    JoinedGraph,
     specialize,
     supported_instances,
 )
@@ -68,6 +69,19 @@ class GroundPlanner:
     additional sequence targets in goals if absent from the library and inputs.
     """
 
+    _names: tuple[TypeId, ...]
+    _targets: dict[TypeId, int]
+    _width: int
+    _given: bytearray
+    _optional: array[int] | None
+    _outputs: array[int]
+    _splits: array[int]
+    _ends: array[int]
+    _inputs: array[int]
+    _prices: array[float]
+    _fixed: array[float]
+    _rates: array[float]
+
     def __init__(self, modules: Sequence[Module], available: Sequence[TypeId], *,
                  goals: Sequence[TypeId] = (), expected: bool = False,
                  required: frozenset[int] = frozenset(),
@@ -98,6 +112,72 @@ class GroundPlanner:
                                    max_specialization_bytes)
         else:
             instances = [Instance(m, m.manifest.contract) for m in modules]
+        self._rules: list[_Production] = []
+        self._joined: JoinedGraph | None = None
+        if isinstance(instances, JoinedGraph):
+            self._install_joined(instances, root, goals, required)
+        else:
+            self._install_instances(instances, root, goals, required, expected)
+        self._base_rules = len(self._outputs)
+        self._base_width = self._width
+        self._offset = 0
+        self._origins = array("q")
+        self._positions: tuple[int | None, ...] = ()
+        if required:
+            ordered = sorted(required)
+            first = {root[i]: i for i in reversed(range(len(root)))}
+            self._positions = tuple(None if first[root[i]] == i else i for i in ordered)
+            vertices = array("q", (self._targets[root[i]] for i in ordered))
+            base = dict(vertices=self._width, rules=len(self._outputs), ports=len(self._inputs))
+            try:
+                extra = kernel.size(len(self._names), len(ordered), self._outputs, self._splits,
+                                    self._ends, max_expansion_bytes)
+            except kernel.PlanningError as error:
+                if error.code == 4:
+                    raise MemoryError("required positions exceed max_expansion_bytes") from error
+                raise
+            self._given.extend(bytes(extra["vertices"]))
+            for indices in (self._outputs, self._splits, self._ends, self._origins):
+                indices.extend(array("q", [0]) * extra["rules"])
+            self._prices.extend(array("d", [0.]) * extra["rules"])
+            self._inputs.extend(array("q", [0]) * extra["ports"])
+            for coefficients in (self._fixed, self._rates):
+                coefficients.extend(array("d", [0.]) * extra["ports"])
+            self._offset = kernel.expand(len(self._names), vertices, base, self._given, self._outputs,
+                                         self._splits, self._ends, self._inputs, self._prices,
+                                         self._fixed, self._rates, self._origins)
+            self._width = len(self._given)
+
+        if self._depth_limit is not None:
+            # Other vertices may be discovered too late for a root-depth solve.
+            self._targets = {goal: self._targets[goal] for goal in goals}
+
+    def _install_joined(self, graph: JoinedGraph, root: tuple[TypeId, ...],
+                        goals: Sequence[TypeId], required: frozenset[int]) -> None:
+        # Native vertices follow first occurrence, givens before outputs.
+        # Goals outside the pool have no producers and stay unreachable.
+        types = dict.fromkeys(root)
+        given = len(types)
+        types.update(dict.fromkeys(m.manifest.contract.output for m in graph.modules))
+        if len(types) != graph.vertices:
+            raise RuntimeError("inconsistent native vertex catalog")
+        types.update(dict.fromkeys(goals))
+        self._names = tuple(types)
+        self._targets = {name: i for i, name in enumerate(types)}
+        self._width = len(types)
+        self._given = bytearray([1]) * given + bytearray(self._width - given)
+        self._optional = array("q", range(given)) if not required and given == len(root) else None
+        self._joined = graph
+        self._outputs = graph.outputs
+        self._ends = graph.limits
+        self._splits = array("q", [0]) + self._ends[:-1] if self._ends else array("q")
+        self._inputs = graph.inputs
+        self._prices = graph.prices
+        self._fixed = array("d", [0.]) * len(self._inputs)
+        self._rates = array("d", [0.]) * len(self._inputs)
+
+    def _install_instances(self, instances: Sequence[Instance], root: tuple[TypeId, ...],
+                           goals: Sequence[TypeId], required: frozenset[int], expected: bool) -> None:
         scopes = dict.fromkeys([root, *(inputs for item in instances
                                        for inputs, _ in item.contract.slots)])
         outputs = tuple(item.contract.output for item in instances)
@@ -132,7 +212,6 @@ class GroundPlanner:
         self._prices = array("d")
         self._fixed = array("d")
         self._rates = array("d")
-        self._rules: list[_Production] = []
 
         def register(target: int, rule: _Production, price: float, calls: tuple[Calls, ...]) -> None:
             self._outputs.append(target)
@@ -179,38 +258,6 @@ class GroundPlanner:
                        and all(args != root for item in instances
                                for args, _ in item.contract.slots))
         self._optional = array("q", (self._targets[t] for t in root)) if independent else None
-        self._base_width = self._width
-        self._offset = 0
-        self._origins = array("q")
-        self._positions: tuple[int | None, ...] = ()
-        if required:
-            ordered = sorted(required)
-            first = {root[i]: i for i in reversed(range(len(root)))}
-            self._positions = tuple(None if first[root[i]] == i else i for i in ordered)
-            vertices = array("q", (self._targets[root[i]] for i in ordered))
-            base = dict(vertices=self._width, rules=len(self._outputs), ports=len(self._inputs))
-            try:
-                extra = kernel.size(len(types), len(ordered), self._outputs, self._splits,
-                                    self._ends, max_expansion_bytes)
-            except kernel.PlanningError as error:
-                if error.code == 4:
-                    raise MemoryError("required positions exceed max_expansion_bytes") from error
-                raise
-            self._given.extend(bytes(extra["vertices"]))
-            for indices in (self._outputs, self._splits, self._ends, self._origins):
-                indices.extend(array("q", [0]) * extra["rules"])
-            self._prices.extend(array("d", [0.]) * extra["rules"])
-            self._inputs.extend(array("q", [0]) * extra["ports"])
-            for coefficients in (self._fixed, self._rates):
-                coefficients.extend(array("d", [0.]) * extra["ports"])
-            self._offset = kernel.expand(len(types), vertices, base, self._given, self._outputs,
-                                         self._splits, self._ends, self._inputs, self._prices,
-                                         self._fixed, self._rates, self._origins)
-            self._width = len(self._given)
-
-        if self._depth_limit is not None:
-            # Other vertices may be discovered too late for a root-depth solve.
-            self._targets = {goal: self._targets[goal] for goal in goals}
 
     def _check_depth(self, fuel: int) -> None:
         if fuel < 0:
@@ -226,8 +273,12 @@ class GroundPlanner:
         return Given(self._names[node % len(self._names)], position)
 
     def _production(self, index: int) -> _Production:
-        if index >= len(self._rules):
-            index = self._origins[index - len(self._rules)]
+        if index >= self._base_rules:
+            index = self._origins[index - self._base_rules]
+        if self._joined is not None:
+            children = tuple(self._inputs[self._splits[index]:self._ends[index]])
+            return _Production(self._joined.module(index), None, children, 0,
+                               self._joined.binding(index))
         return self._rules[index]
 
     def scoped_prices(self, masks: bytes | bytearray | memoryview, lengths: Sequence[int],
@@ -324,7 +375,7 @@ class Plans:
                 continue
             rule = library._production(index)
             vertices: Sequence[int] = rule.children
-            if index >= len(library._rules):
+            if index >= library._base_rules:
                 vertices = library._inputs[library._ends[index - 1]:library._ends[index]]
             children = [(depth - 1, child) for child in vertices]
             missing = [child for child in children if child not in built]
@@ -353,8 +404,9 @@ class Frontiers:
             raise RuntimeError("frontiers require the native planning extension")
         self._errors = array("d")
         by_module: dict[int, float] = {}
-        for rule in planner._rules:
-            module = rule.module
+        for index in range(planner._base_rules):
+            module = (planner._joined.module(index) if planner._joined is not None
+                      else planner._rules[index].module)
             if module is None:
                 self._errors.append(0.)
                 continue

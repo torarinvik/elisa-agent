@@ -24,10 +24,20 @@ def joined() -> i32 can[Memory.Allocate, Abort.Panic]:
     available: i64[6] = [2, 0, 2, 1, 3, 1]
     pool: mutable i64[11] = []
     records: mutable i64[6] = []
-    catch Specialize::join(arities[0:5], program[0:5], ends[0:1], available[0:6], pool[0:11], records[0:6]):
+    charges: f64[1] = [2.0]
+    origins: mutable i64[1] = []
+    outputs: mutable i64[1] = []
+    limits: mutable i64[1] = []
+    inputs: mutable i64[2] = []
+    prices: mutable f64[1] = []
+    catch Specialize::install(arities[0:5], program[0:5], ends[0:1], available[0:6], charges[0:1], pool[0:11], records[0:6], origins[0:1], outputs[0:1], limits[0:1], inputs[0:2], prices[0:1]):
         used:
             if used.terms != 11 or used.records != 6:
                 14
+            elif used.vertices != 4 or used.rules != 1 or used.ports != 2:
+                19
+            elif origins[0] != 0 or outputs[0] != 3 or limits[0] != 2 or inputs[0] != 1 or inputs[1] != 2 or prices[0] != 2.0:
+                20
             elif records[1] != 9 or records[2] != 5 or records[3] != 6 or records[4] != 3 or records[5] != 6:
                 15
             else:

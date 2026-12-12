@@ -448,12 +448,21 @@ span per bound variable and one term offset per dependency.
 seeds the requested goals and ground sequence outputs, and supplies a
 structural rule to reach map body goals. Elisa matches repeated variables,
 substitutes dependencies and explores distinct terms in breadth-first order.
-Python unpacks instances in registration order and restores the original
-module and sorted binding on inspection. `max_specialization_bytes`
+Python unpacks output-determined instances in registration order.
+For free inputs, `Specialize::install` converts join records directly
+to dense vertex indices, rule prices and argument lists. The vertex
+order is distinct givens followed by new outputs in registration order.
+Unproduced goals are appended as isolated vertices. Inspection uses the
+original record offsets to recover only the selected bindings.
+
+`max_specialization_bytes`
 defaults to 64 MiB split equally between term storage (including scratch
 for the next term) and records. Exhaustion raises `MemoryError`. Allow
 separately for program storage, temporary allocations and the resulting
-ground graph. Theorems 2.4 and 2.14 cover uniqueness and abstract closure.
+ground graph. During join installation the five graph columns can use
+up to three times the record capacity in bytes before trimming. Dense
+vertex indexing needs one temporary word per occupied pool word.
+Theorems 2.4 and 2.14 cover uniqueness and abstract closure.
 [Derivable.finiteJoin](lean/NCA/Planning/MinCost.lean) proves Theorem 2.15
 for the abstract ground library. Tests check the encoding, depth restriction
 and exact tree order.
@@ -504,7 +513,8 @@ prices and requires the original batch size.
 Run `python benchmarks/episode_cpu.py module:factory` with the compiler and
 runtime environment above and a trusted installed workload. The factory
 performs one-time setup and returns a callable that prepares the batch,
-calls the chosen kernel once, checks the results and returns the step count.
+checks the results and returns the step count. The gate expects one kernel
+call per batch unless `--calls-per-batch` specifies another exact count.
 Keep recurring preparation inside the callable. Use separate providers for
 different input representations. The gate forces required mode and builds
 an isolated binding with a process CPU clock around the emitted Elisa call.
@@ -513,8 +523,8 @@ defaults. For search, run
 `python benchmarks/episode_cpu.py planning:batched --kernel planning`.
 Use `planning:specialized` for nested output-determined types.
 Measure changing input scopes separately with
-`planning:binding_installation --kernel planning --entry join --calls-per-batch 2`.
-This includes Python graph construction and a buffer growth retry on every
+`planning:binding_installation --kernel planning --entry install --calls-per-batch 2`.
+This includes signature packing, native graph construction and one retry per
 installation. It excludes solving and currently exceeds the CPU allowance.
 Use `planning:changing_inputs` and `planning:all_subsets` with
 `--kernel planning --entry scoped` to measure pricing on prepared masks.

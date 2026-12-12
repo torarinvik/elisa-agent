@@ -8,7 +8,9 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from types import ModuleType
 
-from nca.abi import App, Binding, Contract, Module, Term, TypeId, Var, elem_type, parse_type, seq_type
+from nca.abi import (
+    App, Binding, Contract, Module, Term, TypeId, Var, canonical_type, elem_type, parse_type, seq_type,
+)
 
 DEFAULT_SPECIALIZATION_BYTES = 64 * 1024 * 1024
 
@@ -46,7 +48,8 @@ def supported_instances(modules: Sequence[Module], available: Sequence[TypeId],
             if (prior.inputs and prior.inputs != contract.inputs
                     and contract.output not in available):
                 return False
-        return all(elem_type(t) is None for t in (*available, *first))
+        return (all(elem_type(t) is None for t in (*available, *first))
+                and all(canonical_type(t) == t for t in (*available, *goals)))
     if not any(c.polymorphic and (isinstance(parse_type(c.output), Var)
                                   or elem_type(c.output) is not None) for c in contracts):
         return True
@@ -80,9 +83,47 @@ class _Program:
         self.ends.append(len(self.tokens))
 
 
+def _decode(constructors: tuple[tuple[str, int], ...], pool: array[int],
+            first: int, stop: int) -> TypeId:
+    stack: list[str] = []
+    for token in reversed(pool[first:stop]):
+        name, arity = constructors[token]
+        if arity:
+            name += "[" + ",".join(stack.pop() for _ in range(arity)) + "]"
+        stack.append(name)
+    return stack[0]
+
+
+@dataclass(slots=True)
+class JoinedGraph:
+    """Native graph columns with binding metadata for inspected rules only."""
+
+    modules: tuple[Module, ...]
+    names: list[tuple[str, ...]]
+    catalog: tuple[tuple[str, int], ...]
+    pool: array[int]
+    records: array[int]
+    origins: array[int]
+    outputs: array[int]
+    limits: array[int]
+    inputs: array[int]
+    prices: array[float]
+    vertices: int
+
+    def module(self, index: int) -> Module:
+        return self.modules[self.records[self.origins[index]]]
+
+    def binding(self, index: int) -> Binding:
+        cursor = self.origins[index]
+        names = self.names[self.records[cursor]]
+        spans = iter(self.records[cursor + 2:cursor + 2 + 2 * len(names)])
+        return tuple(sorted((name, _decode(self.catalog, self.pool, next(spans), next(spans)))
+                            for name in names))
+
+
 def specialize(kernel: ModuleType, modules: Sequence[Module],
                available: Sequence[TypeId], goals: Sequence[TypeId],
-               fuel: int, budget: int) -> list[Instance]:
+               fuel: int, budget: int) -> list[Instance] | JoinedGraph:
     """Enumerate ground instances in Elisa, then unpack in registration order."""
     if not goals or fuel < 0 or not 0 <= budget <= sys.maxsize:
         raise ValueError("specialization requires goals, nonnegative fuel and a valid budget")
@@ -101,8 +142,9 @@ def specialize(kernel: ModuleType, modules: Sequence[Module],
         program.register((seq_type("?element"), "?element"))
     for target in targets:
         program.encode(seeds, parse_type(target), {})
-    constructors = tuple(program.constructors)
-    arities = array("q", (arity for _, arity in constructors))
+    catalog = tuple(program.constructors)
+    arities = array("q", (arity for _, arity in catalog))
+    charges = array("d", (m.manifest.cost for m in modules)) if join else array("d")
     maximum = budget // 16
     capacity = min(maximum, max(64, 4 * (len(program.tokens) + len(seeds))))
     while True:
@@ -110,7 +152,14 @@ def specialize(kernel: ModuleType, modules: Sequence[Module],
         records = array("q", [0]) * capacity
         try:
             if join:
-                used = kernel.join(arities, program.tokens, program.ends, seeds, pool, records)
+                # Every rule occupies at least two record words, every port one.
+                origins = array("q", [0]) * (capacity // 2)
+                outputs = array("q", [0]) * (capacity // 2)
+                limits = array("q", [0]) * (capacity // 2)
+                prices = array("d", [0.]) * (capacity // 2)
+                inputs = array("q", [0]) * capacity
+                used = kernel.install(arities, program.tokens, program.ends, seeds, charges,
+                                      pool, records, origins, outputs, limits, inputs, prices)
             else:
                 used = kernel.specialize(arities, program.tokens, program.ends, seeds, fuel,
                                          pool, records)
@@ -123,19 +172,19 @@ def specialize(kernel: ModuleType, modules: Sequence[Module],
         else:
             break
 
-    def decode(first: int, stop: int) -> TypeId:
-        stack: list[str] = []
-        for token in reversed(pool[first:stop]):
-            name, arity = constructors[token]
-            if arity:
-                name += "[" + ",".join(stack.pop() for _ in range(arity)) + "]"
-            stack.append(name)
-        return stack[0]
+    if join:
+        del pool[used["terms"]:]
+        del records[used["records"]:]
+        for column in (origins, outputs, limits, prices):
+            del column[used["rules"]:]
+        del inputs[used["ports"]:]
+        return JoinedGraph(tuple(modules), program.names, catalog, pool, records, origins,
+                           outputs, limits, inputs, prices, used["vertices"])
 
     terms: dict[int, TypeId] = {}
     cursor = 0
     while cursor < used["terms"]:
-        terms[cursor] = decode(cursor + 1, pool[cursor])
+        terms[cursor] = _decode(catalog, pool, cursor + 1, pool[cursor])
         cursor = pool[cursor]
 
     grouped: list[list[Instance]] = [[] for _ in modules]
@@ -150,11 +199,11 @@ def specialize(kernel: ModuleType, modules: Sequence[Module],
             continue
         module = modules[index]
         original = module.manifest.contract
-        binding = tuple(sorted((name, decode(next(stream), next(stream)))
+        binding = tuple(sorted((name, _decode(catalog, pool, next(stream), next(stream)))
                                for name in program.names[index]))
-        inputs = tuple(terms[next(stream)] for _ in original.inputs)
+        arguments = tuple(terms[next(stream)] for _ in original.inputs)
         slots = tuple((tuple(terms[next(stream)] for _ in args), terms[next(stream)])
                       for args, _ in original.slots)
-        contract = Contract(inputs, output, slots, original.relevant) if binding else original
+        contract = Contract(arguments, output, slots, original.relevant) if binding else original
         grouped[index].append(Instance(module, contract, binding))
     return [item for group in grouped for item in group]

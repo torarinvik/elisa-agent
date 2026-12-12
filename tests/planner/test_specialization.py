@@ -196,3 +196,46 @@ def test_scoped_prices_preserve_fixed_slot_inputs_and_validate_rows() -> None:
                   GroundPlanner([], ("seq[a]",)), GroundPlanner([], ("a",), required=frozenset({0}))):
         with pytest.raises(ValueError, match="independent"):
             other.scoped_prices(b"\1", [1], "a")
+
+
+def test_joined_graph_decodes_only_inspected_bindings(monkeypatch: pytest.MonkeyPatch) -> None:
+    from nca.planner import specialize
+
+    modules = [
+        Declaration(Manifest("missing", "1", Contract(("absent",), "dead"))),
+        Declaration(Manifest("pair", "1", Contract(("x[?b]", "y[?a,?b]"), "goal"))),
+    ]
+    available = ("x[pair[p,q]]", "x[pair[p,q]]", "y[t,pair[p,q]]")
+    required = frozenset({1, 2})
+    with monkeypatch.context() as patch:
+        def fail(*args: object) -> str:
+            raise AssertionError("price and frontier setup must not unpack bindings")
+
+        patch.setattr(specialize, "_decode", fail)
+        planner = GroundPlanner(modules, available, goals=("goal", "unknown"), required=required,
+                                specialization_fuel=3)
+        batch = planner.solve([1], fuel=3)
+        assert batch.cost(0, "unknown") is None
+        assert batch.cost(0, "goal") == 1.
+        front = planner.frontiers([1], "goal", {}, fuel=3)
+        assert front.prices()[0] == 1.
+    assert batch.result(0, "goal") == _reference_min(
+        modules, available, "goal", 1, 3, required=required)
+    assert front.result(0) == _reference_pareto(
+        modules, available, "goal", 1, {}, 3, required=required)
+
+
+def test_native_graph_rejects_short_columns_and_invalid_charges() -> None:
+    kernel = native.load("planning")
+    assert kernel is not None
+    for short in range(5):
+        columns = [array(kind, [0]) * int(i != short) for i, kind in enumerate("qqqqd")]
+        with pytest.raises(kernel.PlanningError) as failure:
+            kernel.install([0], [0, -1], [2], [0], [1.], array("q", [0]) * 4,
+                           array("q", [0]) * 5, *columns)
+        assert failure.value.code == 4
+    for charges, code in [([], 1), ([-1.], 3), ([float("nan")], 3), ([float("inf")], 3)]:
+        with pytest.raises(kernel.PlanningError) as failure:
+            kernel.install([0], [0, -1], [2], [0], charges, array("q", [0]) * 4,
+                           array("q", [0]) * 5, *(array(kind, [0]) for kind in "qqqqd"))
+        assert failure.value.code == code
