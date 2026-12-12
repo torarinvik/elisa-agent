@@ -272,6 +272,26 @@ caller can register the same library and type identifiers directly without
 Python entry points. The full planner and expert certification still require
 the existing runtime.
 
+### Measuring episode CPU time
+
+Run `python benchmarks/episode_cpu.py module:factory` with the compiler and
+runtime environment above and a trusted installed workload. The factory
+performs one-time setup and returns a callable that prepares the batch,
+invokes the session once, checks the results and returns the step count.
+Keep recurring preparation inside the callable. Use separate providers for
+different input representations. The gate forces required mode and builds
+an isolated binding with a process CPU clock around the emitted Elisa call.
+It checks the crossing count and fails if **any** sample spends more than
+1% outside the call. This conservative residual includes Python, binding
+conversions and instrumentation. Use a dedicated process with synchronous
+CPU-only experts. Native callbacks to Python, GPU work, unrelated worker
+threads and child processes invalidate the attribution.
+
+The report includes throughput, mean batch latency, process peak RSS and a
+separate Python allocation peak for one additional batch. RSS includes setup
+and the traced batch. Allocation tracing excludes native allocations. Each
+result applies only to the named workload and its input preparation.
+
 ## Development and optional packages
 
 Install and test the independent core with `uv sync --extra trust`,
