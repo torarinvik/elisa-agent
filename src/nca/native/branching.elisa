@@ -6,6 +6,14 @@ def decide(actions: i64, outcomes: i64, targets: view[i64], observations: view[i
 def plan(actions: i64, outcomes: i64, targets: view[i64], observations: view[i64], rewards: view[f64], leaves: view[f64], initial: view[f64], depth: i64, budget: i64, discount: f64) -> BranchPolicy error[BranchError] can[Memory.Allocate, Abort.Panic]:
     BranchSearch::plan(actions, outcomes, targets, observations, rewards, leaves, initial, depth, budget, discount)
 
+def stochastic_decide(actions: i64, outcomes: i64, ends: view[i64], targets: view[i64], observations: view[i64], probabilities: view[f64], rewards: view[f64], leaves: view[f64], initial: view[f64], depth: i64, budget: i64, discount: f64) -> BranchDecision error[BranchError] can[Memory.Allocate, Abort.Panic]:
+    BranchSearch::stochastic_decide(actions, outcomes, ends, targets, observations, probabilities, rewards, leaves, initial, depth, budget, discount)
+
+def stochastic_plan(actions: i64, outcomes: i64, ends: view[i64], targets: view[i64], observations: view[i64], probabilities: view[f64], rewards: view[f64], leaves: view[f64], initial: view[f64], depth: i64, budget: i64, discount: f64) -> BranchPolicy error[BranchError] can[Memory.Allocate, Abort.Panic]:
+    BranchSearch::stochastic_plan(actions, outcomes, ends, targets, observations, probabilities, rewards, leaves, initial, depth, budget, discount)
+
 export pymodule branching:
     fn decide
     fn plan
+    fn stochastic_decide
+    fn stochastic_plan

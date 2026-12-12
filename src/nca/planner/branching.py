@@ -11,7 +11,7 @@ worlds, states, actions, outcomes, rewards and the value at the horizon are the 
 from __future__ import annotations
 
 from array import array
-from collections.abc import Callable, Hashable, Mapping, Sequence
+from collections.abc import Callable, Hashable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from math import fsum
 from typing import Any, Generic, Literal, TypeVar
@@ -43,11 +43,24 @@ class BranchDecision(Generic[A]):
     steps: int
 
 
+@dataclass(frozen=True)
+class Transition(Generic[O]):
+    """One possible successor, emitted observation, reward, and probability."""
+
+    after: Hashable
+    observation: O
+    reward: float
+    probability: float
+
+
+StochasticStep = Callable[[Hashable, Hashable, A], Iterable[Transition[O]]]
+
+
 class ContingentModel(Generic[A, O]):
     """A stationary finite model with an additive terminal value."""
 
-    def __init__(self, pairs: Sequence[tuple[Hashable, Hashable]], actions: Sequence[A], step: Step[A, O],
-                 leaves: Mapping[tuple[Hashable, Hashable], float], *, discount: float = 1.0) -> None:
+    def _configure(self, pairs: Sequence[tuple[Hashable, Hashable]], actions: Sequence[A],
+                   leaves: Mapping[tuple[Hashable, Hashable], float], discount: float) -> None:
         kernel = native.load("branching")
         if kernel is None:
             raise RuntimeError("installed contingent planning requires the native branching extension")
@@ -60,16 +73,42 @@ class ContingentModel(Generic[A, O]):
         self._discount = discount
         self._leaves = array("d", (leaves[pair] for pair in pairs))
         self._targets, self._observations, self._rewards = array("q"), array("q"), array("d")
+        self._ends, self._probabilities = array("q"), array("d")
+
+    def _transition(self, world: Hashable, after: Hashable, seen: O, reward: float,
+                    outcomes: dict[O, int]) -> None:
+        if (world, after) not in self._pairs:
+            raise ValueError("transition leaves the installed contingent model")
+        self._targets.append(self._pairs[world, after])
+        self._observations.append(outcomes.setdefault(seen, len(outcomes)))
+        self._rewards.append(reward)
+
+    def __init__(self, pairs: Sequence[tuple[Hashable, Hashable]], actions: Sequence[A], step: Step[A, O],
+                 leaves: Mapping[tuple[Hashable, Hashable], float], *, discount: float = 1.0) -> None:
+        self._configure(pairs, actions, leaves, discount)
         outcomes: dict[O, int] = {}
         for world, state in pairs:
             for action in actions:
                 after, seen, reward = step(world, state, action)
-                if (world, after) not in self._pairs:
-                    raise ValueError("transition leaves the installed contingent model")
-                self._targets.append(self._pairs[world, after])
-                self._observations.append(outcomes.setdefault(seen, len(outcomes)))
-                self._rewards.append(reward)
+                self._transition(world, after, seen, reward, outcomes)
         self._outcomes = tuple(outcomes)
+
+    @classmethod
+    def stochastic(cls, pairs: Sequence[tuple[Hashable, Hashable]], actions: Sequence[A],
+                   step: StochasticStep[A, O], leaves: Mapping[tuple[Hashable, Hashable], float], *,
+                   discount: float = 1.0) -> ContingentModel[A, O]:
+        """Install multiple possible transitions per state and action."""
+        model = cls.__new__(cls)
+        model._configure(pairs, actions, leaves, discount)
+        outcomes: dict[O, int] = {}
+        for world, state in pairs:
+            for action in actions:
+                for transition in step(world, state, action):
+                    model._transition(world, transition.after, transition.observation, transition.reward, outcomes)
+                    model._probabilities.append(transition.probability)
+                model._ends.append(len(model._targets))
+        model._outcomes = tuple(outcomes)
+        return model
 
     def _encode(self, belief: Belief) -> array[float]:
         initial = array("d", [0.]) * len(self._pairs)
@@ -82,9 +121,14 @@ class ContingentModel(Generic[A, O]):
     def _search(self, operation: Literal["decide", "plan"], belief: Sequence[float], depth: int,
                 budget: int) -> dict[str, Any]:
         try:
-            result: dict[str, Any] = getattr(self._kernel, operation)(
-                len(self._actions), len(self._outcomes), self._targets, self._observations,
-                self._rewards, self._leaves, belief, depth, budget, self._discount)
+            if self._ends:
+                result: dict[str, Any] = getattr(self._kernel, f"stochastic_{operation}")(
+                    len(self._actions), len(self._outcomes), self._ends, self._targets, self._observations,
+                    self._probabilities, self._rewards, self._leaves, belief, depth, budget, self._discount)
+            else:
+                result = getattr(self._kernel, operation)(
+                    len(self._actions), len(self._outcomes), self._targets, self._observations,
+                    self._rewards, self._leaves, belief, depth, budget, self._discount)
         except self._kernel.BranchError as error:
             if error.code == 3:
                 raise BudgetExceeded("contingent search budget exhausted") from error

@@ -9,7 +9,7 @@ import pytest
 
 from nca import native
 from nca.evidence.explanations import OPEN
-from nca.planner.branching import Belief, Branch, Branching, ContingentModel, narrowed, outcomes, rollout
+from nca.planner.branching import Belief, Branch, Branching, ContingentModel, Transition, narrowed, outcomes, rollout
 from nca.planner.dynamics import plan_actions
 from nca.planner.foretelling import Foretelling
 from nca.planner.horizon import Horizon, hindsight
@@ -209,6 +209,68 @@ def test_native_contingent_search_counts_the_budget_and_supports_deep_horizons()
         model.decide_encoded([1.], 5000, budget=4999)
     with pytest.raises(ValueError):
         model.decide_encoded([float("nan")], 1)
+
+
+def test_stochastic_branching_conditions_on_noisy_observations_and_charges_edges() -> None:
+    if native.load("branching") is None:
+        pytest.skip("requires the native branching extension")
+    pairs = (("left", 0), ("right", 0))
+
+    def step(world: Hashable, state: Hashable, action: str) -> list[Transition[str]]:
+        if action == "peek":
+            wrong = "right" if world == "left" else "left"
+            return [Transition(state, str(world), 0., .75), Transition(state, wrong, 0., .25),
+                    Transition(state, "impossible", 0., 0.)]
+        return [Transition(state, "nothing", 1. if action == world else -1., 1.)]
+
+    model = ContingentModel.stochastic(pairs, ("peek", "left", "right"), step,
+                                      dict.fromkeys(pairs, 0.), discount=.8)
+    decision = model.decide_encoded([.5, .5], 2, budget=40)
+    assert decision.action == "peek" and decision.steps == 40
+    assert decision.worth == pytest.approx(.4)
+    plan = model.plan_encoded([.5, .5], 2, budget=40)
+    assert plan.then.keys() == {"left", "right"}
+    assert {label: continuation.action for label, continuation in plan.then.items()} == {
+        "left": "left", "right": "right",
+    }
+    assert plan.then["left"].worth == pytest.approx(.5)
+    with pytest.raises(BudgetExceeded):
+        model.plan_encoded([.5, .5], 2, budget=39)
+
+
+def test_stochastic_branching_keeps_a_policy_for_underflowing_positive_mass() -> None:
+    if native.load("branching") is None:
+        pytest.skip("requires the native branching extension")
+    def step(world: Hashable, state: Hashable, _action: int) -> list[Transition[str]]:
+        if world == "small":
+            return [Transition(state, "rare", 0., 1e-250), Transition(state, "usual", 0., 1.)]
+        return [Transition(state, "usual", 0., 1.)]
+
+    model = ContingentModel.stochastic((("small", 0), ("large", 0)), (0,), step,
+                                      {("small", 0): 5., ("large", 0): 1.})
+    plan = model.plan_encoded([1e-100, 1.], 1)
+    assert plan.worth == pytest.approx(1.)
+    assert plan.then["rare"].worth == pytest.approx(5.)
+    with pytest.raises(ValueError, match="invalid contingent model"):
+        invalid = ContingentModel.stochastic(((0, 0),), (0,),
+                                            lambda *_: [Transition(0, 0, 0., .25)], {(0, 0): 0.})
+        invalid.decide_encoded([1.], 1)
+
+
+def test_underflowing_branch_mass_can_still_contribute_a_representable_value() -> None:
+    if native.load("branching") is None:
+        pytest.skip("requires the native branching extension")
+
+    def step(world: Hashable, state: Hashable, _action: int) -> list[Transition[str]]:
+        if world == "small" and state == 0:
+            return [Transition(0, "rare", 0., 1e-150), Transition(1, "usual", 0., 1.)]
+        return [Transition(state, "usual", 0., 1.)]
+
+    model = ContingentModel.stochastic((("small", 0), ("small", 1), ("large", 0)), (0,), step,
+                                      {("small", 0): 1e307, ("small", 1): 0., ("large", 0): 0.})
+    plan = model.plan_encoded([1e-200, 0., 1.], 1)
+    assert plan.worth == pytest.approx(1e-43, rel=1e-12, abs=0.)
+    assert plan.then["rare"].worth == pytest.approx(1e307)
 
 
 def test_forecasts_are_sealed_before_the_outcome_and_tell_models_apart() -> None:

@@ -749,8 +749,12 @@ differential tests check the floating-point solver.
 
 ## Finite contingent decisions
 
-`ContingentModel` installs deterministic state transitions, observations
-and rewards for a caller-declared finite set of world/state pairs.
+`ContingentModel` installs state transitions, observations and rewards
+for a caller-declared finite set of world/state pairs. Use
+`ContingentModel.stochastic` when a state and action can produce
+multiple transitions. Each `Transition` names its successor,
+observation, reward and conditional probability. Each transition row
+must have unit mass to within 1e-12.
 `decide(belief, depth)` returns the best root action, its value and
 the number of transitions considered. `plan(belief, depth)` also
 returns the chosen continuation for every reachable observation.
@@ -759,8 +763,9 @@ the declared state order. The model uses an additive terminal value,
 one value per world/state pair.
 
 Elisa explores the outcome-conditioned continuations with an explicit
-stack. It coalesces mass arriving at the same successor, and keeps
-each branch's mass unnormalized. `linear_branch_mass` proves the
+stack and coalesces mass arriving at the same successor. The
+deterministic path keeps each branch's mass unnormalized.
+`linear_branch_mass` proves the
 terminal identity for a branch of positive mass. Expected immediate
 rewards and discounted continuations also scale with that mass, so
 the action comparison can use the unnormalized quantities.
@@ -772,10 +777,19 @@ parent-before-child table of action codes, observation codes and
 conditional values. Python converts that table to `Branch` objects
 without recursion. The root-only path keeps no trace.
 
+For stochastic models, the solver groups joint transition mass by
+observation and normalizes the successor belief before descent.
+It weights each returned value by its incoming observation mass.
+Very small incoming masses stay in log form until the value is applied,
+so an underflowing probability can still contribute a representable
+value. `stochastic_branch_mass` proves that grouping the transitions by
+observation conserves mass in the real-valued model.
+
 The native budget charges one transition per supported state when
-evaluating an action and counts repeated visits. The Python
-`Branching.plan` interface retains support for arbitrary terminal
-callbacks.
+evaluating a deterministic action, or one per positive-probability
+edge when evaluating a stochastic action. It counts repeated visits.
+The Python `Branching.plan` interface retains support for arbitrary
+terminal callbacks.
 
 ## Forecast scoring
 
@@ -1035,6 +1049,11 @@ form. Both check the root action and worth against the recursive planner.
 tree materialization and checks the action, value and supported
 observations at every returned node. The full-tree control exceeds the
 CPU allowance.
+
+`branching:stochastic_policies --kernel branching --entry stochastic_plan`
+checks stochastic policy trees against a separate Python implementation
+that explicitly normalizes the observation beliefs. The control includes
+Python tree construction and exceeds the CPU allowance.
 
 The gate checks the crossing count and fails if **any** sample spends more than
 1% outside the call. This conservative residual includes Python, binding
@@ -1551,7 +1570,7 @@ correctness of interactions between mechanisms.
 | [86.1–86.4](theory/adapting/86-when-to-change-and-when-to-add.md) | `permission_le_need`, `need_after`, `need_passes`, `permission_stays_below` (86.1) in `Reliability/Need.lean` | `retention/plasticity.py`: `PlasticityField.need`, `asked`; `retention/reasons.py`: `reason`, `Cases`, `Due`; `choosing.Chooser.install` | 86.1 proved. 86.3's bound on noise is Hoeffding's, cited and checked by trial; the table of reasons and 86.4 are definitions |
 | [87.1–87.6](theory/exploring/87-what-to-explore-and-practise.md) | `shown_never_lowers` (87.1), `given_up_bounded` (87.2), `allowance_recovers` (87.3), `returns_few` (87.4), `refuted_stays` (87.5), `out_of_turn_costs` (87.6) in `Reliability/Exploring.lean` | `exploring/worth.py`: `Offer`, `Weighing`; `exploring/allowance.py`: `Exploring`, `Counts`; `exploring/practice.py`: `Practice`, `Windows`; `exploring/hypotheses.py`: `Hypotheses`; `exploring/wondering.py`: `Wondering`; `choosing.Chooser(exploring=)` | 87.1–87.3, 87.5 and 87.6 proved. Of 87.4 the count of returns is proved; that each thing is practised within `K·m` turns is argued and checked by test |
 | [88.1–88.6](theory/believing/88-competing-explanations.md) | `mixture_step`, `mixture_ge_member` (88.1), `share_sums`, `share_floor` (88.2), `odds_grow` (88.3) in `Reliability/Explanations.lean` | `evidence/explanations.py`: `Explanations`, `Explanation`, `Revision`, `OPEN` | 88.1–88.3 proved. 88.6 is the Bayes step of 88.1 applied to the explanations "all work" and "one is broken"; it is used by the external package `nca-beliefs` and checked by its tests |
-| [89.1–89.8](theory/acting/89-acting-on-what-is-believed.md) | `look_never_lowers` (89.1), `look_worthless` (89.2), `branch_never_worse` (89.3), `log_score_proper` (89.4), `forecast_after_scores_most` (89.5), `legs_cost_less` (89.6), `estimates_lose_little` (89.7), `rollout_improves` (89.8), `forecast_episode_surprise`, `linear_branch_mass`, `branch_choice_normalized` in `Planning/Acting.lean` | `planner/looking.py`: `Look`, `where_to_look`, `look_worth`; `planner/branching.py`: `Branching`, `Branch`, `ContingentModel`, `rollout`, `narrowed`; `native/branching.elisa.inc`: `BranchSearch::decide`, `BranchSearch::plan`; `planner/foretelling.py`: `Foretelling`, `Forecast`, `ForecastBatch`; `native/forecasting.elisa.inc`: `Forecasting::score`; `planner/waypoints.py`: `Waypoints`, `plan_through`; `planner/horizon.py`: `Horizon`, `hindsight` | All proved. That a plan of legs finds a way where one exists through the waypoints is checked by test, not proved |
+| [89.1–89.8](theory/acting/89-acting-on-what-is-believed.md) | `look_never_lowers` (89.1), `look_worthless` (89.2), `branch_never_worse` (89.3), `log_score_proper` (89.4), `forecast_after_scores_most` (89.5), `legs_cost_less` (89.6), `estimates_lose_little` (89.7), `rollout_improves` (89.8), `forecast_episode_surprise`, `linear_branch_mass`, `branch_choice_normalized`, `stochastic_branch_mass` in `Planning/Acting.lean` | `planner/looking.py`: `Look`, `where_to_look`, `look_worth`; `planner/branching.py`: `Branching`, `Branch`, `ContingentModel`, `rollout`, `narrowed`; `native/branching.elisa.inc`: `BranchSearch::decide`, `BranchSearch::plan`, `BranchSearch::stochastic_plan`; `planner/foretelling.py`: `Foretelling`, `Forecast`, `ForecastBatch`; `native/forecasting.elisa.inc`: `Forecasting::score`; `planner/waypoints.py`: `Waypoints`, `plan_through`; `planner/horizon.py`: `Horizon`, `hindsight` | All proved. That a plan of legs finds a way where one exists through the waypoints is checked by test, not proved |
 | [90.1–90.5](theory/agency/90-meaningful-choice.md) | `average_at_most_best`, `parts_ordered` (90.1), `no_choice_no_worth` (90.2), `more_choices_add_nothing` (90.3), `floored_unbeaten` (90.4), `price_chooses_same` (90.5), `choice_bellman_step` in `Agency/Choice.lean` | `native/choice.elisa.inc`: `AgencyChoice::evaluate`; `planner/agency.py`: `ChoiceModel`, `meaningful_choice`, `Choice`, `Plans`, `judged`, `reachable`, `floored`, `priced`, `least_price`, `shortfall`; exploring for choices (90.3) is `planner/looking.py` with `priced` values | All proved |
 | [91.1–91.4](theory/causes/91-watching-doing-and-what-would-have-been.md) | `watching_is_doing` (91.1), `watching_cannot_tell_direction` (91.2), `unchanged_is_what_was` (91.3), `doing_does_not_settle` (91.4), `counterfactual_mass`, `fully_intervened_row`, `information_cell`, `cyclic_prefix_prunes` in `Causes/Rungs.lean` | `native/causal.elisa.inc`: `Causal::infer`; `native/structure_learning.elisa.inc`: `StructureLearning::observe`, `StructureLearning::telling`; `native/causal_graphs.elisa.inc`: `CausalGraphs::enumerate`, `CausalGraphs::compile`; `evidence/causes.py`: `Causal`, `CausalBatch`, `Mechanism`, `Structures`, `StructureBatch`, `structures` | The named results concern the mathematical model. Standalone and differential tests cover the native computations and distinguish interventional evidence from observations. |
 | [92.1–92.3](theory/agency/92-what-others-want.md) | `shift_says_nothing` (92.1), `favouring_moves_raise` (92.2), `gradient_is_expectation` (92.3), `goal_update_scale`, `stochastic_action_derivative`, `log_policy_derivative` in `Agency/Wanting.lean` | `planner/wanting.py`: `Watching`, `MaximumEntropy`; `native/inverse.elisa.inc`: `Inverse::solve`; `planner/agency.py`: `Plans` with `along` | One stochastic action derivative step for fixed transitions and differentiable suffixes, and the log policy derivative for differentiable scores, proved over the reals. Floating-point recursion checked by finite differences and differential tests. |

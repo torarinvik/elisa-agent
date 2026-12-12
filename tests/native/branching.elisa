@@ -4,7 +4,7 @@ extern fabs(x: f64) -> f64
 
 # Peeking identifies the world without reward. A guess without that
 # information earns zero in expectation, even if followed by a guess.
-def main() -> i32 can[Memory.Allocate, Abort.Panic]:
+def deterministic_policy() -> i32 can[Memory.Allocate, Abort.Panic]:
     targets: i64[6] = [0, 0, 0, 1, 1, 1]
     observations: i64[6] = [0, 0, 0, 1, 0, 0]
     rewards: f64[6] = [0.0, 1.0, -1.0, 0.0, -1.0, 1.0]
@@ -27,3 +27,26 @@ def main() -> i32 can[Memory.Allocate, Abort.Panic]:
                         6
         error failure:
             2
+
+def noisy_policy() -> i32 can[Memory.Allocate, Abort.Panic]:
+    ends: i64[6] = [2, 3, 4, 6, 7, 8]
+    targets: i64[8] = [0, 0, 0, 0, 1, 1, 1, 1]
+    observations: i64[8] = [0, 1, 2, 2, 1, 0, 2, 2]
+    probabilities: f64[8] = [0.75, 0.25, 1.0, 1.0, 0.75, 0.25, 1.0, 1.0]
+    rewards: f64[8] = [0.0, 0.0, 1.0, -1.0, 0.0, 0.0, -1.0, 1.0]
+    values: f64[2] = []
+    belief: f64[2] = [0.5, 0.5]
+    catch BranchSearch::stochastic_plan(3, 3, ends[0:6], targets[0:8], observations[0:8], probabilities[0:8], rewards[0:8], values[0:2], belief[0:2], 2, 40, 0.8):
+        policy:
+            if policy.actions.count != 5 or policy.actions[0] != 0 or policy.steps != 40:
+                7
+            else:
+                0 if fabs(policy.values[0] - 0.4) < 1e-15 and policy.actions[1] == 2 and policy.actions[2] == 1 else 8
+        error failure:
+            9
+
+def and_then(status: i32, check: fn() -> i32 can[Memory.Allocate, Abort.Panic]) -> i32 can[Memory.Allocate, Abort.Panic]:
+    check() if status == 0 else status
+
+def main() -> i32 can[Memory.Allocate, Abort.Panic]:
+    deterministic_policy().and_then(noisy_policy)

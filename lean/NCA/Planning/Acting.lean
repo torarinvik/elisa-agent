@@ -33,6 +33,17 @@ theorem branch_choice_normalized {A : Type*} (worth : A → ℝ) (selected other
     worth other / mass ≤ worth selected / mass :=
   div_le_div_of_nonneg_right chosen positive.le
 
+/-- Every stochastic transition contributes its joint mass to exactly
+one observation branch. Grouping them conserves their total mass. -/
+theorem stochastic_branch_mass {E O : Type*} [Fintype O] [DecidableEq O]
+    (edges : Finset E) (observation : E → O) (prior chance : E → ℝ) :
+    (∑ o : O, ∑ e ∈ edges, if observation e = o then prior e * chance e else 0) =
+      ∑ e ∈ edges, prior e * chance e := by
+  rw [Finset.sum_comm]
+  apply Finset.sum_congr rfl
+  intro e _
+  simp
+
 /-- 89.1: with `w o h = b(h) ℓ(o | h)` split over the outcomes and `best o` at least what every action is worth
 once `o` is seen (weighted by its chance), every action is worth now at most what acting after a free look is. -/
 theorem look_never_lowers {O H A : Type*} (outcomes : Finset O) (worlds : Finset H) (b : H → ℝ)
