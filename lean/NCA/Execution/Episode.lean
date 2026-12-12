@@ -141,6 +141,15 @@ theorem inner_map_reservation {budget spent source price count : Nat}
   have nextFits := computed_map_reservation sourceFits positive fits
   omega
 
+/-- A mapped argument can only use the portion outside the remaining shell
+reservation. Paying a reserved expert preserves the same invariant. -/
+theorem graph_map_reservation {budget spent reserved mapCost expert : Nat}
+    (fits : spent + reserved ≤ budget)
+    (mapFits : mapCost ≤ budget - spent - reserved)
+    (expertFits : expert ≤ reserved) :
+    (spent + mapCost + expert) + (reserved - expert) ≤ budget := by
+  omega
+
 /-- A partial traversal of a fully affordable path pays exactly for the
 invoked prefix. The unused suffix cannot affect this bill. -/
 theorem prefix_spending (budget : Nat) (s : Ledger) (events suffix : List Event)

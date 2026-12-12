@@ -41,6 +41,13 @@ extend Native:
             requires given >= 0 and given.usize() < ends.len
             Span{first: ends[given - 1] if given > 0 else 0, limit: ends[given]}
 
+        def pop_ports(frame: mutable GraphScratch&, inputs: i64) -> void can[Abort.Panic]:
+            for index in 0..<inputs |frame|:
+                port: i64 = inputs - 1 - index
+                value: Span = frame.values.pop()
+                frame.starts[port] <- value.first
+                frame.stops[port] <- value.limit
+
         def graph_observation(codes: view[i64], experts: view[GraphCall], loaded: mutable view[Loaded?], episode: GraphEpisode, payload: view[u8], ends: view[i64], previous: view[u8], scratch: mutable view[u8], frame: mutable GraphScratch&, output: mutable view[u8], offset: i64) -> Traversal can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             if codes.len == 1 and codes[0] < 0:
                 length: i64 = |output|
@@ -64,11 +71,7 @@ extend Native:
                     final: bool = position + 1 == codes.len
                     reply: Reply = |frame, output, scratch|
                         inputs: i64 = experts[code].ports
-                        for index in 0..<inputs |frame|:
-                            port: i64 = inputs - 1 - index
-                            value: Span = frame.values.pop()
-                            frame.starts[port] <- value.first
-                            frame.stops[port] <- value.limit
+                        pop_ports(frame, inputs)
                         if final:
                             invoke_ports(expert, experts[code].abi, false, scratch[0:used], frame.starts[0:inputs], frame.stops[0:inputs], previous, output, offset, episode.capacity)
                         else:

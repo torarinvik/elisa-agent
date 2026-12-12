@@ -368,11 +368,24 @@ including on an execution error. Expert inputs and confidence
 state are initialized separately for each source and leaf.
 Read a result through `value()` or its reported length. The rest of
 the output buffer is scratch.
-With `nested=True`, supplied maps can follow the inner source. Maps
-used as expert arguments and multiple levels of computed sources
-still require additional execution support.
+With `nested=True`, supplied maps can follow the inner source.
+Multiple levels of computed sources still require additional
+execution support.
 [`inner_map_reservation`](lean/NCA/Execution/Episode.lean) proves the
 budget invariant for a new branch after an already charged prefix.
+
+`GraphSession.prepare_graph_maps` accepts a graph whose expert
+arguments may be the results of maps over supplied or computed
+sequences. Elisa infers the witness's types, checks each map's
+source and result against its port and compiles every map subtree
+into its own stage. The graph's own applications are reserved before
+each observation; a map runs only within what is left after that
+reservation, and a map that occurs twice runs twice. Mapped values
+occupy one `map_capacity` slot each in the graph arena, after the
+observation. The separate `map_scratch` buffer serves each map's
+source and body graphs, so it must hold a whole observation row.
+[`graph_map_reservation`](lean/NCA/Execution/Episode.lean) proves that
+paying a reserved application keeps the reservation within budget.
 
 [Standalone integration test](tests/native/standalone.elisa) shows the Elisa
 entry point. To exercise it and the Python binding, set `ELISA_STAGE1` to an
@@ -1347,6 +1360,13 @@ applications per leaf. The control compares exact bytes and accounting
 across one crossing. Planning, preparation and input construction are
 setup. Five 1,024-group samples used 0.539–0.554% CPU outside Elisa and
 met the growth allowance.
+`planning:graph_map_execution --kernel episodes --entry run_graph_maps`
+runs 256 observations through a graph in which a computed polymorphic
+map of four items feeds a summary that joins a second input: seven
+applications per observation. The control compares accounting and the
+exact output bytes in one crossing; planning, preparation and input
+construction are setup. Five 1,024-batch samples used 0.47–0.50% CPU
+outside Elisa and met the growth allowance.
 `planning:nested_batch --kernel planning --entry coverage_batch --batches 16`
 checks the same 256 queries grouped by 16, including result comparison.
 For a sustained check use `--samples 3 --batches 1024 --max-growth-bytes 8388608`.

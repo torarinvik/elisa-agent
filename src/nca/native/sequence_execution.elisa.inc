@@ -115,6 +115,11 @@ module MapWitness:
             depth: i64
             witness: darray[i64]
 
+        def map_subtree(witness: view[i64], widths: view[i64], ordinal: i64, limit: i64) -> darray[i64] error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
+            rows: darray[Row] = try offsets(witness, widths, limit)
+            used: darray[bool] = try dependency_mask(witness, rows[0:rows.count], ordinal, true)
+            extract_rows(witness, rows[0:rows.count], used[0:used.count])
+
         # Follow supplied-source maps into their singleton body scopes.
         # The innermost graph is extracted once, independently of nesting depth.
         def nested_body(witness: view[i64], source: view[i64], target: view[i64], widths: view[i64], limit: i64) -> NestedBody error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
@@ -327,3 +332,4 @@ extend Native:
             PackedSequence::write_word(0, output, 0)
 
 include "./nested_sequence.elisa.inc"
+include "./graph_map_execution.elisa.inc"

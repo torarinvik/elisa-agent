@@ -334,6 +334,8 @@ class GraphSession:
         self._givens = tuple(dict(handle=handle(t), tokens=tuple(self._planner.type_tokens(t))) for t in inputs)
         self._prepare = getattr(kernel, "prepare_graph", None)
         self._prepare_typed = getattr(kernel, "prepare_typed_graph", None)
+        self._prepare_graph_maps = getattr(kernel, "prepare_graph_maps", None)
+        self._run_graph_maps = getattr(kernel, "run_graph_maps", None)
         self._run_prepared = getattr(kernel, "run_prepared_graph", None)
         self._prepare_map = getattr(kernel, "prepare_sequence_map", None)
         self._prepare_typed_map = getattr(kernel, "prepare_typed_sequence_map", None)
@@ -509,6 +511,40 @@ class GraphSession:
         return PreparedSequenceMap(self._run_nested, memoryview(program).toreadonly(),
                                    self._paths, self._call_columns, confidence, scratch, storage)
 
+    def prepare_graph_maps(self, row: int, *, steps: int, output_type: TypeId, capacity: int,
+                           budget: int, confidence: float, scratch: bytearray, map_scratch: bytearray,
+                           map_capacity: int, source_capacity: int, leaf_capacity: int,
+                           workspace: Workspace | None = None, intermediate_capacity: int | None = None,
+                           tape_cells: int = 1 << 20) -> PreparedGraph:
+        """Prepare a graph whose expert arguments may be the results of maps.
+
+        Scratch holds the observation and the intermediate graph values,
+        including one map_capacity slot per map occurrence. Map scratch is
+        shared across source and body graphs. Source and leaf capacities
+        bound the source frame and each final mapped element.
+        """
+        if self._prepare_graph_maps is None or self._run_graph_maps is None:
+            raise RuntimeError("Graph maps require an updated episodes extension")
+        if steps < 0 or capacity <= 0:
+            raise ValueError("expected nonnegative steps and positive capacity")
+        if workspace is None:
+            workspace = Workspace(steps, capacity)
+        storage = workspace._storage
+        if len(workspace._lengths) != steps or len(storage) < steps * capacity:
+            raise ValueError("workspace does not fit this batch")
+        if scratch is storage or map_scratch is storage or scratch is map_scratch:
+            raise ValueError("graph arena, map scratch and output buffers must be disjoint")
+        intermediate = capacity if intermediate_capacity is None else intermediate_capacity
+        episode = dict(target=0, budget=budget, confidence=confidence, capacity=capacity,
+                       intermediate_capacity=intermediate, tape_cells=tape_cells)
+        sequence = self._planner.ground_tokens(seq_type(output_type))[0]
+        program = array("q", self._prepare_graph_maps(
+            self._pattern_catalog(), self._givens, sequence, self._planner.type_tokens(output_type),
+            episode, map_capacity, source_capacity, leaf_capacity, self._planner.witness(row)))
+        return PreparedGraph(self._run_graph_maps, memoryview(program).toreadonly(), self._paths,
+                             self._call_columns, confidence, capacity, scratch, workspace,
+                             map_scratch=map_scratch)
+
     def prepare_inner_computed_map(self, row: int, *, input_element: TypeId, output_element: TypeId,
                                    element_capacity: int, source_capacity: int, inner_capacity: int,
                                    budget: int, confidence: float, scratch: bytearray, storage: bytearray,
@@ -578,7 +614,7 @@ class PreparedGraph:
 
     def __init__(self, execute: Callable[..., None], program: memoryview, paths: bytes,
                  columns: memoryview, confidence: float, capacity: int, scratch: bytearray,
-                 workspace: Workspace) -> None:
+                 workspace: Workspace, *, map_scratch: bytearray | None = None) -> None:
         self._execute = execute
         self._program = program
         self._paths = paths
@@ -586,6 +622,7 @@ class PreparedGraph:
         self._confidence = confidence
         self._capacity = capacity
         self._scratch = scratch
+        self._map_scratch = map_scratch
         self._workspace = workspace
         self._counters = array("q", [0, 0, 0])
         self._ready = False
@@ -601,9 +638,16 @@ class PreparedGraph:
         storage = self._workspace._storage
         if observations.data is storage or observations.data is self._scratch:
             raise ValueError("graph input, scratch and output buffers must be disjoint")
-        self._execute(self._program, self._paths, self._columns, self._confidence,
-                      observations.data, observations.ends, self._scratch, storage,
-                      self._workspace._lengths, self._workspace._choices, self._counters)
+        if self._map_scratch is None:
+            self._execute(self._program, self._paths, self._columns, self._confidence,
+                          observations.data, observations.ends, self._scratch, storage,
+                          self._workspace._lengths, self._workspace._choices, self._counters)
+        else:
+            if observations.data is self._map_scratch:
+                raise ValueError("graph input and map scratch buffers must be disjoint")
+            self._execute(self._program, self._paths, self._columns, self._confidence,
+                          observations.data, observations.ends, self._scratch, self._map_scratch, storage,
+                          self._workspace._lengths, self._workspace._choices, self._counters)
         self._ready = True
 
     def result(self) -> Result:

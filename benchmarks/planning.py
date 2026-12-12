@@ -888,6 +888,50 @@ def computed_inner_sequence_execution() -> Callable[[], int]:
     return run
 
 
+def graph_map_execution() -> Callable[[], int]:
+    """Feed a computed polymorphic map into an application of a join for 256 observations."""
+    import os
+    from pathlib import Path
+
+    from nca.episodes import GraphSession, Packed, PortExpert, Workspace
+
+    collect = PortExpert(Path(os.environ["NCA_BENCH_SEQUENCE_SOURCE"]))
+    transform = PortExpert(Path(os.environ["NCA_BENCH_PORT_EXPERT"]))
+    inputs, target = ("box[source]", "side"), "done"
+    session = GraphSession([
+        (Declaration(Manifest("collect", "1", Contract(("box[?item]",), "seq[?item]"))), collect),
+        (Declaration(Manifest("mark", "1", Contract(("?item",), "tag[?item]"))), transform),
+        (Declaration(Manifest("summarize", "1", Contract(("seq[tag[source]]",), "summary"))), transform),
+        (Declaration(Manifest("join", "1", Contract(("summary", "side"), target))), transform),
+    ], inputs, [target])
+    planner = session.planner
+    planner.run(array("q", [planner.type_handle(kind) for kind in inputs]),
+                array("q", [2, planner.type_handle(target), 5]))
+    steps, items = 256, 4
+    # The test source lowers its confidence for items that start with 254 or 255.
+    rows = [(bytes((step + item) % 254 for item in range(items)), bytes([step % 256])) for step in range(steps)]
+    data = b"".join(box + side for box, side in rows)
+    ends = array("q", [end for step in range(steps) for end in ((items + 1) * step + items, (items + 1) * (step + 1))])
+    observations = Packed(data, ends)
+    expected = b"".join(bytes([items ^ 1]) + side for _, side in rows)
+    price = steps * (items + 3)
+    framed = 8 + 9 * items
+    prepared = session.prepare_graph_maps(
+        0, steps=steps, output_type=target, capacity=2, budget=price, confidence=1.,
+        scratch=bytearray(items + 1 + framed + 1), map_scratch=bytearray(items + 1),
+        workspace=Workspace(steps, 2), intermediate_capacity=1, map_capacity=framed,
+        source_capacity=framed, leaf_capacity=1)
+
+    def run() -> int:
+        result = prepared.run(observations)
+        if (result.spent != price or result.attempts != price or result.accepted != steps
+                or result.storage != expected):
+            raise RuntimeError("unexpected result from the graph with a mapped argument")
+        return steps
+
+    return run
+
+
 def _computed_sequence_execution(*, polymorphic: bool, nested: bool = False) -> Callable[[], int]:
     import os
     from pathlib import Path

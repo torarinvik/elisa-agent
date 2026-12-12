@@ -675,6 +675,14 @@ k ≤ ⌊(B − S − s)/c⌋ for c > 0. This gives S + s + kc ≤ B
 charge the source alone. The same bound applies to the next element
 with that charge included in S.
 
+When a map's result is an argument of an expert in a larger graph,
+let r be the combined price of the graph's own applications not yet
+run, reserved before the observation starts. A map of total price m
+may run only if m ≤ B − S − r. Each later application of price e ≤ r
+then leaves (S + m + e) + (r − e) ≤ B, so the reservation still covers
+the applications that remain (`NCA.Episode.graph_map_reservation`).
+A map that occurs twice is run and charged twice.
+
 A type pattern with a ground substitution expands to a list of token
 blocks. A constructor contributes one token. A variable contributes
 the entire word for its bound term. A streaming comparison consumes

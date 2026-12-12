@@ -12,7 +12,7 @@ import pytest
 
 from nca import native
 from nca.abi import Contract, Manifest as RuleManifest
-from nca.episodes import Expert, GraphSession, Packed, PlannedSession, PortExpert, PreparedComputedMap, PreparedSequenceMap, Result, Session, Workspace
+from nca.episodes import Expert, GraphSession, Packed, PlannedSession, PortExpert, PreparedComputedMap, PreparedGraph, PreparedSequenceMap, Result, Session, Workspace
 
 HERE = Path(__file__).parent
 
@@ -550,6 +550,36 @@ def framed_sequence(*items: bytes) -> bytes:
 
 
 @pytest.mark.skipif(os.getenv("NCA_NATIVE") == "0", reason="native execution disabled")
+def test_graph_executes_each_occurrence_of_map_argument(port_library: Path) -> None:
+    source, target = "seq[a]", "joined"
+    session = GraphSession([
+        (Declaration("mark", "a", "b"), PortExpert(port_library, cost=2)),
+        (Declaration("join", ("seq[b]", "seq[b]"), target), PortExpert(port_library, cost=2)),
+    ], [source], [target])
+    planner = session.planner
+    planner.run(array("q", [planner.type_handle(source)]),
+                array("q", [1, planner.type_handle(target), 4]))
+    payload = framed_sequence(b"A", b"C")
+    packed = Packed(payload, array("q", [len(payload)]))
+
+    def prepare(budget: int, scratch: int = 78) -> PreparedGraph:
+        return session.prepare_graph_maps(
+            0, steps=1, output_type=target, capacity=2, budget=budget,
+            confidence=1., scratch=bytearray(scratch), map_scratch=bytearray(1),
+            map_capacity=26, source_capacity=26, leaf_capacity=1)
+
+    result = prepare(10).run(packed)
+    assert (result.spent, result.attempts, result.value(0)) == (10, 5, b"\x02\x02")
+    partial = prepare(9).run(packed)
+    assert (partial.spent, partial.attempts, partial.value(0)) == (4, 2, None)
+    blocked = prepare(1).run(packed)
+    assert (blocked.spent, blocked.attempts, blocked.value(0)) == (0, 0, None)
+    with pytest.raises(RuntimeError) as small:
+        prepare(10, scratch=77).run(packed)
+    assert getattr(small.value, "code") == 7
+
+
+@pytest.mark.skipif(os.getenv("NCA_NATIVE") == "0", reason="native execution disabled")
 def test_sequence_map_runs_ground_body_in_independent_scopes(library: Path, port_library: Path) -> None:
     entries = [
         (Declaration("transform", "a", "middle"), PortExpert(port_library)),
@@ -709,6 +739,36 @@ def sequence_source_library(port_library: Path) -> Path:
     subprocess.run(["cc", "-dynamiclib" if sys.platform == "darwin" else "-shared",
                     obj, "-o", target], check=True, timeout=10)
     return target
+
+
+@pytest.mark.skipif(os.getenv("NCA_NATIVE") == "0", reason="native execution disabled")
+def test_graph_consumes_a_computed_polymorphic_map_below_an_application(
+        sequence_source_library: Path, port_library: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    inputs, target = ("box[a]", "side"), "done"
+    session = GraphSession([
+        (Declaration("collect", "box[?item]", "seq[?item]"), PortExpert(sequence_source_library, cost=3)),
+        (Declaration("mark", "?item", "tag[?item]"), PortExpert(port_library)),
+        (Declaration("summarize", "seq[tag[a]]", "summary"), PortExpert(port_library, cost=2)),
+        (Declaration("join", ("summary", "side"), target), PortExpert(port_library, cost=4)),
+    ], inputs, [target])
+    planner = session.planner
+    planner.run(array("q", [planner.type_handle(kind) for kind in inputs]),
+                array("q", [2, planner.type_handle(target), 5]))
+    assert planner.result(0) is not None
+
+    def reject(index: int) -> Never:
+        raise AssertionError(f"decoded composed witness {index} in Python")
+
+    monkeypatch.setattr(planner, "result", reject)
+    prepared = session.prepare_graph_maps(
+        0, steps=2, output_type=target, capacity=2, budget=21, confidence=1.,
+        scratch=bytearray(30), map_scratch=bytearray(3), intermediate_capacity=1,
+        map_capacity=26, source_capacity=26, leaf_capacity=1)
+    planner.run(array("q"), array("q", [0, planner.type_handle(target), 1]))
+    result = prepared.run(Packed(b"ACZXY", array("q", [2, 3, 4, 5])))
+    assert (result.spent, result.attempts, result.accepted) == (21, 9, 2)
+    assert list(result.choices) == [3, 3]
+    assert [result.value(i) for i in range(2)] == [b"\x03Z", b"\x00Y"]
 
 
 @pytest.mark.skipif(os.getenv("NCA_NATIVE") == "0", reason="native execution disabled")

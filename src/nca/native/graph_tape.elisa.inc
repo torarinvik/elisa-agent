@@ -133,7 +133,7 @@ module GraphTape:
                 (first, price, try instance(pattern[0:finish_output], witness, bindings[0:bindings.count], type_cells))
             Node{type_handle: -1, opcode: origin, first: first, limit: first + arity, price: price, tokens: tokens}
 
-        def nodes_of(witness: view[i64], givens: darray[PortType]&, experts: darray[PortExpert]&, contracts: GraphContracts&, typed: bool, episode: GraphEpisode) -> darray[Node] error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
+        def nodes_of(witness: view[i64], givens: darray[PortType]&, experts: darray[PortExpert]&, contracts: GraphContracts&, typed: bool, episode: GraphEpisode, sequence: i64 = -1) -> darray[Node] error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
             while cursor.usize() < witness.len |cursor: mutable i64 = 0, nodes: mutable darray[Node] = [], type_cells: mutable i64 = episode.tape_cells| -> nodes:
                 cursor <- |nodes, type_cells|
                     raise EpisodeError.ResourceLimit if nodes.count.i64() >= episode.tape_cells
@@ -145,11 +145,32 @@ module GraphTape:
                         if origin == -1:
                             raise EpisodeError.InvalidContract if arity != 0
                             limit: i64 = try field_end(witness, first)
-                            index: i64 = try given_index(witness[first + 1:limit], givens)
+                            index: i64 = -1 if sequence >= 0 else try given_index(witness[first + 1:limit], givens)
                             tokens: darray[i64] =
                                 raise EpisodeError.ResourceLimit if typed and limit - first - 1 > type_cells
                                 [token for token in witness[first + 1:limit]] if typed else []
-                            Node{type_handle: givens[index].handle, opcode: -1 - index, first: limit, limit: limit, price: 0, tokens: tokens}
+                            Node{type_handle: givens[index].handle if index >= 0 else -1, opcode: -1 - index if index >= 0 else -1, first: limit, limit: limit, price: 0, tokens: tokens}
+                        elif origin == -2 and sequence >= 0:
+                            raise EpisodeError.InvalidContract if arity != 2
+                            inputs: i64 = try field_end(witness, first)
+                            raise EpisodeError.InvalidContract if witness.len.i64() - inputs < 2
+                            tokens: darray[i64] =
+                                body, source =
+                                    body: i64 = witness[inputs]
+                                    source: i64 = witness[inputs + 1]
+                                    raise EpisodeError.InvalidContract if body < 0 or body.usize() >= nodes.count or source < 0 or source.usize() >= nodes.count
+                                    (body, source)
+                                valid: bool =
+                                    supplied: darray[i64]& = &nodes[source].tokens
+                                    supplied.count >= 2 and supplied[0] == sequence and tokens_match(supplied[1:supplied.count], witness[first + 1:inputs])
+                                if valid:
+                                    value: darray[i64]& = &nodes[body].tokens
+                                    raise EpisodeError.ResourceLimit if value.count.i64() >= type_cells
+                                    for token in value |result: mutable darray[i64] = [sequence]| -> result:
+                                        result.push(token)
+                                else:
+                                    raise EpisodeError.InvalidContract
+                            Node{type_handle: -1, opcode: -2, first: inputs, limit: inputs + 2, price: 0, tokens: tokens}
                         elif typed:
                             try typed_application(witness, nodes, contracts, origin, arity, first, episode.budget, type_cells)
                         else:
@@ -181,6 +202,16 @@ module GraphTape:
             cost: i64
             applications: i64
             ports: i64
+
+        struct MapPort:
+            ordinal: i64
+            source: darray[i64]
+            target: darray[i64]
+            nested: bool
+
+        struct Composition:
+            codes: darray[i64]
+            maps: darray[MapPort]
 
     private:
         def check_givens(givens: darray[PortType]&, episode: GraphEpisode) -> void error[EpisodeError] can[Abort.Panic]:
@@ -247,7 +278,7 @@ module GraphTape:
             raise EpisodeError.InvalidContract if nodes[nodes.count - 1].type_handle != episode.target
             try emit(witness, nodes, episode)
 
-        def compile_typed(witness: view[i64], givens: darray[PortType]&, contracts: GraphContracts&, target: view[i64], episode: GraphEpisode) -> Tape error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
+        def infer_typed(witness: view[i64], givens: darray[PortType]&, contracts: GraphContracts&, target: view[i64], episode: GraphEpisode, sequence: i64) -> darray[Node] error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
             try check_givens(givens, episode)
             raise EpisodeError.InvalidContract if contracts.ends.count != contracts.costs.count
             for index, stop in contracts.ends.enumerate() |first: mutable i64 = 0|:
@@ -258,14 +289,45 @@ module GraphTape:
             raise EpisodeError.InvalidContract if (try term_end(target, arities, 0, target.len.i64(), false)) != target.len.i64()
             for given in givens:
                 raise EpisodeError.InvalidContract if (try term_end(given.tokens[0:given.tokens.count], arities, 0, given.tokens.count.i64(), false)) != given.tokens.count.i64()
-            return Tape{codes: [], cost: -1, applications: 0, ports: 0} if witness.len == 0
+            return [] if witness.len == 0
             nodes: darray[Node] =
                 experts: darray[PortExpert] = []
-                try nodes_of(witness, givens, experts, contracts, true, episode)
+                try nodes_of(witness, givens, experts, contracts, true, episode, sequence)
             matches: bool =
                 actual: darray[i64]& = &nodes[nodes.count - 1].tokens
                 tokens_match(actual[0:actual.count], target)
             if matches:
-                try emit(witness, nodes, episode)
+                nodes
             else:
                 raise EpisodeError.InvalidContract
+
+        def compile_typed(witness: view[i64], givens: darray[PortType]&, contracts: GraphContracts&, target: view[i64], episode: GraphEpisode) -> Tape error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
+            nodes: darray[Node] = try infer_typed(witness, givens, contracts, target, episode, -1)
+            return Tape{codes: [], cost: -1, applications: 0, ports: 0} if nodes.count == 0
+            try emit(witness, nodes, episode)
+
+        def compose(witness: view[i64], givens: darray[PortType]&, contracts: GraphContracts&, target: view[i64], episode: GraphEpisode, sequence: i64) -> Composition error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
+            raise EpisodeError.InvalidContract if sequence < 0 or sequence.usize() >= contracts.arities.count or contracts.arities[sequence] != 1
+            nodes: darray[Node] = try infer_typed(witness, givens, contracts, target, episode, sequence)
+            raise EpisodeError.UnsupportedWitness if nodes.count == 0 or nodes[nodes.count - 1].opcode < 0
+            try reachable(witness, nodes[0:nodes.count])
+            while pending.count > 0 |pending: mutable darray[i64] = [nodes.count.i64() - 1], codes: mutable darray[i64] = [], maps: mutable darray[MapPort] = [], slots: mutable darray[i64] = [-1 for _ in nodes]| -> Composition{codes: codes, maps: maps}:
+                raise EpisodeError.ResourceLimit if codes.count.i64() >= episode.tape_cells
+                item: i64 = pending.pop()
+                index: i64 = item if item >= 0 else -1 - item
+                node: Node& = &nodes[index]
+                if node.opcode == -2:
+                    if slots[index] < 0:
+                        slots[index] <- maps.count.i64()
+                        maps.push(MapPort{ordinal: index, source: nodes[witness[node.first + 1]].tokens, target: node.tokens, nested: nodes[witness[node.first]].opcode == -2})
+                    codes.push(-1 - givens.count.i64() - slots[index])
+                elif node.opcode == -1:
+                    given: i64 = try given_index(node.tokens[0:node.tokens.count], givens)
+                    codes.push(-1 - given)
+                elif item >= 0 and node.first < node.limit:
+                    raise EpisodeError.ResourceLimit if node.limit - node.first + 1 > episode.tape_cells - pending.count.i64() - codes.count.i64()
+                    pending.push(-1 - item)
+                    for offset in 0..<(node.limit - node.first) |pending|:
+                        pending.push(witness[node.limit - 1 - offset])
+                else:
+                    codes.push(node.opcode)

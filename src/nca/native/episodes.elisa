@@ -71,7 +71,15 @@ def run_inner_computed_map(program: view[i64], paths: view[u8], columns: view[i6
 def plan(experts: darray[Expert], source: sview, target: sview, budget: i64) -> Route error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
     Routes::minimum(experts, source, target, budget)
 
+def prepare_graph_maps(contracts: GraphContracts, givens: darray[PortType], sequence: i64, target: view[i64], episode: GraphEpisode, map_capacity: i64, source_capacity: i64, leaf_capacity: i64, witness: view[i64]) -> darray[i64] error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
+    Native::prepare_graph_maps(contracts, givens, sequence, target, episode, map_capacity, source_capacity, leaf_capacity, witness)
+
+def run_graph_maps(program: view[i64], paths: view[u8], columns: view[i64], confidence: f64, payload: view[u8], ends: view[i64], arena: mutable view[u8], map_scratch: mutable view[u8], output: mutable view[u8], lengths: mutable view[i64], choices: mutable view[i64], counters: mutable view[i64]) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+    try Native::run_graph_maps(program, paths, columns, confidence, payload, ends, arena, map_scratch, output, lengths, choices, counters)
+
 export pymodule episodes:
+    fn prepare_graph_maps
+    fn run_graph_maps
     fn run
     fn run_witness
     fn run_graph
