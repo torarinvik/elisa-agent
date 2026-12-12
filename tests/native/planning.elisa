@@ -1,5 +1,6 @@
 include "../../src/nca/native/pareto.elisa.inc"
 include "../../src/nca/native/specialize.elisa.inc"
+include "../../src/nca/native/witness.elisa.inc"
 
 # Two tied bindings. The earlier producer of vertex one needs a
 # helper, so vertex two comes first only at the shallower depth.
@@ -144,6 +145,22 @@ def constrained() -> i32 can[Memory.Allocate, Abort.Panic]:
         error failure:
             7
 
+# Two input ports share the same given. Its ordinal appears twice.
+def witness() -> i32 can[Memory.Allocate, Abort.Panic]:
+    given: u8[2] = [1, 0]
+    outputs: i64[1] = [1]
+    ends: i64[1] = [2]
+    inputs: i64[2] = []
+    rules: i64[4] = [-1, -1, -1, 0]
+    catch Witness::extract(given[0:2], outputs[0:1], ends[0:1], inputs[0:2], rules[0:4], rules[0:0], rules[0:0], rules[0:0], 0, 3, 1):
+        records:
+            return 31 if records.count != 9
+            expected: i64[9] = [-1, 0, 0, 2, 0, 0, 3, -1, 1]
+            for index, value in records.enumerate() |status: i32 = 0| -> status:
+                status <- 32 if value != expected[index]
+        error failure:
+            33
+
 # Two ways to reach vertex 2. The first needs vertex 1 as a callable
 # and vertex 0 as an argument. The second is a constant producer.
 def main() -> i32 can[Memory.Allocate, Abort.Panic]:
@@ -173,7 +190,9 @@ def main() -> i32 can[Memory.Allocate, Abort.Panic]:
             result: i32 =
                 risk: i32 =
                     status: i32 =
-                        first: i32 = competing()
+                        first: i32 =
+                            extraction: i32 = witness()
+                            competing() if extraction == 0 else extraction
                         constrained() if first == 0 else first
                     tradeoffs() if status == 0 else status
                 specialization() if risk == 0 else risk

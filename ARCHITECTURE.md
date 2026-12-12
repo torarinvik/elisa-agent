@@ -354,6 +354,22 @@ or pass an empty decision buffer to Elisa. This omits the B F V choices,
 so storage is independent of depth. Refresh and price access still work.
 Calling `result` on a cost-only batch raises `RuntimeError`.
 
+Rebuild the planning extension with an Elisa compiler that shares arena
+state with the linked Python runtime (Elisa-compiler 3af322438 or later).
+Older compilers can leave stale collection pointers across calls.
+
+[Witness::extract](src/nca/native/witness.elisa.inc) follows selected
+decisions iteratively. For a minimum it stays within the query's layers.
+For a frontier it visits linked roots in order and checks that each child
+precedes its parent in the node table. A sparse table gives shared nodes
+one ordinal per extraction. Node records contain a rule, arity and ordered
+child ordinals. Negative rules encode givens as −1 − vertex. A root record
+contains the source index, −1 and its ordinal. Python converts these
+records to public immutable terms. The theorem
+[`replayWitness`](lean/NCA/Planning/MinCost.lean) (§13.13) proves value
+preservation for faithful dependency-ordered records. Traversal, packing
+and correspondence with the source graph are tested separately.
+
 [Planning::solve](src/nca/native/planning.elisa.inc) accepts disjoint
 buffers with zero-based vertex indices. Each cumulative split ends the
 slot part of a production, each cumulative end its argument part.
@@ -525,8 +541,11 @@ prices and requires the original batch size.
 Run `python benchmarks/episode_cpu.py module:factory` with the compiler and
 runtime environment above and a trusted installed workload. The factory
 performs one-time setup and returns a callable that prepares the batch,
-checks the results and returns the step count. The gate expects one kernel
-call per batch unless `--calls-per-batch` specifies another exact count.
+checks the results and returns the step count. The gate expects one call to
+each selected entry per batch unless `--calls-per-batch` specifies another
+exact count per entry. Repeat `--entry` to time multiple operations.
+Planning builds use `llvm-nm` and `llvm-objcopy` on PATH or the paths in
+`ELISA_LLVM_NM` and `ELISA_LLVM_OBJCOPY` to match the extension linker.
 Keep recurring preparation inside the callable. Use separate providers for
 different input representations. The gate forces required mode and builds
 an isolated binding with a process CPU clock around the emitted Elisa call.
@@ -534,8 +553,9 @@ The object uses O2 and position-independent code to match the extension
 defaults. For search, run
 `python benchmarks/episode_cpu.py planning:batched --kernel planning`.
 Use `planning:specialized` for nested output-determined types.
-`planning:competing --kernel planning --entry ordered_solve` alternates
+`planning:competing --kernel planning --entry ordered_solve --entry extract` alternates
 depths on a prepared graph and inspects each winning Python tree.
+This path currently exceeds the allowance.
 Measure changing input scopes separately with
 `planning:binding_installation --kernel planning --entry install --calls-per-batch 2`.
 This includes signature packing, native graph construction and one retry per
@@ -548,7 +568,8 @@ Use `planning:constrained` to require all three input positions and
 `planning:prices` for the same requests without decision storage.
 For risk-constrained selection run
 `python benchmarks/episode_cpu.py planning:pareto --kernel planning --entry pareto`.
-Use `planning:single` to include repeated registration and Python tree
+Use `planning:single --kernel planning --entry solve --entry extract`
+to include repeated registration and Python tree
 construction. This path currently exceeds the CPU budget.
 The gate checks the crossing count and fails if **any** sample spends more than
 1% outside the call. This conservative residual includes Python, binding

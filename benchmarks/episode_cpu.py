@@ -2,7 +2,7 @@
 
 A provider named module:factory configures the session once. Its returned
 callable must do all recurring preparation, execution and result handling and
-return the number of steps processed. Each invocation must call the selected
+return the number of steps processed. Each invocation must call each selected
 native entry point the declared number of times (default one). This gate covers CPU-only workloads.
 """
 
@@ -31,30 +31,49 @@ from nca import native
 CLOCK = """
 #include <stdint.h>
 #include <time.h>
-static uint64_t elapsed, calls;
+static uint64_t elapsed, calls[ENTRY_COUNT];
 static uint64_t process_ns(void) {
     struct timespec value;
     if (clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &value)) abort();
     return (uint64_t)value.tv_sec * 1000000000ULL + value.tv_nsec;
 }
 uint64_t episode_elapsed(void) { return elapsed; }
-uint64_t episode_calls(void) { return calls; }
+uint64_t episode_calls(unsigned index) { return calls[index]; }
 """
 
 
-def instrument(source: str, kernel: str, entry: str) -> str:
-    marker = f"int32_t native_status = elisa_pymodule_{kernel}_{entry}("
-    if source.count(marker) != 1:
-        raise RuntimeError("cannot identify one native invocation in the generated binding")
-    start = source.index(marker)
-    end = source.index(";", start) + 1
-    return (source[:start]
-            + "uint64_t started = process_ns();\n    " + source[start:end]
-            + "\n    elapsed += process_ns() - started; ++calls;" + source[end:]).replace(
-                "#include <Python.h>", "#include <Python.h>\n" + CLOCK, 1)
+def instrument(source: str, kernel: str, entries: list[str]) -> str:
+    for index, entry in enumerate(entries):
+        marker = f"int32_t native_status = elisa_pymodule_{kernel}_{entry}("
+        if source.count(marker) != 1:
+            raise RuntimeError(f"cannot identify one native invocation for {entry}")
+        start = source.index(marker)
+        end = source.index(";", start) + 1
+        source = (source[:start] + "uint64_t started = process_ns();\n    " + source[start:end]
+                  + f"\n    elapsed += process_ns() - started; ++calls[{index}];" + source[end:])
+    clock = CLOCK.replace("ENTRY_COUNT", str(len(entries)))
+    return source.replace("#include <Python.h>", "#include <Python.h>\n" + clock, 1)
 
 
-def build(directory: Path, kernel: str, entry: str) -> Path:
+def localize_collections(obj: Path, runtime: Path) -> None:
+    """Match pymodule-so when a kernel includes standard library definitions."""
+    def symbols(path: Path) -> set[str]:
+        output = subprocess.check_output([os.getenv("ELISA_LLVM_NM", "llvm-nm"), "-g",
+                                          "--defined-only", "--just-symbol-name", path],
+                                         text=True, timeout=10)
+        return set(output.splitlines())
+
+    shared = symbols(obj) & symbols(runtime)
+    if any(name.lstrip("_").startswith("elisa_collection_") for name in shared):
+        raise RuntimeError("rebuild Stage1 with shared runtime collection state")
+    if shared:
+        names = obj.with_suffix(".symbols")
+        names.write_text("".join(name + "\n" for name in sorted(shared)))
+        subprocess.run([os.getenv("ELISA_LLVM_OBJCOPY", "llvm-objcopy"),
+                        f"--localize-symbols={names}", obj], check=True, timeout=10)
+
+
+def build(directory: Path, kernel: str, entries: list[str]) -> Path:
     """Use the ordinary emitter with a timed wrapper in an isolated directory."""
     compiler = os.environ["ELISA_STAGE1"]
     runtime = os.environ["ELISA_RUNTIME_OBJ"]
@@ -66,7 +85,9 @@ def build(directory: Path, kernel: str, entry: str) -> Path:
     for mode, target in [("obj", obj), ("pymodule-c", wrapper)]:
         subprocess.run([compiler, "-O2", "-Wnever-leak=strict", "-fstrict-fp", "-emit", mode,
                         "-o", target, source], env=environment, check=True, timeout=25)
-    wrapper.write_text(instrument(wrapper.read_text(), kernel, entry))
+    if kernel == "planning":
+        localize_collections(obj, Path(runtime))
+    wrapper.write_text(instrument(wrapper.read_text(), kernel, entries))
     library = directory / (kernel + sysconfig.get_config_var("EXT_SUFFIX"))
     flags = ["-bundle", "-undefined", "dynamic_lookup"] if sys.platform == "darwin" else ["-shared"]
     subprocess.run(["cc", "-O2", "-fPIC", *flags, "-I", sysconfig.get_path("include"),
@@ -75,9 +96,9 @@ def build(directory: Path, kernel: str, entry: str) -> Path:
 
 
 def measure(run: Callable[[], int], clock: Any, batches: int,
-            calls_per_batch: int = 1) -> dict[str, int | float]:
+            entries: list[str], calls_per_batch: int) -> dict[str, int | float]:
     before = clock.episode_elapsed()
-    calls = clock.episode_calls()
+    calls = [clock.episode_calls(i) for i in range(len(entries))]
     start = time.perf_counter_ns()
     cpu = time.process_time_ns()
     steps = 0
@@ -89,10 +110,12 @@ def measure(run: Callable[[], int], clock: Any, batches: int,
     total = time.process_time_ns() - cpu
     wall = time.perf_counter_ns() - start
     inside = clock.episode_elapsed() - before
-    crossings = clock.episode_calls() - calls
-    if crossings != batches * calls_per_batch or not 0 < inside <= total:
+    counts = {name: clock.episode_calls(i) - calls[i] for i, name in enumerate(entries)}
+    if any(count != batches * calls_per_batch for count in counts.values()):
+        raise RuntimeError(f"unexpected native call counts {counts}")
+    if not 0 < inside <= total:
         raise RuntimeError("missing or inconsistent native measurements")
-    return dict(steps=steps, crossings=crossings, process_ns=total, native_ns=inside,
+    return dict(steps=steps, crossings=sum(counts.values()), process_ns=total, native_ns=inside,
                 outside_percent=100 * (total - inside) / total,
                 steps_per_second=steps * 1e9 / wall, mean_batch_ms=wall / batches / 1e6)
 
@@ -101,14 +124,17 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("provider", help="installed module:factory")
     parser.add_argument("--kernel", choices=("episodes", "planning"), default="episodes")
-    parser.add_argument("--entry", choices=("solve", "pareto", "join", "install", "scoped", "ordered_solve", "ordered_pareto"), help="planning operation")
+    parser.add_argument("--entry", choices=("solve", "pareto", "join", "install", "scoped", "ordered_solve", "ordered_pareto", "extract"),
+                        action="append", help="planning operation (repeat for multiple operations)")
     parser.add_argument("--batches", type=int, default=32)
     parser.add_argument("--calls-per-batch", type=int, default=1)
     parser.add_argument("--samples", type=int, default=5)
     args = parser.parse_args()
     if args.entry and args.kernel != "planning":
         parser.error("--entry requires the planning kernel")
-    entry = (args.entry or "solve") if args.kernel == "planning" else "run"
+    entries = args.entry or (["solve"] if args.kernel == "planning" else ["run"])
+    if len(set(entries)) != len(entries):
+        parser.error("specify each entry once")
     if args.calls_per_batch < 1:
         parser.error("expected a positive number of calls")
     if args.batches < 2 or args.samples < 2:
@@ -117,7 +143,7 @@ def main() -> int:
         parser.error("native execution is disabled")
     os.environ["NCA_NATIVE"] = "required"
     with tempfile.TemporaryDirectory() as work:
-        library = build(Path(work), args.kernel, entry)
+        library = build(Path(work), args.kernel, entries)
         native.__path__.insert(0, work)
         extension = native.load(args.kernel)
         if extension is None or Path(extension.__file__ or "").resolve() != library.resolve():
@@ -127,7 +153,7 @@ def main() -> int:
         module, factory = args.provider.split(":", 1)
         run = getattr(importlib.import_module(module), factory)()
         run()
-        samples = [measure(run, clock, args.batches, args.calls_per_batch)
+        samples = [measure(run, clock, args.batches, entries, args.calls_per_batch)
                    for _ in range(args.samples)]
         # Trace Python allocations separately to avoid biasing the CPU samples.
         tracemalloc.start()
@@ -136,7 +162,8 @@ def main() -> int:
         tracemalloc.stop()
         rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
         compliant = all(sample["outside_percent"] <= 1.0 for sample in samples)
-        print(json.dumps(dict(provider=args.provider, kernel=args.kernel, entry=entry, samples=samples, python_peak_bytes=peak,
+        print(json.dumps(dict(provider=args.provider, kernel=args.kernel, entry=entries[0] if len(entries) == 1 else entries,
+                              samples=samples, python_peak_bytes=peak,
                               process_peak_bytes=rss if sys.platform == "darwin" else rss * 1024,
                               within_budget=compliant), indent=2))
         return 0 if compliant else 1

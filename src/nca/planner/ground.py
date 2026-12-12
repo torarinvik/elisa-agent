@@ -7,6 +7,7 @@ from array import array
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from functools import partial
+from itertools import islice
 from typing import TYPE_CHECKING
 
 from nca import native
@@ -95,6 +96,7 @@ class GroundPlanner:
         kernel = native.load("planning")
         if kernel is None:
             raise RuntimeError("ground planning requires the native planning extension")
+        self._extract = kernel.extract
         self._solve = kernel.solve
         self._pareto = kernel.pareto
         self._scoped = kernel.scoped
@@ -291,14 +293,27 @@ class GroundPlanner:
             position = self._positions[subset.bit_length() - 1]
         return Given(self._names[node % len(self._names)], position)
 
-    def _production(self, index: int) -> _Production:
-        if index >= self._base_rules:
-            index = self._origins[index - self._base_rules]
-        if self._joined is not None:
-            children = tuple(self._inputs[self._splits[index]:self._ends[index]])
-            return _Production(self._joined.module(index), None, children, 0,
-                               self._joined.binding(index))
-        return self._rules[index]
+    def _materialize(self, records: list[int]) -> list[tuple[int, Plan]]:
+        """Convert native dependency-ordered records to public immutable terms."""
+        built: list[Plan] = []
+        roots: list[tuple[int, Plan]] = []
+        stream = iter(records)
+        for index in stream:
+            arity = next(stream)
+            if arity < 0:
+                roots.append((index, built[next(stream)]))
+            elif index < 0:
+                built.append(self._given_plan(-1 - index))
+            else:
+                if index >= self._base_rules:
+                    index = self._origins[index - self._base_rules]
+                values = tuple(map(built.__getitem__, islice(stream, arity))) if arity else ()
+                if self._joined is None:
+                    built.append(self._rules[index].build(values))
+                else:
+                    built.append(Apply(self._joined.module(index), values,
+                                       binding=self._joined.binding(index)))
+        return roots
 
     def scoped_prices(self, masks: bytes | bytearray | memoryview, lengths: Sequence[int],
                       goal: TypeId, *, fuel: int = 8) -> array[float]:
@@ -378,32 +393,12 @@ class Plans:
         if cost is None:
             return None
         library = self._library
-        width = library._width
-        root = (self._fuel, library._offset + library._targets[goal])
-        pending = [root]
-        built: dict[tuple[int, int], Plan] = {}
-        while pending:
-            key = pending[-1]
-            depth, node = key
-            if key in built:
-                pending.pop()
-                continue
-            index = self._choices[(query * self._fuel + depth - 1) * width + node]
-            if index < 0:
-                built[key] = library._given_plan(node)
-                continue
-            rule = library._production(index)
-            vertices: Sequence[int] = rule.children
-            if index >= library._base_rules:
-                vertices = library._inputs[library._ends[index - 1]:library._ends[index]]
-            children = [(depth - 1, child) for child in vertices]
-            missing = [child for child in children if child not in built]
-            if missing:
-                pending.extend(missing)
-                continue
-            values = tuple(built[child] for child in children)
-            built[key] = rule.build(values)
-        return built[root], cost
+        target = library._offset + library._targets[goal]
+        floor = query * self._fuel * library._width
+        root = floor + (self._fuel - 1) * library._width + target
+        records = library._extract(library._given, library._outputs, library._ends,
+                                   library._inputs, self._choices, (), (), (), floor, root, target)
+        return library._materialize(records)[0][1], cost
 
 
 class Frontiers:
@@ -491,28 +486,11 @@ class Frontiers:
             raise RuntimeError("invalid frontier batch")
         if not 0 <= query < len(self._roots):
             raise IndexError(query)
-        built: dict[int, Plan] = {}
-        options = []
-        node = self._roots[query]
-        while node >= 0:
-            pending = [node]
-            while pending:
-                current = pending[-1]
-                if current in built:
-                    pending.pop()
-                    continue
-                rule = self._rules[current]
-                if rule < 0:
-                    built[current] = self._library._given_plan(-1 - rule)
-                    continue
-                production = self._library._production(rule)
-                first = self._starts[current]
-                children = self._children[first:first + len(production.children)]
-                missing = [child for child in children if child not in built]
-                if missing:
-                    pending.extend(missing)
-                    continue
-                built[current] = production.build(tuple(built[child] for child in children))
-            options.append(Option(built[node], self._costs[node], self._risks[node]))
-            node = self._links[node]
-        return options
+        if self._roots[query] < 0:
+            return []
+        p = self._library
+        records = p._extract(p._given, p._outputs, p._ends, p._inputs, self._rules,
+                             self._starts, self._children, self._links, -1, self._roots[query],
+                             self._goal)
+        return [Option(plan, self._costs[node], self._risks[node])
+                for node, plan in p._materialize(records)]

@@ -398,4 +398,24 @@ theorem producerRank_stable {V R : Type} (reach : Nat → Finset V)
     | succ n _ ih => rw [advance, ih, ← advance, ← eq]
   rw [stable _ (by omega : k ≤ bound + extra), stable bound hk]
 
+/-- Replaying a dependency-ordered stream agrees with the source DAG
+when each record preserves its constructor and ordered child references.
+The source map need not be injective and child ordinals may repeat. -/
+theorem replayWitness {Node Value : Type} (count : Nat)
+    (source : Nat → Node) (ports : Nat → List Nat) (children : Node → List Node)
+    (assemble : Node → List Value → Value) (meaning : Node → Value) (replay : Nat → Value)
+    (earlier : ∀ i < count, ∀ j ∈ ports i, j < i)
+    (faithful : ∀ i < count, (ports i).map source = children (source i))
+    (interpret : ∀ n, meaning n = assemble n ((children n).map meaning))
+    (decode : ∀ i < count, replay i = assemble (source i) ((ports i).map replay))
+    (i : Nat) (hi : i < count) : replay i = meaning (source i) := by
+  induction i using Nat.strong_induction_on with
+  | h i ih =>
+    rw [decode i hi, interpret (source i), ← faithful i hi, List.map_map]
+    congr 1
+    apply List.map_congr_left
+    intro j hj
+    have lt := earlier i hi j hj
+    exact ih j lt (lt_trans lt hi)
+
 end NCA

@@ -129,4 +129,18 @@ its own and ending before the first strictly smaller error. Replacing
 that run by the candidate maintains both orders, including the case
 of an empty run.
 
+**13.13. Replaying a shared plan.** Number a finite sequence of records
+from zero. Every child ordinal must be smaller than its parent ordinal.
+Suppose each record names a source node, retains its constructor, and
+mapping its child ordinals to source nodes yields exactly the source's
+ordered children, including repetitions. For any pure interpretation by
+constructors, replay gives the source value at every record.
+
+By strong induction on the ordinal, each child already has its source
+value. Mapping over the ordered list therefore gives identical arguments
+to the same constructor. This includes leaves with no arguments. Any
+number of roots may select records from the same sequence. The conclusion
+concerns values and assumes faithful records. It makes no claim about
+effects or object identity.
+
 [Theory index](../../THEORY.md)

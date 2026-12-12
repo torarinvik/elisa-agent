@@ -317,3 +317,38 @@ def test_precedence_rejects_invalid_tables_and_oversized_schedules() -> None:
     with pytest.raises(MemoryError, match="binding order"):
         GroundPlanner(modules, ("c",), goals=("goal",), specialization_fuel=10,
                       required=frozenset({0}), max_specialization_bytes=400)
+
+
+def test_witness_shares_children_across_ports_and_frontier_roots() -> None:
+    kernel = native.load("planning")
+    assert kernel is not None
+    graph = ([1, 0], [1], [2], [0, 0])
+    assert kernel.extract(*graph, [-1, -1, -1, 0], [], [], [], 0, 3, 1) == [
+        -1, 0, 0, 2, 0, 0, 3, -1, 1]
+    assert kernel.extract(*graph, [-1, 0, 0], [0, 0, 2], [0] * 4, [-1, -1, 1], -1, 2, 1) == [
+        -1, 0, 0, 2, 0, 0, 2, -1, 1, 0, 2, 0, 0, 1, -1, 2]
+
+
+def test_witness_traversal_is_iterative() -> None:
+    kernel = native.load("planning")
+    assert kernel is not None
+    depth = 4096
+    records = kernel.extract([1], [0], [1], [0], [-1] + [0] * depth,
+                             [], [], [], 0, depth, 0)
+    assert records == [-1, 0] + [v for i in range(depth) for v in (0, 1, i)] + [depth, -1, depth]
+
+
+def test_witness_rejects_corrupt_reachable_decisions() -> None:
+    kernel = native.load("planning")
+    assert kernel is not None
+    graph = ([1, 0], [1], [1], [0])
+    for rules, starts, children, links, floor, root in [
+        ([-1, -1, -1, 0], [], [], [], 2, 3),  # crosses the query boundary
+        ([-1, -1], [], [], [], 0, 1),  # missing producer
+        ([-1, 0], [0, 0], [1], [-1, -1], -1, 1),  # self edge
+        ([-1, 0], [0, 1], [0], [-1, -1], -1, 1),  # missing port
+        ([-1, 0], [0, 0], [0], [-1, 1], -1, 1),  # root cycle
+        ([-1, 0], [0, 0], [0], [-1, 2], -1, 1),  # invalid next root
+    ]:
+        with pytest.raises(kernel.PlanningError):
+            kernel.extract(*graph, rules, starts, children, links, floor, root, 1)
