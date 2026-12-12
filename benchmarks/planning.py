@@ -202,16 +202,20 @@ def _masked(subsets: tuple[int, ...]) -> Callable[[], int]:
     return run
 
 
-def competing() -> Callable[[], int]:
-    """Inspect the tied winner at alternating depths over one installed graph."""
-    from itertools import cycle
-
+def _competitors() -> list[Module]:
     rules: list[tuple[tuple[str, ...], str, float]] = [(("x[?a]",), "goal", 1.)]
     rules.extend((("source",), f"x[t{i}]", 0.) for i in range(32))
     rules.extend(((), f"x[t{i}]", 1.) for i in reversed(range(32)))
     rules.append(((), "source", 1.))
-    modules: list[Module] = [Declaration(Manifest(str(i), "1", Contract(args, out), cost))
-                             for i, (args, out, cost) in enumerate(rules)]
+    return [Declaration(Manifest(str(i), "1", Contract(args, out), cost))
+            for i, (args, out, cost) in enumerate(rules)]
+
+
+def competing() -> Callable[[], int]:
+    """Inspect the tied winner at alternating depths over one installed graph."""
+    from itertools import cycle
+
+    modules = _competitors()
     planner = GroundPlanner(modules, (), goals=("goal",), specialization_fuel=3)
     requests = cycle([(fuel, _reference_min(modules, (), "goal", 1, fuel)) for fuel in (2, 3)])
     lengths = array("q", [1])
@@ -456,31 +460,45 @@ def installed_catalog() -> Callable[[], int]:
     return _catalog(True)
 
 
-def _catalog(installed: bool) -> Callable[[], int]:
+def competing_catalog() -> Callable[[], int]:
+    """Inspect both policies for all targets as producer eligibility changes."""
+    return _catalog(True, competing=True)
+
+
+def _catalog(installed: bool, *, competing: bool = False) -> Callable[[], int]:
+    from itertools import cycle
+
     from nca.index import ProducerIndex
     from nca.planner import _plan
     from nca.planner.witnesses import WitnessBatch
 
-    modules = library()
-    available = ("t0",)
-    planner = GroundPlanner(modules, available)
+    modules = _competitors() if competing else library()
+    available = () if competing else ("t0",)
+    depths = (2, 3) if competing else (12,)
+    goals = (tuple(dict.fromkeys(m.manifest.contract.output for m in modules))
+             if competing else tuple(f"t{i}" for i in range(32)))
+    planner = GroundPlanner(modules, available, goals=goals, specialization_fuel=max(depths))
     batch = WitnessBatch([planner], result_bytes=1024 * 1024)
-    queries = [(0, f"t{i}", 12, stable) for i in range(32) for stable in (False, True)]
+    queries = [(0, goal, max(depths), stable) for goal in goals for stable in (False, True)]
     registered = batch.pack(queries)
-    batch.refresh(registered)
     index = ProducerIndex(modules)
-    for i, (_, target, fuel, stable) in enumerate(queries):
-        prefixes = range(index.size + 1) if stable else (index.size,)
-        expected = next(((k if stable else None, d, route) for k in prefixes
-                         for d in range(1, fuel + 1)
-                         if (route := _plan(index, k, available, target, d)) is not None), None)
-        if batch.result(i) != expected:
-            raise RuntimeError("route catalog disagrees with prefix search")
-    reference = batch.snapshot()
+    references = {}
+    for fuel in depths:
+        batch.refresh(registered, fuel=fuel)
+        for i, (_, target, _, stable) in enumerate(queries):
+            prefixes = range(index.size + 1) if stable else (index.size,)
+            expected = next(((k if stable else None, d, route) for k in prefixes
+                             for d in range(1, fuel + 1)
+                             if (route := _plan(index, k, available, target, d)) is not None), None)
+            if batch.result(i) != expected:
+                raise RuntimeError("route catalog disagrees with prefix search")
+        references[fuel] = batch.snapshot()
+    requests = cycle(references.items())
 
     def run() -> int:
+        fuel, reference = next(requests)
         if installed:
-            batch.refresh(registered, fuel=12)
+            batch.refresh(registered, fuel=fuel)
         else:
             batch.refresh(batch.pack(queries))
         if batch.snapshot() != reference:

@@ -55,4 +55,14 @@ when the declaration and every premise pass. The result follows from
 the layer recurrence in §3.1. Prefix minimization precedes depth and
 declaration order. A later shortcut cannot displace an earlier solution.
 
-[Theory index](../THEORY.md)
+For a fixed prefix `k`, retain in declaration order the producer
+occurrences whose requirement at depth `n + 1` is at most `k`.
+Appending rules with generation greater than `k` leaves this list
+unchanged. Each new rule fails the generation test. At every depth
+the reachable set within the prefix is unchanged by induction, so
+each earlier premise passes the same threshold test as before.
+Consequently the first eligible producer used for the input ranks
+in §2.17 must be evaluated within the prefix. A later declaration
+could otherwise enable a previously ineligible earlier producer.
+
+[Theory index](../../THEORY.md)

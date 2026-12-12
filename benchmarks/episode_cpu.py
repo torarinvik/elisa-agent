@@ -126,7 +126,7 @@ def main() -> int:
     parser.add_argument("--kernel", choices=("episodes", "planning"), default="episodes")
     parser.add_argument("--entry", choices=("solve", "pareto", "join", "install", "scoped",
                                             "ordered_solve", "ordered_pareto", "populate",
-                                            "witnesses", "stable", "shallow", "prefixes", "depths", "extract", "risk_prices", "route_bounds"),
+                                            "witnesses", "ordered_witnesses", "stable", "shallow", "prefixes", "depths", "extract", "risk_prices", "route_bounds"),
                         action="append", help="planning operation (repeat for multiple operations)")
     parser.add_argument("--batches", type=int, default=32)
     parser.add_argument("--calls-per-batch", type=int, default=1)

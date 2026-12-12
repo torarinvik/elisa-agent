@@ -12,6 +12,7 @@ from nca.optimize import GroundPlanner, _reference_min, _reference_pareto, plan_
 from nca.planner import Apply, Given, _plan, _shallow
 from nca.index import ProducerIndex
 from nca.router import infer
+from nca.planner.witnesses import WitnessBatch
 
 pytestmark = pytest.mark.skipif(native.load("planning") is None, reason="native planner disabled")
 
@@ -295,11 +296,54 @@ def test_competing_producers_keep_binding_order_before_pricing() -> None:
         required = (frozenset[int](), frozenset({1}), frozenset({0, 2}))[trial % 3]
         planner = GroundPlanner(modules, available, goals=("goal",), specialization_fuel=5,
                                 required=required)
+        index = ProducerIndex(modules)
+        batch = WitnessBatch([planner, GroundPlanner([], ("given",)), planner])
+        queries = batch.pack([(0, "goal", 2, False), (1, "given", 2, True), (2, "goal", 2, True)])
         for fuel in (2, 3, 4, 5):
+            batch.refresh(queries, fuel=fuel)
+            shallow = _shallow(index, index.size, available, "goal", fuel, required)
+            assert planner.shallow("goal", fuel=fuel) == shallow
+            result = batch.result(0)
+            assert (None if result is None else result[2]) == shallow
+            assert result is None or result[0] is None
+            assert batch.result(1) == (0, 1, Given("given"))
+            expected = next(((k, d, route) for k in range(index.size + 1)
+                             for d in range(1, fuel + 1)
+                             if (route := _plan(index, k, available, "goal", d,
+                                                required=required)) is not None), None)
+            assert planner.stable("goal", fuel=fuel) == expected
+            assert batch.result(2) == expected
             assert planner.solve([1], fuel=fuel).result(0, "goal") == _reference_min(
                 modules, available, "goal", 1, fuel, required=required)
             assert planner.frontiers([1], "goal", error, fuel=fuel).result(0) == _reference_pareto(
                 modules, available, "goal", 1, error, fuel, required=required)
+
+
+def test_late_helper_changes_binding_only_outside_the_earliest_prefix() -> None:
+    rules = [(("x[?u]", "gate"), "goal"), (("helper",), "x[a]"), ((), "x[b]"),
+             ((), "x[a]"), (("seed",), "gate"), ((), "seed"), ((), "helper")]
+    modules: list[Module] = [Declaration(Manifest(str(i), "1", Contract(args, out)))
+                             for i, (args, out) in enumerate(rules)]
+    planner = GroundPlanner(modules, (), goals=("goal",), specialization_fuel=4)
+    gate = Apply(modules[4], (Apply(modules[5], ()),))
+    first = Apply(modules[0], (Apply(modules[2], ()), gate), binding=(("u", "b"),))
+    later = Apply(modules[1], (Apply(modules[6], ()),))
+    assert planner.stable("goal", fuel=4) == (6, 3, first)
+    assert planner.shallow("goal", fuel=4) == Apply(
+        modules[0], (later, gate), binding=(("u", "a"),))
+
+
+def test_ordered_witness_rejects_invalid_origins_and_limits() -> None:
+    kernel = native.load("planning")
+    assert kernel is not None
+    for origins, generations, capacity, code in [
+        ([-1], [1], 1, 1), ([1], [1], 1, 1), ([0], [2], 1, 1),
+        ([], [2], 1, 1), ([0], [1], 0, 4), ([], [1], -1, 2),
+    ]:
+        with pytest.raises(kernel.PlanningError) as failure:
+            kernel.ordered_witness([0], [0], [0], [], [1], origins, generations,
+                                   [0], [0], [0], [], 0, 1, 1, capacity, True, array("q", [0]))
+        assert failure.value.code == code
 
 
 def test_precedence_rejects_invalid_tables_and_oversized_schedules() -> None:

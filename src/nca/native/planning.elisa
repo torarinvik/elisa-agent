@@ -85,7 +85,15 @@ def positional(width: i64, limits: view[i64], supplied: view[i64], required: vie
 def witnesses(layout: view[i64], allowed: view[u8], given: view[u8], outputs: view[i64], ends: view[i64], inputs: view[i64], generations: view[i64], requests: view[i64], override_depth: i64, cells: i64, result: mutable view[i64]) -> i64 error[PlanningError] can[Abort.Panic, Memory.Allocate]:
     Shallow::batch(layout, allowed, given, outputs, ends, inputs, generations, requests, override_depth, cells, result)
 
+def ordered_witness(base: view[u8], producers: view[i64], boundaries: view[i64], ports: view[i64], installed: view[i64], origins: view[i64], generations: view[i64], given: view[u8], outputs: view[i64], ends: view[i64], inputs: view[i64], goal: i64, fuel: i64, cells: i64, capacity: i64, stable_order: bool, prefix: mutable view[i64]) -> darray[i64] error[PlanningError] can[Abort.Panic, Memory.Allocate]:
+    Shallow::ordered_witness(base, producers, boundaries, ports, installed, origins, generations, given, outputs, ends, inputs, goal, fuel, cells, capacity, stable_order, prefix)
+
+def ordered_witnesses(orders: view[i64], base: view[u8], producers: view[i64], boundaries: view[i64], dependencies: view[i64], installed: view[i64], origins: view[i64], layout: view[i64], allowed: view[u8], given: view[u8], outputs: view[i64], ends: view[i64], inputs: view[i64], generations: view[i64], requests: view[i64], override_depth: i64, cells: i64, result: mutable view[i64]) -> i64 error[PlanningError] can[Abort.Panic, Memory.Allocate]:
+    Shallow::ordered_batch(orders, base, producers, boundaries, dependencies, installed, origins, layout, allowed, given, outputs, ends, inputs, generations, requests, override_depth, cells, result)
+
 export pymodule planning:
+    fn ordered_witnesses
+    fn ordered_witness
     fn witnesses
     fn positional
     fn generations

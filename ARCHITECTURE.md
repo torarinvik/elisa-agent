@@ -405,10 +405,8 @@ without constructing witnesses. Zero means unreachable within the bound.
 prove the abstract layer properties in §3.1 under the first-arrival
 recurrence. Differential tests check the packed graph and witness order.
 The public planner warns on reference search unless disabled explicitly.
-This includes unsupported specializations, exhausted decision budgets
-and position constraints combined with depth-dependent binding order.
-Installed native-only methods raise instead. Stable planning also uses
-reference search when the binding schedule depends on competing producers.
+This includes unsupported specializations and exhausted storage budgets.
+Installed native-only methods raise instead.
 
 When a rule repeats a supplied type, [Positions::expand](src/nca/native/positions.elisa.inc)
 pairs each scoped type with its ordered position requirements. Starting
@@ -434,9 +432,10 @@ numbers even when earlier declarations have no matching instances.
 `scoped_prefixes` computes just the prefix lengths for independent input
 masks in one call. Zero denotes a given, −1 an unreachable target.
 
-For planners whose binding order is independent of the prefix,
 [`WitnessBatch`](src/nca/planner/witnesses.py) installs multiple graphs
-and runs shallow and stable requests in a single Elisa call.
+and runs shallow and stable requests in a single Elisa call. A batch can
+mix fixed and depth-dependent binding orders. For the latter it retains
+the base producer columns and the mapping from position variants to rules.
 
 ```python
 from nca.planner.witnesses import WitnessBatch
@@ -453,12 +452,15 @@ Omit `fuel` to use the individual depths. Each result is
 `snapshot()` bytes use installation-local identifiers. Reinstall and
 repack after changing graphs or their order. The native kernel is
 required. Exceeding the batch output budget (`result_bytes`) or a
-search's decision storage budget (`decision_bytes`) raises `MemoryError`.
+search's decision or binding schedule budget (`decision_bytes` or
+`max_specialization_bytes`, respectively) raises `MemoryError`.
 Any failed refresh invalidates the whole result.
 
 [`PrefixSearch.minimum_le`](lean/NCA/Planning/Routing.lean) proves the
 threshold equivalence of §3.2 for arbitrary rules and a sentinel above
-every queried prefix. The native encoding of absence, generation mapping,
+every queried prefix. `PrefixSearch.eligible_append` proves that additions
+beyond the prefix preserve its ordered list of eligible producers.
+The native encoding of absence, generation mapping,
 witness selection and cache integration are tested separately.
 
 `plan_min` packs a fresh problem and reconstructs the winning Python tree.
@@ -538,7 +540,12 @@ rule in the same assignment order. The minimum and Pareto solvers apply
 the same permutations, independently of prices and missing error rates.
 A schedule uses one eight-byte index per expanded rule per layer, up to
 the lesser of the requested fuel and the base vertex count plus two.
-The schedule has its own cap equal to `max_specialization_bytes`.
+Each schedule has its own cap equal to `max_specialization_bytes`.
+For stable witnesses, `Precedence::restricted` recomputes input ranks
+using only producers within the selected prefix. A later helper could
+otherwise enable an earlier producer. For positional witnesses, stable
+sorting by the base permutation preserves the assignment order even
+when variants of a rule occupy disjoint runs.
 [producerRank_stable](lean/NCA/Planning/MinCost.lean) proves the abstract
 stabilization bound in §2.17. Tests check concrete winner order.
 
@@ -732,6 +739,9 @@ compare every output byte against results checked before timing.
 Only the installed catalog met the allowance. These packed controls
 exclude graph installation and Python tree decoding.
 Use `planning:specialized` for nested output-determined types.
+`planning:competing_catalog --kernel planning --entry ordered_witnesses`
+alternates depths two and three for 68 packed queries with competing
+producers. This installed workload met the allowance.
 `planning:competing --kernel planning --entry ordered_solve --entry extract` alternates
 depths on a prepared graph and inspects each winning Python tree.
 This path currently exceeds the allowance.

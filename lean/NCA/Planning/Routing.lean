@@ -237,6 +237,39 @@ theorem minimum_le {k absent : Nat} (hk : k < absent) (d : Nat) (v : V) :
     rw [minimum, minimum_threshold, best_le _ _ hk, Shallow.reachable]
     simp only [need_le, ih, step]
 
+/-- Keep producer occurrences in declaration order. Each rule is tested
+against the depth budget for its premises, before position screening. -/
+def eligible (absent k d : Nat) (v : V) : List (Rule V) :=
+  (rules v).filter fun r => decide (need (minimum rules absent d) r ≤ k)
+
+/-- Later declarations cannot change the ordered eligible producers of
+a fixed prefix, even by making an earlier producer feasible. -/
+theorem eligible_append (later : V → List (Rule V)) {k absent : Nat}
+    (hk : k < absent) (late : ∀ v, ∀ r ∈ later v, k < r.1) (d : Nat) (v : V) :
+    eligible (fun u => rules u ++ later u) absent k d v = eligible rules absent k d v := by
+  have same : step (fun u => rules u ++ later u) k = step rules k := by
+    funext seen u
+    apply propext
+    constructor
+    · rintro ⟨r, hr, hg, hp⟩
+      rcases List.mem_append.mp hr with h | h
+      · exact ⟨r, h, hg, hp⟩
+      · exact (Nat.not_le.mpr (late u r h) hg).elim
+    · rintro ⟨r, hr, hg, hp⟩
+      exact ⟨r, List.mem_append_left _ hr, hg, hp⟩
+  unfold eligible
+  rw [List.filter_append]
+  have none : (later v).filter (fun r =>
+      decide (need (minimum (fun u => rules u ++ later u) absent d) r ≤ k)) = [] := by
+    apply List.filter_eq_nil_iff.mpr
+    intro r hr
+    simp [need_le, Nat.not_le.mpr (late v r hr)]
+  rw [none, List.append_nil]
+  apply List.filter_congr
+  intro r _
+  apply decide_eq_decide.mpr
+  simp only [need_le, minimum_le _ hk, same]
+
 end PrefixSearch
 
 end NCA

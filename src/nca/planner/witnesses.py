@@ -5,10 +5,11 @@ from __future__ import annotations
 import sys
 from array import array
 from collections.abc import Iterable, Sequence
+from functools import partial
 
 from nca import native
 from nca.abi import TypeId
-from nca.planner.ground import DEFAULT_FRONTIER_BYTES, GroundPlanner, UnsupportedContract
+from nca.planner.ground import DEFAULT_FRONTIER_BYTES, GroundPlanner
 from nca.planner.terms import Plan
 
 
@@ -31,9 +32,9 @@ class WitnessBatch:
         self._planners = tuple(planners)
         layout, outputs, ends, inputs, generations = (array("q") for _ in range(5))
         given, allowed = bytearray(), bytearray()
+        orders, producers, limits, dependencies, installed, origins = (array("q") for _ in range(6))
+        supplied = bytearray()
         for planner in self._planners:
-            if planner._schedule:
-                raise UnsupportedContract("batches need prefix-independent binding order")
             base, targets, boundaries, children, offset = planner._search_columns
             graph = planner._positional
             allowed.extend(bytes(len(base)))
@@ -46,6 +47,20 @@ class WitnessBatch:
             generations.extend(planner._generations if graph is None else graph.generations)
             limit = planner._depth_limit
             layout.extend((len(given), len(outputs), len(inputs), -1 if limit is None else limit))
+            capacity = -1
+            if planner._schedule and targets:
+                source, rules, stops, ports, ranks, mapping = planner._binding_columns
+                supplied.extend(source)
+                producers.frombytes(rules.cast("B"))
+                limits.frombytes(stops.cast("B"))
+                dependencies.frombytes(ports.cast("B"))
+                installed.frombytes(ranks.cast("B"))
+                origins.frombytes(mapping.cast("B"))
+                capacity = planner._order_cells
+            orders.extend((len(supplied), len(producers), len(dependencies), len(origins), capacity))
+        if producers:
+            self._search = partial(kernel.ordered_witnesses, orders, supplied, producers, limits,
+                                   dependencies, installed, origins)
         self._columns = layout, allowed, given, outputs, ends, inputs, generations
         self._cells = decision_bytes // 8
         self._result = array("q", [0]) * (result_bytes // 8)
@@ -81,7 +96,7 @@ class WitnessBatch:
             self._used = self._search(*self._columns, requests, depth, self._cells, self._result)
         except self._error as error:
             if error.code == 4:
-                raise MemoryError("witness result or decision budget exceeded") from error
+                raise MemoryError("witness result, decision or binding budget exceeded") from error
             raise
         self._count = len(requests) // 4
 

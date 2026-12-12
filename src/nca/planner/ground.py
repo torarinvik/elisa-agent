@@ -96,6 +96,7 @@ class GroundPlanner:
         self._solve = kernel.solve
         self._pareto = kernel.pareto
         self._schedule = array("q")
+        self._order_cells = max_specialization_bytes // 8
         self._scoped = kernel.scoped
         root = tuple(available)
         if any(not 0 <= i < len(root) for i in required):
@@ -319,8 +320,6 @@ class GroundPlanner:
     def _positional(self) -> PositionGraph | None:
         if not self._implicit_positions:
             return None
-        if self._schedule:
-            raise UnsupportedContract("position constraints with depth-dependent binding order")
         patterns = (b"" if self._joined is None else
                     bytes(bool(m.manifest.contract.free) for m in self._joined.modules))
         return PositionGraph.install(
@@ -370,24 +369,47 @@ class GroundPlanner:
             return self._given, self._outputs, self._ends, self._inputs, self._offset
         return graph.given, graph.outputs, graph.ends, graph.inputs, 0
 
+    @cached_property
+    def _binding_columns(self) -> tuple[memoryview, ...]:
+        """Retain the unconstrained producer graph for ranking free bindings."""
+        graph = self._positional
+        rules = self._base_rules
+        return (memoryview(self._given)[:self._base_width], memoryview(self._outputs)[:rules],
+                memoryview(self._ends)[:rules], memoryview(self._inputs)[:self._ends[rules - 1]],
+                memoryview(self._generations)[:rules],
+                memoryview(self._outputs)[:0] if graph is None else memoryview(graph.origins))
+
+    @cached_property
+    def _ordered_search(self) -> Callable[..., list[int]]:
+        graph = self._positional
+        given, outputs, ends, inputs, _ = self._search_columns
+        return partial(self._kernel.ordered_witness, *self._binding_columns,
+                       self._generations if graph is None else graph.generations,
+                       given, outputs, ends, inputs)
+
     def shallow(self, goal: TypeId, *, fuel: int = 8,
                 max_workspace_bytes: int = DEFAULT_FRONTIER_BYTES) -> Plan | None:
         """First declaration-order witness at the first feasible depth.
 
-        The limit applies to the decision table. Positions combined with
-        depth-dependent binding order require the reference planner.
+        The limit applies to the decision table. Binding schedules use
+        the specialization budget.
         """
         self._check_depth(fuel)
         if not 0 <= max_workspace_bytes <= sys.maxsize:
             raise ValueError("invalid decision budget")
         given, outputs, ends, inputs, offset = self._search_columns
         try:
-            records = self._shallow(self._schedule, given, outputs, ends, inputs,
-                                    offset + self._targets[goal], fuel,
-                                    max_workspace_bytes // 8)
+            if outputs and self._schedule and self._positional is not None:
+                records = self._ordered_search(offset + self._targets[goal], fuel,
+                                               max_workspace_bytes // 8, self._order_cells,
+                                               False, array("q", [-1]))
+            else:
+                records = self._shallow(self._schedule if outputs else outputs, given, outputs, ends, inputs,
+                                        offset + self._targets[goal], fuel,
+                                        max_workspace_bytes // 8)
         except self._planning_error as error:
             if error.code == 4:
-                raise MemoryError("shallow witness exceeds max_workspace_bytes") from error
+                raise MemoryError("shallow decision or binding schedule budget exceeded") from error
             raise
         return self._materialize(records, self._positional)[0][1] if records else None
 
@@ -408,8 +430,6 @@ class GroundPlanner:
                max_workspace_bytes: int = DEFAULT_FRONTIER_BYTES) -> tuple[int, int, Plan] | None:
         """Return the first feasible prefix, shallowest depth in it and witness."""
         self._check_depth(fuel)
-        if self._schedule:
-            raise UnsupportedContract("stable search needs prefix-independent binding order")
         if not 0 <= max_workspace_bytes <= sys.maxsize:
             raise ValueError("invalid decision budget")
         given, outputs, ends, inputs, offset = self._search_columns
@@ -417,12 +437,17 @@ class GroundPlanner:
         generations = self._generations if graph is None else graph.generations
         prefix = array("q", [-1])
         try:
-            records = self._kernel.stable(
-                generations, given, outputs, ends, inputs, offset + self._targets[goal],
-                fuel, max_workspace_bytes // 8, prefix)
+            if self._schedule and outputs:
+                records = self._ordered_search(offset + self._targets[goal], fuel,
+                                               max_workspace_bytes // 8, self._order_cells,
+                                               True, prefix)
+            else:
+                records = self._kernel.stable(
+                    generations, given, outputs, ends, inputs, offset + self._targets[goal],
+                    fuel, max_workspace_bytes // 8, prefix)
         except self._planning_error as error:
             if error.code == 4:
-                raise MemoryError("stable witness exceeds max_workspace_bytes") from error
+                raise MemoryError("stable decision or binding schedule budget exceeded") from error
             raise
         if prefix[0] < 0:
             return None

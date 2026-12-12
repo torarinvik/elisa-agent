@@ -100,6 +100,11 @@ module Shallow:
                                 choices[index] <- rule
             Witness::extract(given, outputs, ends, inputs, choices[0:choices.count], inputs[0:0], inputs[0:0], inputs[0:0], 0, (depth - 1) * given.len.i64() + goal, goal)
 
+        def first_prefix(generations: view[i64], given: view[u8], outputs: view[i64], ends: view[i64], inputs: view[i64], goal: i64, fuel: i64) -> i64 can[Abort.Panic, Memory.Allocate]:
+            left: mutable darray[i64] = [0 for _ in given]
+            right: mutable darray[i64] = [0 for _ in given]
+            earliest(generations, given, outputs, ends, inputs, goal, fuel, left[0:left.count], right[0:right.count])
+
     public:
         # Map source candidates enter the catalog when first supplied
         # or declared, even if that declaration itself cannot fire.
@@ -147,14 +152,42 @@ module Shallow:
             try validate(given, outputs, ends, inputs, goal, fuel)
             try check_generations(generations, outputs)
             raise PlanningError.InvalidWorkspace if prefix.len != 1 or cells < 0
-            prefix[0] <-
-                left: mutable darray[i64] = [0 for _ in given]
-                right: mutable darray[i64] = [0 for _ in given]
-                earliest(generations, given, outputs, ends, inputs, goal, fuel, left[0:left.count], right[0:right.count])
+            prefix[0] <- first_prefix(generations, given, outputs, ends, inputs, goal, fuel)
             if prefix[0] < 0:
                 empty: darray[i64] = []
                 return empty
             witness(generations, prefix[0], outputs[0:0], given, outputs, ends, inputs, goal, fuel, cells)
+
+        def ordered_witness(base: view[u8], producers: view[i64], boundaries: view[i64], ports: view[i64], installed: view[i64], origins: view[i64], generations: view[i64], given: view[u8], outputs: view[i64], ends: view[i64], inputs: view[i64], goal: i64, fuel: i64, cells: i64, capacity: i64, stable_order: bool, prefix: mutable view[i64]) -> darray[i64] error[PlanningError] can[Abort.Panic, Memory.Allocate]:
+            try validate(given, outputs, ends, inputs, goal, fuel)
+            try check_generations(generations, outputs)
+            raise PlanningError.InvalidWorkspace if capacity < 0 or cells < 0 or prefix.len != 1
+            raise PlanningError.InvalidGraph if installed.len != producers.len or producers.len == 0 or base.len == 0
+            if origins.len == 0:
+                raise PlanningError.InvalidGraph if outputs.len != producers.len
+                for rule, generation in generations.enumerate():
+                    raise PlanningError.InvalidGraph if generation != installed[rule]
+            else:
+                raise PlanningError.InvalidGraph if origins.len != outputs.len
+                for rule, origin in origins.enumerate():
+                    raise PlanningError.InvalidGraph if origin < 0 or origin.usize() >= installed.len or generations[rule] != installed[origin]
+            limit: i64 =
+                if stable_order:
+                    first_prefix(generations, given, outputs, ends, inputs, goal, fuel)
+                else:
+                    installed[installed.len - 1]
+            prefix[0] <- limit if stable_order else -1
+            if limit < 0:
+                empty: darray[i64] = []
+                return empty
+            # Each strict step adds at least one vertex. This bounds
+            # saturation. Allow a further row for producer ranks.
+            schedule: mutable darray[i64] =
+                rows: i64 = fuel if fuel < base.len.i64() + 2 else base.len.i64() + 2
+                raise PlanningError.ResourceLimit if rows > capacity / outputs.len.i64()
+                [0 for _ in 0..<(rows * outputs.len.i64())]
+            _ = try Precedence::restricted(base, producers, boundaries, ports, installed, limit, origins, schedule[0:schedule.count])
+            witness(generations, limit, schedule[0:schedule.count], given, outputs, ends, inputs, goal, fuel, cells)
 
         def masked(stable: bool, generations: view[i64], base: view[u8], optional: view[i64], masks: view[u8], outputs: view[i64], ends: view[i64], inputs: view[i64], goal: i64, fuel: i64, result: mutable view[i64]) -> i64 error[PlanningError] can[Abort.Panic, Memory.Allocate]:
             try validate(base, outputs, ends, inputs, goal, fuel)
@@ -187,6 +220,22 @@ module Shallow:
         # Result starts with one exclusive end per query. Each segment
         # holds graph index and prefix (-1 for plain search or failure), then a witness.
         def batch(layout: view[i64], allowed: view[u8], given: view[u8], outputs: view[i64], ends: view[i64], inputs: view[i64], generations: view[i64], requests: view[i64], override_depth: i64, cells: i64, result: mutable view[i64]) -> i64 error[PlanningError] can[Abort.Panic, Memory.Allocate]:
+            ordered_batch(layout[0:0], given[0:0], outputs[0:0], ends[0:0], inputs[0:0], generations[0:0], inputs[0:0], layout, allowed, given, outputs, ends, inputs, generations, requests, override_depth, cells, result)
+
+        # Optional rows of cumulative base vertices, rules, ports,
+        # projection entries and the schedule capacity (-1 for fixed order).
+        def ordered_batch(orders: view[i64], base: view[u8], producers: view[i64], boundaries: view[i64], dependencies: view[i64], installed: view[i64], origins: view[i64], layout: view[i64], allowed: view[u8], given: view[u8], outputs: view[i64], ends: view[i64], inputs: view[i64], generations: view[i64], requests: view[i64], override_depth: i64, cells: i64, result: mutable view[i64]) -> i64 error[PlanningError] can[Abort.Panic, Memory.Allocate]:
+            if orders.len != 0:
+                raise PlanningError.InvalidGraph if orders.len % 5 != 0 or orders.len / 5 != layout.len / 4
+                raise PlanningError.InvalidGraph if boundaries.len != producers.len or installed.len != producers.len
+                for row in 0..<orders.len / 5:
+                    start: usize = row * 5
+                    raise PlanningError.InvalidGraph if orders[start + 4] < -1
+                    for column in 0..<4:
+                        index: usize = start + column
+                        raise PlanningError.InvalidGraph if orders[index] < (orders[index - 5] if row > 0 else 0)
+                raise PlanningError.InvalidGraph if orders[orders.len - 5].usize() != base.len or orders[orders.len - 4].usize() != producers.len
+                raise PlanningError.InvalidGraph if orders[orders.len - 3].usize() != dependencies.len or orders[orders.len - 2].usize() != origins.len
             raise PlanningError.InvalidGraph if allowed.len != given.len or override_depth < -1
             raise PlanningError.InvalidGraph if layout.len % 4 != 0 or requests.len % 4 != 0
             raise PlanningError.InvalidGraph if outputs.len != ends.len or outputs.len != generations.len
@@ -219,7 +268,16 @@ module Shallow:
                         raise PlanningError.InvalidGraph if goal < 0 or goal >= layout[graph] - vertices or allowed[vertices + goal] == 0
                         rules: i64 = layout[graph - 3] if graph > 0 else 0
                         ports: i64 = layout[graph - 2] if graph > 0 else 0
-                        if requests[query * 4 + 3] == 0:
+                        order: i64 = graph / 4 * 5
+                        if orders.len != 0 and orders[order + 4] >= 0:
+                            strategy: i64 = requests[query * 4 + 3]
+                            raise PlanningError.InvalidGraph if strategy < 0 or strategy > 1
+                            first_vertex: i64 = orders[order - 5] if order > 0 else 0
+                            first_rule: i64 = orders[order - 4] if order > 0 else 0
+                            first_port: i64 = orders[order - 3] if order > 0 else 0
+                            first_origin: i64 = orders[order - 2] if order > 0 else 0
+                            try ordered_witness(base[first_vertex:orders[order]], producers[first_rule:orders[order + 1]], boundaries[first_rule:orders[order + 1]], dependencies[first_port:orders[order + 2]], installed[first_rule:orders[order + 1]], origins[first_origin:orders[order + 3]], generations[rules:layout[graph + 1]], given[vertices:layout[graph]], outputs[rules:layout[graph + 1]], ends[rules:layout[graph + 1]], inputs[ports:layout[graph + 2]], goal, fuel, cells, orders[order + 4], strategy == 1, result[written + 1:written + 2])
+                        elif requests[query * 4 + 3] == 0:
                             try plan(outputs[0:0], given[vertices:layout[graph]], outputs[rules:layout[graph + 1]], ends[rules:layout[graph + 1]], inputs[ports:layout[graph + 2]], goal, fuel, cells)
                         elif requests[query * 4 + 3] == 1:
                             try stable(generations[rules:layout[graph + 1]], given[vertices:layout[graph]], outputs[rules:layout[graph + 1]], ends[rules:layout[graph + 1]], inputs[ports:layout[graph + 2]], goal, fuel, cells, result[written + 1:written + 2])
