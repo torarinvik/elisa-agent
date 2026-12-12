@@ -312,6 +312,45 @@ def test_sole_source_probe_does_not_drop_a_nested_body_on_miss() -> None:
         assert plan(modules, root, goal, 3) == winner
 
 
+def test_map_search_decodes_only_the_winner(monkeypatch: pytest.MonkeyPatch) -> None:
+    from nca.planner import specialize
+
+    modules: list[Module] = [
+        Declaration(Manifest("project", "1", Contract(("box[?x]",), "?x"))),
+        Declaration(Manifest("convert", "1", Contract(("?x",), "pair[?x,?x]"))),
+    ]
+    root = ("seq[a]", "box[seq[b]]")
+    goal = "seq[pair[b,b]]"
+    expected = _shallow(ProducerIndex(modules), len(modules), root, goal, 3)
+    assert expected is not None
+
+    def reject(*args: object) -> None:
+        pytest.fail("packed search must not unpack a catalog of instances")
+
+    monkeypatch.setattr(specialize, "Instance", reject)
+    assert plan(modules, root, goal, 3) == expected
+
+
+def test_map_witness_validates_scopes_and_resource_bounds() -> None:
+    kernel = native.load("planning")
+    assert kernel is not None
+    for source, goal, cells, error in [
+        ([0], [2, 1], 128, 1), ([2], [2, 1], 128, 1),
+        ([2, 0], [2, 1, 0], 128, 1), ([2, 0], [2, 1], 0, 4),
+        ([2, 0], [2, 1], -1, 2),
+    ]:
+        with pytest.raises(kernel.PlanningError) as failure:
+            kernel.map_witness([0, 0, 1], [1, 0, 2, -1, -1], [2, 5], [2, 0],
+                               goal, source, 3, cells, *(array("q", [0]) * 64 for _ in range(2)))
+        assert failure.value.code == error
+
+    # A repeated supplied input requires the position-aware graph.
+    with pytest.raises(kernel.PlanningError) as repeated:
+        kernel.map_witness([0, 0, 1], [1, 0, 0, 2, -1, -1], [3, 6], [2, 0],
+                           [2, 1], [2, 0], 3, 128, *(array("q", [0]) * 64 for _ in range(2)))
+    assert repeated.value.code == 5
+
+
 def test_coverage_batch_matches_independent_nested_searches() -> None:
     from nca.planner.specialize import CoverageBatch
 

@@ -618,6 +618,17 @@ probe. [firstSome_sole_source](lean/NCA/Planning/MinCost.lean) proves
 order independence assuming enumeration, sound exclusion and agreement
 on the successful candidate. It does not verify the pattern enumerator.
 
+For unpositioned shallow queries, [Specialize::map_witness](src/nca/native/map_witness.elisa.inc)
+expands the goal and admitted sources, assigns dense type indices and
+builds a graph with one singleton scope per source. The final synthetic
+rule links each destination to its element. Root maps follow ordinary
+rules, in source order. Repeated supplied arguments require the
+position-aware graph. Witness nodes use expansion record offsets for
+applications and negative pool offsets (−1 − offset) for givens and
+maps, distinguished by arity. The Python adapter decodes the selected
+bindings, map elements and givens. Pool and records must remain live
+until decoding finishes.
+
 [`CoverageBatch`](src/nca/planner/specialize.py) packs independent
 (givens, alternative goals, fuel) requests for input-determined
 contracts without callable slots. Its read-only result contains pairs
@@ -1080,6 +1091,9 @@ goals, including a miss. This installed control met the allowance.
 It excludes installation, request packing and Python tree decoding.
 `planning:nested_sources --kernel planning --entry coverage --batches 256`
 checks individual packed reachability queries and exceeded the allowance.
+For the public API, `planning:changing_sources --kernel planning --entry forward --entry map_witness --samples 3 --batches 1024`
+rotates element types and includes input construction, installation,
+search, tree decoding and comparison. This control exceeds the allowance.
 `planning:nested_batch --kernel planning --entry coverage_batch --batches 16`
 checks the same 256 queries grouped by 16, including result comparison.
 For a sustained check use `--samples 3 --batches 1024 --max-growth-bytes 8388608`.

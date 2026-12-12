@@ -6,12 +6,15 @@ import sys
 from array import array
 from collections.abc import Sequence
 from dataclasses import dataclass
+from itertools import islice
 from types import ModuleType
 
 from nca.abi import (
     App, Binding, Contract, Module, Term, TypeId, Var, canonical_type, elem_type, parse_type, seq_type,
     type_variables,
 )
+
+from nca.planner.terms import Apply, Given, Map, Plan
 
 DEFAULT_SPECIALIZATION_BYTES = 64 * 1024 * 1024
 
@@ -195,7 +198,7 @@ def specialize(kernel: ModuleType, modules: Sequence[Module],
     arities = array("q", (arity for _, arity in catalog))
     charges = array("d", (m.manifest.cost for m in modules)) if join else array("d")
     maximum = budget // 16
-    capacity = min(maximum, max(64, 4 * (len(program.tokens) + len(seeds))))
+    capacity = min(maximum, max(128 if forward else 64, 4 * (len(program.tokens) + len(seeds))))
     while True:
         pool = array("q", [0]) * capacity
         records = array("q", [0]) * capacity
@@ -277,6 +280,65 @@ def specialize(kernel: ModuleType, modules: Sequence[Module],
         contract = Contract(arguments, output, slots, original.relevant) if binding else original
         grouped[index].append(Instance(module, contract, index + 1, binding))
     return [item for group in grouped for item in group]
+
+
+def map_witness(kernel: ModuleType, modules: Sequence[Module], available: Sequence[TypeId],
+                goal: TypeId, first: FirstMap, cells: int) -> Plan | None:
+    """Search a certified root-source list. Decode only the selected tree."""
+    program = _Program()
+    for module in modules:
+        program.register(_types(module.manifest.contract))
+    program.register((seq_type("?element"), "?element"))
+    root, target, sources = array("q"), array("q"), array("q")
+    for name in available:
+        program.encode(root, parse_type(name), {})
+    program.encode(target, parse_type(goal), {})
+    for name in first.priority_sources or (first.source,):
+        program.encode(sources, parse_type(name), {})
+    depth = first.depth + int(first.priority_sources is not None)
+    catalog = tuple(program.constructors)
+    arities = array("q", (arity for _, arity in catalog))
+    limit = DEFAULT_SPECIALIZATION_BYTES // 16
+    capacity = min(limit, max(128, 4 * (len(program.tokens) + len(target) + len(sources))))
+    while True:
+        pool = array("q", [0]) * capacity
+        records = array("q", [0]) * capacity
+        try:
+            witness = kernel.map_witness(arities, program.tokens, program.ends, root, target,
+                                         sources, depth, cells, pool, records)
+        except kernel.PlanningError as error:
+            if error.code != 4:
+                raise
+            if capacity == limit:
+                raise MemoryError("map search exceeds workspace") from error
+            capacity = min(limit, 2 * capacity)
+        else:
+            break
+
+    built: list[Plan] = []
+    stream = iter(witness)
+    for origin in stream:
+        size = next(stream)
+        if size < 0:
+            return built[next(stream)]
+        args = tuple(map(built.__getitem__, islice(stream, size)))
+        if origin < 0:
+            offset = -1 - origin
+            if size:
+                element = _decode(catalog, pool, offset + 2, pool[offset])
+                built.append(Map(element, args[0], args[1]))
+            else:
+                built.append(Given(_decode(catalog, pool, offset + 1, pool[offset])))
+        else:
+            rule = records[origin]
+            names = program.names[rule]
+            spans = iter(records[origin + 2:origin + 2 + 2 * len(names)])
+            binding = tuple(sorted((name, _decode(catalog, pool, next(spans), next(spans)))
+                                   for name in names))
+            built.append(Apply(modules[rule], args, binding=binding))
+    if built:
+        raise RuntimeError("missing map witness root")
+    return None
 
 
 class CoverageBatch:

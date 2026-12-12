@@ -28,13 +28,15 @@ import warnings
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from functools import lru_cache
+from types import ModuleType
 from typing import Sequence, Union
 
 from nca import native
 from nca.abi import (App, Binding, Contract, Module, ScopedName, Term, TypeId, Var, VarName, elem_type, format_type,
                      parse_type, resolve, seq_type, type_variables, unify)
 from nca.index import ProducerIndex, rename_apart
-from nca.planner.ground import GroundPlanner, UnsupportedContract
+from nca.planner.ground import DEFAULT_FRONTIER_BYTES, GroundPlanner, UnsupportedContract, supported
+from nca.planner.specialize import DEFAULT_SPECIALIZATION_BYTES, FirstMap, map_witness, specialize as _specialize
 from nca.planner.terms import (
     assignments as assignments,
     Given as Given,
@@ -475,14 +477,41 @@ def _shallow(index: ProducerIndex, limit: int, available: Sequence[TypeId], goal
     return None
 
 
-def _installed(modules: Sequence[Module], available: Sequence[TypeId], goal: TypeId,
-               fuel: int, required: frozenset[int], *, probe: bool = False) -> GroundPlanner:
-    if native.load("planning") is None:
+def _request_kernel(available: Sequence[TypeId], goal: TypeId) -> ModuleType:
+    kernel = native.load("planning")
+    if kernel is None:
         raise UnsupportedContract("missing planning extension")
     if any(type_variables(parse_type(t)) for t in (*available, goal)):
         raise UnsupportedContract("open request types")
-    return GroundPlanner(modules, available, goals=(goal,), required=required,
-                         specialization_fuel=fuel, _probe=probe)
+    return kernel
+
+
+def _native_shallow(modules: Sequence[Module], available: Sequence[TypeId], goal: TypeId,
+                    fuel: int, required: frozenset[int]) -> Plan | None:
+    kernel = _request_kernel(available, goal)
+    prepared = None
+    if (not required and any(m.manifest.contract.variables for m in modules)
+            and supported(modules, False, available, (goal,))):
+        prepared = _specialize(kernel, modules, available, (goal,), fuel, DEFAULT_SPECIALIZATION_BYTES)
+        if isinstance(prepared, FirstMap):
+            try:
+                route = map_witness(kernel, modules, available, goal, prepared,
+                                    DEFAULT_FRONTIER_BYTES // 8)
+            except kernel.PlanningError as error:
+                if error.code != 5:  # Repeated arguments need position expansion.
+                    raise
+            else:
+                if route is None and prepared.depth < fuel:
+                    raise UnsupportedContract(f"map source needs additional scopes beyond depth {prepared.depth}")
+                return route
+    planner = GroundPlanner(modules, available, goals=(goal,), required=required,
+                            specialization_fuel=fuel, _probe=True, _prepared=prepared)
+    depth = planner._depth_limit if planner._depth_limit is not None else fuel
+    route = planner.shallow(goal, fuel=depth)
+    complete = depth - int(planner._priority_probe)
+    if route is None and complete < fuel:
+        raise UnsupportedContract(f"map source needs additional scopes beyond depth {complete}")
+    return route
 
 
 def plan(
@@ -503,14 +532,7 @@ def plan(
         return None
     if os.getenv("NCA_NATIVE") != "0":
         try:
-            planner = _installed(modules, available, goal, fuel, required, probe=True)
-            depth = planner._depth_limit if planner._depth_limit is not None else fuel
-            route = planner.shallow(goal, fuel=depth)
-            # A shallower success is final. A miss must keep the full request.
-            if route is None and (depth < fuel or planner._priority_probe):
-                complete = depth - int(planner._priority_probe)
-                raise UnsupportedContract(f"map source needs additional scopes beyond depth {complete}")
-            return route
+            return _native_shallow(modules, available, goal, fuel, required)
         except (UnsupportedContract, MemoryError) as error:
             warnings.warn(f"plan is using Python search ({error}). "
                           "Use GroundPlanner.shallow for native-only search.",
@@ -584,7 +606,9 @@ def plan_stable_indexed(
         return None
     if os.getenv("NCA_NATIVE") != "0":
         try:
-            planner = _installed(index.modules, available, goal, fuel, required)
+            _request_kernel(available, goal)
+            planner = GroundPlanner(index.modules, available, goals=(goal,), required=required,
+                                    specialization_fuel=fuel)
             selected = planner.stable(goal, fuel=fuel)
         except (UnsupportedContract, MemoryError) as error:
             warnings.warn(f"plan_stable is using Python search ({error}). "

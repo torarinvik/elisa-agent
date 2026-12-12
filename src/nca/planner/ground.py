@@ -79,7 +79,8 @@ class GroundPlanner:
                  max_expansion_bytes: int = DEFAULT_EXPANSION_BYTES,
                  specialization_fuel: int | None = None,
                  max_specialization_bytes: int = DEFAULT_SPECIALIZATION_BYTES,
-                 _probe: bool = False) -> None:
+                 _probe: bool = False,
+                 _prepared: list[Instance] | JoinedGraph | FirstMap | None = None) -> None:
         if not supported(modules, expected, available, goals):
             raise UnsupportedContract(
                 "expected ground, output-determined or finite single-scope contracts "
@@ -111,8 +112,8 @@ class GroundPlanner:
             if any(type_variables(parse_type(t)) for t in (*root, *goals)):
                 raise ValueError("expected ground goals and inputs")
             self._depth_limit = specialization_fuel
-            instances = specialize(kernel, modules, root, goals, specialization_fuel,
-                                   max_specialization_bytes)
+            instances = _prepared if _prepared is not None else specialize(
+                kernel, modules, root, goals, specialization_fuel, max_specialization_bytes)
             if isinstance(instances, FirstMap):
                 self._depth_limit = instances.depth
                 if instances.depth < specialization_fuel and not _probe:
