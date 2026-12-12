@@ -1,9 +1,9 @@
-"""Check the sustained CPU budget of a trusted synchronous episode workload.
+"""Check the sustained CPU budget of a trusted synchronous native workload.
 
 A provider named module:factory configures the session once. Its returned
 callable must do all recurring preparation, execution and result handling and
-return the number of steps processed. Each invocation must call Session.run
-or Stream.run exactly once. This gate covers CPU-only native episodes.
+return the number of steps processed. Each invocation must call the selected
+native entry point exactly once. This gate covers CPU-only workloads.
 """
 
 from __future__ import annotations
@@ -42,10 +42,11 @@ uint64_t episode_calls(void) { return calls; }
 """
 
 
-def instrument(source: str) -> str:
-    marker = "int32_t native_status = elisa_pymodule_episodes_run("
+def instrument(source: str, kernel: str) -> str:
+    entry = {"episodes": "run", "planning": "solve"}[kernel]
+    marker = f"int32_t native_status = elisa_pymodule_{kernel}_{entry}("
     if source.count(marker) != 1:
-        raise RuntimeError("cannot identify one episode invocation in the generated binding")
+        raise RuntimeError("cannot identify one native invocation in the generated binding")
     start = source.index(marker)
     end = source.index(";", start) + 1
     return (source[:start]
@@ -54,17 +55,20 @@ def instrument(source: str) -> str:
                 "#include <Python.h>", "#include <Python.h>\n" + CLOCK, 1)
 
 
-def build(directory: Path) -> Path:
+def build(directory: Path, kernel: str) -> Path:
     """Use the ordinary emitter with a timed wrapper in an isolated directory."""
     compiler = os.environ["ELISA_STAGE1"]
     runtime = os.environ["ELISA_RUNTIME_OBJ"]
-    source = Path(native.__file__).with_name("episodes.elisa")
-    obj, wrapper = directory / "episodes.o", directory / "module.c"
+    source = Path(native.__file__).with_name(kernel + ".elisa")
+    obj, wrapper = directory / (kernel + ".o"), directory / "module.c"
+    # pymodule-so defaults to optimized PIC. Plain object emission defaults
+    # to O0, which inflates the native denominator and hides boundary costs.
+    environment = dict(os.environ, ELISA_STAGE1_PIC="1")
     for mode, target in [("obj", obj), ("pymodule-c", wrapper)]:
-        subprocess.run([compiler, "-Wnever-leak=strict", "-fstrict-fp", "-emit", mode,
-                        "-o", target, source], check=True, timeout=25)
-    wrapper.write_text(instrument(wrapper.read_text()))
-    library = directory / ("episodes" + sysconfig.get_config_var("EXT_SUFFIX"))
+        subprocess.run([compiler, "-O2", "-Wnever-leak=strict", "-fstrict-fp", "-emit", mode,
+                        "-o", target, source], env=environment, check=True, timeout=25)
+    wrapper.write_text(instrument(wrapper.read_text(), kernel))
+    library = directory / (kernel + sysconfig.get_config_var("EXT_SUFFIX"))
     flags = ["-bundle", "-undefined", "dynamic_lookup"] if sys.platform == "darwin" else ["-shared"]
     subprocess.run(["cc", "-O2", "-fPIC", *flags, "-I", sysconfig.get_path("include"),
                     wrapper, obj, runtime, "-ldl", "-lm", "-o", library], check=True, timeout=20)
@@ -96,6 +100,7 @@ def measure(run: Callable[[], int], clock: Any, batches: int) -> dict[str, int |
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("provider", help="installed module:factory")
+    parser.add_argument("--kernel", choices=("episodes", "planning"), default="episodes")
     parser.add_argument("--batches", type=int, default=32)
     parser.add_argument("--samples", type=int, default=5)
     args = parser.parse_args()
@@ -105,9 +110,9 @@ def main() -> int:
         parser.error("native execution is disabled")
     os.environ["NCA_NATIVE"] = "required"
     with tempfile.TemporaryDirectory() as work:
-        library = build(Path(work))
+        library = build(Path(work), args.kernel)
         native.__path__.insert(0, work)
-        extension = native.load("episodes")
+        extension = native.load(args.kernel)
         if extension is None or Path(extension.__file__ or "").resolve() != library.resolve():
             raise RuntimeError("workload is not using the instrumented module")
         clock = ctypes.CDLL(str(library))
@@ -123,7 +128,7 @@ def main() -> int:
         tracemalloc.stop()
         rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
         compliant = all(sample["outside_percent"] <= 1.0 for sample in samples)
-        print(json.dumps(dict(provider=args.provider, samples=samples, python_peak_bytes=peak,
+        print(json.dumps(dict(provider=args.provider, kernel=args.kernel, samples=samples, python_peak_bytes=peak,
                               process_peak_bytes=rss if sys.platform == "darwin" else rss * 1024,
                               within_budget=compliant), indent=2))
         return 0 if compliant else 1

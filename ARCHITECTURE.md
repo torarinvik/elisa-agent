@@ -369,16 +369,21 @@ The proof in §13.10 covers the natural-cost recurrence for applications,
 givens and maps. Slot costs, floating-point behavior, table packing and
 reconstruction are tested separately.
 
-### Measuring episode CPU time
+## Measuring native CPU time
 
 Run `python benchmarks/episode_cpu.py module:factory` with the compiler and
 runtime environment above and a trusted installed workload. The factory
 performs one-time setup and returns a callable that prepares the batch,
-invokes the session or stream once, checks the results and returns the step count.
+calls the chosen kernel once, checks the results and returns the step count.
 Keep recurring preparation inside the callable. Use separate providers for
 different input representations. The gate forces required mode and builds
 an isolated binding with a process CPU clock around the emitted Elisa call.
-It checks the crossing count and fails if **any** sample spends more than
+The object uses O2 and position-independent code to match the extension
+defaults. For search, run
+`python benchmarks/episode_cpu.py planning:batched --kernel planning`.
+Use `planning:single` to include repeated registration and Python tree
+construction. This path currently exceeds the CPU budget.
+The gate checks the crossing count and fails if **any** sample spends more than
 1% outside the call. This conservative residual includes Python, binding
 conversions and instrumentation. Use a dedicated process with synchronous
 CPU-only experts. Native callbacks to Python, GPU work, unrelated worker

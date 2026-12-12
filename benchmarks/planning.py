@@ -1,0 +1,79 @@
+"""Depth-bounded search over a cyclic library with joins and callable slots."""
+
+from __future__ import annotations
+
+from array import array
+from collections.abc import Callable
+from dataclasses import dataclass
+
+from nca.abi import Calls, Contract, Manifest, Module, Slot
+from nca.optimize import GroundPlanner, _reference_min
+
+
+@dataclass
+class Declaration:
+    manifest: Manifest
+
+    def invoke(self) -> None:
+        raise AssertionError("search must never invoke a module")
+
+
+def library() -> list[Module]:
+    modules: list[Module] = []
+
+    def add(inputs: tuple[str, ...], output: str, cost: float, slots: tuple[Slot, ...] = (),
+            calls: tuple[Calls, ...] = ()) -> None:
+        modules.append(Declaration(Manifest(f"m{len(modules)}", "1", Contract(inputs, output, slots),
+                                            cost, calls)))
+
+    for i in range(32):
+        add((f"t{i}",), f"t{(i+1)%32}", 1.)
+        add((f"t{i}", f"t{(i+1)%32}"), f"t{(i+5)%32}", .5)
+        add((f"t{i}",), f"t{(i+4)%32}", 2., (((f"t{i%4}",), f"t{i%4+1}"),), (Calls(0., .125),))
+    return modules
+
+
+def batched() -> Callable[[], int]:
+    """Check all 32 target costs on every pass. Verify plan identities at setup."""
+    modules = library()
+    lengths = array("q", range(1, 33))
+    plans = GroundPlanner(modules, ("t0",)).solve(lengths, fuel=12)
+    expected = array("d")
+    for index, length in enumerate(lengths):
+        reference = _reference_min(modules, ("t0",), "t24", length, 12)
+        if reference is None or plans.result(index, "t24") != reference:
+            raise RuntimeError("planning disagrees with the independent search")
+        expected.append(reference[1])
+
+    def run() -> int:
+        plans.refresh(lengths)
+        if plans.costs("t24") != expected:
+            raise RuntimeError("incorrect minimum costs")
+        return len(lengths)
+
+    return run
+
+
+def single() -> Callable[[], int]:
+    """Include declaration packing and Python plan construction on every request."""
+    from itertools import cycle
+
+    from nca.optimize import plan_min
+
+    modules = library()
+    requests = []
+    for length in range(1, 33):
+        reference = _reference_min(modules, ("t0",), "t24", length, 12)
+        if reference is None:
+            raise RuntimeError("missing reference plan")
+        requests.append((length, reference[1]))
+    schedule = cycle(requests)
+
+    def run() -> int:
+        length, cost = next(schedule)
+        result = plan_min(modules, ("t0",), "t24", length, fuel=12)
+        if result is None or result[1] != cost:
+            raise RuntimeError("incorrect minimum cost")
+        return 1
+
+    return run
