@@ -60,7 +60,7 @@ module MapWitness:
             inputs: i64
             limit: i64
 
-        def offsets(witness: view[i64], limit: i64) -> darray[Row] error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
+        def offsets(witness: view[i64], widths: view[i64], limit: i64) -> darray[Row] error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
             while cursor < witness.len.i64() |cursor: mutable i64 = 0, rows: mutable darray[Row] = []| -> rows:
                 cursor <- |rows|
                     raise EpisodeError.ResourceLimit if rows.count.i64() >= limit
@@ -70,22 +70,21 @@ module MapWitness:
                         raise EpisodeError.InvalidContract if arity < 0
                         inputs: i64 =
                             start: i64 = cursor + 2
-                            if witness[cursor] == -1 or witness[cursor] == -2:
-                                size: i64 = try token_count(witness, start)
-                                start + 1 + size
+                            origin: i64 = witness[cursor]
+                            if origin == -1 or origin == -2:
+                                try GraphTape::field_end(witness, start)
+                            elif widths.len > 0:
+                                raise EpisodeError.UnsupportedWitness if origin < 0
+                                raise EpisodeError.InvalidContract if origin.usize() >= widths.len
+                                for _ in 0..<widths[origin] |position: mutable i64 = start| -> position:
+                                    position <- try GraphTape::field_end(witness, position)
                             else:
-                                raise EpisodeError.UnsupportedWitness if witness[cursor] < 0
+                                raise EpisodeError.UnsupportedWitness if origin < 0
                                 start
                         raise EpisodeError.InvalidContract if arity > witness.len.i64() - inputs
                         Row{start: cursor, inputs: inputs, limit: inputs + arity}
                     rows.push(next_row)
                     next_row.limit
-
-        def token_count(witness: view[i64], start: i64) -> i64 error[EpisodeError] can[Abort.Panic]:
-            raise EpisodeError.InvalidContract if start.usize() >= witness.len
-            size: i64 = witness[start]
-            raise EpisodeError.InvalidContract if size <= 0 or size > witness.len.i64() - start - 1
-            size
 
         def dependency_mask(witness: view[i64], rows: view[Row], root: i64) -> darray[bool] error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
             raise EpisodeError.InvalidContract if root < 0 or root.usize() >= rows.len
@@ -114,10 +113,10 @@ module MapWitness:
 
         # Remap each subtree separately. A node reachable from both sides is
         # copied into both tapes and checked in each side's own type context.
-        def split(witness: view[i64], source: view[i64], element: view[i64], limit: i64) -> Branches error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
+        def split(witness: view[i64], source: view[i64], element: view[i64], widths: view[i64], limit: i64) -> Branches error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
             raise EpisodeError.InvalidContract if source.len == 0 or element.len == 0
             raise EpisodeError.InvalidContract if not same(source[1:source.len], element)
-            rows: darray[Row] = try offsets(witness, limit)
+            rows: darray[Row] = try offsets(witness, widths, limit)
             raise EpisodeError.UnsupportedWitness if rows.count == 0
             branches: view[Row] = rows[0:rows.count - 1]
             source_node, body_node =
@@ -130,8 +129,8 @@ module MapWitness:
             raise EpisodeError.InvalidContract if any index in 0..<branches.len where not source_mask[index] and not body_mask[index]
             Branches{source: extract_rows(witness, branches, source_mask[0:source_mask.count]), body: extract_rows(witness, branches, body_mask[0:body_mask.count])}
 
-        def body(witness: view[i64], source: view[i64], element: view[i64], limit: i64) -> darray[i64] error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
-            branches: Branches = try split(witness, source, element, limit)
+        def body(witness: view[i64], source: view[i64], element: view[i64], widths: view[i64], limit: i64) -> darray[i64] error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
+            branches: Branches = try split(witness, source, element, widths, limit)
             raise EpisodeError.UnsupportedWitness if branches.source.count < 3 or branches.source[0] != -1
             raise EpisodeError.InvalidContract if branches.source[1] != 0 or branches.source[2] != branches.source.count.i64() - 3
             raise EpisodeError.InvalidContract if not same(branches.source[3:branches.source.count], source)
@@ -145,8 +144,14 @@ struct SequenceOutcome:
 extend Native:
     public:
         def prepare_sequence_map(experts: darray[PortExpert], element: PortType, source: view[i64], episode: GraphEpisode, witness: view[i64]) -> darray[i64] error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
-            body: darray[i64] = try MapWitness::body(witness, source, element.tokens[0:element.tokens.count], episode.tape_cells)
+            body: darray[i64] = try MapWitness::body(witness, source, element.tokens[0:element.tokens.count], witness[0:0], episode.tape_cells)
             try prepare_graph(experts, [element], episode, body[0:body.count])
+
+        def prepare_typed_sequence_map(contracts: GraphContracts, element: PortType, source: view[i64], episode: GraphEpisode, target: view[i64], witness: view[i64]) -> darray[i64] error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
+            body: darray[i64] =
+                widths: darray[i64] = try GraphTape::binding_widths(contracts)
+                try MapWitness::body(witness, source, element.tokens[0:element.tokens.count], widths[0:widths.count], episode.tape_cells)
+            try prepare_typed_graph(contracts, [element], episode, target, body[0:body.count])
 
         def run_sequence_map(program: view[i64], paths: view[u8], columns: view[i64], confidence: f64, payload: view[u8], scratch: mutable view[u8], output: mutable view[u8]) -> SequenceOutcome error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             raise EpisodeError.InvalidContract if program.len < 4 or program[0] != 1 or program[1] < 0 or program[2] <= 0 or program[3] <= 0
@@ -158,15 +163,23 @@ extend Native:
         def prepare_computed_map(experts: darray[PortExpert], givens: darray[PortType], element: PortType, sequence: PortType, source_capacity: i64, episode: GraphEpisode, witness: view[i64]) -> darray[i64] error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
             raise EpisodeError.InvalidContract if source_capacity <= 0
             source, body =
-                branches: MapWitness::Branches = try MapWitness::split(witness, sequence.tokens[0:sequence.tokens.count], element.tokens[0:element.tokens.count], episode.tape_cells)
-                stage: GraphEpisode = GraphEpisode{target: sequence.handle, budget: episode.budget, capacity: source_capacity, intermediate_capacity: episode.intermediate_capacity, confidence: episode.confidence, tape_cells: episode.tape_cells}
+                branches: MapWitness::Branches = try MapWitness::split(witness, sequence.tokens[0:sequence.tokens.count], element.tokens[0:element.tokens.count], witness[0:0], episode.tape_cells)
+                stage: GraphEpisode = source_episode(episode, sequence.handle, source_capacity)
                 (try prepare_graph(experts, givens, stage, branches.source[0:branches.source.count]),
                  try prepare_graph(experts, [element], episode, branches.body[0:branches.body.count]))
-            prepared: mutable darray[i64] =
-                for word in source |image: mutable darray[i64] = [source.count.i64()]| -> image:
-                    image.push(word)
-            for word in body |prepared| -> prepared:
-                prepared.push(word)
+            pack_map(source, body)
+
+        def prepare_typed_computed_map(contracts: GraphContracts, givens: darray[PortType], element: PortType, sequence: PortType, source_capacity: i64, episode: GraphEpisode, target: view[i64], witness: view[i64]) -> darray[i64] error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
+            raise EpisodeError.InvalidContract if source_capacity <= 0
+            source, body =
+                sequence_tokens: view[i64] = sequence.tokens[0:sequence.tokens.count]
+                branches: MapWitness::Branches =
+                    widths: darray[i64] = try GraphTape::binding_widths(contracts)
+                    try MapWitness::split(witness, sequence_tokens, element.tokens[0:element.tokens.count], widths[0:widths.count], episode.tape_cells)
+                stage: GraphEpisode = source_episode(episode, sequence.handle, source_capacity)
+                (try prepare_typed_graph(contracts, givens, stage, sequence_tokens, branches.source[0:branches.source.count]),
+                 try prepare_typed_graph(contracts, [element], episode, target, branches.body[0:branches.body.count]))
+            pack_map(source, body)
 
         def run_computed_map(program: view[i64], paths: view[u8], columns: view[i64], confidence: f64, payload: view[u8], ends: view[i64], scratch: mutable view[u8], sequence: mutable view[u8], output: mutable view[u8]) -> SequenceOutcome error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             raise EpisodeError.InvalidContract if program.len < 9
@@ -196,6 +209,16 @@ extend Native:
             SequenceOutcome{spent: produced.spent + mapped.spent, attempts: produced.attempts + mapped.attempts, written: mapped.written}
 
     private:
+        def source_episode(episode: GraphEpisode, target: i64, capacity: i64) -> GraphEpisode:
+            GraphEpisode{target: target, budget: episode.budget, capacity: capacity, intermediate_capacity: episode.intermediate_capacity, confidence: episode.confidence, tape_cells: episode.tape_cells}
+
+        def pack_map(source: darray[i64], body: darray[i64]) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
+            prepared: mutable darray[i64] =
+                for word in source |image: mutable darray[i64] = [source.count.i64()]| -> image:
+                    image.push(word)
+            for word in body |prepared| -> prepared:
+                prepared.push(word)
+
         def apply_sequence(program: view[i64], calls: view[GraphCall], budget: i64, cost: i64, applications: i64, ports: i64, confidence: f64, payload: view[u8], scratch: mutable view[u8], output: mutable view[u8]) -> SequenceOutcome error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             outcome, written = |scratch, output|
                 episode: GraphEpisode = GraphEpisode{target: 0, budget: budget, capacity: program[2], intermediate_capacity: program[3], confidence: confidence, tape_cells: 0}

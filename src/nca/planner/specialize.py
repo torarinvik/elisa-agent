@@ -599,6 +599,20 @@ class MapPlanner(_MapWitnessResults):
         end = expert_ends[-1] if expert_ends else 0
         return memoryview(arities).toreadonly(), memoryview(patterns)[:end].toreadonly(), expert_ends
 
+    def ground_tokens(self, kind: TypeId) -> memoryview:
+        """Encode a concrete type using only this catalog's constructors."""
+        if kind in self._handles:
+            return self.type_tokens(kind)
+        term = parse_type(kind)
+        if type_variables(term) or canonical_type(kind) != kind:
+            raise ValueError("execution requires a canonical ground type")
+        program = _Program()
+        program.constructors = {constructor: i for i, constructor in enumerate(self._catalog)}
+        program.encode(program.tokens, term, {})
+        if len(program.constructors) != len(self._catalog):
+            raise KeyError(kind)
+        return memoryview(program.tokens).toreadonly()
+
     def run(self, givens: array[int] | memoryview, requests: array[int] | memoryview) -> memoryview:
         """Execute a batch and return packed witnesses until the next run."""
         self._ready = False

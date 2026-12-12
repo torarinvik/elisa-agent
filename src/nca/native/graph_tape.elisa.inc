@@ -65,14 +65,9 @@ module GraphTape:
         def bindings_of(witness: view[i64], arities: view[i64], start: i64, count: i64) -> (bindings: darray[TermSpan], cursor: i64) error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
             # Each binding precedes the child ordinals and is length-prefixed.
             for _ in 0..<count |bindings: mutable darray[TermSpan] = [], cursor: mutable i64 = start| -> (bindings, cursor):
-                raise EpisodeError.InvalidContract if cursor.usize() >= witness.len
-                limit: i64 = |cursor|
-                    size: i64 = witness[cursor]
-                    cursor += 1
-                    raise EpisodeError.InvalidContract if size <= 0 or size > witness.len.i64() - cursor
-                    cursor + size
-                raise EpisodeError.InvalidContract if (try term_end(witness, arities, cursor, limit, false)) != limit
-                bindings.push(TermSpan{first: cursor, limit: limit})
+                limit: i64 = try field_end(witness, cursor)
+                raise EpisodeError.InvalidContract if (try term_end(witness, arities, cursor + 1, limit, false)) != limit
+                bindings.push(TermSpan{first: cursor + 1, limit: limit})
                 cursor <- limit
 
         def instance(pattern: view[i64], witness: view[i64], bindings: view[TermSpan], limit: i64) -> darray[i64] error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
@@ -114,17 +109,8 @@ module GraphTape:
             raise EpisodeError.InvalidContract if origin.usize() >= contracts.ends.count or arity < 0
             first, price, tokens =
                 arities: view[i64] = contracts.arities[0:contracts.arities.count]
-                pattern: view[i64] =
-                    first: i64 = contracts.ends[origin - 1] if origin > 0 else 0
-                    contracts.patterns[first:contracts.ends[origin]]
-                bindings, first =
-                    width: i64 =
-                        for token in pattern |count: mutable i64 = 0| -> count:
-                            if token < 0:
-                                index: i64 = -1 - token
-                                raise EpisodeError.InvalidContract if index > count
-                                count += 1 if index == count
-                    try bindings_of(witness, arities, start, width)
+                pattern: view[i64] = try rule_pattern(contracts, origin)
+                bindings, first = try bindings_of(witness, arities, start, try binding_width(pattern))
                 raise EpisodeError.InvalidContract if arity > witness.len.i64() - first
                 finish_output: i64 = try term_end(pattern, arities, 0, pattern.len.i64(), true)
                 price: i64 =
@@ -157,11 +143,8 @@ module GraphTape:
                         arity: i64 = witness[cursor + 1]
                         first: i64 = cursor + 2
                         if origin == -1:
-                            raise EpisodeError.InvalidContract if arity != 0 or first.usize() >= witness.len
-                            limit: i64 =
-                                length: i64 = witness[first]
-                                raise EpisodeError.InvalidContract if length < 1 or length > witness.len.i64() - first - 1
-                                first + 1 + length
+                            raise EpisodeError.InvalidContract if arity != 0
+                            limit: i64 = try field_end(witness, first)
                             index: i64 = try given_index(witness[first + 1:limit], givens)
                             tokens: darray[i64] =
                                 raise EpisodeError.ResourceLimit if typed and limit - first - 1 > type_cells
@@ -228,6 +211,30 @@ module GraphTape:
                     ports <- node.limit - node.first if node.limit - node.first > ports
 
     public:
+        def field_end(witness: view[i64], start: i64) -> i64 error[EpisodeError] can[Abort.Panic]:
+            raise EpisodeError.InvalidContract if start < 0 or start.usize() >= witness.len
+            size: i64 = witness[start]
+            raise EpisodeError.InvalidContract if size <= 0 or size > witness.len.i64() - start - 1
+            start + 1 + size
+
+        def rule_pattern[@catalog](contracts: GraphContracts& @catalog, index: i64) -> view[i64] @catalog error[EpisodeError] can[Abort.Panic]:
+            raise EpisodeError.InvalidContract if index < 0 or index.usize() >= contracts.ends.count
+            first: i64 = contracts.ends[index - 1] if index > 0 else 0
+            limit: i64 = contracts.ends[index]
+            raise EpisodeError.InvalidContract if first < 0 or limit <= first or limit.usize() > contracts.patterns.count
+            contracts.patterns[first:limit]
+
+        def binding_width(pattern: view[i64]) -> i64 error[EpisodeError] can[Abort.Panic]:
+            for token in pattern |count: mutable i64 = 0| -> count:
+                if token < 0:
+                    index: i64 = -1 - token
+                    raise EpisodeError.InvalidContract if index > count
+                    count += 1 if index == count
+
+        def binding_widths(contracts: GraphContracts&) -> darray[i64] error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
+            for index, _ in contracts.ends.enumerate() |widths: mutable darray[i64] = []| -> widths:
+                widths.push(try binding_width(try rule_pattern(contracts, index.i64())))
+
         def compile(witness: view[i64], givens: darray[PortType]&, experts: darray[PortExpert]&, episode: GraphEpisode) -> Tape error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
             try check_givens(givens, episode)
             for expert in experts:

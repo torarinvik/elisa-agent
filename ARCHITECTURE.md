@@ -295,8 +295,8 @@ export fn nca_step_v2(storage: view[u8], starts: view[i64], stops: view[i64], pr
 ```
 
 [`GraphSession.prepare_sequence_map`](src/nca/episodes.py) accepts a root
-`Map` witness whose source is the supplied sequence and whose body is a
-ground graph. Elisa removes the source record and checks the body against
+`Map` witness whose source is the supplied sequence and whose body is an
+ordinary graph. Elisa removes the source record and checks the body against
 the singleton element context before compiling its tape. Each element
 starts with fresh execution state. Prior answers from other elements are
 unavailable. The whole map must fit the budget before dispatch. A rejected
@@ -320,6 +320,15 @@ confidence threshold is applied separately to the source and each
 element's body. As with other native episodes, a batch error discards
 scratch results and cannot undo external effects. Nested `Map`
 witnesses still require a more general executor.
+
+Both map entry points support ground instances of polymorphic expert
+contracts. The splitter reads the number of binding fields from the
+registered patterns. It copies those fields intact and remaps child
+ordinals. The graph tape compiler checks each resulting branch with
+its own input context before execution. The same runtime and byte
+framing serve both ground and polymorphic tapes.
+[`remap_preserves_witness_fields`](lean/NCA/Execution/Episode.lean)
+gives the row-level preservation property once the boundary is known.
 
 [Standalone integration test](tests/native/standalone.elisa) shows the Elisa
 entry point. To exercise it and the Python binding, set `ELISA_STAGE1` to an
@@ -1271,6 +1280,10 @@ alongside `NCA_BENCH_PORT_EXPERT` for the body. Five 1,024-group samples
 met both allowances, with 0.508–0.556% CPU outside Elisa and about
 2.56 MB of steady process peak growth. Planning and installation are
 setup for this control.
+`planning:polymorphic_sequence_execution --kernel episodes --entry run_computed_map`
+uses the same control with polymorphic source and body contracts. Five
+1,024-group samples used 0.559–0.591% CPU outside Elisa and passed the
+growth allowance.
 `planning:nested_batch --kernel planning --entry coverage_batch --batches 16`
 checks the same 256 queries grouped by 16, including result comparison.
 For a sustained check use `--samples 3 --batches 1024 --max-growth-bytes 8388608`.

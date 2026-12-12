@@ -667,6 +667,12 @@ with the concatenation of all blocks (`NCA.Episode.instanceMatches_iff`).
 The comparison law assumes that each block came from the declared
 pattern and a well-formed ground substitution.
 
+For a witness row with a header H followed by child ordinals C, a
+renumbering f rewrites the row to H concatenated with f applied to C.
+Taking the first |H| words recovers H, and dropping |H| words recovers
+exactly the renumbered children (`NCA.Episode.remap_preserves_witness_fields`).
+The boundary calculation and scope checks are separate obligations.
+
 ## 20.25 Minimum-price chains and partial execution
 
 Consider a finite ordered library of one-input experts with strictly positive

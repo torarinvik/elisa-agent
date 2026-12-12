@@ -639,6 +639,60 @@ def sequence_source_library(port_library: Path) -> Path:
 
 
 @pytest.mark.skipif(os.getenv("NCA_NATIVE") == "0", reason="native execution disabled")
+@pytest.mark.parametrize("computed", [False, True])
+def test_polymorphic_map_preserves_nested_bindings(
+        sequence_source_library: Path, port_library: Path, computed: bool,
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    element, output = "pair[a,a]", "marked[pair[a,a]]"
+    given = f"box[{element}]" if computed else f"seq[{element}]"
+    goal = f"seq[{output}]"
+    session = GraphSession([
+        (Declaration("collect", "box[?item]", "seq[?item]"), PortExpert(sequence_source_library, cost=3)),
+        (Declaration("mark", "?item", "marked[?item]"), PortExpert(port_library, cost=2)),
+    ], [given], [goal])
+    planner = session.planner
+    planner.run(array("q", [planner.type_handle(given)]),
+                array("q", [1, planner.type_handle(goal), 3]))
+    assert planner.result(0) is not None
+
+    def reject(index: int) -> Never:
+        raise AssertionError(f"decoded map witness {index} in Python")
+
+    monkeypatch.setattr(planner, "result", reject)
+    if computed:
+        program = session.prepare_computed_map(
+            0, input_element=element, output_element=output, element_capacity=1, budget=7,
+            confidence=1., scratch=bytearray(2), sequence=bytearray(26), storage=bytearray(26))
+        result = program.run(Packed(b"AC", array("q", [2])))
+        assert (result.spent, result.attempts) == (7, 3)
+    else:
+        mapped = session.prepare_sequence_map(
+            0, input_element=element, output_element=output, element_capacity=1, budget=4,
+            confidence=1., scratch=bytearray(1), storage=bytearray(26))
+        result = mapped.run(framed_sequence(b"A", b"C"))
+        assert (result.spent, result.attempts) == (4, 2)
+    assert result.value() == framed_sequence(b"@", b"B")
+
+
+@pytest.mark.skipif(os.getenv("NCA_NATIVE") == "0", reason="native execution disabled")
+@pytest.mark.parametrize("binding", [[2], [1, 2], [2, 0, 0]])
+def test_polymorphic_map_rejects_forged_binding(binding: list[int]) -> None:
+    kernel = native.load("episodes")
+    assert kernel is not None
+    contracts = dict(arities=[0, 1, 0, 1], patterns=[1, -1, -1], ends=[3], costs=[1])
+    element = dict(handle=0, tokens=[0])
+    episode = dict(target=0, capacity=1, intermediate_capacity=1, budget=2,
+                   confidence=1., tape_cells=32)
+    # The body applies box[?item] to the element, then the map lifts it.
+    witness = array("q", [-1, 0, 1, 0, 0, 1, *binding, 0,
+                          -1, 0, 2, 3, 0, -2, 2, 1, 0, 1, 2])
+    with pytest.raises(kernel.EpisodeError) as rejected:
+        kernel.prepare_typed_sequence_map(contracts, element, array("q", [3, 0]),
+                                          episode, array("q", [1, 0]), witness)
+    assert rejected.value.code == 1
+
+
+@pytest.mark.skipif(os.getenv("NCA_NATIVE") == "0", reason="native execution disabled")
 def test_computed_map_charges_source_before_reserving_body_budget(
         sequence_source_library: Path, port_library: Path,
         monkeypatch: pytest.MonkeyPatch) -> None:

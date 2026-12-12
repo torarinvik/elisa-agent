@@ -109,6 +109,14 @@ theorem instanceMatches_iff {Token : Type}
     · rintro rfl
       simp
 
+/-- Reindexing child ordinals leaves the whole type header of a row intact,
+including any variable-width binding fields preceding the children. -/
+theorem remap_preserves_witness_fields {Word : Type}
+    (header children : List Word) (remap : Word → Word) :
+    (header ++ children.map remap).take header.length = header ∧
+    (header ++ children.map remap).drop header.length = children.map remap := by
+  simp
+
 /-- A partial traversal of a fully affordable path pays exactly for the
 invoked prefix. The unused suffix cannot affect this bill. -/
 theorem prefix_spending (budget : Nat) (s : Ledger) (events suffix : List Event)

@@ -336,8 +336,10 @@ class GraphSession:
         self._prepare_typed = getattr(kernel, "prepare_typed_graph", None)
         self._run_prepared = getattr(kernel, "run_prepared_graph", None)
         self._prepare_map = getattr(kernel, "prepare_sequence_map", None)
+        self._prepare_typed_map = getattr(kernel, "prepare_typed_sequence_map", None)
         self._run_map = getattr(kernel, "run_sequence_map", None)
         self._prepare_computed = getattr(kernel, "prepare_computed_map", None)
+        self._prepare_typed_computed = getattr(kernel, "prepare_typed_computed_map", None)
         self._run_computed = getattr(kernel, "run_computed_map", None)
         encoded_paths = bytearray()
         columns = array("q")
@@ -356,6 +358,12 @@ class GraphSession:
     def planner(self) -> MapPlanner:
         """Plan using the same ordered registration catalog as execution."""
         return self._planner
+
+    def _map_type(self, kind: TypeId) -> dict[str, object]:
+        if self._contracts is None:
+            return dict(handle=self._planner.type_handle(kind), tokens=self._planner.type_tokens(kind))
+        # The typed tape compares tokens. Its singleton context has one handle.
+        return dict(handle=0, tokens=self._planner.ground_tokens(kind))
 
     def prepare(self, row: int, *, steps: int, output_type: TypeId, capacity: int,
                 budget: int, confidence: float, scratch: bytearray,
@@ -395,10 +403,8 @@ class GraphSession:
                              scratch: bytearray, storage: bytearray,
                              intermediate_capacity: int | None = None,
                              tape_cells: int = 1 << 20) -> PreparedSequenceMap:
-        """Prepare a ground map over one supplied sequence of typed values."""
-        if self._contracts is not None:
-            raise ValueError("sequence map execution requires ground expert contracts")
-        if self._prepare_map is None or self._run_map is None:
+        """Prepare a map over one supplied sequence of typed values."""
+        if self._run_map is None:
             raise RuntimeError("Sequence map execution requires an updated episodes extension")
         source = seq_type(input_element)
         if self._input_types != (source,):
@@ -406,13 +412,23 @@ class GraphSession:
         if element_capacity <= 0:
             raise ValueError("expected a positive element capacity")
         intermediate = element_capacity if intermediate_capacity is None else intermediate_capacity
-        element = dict(handle=self._planner.type_handle(input_element),
-                       tokens=self._planner.type_tokens(input_element))
-        episode = dict(target=self._planner.type_handle(output_element), budget=budget,
+        element = self._map_type(input_element)
+        target = self._planner.type_handle(output_element) if self._contracts is None else 0
+        episode = dict(target=target, budget=budget,
                        confidence=confidence, capacity=element_capacity,
                        intermediate_capacity=intermediate, tape_cells=tape_cells)
-        program = array("q", self._prepare_map(self._experts, element, self._planner.type_tokens(source),
-                                               episode, self._planner.witness(row)))
+        source_tokens = self._planner.type_tokens(source)
+        witness = self._planner.witness(row)
+        if self._contracts is None:
+            if self._prepare_map is None:
+                raise RuntimeError("Sequence map execution requires an updated episodes extension")
+            words = self._prepare_map(self._experts, element, source_tokens, episode, witness)
+        else:
+            if self._prepare_typed_map is None:
+                raise RuntimeError("Polymorphic map execution requires an updated episodes extension")
+            words = self._prepare_typed_map(self._contracts, element, source_tokens, episode,
+                                            self._planner.ground_tokens(output_element), witness)
+        program = array("q", words)
         return PreparedSequenceMap(self._run_map, memoryview(program).toreadonly(),
                                    self._paths, self._call_columns, confidence, scratch, storage)
 
@@ -427,23 +443,31 @@ class GraphSession:
         uses the remaining budget after source execution and sees only its
         current element. Scratch is reused between both stages.
         """
-        if self._contracts is not None:
-            raise ValueError("computed map execution requires ground expert contracts")
-        if self._prepare_computed is None or self._run_computed is None:
+        if self._run_computed is None:
             raise RuntimeError("Computed map execution requires an updated episodes extension")
         if element_capacity <= 0 or len(sequence) < 8:
             raise ValueError("expected a positive element capacity and room for a sequence header")
         intermediate = element_capacity if intermediate_capacity is None else intermediate_capacity
         source = seq_type(input_element)
-        element = dict(handle=self._planner.type_handle(input_element),
-                       tokens=self._planner.type_tokens(input_element))
-        sequence_type = dict(handle=self._planner.type_handle(source), tokens=self._planner.type_tokens(source))
-        episode = dict(target=self._planner.type_handle(output_element), budget=budget,
+        element = self._map_type(input_element)
+        sequence_type = self._map_type(source)
+        target = self._planner.type_handle(output_element) if self._contracts is None else 0
+        episode = dict(target=target, budget=budget,
                        confidence=confidence, capacity=element_capacity,
                        intermediate_capacity=intermediate, tape_cells=tape_cells)
-        program = array("q", self._prepare_computed(
-            self._experts, self._givens, element, sequence_type, len(sequence),
-            episode, self._planner.witness(row)))
+        witness = self._planner.witness(row)
+        if self._contracts is None:
+            if self._prepare_computed is None:
+                raise RuntimeError("Computed map execution requires an updated episodes extension")
+            words = self._prepare_computed(self._experts, self._givens, element, sequence_type,
+                                           len(sequence), episode, witness)
+        else:
+            if self._prepare_typed_computed is None:
+                raise RuntimeError("Polymorphic computed maps require an updated episodes extension")
+            words = self._prepare_typed_computed(
+                self._contracts, self._givens, element, sequence_type, len(sequence), episode,
+                self._planner.ground_tokens(output_element), witness)
+        program = array("q", words)
         return PreparedComputedMap(self._run_computed, memoryview(program).toreadonly(),
                                    self._paths, self._call_columns, confidence, scratch, sequence, storage)
 

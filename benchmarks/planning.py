@@ -783,6 +783,15 @@ def sequence_execution() -> Callable[[], int]:
 
 def computed_sequence_execution() -> Callable[[], int]:
     """Produce and map a sequence in one native call through the test experts."""
+    return _computed_sequence_execution(polymorphic=False)
+
+
+def polymorphic_sequence_execution() -> Callable[[], int]:
+    """Run the same compute and map workload with polymorphic source and body."""
+    return _computed_sequence_execution(polymorphic=True)
+
+
+def _computed_sequence_execution(*, polymorphic: bool) -> Callable[[], int]:
     import os
     from pathlib import Path
 
@@ -791,13 +800,19 @@ def computed_sequence_execution() -> Callable[[], int]:
     collect = PortExpert(Path(os.environ["NCA_BENCH_SEQUENCE_SOURCE"]))
     transform = PortExpert(Path(os.environ["NCA_BENCH_PORT_EXPERT"]))
     length = 256
+    given = "box[source]" if polymorphic else "bytes"
+    middle = "marked[source]" if polymorphic else "middle"
+    source_contract = (Contract(("box[?item]",), "seq[?item]") if polymorphic
+                       else Contract((given,), "seq[source]"))
+    body_contract = (Contract(("?item",), "marked[?item]") if polymorphic
+                     else Contract(("source",), middle))
     session = GraphSession([
-        (Declaration(Manifest("collect", "1", Contract(("bytes",), "seq[source]"))), collect),
-        (Declaration(Manifest("first", "1", Contract(("source",), "middle"))), transform),
-        (Declaration(Manifest("second", "1", Contract(("middle",), "target"))), transform),
-    ], ["bytes"], ["seq[target]"])
+        (Declaration(Manifest("collect", "1", source_contract)), collect),
+        (Declaration(Manifest("first", "1", body_contract)), transform),
+        (Declaration(Manifest("second", "1", Contract((middle,), "target"))), transform),
+    ], [given], ["seq[target]"])
     planner = session.planner
-    planner.run(array("q", [planner.type_handle("bytes")]),
+    planner.run(array("q", [planner.type_handle(given)]),
                 array("q", [1, planner.type_handle("seq[target]"), 4]))
     size = (1).to_bytes(8, "little")
     expected = length.to_bytes(8, "little") + b"".join(size + bytes([i]) for i in range(length))

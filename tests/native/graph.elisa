@@ -5,34 +5,43 @@ include "../../src/nca/native/witness.elisa.inc"
 include "../../src/nca/native/shallow.elisa.inc"
 include "../../src/nca/native/map_witness.elisa.inc"
 
-def mapped_episode() -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+def mapped_episode(polymorphic: bool) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
     words: darray[i64] =
-        arities: i64[3] = [0, 0, 1]
-        program: i64[5] = [1, 0, 2, -1, -1]
-        rules: i64[2] = [2, 5]
+        arities: i64[3] = [0, 1 if polymorphic else 0, 1]
+        program: darray[i64] = [1, -1, -1, 2, -1, -1] if polymorphic else [1, 0, 2, -1, -1]
+        rules: i64[2] = [3, 6] if polymorphic else [2, 5]
         available: i64[2] = [2, 0]
-        goal: i64[2] = [2, 1]
-        request: i64[3] = [2, 2, 3]
+        goal: darray[i64] = [2, 1, 0] if polymorphic else [2, 1]
+        request: i64[3] = [2, goal.count.i64(), 3]
         pool: mutable i64[64] = []
         records: mutable i64[64] = []
         cache: mutable i64[64] = []
         terms: mutable i64[64] = []
         witness: mutable i64[24] = []
-        catch Specialize::map_batch(arities[0:3], program[0:5], rules[0:2], available[0:2], goal[0:2], request[0:3], 256, pool[0:64], records[0:64], cache[0:64], terms[0:64], witness[0:24]):
+        catch Specialize::map_batch(arities[0:3], program[0:program.count], rules[0:2], available[0:2], goal[0:goal.count], request[0:3], 256, pool[0:64], records[0:64], cache[0:64], terms[0:64], witness[0:24]):
             used:
                 [word for word in witness[1:used]]
             error failure:
                 return 1
     map_program: darray[i64] =
-        expert: PortExpert = PortExpert{library: "./ports.so", inputs: [0], output: 1, cost: 1, abi: 2}
         source: i64[2] = [2, 0]
         element: PortType = PortType{handle: 0, tokens: [0]}
         episode: GraphEpisode = GraphEpisode{target: 1, budget: 2, confidence: 1.0, capacity: 1, intermediate_capacity: 1, tape_cells: 16}
-        catch Native::prepare_sequence_map([expert], element, source[0:2], episode, words[0:words.count]):
-            prepared:
-                prepared
-            error failure:
-                return 2
+        if polymorphic:
+            contracts: GraphContracts = GraphContracts{arities: [0, 1, 1], patterns: [1, -1, -1], ends: [3], costs: [1]}
+            target: i64[2] = [1, 0]
+            catch Native::prepare_typed_sequence_map(contracts, element, source[0:2], episode, target[0:2], words[0:words.count]):
+                prepared:
+                    prepared
+                error failure:
+                    return 2
+        else:
+            expert: PortExpert = PortExpert{library: "./ports.so", inputs: [0], output: 1, cost: 1, abi: 2}
+            catch Native::prepare_sequence_map([expert], element, source[0:2], episode, words[0:words.count]):
+                prepared:
+                    prepared
+                error failure:
+                    return 2
     paths: u8[11] = [46, 47, 112, 111, 114, 116, 115, 46, 115, 111, 0]
     catalog: i64[4] = [11, 1, 1, 2]
     payload: mutable u8[26] = []
@@ -128,7 +137,8 @@ def polymorphic_episode() -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.Pointe
 def main() -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
     return 7 if polymorphic_episode() != 0
     return 6 if computed_map_episode() != 0
-    return 5 if mapped_episode() != 0
+    return 8 if mapped_episode(true) != 0
+    return 5 if mapped_episode(false) != 0
     words: darray[i64] =
         arities: i64[4] = [0, 0, 0, 1]
         program: i64[6] = [2, 0, 1, 3, -1, -1]
