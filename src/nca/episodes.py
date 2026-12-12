@@ -22,6 +22,14 @@ class Expert:
 
 
 @dataclass(frozen=True, slots=True)
+class Packed:
+    """Borrow adjacent observations delimited by exclusive, increasing byte offsets."""
+
+    data: bytes | bytearray
+    ends: array[int]
+
+
+@dataclass(frozen=True, slots=True)
 class Result:
     """Packed outputs. A choice of -1 means no invocation, a length of zero no acceptance."""
 
@@ -40,6 +48,19 @@ class Result:
             return None
         offset = (index % len(self.lengths)) * self.capacity
         return memoryview(self.storage)[offset:offset + length].toreadonly()
+
+
+class Workspace:
+    """Reusable result buffers. Every use invalidates previous results backed by them."""
+
+    __slots__ = ("_storage", "_choices", "_lengths")
+
+    def __init__(self, steps: int, capacity: int) -> None:
+        if steps < 0 or capacity <= 0:
+            raise ValueError("expected nonnegative steps and positive capacity")
+        self._storage = bytearray(steps * capacity)
+        self._lengths = array("q", [0]) * steps
+        self._choices = array("q", [0]) * steps
 
 
 class Session:
@@ -62,17 +83,27 @@ class Session:
         """Read the number of observed rewards and their sum for one expert."""
         return self._confirmed[index], self._paid[index]
 
-    def run(self, observations: Sequence[bytes], *, input_type: str, output_type: str,
-            capacity: int, budget: int, confidence: float, feedback: Sequence[float]) -> Result:
+    def run(self, observations: Sequence[bytes] | Packed, *, input_type: str, output_type: str,
+            capacity: int, budget: int, confidence: float, feedback: Sequence[float],
+            workspace: Workspace | None = None) -> Result:
         """Run one batch. Use -1 for missing feedback and [0, 1] for observed rewards."""
         if capacity <= 0:
             raise ValueError("capacity must be positive")
-        count = len(observations)
-        storage = bytearray(count * capacity)
-        lengths = array("q", [0]) * count
-        choices = array("q", [0]) * count
+        if isinstance(observations, Packed):
+            data, ends = observations.data, observations.ends
+            messages: Sequence[bytes] = ()
+            count = len(ends)
+        else:
+            data, ends = b"", array("q")
+            messages = observations
+            count = len(messages)
+        if workspace is None:
+            workspace = Workspace(count, capacity)
+        storage, lengths, choices = workspace._storage, workspace._lengths, workspace._choices
+        if len(lengths) != count or len(storage) < count * capacity:
+            raise ValueError("workspace does not fit this batch")
         options = dict(input_type=input_type, output_type=output_type, capacity=capacity,
                        budget=budget, confidence=confidence)
         outcome = self._run(self._experts, self._confirmed, self._paid, options,
-                            observations, feedback, storage, lengths, choices)
+                            messages, data, ends, feedback, storage, lengths, choices)
         return Result(**outcome, choices=choices, lengths=lengths, capacity=capacity, storage=storage)

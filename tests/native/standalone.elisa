@@ -10,8 +10,9 @@ def main() -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.P
         expert: Expert = Expert{library: "./expert.so", input_type: "source", output_type: "sink", cost: 1}
         episode: Episode = Episode{input_type: "source", output_type: "sink", budget: 4, confidence: 0.4, capacity: 1}
         observations: darray[darray[u8]] = [[1], [2], [3], [4], [5]]
+        empty: i64[1] = []
         feedback: f64[5] = [0.0, 1.0, 1.0, 1.0, 1.0]
-        catch Native::run([expert, expert], counts[0:2], rewards[0:2], episode, observations, feedback[0:5], output[0:5], lengths[0:5], choices[0:5]):
+        catch Native::run([expert, expert], counts[0:2], rewards[0:2], episode, observations, observations[0][0:0], empty[0:0], feedback[0:5], output[0:5], lengths[0:5], choices[0:5]):
             result:
                 result
             error failure:

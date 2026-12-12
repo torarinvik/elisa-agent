@@ -3,11 +3,12 @@
 import os
 import subprocess
 import sys
+from array import array
 from pathlib import Path
 
 import pytest
 
-from nca.episodes import Expert, Session
+from nca.episodes import Expert, Packed, Session, Workspace
 
 HERE = Path(__file__).parent
 
@@ -87,3 +88,35 @@ def test_response_validation_and_confidence(library: Path) -> None:
     assert (result.spent, result.attempts, result.accepted) == (4, 2, 1)
     assert result.value(1) is None and list(result.choices) == [0, 0, -1]
     assert session.evidence(0) == (1, 0.)
+
+
+@pytest.mark.skipif(os.getenv("NCA_NATIVE") == "0", reason="native execution disabled")
+def test_packed_spans_match_messages(library: Path) -> None:
+    session = Session([Expert(library, "a", "b")])
+    batch = Packed(b"abcdef", array("q", [1, 3, 6]))
+    result = session.run(batch, input_type="a", output_type="b", capacity=3,
+                         confidence=0., budget=3, feedback=array("d", [1., 1., 0.]))
+    assert [result.value(i) for i in range(3)] == [b"a", b"\x03", b"g"]
+    for offsets in ([1, 1, 6], [-1, 3, 6], [1, 3, 5], [1, 3, 7], [2, 1, 6]):
+        with pytest.raises(RuntimeError) as invalid:
+            session.run(Packed(batch.data, array("q", offsets)), input_type="a",
+                        output_type="b", capacity=3, confidence=0., budget=3,
+                        feedback=[0., 0., 0.])
+        assert getattr(invalid.value, "code") == 2
+    assert session.evidence(0) == (3, 2.)
+
+
+@pytest.mark.skipif(os.getenv("NCA_NATIVE") == "0", reason="native execution disabled")
+def test_workspace_resets_rejected_slots(library: Path) -> None:
+    session = Session([Expert(library, "a", "b")])
+    buffers = Workspace(1, 1)
+    first = session.run([b"a"], input_type="a", output_type="b", capacity=1, confidence=0.,
+                        budget=1, feedback=[-1.], workspace=buffers)
+    assert first.value(0) == b"a"
+    second = session.run([b"b"], input_type="a", output_type="b", capacity=1, confidence=0.,
+                         budget=0, feedback=[-1.], workspace=buffers)
+    assert second.storage is first.storage
+    assert second.value(0) is None and second.choices[0] == -1
+    with pytest.raises(ValueError, match="workspace"):
+        session.run([b"b"], input_type="a", output_type="b", capacity=2, confidence=0.,
+                    budget=1, feedback=[-1.], workspace=buffers)

@@ -240,7 +240,17 @@ Elisa compiler supporting record returns with error unions and
 In Python, pass a sequence of `nca.episodes.Expert` records to
 `nca.episodes.Session`. Each `run` call starts with empty working memory and
 retains the session's evidence. `Result.value(i)` borrows the accepted output
-or returns `None`. The binding performs one native call per batch. This path
+or returns `None`. The binding performs one native call per batch.
+
+For sustained execution, pass `Packed(data, ends)` in place of individual
+byte strings. Use an `array("q")` of strictly increasing exclusive end
+offsets covering the entire byte buffer and an `array("d")` for feedback.
+An optional `workspace=Workspace(steps, capacity)` reuses output buffers
+for batches of the same size. Reuse invalidates previous results and views
+from that workspace, including after a failed attempt. Only reported lengths
+indicate valid bytes. Keep the workspace and inputs disjoint.
+
+This path
 does not implement the full planner, package discovery or expert certification.
 
 ## Development and optional packages
