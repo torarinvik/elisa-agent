@@ -74,6 +74,18 @@ theorem unique_feasible_of_reverse_agreement {α : Type} {rules : List α} {rule
         simpa only [List.head?_reverse, List.getLast?_cons_cons] using backward
       exact (noRepeat (List.mem_of_getLast? last)).elim
 
+/-- A candidate whose upper rank is below every competitor's lower rank
+precedes every feasible competitor, even with unresolved exact ranks. -/
+theorem precedes_of_disjoint_rank_bounds {α : Type} {rank lower : α → Nat}
+    {winner : α} {upper : Nat} {feasible : List α}
+    (winnerBound : rank winner ≤ upper)
+    (lowerBound : ∀ x ∈ feasible, lower x ≤ rank x)
+    (separated : ∀ x ∈ feasible, x ≠ winner → upper < lower x) :
+    ∀ x ∈ feasible, x ≠ winner → rank winner < rank x := by
+  intro x member distinct
+  exact Nat.lt_of_le_of_lt winnerBound
+    (Nat.lt_of_lt_of_le (separated x member distinct) (lowerBound x member))
+
 theorem firstSome_congr {α β : Type} {f g : α → Option β} :
     ∀ {l : List α}, (∀ a ∈ l, f a = g a) → firstSome f l = firstSome g l
   | [], _ => rfl

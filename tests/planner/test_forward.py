@@ -497,6 +497,28 @@ def test_map_batch_finds_a_source_constructed_by_another_map() -> None:
     assert batch.result(0) == winner
 
 
+@pytest.mark.parametrize("has_element", [False, True])
+def test_map_batch_orders_open_applications_before_map_solutions(has_element: bool) -> None:
+    modules: list[Module] = [
+        Declaration(Manifest("convert", "1", Contract(("a",), "box[b]"))),
+        Declaration(Manifest("wrap", "1", Contract(("?x",), "box[?x]"))),
+        Declaration(Manifest("project", "1", Contract(("box[?x]",), "?x"))),
+    ]
+    if has_element:
+        modules.insert(2, Declaration(Manifest("element", "1", Contract(("seq[?x]",), "?x"))))
+    root, goal = ("box[seq[a]]",), "seq[b]"
+    index = ProducerIndex(modules)
+    winner = _shallow(index, index.size, root, goal, 4)
+    assert isinstance(winner, Map) and winner.element == "a"
+    batch = MapBatch(modules, [(root, goal, 3), (root, goal, 4)])
+    batch.run()
+    assert batch.result(0) is None
+    assert batch.result(1) == winner
+    with catch_warnings():
+        simplefilter("error", RuntimeWarning)
+        assert plan(modules, root, goal, 4) == winner
+
+
 def test_map_batch_validates_program_and_every_request_boundary() -> None:
     kernel = native.load("planning")
     assert kernel is not None

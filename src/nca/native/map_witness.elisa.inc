@@ -105,24 +105,177 @@ extend Specialize:
                         ordinary.push(plain)
                 cursor += 2 + arity
 
-        # Reverse only the map alternatives. Availability is invariant
-        # under that permutation. The same selected rule at both ends
-        # implies no competing feasible map at any visited decision.
-        def selected(given: view[u8], graph: SearchColumns&, fuel: i64, cells: i64, nested: bool, pool: view[i64], arities: view[i64], program: view[i64], ends: view[i64]) -> darray[i64] error[PlanningError] can[Memory.Allocate, Abort.Panic]:
-            nodes: darray[i64] = try Shallow::plan(ends[0:0], given, graph.outputs[0:graph.outputs.count], graph.ends[0:graph.ends.count], graph.inputs[0:graph.inputs.count], 0, fuel, cells)
-            if nested:
-                raise PlanningError.RequiresScope if nodes.count == 0
-                try enumerable(nodes[0:nodes.count], given, graph, pool, arities, program, ends)
-                other: darray[i64] =
-                    reverse: darray[i64] =
-                        order: mutable darray[i64] =
-                            for index, origin in graph.origins.enumerate() |order: mutable darray[i64] = []| -> order:
-                                order.push(index) if origin >= 0
-                        for step in 0..<graph.origins.count.i64() |order| -> order:
-                            index: i64 = graph.origins.count.i64() - 1 - step
-                            order.push(index) if graph.origins[index] < 0
-                    try Shallow::plan(reverse[0:reverse.count], given, graph.outputs[0:graph.outputs.count], graph.ends[0:graph.ends.count], graph.inputs[0:graph.inputs.count], 0, fuel, cells)
-                raise PlanningError.RequiresScope if not equal(nodes[0:nodes.count], other[0:other.count])
+        struct SourceRank:
+            lower: mutable i64
+            upper: mutable i64
+
+        # One lower and upper rank for a source. Fixed sources precede
+        # open search. In an open search an application precedes any map.
+        # The two reachability tables respectively allow and forbid maps.
+        def fixed_ranks(arities: view[i64], program: view[i64], ends: view[i64], pool: view[i64], offsets: view[i64], root: view[i64], given: view[u8]) -> darray[i64] error[PlanningError] can[Memory.Allocate, Abort.Panic]:
+            declared: darray[i64] =
+                for stop in ends[0:ends.len - 1] |start: mutable i64 = 0, rank: mutable i64 = 0, declared: mutable darray[i64] = [-1 for _ in offsets]| -> declared:
+                    output: view[i64] = program[start:try end_of(program, arities, start)]
+                    if not (any token in output where token < 0):
+                        for target, offset in offsets.enumerate() |declared|:
+                            if declared[target] < 0 and equal(output, pool[offset + 1:pool[offset]]):
+                                declared[target] <- root.len.i64() + 1 + rank
+                                break
+                    start <- stop
+                    rank += 1
+            for vertex, present in given.enumerate() |ranks: mutable darray[i64] = []| -> ranks:
+                rank: i64 =
+                    position: i64 = vertex.i64() % offsets.len.i64()
+                    if present == 0:
+                        declared[position]
+                    elif vertex >= offsets.len:
+                        0
+                    else:
+                        for index, offset in root.enumerate() |rank: mutable i64 = -1| -> rank:
+                            if offset == offsets[position]:
+                                rank <- index
+                                break
+                ranks.push(rank)
+
+        # Matching an output against the open input, treating the input
+        # variables as leaves, suffices to show their patterns unify.
+        def polymorphic_cover(term: view[i64], arities: view[i64], program: view[i64], ends: view[i64]) -> bool error[PlanningError] can[Memory.Allocate, Abort.Panic]:
+            packed_term: darray[i64] =
+                entry: mutable darray[i64] = [term.len.i64() + 1]
+                entry.extend(term)
+                entry
+            for stop in ends |start: mutable i64 = 0| -> false:
+                start <-
+                    covered: bool =
+                        if program[start] == term[0]:
+                            output: view[i64] = program[start:try end_of(program, arities, start)]
+                            cells: i64 = 2 * (try width_after(output, 0))
+                            if cells > 0:
+                                bindings: mutable darray[i64] = [0 for _ in 0..<cells]
+                                try matches(output, packed_term[0:packed_term.count], 0, 0, arities, bindings[0:bindings.count])
+                            else:
+                                false
+                        else:
+                            false
+                    if covered:
+                        return true
+                    else:
+                        stop
+
+        # A polymorphic sequence output makes the source oracle open.
+        # For a bare output variable, the closure ignores sequence and
+        # bare-variable inputs. A structured input that unifies with a
+        # polymorphic output also makes that closure open.
+        def open_source_order(arities: view[i64], program: view[i64], ends: view[i64], head: i64) -> bool error[PlanningError] can[Memory.Allocate, Abort.Panic]:
+            for stop in ends[0:ends.len - 1] |start: mutable i64 = 0| -> false:
+                start <-
+                    opens: bool =
+                        output: i64 = try end_of(program, arities, start)
+                        if program[start] == head:
+                            any token in program[start:output] where token < 0
+                        elif program[start] < 0:
+                            while cursor < stop |cursor: mutable i64 = output, covers: mutable bool = false, unconstrained: mutable bool = true, identity: mutable bool = false| -> not identity and (covers or unconstrained):
+                                cursor <- |covers, unconstrained, identity|
+                                    end: i64 = try end_of(program, arities, cursor)
+                                    covers, unconstrained, identity <-
+                                        part: i64 = program[cursor]
+                                        structured: bool = part >= 0 and part != head
+                                        covered: bool =
+                                            if structured and not covers:
+                                                argument: view[i64] = program[cursor:end]
+                                                (any token in argument where token < 0) and (try polymorphic_cover(argument, arities, program, ends[0:ends.len - 1]))
+                                            else:
+                                                covers
+                                        (covered, unconstrained and not structured, identity or part == program[start])
+                                    end
+                        else:
+                            false
+                    if opens:
+                        return true
+                    else:
+                        stop
+
+        def ready(ports: view[i64], arrival: view[i64], depth: i64) -> bool can[Abort.Panic]:
+            all vertex in ports where arrival[vertex] > 0 and arrival[vertex] < depth
+
+        def ranked_witness(given: view[u8], graph: SearchColumns&, fixed: view[i64], records: view[i64], dynamic_base: i64, late: i64, open_order: bool, fuel: i64, cells: i64) -> darray[i64] error[PlanningError] can[Memory.Allocate, Abort.Panic]:
+            choices, alternatives, last =
+                width: i64 = given.len.i64()
+                raise PlanningError.ResourceLimit if fuel > cells / width / 2
+                for depth in 1..=fuel |last: mutable i64 = 0, choices: mutable darray[i64] = [], alternatives: mutable darray[i64] = [], ranks: mutable darray[SourceRank] = [], arrival: mutable darray[i64] = [1 if flag != 0 else 0 for flag in given], pure: mutable darray[i64] = [1 if flag != 0 else 0 for flag in given]| -> (choices, alternatives, last):
+                    next_ranks: darray[SourceRank] = |choices, alternatives, arrival, pure|
+                        next_ranks: mutable darray[SourceRank] = [SourceRank{lower: rank if rank >= 0 else late, upper: rank if rank >= 0 else late} for rank in fixed]
+                        _ = |choices, next_ranks, alternatives, arrival, pure|
+                            base: i64 = (depth - 1) * width
+                            choices.extend([-1 for flag in given])
+                            _ = |choices, next_ranks, arrival, pure|
+                                for rule, origin in graph.origins.enumerate() |start: mutable i64 = 0, choices, next_ranks, arrival, pure|:
+                                    ports: view[i64] = |start|
+                                        begin: i64 = start
+                                        start <- graph.ends[rule]
+                                        graph.inputs[begin:start]
+                                    vertex: i64 = graph.outputs[rule]
+                                    continue if not ready(ports, arrival[0:arrival.count], depth)
+                                    arrival[vertex] <- depth if arrival[vertex] == 0
+                                    continue if given[vertex] != 0
+                                    index: i64 = base + vertex
+                                    winner: i64 = choices[index]
+                                    if origin >= 0:
+                                        choices[index] <- rule if winner < 0 or graph.origins[winner] < 0
+                                        plain: bool = ready(ports, pure[0:pure.count], depth)
+                                        pure[vertex] <- depth if plain and pure[vertex] == 0
+                                        if open_order and fixed[vertex] < 0:
+                                            rank: i64 = dynamic_base + records[origin]
+                                            next_ranks[vertex].lower <- rank if rank < next_ranks[vertex].lower
+                                            next_ranks[vertex].upper <- rank if plain and rank < next_ranks[vertex].upper
+                                    elif winner < 0 or (graph.origins[winner] < 0 and ranks[ports[1]].upper < ranks[graph.inputs[graph.ends[winner] - 1]].upper):
+                                        choices[index] <- rule
+                            # A competing edge within the rank bound invalidates a
+                            # selected map at this depth, even if its body also moves.
+                            alternatives.extend(choices[base:base + width])
+                            for rule, origin in graph.origins.enumerate() |alternatives|:
+                                continue if origin >= 0
+                                vertex: i64 = graph.outputs[rule]
+                                chosen: i64 =
+                                    winner: i64 = choices[base + vertex]
+                                    continue if winner < 0 or rule == winner or graph.origins[winner] >= 0
+                                    graph.inputs[graph.ends[winner] - 1]
+                                end: i64 = graph.ends[rule]
+                                candidate: i64 = graph.inputs[end - 1]
+                                if ranks[candidate].lower <= ranks[chosen].upper and ready(graph.inputs[end - 2:end], arrival[0:arrival.count], depth):
+                                    alternatives[base + vertex] <- rule
+                        next_ranks
+                    last <- depth - 1
+                    break if arrival[0] > 0
+                    ranks <- next_ranks
+            nodes, other =
+                first: i64 = last * given.len.i64()
+                raise PlanningError.RequiresScope if given[0] == 0 and choices[first] < 0
+                outputs: view[i64] = graph.outputs[0:graph.outputs.count]
+                ends: view[i64] = graph.ends[0:graph.ends.count]
+                inputs: view[i64] = graph.inputs[0:graph.inputs.count]
+                empty: view[i64] = inputs[0:0]
+                (
+                    try Witness::extract(given, outputs, ends, inputs, choices[0:choices.count], empty, empty, empty, 0, first, 0),
+                    try Witness::extract(given, outputs, ends, inputs, alternatives[0:alternatives.count], empty, empty, empty, 0, first, 0)
+                )
+            if equal(nodes[0:nodes.count], other[0:other.count]):
+                nodes
+            else:
+                raise PlanningError.RequiresScope
+
+        def selected(given: view[u8], graph: SearchColumns&, fuel: i64, cells: i64, nested: bool, pool: view[i64], arities: view[i64], program: view[i64], ends: view[i64], offsets: view[i64], available: view[i64], records: view[i64]) -> darray[i64] error[PlanningError] can[Memory.Allocate, Abort.Panic]:
+            if not nested:
+                return Shallow::plan(ends[0:0], given, graph.outputs[0:graph.outputs.count], graph.ends[0:graph.ends.count], graph.inputs[0:graph.inputs.count], 0, fuel, cells)
+            nodes: darray[i64] =
+                root: darray[i64] = try locations(available, arities, pool)
+                fixed: darray[i64] = try fixed_ranks(arities, program, ends, pool, offsets, root[0:root.count], given)
+                open_order: bool =
+                    head: i64 = try map_head(arities, program, ends)
+                    try open_source_order(arities, program, ends, head)
+                dynamic_base: i64 = root.count.i64() + ends.len.i64() + 1
+                try ranked_witness(given, graph, fixed[0:fixed.count], records, dynamic_base, dynamic_base + ends.len.i64(), open_order, fuel, cells)
+            try enumerable(nodes[0:nodes.count], given, graph, pool, arities, program, ends)
             nodes
 
         def map_head(arities: view[i64], program: view[i64], ends: view[i64]) -> i64 error[PlanningError] can[Abort.Panic]:
@@ -138,7 +291,7 @@ extend Specialize:
         def search_sources(arities: view[i64], program: view[i64], ends: view[i64], available: view[i64], goal: view[i64], sources: view[i64], fuel: i64, cells: i64, pool: mutable view[i64], records: mutable view[i64], nested: bool) -> darray[i64] error[PlanningError] can[Abort.Panic, Memory.Allocate]:
             raise PlanningError.InvalidGraph if ends.len == 0 or program.len < 3 or fuel <= 0
             raise PlanningError.InvalidWorkspace if cells < 0
-            offsets, given, graph = |pool, records|
+            offsets, given, graph, space = |pool, records|
                 raise PlanningError.InvalidGraph if (try end_of(goal, arities, 0)) != goal.len.i64()
                 expanded: Specialization = |pool, records|
                     seeds: mutable darray[i64] = [token for token in goal]
@@ -174,8 +327,8 @@ extend Specialize:
                 layout: darray[RuleLayout] = try layouts(arities, program, ends)
                 raise PlanningError.ResourceLimit if expanded.records > cells / (1 + candidates.count.i64())
                 raise PlanningError.ResourceLimit if nested and expanded.records > cells / (1 + candidates.count.i64()) / (1 + candidates.count.i64())
-                (offsets, given, try columns(records[0:expanded.records], layout[0:layout.count], ids[0:ids.count], candidates[0:candidates.count], given[0:given.count], width, nested))
-            while cursor.usize() < decisions.count |cursor: mutable i64 = 0, decisions: mutable darray[i64] = try selected(given[0:given.count], graph, fuel, cells, nested, pool, arities, program, ends)| -> decisions:
+                (offsets, given, try columns(records[0:expanded.records], layout[0:layout.count], ids[0:ids.count], candidates[0:candidates.count], given[0:given.count], width, nested), expanded)
+            while cursor.usize() < decisions.count |cursor: mutable i64 = 0, decisions: mutable darray[i64] = try selected(given[0:given.count], graph, fuel, cells, nested, pool[0:space.terms], arities, program, ends, offsets[0:offsets.count], available, records[0:space.records])| -> decisions:
                 arity: i64 = decisions[cursor + 1]
                 break if arity < 0
                 decisions[cursor] <- |decisions|

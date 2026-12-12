@@ -640,10 +640,13 @@ goal ends followed by depth. Elisa discovers sources, constructs scopes,
 searches and writes a self-contained witness before reusing scratch.
 When the initial source search cannot certify a result, a scoped
 reachability trace supplies candidate sequence types for each singleton
-map body. The bounded decision search checks that each selected source
-can be enumerated and compares the witness under reversal of map
-alternatives. Agreement certifies uniqueness at each selected map
-decision by `NCA.unique_feasible_of_reverse_agreement`.
+map body. The bounded decision search preserves the source order of
+givens and declarations in each scope. For open source search, it
+bounds the first producing declaration using ordinary reachability
+and reachability that includes maps. Each selected source must be
+enumerable and must precede every potentially feasible alternative
+whose relative order is uncertain. The rank comparison uses
+`NCA.precedes_of_disjoint_rank_bounds`.
 An incomplete search raises `UnsupportedContract` for the whole batch.
 Inspect results only after a successful run.
 
@@ -1127,7 +1130,9 @@ search, tree decoding and comparison. This control exceeds the allowance.
 The corresponding `planning:source_batch --kernel planning --entry map_batch --samples 5 --batches 1024 --max-growth-bytes 8388608`
 control met the allowance with 32 requests per call. It compares the
 full packed result each time. Request packing and Python tree inspection
-occur once at setup.
+occur once at setup. `planning:scoped_source_batch` uses the same
+benchmark options and checks 32 packed witnesses and misses with
+competing open source productions.
 `planning:nested_batch --kernel planning --entry coverage_batch --batches 16`
 checks the same 256 queries grouped by 16, including result comparison.
 For a sustained check use `--samples 3 --batches 1024 --max-growth-bytes 8388608`.

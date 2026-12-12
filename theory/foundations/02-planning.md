@@ -619,6 +619,27 @@ requires a separate check that the selected sources are enumerable.
 With that check, the witness also wins in any permitted map order.
 The result gives no order guarantee when the two witnesses differ.
 
+**Source rank bounds.** In a singleton or root context, supplied
+sequences precede ground sequence outputs in declaration order.
+If the source oracle admits every type, further sequences are
+enumerated by the open pattern search. Solutions rooted at ordinary
+applications are visited in declaration order before solutions
+rooted at maps. An ordinary derivation supplies an upper bound on
+the first declaration that can enumerate the source. Permissive
+reachability gives a lower bound by considering every eligible
+application, even when its inputs were reached through maps that
+the open search might not enumerate. If no such application is
+reachable, the lower bound is the map tier. Relative order within a
+declaration or within the map tier can remain unresolved.
+
+For a feasible winner, if its upper rank is strictly below the
+lower rank of every other possibly feasible source, its true rank
+is strictly earlier than every competitor
+(`NCA.precedes_of_disjoint_rank_bounds`). For a finite source oracle
+the discovered types are ordered by identifier, so declaration rank
+bounds apply only after establishing the open case. Enumeration of
+the selected source is checked separately.
+
 For binding order, rank distinct outputs by the first applicable
 instance, ordering instances of one declaration by the previous layer's
 input ranks as in §2.17. The order can keep changing after the set of

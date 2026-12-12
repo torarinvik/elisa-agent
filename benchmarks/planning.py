@@ -568,6 +568,37 @@ def source_batch() -> Callable[[], int]:
     return run
 
 
+def scoped_source_batch() -> Callable[[], int]:
+    """Check witnesses with competing open source productions and bounded misses."""
+    from nca.index import ProducerIndex
+    from nca.planner import MapBatch, _shallow
+
+    modules: list[Module] = [
+        Declaration(Manifest("wrap", "1", Contract(("?x",), "box[?x]"))),
+        Declaration(Manifest("project", "1", Contract(("box[?x]",), "?x"))),
+    ]
+    requests: list[tuple[tuple[str, ...], str, int]] = []
+    for index in range(16):
+        source, target = f"s{index}", f"t{index}"
+        modules.append(Declaration(Manifest(f"convert-{index}", "1", Contract((source,), f"box[{target}]"))))
+        requests.extend([((f"box[seq[{source}]]",), f"seq[{target}]", depth) for depth in (3, 4)])
+    producer_index = ProducerIndex(modules)
+    expected = [_shallow(producer_index, producer_index.size, root, goal, depth) for root, goal, depth in requests]
+    if any((route is not None) != bool(i % 2) for i, route in enumerate(expected)):
+        raise RuntimeError("scoped source control does not have the expected reachability")
+    batch = MapBatch(modules, requests)
+    reference = batch.run().tobytes()
+    if any(batch.result(i) != route for i, route in enumerate(expected)):
+        raise RuntimeError("scoped source witnesses differ from recursive search")
+
+    def run() -> int:
+        if batch.run().tobytes() != reference:
+            raise RuntimeError("changed packed scoped witnesses")
+        return len(requests)
+
+    return run
+
+
 def changing_sources() -> Callable[[], int]:
     """Plan and inspect changing requests through the public convenience API."""
     from nca.planner import Apply, Given, Map, plan

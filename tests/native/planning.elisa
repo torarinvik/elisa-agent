@@ -158,6 +158,25 @@ def nested_map_witness() -> i32 can[Memory.Allocate, Abort.Panic]:
         error failure:
             98
 
+def ordered_open_sources() -> i32 can[Memory.Allocate, Abort.Panic]:
+    # The unwrap of box[seq[a]] precedes the map producing seq[box[b]].
+    arities: i64[4] = [0, 0, 1, 1]
+    program: i64[12] = [2, 1, 0, 2, -1, -1, -1, 2, -1, 3, -1, -1]
+    ends: i64[4] = [3, 6, 9, 12]
+    available: i64[3] = [2, 3, 0]
+    goals: i64[2] = [3, 1]
+    request: i64[3] = [3, 2, 4]
+    pool: mutable i64[512] = []
+    records: mutable i64[512] = []
+    cache: mutable i64[512] = []
+    terms: mutable i64[512] = []
+    routes: mutable i64[48] = []
+    catch Specialize::map_batch(arities[0:4], program[0:12], ends[0:4], available[0:3], goals[0:2], request[0:3], 8192, pool[0:512], records[0:512], cache[0:512], terms[0:512], routes[0:48]):
+        used:
+            0 if used >= 7 and routes[0] == used and routes[used - 6] == -2 and routes[used - 4] == 1 and routes[used - 3] == 0 else 99
+        error failure:
+            100
+
 # The consumer precedes the generic producer. A goal cannot supply
 # its own arguments, and only previous layers supply new types.
 def forward_search() -> i32 can[Memory.Allocate, Abort.Panic]:
@@ -508,6 +527,7 @@ def main() -> i32 can[Memory.Allocate, Abort.Panic]:
         .and_then(selected_map)
         .and_then(batched_maps)
         .and_then(nested_map_witness)
+        .and_then(ordered_open_sources)
         .and_then(nested_reach)
         .and_then(witness)
         .and_then(competing)
