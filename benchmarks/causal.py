@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+from array import array
 from collections.abc import Callable
+from math import fsum
+from random import Random
 
-from nca.evidence.causes import Causal, CausalQuery, Mechanism, Value, Variable
+from nca.evidence.causes import Causal, CausalQuery, Mechanism, Row, Structures, Value, Variable, structures
 
 
 def _fixture() -> tuple[Causal, list[list[CausalQuery]]]:
@@ -48,5 +51,74 @@ def queries() -> Callable[[], int]:
                 raise RuntimeError("causal inference disagrees with independent enumeration")
         schedule = 1 - schedule
         return len(results)
+
+    return run
+
+
+def _learning_fixture() -> tuple[Structures, list[list[tuple[Row, tuple[Variable, ...]]]]]:
+    domains: dict[Variable, tuple[Value, ...]] = dict.fromkeys(("a", "b", "c", "d"), (0, 1))
+    model = Structures(domains, structures(tuple(domains), 1))
+    random = Random(28)
+    schedules: list[list[tuple[Row, tuple[Variable, ...]]]] = []
+    for offset in range(2):
+        rows: list[tuple[Row, tuple[Variable, ...]]] = []
+        for index in range(256):
+            first = random.randrange(2)
+            second = first ^ int(random.random() < .2)
+            fixed = ("b",) if (index + offset) % 5 == 0 else ()
+            if fixed:
+                second = (index + offset) % 2
+            rows.append(({"a": first, "b": second, "c": second ^ int(random.random() < .25),
+                          "d": random.randrange(2)}, fixed))
+        schedules.append(rows)
+    return model, schedules
+
+
+def learning() -> Callable[[], int]:
+    """Learn successive batches with observational and intervention rows."""
+    reference, schedules = _learning_fixture()
+    check = reference.prepare()
+    learner = reference.prepare()
+    for observations in schedules:
+        expected = check.learn(observations)
+        for row, settings in observations:
+            reference.seen(row, settings)
+        if any(abs(p - q) > 1e-11 for p, q in zip(expected, reference.weights(), strict=True)):
+            raise RuntimeError("structure learning disagrees with sequential reference")
+    schedule = 0
+
+    def run() -> int:
+        nonlocal schedule
+        observations = schedules[schedule]
+        weights = learner.learn(observations)
+        if abs(fsum(weights) - 1.) > 1e-12:
+            raise RuntimeError("structure posterior lost probability mass")
+        schedule = 1 - schedule
+        return len(observations)
+
+    return run
+
+
+def encoded_learning() -> Callable[[], int]:
+    """Assimilate rows that arrive encoded, with posterior extraction checked at setup."""
+    reference, schedules = _learning_fixture()
+    encoded = [array("q", (-1 - int(row[name] == 1) if name in settings else int(row[name] == 1)
+                           for row, settings in observations for name in reference.domains))
+               for observations in schedules]
+    learner = reference.prepare()
+    for records, observations in zip(encoded, schedules, strict=True):
+        learner.apply_encoded(records)
+        for row, settings in observations:
+            reference.seen(row, settings)
+        if any(abs(p - q) > 1e-11 for p, q in zip(learner.weights(), reference.weights(), strict=True)):
+            raise RuntimeError("encoded structure learning disagrees with sequential reference")
+    schedule = 0
+
+    def run() -> int:
+        nonlocal schedule
+        learner.apply_encoded(encoded[schedule])
+        size = len(schedules[schedule])
+        schedule = 1 - schedule
+        return size
 
     return run

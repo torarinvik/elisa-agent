@@ -124,16 +124,19 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("provider", help="installed module:factory")
     parser.add_argument("--kernel", choices=("episodes", "planning", "causal"), default="episodes")
-    parser.add_argument("--entry", choices=("inverse", "inverse_paths", "infer_goals", "meaningful_choice", "solve", "pareto", "join", "install", "scoped",
+    parser.add_argument("--entry", choices=("learn_structures", "observe_structures", "inverse", "inverse_paths", "infer_goals", "meaningful_choice", "solve", "pareto", "join", "install", "scoped",
                                             "ordered_solve", "ordered_pareto", "populate",
                                             "witnesses", "ordered_witnesses", "stable", "shallow", "prefixes", "depths", "extract", "risk_prices", "route_bounds"),
-                        action="append", help="planning operation (repeat for multiple operations)")
+                        action="append", help="native operation (repeat for multiple operations)")
     parser.add_argument("--batches", type=int, default=32)
     parser.add_argument("--calls-per-batch", type=int, default=1)
     parser.add_argument("--samples", type=int, default=5)
     args = parser.parse_args()
-    if args.entry and args.kernel != "planning":
-        parser.error("--entry requires the planning kernel")
+    if args.entry and args.kernel == "episodes":
+        parser.error("the episodes kernel has one timed entry")
+    if any((entry in ("learn_structures", "observe_structures")) != (args.kernel == "causal")
+           for entry in args.entry or ()):
+        parser.error("learn_structures and observe_structures are entries of the causal kernel")
     entries = args.entry or [{"planning": "solve", "episodes": "run", "causal": "infer"}[args.kernel]]
     if len(set(entries)) != len(entries):
         parser.error("specify each entry once")

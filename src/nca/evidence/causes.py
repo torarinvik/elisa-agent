@@ -20,7 +20,7 @@ from collections import Counter
 from collections.abc import Callable, Hashable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from itertools import combinations, product
-from math import exp, fsum, isclose, isfinite, log, log1p
+from math import exp, fsum, isclose, isfinite, log, log1p, prod
 from types import MappingProxyType
 
 from nca import native
@@ -266,6 +266,10 @@ class Structures:
         self.sample_size = sample_size
         self._counts: dict[tuple[Variable, tuple[Variable, ...], tuple[Value, ...]], Counter[Value]] = {}
 
+    def prepare(self, *, max_cells: int | None = None) -> StructureBatch:
+        """Snapshot graphs, current posterior and counts for native batch learning."""
+        return StructureBatch(self, max_cells)
+
     def _alpha(self, variable: Variable, parents: tuple[Variable, ...]) -> float:
         choices = 1
         for parent in parents:
@@ -329,3 +333,86 @@ class Structures:
         return expected_test_gain(self.weights(), likelihoods,
                                   lambda belief: fsum(weight * log(weight) for weight in belief if weight > 0.0),
                                   1, 0.0)
+
+
+class StructureBatch:
+    """Independent native learner for a finite set of causal structures."""
+
+    def __init__(self, source: Structures, max_cells: int | None) -> None:
+        kernel = native.load("causal")
+        if kernel is None:
+            raise RuntimeError("batch structure learning requires the native causal extension")
+        if not source.domains:
+            raise ValueError("native structure learning needs at least one variable")
+        self._kernel = kernel
+        self._names = tuple(source.domains)
+        columns = {variable: index for index, variable in enumerate(self._names)}
+        self._codes = {variable: {value: index for index, value in enumerate(domain)}
+                       for variable, domain in source.domains.items()}
+        self._sizes = array("q", (len(self._codes[variable]) for variable in self._names))
+        self._members, self._children, self._ends, self._parents = (array("q") for _ in range(4))
+        self._sample_size = source.sample_size
+        self._log = array("d", source._log)
+        layout: dict[tuple[Variable, tuple[Variable, ...]], tuple[int, int]] = {}
+        cells = 0
+        for graph in source.candidates:
+            for child in self._names:
+                parents = graph[child]
+                family = (child, parents)
+                if family not in layout:
+                    layout[family] = len(layout), cells
+                    self._children.append(columns[child])
+                    self._parents.extend(columns[parent] for parent in parents)
+                    self._ends.append(len(self._parents))
+                    cells += (len(self._codes[child]) + 1) * prod(len(self._codes[parent]) for parent in parents)
+                    if max_cells is not None and cells > max_cells:
+                        raise ValueError("structure counts exceed the cell budget")
+                self._members.append(layout[family][0])
+        self._counts = array("q", [0]) * cells
+        for (child, parents, parent_values), counts in source._counts.items():
+            context = 0
+            for parent, value in zip(parents, parent_values, strict=True):
+                domain = self._codes[parent]
+                context = context * len(domain) + domain[value]
+            codes = self._codes[child]
+            base = layout[child, parents][1] + (len(codes) + 1) * context
+            for value, count in counts.items():
+                self._counts[base + codes[value]] = count
+            self._counts[base + len(codes)] = counts.total()
+
+    def learn(self, observations: Iterable[tuple[Row, Iterable[Variable]]]) -> list[float]:
+        """Assimilate complete rows in order and return the updated posterior."""
+        rows = array("q")
+        for row, interventions in observations:
+            fixed = set(interventions)
+            if row.keys() != self._codes.keys() or not fixed <= row.keys():
+                raise ValueError("require a complete row of domain values and known interventions")
+            for variable in self._names:
+                domain, value = self._codes[variable], row[variable]
+                if value not in domain:
+                    raise ValueError("value outside the declared domain")
+                code = domain[value]
+                rows.append(-1 - code if variable in fixed else code)
+        try:
+            weights = self._kernel.learn_structures(self._sizes, self._children, self._ends, self._parents,
+                                                    self._members, rows, self._sample_size, self._counts, self._log)
+        except self._kernel.CausalError as error:
+            raise ValueError(f"invalid structure model or exhausted counter capacity: {error}") from error
+        return weights
+
+    def apply_encoded(self, rows: Sequence[int]) -> None:
+        """Update from a flat row-major integer buffer without extracting the posterior.
+
+        Columns and value codes follow the declared domain order. A set
+        variable uses the negative code `-1 - value_code`.
+        """
+        try:
+            self._kernel.observe_structures(self._sizes, self._children, self._ends, self._parents,
+                                           self._members, rows, self._sample_size, self._counts, self._log)
+        except self._kernel.CausalError as error:
+            raise ValueError(f"invalid structure model or exhausted counter capacity: {error}") from error
+
+    def weights(self) -> list[float]:
+        """Return the posterior after the last successful batch."""
+        posterior: list[float] = self._kernel.structure_posterior(self._log)
+        return posterior

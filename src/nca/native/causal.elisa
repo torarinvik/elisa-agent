@@ -1,7 +1,20 @@
 include "./causal.elisa.inc"
+include "./structure_learning.elisa.inc"
 
 def infer(domains: view[i64], parent_ends: view[i64], parents: view[i64], noise_ends: view[i64], noise: view[f64], responses: view[i64], requests: view[i64], max_cases: i64) -> darray[f64] error[CausalError] can[Memory.Allocate, Abort.Panic]:
     Causal::infer(domains, parent_ends, parents, noise_ends, noise, responses, requests, max_cases)
 
+def learn_structures(domains: view[i64], children: view[i64], ends: view[i64], parents: view[i64], members: view[i64], rows: view[i64], sample_size: f64, counts: mutable view[i64], weights: mutable view[f64]) -> darray[f64] error[CausalError] can[Memory.Allocate, Abort.Panic]:
+    StructureLearning::learn(domains, children, ends, parents, members, rows, sample_size, counts, weights)
+
+def observe_structures(domains: view[i64], children: view[i64], ends: view[i64], parents: view[i64], members: view[i64], rows: view[i64], sample_size: f64, counts: mutable view[i64], weights: mutable view[f64]) -> void error[CausalError] can[Memory.Allocate, Abort.Panic]:
+    try StructureLearning::observe(domains, children, ends, parents, members, rows, sample_size, counts, weights)
+
+def structure_posterior(weights: view[f64]) -> darray[f64] error[CausalError] can[Memory.Allocate, Abort.Panic]:
+    StructureLearning::posterior(weights)
+
 export pymodule causal:
     fn infer
+    fn learn_structures
+    fn observe_structures
+    fn structure_posterior

@@ -1,8 +1,11 @@
 include "../../src/nca/native/causal.elisa.inc"
+include "../../src/nca/native/structure_learning.elisa.inc"
+
+extern fabs(x: f64) -> f64
 
 # Two noise-driven roots and their parity. Seeing both x and y set to one
 # fixes the other root to zero. Setting x to zero then changes y to zero.
-def main() -> i32 can[Memory.Allocate, Abort.Panic]:
+def counterfactual() -> i32 can[Memory.Allocate, Abort.Panic]:
     domains: i64[3] = [2, 2, 2]
     parent_ends: i64[3] = [0, 0, 2]
     parents: i64[2] = [0, 1]
@@ -15,3 +18,24 @@ def main() -> i32 can[Memory.Allocate, Abort.Panic]:
             0 if row.count == 2 and row[0] == 1.0 and row[1] == -1.0 else 1
         error failure:
             2
+
+def learned_order() -> i32 can[Memory.Allocate, Abort.Panic]:
+    domains: i64[2] = [2, 2]
+    children: i64[4] = [0, 1, 0, 1]
+    ends: i64[4] = [0, 1, 2, 2]
+    parents: i64[2] = [0, 1]
+    candidates: i64[4] = [0, 1, 2, 3]
+    rows: i64[4] = [-1, 0, -2, 0]
+    counts: mutable i64[18] = []
+    weights: mutable f64[2] = []
+    catch StructureLearning::learn(domains[0:2], children[0:4], ends[0:4], parents[0:2], candidates[0:4], rows[0:4], 1.0, counts[0:18], weights[0:2]):
+        posterior:
+            0 if posterior.count == 2 and fabs(posterior[0] - 0.4) < 1e-15 and counts[2] == 0 and counts[17] == 2 else 3
+        error failure:
+            4
+
+def and_then(status: i32, check: fn() -> i32 can[Memory.Allocate, Abort.Panic]) -> i32 can[Memory.Allocate, Abort.Panic]:
+    check() if status == 0 else status
+
+def main() -> i32 can[Memory.Allocate, Abort.Panic]:
+    counterfactual().and_then(learned_order)

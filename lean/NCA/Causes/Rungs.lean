@@ -47,6 +47,16 @@ theorem counterfactual_mass {U Y : Type*} [Fintype Y] [DecidableEq Y]
   · simp [h]
   · simp [h]
 
+/-- Replacing every mechanism makes the row's likelihood one for every
+candidate structure. Assimilating the row preserves the prior weights. -/
+theorem fully_intervened_row {V H : Type*} (vars : Finset V) (weight : H → ℝ)
+    (predictive : H → V → ℝ) (fixed : V → Prop) [DecidablePred fixed]
+    (all_fixed : ∀ v ∈ vars, fixed v) (h : H) :
+    weight h * ∏ v ∈ vars, (if fixed v then 1 else predictive h v) = weight h := by
+  have unit : ∏ v ∈ vars, (if fixed v then 1 else predictive h v) = 1 :=
+    Finset.prod_eq_one fun v hv => by simp [all_fixed v hv]
+  rw [unit, mul_one]
+
 /-- 91.4: `Y = X ⊕ U` and `Y = U`, with `U` a fair coin, answer doing alike for both values of `X`; having seen
 `X = 1, Y = 1`, the first says `Y` would have been `0` had `X` been `0`, the second that it would have been `1`. -/
 theorem doing_does_not_settle :

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from array import array
 from random import Random
 
 import pytest
@@ -175,3 +176,45 @@ def test_installed_mechanisms_with_unequal_radices_match_the_callback_reference(
     results = batch.evaluate(queries)
     for found, query in zip(results, queries, strict=True):
         assert found == pytest.approx(model.would_have("result", seen=query.evidence, settings=query.hypothetical))
+
+
+def test_native_structure_learning_keeps_shared_counts_across_batches() -> None:
+    if native.load("causal") is None:
+        pytest.skip("requires the native causal extension")
+    first = {"x": (), "y": ("x",)}
+    second = {"x": ("y",), "y": ()}
+    reference = Structures({"x": (0, 1), "y": (0, 1)}, [first, second, first, first],
+                           prior=[1., 1., 2., 0.], sample_size=.8)
+    generator = Random(21)
+    truth = Causal({"x": Mechanism((), COIN, lambda _, noise: noise),
+                    "y": Mechanism(("x",), {0: .8, 1: .2}, lambda parent, noise: parent[0] ^ noise)})
+    for _ in range(20):
+        reference.seen(sample(truth, generator))
+    learner = reference.prepare()
+    for settings in ({}, {"x": 0}, {"y": 1}, {}):
+        observations = [(sample(truth, generator, settings), settings) for _ in range(24)]
+        native_weights = learner.learn(observations)
+        for row, fixed in observations:
+            reference.seen(row, fixed)
+        assert native_weights == pytest.approx(reference.weights(), rel=1e-11)
+        assert native_weights[2] == pytest.approx(2 * native_weights[0])
+        assert native_weights[3] == 0.
+    before = learner.weights()
+    valid = ({"x": 0, "y": 1}, ())
+    with pytest.raises(ValueError):
+        learner.learn([valid, ({"x": 0, "y": 7}, ())])
+    assert learner.weights() == before
+    assert learner.learn([]) == before
+    assert learner.learn([(valid[0], ("x", "y"))]) == before
+    reference.seen(*valid)
+    assert learner.learn([valid]) == pytest.approx(reference.weights(), rel=1e-11)
+    prior = learner.weights()
+    with pytest.raises(ValueError):
+        learner.apply_encoded(array("q", [-1, 1, -2, 10]))
+    assert learner.weights() == prior
+    learner.apply_encoded(array("q", [-1, 1, -2, 0]))
+    reference.seen({"x": 0, "y": 1}, ("x",))
+    reference.seen({"x": 1, "y": 0}, ("x",))
+    assert learner.weights() == pytest.approx(reference.weights(), rel=1e-11)
+    with pytest.raises(ValueError, match="cell budget"):
+        reference.prepare(max_cells=1)
