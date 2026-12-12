@@ -1145,6 +1145,16 @@ start, wait and observed flag. Use only the returned row count. The gate
 covers packed lesson extraction, excluding labeled input conversion and
 policy training.
 
+Independent policies can include `native/residency.elisa.inc` and run
+`Hindsight::check_trace` before starting a cold cache with `start`.
+Call `touch` in trace order with the ordinal and step. On overflow,
+`candidates` writes seven history fields per resident in slot order.
+Supply one finite score per slot to `trim`, which consumes the scores
+and removes the highest first, oldest touch first on ties. Use the same
+catalog and entry limit throughout. Histories occupy one record per page.
+Resident slots allow one pending admission above the entry limit, capped
+by catalog size. This simulation leaves storage and payloads untouched.
+
 `page_journal:encoded --kernel page_journal --entry write_encoded`
 advances three durable channels with a fixed retention window in batches of
 256 clock steps. `page_journal:labeled --kernel page_journal --entry write`
@@ -1982,6 +1992,7 @@ with the commands above.
 | §64.10 snapshot range reads | `NCA.readPageRange_spec`, `NCA.readPageRange_order` (`Execution/Paged.lean`) | `PageJournal::read_into` reads inclusive ranges against one SQLite snapshot, excluding expert records. Lean proves the abstract selection and order properties. The store differential and standalone tests check the concrete reader, including output-capacity failure and visibility of committed data. |
 | §64.10 working snapshot reads | `NCA.visiblePage_age`, `NCA.workingPage_pending`, `NCA.workingPage_other` (`Execution/Paged.lean`) | Lean relates the cutoff to age and confines pending overrides to the current step. Journal tests compare `PageJournal::read_working_into` with individual working-memory reads. |
 | §64.10 consecutive working-memory steps | `NCA.consecutiveCharges_clock` (`Execution/Paged.lean`) | Each admitted step advances the abstract clock once. Differential tests compare live batched and individual commits, including empty steps, pins, retention, keys and late failures. |
+| §85.1 multiple victims | `NCA.eviction_fits`, `NCA.eviction_minimal` (`Memory/Keeping.lean`) | For a fixed victim order Lean proves feasibility and minimal prefix length. `tests/native/residency.elisa` checks the separate slot and score updates in `Hindsight::trim`. |
 | §85.2 lesson extraction | `NCA.waitRows_open`, `NCA.waitRows_bound`, `NCA.censored_wait_bound` (`Memory/Keeping.lean`) | Lean bounds the abstract per-page row count and censored wait. Differential and standalone residency tests check the concrete history, ordering and buffer writes. |
 | §85.2 wait sampling | `NCA.wait_ticket_count`, `NCA.wait_ticket_elapsed`, `NCA.wait_ticket_mass` (`Memory/Keeping.lean`) | Under uniform draws the flattened and two-stage samplers give the same probability to each position. The proofs do not establish generator quality. The independent policy package checks sampled training updates against expanded intervals. |
 | §85.2 point-read residency | `NCA.bounded_resident_iff`, `NCA.bounded_resident_entries`, `NCA.bounded_resident_bytes`, `NCA.bounded_resident_oversized` (`Memory/Keeping.lean`) | Lean bounds the abstract recency prefix. The native journal's directory and snapshot behavior are checked by the reference LRU and standalone tests. |

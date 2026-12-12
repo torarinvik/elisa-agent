@@ -5,6 +5,7 @@ error ResidencyError:
     InvalidOutput
     TraceTooLong
     InvalidTime
+    InvalidScore
 
 module Residency:
     private:
@@ -39,14 +40,17 @@ module Residency:
 
         def validate(sizes: view[i64], budgets: view[i64], count: i64) -> void error[ResidencyError] can[Abort.Panic]:
             raise ResidencyError.InvalidOutput if count != budgets.len
-            _ =
-                for size in sizes |bytes: mutable i64 = 0| -> bytes:
-                    raise ResidencyError.InvalidSize if size < 0 or size > 9223372036854775807 - bytes
-                    bytes += size
+            try validate_sizes(sizes)
             for index, budget in budgets.enumerate():
                 raise ResidencyError.InvalidBudget if budget < 0 or (index > 0 and budgets[index - 1] > budget)
 
     public:
+        def validate_sizes(sizes: view[i64]) -> void error[ResidencyError] can[Abort.Panic]:
+            _ =
+                for size in sizes |bytes: mutable i64 = 0| -> bytes:
+                    raise ResidencyError.InvalidSize if size < 0 or size > 9223372036854775807 - bytes
+                    bytes += size
+
         # Inputs and output occupy disjoint storage. Each read is its page
         # index. A write is the bitwise complement of that index.
         def replay(sizes: view[i64], trace: view[i64], budgets: view[i64], misses: mutable view[i64], entries: i64 = 9223372036854775807) -> i64 error[ResidencyError] can[Memory.Allocate, Abort.Panic]:
@@ -104,9 +108,8 @@ module Hindsight:
         def observed(history: History, step: i64) -> History:
             History{reads: history.reads + 1, last: step, second: history.last, third: history.second, fourth: history.third}
 
-        def record(output: mutable view[i64], row: i64, written: i64, history: History, stop: i64, known: bool) -> void can[Abort.Panic]:
-            requires row >= 0 and row < output.len.i64() / 9
-            first: i64 = row * 9
+        def describe(output: mutable view[i64], first: i64, written: i64, history: History) -> void can[Abort.Panic]:
+            requires first >= 0 and first + 7 <= output.len
             output[first] <- written
             output[first + 1] <- history.reads
             output[first + 2] <- history.last
@@ -114,11 +117,15 @@ module Hindsight:
             output[first + 4] <- history.third
             output[first + 5] <- history.fourth
             output[first + 6] <- written if history.reads == 0 else history.last
+
+        def record(output: mutable view[i64], row: i64, written: i64, history: History, stop: i64, known: bool) -> void can[Abort.Panic]:
+            requires row >= 0 and row < output.len.i64() / 9
+            first: i64 = row * 9
+            describe(output, first, written, history)
             output[first + 7] <- stop - output[first + 6]
             output[first + 8] <- 1 if known else 0
 
-        def validate(written: view[i64], steps: view[i64], trace: view[i64], end: i64, output_size: usize) -> void error[ResidencyError] can[Abort.Panic]:
-            raise ResidencyError.InvalidOutput if output_size / 9 < trace.len
+        def validate(written: view[i64], steps: view[i64], trace: view[i64], end: i64) -> void error[ResidencyError] can[Abort.Panic]:
             raise ResidencyError.InvalidTime if steps.len != trace.len or end < 0
             for index, token in trace.enumerate():
                 page: i64 = token if token >= 0 else -(token + 1)
@@ -131,7 +138,8 @@ module Hindsight:
         # one row per touch. An initial read or a write starts an interval,
         # each later read closes one, and a rewrite replaces an open interval.
         def lessons(written: view[i64], steps: view[i64], trace: view[i64], end: i64, output: mutable view[i64]) -> i64 error[ResidencyError] can[Abort.Panic, Memory.Allocate]:
-            try validate(written, steps, trace, end, output.len)
+            raise ResidencyError.InvalidOutput if output.len / 9 < trace.len
+            try validate(written, steps, trace, end)
             histories, order, completed =
                 for index, token in trace.enumerate() |histories: mutable darray[History] = [empty() for _ in written], seen: mutable darray[bool] = [false for _ in written], order: mutable darray[i64] = [], completed: mutable i64 = 0, output| -> (histories, order, completed):
                     page: i64 = token if token >= 0 else -(token + 1)
@@ -146,3 +154,67 @@ module Hindsight:
             for page in order |row: mutable i64 = completed, output| -> row:
                 record(output, row, written[page], histories[page], end, false)
                 row += 1
+
+# Finite-catalog simulation. Histories survive eviction. The dense resident
+# list has one extra slot for an admission that needs an eviction decision.
+extend Hindsight:
+    public:
+        struct Page:
+            history: mutable History
+            latest: mutable i64
+            held: mutable bool
+
+        struct Cache:
+            pages: mutable darray[Page]
+            slots: mutable darray[i64]
+            count: mutable i64
+            bytes: mutable i64
+            misses: mutable i64
+
+        def check_trace(written: view[i64], sizes: view[i64], steps: view[i64], trace: view[i64], budget: i64, entries: i64) -> void error[ResidencyError] can[Abort.Panic]:
+            raise ResidencyError.InvalidBudget if entries < 0 or budget < 0
+            raise ResidencyError.InvalidSize if sizes.len != written.len
+            try Residency::validate_sizes(sizes)
+            try validate(written, steps, trace, 9223372036854775807)
+
+        def start(total: i64, entries: i64) -> Cache can[Memory.Allocate, Abort.Panic]:
+            requires total >= 0 and entries >= 0
+            capacity: i64 = total if total <= entries else entries + 1
+            Cache{pages: [Page{history: empty(), latest: -1, held: false} for _ in 0..<total], slots: [0 for _ in 0..<capacity], count: 0, bytes: 0, misses: 0}
+
+        # Use the same validated trace and sizes throughout a run. The
+        # ordinal distinguishes equal-clock touches for stable eviction.
+        def touch(cache: lmut Cache, sizes: view[i64], token: i64, step: i64, ordinal: i64) -> void can[Abort.Panic]:
+            requires sizes.len == cache.pages.count and step >= 0 and ordinal >= 0
+            page: i64 = token if token >= 0 else -(token + 1)
+            if not cache.pages[page].held:
+                cache.slots[cache.count] <- page
+                cache.count += 1
+                cache.bytes += sizes[page]
+                if token >= 0:
+                    cache.misses += 1
+            cache.pages[page] <-
+                history: History = empty() if token < 0 else observed(cache.pages[page].history, step)
+                Page{history: history, latest: ordinal, held: true}
+
+        def candidates(cache: Cache&, written: view[i64], output: mutable view[i64]) -> void can[Abort.Panic]:
+            requires written.len == cache.pages.count and output.len / 7 >= cache.count
+            for index, page in cache.slots[0:cache.count].enumerate() |output|:
+                describe(output, index.i64() * 7, written[page], cache.pages[page].history)
+
+        # Consume one score per candidate. The policy is asked once even
+        # when a large admission displaces several smaller pages.
+        def trim(cache: mutable Cache, sizes: view[i64], scores: mutable view[f32], budget: i64, entries: i64) -> Cache error[ResidencyError] can[Abort.Panic]:
+            requires sizes.len == cache.pages.count and budget >= 0 and entries >= 0
+            raise ResidencyError.InvalidOutput if scores.len != cache.count
+            raise ResidencyError.InvalidScore if any score in scores where score - score != 0.0
+            while cache.bytes > budget or cache.count > entries |cache, scores| -> cache:
+                victim: i64 =
+                    for index, score in scores[0:cache.count].enumerate() |best: mutable i64 = 0| -> best:
+                        if score > scores[best] or (score == scores[best] and cache.pages[cache.slots[index]].latest < cache.pages[cache.slots[best]].latest):
+                            best <- index.i64()
+                cache.bytes -= sizes[cache.slots[victim]]
+                cache.pages[cache.slots[victim]].held <- false
+                cache.count -= 1
+                cache.slots[victim] <- cache.slots[cache.count]
+                scores[victim] <- scores[cache.count]

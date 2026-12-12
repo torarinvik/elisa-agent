@@ -19,6 +19,14 @@ Over a whole run with a fixed number of resident entries, always moving out the 
 the fewest misses of any rule (Belady 1966; Mattson and others 1970). That is not proved here; 85.1 is the step
 it rests on. In Lean: `NCA.first_miss_without` and `NCA.later_used_misses_later`.
 
+For two simultaneous limits, order the candidates once by decreasing predicted wait, breaking
+ties by earliest last touch. Write their nonnegative sizes in this order as $s_1,\ldots,s_n$.
+With byte budget $B$ and entry limit $E$, evict the least $k$ for which
+$\sum_{i=k+1}^n s_i\le B$ and $n-k\le E$. Such a prefix exists since the empty remainder
+fits. If the full list fits, zero removals suffice. Otherwise every feasible prefix must include
+the first victim and the same argument applies to the tail. This proves minimality within
+the chosen order, even for empty pages. It gives no optimality guarantee across orders.
+
 ## 85.2 Lessons from the log
 
 A log of reads and writes gives, for each entry at each moment between two of its reads, how long it was until

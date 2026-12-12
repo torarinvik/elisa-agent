@@ -106,6 +106,41 @@ theorem bounded_resident_oversized (bytes entries size : Nat) (older : List Nat)
     (tooLarge : bytes < size) : boundedResident bytes entries (size :: older) = [] := by
   simp [boundedResident, residentPrefix, Nat.not_le.mpr tooLarge]
 
+/-- Sizes in fixed victim order, with earlier victims at the head. -/
+def evictionCount (bytes entries : Nat) : List Nat → Nat
+  | [] => 0
+  | size :: rest =>
+    if size + rest.sum ≤ bytes ∧ rest.length + 1 ≤ entries then 0
+    else evictionCount bytes entries rest + 1
+
+theorem eviction_fits (bytes entries : Nat) (sizes : List Nat) :
+    let kept := sizes.drop (evictionCount bytes entries sizes)
+    kept.sum ≤ bytes ∧ kept.length ≤ entries := by
+  induction sizes with
+  | nil => simp
+  | cons size rest ih =>
+    simp only [evictionCount]
+    split
+    · rename_i fits
+      simpa using fits
+    · simpa using ih
+
+/-- No shorter prefix of this same order suffices, even with empty pages. -/
+theorem eviction_minimal (bytes entries : Nat) (sizes : List Nat) (n : Nat)
+    (fits : (sizes.drop n).sum ≤ bytes ∧ (sizes.drop n).length ≤ entries) :
+    evictionCount bytes entries sizes ≤ n := by
+  induction sizes generalizing n with
+  | nil => simp [evictionCount]
+  | cons size rest ih =>
+    rw [evictionCount]
+    split
+    · exact Nat.zero_le _
+    · rename_i exceeds
+      cases n with
+      | zero => exact (exceeds (by simpa using fits)).elim
+      | succ n => exact Nat.succ_le_succ (ih n (by simpa using fits))
+
+
 /-- For a single page, true means a write and false means a read.
 The last open interval yields one censored observation at the log boundary. -/
 def waitRows (openInterval : Bool) : List Bool → Nat

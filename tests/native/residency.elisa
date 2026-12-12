@@ -22,7 +22,37 @@ def check_entry_limit() -> bool can[Memory.Allocate, Abort.Panic]:
         error failure:
             false
 
+def exercise_policy(sizes: view[i64], written: view[i64], steps: view[i64], tokens: view[i64]) -> bool error[ResidencyError] can[Memory.Allocate, Abort.Panic]:
+    try Hindsight::check_trace(written, sizes, steps, tokens, 4, 2)
+    cache: mutable Hindsight::Cache =
+        for index, token in tokens[0:4].enumerate() |state: mutable Hindsight::Cache = Hindsight::start(3, 2)| -> state:
+            state <- Hindsight::touch(state, sizes, token, steps[index], index.i64())
+    # Equal scores evict page 1, touched before page 0 on the same step.
+    cache <-
+        tied: mutable f32[3] = []
+        try Hindsight::trim(cache, sizes, tied[0:3], 4, 2)
+    return false if cache.bytes != 4 or cache.count != 2 or cache.misses != 2
+    cache <- Hindsight::touch(cache, sizes, tokens[4], steps[4], 4)
+    records: mutable i64[21] = []
+    Hindsight::candidates(&cache, written, records[0:21])
+    cache <-
+        scores: mutable f32[3] = [3.0, 2.0, 1.0]
+        try Hindsight::trim(cache, sizes, scores[0:3], 4, 2)
+    cache.misses == 3 and cache.bytes == 2 and cache.count == 1 and records[15] == 2 and records[16] == 3 and records[17] == 1
+
+def check_policy() -> bool can[Memory.Allocate, Abort.Panic]:
+    sizes: i64[3] = [1, 2, 3]
+    written: i64[3] = []
+    steps: i64[5] = [0, 1, 1, 2, 3]
+    tokens: i64[5] = [0, 1, 0, -3, 1]
+    catch exercise_policy(sizes[0:3], written[0:3], steps[0:5], tokens[0:5]):
+        valid:
+            valid
+        error failure:
+            false
+
 def main() -> i32 can[Memory.Allocate, Abort.Panic]:
+    return 5 if not check_policy()
     return 3 if not check_lessons()
     return 4 if not check_entry_limit()
     sizes: i64[3] = [0, 2, 4]
