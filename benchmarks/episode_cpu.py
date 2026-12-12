@@ -124,7 +124,8 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("provider", help="installed module:factory")
     parser.add_argument("--kernel", choices=("episodes", "planning", "causal"), default="episodes")
-    causal_entries = ("learn_structures", "observe_structures", "structure_telling")
+    causal_entries = ("learn_structures", "observe_structures", "structure_telling",
+                      "enumerate_structures", "compile_structures")
     parser.add_argument("--entry", choices=(*causal_entries, "inverse", "inverse_paths", "infer_goals", "meaningful_choice", "solve", "pareto", "join", "install", "scoped",
                                             "ordered_solve", "ordered_pareto", "populate",
                                             "witnesses", "ordered_witnesses", "stable", "shallow", "prefixes", "depths", "extract", "risk_prices", "route_bounds"),

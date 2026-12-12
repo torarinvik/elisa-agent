@@ -844,8 +844,21 @@ the log likelihood ratio against the predictive mixture. It evaluates
 each shared family once per outcome. Pass `max_outcomes` to bound the
 enumeration for each setting. `information_cell` proves the equivalence
 between this likelihood-ratio contribution and the change in log
-belief for a positive joint cell. Candidate graph enumeration and
-the original single-row reference methods still run in Python.
+belief for a positive joint cell. The original single-row reference
+methods still run in Python.
+
+`structures(variables, most_parents)` uses native candidate search when
+the causal extension is available. It preserves the cardinality-then-
+lexicographic order of each variable's parent sets and the product order
+across variables. During the search, adding a parent set that closes a
+cycle eliminates the whole prefix. `cyclic_prefix_prunes` proves that
+the cycle survives every extension. `StructureBatch.generate(domains,
+most_parents)` generates the same candidates with uniform prior weights
+and installs their shared numeric family tables directly. The public
+`structures` function projects labeled graphs for inspection. Both
+paths accept a graph count budget, and learner generation also accepts
+a count cell budget. The standalone causal test feeds the generated
+numeric tables into learning without CPython.
 
 ## Measuring native CPU time
 
@@ -950,6 +963,12 @@ Use `python benchmarks/episode_cpu.py causal:information --kernel causal --entry
 to score batches of candidate interventions on an installed posterior.
 The control includes packing each batch and checking every information
 gain against the Python reference. It currently exceeds the CPU allowance.
+
+The setup controls `causal:graph_search --kernel causal --entry enumerate_structures`
+and `causal:graph_installation --kernel causal --entry compile_structures`
+measure labeled graph extraction and direct learner installation,
+respectively. Both generate 13,956 candidates. The latter includes
+allocating the learner's sufficient statistics and prior buffers.
 
 The gate checks the crossing count and fails if **any** sample spends more than
 1% outside the call. This conservative residual includes Python, binding
@@ -1468,7 +1487,7 @@ correctness of interactions between mechanisms.
 | [88.1–88.6](theory/believing/88-competing-explanations.md) | `mixture_step`, `mixture_ge_member` (88.1), `share_sums`, `share_floor` (88.2), `odds_grow` (88.3) in `Reliability/Explanations.lean` | `evidence/explanations.py`: `Explanations`, `Explanation`, `Revision`, `OPEN` | 88.1–88.3 proved. 88.6 is the Bayes step of 88.1 applied to the explanations "all work" and "one is broken"; it is used by the external package `nca-beliefs` and checked by its tests |
 | [89.1–89.8](theory/acting/89-acting-on-what-is-believed.md) | `look_never_lowers` (89.1), `look_worthless` (89.2), `branch_never_worse` (89.3), `log_score_proper` (89.4), `forecast_after_scores_most` (89.5), `legs_cost_less` (89.6), `estimates_lose_little` (89.7), `rollout_improves` (89.8) in `Planning/Acting.lean` | `planner/looking.py`: `Look`, `where_to_look`, `look_worth`; `planner/branching.py`: `Branching`, `Branch`, `rollout`, `narrowed`; `planner/foretelling.py`: `Foretelling`, `Forecast`; `planner/waypoints.py`: `Waypoints`, `plan_through`; `planner/horizon.py`: `Horizon`, `hindsight` | All proved. That a plan of legs finds a way where one exists through the waypoints is checked by test, not proved |
 | [90.1–90.5](theory/agency/90-meaningful-choice.md) | `average_at_most_best`, `parts_ordered` (90.1), `no_choice_no_worth` (90.2), `more_choices_add_nothing` (90.3), `floored_unbeaten` (90.4), `price_chooses_same` (90.5), `choice_bellman_step` in `Agency/Choice.lean` | `native/choice.elisa.inc`: `AgencyChoice::evaluate`; `planner/agency.py`: `ChoiceModel`, `meaningful_choice`, `Choice`, `Plans`, `judged`, `reachable`, `floored`, `priced`, `least_price`, `shortfall`; exploring for choices (90.3) is `planner/looking.py` with `priced` values | All proved |
-| [91.1–91.4](theory/causes/91-watching-doing-and-what-would-have-been.md) | `watching_is_doing` (91.1), `watching_cannot_tell_direction` (91.2), `unchanged_is_what_was` (91.3), `doing_does_not_settle` (91.4), `counterfactual_mass`, `fully_intervened_row`, `information_cell` in `Causes/Rungs.lean` | `native/causal.elisa.inc`: `Causal::infer`; `native/structure_learning.elisa.inc`: `StructureLearning::observe`, `StructureLearning::telling`; `evidence/causes.py`: `Causal`, `CausalBatch`, `Mechanism`, `Structures`, `StructureBatch`, `structures` | The named results concern the mathematical model. Standalone and differential tests cover the native computations and distinguish interventional evidence from observations. |
+| [91.1–91.4](theory/causes/91-watching-doing-and-what-would-have-been.md) | `watching_is_doing` (91.1), `watching_cannot_tell_direction` (91.2), `unchanged_is_what_was` (91.3), `doing_does_not_settle` (91.4), `counterfactual_mass`, `fully_intervened_row`, `information_cell`, `cyclic_prefix_prunes` in `Causes/Rungs.lean` | `native/causal.elisa.inc`: `Causal::infer`; `native/structure_learning.elisa.inc`: `StructureLearning::observe`, `StructureLearning::telling`; `native/causal_graphs.elisa.inc`: `CausalGraphs::enumerate`, `CausalGraphs::compile`; `evidence/causes.py`: `Causal`, `CausalBatch`, `Mechanism`, `Structures`, `StructureBatch`, `structures` | The named results concern the mathematical model. Standalone and differential tests cover the native computations and distinguish interventional evidence from observations. |
 | [92.1–92.3](theory/agency/92-what-others-want.md) | `shift_says_nothing` (92.1), `favouring_moves_raise` (92.2), `gradient_is_expectation` (92.3), `goal_update_scale`, `stochastic_action_derivative`, `log_policy_derivative` in `Agency/Wanting.lean` | `planner/wanting.py`: `Watching`, `MaximumEntropy`; `native/inverse.elisa.inc`: `Inverse::solve`; `planner/agency.py`: `Plans` with `along` | One stochastic action derivative step for fixed transitions and differentiable suffixes, and the log policy derivative for differentiable scores, proved over the reals. Floating-point recursion checked by finite differences and differential tests. |
 
 ### Additional theorem declarations

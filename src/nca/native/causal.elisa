@@ -1,5 +1,6 @@
 include "./causal.elisa.inc"
 include "./structure_learning.elisa.inc"
+include "./causal_graphs.elisa.inc"
 
 def infer(domains: view[i64], parent_ends: view[i64], parents: view[i64], noise_ends: view[i64], noise: view[f64], responses: view[i64], requests: view[i64], max_cases: i64) -> darray[f64] error[CausalError] can[Memory.Allocate, Abort.Panic]:
     Causal::infer(domains, parent_ends, parents, noise_ends, noise, responses, requests, max_cases)
@@ -16,9 +17,17 @@ def structure_posterior(weights: view[f64]) -> darray[f64] error[CausalError] ca
 def structure_telling(domains: view[i64], children: view[i64], ends: view[i64], parents: view[i64], members: view[i64], settings: view[i64], sample_size: f64, counts: view[i64], weights: view[f64], max_outcomes: i64) -> darray[f64] error[CausalError] can[Memory.Allocate, Abort.Panic]:
     StructureLearning::telling(domains, children, ends, parents, members, settings, sample_size, counts, weights, max_outcomes)
 
+def enumerate_structures(count: i64, most_parents: i64, max_graphs: i64) -> darray[i64] error[CausalError] can[Memory.Allocate, Abort.Panic]:
+    CausalGraphs::enumerate(count, most_parents, max_graphs)
+
+def compile_structures(domains: view[i64], most_parents: i64, max_graphs: i64, max_cells: i64) -> CompiledStructures error[CausalError] can[Memory.Allocate, Abort.Panic]:
+    CausalGraphs::compile(domains, most_parents, max_graphs, max_cells)
+
 export pymodule causal:
     fn infer
     fn learn_structures
     fn observe_structures
     fn structure_posterior
     fn structure_telling
+    fn enumerate_structures
+    fn compile_structures

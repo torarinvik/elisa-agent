@@ -7,7 +7,7 @@ from collections.abc import Callable
 from math import fsum
 from random import Random
 
-from nca.evidence.causes import Causal, CausalQuery, Mechanism, Row, Structures, Value, Variable, structures
+from nca.evidence.causes import Causal, CausalQuery, Mechanism, Row, StructureBatch, Structures, Value, Variable, structures
 
 
 def _fixture() -> tuple[Causal, list[list[CausalQuery]]]:
@@ -161,5 +161,31 @@ def information() -> Callable[[], int]:
         size = len(gains)
         schedule = 1 - schedule
         return size
+
+    return run
+
+
+def graph_search() -> Callable[[], int]:
+    """Enumerate labeled graphs on five variables with up to two parents."""
+    names = ("a", "b", "c", "d", "e")
+
+    def run() -> int:
+        graphs = structures(names, 2)
+        if len(graphs) != 13956:
+            raise RuntimeError("incorrect graph count")
+        return len(graphs)
+
+    return run
+
+
+def graph_installation() -> Callable[[], int]:
+    """Generate the same graphs and install their shared learner tables."""
+    domains: dict[Variable, tuple[Value, ...]] = dict.fromkeys(("a", "b", "c", "d", "e"), (0, 1))
+
+    def run() -> int:
+        learner = StructureBatch.generate(domains, 2)
+        if learner.candidate_count != 13956:
+            raise RuntimeError("incorrect installed candidate count")
+        return learner.candidate_count
 
     return run

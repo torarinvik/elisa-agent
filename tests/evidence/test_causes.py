@@ -8,7 +8,7 @@ from random import Random
 import pytest
 
 from nca import native
-from nca.evidence.causes import Causal, CausalQuery, Mechanism, Structures, structures
+from nca.evidence.causes import Causal, CausalQuery, Mechanism, StructureBatch, Structures, structures
 
 COIN = {0: 0.5, 1: 0.5}
 
@@ -58,6 +58,42 @@ def test_structures_are_every_choice_of_parents_without_a_cycle() -> None:
     assert len(structures(["a", "b", "c"], 2)) == 25
     with pytest.raises(ValueError, match="before"):
         Causal({"y": Mechanism(("x",), COIN, lambda parents, noise: noise)})
+
+
+@pytest.mark.parametrize(("nodes", "cap"), [(0, 0), (4, 0), (4, 1), (4, 2), (4, 9), (5, 2)])
+def test_native_graph_search_preserves_reference_order(nodes: int, cap: int, monkeypatch: pytest.MonkeyPatch) -> None:
+    if native.load("causal") is None:
+        pytest.skip("requires the native causal extension")
+    variables = tuple(("node", n) for n in reversed(range(nodes)))
+    generated = structures(variables, cap)
+    assert structures(variables, cap, max_graphs=len(generated)) == generated
+    if len(generated) > 1:
+        with pytest.raises(ValueError, match="resource budget"):
+            structures(variables, cap, max_graphs=len(generated) - 1)
+    monkeypatch.setenv("NCA_NATIVE", "0")
+    assert structures(variables, cap) == generated
+
+
+def test_graphs_install_directly_into_native_learner() -> None:
+    if native.load("causal") is None:
+        pytest.skip("requires the native causal extension")
+    domains = {"a": (0, 1), "b": (0, 1, 2), "c": (0, 1)}
+    learner = StructureBatch.generate(domains, 2, max_graphs=25)
+    reference = Structures(domains, structures(tuple(domains), 2))
+    assert learner.weights() == pytest.approx(reference.weights())
+    rows = [
+        ({"a": 1, "b": 2, "c": 0}, ("a",)),
+        ({"a": 0, "b": 1, "c": 1}, ("b", "c")),
+        ({"a": 1, "b": 2, "c": 0}, ()),
+    ] * 20
+    for row, fixed in rows:
+        reference.seen(row, fixed)
+    assert learner.learn(rows) == pytest.approx(reference.weights(), abs=1e-13)
+    settings = [{}, {"b": 2}, {"a": 1, "c": 0}]
+    assert learner.information(settings) == pytest.approx([reference.telling(s) for s in settings], abs=1e-13)
+    for budget in ({"max_graphs": 24}, {"max_cells": 1}):
+        with pytest.raises(ValueError, match="resource budget"):
+            StructureBatch.generate(domains, 2, **budget)
 
 
 def test_watching_cannot_tell_which_way_a_cause_runs_and_doing_can() -> None:

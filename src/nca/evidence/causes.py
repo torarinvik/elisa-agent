@@ -220,17 +220,43 @@ def _acyclic(structure: Structure) -> bool:
     return True
 
 
-def structures(variables: Sequence[Variable], most_parents: int) -> list[dict[Variable, tuple[Variable, ...]]]:
-    """Every choice of at most ``most_parents`` parents for each variable with no variable its own ancestor."""
-    if len(set(variables)) != len(variables) or type(most_parents) is not int or most_parents < 0:
+def structures(variables: Sequence[Variable], most_parents: int, *,
+               max_graphs: int = (1 << 63) - 1) -> list[dict[Variable, tuple[Variable, ...]]]:
+    """Enumerate acyclic candidate structures in declaration order."""
+    names = tuple(variables)
+    if len(set(names)) != len(names) or type(most_parents) is not int or most_parents < 0:
         raise ValueError("require distinct variables and a nonnegative parent limit")
+    if type(max_graphs) is not int or not 1 <= max_graphs < 1 << 63:
+        raise ValueError("graph budget must be a positive i64")
+    kernel = native.load("causal")
+    if kernel is None:
+        return _reference_structures(names, most_parents, max_graphs)
+    try:
+        counts_and_parents: list[int] = kernel.enumerate_structures(
+            len(names), min(most_parents, len(names)), max_graphs)
+    except kernel.CausalError as error:
+        raise ValueError("causal graph enumeration exceeds its resource budget") from error
+    records = iter(counts_and_parents)
+    graphs = []
+    for _ in range(next(records)):
+        graph = {}
+        for child in names:
+            graph[child] = tuple(names[next(records)] for _ in range(next(records)))
+        graphs.append(graph)
+    return graphs
+
+
+def _reference_structures(variables: Sequence[Variable], most_parents: int,
+                          max_graphs: int) -> list[dict[Variable, tuple[Variable, ...]]]:
     choices = [[parents for size in range(min(most_parents, len(variables) - 1) + 1)
                 for parents in combinations([other for other in variables if other != variable], size)]
                for variable in variables]
-    found = []
+    found: list[dict[Variable, tuple[Variable, ...]]] = []
     for choice in product(*choices):
         structure = dict(zip(variables, choice, strict=True))
         if _acyclic(structure):
+            if len(found) == max_graphs:
+                raise ValueError("causal graph enumeration exceeds its resource budget")
             found.append(structure)
     return found
 
@@ -338,20 +364,51 @@ class Structures:
 class StructureBatch:
     """Independent native learner for a finite set of causal structures."""
 
-    def __init__(self, source: Structures, max_cells: int | None) -> None:
+    def _configure(self, domains: Mapping[Variable, Sequence[Value]], sample_size: float) -> None:
         kernel = native.load("causal")
         if kernel is None:
             raise RuntimeError("batch structure learning requires the native causal extension")
-        if not source.domains:
+        if not domains:
             raise ValueError("native structure learning needs at least one variable")
+        if not isfinite(sample_size) or sample_size <= 0:
+            raise ValueError("sample size must be finite and positive")
         self._kernel = kernel
-        self._names = tuple(source.domains)
+        self._names = tuple(domains)
         self._columns = {variable: index for index, variable in enumerate(self._names)}
         self._codes = {variable: {value: index for index, value in enumerate(domain)}
-                       for variable, domain in source.domains.items()}
+                       for variable, domain in domains.items()}
+        if any(not codes or len(codes) != len(domains[variable]) for variable, codes in self._codes.items()):
+            raise ValueError("domains must contain distinct values and be nonempty")
         self._sizes = array("q", (len(self._codes[variable]) for variable in self._names))
+        self._sample_size = sample_size
+
+    @classmethod
+    def generate(cls, domains: Mapping[Variable, Sequence[Value]], most_parents: int, *,
+                 sample_size: float = 1.0, max_graphs: int = (1 << 63) - 1,
+                 max_cells: int = (1 << 60) - 1) -> StructureBatch:
+        """Generate and install a uniformly weighted candidate set in Elisa."""
+        if type(most_parents) is not int or most_parents < 0:
+            raise ValueError("require a nonnegative parent limit")
+        if type(max_graphs) is not int or not 1 <= max_graphs < 1 << 63:
+            raise ValueError("graph budget must be a positive i64")
+        if type(max_cells) is not int or not 1 <= max_cells < 1 << 60:
+            raise ValueError("count cell budget must be between 1 and 2**60 - 1")
+        learner = cls.__new__(cls)
+        learner._configure(domains, sample_size)
+        try:
+            table = learner._kernel.compile_structures(learner._sizes, min(most_parents, len(domains)),
+                                                        max_graphs, max_cells)
+        except learner._kernel.CausalError as error:
+            raise ValueError("causal graph enumeration or count cells exceed the resource budget") from error
+        learner._children, learner._ends, learner._parents, learner._members = (
+            array("q", table[field]) for field in ("children", "ends", "parents", "members"))
+        learner._counts = array("q", [0]) * table["cells"]
+        learner._log = array("d", [0.]) * table["graphs"]
+        return learner
+
+    def __init__(self, source: Structures, max_cells: int | None) -> None:
+        self._configure(source.domains, source.sample_size)
         self._members, self._children, self._ends, self._parents = (array("q") for _ in range(4))
-        self._sample_size = source.sample_size
         self._log = array("d", source._log)
         layout: dict[tuple[Variable, tuple[Variable, ...]], tuple[int, int]] = {}
         cells = 0
@@ -399,6 +456,11 @@ class StructureBatch:
         except self._kernel.CausalError as error:
             raise ValueError(f"invalid structure model or exhausted counter capacity: {error}") from error
         return weights
+
+    @property
+    def candidate_count(self) -> int:
+        """Number of structures represented by the posterior."""
+        return len(self._log)
 
     def apply_encoded(self, rows: Sequence[int]) -> None:
         """Update from a flat row-major integer buffer without extracting the posterior.

@@ -1,5 +1,6 @@
 include "../../src/nca/native/causal.elisa.inc"
 include "../../src/nca/native/structure_learning.elisa.inc"
+include "../../src/nca/native/causal_graphs.elisa.inc"
 
 extern fabs(x: f64) -> f64
 
@@ -45,5 +46,23 @@ def learned_order() -> i32 can[Memory.Allocate, Abort.Panic]:
 def and_then(status: i32, check: fn() -> i32 can[Memory.Allocate, Abort.Panic]) -> i32 can[Memory.Allocate, Abort.Panic]:
     check() if status == 0 else status
 
+def generated_candidates() -> i32 can[Memory.Allocate, Abort.Panic]:
+    domains: i64[2] = [2, 2]
+    catch CausalGraphs::compile(domains[0:2], 1, 3, 18):
+        table:
+            if table.graphs != 3 or table.cells != 18 or table.members.count != 6:
+                7
+            else:
+                rows: i64[4] = [-1, 0, -2, 0]
+                counts: mutable darray[i64] = [0 for _ in 0..<table.cells]
+                weights: mutable f64[3] = []
+                catch StructureLearning::learn(domains[0:2], table.children[0:table.children.count], table.ends[0:table.ends.count], table.parents[0:table.parents.count], table.members[0:table.members.count], rows[0:4], 1.0, counts[0:counts.count], weights[0:3]):
+                    posterior:
+                        0 if posterior.count == 3 and posterior[0] == posterior[2] and posterior[0] > posterior[1] else 8
+                    error failure:
+                        9
+        error failure:
+            10
+
 def main() -> i32 can[Memory.Allocate, Abort.Panic]:
-    counterfactual().and_then(learned_order)
+    counterfactual().and_then(learned_order).and_then(generated_candidates)
