@@ -51,6 +51,38 @@ The core is everything under `src/nca/`, including its native kernels. It must w
 - When existing code violates this, fix it in the same change that touches it,
   or report it; do not build on it.
 
+## Native computation
+
+The runtime must be usable directly from Elisa without CPython. Elisa owns
+agent algorithms, persistent state and recurring control flow, including
+expert dispatch. Reuse public native Elisa Learn interfaces for shared
+learning algorithms. Keep experts independently installable. Lean specifies
+semantics and proves invariants. Document which guarantees extend to the
+implementation and which depend on assumptions or differential tests.
+Python provides the public API, configuration, package discovery, experiments,
+visualization, debugging and lightweight orchestration.
+
+Python must consume at most 1% of agent CPU time **in each** representative
+sustained workload. Check reasoning, inference, routing, expert execution,
+planning and search, working and long-term memory, training, representation
+learning, replay and consolidation, acquisition and certification, evaluation
+and simulation. Profile fixed controls before and after changes. Include
+recurring packing, validation, serialization, dispatch, callbacks, conversion
+and result construction. Account for CPU across threads and report GPU work,
+synchronization, I/O waits and external processes separately.
+
+Provide reproducible regression checks. Report throughput, latency, memory,
+allocations and language crossings alongside CPU shares. Verify which backend
+actually ran. Missing native capabilities and Python fallback must be visible
+and cannot pass a native gate. Native libraries may supply primitives. Do not
+transfer algorithms to Python library calls, pad native work or exclude
+expensive paths to meet the budget.
+
+Interactive single steps dominated by crossing overhead, debugging, inspection,
+visualization, configuration, installation, explicit research prototypes and
+independent verification references are exempt. Provide an efficient native
+form for every recurring operation and use it in sustained workloads.
+
 ## Elisa code
 
 These rules apply to all Elisa source in this repository.
