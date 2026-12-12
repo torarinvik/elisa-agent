@@ -13,10 +13,15 @@ from array import array
 from collections.abc import Callable, Hashable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from math import inf
+from typing import Generic, TypeVar
 
 from nca import native
+from nca.planner.branching import Belief, ContingentModel
+from nca.runtime import BudgetExceeded
 
 A = Hashable
+Action = TypeVar("Action", bound=Hashable)
+Observation = TypeVar("Observation", bound=Hashable)
 
 
 def hindsight(choices: Mapping[int, A], deepest: Mapping[A, float]) -> dict[int, float]:
@@ -145,3 +150,62 @@ class HorizonBatch:
         start = index * len(self._depths)
         row = self._losses[start:start + len(self._depths)]
         return self._visits[index], {depth: loss for depth, loss in zip(self._depths, row, strict=True) if loss >= 0.}
+
+
+@dataclass(frozen=True)
+class AdaptiveDecisions(Generic[Action]):
+    """Numerical results of a sequence of adaptive planning visits."""
+
+    action_codes: Sequence[int]
+    depths: Sequence[int]
+    values: Sequence[float]
+    steps: Sequence[int]
+    action_labels: Sequence[Action]
+
+    def action(self, index: int) -> Action:
+        return self.action_labels[self.action_codes[index]]
+
+
+class AdaptivePlanner(Generic[Action, Observation]):
+    """Run native horizon selection, contingent search and deep audits together."""
+
+    def __init__(self, horizons: HorizonBatch, model: ContingentModel[Action, Observation], *,
+                 reflex: Action) -> None:
+        kernel = native.load("adaptive")
+        if kernel is None:
+            raise RuntimeError("adaptive contingent planning requires the native adaptive extension")
+        self._kernel = kernel
+        self._horizons, self._model = horizons, model
+        self._reflex = model._actions.index(reflex)
+
+    def run(self, episode: Iterable[tuple[Hashable, Belief]], *, budget: int = 100_000) -> AdaptiveDecisions[Action]:
+        """Plan from successive labeled beliefs and learn from deepest searches."""
+        contexts = array("q")
+        beliefs = array("d")
+        blank = array("d", [0.]) * len(self._model._pairs)
+        for context, belief in episode:
+            if context not in self._horizons._contexts:
+                raise ValueError("unknown planning context")
+            contexts.append(self._horizons._contexts[context])
+            offset = len(beliefs)
+            beliefs.extend(blank)
+            self._model._encode_into(belief, beliefs, offset)
+        return self.run_encoded(contexts, beliefs, budget=budget)
+
+    def run_encoded(self, contexts: Sequence[int], beliefs: Sequence[float], *,
+                    budget: int = 100_000) -> AdaptiveDecisions[Action]:
+        """Plan from flat belief rows with one shared transition budget per visit."""
+        horizon, model = self._horizons, self._model
+        try:
+            result = self._kernel.run(
+                horizon._depths, horizon._costs, horizon._rate, horizon._settle, horizon._check,
+                contexts, beliefs, horizon._visits, horizon._losses, self._reflex, budget,
+                len(model._actions), len(model._outcomes), model._ends, model._targets, model._observations,
+                model._probabilities, model._rewards, model._leaves, model._discount)
+        except self._kernel.AdaptiveError as error:
+            if error.code == 2:
+                raise BudgetExceeded("adaptive contingent search budget exhausted") from error
+            if error.code == 3:
+                raise OverflowError("context visit counter exhausted") from error
+            raise ValueError(f"invalid adaptive model or episode: {error}") from error
+        return AdaptiveDecisions(result["actions"], result["depths"], result["values"], result["steps"], model._actions)

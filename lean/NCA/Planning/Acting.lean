@@ -58,6 +58,13 @@ theorem horizon_loss_bounds (held regret rate lower upper : ℝ)
     (mul_le_mul_of_nonneg_left regret_hi rate_nonneg)
   exact ⟨by linarith only [lo], by linarith only [hi]⟩
 
+/-- Comparing shallow and deep choices under the same deep value
+gives a nonnegative audit regret, with no loss for a deep maximizer. -/
+theorem depth_audit_regret {A : Type*} (deepValue : A → ℝ) (deep shallow : A)
+    (optimal : ∀ a, deepValue a ≤ deepValue deep) :
+    0 ≤ deepValue deep - deepValue shallow ∧ deepValue deep - deepValue deep = 0 :=
+  ⟨sub_nonneg.mpr (optimal shallow), sub_self _⟩
+
 /-- 89.1: with `w o h = b(h) ℓ(o | h)` split over the outcomes and `best o` at least what every action is worth
 once `o` is seen (weighted by its chance), every action is worth now at most what acting after a free look is. -/
 theorem look_never_lowers {O H A : Type*} (outcomes : Finset O) (worlds : Finset H) (b : H → ℝ)

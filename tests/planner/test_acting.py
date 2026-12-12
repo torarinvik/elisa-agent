@@ -12,7 +12,7 @@ from nca.evidence.explanations import OPEN
 from nca.planner.branching import Belief, Branch, Branching, ContingentModel, Transition, narrowed, outcomes, rollout
 from nca.planner.dynamics import plan_actions
 from nca.planner.foretelling import Foretelling
-from nca.planner.horizon import DepthAudit, Horizon, hindsight
+from nca.planner.horizon import AdaptivePlanner, DepthAudit, Horizon, hindsight
 from nca.planner.looking import Look, acting, after, best, look_worth, where_to_look
 from nca.planner.waypoints import Waypoints, plan_through
 from nca.runtime import BudgetExceeded
@@ -454,3 +454,46 @@ def test_native_horizon_rejects_late_invalid_data_without_mutating_state() -> No
         batch.run_encoded([1, 1], [], [], [], result)
     assert list(result) == [99, 99]
     assert batch.state("limit") == ((1 << 63) - 2, {})
+
+
+@pytest.mark.parametrize("noisy", [False, True])
+def test_adaptive_planner_audits_shallow_actions_at_the_deep_horizon(noisy: bool) -> None:
+    if native.load("adaptive") is None or native.load("branching") is None or native.load("horizon") is None:
+        pytest.skip("requires the native adaptive planner")
+    pairs = (("left", 0), ("right", 0))
+
+    def step(world: Hashable, state: Hashable, action: str) -> tuple[Hashable, str, float]:
+        if action == "peek":
+            return state, str(world), 0.
+        return state, "no information", 1. if action == world else -1.
+
+    def stochastic_step(world: Hashable, state: Hashable, action: str) -> list[Transition[str]]:
+        after, observation, reward = step(world, state, action)
+        if action == "peek":
+            wrong = "right" if world == "left" else "left"
+            return [Transition(after, observation, reward, .75), Transition(after, wrong, reward, .25)]
+        return [Transition(after, observation, reward, 1.)]
+
+    horizon = Horizon([0, 1, 2], lambda depth: .04 * depth, settle=1, check=4)
+    batch = horizon.prepare(("known", "uncertain"))
+    actions, leaves = ("left", "right", "peek"), dict.fromkeys(pairs, 0.)
+    model = (ContingentModel.stochastic(pairs, actions, stochastic_step, leaves, discount=.9)
+             if noisy else ContingentModel(pairs, actions, step, leaves, discount=.9))
+    adaptive = AdaptivePlanner(batch, model, reflex="right")
+    known = {("left", 0): 1.}
+    uncertain = {("left", 0): .5, ("right", 0): .5}
+    episode = [("known", known), ("uncertain", uncertain), ("known", known), ("uncertain", uncertain)]
+    limit = 48 if noisy else 30
+    with pytest.raises(BudgetExceeded):
+        adaptive.run(episode, budget=limit - 1)
+    assert batch.state("known") == batch.state("uncertain") == (0, {})
+    decisions = adaptive.run(episode, budget=limit)
+    assert decisions.depths == [2, 2, 1, 2]
+    assert [decisions.action(index) for index in range(4)] == ["left", "peek", "left", "peek"]
+    peak = .45 if noisy else .9
+    assert decisions.values == pytest.approx([1.9, peak, 1., peak])
+    assert decisions.steps == ([24, 48, 4, 48] if noisy else [15, 30, 3, 30])
+    for context, losses in [("known", {0: 2., 1: 0., 2: 0.}), ("uncertain", {0: peak, 1: peak, 2: 0.})]:
+        count, actual = batch.state(context)
+        assert count == 2
+        assert actual == pytest.approx(losses)

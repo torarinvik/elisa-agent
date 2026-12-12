@@ -26,9 +26,14 @@ struct PolicyNode:
     first_child: i64
     next_sibling: i64
 
+struct BranchOptions:
+    decision: BranchDecision
+    values: darray[f64]
+
 struct BranchRun:
     decision: BranchDecision
     trace: darray[PolicyNode]
+    root_values: darray[f64]
 
 struct BranchPolicy:
     actions: darray[i64]
@@ -157,7 +162,7 @@ module BranchSearch:
         # Each state is a caller-defined world/state pair. The deterministic
         # transition rows are state-major and action-minor.
         @inline(always)
-        def search(actions: i64, outcomes: i64, targets: view[i64], observations: view[i64], rewards: view[f64], leaves: view[f64], initial: view[f64], depth: i64, budget: i64, discount: f64, retain: bool, stochastic: bool, ends: view[i64], probabilities: view[f64]) -> BranchRun error[BranchError] can[Memory.Allocate, Abort.Panic]:
+        def search(actions: i64, outcomes: i64, targets: view[i64], observations: view[i64], rewards: view[f64], leaves: view[f64], initial: view[f64], depth: i64, budget: i64, discount: f64, retain: bool, alternatives: bool, stochastic: bool, ends: view[i64], probabilities: view[f64]) -> BranchRun error[BranchError] can[Memory.Allocate, Abort.Panic]:
             states: i64 = initial.len.i64()
             raise BranchError.InvalidModel if states <= 0 or actions <= 0 or outcomes <= 0 or targets.len != observations.len or targets.len != rewards.len or leaves.len != initial.len
             raise BranchError.InvalidModel if not complete_rows(actions, states, ends.len.i64() if stochastic else targets.len.i64())
@@ -170,7 +175,7 @@ module BranchSearch:
             raise BranchError.InvalidModel if depth < 0 or budget < 1
             raise BranchError.BudgetExceeded if depth > budget or depth >= 1152921504606846975 / states
             slots: i64 = depth + 1
-            while level >= 0 |level: mutable i64 = 0, charged: mutable i64 = 0, beliefs: mutable darray[f64] = [0.0 if index >= states else initial[index] for index in 0..<(slots * states)], choices: mutable darray[i64] = [0 for _ in 0..<slots], actions_seen: mutable darray[i64] = [0 for _ in 0..<slots], next_outcome: mutable darray[i64] = [-1 for _ in 0..<slots], trial: mutable darray[f64] = [0.0 for _ in 0..<slots], best: mutable darray[f64] = [0.0 for _ in 0..<slots], trial_heads: mutable darray[i64] = [-1 for _ in 0..<(slots if retain else 0)], best_heads: mutable darray[i64] = [-1 for _ in 0..<(slots if retain else 0)], trace: mutable darray[PolicyNode] = [], scales: mutable darray[BranchMass] = [BranchMass{probability: 1.0, log_probability: 0.0} for _ in 0..<(slots if stochastic else 0)]| -> BranchRun{decision: BranchDecision{action: choices[0], worth: best[0], steps: charged}, trace: trace}:
+            while level >= 0 |level: mutable i64 = 0, charged: mutable i64 = 0, beliefs: mutable darray[f64] = [0.0 if index >= states else initial[index] for index in 0..<(slots * states)], choices: mutable darray[i64] = [0 for _ in 0..<slots], actions_seen: mutable darray[i64] = [0 for _ in 0..<slots], next_outcome: mutable darray[i64] = [-1 for _ in 0..<slots], trial: mutable darray[f64] = [0.0 for _ in 0..<slots], best: mutable darray[f64] = [0.0 for _ in 0..<slots], trial_heads: mutable darray[i64] = [-1 for _ in 0..<(slots if retain else 0)], best_heads: mutable darray[i64] = [-1 for _ in 0..<(slots if retain else 0)], trace: mutable darray[PolicyNode] = [], root_values: mutable darray[f64] = [0.0 for _ in 0..<(actions if alternatives and depth > 0 else 0)], scales: mutable darray[BranchMass] = [BranchMass{probability: 1.0, log_probability: 0.0} for _ in 0..<(slots if stochastic else 0)]| -> BranchRun{decision: BranchDecision{action: choices[0], worth: best[0], steps: charged}, trace: trace, root_values: root_values}:
                 if level == depth or actions_seen[level] == actions:
                     value: f64 =
                         if level == depth:
@@ -197,7 +202,7 @@ module BranchSearch:
                             trial_heads[level - 1] <- trace.count.i64()
                         trace.push(node)
                     if level == 0:
-                        return BranchRun{decision: BranchDecision{action: -1 if depth == 0 else choices[0], worth: value, steps: charged}, trace: trace}
+                        return BranchRun{decision: BranchDecision{action: -1 if depth == 0 else choices[0], worth: value, steps: charged}, trace: trace, root_values: root_values}
                     level -= 1
                     trial[level] += discount * (weighted(value, scales[level + 1]) if stochastic else value)
                 elif next_outcome[level] < 0:
@@ -218,6 +223,7 @@ module BranchSearch:
                     trial_heads[level] <- -1 if retain
                 elif next_outcome[level] == outcomes:
                     raise BranchError.InvalidBelief if not finite(trial[level])
+                    root_values[actions_seen[level]] <- trial[level] if alternatives and level == 0
                     if actions_seen[level] == 0 or trial[level] > best[level]:
                         best[level] <- trial[level]
                         choices[level] <- actions_seen[level]
@@ -260,17 +266,25 @@ module BranchSearch:
 
     public:
         def decide(actions: i64, outcomes: i64, targets: view[i64], observations: view[i64], rewards: view[f64], leaves: view[f64], initial: view[f64], depth: i64, budget: i64, discount: f64) -> BranchDecision error[BranchError] can[Memory.Allocate, Abort.Panic]:
-            run: BranchRun = try search(actions, outcomes, targets, observations, rewards, leaves, initial, depth, budget, discount, false, false, targets[0:0], rewards[0:0])
+            run: BranchRun = try search(actions, outcomes, targets, observations, rewards, leaves, initial, depth, budget, discount, false, false, false, targets[0:0], rewards[0:0])
             run.decision
 
         def plan(actions: i64, outcomes: i64, targets: view[i64], observations: view[i64], rewards: view[f64], leaves: view[f64], initial: view[f64], depth: i64, budget: i64, discount: f64) -> BranchPolicy error[BranchError] can[Memory.Allocate, Abort.Panic]:
-            run: BranchRun = try search(actions, outcomes, targets, observations, rewards, leaves, initial, depth, budget, discount, true, false, targets[0:0], rewards[0:0])
+            run: BranchRun = try search(actions, outcomes, targets, observations, rewards, leaves, initial, depth, budget, discount, true, false, false, targets[0:0], rewards[0:0])
             project(run.trace[0:run.trace.count], run.decision.steps)
 
         def stochastic_decide(actions: i64, outcomes: i64, ends: view[i64], targets: view[i64], observations: view[i64], probabilities: view[f64], rewards: view[f64], leaves: view[f64], initial: view[f64], depth: i64, budget: i64, discount: f64) -> BranchDecision error[BranchError] can[Memory.Allocate, Abort.Panic]:
-            run: BranchRun = try search(actions, outcomes, targets, observations, rewards, leaves, initial, depth, budget, discount, false, true, ends, probabilities)
+            run: BranchRun = try search(actions, outcomes, targets, observations, rewards, leaves, initial, depth, budget, discount, false, false, true, ends, probabilities)
             run.decision
 
         def stochastic_plan(actions: i64, outcomes: i64, ends: view[i64], targets: view[i64], observations: view[i64], probabilities: view[f64], rewards: view[f64], leaves: view[f64], initial: view[f64], depth: i64, budget: i64, discount: f64) -> BranchPolicy error[BranchError] can[Memory.Allocate, Abort.Panic]:
-            run: BranchRun = try search(actions, outcomes, targets, observations, rewards, leaves, initial, depth, budget, discount, true, true, ends, probabilities)
+            run: BranchRun = try search(actions, outcomes, targets, observations, rewards, leaves, initial, depth, budget, discount, true, false, true, ends, probabilities)
             project(run.trace[0:run.trace.count], run.decision.steps)
+
+        def evaluate(actions: i64, outcomes: i64, ends: view[i64], targets: view[i64], observations: view[i64], probabilities: view[f64], rewards: view[f64], leaves: view[f64], initial: view[f64], depth: i64, budget: i64, discount: f64, alternatives: bool) -> BranchOptions error[BranchError] can[Memory.Allocate, Abort.Panic]:
+            run: BranchRun =
+                if ends.len > 0:
+                    try search(actions, outcomes, targets, observations, rewards, leaves, initial, depth, budget, discount, false, alternatives, true, ends, probabilities)
+                else:
+                    try search(actions, outcomes, targets, observations, rewards, leaves, initial, depth, budget, discount, false, alternatives, false, ends, probabilities)
+            BranchOptions{decision: run.decision, values: run.root_values}

@@ -112,11 +112,15 @@ class ContingentModel(Generic[A, O]):
 
     def _encode(self, belief: Belief) -> array[float]:
         initial = array("d", [0.]) * len(self._pairs)
-        for pair, weight in belief.items():
-            if pair not in self._pairs:
-                raise ValueError("belief contains a state outside the installed model")
-            initial[self._pairs[pair]] = weight
+        self._encode_into(belief, initial, 0)
         return initial
+
+    def _encode_into(self, belief: Belief, output: array[float], offset: int) -> None:
+        for pair, weight in belief.items():
+            index = self._pairs.get(pair)
+            if index is None:
+                raise ValueError("belief contains a state outside the installed model")
+            output[offset + index] = weight
 
     def _search(self, operation: Literal["decide", "plan"], belief: Sequence[float], depth: int,
                 budget: int) -> dict[str, Any]:
