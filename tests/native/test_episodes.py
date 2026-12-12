@@ -12,7 +12,7 @@ import pytest
 
 from nca import native
 from nca.abi import Contract, Manifest as RuleManifest
-from nca.episodes import Expert, GraphSession, Packed, PlannedSession, PortExpert, Result, Session, Workspace
+from nca.episodes import Expert, GraphSession, Packed, PlannedSession, PortExpert, PreparedComputedMap, Result, Session, Workspace
 
 HERE = Path(__file__).parent
 
@@ -324,11 +324,11 @@ def port_library(tmp_path_factory: pytest.TempPathFactory) -> Path:
     return target
 
 
-def test_standalone_graph(port_library: Path) -> None:
+def test_standalone_graph(sequence_source_library: Path) -> None:
     runtime = os.environ.get("ELISA_RUNTIME_OBJ")
     if not runtime:
         pytest.skip("set ELISA_RUNTIME_OBJ to link the standalone test")
-    directory = port_library.parent
+    directory = sequence_source_library.parent
     obj = compile_object("graph", directory)
     program = directory / "graph"
     subprocess.run(["cc", obj, runtime, "-ldl", "-lm", "-o", program], check=True, timeout=10)
@@ -576,6 +576,87 @@ def test_sequence_map_lifts_a_join_with_repeated_children(port_library: Path) ->
     result = prepared.run(framed_sequence(b"A", b"C"))
     assert (result.spent, result.attempts, result.written) == (6, 6, 28)
     assert result.value() == framed_sequence(b"@@", b"BB")
+
+
+@pytest.fixture(scope="module")
+def sequence_source_library(port_library: Path) -> Path:
+    directory = port_library.parent
+    target = directory / "sequence_source.so"
+    obj = compile_object("sequence_source", directory)
+    subprocess.run(["cc", "-dynamiclib" if sys.platform == "darwin" else "-shared",
+                    obj, "-o", target], check=True, timeout=10)
+    return target
+
+
+@pytest.mark.skipif(os.getenv("NCA_NATIVE") == "0", reason="native execution disabled")
+def test_computed_map_charges_source_before_reserving_body_budget(
+        sequence_source_library: Path, port_library: Path,
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    entries = [
+        (Declaration("source", "bytes", "seq[a]"), PortExpert(sequence_source_library, cost=3)),
+        (Declaration("transform", "a", "b"), PortExpert(port_library, cost=2)),
+    ]
+    session = GraphSession(entries, ["bytes"], ["seq[b]"])
+    planner = session.planner
+    handle = planner.type_handle
+    planner.run(array("q", [handle("bytes")]), array("q", [1, handle("seq[b]"), 3]))
+    assert planner.result(0) is not None
+
+    def reject(index: int) -> Never:
+        raise AssertionError(f"decoded computed map {index} in Python")
+
+    monkeypatch.setattr(planner, "result", reject)
+    observation = Packed(b"AC", array("q", [2]))
+
+    def prepare(budget: int) -> PreparedComputedMap:
+        return session.prepare_computed_map(0, input_element="a", output_element="b",
+                                            element_capacity=1, budget=budget, confidence=1.,
+                                            scratch=bytearray(2), sequence=bytearray(26),
+                                            storage=bytearray(26))
+
+    ready = prepare(7)
+    result = ready.run(observation)
+    assert (result.spent, result.attempts, result.written) == (7, 3, 26)
+    assert result.value() == framed_sequence(b"@", b"B")
+    assert ready.run(Packed(b"z", array("q", [1]))).value() == framed_sequence(b"{")
+    skipped_body = prepare(6).run(observation)
+    assert (skipped_body.spent, skipped_body.attempts, skipped_body.written) == (3, 1, 0)
+    skipped_source = prepare(2).run(observation)
+    assert (skipped_source.spent, skipped_source.attempts, skipped_source.written) == (0, 0, 0)
+
+
+@pytest.mark.skipif(os.getenv("NCA_NATIVE") == "0", reason="native execution disabled")
+def test_computed_map_empty_sequence_spends_only_source_price(
+        sequence_source_library: Path, port_library: Path) -> None:
+    entries = [
+        (Declaration("source", (), "seq[a]"), PortExpert(sequence_source_library, cost=1)),
+        (Declaration("transform", "a", "b"), PortExpert(port_library, cost=2)),
+    ]
+    session = GraphSession(entries, [], ["seq[b]"])
+    planner = session.planner
+    planner.run(array("q"), array("q", [0, planner.type_handle("seq[b]"), 3]))
+    prepared = session.prepare_computed_map(
+        0, input_element="a", output_element="b", element_capacity=1, budget=1,
+        confidence=1., scratch=bytearray(), sequence=bytearray(8), storage=bytearray(8))
+    result = prepared.run(Packed(b"", array("q")))
+    assert (result.spent, result.attempts, result.written) == (1, 1, 8)
+    assert result.value() == framed_sequence()
+
+
+@pytest.mark.skipif(os.getenv("NCA_NATIVE") == "0", reason="native execution disabled")
+def test_computed_map_validates_body_tape_before_opening_source() -> None:
+    kernel = native.load("episodes")
+    assert kernel is not None
+    path = b"/not-present/native-sequence-source.so\0"
+    columns = array("q", [len(path), 1, 1, 2])
+    # One valid source invocation and a body with an out-of-range opcode.
+    program = array("q", [6, 1, 2, 26, 1, -1, 0, 1, 2, 1, 1, -1, 1])
+    counters = array("q", [99, 99, 99])
+    with pytest.raises(kernel.EpisodeError) as rejected:
+        kernel.run_computed_map(program, path, columns, 1., b"a", array("q", [1]),
+                                bytearray(1), bytearray(26), bytearray(26), counters)
+    assert rejected.value.code == 1
+    assert counters.tolist() == [99, 99, 99]
 
 
 @pytest.mark.skipif(os.getenv("NCA_NATIVE") == "0", reason="native execution disabled")

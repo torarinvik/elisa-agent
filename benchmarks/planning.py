@@ -770,6 +770,43 @@ def sequence_execution() -> Callable[[], int]:
     return run
 
 
+def computed_sequence_execution() -> Callable[[], int]:
+    """Produce and map a sequence in one native call through the test experts."""
+    import os
+    from pathlib import Path
+
+    from nca.episodes import GraphSession, Packed, PortExpert
+
+    collect = PortExpert(Path(os.environ["NCA_BENCH_SEQUENCE_SOURCE"]))
+    transform = PortExpert(Path(os.environ["NCA_BENCH_PORT_EXPERT"]))
+    length = 256
+    session = GraphSession([
+        (Declaration(Manifest("collect", "1", Contract(("bytes",), "seq[source]"))), collect),
+        (Declaration(Manifest("first", "1", Contract(("source",), "middle"))), transform),
+        (Declaration(Manifest("second", "1", Contract(("middle",), "target"))), transform),
+    ], ["bytes"], ["seq[target]"])
+    planner = session.planner
+    planner.run(array("q", [planner.type_handle("bytes")]),
+                array("q", [1, planner.type_handle("seq[target]"), 4]))
+    size = (1).to_bytes(8, "little")
+    expected = length.to_bytes(8, "little") + b"".join(size + bytes([i]) for i in range(length))
+    observation = Packed(bytes(range(length)), array("q", [length]))
+    price = 1 + 2 * length
+    prepared = session.prepare_computed_map(
+        0, input_element="source", output_element="target", element_capacity=1,
+        budget=price, confidence=1., scratch=bytearray(length), sequence=bytearray(len(expected)),
+        storage=bytearray(len(expected)))
+
+    def run() -> int:
+        result = prepared.run(observation)
+        if (result.spent != price or result.attempts != price
+                or result.written != len(expected) or result.storage != expected):
+            raise RuntimeError("unexpected result from the planned computed map")
+        return length
+
+    return run
+
+
 def changing_sources() -> Callable[[], int]:
     """Plan and inspect changing requests through the public convenience API."""
     from nca.planner import Apply, Given, Map, plan

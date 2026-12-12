@@ -326,6 +326,8 @@ class GraphSession:
         self._run_prepared = getattr(kernel, "run_prepared_graph", None)
         self._prepare_map = getattr(kernel, "prepare_sequence_map", None)
         self._run_map = getattr(kernel, "run_sequence_map", None)
+        self._prepare_computed = getattr(kernel, "prepare_computed_map", None)
+        self._run_computed = getattr(kernel, "run_computed_map", None)
         encoded_paths = bytearray()
         columns = array("q")
         for (module, implementation), library in zip(entries, paths, strict=True):
@@ -390,6 +392,35 @@ class GraphSession:
                                                episode, self._planner.witness(row)))
         return PreparedSequenceMap(self._run_map, memoryview(program).toreadonly(),
                                    self._paths, self._call_columns, confidence, scratch, storage)
+
+    def prepare_computed_map(self, row: int, *, input_element: TypeId, output_element: TypeId,
+                             element_capacity: int, budget: int, confidence: float,
+                             scratch: bytearray, sequence: bytearray, storage: bytearray,
+                             intermediate_capacity: int | None = None,
+                             tape_cells: int = 1 << 20) -> PreparedComputedMap:
+        """Prepare a source graph and a singleton body for a root map.
+
+        The source executes once into the bounded sequence buffer. The body
+        uses the remaining budget after source execution and sees only its
+        current element. Scratch is reused between both stages.
+        """
+        if self._prepare_computed is None or self._run_computed is None:
+            raise RuntimeError("Computed map execution requires an updated episodes extension")
+        if element_capacity <= 0 or len(sequence) < 8:
+            raise ValueError("expected a positive element capacity and room for a sequence header")
+        intermediate = element_capacity if intermediate_capacity is None else intermediate_capacity
+        source = seq_type(input_element)
+        element = dict(handle=self._planner.type_handle(input_element),
+                       tokens=self._planner.type_tokens(input_element))
+        sequence_type = dict(handle=self._planner.type_handle(source), tokens=self._planner.type_tokens(source))
+        episode = dict(target=self._planner.type_handle(output_element), budget=budget,
+                       confidence=confidence, capacity=element_capacity,
+                       intermediate_capacity=intermediate, tape_cells=tape_cells)
+        program = array("q", self._prepare_computed(
+            self._experts, self._givens, element, sequence_type, len(sequence),
+            episode, self._planner.witness(row)))
+        return PreparedComputedMap(self._run_computed, memoryview(program).toreadonly(),
+                                   self._paths, self._call_columns, confidence, scratch, sequence, storage)
 
     def run(self, row: int, observations: Packed, *, steps: int, output_type: TypeId,
             capacity: int, budget: int, confidence: float, scratch: bytearray,
@@ -507,6 +538,35 @@ class PreparedSequenceMap:
         counters = self._counters
         self._execute(self._program, self._paths, self._columns, self._confidence,
                       payload, self._scratch, self._storage, counters)
+        return SequenceResult(counters[0], counters[1], counters[2], self._storage)
+
+
+class PreparedComputedMap:
+    """A native source and map body for one observation at a time."""
+
+    def __init__(self, execute: Callable[..., None], program: memoryview, paths: bytes,
+                 columns: memoryview, confidence: float, scratch: bytearray,
+                 sequence: bytearray, storage: bytearray) -> None:
+        if scratch is sequence or sequence is storage or scratch is storage:
+            raise ValueError("computed map scratch, sequence and output buffers must be disjoint")
+        self._execute = execute
+        self._program = program
+        self._paths = paths
+        self._columns = columns
+        self._confidence = confidence
+        self._scratch = scratch
+        self._sequence = sequence
+        self._storage = storage
+        self._counters = array("q", [0, 0, 0])
+
+    def run(self, observation: Packed) -> SequenceResult:
+        """Evaluate the source and map. The next run invalidates the output view."""
+        payload = observation.data
+        if payload is self._scratch or payload is self._sequence or payload is self._storage:
+            raise ValueError("computed map input and output buffers must be disjoint")
+        counters = self._counters
+        self._execute(self._program, self._paths, self._columns, self._confidence,
+                      payload, observation.ends, self._scratch, self._sequence, self._storage, counters)
         return SequenceResult(counters[0], counters[1], counters[2], self._storage)
 
 

@@ -78,6 +78,15 @@ theorem sequence_reservation {budget price count : Nat}
   have total := (Nat.le_div_iff_mul_le positive).mp fits
   exact ⟨total, total.trans bounded⟩
 
+/-- Charge the source first. A reservation from the remaining budget
+then bounds the combined price of producing and mapping the sequence. -/
+theorem computed_map_reservation {budget source price count : Nat}
+    (sourceFits : source ≤ budget) (positive : 0 < price)
+    (fits : count ≤ (budget - source) / price) :
+    source + count * price ≤ budget := by
+  have bodyFits := (Nat.le_div_iff_mul_le positive).mp fits
+  omega
+
 /-- A partial traversal of a fully affordable path pays exactly for the
 invoked prefix. The unused suffix cannot affect this bill. -/
 theorem prefix_spending (budget : Nat) (s : Ledger) (events suffix : List Event)

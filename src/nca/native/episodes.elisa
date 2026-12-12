@@ -26,6 +26,16 @@ def run_sequence_map(program: view[i64], paths: view[u8], columns: view[i64], co
     counters[2] <- result.written
 
 
+def prepare_computed_map(experts: darray[PortExpert], givens: darray[PortType], element: PortType, sequence: PortType, source_capacity: i64, episode: GraphEpisode, witness: view[i64]) -> darray[i64] error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
+    Native::prepare_computed_map(experts, givens, element, sequence, source_capacity, episode, witness)
+
+def run_computed_map(program: view[i64], paths: view[u8], columns: view[i64], confidence: f64, payload: view[u8], ends: view[i64], scratch: mutable view[u8], sequence: mutable view[u8], output: mutable view[u8], counters: mutable view[i64]) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+    raise EpisodeError.InvalidContract if counters.len != 3
+    result: SequenceOutcome = try Native::run_computed_map(program, paths, columns, confidence, payload, ends, scratch, sequence, output)
+    counters[0] <- result.spent
+    counters[1] <- result.attempts
+    counters[2] <- result.written
+
 def plan(experts: darray[Expert], source: sview, target: sview, budget: i64) -> Route error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
     Routes::minimum(experts, source, target, budget)
 
@@ -37,4 +47,6 @@ export pymodule episodes:
     fn run_prepared_graph
     fn prepare_sequence_map
     fn run_sequence_map
+    fn prepare_computed_map
+    fn run_computed_map
     fn plan

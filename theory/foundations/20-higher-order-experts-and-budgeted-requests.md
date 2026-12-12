@@ -653,6 +653,11 @@ A rejected element prevents publication of the whole value, while
 completed invocations still incur their prices. This argument does
 not prove the byte framing or the expert implementation.
 
+If a source plan spends s before yielding the sequence, use B − s in
+the test. Then s + kc ≤ B
+(`NCA.Episode.computed_map_reservation`). If the test fails, the source
+charge still applies. No body call is needed when k = 0.
+
 ## 20.25 Minimum-price chains and partial execution
 
 Consider a finite ordered library of one-input experts with strictly positive

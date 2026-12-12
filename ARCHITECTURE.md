@@ -296,8 +296,19 @@ The byte format begins with an eight-byte little-endian element count.
 Each element has an eight-byte little-endian length followed by that
 many bytes. Lengths are positive and all words fit in signed 64-bit
 integers. An empty sequence has only the count word. A nested sequence
-can be carried in an element span. Executing nested `Map` witnesses and
-maps over computed sources still requires a more general executor.
+can be carried in an element span.
+
+`GraphSession.prepare_computed_map` splits a root map witness with an
+ordinary source graph into two typed tapes. The source sees the original
+input ports and writes the sequence into caller-provided storage. The
+body receives one element at a time. Both tapes are checked before the
+source can run. The source is charged first, then the executor checks
+the body against the remaining budget and the produced element count.
+An unaffordable body leaves the source charge in the result. The
+confidence threshold is applied separately to the source and each
+element's body. As with other native episodes, a batch error discards
+scratch results and cannot undo external effects. Nested `Map`
+witnesses still require a more general executor.
 
 [Standalone integration test](tests/native/standalone.elisa) shows the Elisa
 entry point. To exercise it and the Python binding, set `ELISA_STAGE1` to an
@@ -1236,6 +1247,14 @@ body mapped over 256 elements. It times validation, unpacking, dispatch,
 accounting, packing and the packed byte comparison. It excludes source
 creation, planning and registration. This control met both the CPU
 and memory-growth allowances with reusable native counters.
+`planning:computed_sequence_execution --kernel episodes --entry run_computed_map`
+adds a source expert to that control and times both stages in the same
+crossing. Set `NCA_BENCH_SEQUENCE_SOURCE` to a shared library built
+from [`tests/native/sequence_source.elisa`](tests/native/sequence_source.elisa)
+alongside `NCA_BENCH_PORT_EXPERT` for the body. Five 1,024-group samples
+met both allowances, with 0.504–0.535% CPU outside Elisa and about
+2.56 MB of steady process peak growth. Planning and installation are
+setup for this control.
 `planning:nested_batch --kernel planning --entry coverage_batch --batches 16`
 checks the same 256 queries grouped by 16, including result comparison.
 For a sustained check use `--samples 3 --batches 1024 --max-growth-bytes 8388608`.

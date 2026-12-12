@@ -50,7 +50,54 @@ def mapped_episode() -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast
             4
 
 
+def computed_map_episode() -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+    words: darray[i64] =
+        arities: i64[4] = [0, 0, 0, 1]
+        program: i64[8] = [3, 1, 0, 2, 1, 3, -1, -1]
+        rules: i64[3] = [3, 5, 8]
+        available: i64[1] = [0]
+        goal: i64[2] = [3, 2]
+        request: i64[3] = [1, 2, 3]
+        pool: mutable i64[64] = []
+        records: mutable i64[64] = []
+        cache: mutable i64[64] = []
+        terms: mutable i64[64] = []
+        witness: mutable i64[24] = []
+        catch Specialize::map_batch(arities[0:4], program[0:8], rules[0:3], available[0:1], goal[0:2], request[0:3], 256, pool[0:64], records[0:64], cache[0:64], terms[0:64], witness[0:24]):
+            used:
+                [word for word in witness[1:used]]
+            error failure:
+                return 1
+    installed: darray[i64] =
+        source: PortExpert = PortExpert{library: "./sequence_source.so", inputs: [0], output: 3, cost: 1, abi: 2}
+        convert: PortExpert = PortExpert{library: "./ports.so", inputs: [1], output: 2, cost: 1, abi: 2}
+        given: PortType = PortType{handle: 0, tokens: [0]}
+        element: PortType = PortType{handle: 1, tokens: [1]}
+        sequence_type: PortType = PortType{handle: 3, tokens: [3, 1]}
+        episode: GraphEpisode = GraphEpisode{target: 2, budget: 3, confidence: 1.0, capacity: 1, intermediate_capacity: 1, tape_cells: 32}
+        catch Native::prepare_computed_map([source, convert], [given], element, sequence_type, 26, episode, words[0:words.count]):
+            prepared:
+                prepared
+            error failure:
+                return 2
+    # ./sequence_source.so and ./ports.so, each NUL-terminated.
+    paths: u8[32] = [46, 47, 115, 101, 113, 117, 101, 110, 99, 101, 95, 115, 111, 117, 114, 99, 101, 46, 115, 111, 0,
+                     46, 47, 112, 111, 114, 116, 115, 46, 115, 111, 0]
+    catalog: i64[8] = [21, 1, 1, 2, 32, 1, 1, 2]
+    payload: u8[2] = [65, 67]
+    ends: i64[1] = [2]
+    scratch: mutable u8[2] = []
+    sequence: mutable u8[26] = []
+    output: mutable u8[26] = []
+    catch Native::run_computed_map(installed[0:installed.count], paths[0:32], catalog[0:8], 1.0, payload[0:2], ends[0:1], scratch[0:2], sequence[0:26], output[0:26]):
+        outcome:
+            0 if outcome.spent == 3 and outcome.attempts == 3 and outcome.written == 26 and output[16] == 64 and output[25] == 66 else 3
+        error failure:
+            4
+
+
 def main() -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+    return 6 if computed_map_episode() != 0
     return 5 if mapped_episode() != 0
     words: darray[i64] =
         arities: i64[4] = [0, 0, 0, 1]
