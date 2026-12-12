@@ -117,6 +117,14 @@ theorem remap_preserves_witness_fields {Word : Type}
     (header ++ children.map remap).drop header.length = children.map remap := by
   simp
 
+/-- Flattening supplied branches into one batch keeps their total price. -/
+theorem flattened_branch_price {Value : Type} (branches : List (List Value)) (price : Nat) :
+    branches.flatten.length * price = (branches.map (fun branch => branch.length * price)).sum := by
+  induction branches with
+  | nil => simp
+  | cons branch branches ih =>
+    simp only [List.flatten_cons, List.length_append, Nat.add_mul, List.map_cons, List.sum_cons, ih]
+
 /-- A partial traversal of a fully affordable path pays exactly for the
 invoked prefix. The unused suffix cannot affect this bill. -/
 theorem prefix_spending (budget : Nat) (s : Ledger) (events suffix : List Event)

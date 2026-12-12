@@ -111,6 +111,42 @@ module MapWitness:
             source: darray[i64]
             body: darray[i64]
 
+        struct NestedBody:
+            depth: i64
+            witness: darray[i64]
+
+        # Follow supplied-source maps into their singleton body scopes.
+        # The innermost graph is extracted once, independently of nesting depth.
+        def nested_body(witness: view[i64], source: view[i64], target: view[i64], widths: view[i64], limit: i64) -> NestedBody error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
+            raise EpisodeError.InvalidContract if source.len < 2 or target.len < 2 or source[0] != target[0]
+            rows: darray[Row] = try offsets(witness, widths, limit)
+            raise EpisodeError.UnsupportedWitness if rows.count == 0
+            depth, leaf, used =
+                while witness[rows[root].start] == -2 |depth: mutable i64 = 0, root: mutable i64 = rows.count.i64() - 1, used: mutable darray[bool] = [false for _ in rows]| -> (depth, root, used):
+                    raise EpisodeError.InvalidContract if depth + 1 >= source.len.i64() or depth + 1 >= target.len.i64()
+                    raise EpisodeError.InvalidContract if source[depth] != source[0] or target[depth] != source[0]
+                    root <- |used|
+                        first, body =
+                            lifted: Row = rows[root]
+                            raise EpisodeError.InvalidContract if lifted.limit - lifted.inputs != 2
+                            raise EpisodeError.InvalidContract if not same(witness[lifted.start + 3:lifted.inputs], source[depth + 1:source.len])
+                            (witness[lifted.inputs + 1], witness[lifted.inputs])
+                        raise EpisodeError.InvalidContract if body < 0 or body >= root or first < 0 or first >= root
+                        used[first] <-
+                            supplied: Row = rows[first]
+                            raise EpisodeError.UnsupportedWitness if witness[supplied.start] != -1
+                            if supplied.limit == supplied.inputs and same(witness[supplied.start + 3:supplied.inputs], source[depth:source.len]):
+                                true
+                            else:
+                                raise EpisodeError.InvalidContract
+                        used[root] <- true
+                        body
+                    depth += 1
+            raise EpisodeError.UnsupportedWitness if depth < 2
+            body_mask: darray[bool] = try dependency_mask(witness, rows[0:rows.count], leaf)
+            raise EpisodeError.InvalidContract if any index in 0..<rows.count where not used[index] and not body_mask[index]
+            NestedBody{depth: depth, witness: extract_rows(witness, rows[0:rows.count], body_mask[0:body_mask.count])}
+
         # Remap each subtree separately. A node reachable from both sides is
         # copied into both tapes and checked in each side's own type context.
         def split(witness: view[i64], source: view[i64], element: view[i64], widths: view[i64], limit: i64) -> Branches error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
@@ -209,6 +245,20 @@ extend Native:
             SequenceOutcome{spent: produced.spent + mapped.spent, attempts: produced.attempts + mapped.attempts, written: mapped.written}
 
     private:
+        struct MappedLeaves:
+            outcome: Outcome
+            bytes: darray[u8]
+            lengths: darray[i64]
+
+        def map_leaves(codes: view[i64], calls: view[GraphCall], cost: i64, applications: i64, ports: i64, episode: GraphEpisode, payload: view[u8], ends: view[i64], scratch: mutable view[u8]) -> MappedLeaves error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            requires episode.capacity > 0 and ends.len.i64() <= 9223372036854775807 / episode.capacity
+            elements: mutable darray[u8] = [0 for _ in 0..<(ends.len.i64() * episode.capacity)]
+            lengths: mutable darray[i64] = [0 for _ in ends]
+            outcome: Outcome = |elements, lengths, scratch|
+                choices: mutable darray[i64] = [0 for _ in ends]
+                try execute_graph(calls, codes, cost, applications, ports, 1, false, episode, payload, ends, scratch, elements[0:elements.count], lengths[0:lengths.count], choices[0:choices.count])
+            MappedLeaves{outcome: outcome, bytes: elements, lengths: lengths}
+
         def source_episode(episode: GraphEpisode, target: i64, capacity: i64) -> GraphEpisode:
             GraphEpisode{target: target, budget: episode.budget, capacity: capacity, intermediate_capacity: episode.intermediate_capacity, confidence: episode.confidence, tape_cells: episode.tape_cells}
 
@@ -231,17 +281,15 @@ extend Native:
                 if batch.ends.count == 0:
                     try emit_empty_sequence(output)
                     return SequenceOutcome{spent: 0, attempts: 0, written: 8}
-                steps: i64 = batch.ends.count.i64()
-                elements: mutable darray[u8] = [0 for _ in 0..<(steps * episode.capacity)]
-                lengths: mutable darray[i64] = [0 for _ in 0..<steps]
-                choices: mutable darray[i64] = [0 for _ in 0..<steps]
-                outcome: Outcome = try execute_graph(calls, codes, cost, applications, ports, 1, false, episode, batch.bytes[0:batch.bytes.count], batch.ends[0:batch.ends.count], scratch, elements[0:elements.count], lengths[0:lengths.count], choices[0:choices.count])
-                if outcome.accepted == steps:
-                    (outcome, PackedSequence::pack(elements[0:elements.count], lengths[0:lengths.count], episode.capacity, output))
+                mapped: MappedLeaves = try map_leaves(codes, calls, cost, applications, ports, episode, batch.bytes[0:batch.bytes.count], batch.ends[0:batch.ends.count], scratch)
+                if mapped.outcome.accepted == batch.ends.count.i64():
+                    (mapped.outcome, PackedSequence::pack(mapped.bytes[0:mapped.bytes.count], mapped.lengths[0:mapped.lengths.count], episode.capacity, output))
                 else:
-                    (outcome, 0)
+                    (mapped.outcome, 0)
             SequenceOutcome{spent: outcome.spent, attempts: outcome.attempts, written: written}
 
         def emit_empty_sequence(output: mutable view[u8]) -> void error[EpisodeError] can[Abort.Panic]:
             raise EpisodeError.ResourceLimit if output.len < 8
             PackedSequence::write_word(0, output, 0)
+
+include "./nested_sequence.elisa.inc"

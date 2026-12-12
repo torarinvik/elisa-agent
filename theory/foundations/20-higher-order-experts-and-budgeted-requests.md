@@ -658,6 +658,14 @@ the test. Then s + kc ≤ B
 (`NCA.Episode.computed_map_reservation`). If the test fails, the source
 charge still applies. No body call is needed when k = 0.
 
+For nested supplied sequences with a common leaf price c, flattening
+the leaf order preserves total price. At a level with branch lengths
+k₁, …, kₙ, the price of the flattened batch is
+(Σᵢ kᵢ)c = Σᵢ (kᵢc), including branches of length zero
+(`NCA.Episode.flattened_branch_price`). Apply this identity at each
+level and reserve the leaf price using the same division bound as
+for one sequence.
+
 A type pattern with a ground substitution expands to a list of token
 blocks. A constructor contributes one token. A variable contributes
 the entire word for its bound term. A streaming comparison consumes

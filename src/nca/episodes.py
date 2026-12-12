@@ -341,6 +341,8 @@ class GraphSession:
         self._prepare_computed = getattr(kernel, "prepare_computed_map", None)
         self._prepare_typed_computed = getattr(kernel, "prepare_typed_computed_map", None)
         self._run_computed = getattr(kernel, "run_computed_map", None)
+        self._prepare_nested = getattr(kernel, "prepare_nested_map", None)
+        self._run_nested = getattr(kernel, "run_nested_map", None)
         encoded_paths = bytearray()
         columns = array("q")
         for (module, implementation), library in zip(entries, paths, strict=True):
@@ -470,6 +472,27 @@ class GraphSession:
         program = array("q", words)
         return PreparedComputedMap(self._run_computed, memoryview(program).toreadonly(),
                                    self._paths, self._call_columns, confidence, scratch, sequence, storage)
+
+    def prepare_nested_map(self, row: int, *, output_type: TypeId, leaf_capacity: int,
+                           budget: int, confidence: float, scratch: bytearray,
+                           storage: bytearray, intermediate_capacity: int | None = None,
+                           tape_cells: int = 1 << 20) -> PreparedSequenceMap:
+        """Prepare nested maps whose source at every level is supplied by that scope."""
+        if self._prepare_nested is None or self._run_nested is None:
+            raise RuntimeError("Nested map execution requires an updated episodes extension")
+        if len(self._input_types) != 1 or leaf_capacity <= 0:
+            raise ValueError("expected one input type and positive leaf capacity")
+        intermediate = leaf_capacity if intermediate_capacity is None else intermediate_capacity
+        arities, patterns, ends = self._planner.contract_columns()
+        contracts = self._contracts or dict(arities=arities, patterns=patterns, ends=ends,
+                                             costs=tuple(self._call_columns[2::4]))
+        options = dict(target=0, budget=budget, confidence=confidence, capacity=leaf_capacity,
+                       intermediate_capacity=intermediate, tape_cells=tape_cells)
+        program = array("q", self._prepare_nested(
+            contracts, self._planner.type_tokens(self._input_types[0]),
+            self._planner.type_tokens(output_type), options, self._planner.witness(row)))
+        return PreparedSequenceMap(self._run_nested, memoryview(program).toreadonly(),
+                                   self._paths, self._call_columns, confidence, scratch, storage)
 
     def run(self, row: int, observations: Packed, *, steps: int, output_type: TypeId,
             capacity: int, budget: int, confidence: float, scratch: bytearray,

@@ -781,6 +781,51 @@ def sequence_execution() -> Callable[[], int]:
     return run
 
 
+def nested_sequence_execution() -> Callable[[], int]:
+    """Map a two-expert graph over the leaves of a ragged supplied sequence."""
+    import os
+    from pathlib import Path
+
+    from nca.episodes import GraphSession, PortExpert
+
+    expert = PortExpert(Path(os.environ["NCA_BENCH_PORT_EXPERT"]))
+    source, target = "seq[seq[source]]", "seq[seq[target]]"
+    session = GraphSession([
+        (Declaration(Manifest("first", "1", Contract(("source",), "middle"))), expert),
+        (Declaration(Manifest("second", "1", Contract(("middle",), "target"))), expert),
+    ], [source], [target])
+    planner = session.planner
+    planner.run(array("q", [planner.type_handle(source)]),
+                array("q", [1, planner.type_handle(target), 5]))
+
+    def frame(items: list[bytes]) -> bytes:
+        return len(items).to_bytes(8, "little") + b"".join(
+            len(item).to_bytes(8, "little") + item for item in items)
+
+    groups: list[bytes] = []
+    for start in range(0, 256, 32):
+        groups.extend((
+            frame([]),
+            frame([bytes([item]) for item in range(start, start + 11)]),
+            frame([bytes([item]) for item in range(start + 11, start + 32)]),
+        ))
+    payload = frame(groups)
+    steps = 256
+    price = 2 * steps
+    prepared = session.prepare_nested_map(
+        0, output_type=target, leaf_capacity=1, budget=price, confidence=1.,
+        scratch=bytearray(2), storage=bytearray(len(payload)))
+
+    def run() -> int:
+        result = prepared.run(payload)
+        if (result.spent != price or result.attempts != price
+                or result.written != len(payload) or result.storage != payload):
+            raise RuntimeError("unexpected result from the nested map")
+        return steps
+
+    return run
+
+
 def computed_sequence_execution() -> Callable[[], int]:
     """Produce and map a sequence in one native call through the test experts."""
     return _computed_sequence_execution(polymorphic=False)

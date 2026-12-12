@@ -318,8 +318,7 @@ the body against the remaining budget and the produced element count.
 An unaffordable body leaves the source charge in the result. The
 confidence threshold is applied separately to the source and each
 element's body. As with other native episodes, a batch error discards
-scratch results and cannot undo external effects. Nested `Map`
-witnesses still require a more general executor.
+scratch results and cannot undo external effects.
 
 Both map entry points support ground instances of polymorphic expert
 contracts. The splitter reads the number of binding fields from the
@@ -329,6 +328,22 @@ its own input context before execution. The same runtime and byte
 framing serve both ground and polymorphic tapes.
 [`remap_preserves_witness_fields`](lean/NCA/Execution/Episode.lean)
 gives the row-level preservation property once the boundary is known.
+
+`GraphSession.prepare_nested_map` accepts a root map whose body can
+contain further maps directly, with each source supplied by its local
+scope. Each level checks the supplied type and the map's element type.
+The final body is a checked graph and can contain polymorphic calls.
+Elisa scans the entire input with an explicit stack, counts the leaves,
+and reserves their combined price and framed output capacity before
+opening a library. It executes the leaves as one batch in sequence
+order, with independent confidence and prior-answer state. The packer
+preserves branch order and empty branches, and rewrites byte lengths
+after mapping. Nesting is bounded by the supplied witness and storage
+budgets. A computed source within a nested map and a map used as an
+expert argument still require additional execution support.
+[`flattened_branch_price`](lean/NCA/Execution/Episode.lean) proves the
+price identity at each level. The framing and scope checks have
+standalone and Python API tests.
 
 [Standalone integration test](tests/native/standalone.elisa) shows the Elisa
 entry point. To exercise it and the Python binding, set `ELISA_STAGE1` to an
@@ -1284,6 +1299,13 @@ setup for this control.
 uses the same control with polymorphic source and body contracts. Five
 1,024-group samples used 0.559–0.591% CPU outside Elisa and passed the
 growth allowance.
+`planning:nested_sequence_execution --kernel episodes --entry run_nested_map`
+checks 256 leaves across ragged branches, including empty branches.
+Each leaf invokes two native experts. The timed call scans and
+validates the shape, executes the leaves, rebuilds the frame and
+compares the complete output. Witness preparation and construction
+of the fixed input are setup. Five 1,024-group samples used
+0.813–0.860% CPU outside Elisa and passed the growth allowance.
 `planning:nested_batch --kernel planning --entry coverage_batch --batches 16`
 checks the same 256 queries grouped by 16, including result comparison.
 For a sustained check use `--samples 3 --batches 1024 --max-growth-bytes 8388608`.

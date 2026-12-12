@@ -12,7 +12,7 @@ import pytest
 
 from nca import native
 from nca.abi import Contract, Manifest as RuleManifest
-from nca.episodes import Expert, GraphSession, Packed, PlannedSession, PortExpert, PreparedComputedMap, Result, Session, Workspace
+from nca.episodes import Expert, GraphSession, Packed, PlannedSession, PortExpert, PreparedComputedMap, PreparedSequenceMap, Result, Session, Workspace
 
 HERE = Path(__file__).parent
 
@@ -626,6 +626,79 @@ def test_sequence_map_lifts_a_join_with_repeated_children(port_library: Path) ->
     result = prepared.run(framed_sequence(b"A", b"C"))
     assert (result.spent, result.attempts, result.written) == (6, 6, 28)
     assert result.value() == framed_sequence(b"@@", b"BB")
+
+
+@pytest.mark.skipif(os.getenv("NCA_NATIVE") == "0", reason="native execution disabled")
+def test_nested_map_reserves_every_leaf_and_preserves_empty_branches(port_library: Path) -> None:
+    source, target = "seq[seq[a]]", "seq[seq[b]]"
+    session = GraphSession([
+        (Declaration("transform", "a", "b"), PortExpert(port_library, cost=2)),
+    ], [source], [target])
+    planner = session.planner
+    planner.run(array("q", [planner.type_handle(source)]),
+                array("q", [1, planner.type_handle(target), 4]))
+    payload = framed_sequence(framed_sequence(b"A", b"CC"), framed_sequence(), framed_sequence(b"D"))
+    expected = framed_sequence(framed_sequence(b"@", b"B"), framed_sequence(), framed_sequence(b"E"))
+
+    def prepare(budget: int, capacity: int = len(expected)) -> PreparedSequenceMap:
+        return session.prepare_nested_map(0, output_type=target, leaf_capacity=1,
+                                          budget=budget, confidence=1., scratch=bytearray(2),
+                                          storage=bytearray(capacity))
+
+    prepared = prepare(6)
+    result = prepared.run(payload)
+    assert (result.spent, result.attempts, result.value()) == (6, 3, expected)
+    blocked = prepare(5).run(payload)
+    assert (blocked.spent, blocked.attempts, blocked.value()) == (0, 0, None)
+    empty = framed_sequence(framed_sequence(), framed_sequence())
+    empty_result = prepared.run(empty)
+    assert (empty_result.spent, empty_result.attempts, empty_result.value()) == (0, 0, empty)
+    for malformed in (payload[:-1], payload + b"!", framed_sequence(b"x"),
+                      framed_sequence(framed_sequence(b"X") + b"x")):
+        with pytest.raises(RuntimeError) as invalid:
+            prepared.run(malformed)
+        assert getattr(invalid.value, "code") == 2
+    with pytest.raises(RuntimeError) as undersized:
+        prepare(6, len(expected) - 1).run(payload)
+    assert getattr(undersized.value, "code") == 7
+
+
+@pytest.mark.skipif(os.getenv("NCA_NATIVE") == "0", reason="native execution disabled")
+def test_nested_polymorphic_map_exceeds_two_levels(port_library: Path) -> None:
+    source, target = "a", "box[a]"
+    for _ in range(4):
+        source, target = f"seq[{source}]", f"seq[{target}]"
+    session = GraphSession([
+        (Declaration("transform", "?item", "box[?item]"), PortExpert(port_library)),
+    ], [source], [target])
+    planner = session.planner
+    planner.run(array("q", [planner.type_handle(source)]),
+                array("q", [1, planner.type_handle(target), 6]))
+    payload, expected = b"A", b"@"
+    for _ in range(4):
+        payload, expected = framed_sequence(payload), framed_sequence(expected)
+    prepared = session.prepare_nested_map(0, output_type=target, leaf_capacity=1, budget=1,
+                                          confidence=1., scratch=bytearray(1),
+                                          storage=bytearray(len(expected)))
+    result = prepared.run(payload)
+    assert (result.spent, result.attempts, result.value()) == (1, 1, expected)
+
+
+@pytest.mark.skipif(os.getenv("NCA_NATIVE") == "0", reason="native execution disabled")
+def test_nested_map_checks_entire_input_before_opening_library() -> None:
+    kernel = native.load("episodes")
+    assert kernel is not None
+    path = b"/not-present/native-ports.so\0"
+    columns = array("q", [len(path), 1, 1, 2])
+    program = array("q", [2, 1, 2, 1, 1, -1, 0])
+    valid_prefix = framed_sequence(b"A")
+    counters = array("q", [99, 99, 99])
+    malformed = framed_sequence(valid_prefix, framed_sequence(b"C") + b"!")
+    with pytest.raises(kernel.EpisodeError) as invalid:
+        kernel.run_nested_map(program, path, columns, 1., malformed, bytearray(1),
+                              bytearray(len(malformed)), counters)
+    assert invalid.value.code == 2
+    assert counters.tolist() == [99, 99, 99]
 
 
 @pytest.fixture(scope="module")
