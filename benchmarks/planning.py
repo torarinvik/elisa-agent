@@ -540,6 +540,34 @@ def nested_batch() -> Callable[[], int]:
     return run
 
 
+def source_batch() -> Callable[[], int]:
+    """Plan the 32 changing-source requests together and compare every packed tree."""
+    from nca.planner import Apply, Given, Map, MapBatch
+
+    project = Declaration(Manifest("project", "1", Contract(("box[?x]",), "?x")))
+    convert = Declaration(Manifest("convert", "1", Contract(("?x",), "pair[?x,?x]")))
+    requests = []
+    expected = []
+    for index in range(32):
+        element = f"t{index}"
+        source = f"seq[{element}]"
+        wrapped = f"box[{source}]"
+        requests.append((("seq[other]", wrapped), f"seq[pair[{element},{element}]]", 3))
+        expected.append(Map(element, Apply(convert, (Given(element),), binding=(("x", element),)),
+                            Apply(project, (Given(wrapped),), binding=(("x", source),))))
+    batch = MapBatch([project, convert], requests)
+    reference = batch.run().tobytes()
+    if any(batch.result(i) != tree for i, tree in enumerate(expected)):
+        raise RuntimeError("incorrect polymorphic batch result")
+
+    def run() -> int:
+        if batch.run().tobytes() != reference:
+            raise RuntimeError("changed packed map witnesses")
+        return len(requests)
+
+    return run
+
+
 def changing_sources() -> Callable[[], int]:
     """Plan and inspect changing requests through the public convenience API."""
     from nca.planner import Apply, Given, Map, plan

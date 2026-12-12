@@ -10,7 +10,7 @@ from nca import native
 from nca.abi import Contract, Manifest, Module
 from nca.index import ProducerIndex
 from nca.optimize import _reference_min, _reference_pareto
-from nca.planner import Apply, Given, _plan, _shallow, plan
+from nca.planner import Apply, Given, MapBatch, _plan, _shallow, plan
 from nca.planner.ground import GroundPlanner, UnsupportedContract
 from nca.planner.witnesses import WitnessBatch
 
@@ -390,3 +390,86 @@ def test_coverage_batch_rejects_malformed_request_offsets() -> None:
             kernel.coverage_batch([0, 1], [], [], [0], [0], bounds, 1,
                                   *(array("q", [0]) * 16 for _ in range(3)),
                                   array("q", [0]) * (2 * (len(bounds) // 3)))
+
+
+def test_map_batch_preserves_variable_order_and_independent_scopes() -> None:
+    modules: list[Module] = [
+        Declaration(Manifest("project", "1", Contract(("box[?x]",), "?x"))),
+        Declaration(Manifest("swap", "1", Contract(("pair[?x,?y]",), "out[?y,?x]"))),
+        Declaration(Manifest("constant", "1", Contract((), "k"))),
+    ]
+    index = ProducerIndex(modules)
+    requests = [
+        (("seq[a]", "box[seq[pair[a,b]]]"), "seq[out[b,a]]", 3),
+        (("pair[b,a]",), "out[a,b]", 2),
+        (("seq[pair[b,a]]",), "seq[out[b,a]]", 3),
+        ((), "k", 1),
+        (("seq[k]",), "seq[k]", 1),
+        (("box[seq[pair[b,a]]]",), "seq[out[a,b]]", 3),
+    ]
+    expected = [_shallow(index, index.size, root, goal, depth) for root, goal, depth in requests]
+    batch = MapBatch(modules, requests)
+    with pytest.raises(RuntimeError):
+        batch.result(0)
+    for _ in range(3):
+        packed = batch.run()
+        assert packed.readonly and packed[len(requests) - 1] == len(packed)
+        assert [batch.result(i) for i in range(len(requests))] == expected
+    with pytest.raises(IndexError):
+        batch.result(-1)
+    assert not MapBatch(modules, []).run()
+    with pytest.raises(MemoryError):
+        MapBatch(modules, requests, workspace_bytes=128).run()
+    with pytest.raises(MemoryError):
+        MapBatch(modules, requests, workspace_bytes=8192, decision_cells=1).run()
+
+
+def test_map_batch_does_not_publish_partial_or_ambiguous_routes() -> None:
+    modules: list[Module] = [
+        Declaration(Manifest("project", "1", Contract(("box[?x]",), "?x"))),
+        Declaration(Manifest("left", "1", Contract(("a",), "c"))),
+        Declaration(Manifest("right", "1", Contract(("b",), "c"))),
+    ]
+    batch = MapBatch(modules, [(("a",), "c", 2), (("seq[z]", "box[seq[a]]", "box[seq[b]]"), "seq[c]", 3)])
+    with pytest.raises(UnsupportedContract):
+        batch.run()
+    with pytest.raises(RuntimeError):
+        batch.result(0)
+    with pytest.raises(UnsupportedContract):
+        MapBatch([Declaration(Manifest("free", "1", Contract(("?a",), "c")))], [])
+    with pytest.raises(ValueError, match="ground"):
+        MapBatch(modules, [((), "?t", 1)])
+    with pytest.raises(ValueError, match="positive"):
+        MapBatch(modules, [((), "a", 0)])
+
+
+def test_map_batch_accepts_first_declared_source_without_sequence_givens() -> None:
+    modules: list[Module] = [
+        Declaration(Manifest("wrap", "1", Contract(("?a",), "box[?a]"))),
+        Declaration(Manifest("collect", "1", Contract(("box[a]",), "seq[a]"))),
+        Declaration(Manifest("convert", "1", Contract(("box[a]",), "box[b]"))),
+    ]
+    root = ("box[a]",)
+    goal = "seq[box[b]]"
+    expected = _shallow(ProducerIndex(modules), len(modules), root, goal, 4)
+    batch = MapBatch(modules, [(root, goal, 4)])
+    batch.run()
+    assert expected is not None and batch.result(0) == expected
+
+
+def test_map_batch_validates_program_and_every_request_boundary() -> None:
+    kernel = native.load("planning")
+    assert kernel is not None
+    for program, ends, bounds, code in [
+        ([2, -1, -1], [3], [1, 1], 2),
+        ([2, -1, -1], [3], [2, 1, 3], 2),
+        ([2, -1, -1], [3], [1, 0, 3, 1, 1, 3], 2),
+        ([2, -1, -1], [3], [1, 1, 0], 1),
+        ([-1, 0, 2, -1, -1], [2, 5], [1, 1, 1], 1),
+        ([0, -1, 2, -1, -1], [2, 5], [1, 1, 1], 1),
+        ([2, -1, 0], [3], [1, 1, 1], 1),
+    ]:
+        with pytest.raises(kernel.PlanningError) as failed:
+            kernel.map_batch([0, 0, 1], program, ends, [0], [1], bounds, 64,
+                             *(array("q", [0]) * 64 for _ in range(5)))
+        assert failed.value.code == code

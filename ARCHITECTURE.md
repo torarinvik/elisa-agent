@@ -596,10 +596,11 @@ nested map can affect search. The adapter seeds output-directed
 expansion with the unique source alongside the goals. Only the root
 needs a map edge for each destination. A sequence row with body scope
 −1 is destination-only. `Scopes::populate` rejects it in the source
-list before writing any graph columns. If the unique source is supplied
+list before writing any graph columns. If the unique source heads the
+candidate order (first supplied, or first declared without any supplied)
 and its body still needs no map, a nonnegative `priority_outputs` allows
 one additional shallow layer. Ordinary rules use complete children.
-After the given source, the first `priority_outputs` entries in `origins`
+The first `priority_outputs` entries in `origins`
 identify ground sequence producers in registration order, stopping before
 any incomplete body. These precede polymorphic sources. Only success is conclusive
 there, even when the probe consumes the last unit of fuel. This ordering
@@ -628,6 +629,29 @@ applications and negative pool offsets (−1 − offset) for givens and
 maps, distinguished by arity. The Python adapter decodes the selected
 bindings, map elements and givens. Pool and records must remain live
 until decoding finishes.
+
+[`nca.planner.MapBatch`](src/nca/planner/specialize.py) packs independent
+(givens, single goal, positive depth) requests against a fixed library
+without slots or required positions. Both the inputs and the output
+must determine every variable. `Specialize::map_batch` takes the backward
+program, including the final synthetic projection, and renumbers variables
+for input-order joins. Each request triple gives the exclusive input and
+goal ends followed by depth. Elisa discovers sources, constructs scopes,
+searches and writes a self-contained witness before reusing scratch.
+An incomplete search raises `UnsupportedContract` for the whole batch.
+Inspect results only after a successful run.
+
+The first word per request is its exclusive end in the shared result
+buffer. An empty row is a miss. Nodes appear in child-first order,
+with the root last. Each node begins with declaration index and arity.
+An application carries its bindings in output occurrence order. A given
+(−1) carries its type and a map (−2) carries its element type. Each term
+is a token count followed by prefix tokens. Child ordinals follow the
+payload and are local to the row. `run()` returns a read-only view valid
+until the next run. `result(index)` decodes just the requested tree.
+The workspace budget covers four scratch columns and the result column.
+Graph temporaries and the decision table are separate, with
+`decision_cells` bounding the table and graph dimensions.
 
 [`CoverageBatch`](src/nca/planner/specialize.py) packs independent
 (givens, alternative goals, fuel) requests for input-determined
@@ -1094,6 +1118,10 @@ checks individual packed reachability queries and exceeded the allowance.
 For the public API, `planning:changing_sources --kernel planning --entry forward --entry map_witness --samples 3 --batches 1024`
 rotates element types and includes input construction, installation,
 search, tree decoding and comparison. This control exceeds the allowance.
+The corresponding `planning:source_batch --kernel planning --entry map_batch --samples 5 --batches 1024 --max-growth-bytes 8388608`
+control met the allowance with 32 requests per call. It compares the
+full packed result each time. Request packing and Python tree inspection
+occur once at setup.
 `planning:nested_batch --kernel planning --entry coverage_batch --batches 16`
 checks the same 256 queries grouped by 16, including result comparison.
 For a sustained check use `--samples 3 --batches 1024 --max-growth-bytes 8388608`.

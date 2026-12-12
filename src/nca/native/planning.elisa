@@ -67,6 +67,9 @@ def route_counts(width: i64, sources: view[i64], splits: view[i64], ends: view[i
 def audit_levels(beta: f64, weights: mutable view[f64]) -> void error[PlanningError] can[Abort.Panic]:
     try RouteRisk::allocate(beta, weights)
 
+def map_batch(arities: view[i64], program: view[i64], ends: view[i64], available: view[i64], goals: view[i64], requests: view[i64], cells: i64, pool: mutable view[i64], records: mutable view[i64], cache: mutable view[i64], terms: mutable view[i64], result: mutable view[i64]) -> i64 error[PlanningError] can[Memory.Allocate, Abort.Panic]:
+    Specialize::map_batch(arities, program, ends, available, goals, requests, cells, pool, records, cache, terms, result)
+
 def map_witness(arities: view[i64], program: view[i64], ends: view[i64], available: view[i64], goal: view[i64], sources: view[i64], fuel: i64, cells: i64, pool: mutable view[i64], records: mutable view[i64]) -> darray[i64] error[PlanningError] can[Abort.Panic, Memory.Allocate]:
     Specialize::map_witness(arities, program, ends, available, goal, sources, fuel, cells, pool, records)
 
@@ -134,6 +137,7 @@ export pymodule planning:
     fn stable
     fn prefixes
     fn shallow
+    fn map_batch
     fn map_witness
     fn depths
     fn audit_levels

@@ -487,6 +487,61 @@ module Specialize:
                 start <- stop
                 rule += 1
 
+        def discover(fuel: i64, goals: view[i64], arities: view[i64], program: view[i64], ends: view[i64], available: view[i64], pool: mutable view[i64], records: mutable view[i64], origins: mutable view[i64], inputs: mutable view[i64], source_head: i64, probe: bool) -> InstalledGraph error[PlanningError] can[Memory.Allocate, Abort.Panic]:
+            reached, layer = try scan(arities, program, ends, available, fuel, pool, records, source_head)
+            if layer.source >= 0:
+                raise PlanningError.RequiresScope if not probe
+                raise PlanningError.InvalidGraph if arities[source_head] != 1
+                simple: bool = |inputs, records|
+                    if layer.unique:
+                        term: SplitView[i64] = pool.split_at(pool[layer.source].usize())
+                        _, nested = try scan(arities, program, ends, term.left[layer.source + 2:term.left.len], layer.depth - 1, inputs, records, source_head)
+                        nested.source < 0
+                    else:
+                        false
+                # The root pool stays intact for a positive probe.
+                # Only a conclusive miss may drop every producer.
+                search: ReachTrace = |inputs, records, origins|
+                    if simple and (layer.depth == fuel or (try intersects(goals, arities, pool[0:reached.terms]))):
+                        ReachTrace{result: Reachability{reached: layer.depth, single_depth: layer.depth}, previous: 0, cached: 0}
+                    else:
+                        try trace(arities, program, ends, available, goals, fuel, source_head, inputs, records, origins)
+                result: Reachability = search.result
+                if result.reached > 0:
+                    if simple or layer.depth == result.reached:
+                        candidate: i64 = try final_source(search, arities, program, ends, available, goals, source_head, inputs, records, origins)
+                        if candidate >= 0:
+                            return InstalledGraph{vertices: 0, rules: 0, ports: 0, terms: reached.terms, records: 0, map_depth: result.single_depth, source: layer.source, final_source: candidate}
+                    raise PlanningError.RequiresScope if not simple
+                    bound: i64 = result.single_depth if result.single_depth > layer.depth else layer.depth
+                    # At the next depth ordinary rules still have
+                    # complete children. Retain a prefix of sources
+                    # whose bodies need no nested maps.
+                    priority: i64 = |inputs, records, origins|
+                        if bound < result.reached:
+                            term: SplitView[i64] = pool.split_at(pool[layer.source].usize())
+                            _, nested = try scan(arities, program, ends, term.left[layer.source + 2:term.left.len], bound, inputs, records, source_head)
+                            if nested.source < 0:
+                                count: i64 = try declared_sources(arities, program, ends, bound, source_head, inputs, records, origins)
+                                # Without a supplied source, the first
+                                # declared output also heads the order.
+                                if layer.given:
+                                    count
+                                elif count > 0:
+                                    start: i64 = ends[origins[0] - 1] if origins[0] > 0 else 0
+                                    count if equal(program[start:try end_of(program, arities, start)], term.left[layer.source + 1:term.left.len]) else -1
+                                else:
+                                    -1
+                            else:
+                                -1
+                        else:
+                            -1
+                    return InstalledGraph{vertices: 0, rules: 0, ports: 0, terms: reached.terms, records: 0, map_depth: bound, source: layer.source, priority_outputs: priority}
+                else:
+                    InstalledGraph{vertices: 0, rules: 0, ports: 0, terms: try seed(available, arities, pool), records: 0, source: -1, map_depth: 0}
+            else:
+                InstalledGraph{vertices: 0, rules: 0, ports: 0, terms: reached.terms, records: reached.records, source: -1, map_depth: 0}
+
         # Compact pool offsets to dense vertex numbers in first-seen order.
         # Binding spans stay in the original records for lazy inspection.
         def build(fuel: i64, goals: view[i64], identifiers: mutable view[i64], arities: view[i64], program: view[i64], ends: view[i64], available: view[i64], charges: view[f64], pool: mutable view[i64], records: mutable view[i64], origins: mutable view[i64], outputs: mutable view[i64], limits: mutable view[i64], inputs: mutable view[i64], prices: mutable view[f64], source_head: i64 = -1, probe: bool = false) -> InstalledGraph error[PlanningError] can[Memory.Allocate, Abort.Panic]:
@@ -497,50 +552,9 @@ module Specialize:
                 if fuel < 0:
                     try join(arities, program, ends, available, pool, records)
                 else:
-                    reached, layer = try scan(arities, program, ends, available, fuel, pool, records, source_head)
-                    if layer.source >= 0:
-                        raise PlanningError.RequiresScope if not probe
-                        raise PlanningError.InvalidGraph if arities[source_head] != 1
-                        simple: bool = |inputs, records|
-                            if layer.unique:
-                                term: SplitView[i64] = pool.split_at(pool[layer.source].usize())
-                                _, nested = try scan(arities, program, ends, term.left[layer.source + 2:term.left.len], layer.depth - 1, inputs, records, source_head)
-                                nested.source < 0
-                            else:
-                                false
-                        # The root pool stays intact for a positive probe.
-                        # Only a conclusive miss may drop every producer.
-                        search: ReachTrace = |inputs, records, origins|
-                            if simple and (layer.depth == fuel or (try intersects(goals, arities, pool[0:reached.terms]))):
-                                ReachTrace{result: Reachability{reached: layer.depth, single_depth: layer.depth}, previous: 0, cached: 0}
-                            else:
-                                try trace(arities, program, ends, available, goals, fuel, source_head, inputs, records, origins)
-                        result: Reachability = search.result
-                        if result.reached > 0:
-                            if simple or layer.depth == result.reached:
-                                candidate: i64 = try final_source(search, arities, program, ends, available, goals, source_head, inputs, records, origins)
-                                if candidate >= 0:
-                                    return InstalledGraph{vertices: 0, rules: 0, ports: 0, terms: reached.terms, records: 0, map_depth: result.single_depth, source: layer.source, final_source: candidate}
-                            raise PlanningError.RequiresScope if not simple
-                            bound: i64 = result.single_depth if result.single_depth > layer.depth else layer.depth
-                            # At the next depth ordinary rules still have
-                            # complete children. Retain a prefix of sources
-                            # whose bodies need no nested maps.
-                            priority: i64 = |inputs, records, origins|
-                                if layer.given and bound < result.reached:
-                                    term: SplitView[i64] = pool.split_at(pool[layer.source].usize())
-                                    _, nested = try scan(arities, program, ends, term.left[layer.source + 2:term.left.len], bound, inputs, records, source_head)
-                                    if nested.source < 0:
-                                        try declared_sources(arities, program, ends, bound, source_head, inputs, records, origins)
-                                    else:
-                                        -1
-                                else:
-                                    -1
-                            return InstalledGraph{vertices: 0, rules: 0, ports: 0, terms: reached.terms, records: 0, map_depth: bound, source: layer.source, priority_outputs: priority}
-                        else:
-                            Specialization{terms: try seed(available, arities, pool), records: 0}
-                    else:
-                        reached
+                    search: InstalledGraph = try discover(fuel, goals, arities, program, ends, available, pool, records, origins, inputs, source_head, probe)
+                    return search if search.source >= 0
+                    Specialization{terms: search.terms, records: search.records}
             raise PlanningError.InvalidWorkspace if identifiers.len == 0 and goals.len > 0
             terms: i64 = try locate(goals, arities, pool, space.terms, identifiers)
             vertices: mutable darray[i64] = [0 for _ in 0..<terms]

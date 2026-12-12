@@ -118,6 +118,25 @@ def selected_map() -> i32 can[Memory.Allocate, Abort.Panic]:
         error failure:
             94
 
+# Pack a complete witness followed by a miss, reusing all scratch.
+def batched_maps() -> i32 can[Memory.Allocate, Abort.Panic]:
+    arities: i64[5] = [0, 0, 0, 1, 1]
+    program: i64[8] = [-1, 3, -1, 2, 1, 4, -1, -1]
+    ends: i64[3] = [3, 5, 8]
+    available: i64[7] = [4, 0, 3, 4, 1, 4, 0]
+    goals: i64[4] = [4, 2, 4, 2]
+    requests: i64[6] = [5, 2, 3, 7, 4, 3]
+    pool: mutable i64[96] = []
+    records: mutable i64[96] = []
+    cache: mutable i64[96] = []
+    terms: mutable i64[96] = []
+    routes: mutable i64[32] = []
+    catch Specialize::map_batch(arities[0:5], program[0:8], ends[0:3], available[0:7], goals[0:4], requests[0:6], 512, pool[0:96], records[0:96], cache[0:96], terms[0:96], routes[0:32]):
+        used:
+            0 if used == 27 and routes[0] == used and routes[1] == used and routes[21] == -2 and routes[24] == 1 else 95
+        error failure:
+            96
+
 # The consumer precedes the generic producer. A goal cannot supply
 # its own arguments, and only previous layers supply new types.
 def forward_search() -> i32 can[Memory.Allocate, Abort.Panic]:
@@ -466,6 +485,7 @@ def main() -> i32 can[Memory.Allocate, Abort.Panic]:
         .and_then(first_map)
         .and_then(final_map)
         .and_then(selected_map)
+        .and_then(batched_maps)
         .and_then(nested_reach)
         .and_then(witness)
         .and_then(competing)

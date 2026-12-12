@@ -36,7 +36,14 @@ from nca.abi import (App, Binding, Contract, Module, ScopedName, Term, TypeId, V
                      parse_type, resolve, seq_type, type_variables, unify)
 from nca.index import ProducerIndex, rename_apart
 from nca.planner.ground import DEFAULT_FRONTIER_BYTES, GroundPlanner, UnsupportedContract, supported
-from nca.planner.specialize import DEFAULT_SPECIALIZATION_BYTES, FirstMap, map_witness, specialize as _specialize
+from nca.planner.specialize import (
+    DEFAULT_SPECIALIZATION_BYTES,
+    CoverageBatch as CoverageBatch,
+    FirstMap,
+    MapBatch as MapBatch,
+    map_witness,
+    specialize as _specialize,
+)
 from nca.planner.terms import (
     assignments as assignments,
     Given as Given,
