@@ -239,3 +239,22 @@ def test_native_graph_rejects_short_columns_and_invalid_charges() -> None:
             kernel.install([0], [0, -1], [2], [0], charges, array("q", [0]) * 4,
                            array("q", [0]) * 5, *(array(kind, [0]) for kind in "qqqqd"))
         assert failure.value.code == code
+
+
+def test_early_input_tests_preserve_binding_order_and_original_ports() -> None:
+    from nca.planner.specialize import JoinedGraph, specialize
+
+    kernel = native.load("planning")
+    assert kernel is not None
+    available = ("x[c]", "x[b]", "x[a]", "y[f]", "y[e]", "test[a]", "test[b]", "fixed")
+    inputs = ("x[?u]", "y[?v]", "test[?u]", "fixed", "y[?v]")
+    module = Declaration(Manifest("join", "1", Contract(inputs, "goal")))
+    graph = specialize(kernel, [module], available, ("goal",), 2, 4096)
+    assert isinstance(graph, JoinedGraph)
+    assert list(graph.limits) == [5, 10, 15, 20]
+    assert [graph.binding(i) for i in range(4)] == [
+        (("u", u), ("v", v)) for u in ("b", "a") for v in ("f", "e")]
+    assert list(graph.inputs) == [
+        1, 3, 6, 7, 3, 1, 4, 6, 7, 4, 2, 3, 5, 7, 3, 2, 4, 5, 7, 4]
+    assert plan_min([module], available, "goal", 1, 2) == _reference_min(
+        [module], available, "goal", 1, 2)

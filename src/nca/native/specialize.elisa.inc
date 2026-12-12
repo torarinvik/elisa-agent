@@ -95,6 +95,13 @@ module Specialize:
                 raise PlanningError.InvalidGraph if token < 0
             intern(program[start:output], program[0:0], pool, used)
 
+        # An argument becomes a test as soon as its highest-numbered
+        # variable is bound. Stable buckets keep each introducing pattern
+        # before its tests and preserve the order of all branching patterns.
+        def readiness(pattern: view[i64]) -> i64 can[Abort.Panic]:
+            for token in pattern |last: mutable i64 = 0| -> last:
+                last <- -token if token < -last
+
     public:
         # Each rule is an output pattern followed by its dependencies.
         # Records contain rule, target, two offsets per binding, then one
@@ -144,7 +151,7 @@ module Specialize:
                     head <- pool[head]
 
         # Single scope with ground outputs. Every input must be a given
-        # or a registered output. Search their ordered union left to right.
+        # or a registered output. Search their ordered union in binding order.
         # Earlier bindings occupy a prefix, so resuming a frame implicitly
         # discards just the bindings introduced below that frame.
         def join(arities: view[i64], program: view[i64], ends: view[i64], available: view[i64], pool: mutable view[i64], records: mutable view[i64]) -> Specialization error[PlanningError] can[Memory.Allocate, Abort.Panic]:
@@ -170,6 +177,9 @@ module Specialize:
                             count <- try width_after(program[cursor:stop], count)
                             stop
                 size: i64 = stops.count.i64() - 1
+                order: darray[i64] =
+                    keys: darray[i64] = [readiness(program[stops[i]:stops[i + 1]]) for i in 0..<size]
+                    StableBuckets::order(keys[0:keys.count], widths[size] / 2)
                 choices: mutable darray[i64] = [0 for _ in 0..<size]
                 while depth >= 0 |depth: mutable i64 = 0, choices, records, written, bindings|:
                     if depth == size:
@@ -184,14 +194,14 @@ module Specialize:
                             records[written] <- value
                             written += 1
                         depth <- depth - 1
-                    elif choices[depth] == used:
-                        choices[depth] <- 0
+                    elif choices[order[depth]] == used:
+                        choices[order[depth]] <- 0
                         depth <- depth - 1
-                    elif (try matches(program[stops[depth]:stops[depth + 1]], pool, choices[depth], widths[depth], arities, bindings[0:bindings.count])):
+                    elif (try matches(program[stops[order[depth]]:stops[order[depth] + 1]], pool, choices[order[depth]], widths[order[depth]], arities, bindings[0:bindings.count])):
                         depth += 1
                         continue
                     if depth >= 0:
-                        choices[depth] <- pool[choices[depth]]
+                        choices[order[depth]] <- pool[choices[order[depth]]]
 
         # Compact pool offsets to dense vertex numbers in first-seen order.
         # Binding spans stay in the original records for lazy inspection.

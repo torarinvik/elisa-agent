@@ -473,4 +473,23 @@ occur in ordinary inputs, matching input patterns against P suffices to
 enumerate all usable instances. Membership alone need not imply a plan.
 For example, a cycle may have no available starting point.
 
+## 2.16 Early input tests
+
+**Theorem 2.16.** Let S be a list of selected input patterns. Suppose
+every variable of an input t occurs in S. If a substitution σ maps t
+outside the candidate pool P, every substitution τ with the same images
+on S also maps t outside P.
+
+For each variable in t choose a pattern in S containing it. Equality of
+the two images of that pattern gives equality at the occurrence of the
+variable. Substitution in t therefore yields the same term.
+
+Number variables from one in first-occurrence order. Sort inputs stably
+by their largest variable number, using zero for a ground input. Inputs
+introducing variables have strictly increasing keys. Every other input
+follows the pattern introducing its last needed variable, even at an
+equal key. It is then a test with at most one matching term in a pool
+of distinct terms. Moving this test earlier can only discard branches
+that were already impossible, preserving the order of surviving bindings.
+
 [Theory index](../../THEORY.md)

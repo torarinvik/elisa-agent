@@ -427,8 +427,11 @@ catalog. `plan_min` and `plan_pareto` specialize automatically for one
 request. [Specialize::join](src/nca/native/specialize.elisa.inc) handles
 free input variables in one scope with ground outputs, no callable slots
 and no sequence among givens or outputs. It visits distinct givens then
-outputs in declaration order. Each input extends the binding prefix.
-Backtracking restores the prefix length. The depth solver rejects
+outputs in declaration order. [StableBuckets::order](src/nca/native/assignments.elisa.inc)
+schedules tests immediately after their variables are bound. Backtracking
+restores the binding prefix, while choices retain original port order.
+[Term.failed_input](lean/NCA/Types/Terms.lean) proves the rejection
+criterion in §2.16. Differential tests check the concrete order. The depth solver rejects
 unreachable combinations. If a type has multiple producers with different
 inputs, the first feasible producer may vary by depth. Unless the type is
 given or the first producer is nullary, this case uses reference search.

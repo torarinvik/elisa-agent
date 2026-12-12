@@ -60,6 +60,20 @@ theorem subst_congr (σ τ : Nat → Term) :
     congr 1
     exact List.map_congr_left fun t ht => subst_congr σ τ t fun n hn => h n (.app ht hn)
 
+/-- A failed input test whose variables all occur in the selected
+patterns rules out every completion matching those same candidates. -/
+theorem failed_input {selected pool : List Term} {test : Term} {σ τ : Nat → Term}
+    (bound : ∀ n, Occurs n test → ∃ p ∈ selected, Occurs n p)
+    (failed : subst σ test ∉ pool)
+    (same : selected.map (subst σ) = selected.map (subst τ)) :
+    subst τ test ∉ pool := by
+  have eq : subst σ test = subst τ test := by
+    apply subst_congr
+    intro n hn
+    obtain ⟨p, hp, occurs⟩ := bound n hn
+    exact subst_agree occurs (List.map_inj_left.mp same p hp)
+  rwa [← eq]
+
 /-- **Head mismatch.** Substitution never changes a root constructor or its
 arity, so terms whose roots differ have no unifier. -/
 theorem subst_app_ne (σ τ : Nat → Term) {f g : String} {ts us : List Term}
