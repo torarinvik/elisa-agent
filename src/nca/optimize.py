@@ -36,11 +36,15 @@ exact when the assessment is monotone in each filling's cost and error.
 
 from __future__ import annotations
 
+import os
+import warnings
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from itertools import product
 
-from nca.abi import Binding, Manifest, Module, TypeId, elem_type, seq_type
+from nca import native
+from nca.abi import Binding, Manifest, Module, TypeId, elem_type, parse_type, seq_type, type_variables
+from nca.planner.ground import GroundPlanner, supported
 from nca.index import ProducerIndex
 from nca.planner import (Apply, Given, Map, Plan, _ground_slots_possible, assignments,
                          free_bindings, map_candidates, slot_goals)
@@ -82,6 +86,25 @@ def plan_min(modules: Sequence[Module], available: Sequence[TypeId], goal: TypeI
              required: frozenset[int] = frozenset()) -> tuple[Plan, float] | None:
     """The cheapest plan for ``goal`` and its cost (the first among equal costs)
     that uses every available input whose position is in ``required``."""
+    if fuel <= 0:
+        return None
+    if (not required and type(length) is int and 0 <= length < 2**63
+            and supported(modules, expected)
+            and not any(type_variables(parse_type(t)) for t in (*available, goal))
+            and native.load("planning") is not None):
+        planner = GroundPlanner(modules, available, goals=(goal,), expected=expected)
+        return planner.solve((length,), fuel=fuel).result(0, goal)
+    if os.getenv("NCA_NATIVE") != "0":
+        warnings.warn("plan_min is using Python search for an unsupported problem or missing "
+                      "extension. Use GroundPlanner for native-only search.", RuntimeWarning,
+                      stacklevel=2)
+    return _reference_min(modules, available, goal, length, fuel, expected, required)
+
+
+def _reference_min(modules: Sequence[Module], available: Sequence[TypeId], goal: TypeId,
+                   length: int, fuel: int, expected: bool = False,
+                   required: frozenset[int] = frozenset()) -> tuple[Plan, float] | None:
+    """Independent recursion for differential checks and unported cases."""
     index = ProducerIndex(modules)
     memo: dict[tuple[tuple[TypeId, ...], TypeId, int, frozenset[int]],
                tuple[Plan, float] | None] = {}

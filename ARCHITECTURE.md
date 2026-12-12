@@ -320,6 +320,55 @@ certificate remains a refinement obligation. Tests compare all 729 graphs
 on three distinct types with each non-loop edge absent or priced 1 or 2
 against walk enumeration, and exercise longer paths and overflow separately.
 
+## Depth-bounded minimum-cost search
+
+For ground contracts, `nca.optimize.GroundPlanner` installs a snapshot of
+a library and its available inputs. A vertex pairs a type with an input
+scope. A production has a target, base cost, slot fillings and arguments.
+Each slot sees only its declared inputs. Map bodies see just the element
+type and are priced once per element. Map alternatives follow direct
+producers in the original planner order. Registration expands the rules
+over scopes in Python. Rebuild the snapshot after declaration changes.
+
+```python
+from array import array
+from nca.optimize import GroundPlanner
+
+planner = GroundPlanner(modules, available, goals=(goal,), expected=True)
+plans = planner.solve(array("q", [1, 8, 32]), fuel=12)
+costs = plans.costs(goal)  # borrowed, read-only, -1 for unreachable
+best = plans.result(1, goal)  # optional Python tree and cost, or None
+plans.refresh(array("q", [2, 4, 16]))  # same batch size, overwrites costs
+```
+
+Pass additional target types through `goals` when absent from declarations
+and inputs. Each solve or refresh crosses the boundary once. A failed
+refresh invalidates results and all borrowed views until a successful
+refresh. Serialize access to a batch. Catalogs with many distinct sequence
+and slot scopes can be expensive to prepare. For B lengths, V vertices,
+E productions, P dependency occurrences and depth F, the dense solve
+takes O(B F (V + E + P)) time after validation, B V costs, B F V choices
+and one scratch row of V costs. Use smaller batches to bound storage.
+
+[Planning::solve](src/nca/native/planning.elisa.inc) accepts disjoint
+buffers with zero-based vertex indices. Each cumulative split ends the
+slot part of a production, each cumulative end its argument part.
+The two coefficient arrays are indexed by port. For slot ports use
+fixed + rate × length. Select compensated summation for the Python 3.12+
+float reference. [The standalone test](tests/native/planning.elisa)
+executes the same kernel without CPython. Reject malformed tables,
+negative costs and nonfinite input prices. Discard scratch outputs on
+numerical failure.
+
+`plan_min` packs a fresh problem and reconstructs the winning Python tree.
+It warns when using the Python reference for unsupported requests or
+absent extensions, unless the caller explicitly disabled native code.
+Polymorphic search, required position constraints and the Pareto planner
+still need Python. Use `GroundPlanner` to require native search.
+The proof in §13.10 covers the natural-cost recurrence for applications,
+givens and maps. Slot costs, floating-point behavior, table packing and
+reconstruction are tested separately.
+
 ### Measuring episode CPU time
 
 Run `python benchmarks/episode_cpu.py module:factory` with the compiler and
@@ -542,6 +591,7 @@ correctness of interactions between mechanisms.
 | [13.7](theory/foundations/13-efficiency.md) | `planPareto_sound` | `Pareto` |
 | [13.8](theory/foundations/13-efficiency.md) | `planPareto_cover` | `Pareto` |
 | [13.9](theory/foundations/13-efficiency.md) | `planPareto_within` | `Pareto` |
+| [13.10](theory/foundations/13-efficiency.md) | `scan_best`, `minLayers_eq` | `MinCost` |
 | [14.1](theory/foundations/14-kernel-mediated-requests-and-refinement.md) | `resolve_sound` | `Request` |
 | [14.2](theory/foundations/14-kernel-mediated-requests-and-refinement.md) | `resolve_avoids` | `Request` |
 | [14.3](theory/foundations/14-kernel-mediated-requests-and-refinement.md) | `RequestChain.length_le` | `Request` |
@@ -995,6 +1045,7 @@ strict floating-point compilation for conservative numeric bounds.
 | `polynomial.elisa` | `learning.projections`: supplied polynomial feature evaluation |
 | `prototypes.elisa` | `learning.projections`: certified nearest-prototype selection |
 | `records.elisa` | `learning.features`, `learning.categorical`: record lookup and empirical category scores |
+| `planning.elisa` | `optimize.plan_min`, `planner.ground`: depth-bounded minimum costs and decisions |
 | `assignment.elisa` | `planner.terms`: stable position-assignment ordering for bounded cached tables |
 
 Numerical bounds rely on compiler, ABI and IEEE behavior stated in the relevant

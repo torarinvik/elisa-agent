@@ -1,0 +1,7 @@
+include "./planning.elisa.inc"
+
+def solve(given: view[u8], outputs: view[i64], splits: view[i64], ends: view[i64], inputs: view[i64], prices: view[f64], fixed: view[f64], rates: view[f64], lengths: view[i64], fuel: i64, compensated: bool, costs: mutable view[f64], choices: mutable view[i64]) -> i64 error[PlanningError] can[Memory.Allocate, Abort.Panic]:
+    Planning::solve(given, outputs, splits, ends, inputs, prices, fixed, rates, lengths, fuel, compensated, costs, choices)
+
+export pymodule planning:
+    fn solve

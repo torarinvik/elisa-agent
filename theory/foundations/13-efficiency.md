@@ -79,4 +79,23 @@ lengths the linear term dominates and costs are comparable; at
 image-patch granularity the quadratic term dominates and cost grows
 superlinearly. The modular pipeline's cost is proved linear at every length.
 
+**13.10. Layered minimum-cost planning.** Fix the library, nonnegative
+integer invocation costs and sequence length of Theorems 13.4–13.5.
+Initialize every input-context and target pair as unreachable. At each
+positive depth, assign a given input cost zero. Otherwise enumerate
+applications followed by maps as in 13.5. Read every premise from the
+preceding depth, discarding alternatives with an unreachable premise.
+Scan from left to right, replacing the current winner only for a strictly
+smaller total cost. The result at depth n equals the recursive result
+at fuel n, including its choice among tied plans.
+
+For the scan, compare the first two candidates. The cheaper one, or the
+first on equality, wins against the other regardless of the remaining
+suffix. Induction on that suffix gives the same winner as selecting the
+first minimum recursively. Now induct on depth. The initial tables are
+empty. Assuming equality at the preceding depth, each application reads
+the same argument plans and each map the same source and body. The ordered
+candidate lists agree, so the scan gives the same result. This reasoning
+requires separate read and write layers, even when all prices are zero.
+
 [Theory index](../THEORY.md)

@@ -247,4 +247,63 @@ theorem planMin_optimal (lib : List (Contract Ty)) (κ : Contract Ty → Nat) (L
         · simp only [Plan.cost] at hble hsle ⊢
           exact add_le_add (Nat.mul_le_mul_left _ hble) hsle
 
+/-- A forward scan replaces the incumbent only on a strict improvement. -/
+def considerPlan (incumbent : Option (Plan Ty × Nat)) (candidate : Plan Ty × Nat) :
+    Option (Plan Ty × Nat) :=
+  match incumbent with
+  | none => some candidate
+  | some prior => if candidate.2 < prior.2 then some candidate else some prior
+
+omit [DecidableEq Ty] [SeqTypes Ty] in
+theorem scan_best (xs : List (Plan Ty × Nat)) :
+    xs.foldl considerPlan none = best xs := by
+  suffices start : ∀ x : Plan Ty × Nat, ∀ ys : List (Plan Ty × Nat),
+      ys.foldl considerPlan (some x) = best (x :: ys) by
+    cases xs with
+    | nil => rfl
+    | cons x ys => exact start x ys
+  intro x ys
+  induction ys generalizing x with
+  | nil => simp [best]
+  | cons y ys ih =>
+    simp only [List.foldl_cons, considerPlan]
+    split <;> rw [ih] <;> cases h : best ys with
+    | none =>
+      simp [best, h]
+      grind
+    | some z =>
+      by_cases hy : y.2 ≤ z.2 <;> by_cases hx : x.2 ≤ z.2 <;>
+        simp [best, h, hy, hx] <;> grind
+
+/-- One simultaneous update of all goals, reading only the previous depth. -/
+def minLayer (lib : List (Contract Ty)) (κ : Contract Ty → Nat) (L : Nat)
+    (prior : List Ty → Ty → Option (Plan Ty × Nat)) (avail : List Ty) (t : Ty) :
+    Option (Plan Ty × Nat) :=
+  if t ∈ avail then some (.given t, 0)
+  else
+    (lib.filterMap (fun c =>
+        if c.output = t then
+          (traverse (prior avail) c.inputs).map fun pcs =>
+            (.apply c (pcs.map Prod.fst), κ c + (pcs.map Prod.snd).sum)
+        else none) ++
+      match elem? t with
+      | none => []
+      | some e => (elemCandidates lib avail).filterMap fun a =>
+          match prior [a] e, prior avail (seq a) with
+          | some (b, cb), some (s, cs) => some (.map a b s, L * cb + cs)
+          | _, _ => none).foldl considerPlan none
+
+/-- Full plan equality, including registration order among equal costs. -/
+theorem minLayers_eq (lib : List (Contract Ty)) (κ : Contract Ty → Nat) (L n : Nat) :
+    Nat.rec (motive := fun _ => List Ty → Ty → Option (Plan Ty × Nat))
+      (fun _ _ => none) (fun _ => minLayer lib κ L) n =
+    fun avail t => planMin lib κ L avail n t := by
+  induction n with
+  | zero => rfl
+  | succ n ih =>
+    change minLayer lib κ L _ = _
+    rw [ih]
+    funext avail t
+    simp only [minLayer, planMin, scan_best]
+
 end NCA

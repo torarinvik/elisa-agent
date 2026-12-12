@@ -34,12 +34,13 @@ def library(tmp_path_factory: pytest.TempPathFactory) -> Path:
     return target
 
 
-def test_standalone(library: Path) -> None:
+@pytest.mark.parametrize("source", ["standalone", "planning"])
+def test_standalone(library: Path, source: str) -> None:
     runtime = os.environ.get("ELISA_RUNTIME_OBJ")
     if not runtime:
         pytest.skip("set ELISA_RUNTIME_OBJ to link the standalone test")
-    obj = compile_object("standalone", library.parent)
-    program = library.parent / "standalone"
+    obj = compile_object(source, library.parent)
+    program = library.parent / source
     subprocess.run(["cc", obj, runtime, "-ldl", "-lm", "-o", program], check=True, timeout=10)
     subprocess.run([program], cwd=library.parent, check=True, timeout=5)
 

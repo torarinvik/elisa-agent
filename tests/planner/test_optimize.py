@@ -185,3 +185,89 @@ def test_slot_planners_match_exhaustive_search() -> None:
         if stable is not None:
             assert infer(modules, ("a",), stable) == goal
     assert used > 20
+
+
+def test_prepared_search_matches_recursive_trees() -> None:
+    from nca import native
+    from nca.optimize import GroundPlanner, _reference_min
+
+    if native.load("planning") is None:
+        pytest.skip("native planning disabled")
+    rng = random.Random(931)
+    goals = ("a", "b", "c", "d", "seq[b]", "seq[seq[c]]")
+    available = ("a", "seq[a]", "seq[seq[a]]")
+    for _ in range(80):
+        modules = higher_order_library(rng)
+        for expected in (False, True):
+            planner = GroundPlanner(modules, available, goals=goals, expected=expected)
+            fuel = rng.randrange(6)
+            lengths = (0, 1, 7)
+            plans = planner.solve(lengths, fuel=fuel)
+            for goal in goals:
+                for query, length in enumerate(lengths):
+                    assert plans.result(query, goal) == _reference_min(
+                        modules, available, goal, length, fuel, expected)
+
+
+def test_ground_depth_ties_and_rounding() -> None:
+    from nca import native
+    from nca.optimize import GroundPlanner, _reference_min
+
+    if native.load("planning") is None:
+        pytest.skip("native planning disabled")
+    constant = Stub(Manifest("c", "1", Contract((), "a"), cost=1.))
+    cycle = Stub(Manifest("r", "1", Contract(("a",), "a"), cost=0.))
+    huge = Stub(Manifest("h", "1", Contract((), "b"), cost=1e16))
+    join = Stub(Manifest("j", "1", Contract(("b", "a", "a"), "c"), cost=0.))
+    direct = Stub(Manifest("d", "1", Contract((), "c"), cost=1e16))
+    modules = [cycle, constant, huge, join, direct]
+    planner = GroundPlanner(modules, ())
+    for fuel in range(7):
+        plans = planner.solve([0], fuel=fuel)
+        for goal in ("a", "b", "c"):
+            assert plans.result(0, goal) == _reference_min(modules, (), goal, 0, fuel)
+    deep = planner.solve([0], fuel=1500).result(0, "a")
+    assert deep is not None
+    node = deep[0]
+    for _ in range(1499):
+        assert isinstance(node, Apply) and node.module is cycle
+        node = node.args[0]
+    assert isinstance(node, Apply) and node.module is constant
+
+
+def test_ground_validation_and_refresh() -> None:
+    from array import array
+
+    from nca import native
+    from nca.optimize import GroundPlanner
+
+    kernel = native.load("planning")
+    if kernel is None:
+        pytest.skip("native planning disabled")
+    planner = GroundPlanner([], ("a",), goals=("b",))
+    plans = planner.solve([1])
+    assert list(plans.costs("a")) == [0.]
+    assert list(plans.costs("b")) == [-1.]
+    assert plans.costs("a").readonly
+    assert not planner.solve([]).costs("b")
+    with pytest.raises(IndexError):
+        plans.result(-1, "b")
+    for bad in ([], [1, 2], [-1]):
+        with pytest.raises(kernel.PlanningError):
+            plans.refresh(bad)
+        with pytest.raises(RuntimeError, match="invalid planning batch"):
+            plans.result(0, "a")
+        plans.refresh([7])
+        assert plans.result(0, "a") == (Given("a"), 0.)
+    with pytest.raises(ValueError, match="ground"):
+        GroundPlanner([Stub(Manifest("f", "1", Contract(("?x",), "a")))], ())
+    for target, split, end, source, price in [
+            (2, 0, 1, 0, 0.), (1, -1, 1, 0, 1.), (1, 1, 0, 0, 1.),
+            (1, 1, 2, 0, 1.), (1, 1, 1, -1, 1.), (1, 0, 1, 1, float("nan")),
+            (1, 0, 1, 0, float("inf")), (1, 0, 1, 1, -1.)]:
+        costs = array("d", [8., 9.])
+        choices = array("q", [8, 9])
+        with pytest.raises(kernel.PlanningError):
+            kernel.solve(b"\1\0", [target], [split], [end], [source], [price], [0.], [0.],
+                         [1], 1, True, costs, choices)
+        assert list(costs) == list(choices) == [8, 9]
