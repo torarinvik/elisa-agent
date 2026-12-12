@@ -5,6 +5,7 @@ include "./shallow.elisa.inc"
 include "./positions.elisa.inc"
 include "./scopes.elisa.inc"
 include "./route_risk.elisa.inc"
+include "./inverse.elisa.inc"
 
 def solve(given: view[u8], outputs: view[i64], splits: view[i64], ends: view[i64], inputs: view[i64], prices: view[f64], fixed: view[f64], rates: view[f64], lengths: view[i64], fuel: i64, compensated: bool, costs: mutable view[f64], choices: mutable view[i64]) -> i64 error[PlanningError] can[Memory.Allocate, Abort.Panic]:
     Planning::solve(given, outputs, splits, ends, inputs, prices, fixed, rates, lengths, fuel, compensated, costs, choices)
@@ -94,7 +95,15 @@ def ordered_witnesses(orders: view[i64], base: view[u8], producers: view[i64], b
 def forward(fuel: i64, goals: view[i64], identifiers: mutable view[i64], arities: view[i64], program: view[i64], ends: view[i64], available: view[i64], charges: view[f64], pool: mutable view[i64], records: mutable view[i64], origins: mutable view[i64], outputs: mutable view[i64], limits: mutable view[i64], inputs: mutable view[i64], prices: mutable view[f64]) -> InstalledGraph error[PlanningError] can[Memory.Allocate, Abort.Panic]:
     Specialize::forward(fuel, goals, identifiers, arities, program, ends, available, charges, pool, records, origins, outputs, limits, inputs, prices)
 
+def inverse(actions: i64, ends: view[i64], targets: view[i64], chances: view[f64], features: view[f64], observations: view[i64], limits: view[i64], root: i64, initial: view[f64], spread: f64, rate: f64, rounds: i64) -> darray[f64] error[PlanningError] can[Memory.Allocate, Abort.Panic]:
+    Inverse::solve(actions, ends, targets, chances, features, observations, limits, root, initial, spread, rate, rounds)
+
+def inverse_paths(actions: i64, ends: view[i64], targets: view[i64], chances: view[f64], features: view[f64], choices: view[i64], boundaries: view[i64], initial: view[f64], spread: f64, rate: f64, rounds: i64) -> darray[f64] error[PlanningError] can[Memory.Allocate, Abort.Panic]:
+    Inverse::paths(actions, ends, targets, chances, features, choices, boundaries, initial, spread, rate, rounds)
+
 export pymodule planning:
+    fn inverse_paths
+    fn inverse
     fn forward
     fn ordered_witnesses
     fn ordered_witness

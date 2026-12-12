@@ -18,7 +18,9 @@ from collections.abc import Callable, Hashable, Iterator, Mapping, Sequence
 from math import exp, fsum, isfinite, log
 from typing import Generic, TypeVar
 
+from nca import native
 from nca.planner.agency import Model, Plans
+from nca.planner.inverse import InverseBatch
 
 S = TypeVar("S", bound=Hashable)
 A = TypeVar("A", bound=Hashable)
@@ -102,6 +104,22 @@ class MaximumEntropy(Generic[S, A]):
             raise ValueError("need actions and a finite positive prior width")
         self.actions, self.model, self.features, self.spread = tuple(actions), model, features, spread
 
+    @property
+    def backend(self) -> str:
+        """Report whether calls use Elisa or the independent Python reference."""
+        return "elisa" if native.load("planning") is not None else "python"
+
+    def prepare(self, paths: Sequence[Path[S, A]]) -> InverseBatch[S, A]:
+        """Install stationary callbacks and observations for repeated native fits."""
+        if len(paths) == 0 or len(paths[0][0]) == 0:
+            raise ValueError("there must be a path with an initial state")
+        return InverseBatch(self.actions, self.model, self.features, paths,
+                            len(self.features(paths[0][0][0])), self.spread)
+
+    def _query(self, weights: Sequence[float], state: S, left: int) -> tuple[list[float], list[float]]:
+        return InverseBatch(self.actions, self.model, self.features, (), len(weights), self.spread,
+                            query=(state, left)).prediction(weights)
+
     def _values(self, weights: Sequence[float]) -> Callable[[S, int], dict[A, float]]:
         """The soft worth of each move from a state with some steps to go, worked out as asked and kept."""
         kept: dict[tuple[S, int], dict[A, float]] = {}
@@ -127,6 +145,13 @@ class MaximumEntropy(Generic[S, A]):
 
     def policy(self, weights: Sequence[float]) -> Callable[[S, int], dict[A, float]]:
         """The soft policy for ``weights``: the chance of each move from a state with some steps to go."""
+        if self.backend == "elisa":
+            actions = tuple(dict.fromkeys(self.actions))
+
+            def predict(state: S, left: int) -> dict[A, float]:
+                return dict(zip(actions, self._query(weights, state, left)[1], strict=True))
+
+            return predict
         moves = self._values(weights)
         return lambda state, left: _soft(moves(state, left))
 
@@ -136,6 +161,8 @@ class MaximumEntropy(Generic[S, A]):
             raise ValueError("steps must be nonnegative")
         if not steps:
             return [0.0] * len(weights)
+        if self.backend == "elisa":
+            return self._query(weights, start, steps)[0]
         _, expected = self._derivatives(weights)(start, steps)
         return expected
 
@@ -172,12 +199,18 @@ class MaximumEntropy(Generic[S, A]):
 
     def likelihood(self, weights: Sequence[float], paths: Sequence[Path[S, A]]) -> float:
         """The log chance of the moves taken in ``paths`` under the soft policy for ``weights``."""
+        if self.backend == "elisa":
+            return InverseBatch(self.actions, self.model, self.features, paths,
+                                len(weights), self.spread).evaluate(weights)[0]
         scores = self._values(weights)
         return fsum(_log_chance(scores(state, left), action)
                     for state, action, left in self._observations(paths))
 
     def gradient(self, weights: Sequence[float], paths: Sequence[Path[S, A]]) -> list[float]:
         """Sum the derivatives of the observed log policies and the Gaussian log prior (§92.2)."""
+        if self.backend == "elisa":
+            return InverseBatch(self.actions, self.model, self.features, paths,
+                                len(weights), self.spread).evaluate(weights)[1]
         derivatives = self._derivatives(weights)
         gradient = [-weight / self.spread / self.spread for weight in weights]
         for state, action, left in self._observations(paths):
@@ -188,8 +221,10 @@ class MaximumEntropy(Generic[S, A]):
 
     def fit(self, paths: Sequence[Path[S, A]], *, rate: float = 0.1, rounds: int = 100) -> list[float]:
         """Weights fitted to ``paths`` by ``rounds`` steps up the gradient, each ``rate`` times it."""
-        if not paths:
+        if len(paths) == 0 or len(paths[0][0]) == 0:
             raise ValueError("there must be a path to fit")
+        if self.backend == "elisa" and rounds > 0:
+            return self.prepare(paths).fit(rate=rate, rounds=rounds)
         weights = [0.0] * len(self.features(paths[0][0][0]))
         for _ in range(rounds):
             weights = [weight + rate * step for weight, step in zip(weights, self.gradient(weights, paths), strict=True)]

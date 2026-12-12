@@ -1,0 +1,207 @@
+extern exp(x: f64) -> f64
+
+# Soft Bellman values and their weight derivatives (§92.2). Transition
+# rows are indexed by state * actions + choice. Empty rows are permitted
+# only for states reached exclusively at the terminal horizon.
+module Inverse:
+    private:
+        def finite(value: f64) -> bool:
+            value - value == 0.0
+
+        def validate(actions: i64, ends: view[i64], targets: view[i64], chances: view[f64], features: view[f64], observations: view[i64], limits: view[i64], root: i64, weights: view[f64]) -> i64 error[PlanningError] can[Abort.Panic]:
+            raise PlanningError.InvalidGraph if actions <= 0 or ends.len == 0 or ends.len.i64() % actions != 0
+            states: i64 = ends.len.i64() / actions
+            raise PlanningError.InvalidGraph if root < -1 or root >= states or (root >= 0 and limits.len == 0)
+            raise PlanningError.InvalidGraph if targets.len != chances.len or (any target in targets where target < 0 or target >= states)
+            raise PlanningError.InvalidGraph if any choice in observations where choice < 0 or choice >= ends.len.i64()
+            raise PlanningError.InvalidCost if (any weight in weights where not finite(weight)) or (any value in features where not finite(value))
+            raise PlanningError.ResourceLimit if weights.len.i64() >= 9223372036854775807 / 16 / max(max(actions, states), 1)
+            raise PlanningError.InvalidGraph if features.len.i64() != states * weights.len.i64()
+            complete: bool =
+                consumed: i64 =
+                    for end in ends |start: mutable i64 = 0| -> start:
+                        raise PlanningError.InvalidGraph if end < start or end > targets.len.i64()
+                        if end > start:
+                            mass: f64 =
+                                for chance in chances[start:end] |total: mutable f64 = 0.0| -> total:
+                                    raise PlanningError.InvalidGraph if not (chance >= 0.0 and chance <= 1.0)
+                                    total += chance
+                            raise PlanningError.InvalidGraph if mass < 0.999999999999 or mass > 1.000000000001
+                        start <- end
+                consumed == targets.len.i64()
+            seen: i64 =
+                for limit in limits |start: mutable i64 = 0| -> start:
+                    raise PlanningError.InvalidGraph if limit < start or limit > observations.len.i64()
+                    start <- limit
+            if complete and seen == observations.len.i64():
+                states
+            else:
+                raise PlanningError.InvalidGraph
+
+        # Discover only reachable (state, remaining steps) pairs. The next
+        # shorter layer includes both successors and new observations.
+        def schedule(actions: i64, ends: view[i64], targets: view[i64], observations: view[i64], limits: view[i64], root: i64, starts: mutable view[i64]) -> darray[i64] error[PlanningError] can[Abort.Panic, Memory.Allocate]:
+            requires actions > 0 and starts.len == limits.len + 1
+            for offset in 0..<limits.len.i64() |order: mutable darray[i64] = [], marks: mutable darray[i64] = [-1 for _ in 0..<(ends.len.i64() / actions)], starts| -> order:
+                layer: i64 = limits.len.i64() - 1 - offset
+                if offset == 0:
+                    if root >= 0:
+                        marks[root] <- layer
+                        order.push(root)
+                else:
+                    for index in starts[layer + 2]..<starts[layer + 1] |marks, order|:
+                        first: i64 = order[index] * actions
+                        for target in targets[(0 if first == 0 else ends[first - 1]):ends[first + actions - 1]] |marks, order|:
+                            if marks[target] != layer:
+                                marks[target] <- layer
+                                order.push(target)
+                for choice in observations[(0 if layer == 0 else limits[layer - 1]):limits[layer]] |marks, order|:
+                    state: i64 = choice / actions
+                    if marks[state] != layer:
+                        marks[state] <- layer
+                        order.push(state)
+                starts[layer] <- order.count.i64()
+                for index in starts[layer + 1]..<starts[layer]:
+                    first: i64 = order[index] * actions
+                    for row in first..<(first + actions):
+                        raise PlanningError.InvalidGraph if ends[row] == (0 if row == 0 else ends[row - 1])
+
+        # Compensate signed sums, including cancellations in feature rewards.
+        @inline(always)
+        def residual(before: f64, term: f64, total: f64) -> f64:
+            if max(before, -before) >= max(term, -term):
+                (before - total) + term
+            else:
+                (term - total) + before
+
+        def reward(weights: view[f64], features: view[f64]) -> f64 can[Abort.Panic]:
+            requires weights.len == features.len
+            total, correction =
+                for index, weight in weights.enumerate() |value: mutable f64 = 0.0, carry: mutable f64 = 0.0| -> (value, carry):
+                    term: f64 = weight * features[index]
+                    carry += residual(value, term, value + term)
+                    value += term
+            total + correction
+
+        # Column zero holds the soft value. Other columns hold derivatives.
+        def conditional(row: i64, column: i64, width: i64, ends: view[i64], targets: view[i64], chances: view[f64], features: view[f64], rewards: view[f64], previous: view[f64], terminal: bool) -> f64 can[Abort.Panic]:
+            requires row >= 0 and row < ends.len.i64() and column >= 0 and column <= width
+            total, correction =
+                for edge in (0 if row == 0 else ends[row - 1])..<ends[row] |value: mutable f64 = 0.0, carry: mutable f64 = 0.0| -> (value, carry):
+                    term: f64 =
+                        target: i64 = targets[edge]
+                        immediate: f64 = rewards[target] if column == 0 else features[target * width + column - 1]
+                        chances[edge] * (immediate + (0.0 if terminal else previous[target * (width + 1) + column]))
+                    carry += residual(value, term, value + term)
+                    value += term
+            total + correction
+
+        def layer(actions: i64, ends: view[i64], targets: view[i64], chances: view[f64], features: view[f64], rewards: view[f64], states: view[i64], moves: view[i64], terminal: bool, root: i64, history: mutable view[f64], prior: i64, counts: mutable view[i64], scores: mutable view[f64], policy: mutable view[f64], gradient: mutable view[f64], result: mutable view[f64]) -> f64 error[PlanningError] can[Abort.Panic]:
+            requires actions > 0 and policy.len.i64() == actions and counts.len == ends.len
+            width: i64 = gradient.len.i64()
+            stride: i64 = width + 1
+            cells: i64 = history.len.i64() / 2
+            next: i64 = cells - prior
+            for choice in moves |counts|:
+                counts[choice] += 1
+            for state in states |history, counts, scores, policy, gradient, result, likelihood: mutable f64 = 0.0| -> likelihood:
+                first: i64 = state * actions
+                _ = |scores, policy, history, likelihood, result|
+                    top: f64 = |scores|
+                        for action in 0..<actions |scores, maximum: mutable f64 = 0.0| -> maximum:
+                            for column in 0..<stride |scores|:
+                                scores[action * stride + column] <- conditional(first + action, column, width, ends, targets, chances, features, rewards, history[prior:prior + cells], terminal)
+                            maximum <- scores[action * stride] if action == 0 or scores[action * stride] > maximum
+                    scale: f64 = |policy|
+                        for action in 0..<actions |policy, total: mutable f64 = 0.0| -> total:
+                            policy[action] <- exp(scores[action * stride] - top)
+                            total += policy[action]
+                    raise PlanningError.InvalidCost if not (scale >= 1.0 and finite(top))
+                    normalizer: f64 = log(scale)
+                    history[next + state * stride] <- top + normalizer
+                    for action in 0..<actions |policy, likelihood, result|:
+                        policy[action] <- policy[action] / scale
+                        result[1 + 2 * width + action] <- policy[action] if state == root
+                        if counts[first + action] > 0:
+                            likelihood += counts[first + action].f64() * ((scores[action * stride] - top) - normalizer)
+                for column in 1..<stride |history, gradient, result|:
+                    expected: f64 =
+                        total, correction =
+                            for action, probability in policy.enumerate() |value: mutable f64 = 0.0, carry: mutable f64 = 0.0| -> (value, carry):
+                                term: f64 = probability * scores[action * stride + column]
+                                carry += residual(value, term, value + term)
+                                value += term
+                        total + correction
+                    raise PlanningError.InvalidCost if not finite(expected)
+                    history[next + state * stride + column] <- expected
+                    result[width + column] <- expected if state == root
+                    for action in 0..<actions |gradient|:
+                        if counts[first + action] > 0:
+                            gradient[column - 1] += counts[first + action].f64() * (scores[action * stride + column] - expected)
+                for action in 0..<actions |counts|:
+                    counts[first + action] <- 0
+
+    public:
+        # limits[k-1] ends the observations with k moves left. A query root
+        # (or -1 for none) uses the largest horizon. With zero rounds return
+        # log likelihood, penalized gradient, root expectations and policy.
+        # Positive rounds return only the fitted weights.
+        def solve(actions: i64, ends: view[i64], targets: view[i64], chances: view[f64], features: view[f64], observations: view[i64], limits: view[i64], root: i64, initial: view[f64], spread: f64, rate: f64, rounds: i64) -> darray[f64] error[PlanningError] can[Memory.Allocate, Abort.Panic]:
+            raise PlanningError.InvalidCost if rounds < 0 or not (spread > 0.0 and finite(spread) and finite(rate))
+            states: i64 = try validate(actions, ends, targets, chances, features, observations, limits, root, initial)
+            width: i64 = initial.len.i64()
+            stride: i64 = width + 1
+            cells: i64 = states * stride
+            starts: mutable darray[i64] = [0 for _ in 0..<(limits.len + 1)]
+            order: darray[i64] = try schedule(actions, ends, targets, observations, limits, root, starts[0:starts.count])
+            for _ in 0..<max(rounds, 1) |weights: mutable darray[f64] = [weight for weight in initial], rewards: mutable darray[f64] = [0.0 for _ in 0..<states], counts: mutable darray[i64] = [0 for _ in ends], history: mutable darray[f64] = [0.0 for _ in 0..<(2 * cells)], scores: mutable darray[f64] = [0.0 for _ in 0..<(actions * stride)], policy: mutable darray[f64] = [0.0 for _ in 0..<actions], gradient: mutable darray[f64] = [0.0 for _ in initial], result: mutable darray[f64] = [0.0 for _ in 0..<(1 + 2 * width + actions)]| -> weights:
+                for state in 0..<states |rewards|:
+                    rewards[state] <- reward(weights[0:weights.count], features[state * width:(state + 1) * width])
+                for index, weight in weights.enumerate() |gradient|:
+                    gradient[index] <- -weight / spread / spread
+                result[0] <- |history, counts, scores, policy, gradient, result|
+                    for depth, stop in limits.enumerate() |history, counts, scores, policy, gradient, result, total: mutable f64 = 0.0, first: mutable i64 = 0| -> total:
+                        total <- |history, counts, scores, policy, gradient, result|
+                            query: i64 = root if depth + 1 == limits.len.i64() else -1
+                            prior: i64 = (depth % 2) * cells
+                            total + (try layer(
+                                actions, ends, targets, chances, features, rewards[0:rewards.count],
+                                order[starts[depth + 1]:starts[depth]], observations[first:stop],
+                                depth == 0, query, history[0:history.count], prior,
+                                counts[0:counts.count], scores[0:scores.count], policy[0:policy.count],
+                                gradient[0:gradient.count], result[0:result.count]))
+                        first <- stop
+                if rounds == 0:
+                    for index, step in gradient.enumerate() |result|:
+                        result[index + 1] <- step
+                    return result
+                for index, step in gradient.enumerate() |weights|:
+                    weights[index] <- weights[index] + rate * step
+                    raise PlanningError.InvalidCost if not finite(weights[index])
+
+        # Group chronological observations by remaining horizon in linear
+        # time. The end offsets may repeat when an input path has no moves.
+        def paths(actions: i64, ends: view[i64], targets: view[i64], chances: view[f64], features: view[f64], choices: view[i64], boundaries: view[i64], initial: view[f64], spread: f64, rate: f64, rounds: i64) -> darray[f64] error[PlanningError] can[Memory.Allocate, Abort.Panic]:
+            raise PlanningError.InvalidGraph if boundaries.len == 0 or boundaries[boundaries.len - 1] != choices.len.i64()
+            limits: mutable darray[i64] =
+                counts: darray[i64] =
+                    horizon: i64 =
+                        for stop in boundaries |start: mutable i64 = 0, longest: mutable i64 = 0| -> longest:
+                            raise PlanningError.InvalidGraph if stop < start or stop > choices.len.i64()
+                            longest <- max(longest, stop - start)
+                            start <- stop
+                    for stop in boundaries |start: mutable i64 = 0, sizes: mutable darray[i64] = [0 for _ in 0..<horizon]| -> sizes:
+                        for level in 0..<(stop - start) |sizes|:
+                            sizes[level] += 1
+                        start <- stop
+                for count in counts |offsets: mutable darray[i64] = [], cursor: mutable i64 = 0| -> offsets:
+                    offsets.push(cursor)
+                    cursor += count
+            observations: darray[i64] = |limits|
+                for stop in boundaries |limits, records: mutable darray[i64] = [0 for _ in choices], start: mutable i64 = 0| -> records:
+                    for index in start..<stop |limits, records|:
+                        level: i64 = stop - index - 1
+                        records[limits[level]] <- choices[index]
+                        limits[level] += 1
+                    start <- stop
+            solve(actions, ends, targets, chances, features, observations[0:observations.count], limits[0:limits.count], -1, initial, spread, rate, rounds)

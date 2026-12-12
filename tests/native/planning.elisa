@@ -5,6 +5,7 @@ include "../../src/nca/native/shallow.elisa.inc"
 include "../../src/nca/native/positions.elisa.inc"
 include "../../src/nca/native/scopes.elisa.inc"
 include "../../src/nca/native/route_risk.elisa.inc"
+include "../../src/nca/native/inverse.elisa.inc"
 
 # Two tied bindings. The earlier producer of vertex one needs a
 # helper, so vertex two comes first only at the shallower depth.
@@ -335,6 +336,20 @@ def minimum_cost() -> i32 can[Memory.Allocate, Abort.Panic]:
     else:
         0
 
+# From equal scores the two conditional means are 1/4 and 3/4.
+# Observing the latter gives a gradient of 1/4 at zero.
+def stochastic_fit() -> i32 can[Memory.Allocate, Abort.Panic]:
+    ends: i64[4] = [2, 4, 4, 4]
+    targets: i64[4] = [0, 1, 0, 1]
+    chances: f64[4] = [0.75, 0.25, 0.25, 0.75]
+    features: f64[2] = [0.0, 1.0]
+    one: i64[1] = [1]
+    catch Inverse::paths(2, ends[0:4], targets[0:4], chances[0:4], features[0:2], one[0:1], one[0:1], features[0:1], 2.0, 0.5, 1):
+        weights:
+            0 if weights.count == 1 and weights[0] == 0.125 else 81
+        error failure:
+            82
+
 def and_then(status: i32, check: fn() -> i32 can[Memory.Allocate, Abort.Panic]) -> i32 can[Memory.Allocate, Abort.Panic]:
     check() if status == 0 else status
 
@@ -354,4 +369,5 @@ def main() -> i32 can[Memory.Allocate, Abort.Panic]:
         .and_then(shallow_search)
         .and_then(route_charges)
         .and_then(scoped_template)
-        .and_then(changing_inputs))
+        .and_then(changing_inputs)
+        .and_then(stochastic_fit))

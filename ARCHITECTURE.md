@@ -728,6 +728,41 @@ graph. The packing, floating-point evaluation and availability checks
 are tested separately. The numerical result follows Python summation
 semantics and does not guarantee outward rounding of the route total.
 
+## Stochastic inverse planning
+
+[MaximumEntropy](src/nca/planner/wanting.py) fits state rewards from
+observed actions (§92.2). Use `batch = learner.prepare(paths)` to snapshot
+a stationary model. Then `batch.fit()` fits the original observations,
+`batch.fit(other_paths)` replaces the evidence for one fit, and
+`batch.evaluate(weights)` returns the original log likelihood and the
+gradient with the Gaussian prior. Each fit starts at zero. Reinstall when
+callbacks change or new paths require states or transitions beyond the
+snapshot. A path contains one more state than action. Its final sampled
+state is not a substitute for a conditional expectation.
+
+The [adapter](src/nca/planner/inverse.py) assigns indices to hashable
+states and actions. Transition rows are in state-major order, with
+cumulative exclusive edge ends, destination indices and probabilities.
+Each nonempty row has unit mass to within 1e-12. Terminal-only states can
+have empty rows. Features are dense by state. Observations are transition
+row indices in chronological order with one exclusive end per path.
+
+[Inverse::paths](src/nca/native/inverse.elisa.inc) groups observations
+by remaining horizon. `Inverse::solve` accepts those grouped observations
+directly and an optional query state at the largest horizon. It discovers
+the reachable state sets backwards, then evaluates soft values and their
+derivatives in increasing horizon order. Two layers of value and derivative
+storage are reused. Each observation contributes its conditional derivative
+minus the policy expectation. A zero-round call returns log likelihood,
+gradient, expected features and policy in that order. The last two fields
+are meaningful only for a query. Positive rounds return fitted weights.
+Include the planning definitions and the math declarations from
+[the standalone test](tests/native/planning.elisa) to run without CPython.
+
+`learner.backend` reports `elisa` or `python`. The ordinary interface retains
+the Python reference for builds without native planning. The prepared
+interface requires Elisa. Set `NCA_NATIVE=required` to reject missing kernels.
+
 ## Measuring native CPU time
 
 Run `python benchmarks/episode_cpu.py module:factory` with the compiler and
@@ -795,6 +830,13 @@ in Python. The full comparison exceeds the allowance.
 Use `planning:single --kernel planning --entry populate --entry solve --entry extract`
 to include repeated registration and Python tree
 construction. This path currently exceeds the CPU budget.
+Use `python benchmarks/episode_cpu.py planning:changing_inverse --kernel planning --entry inverse_paths`
+to alternate two sets of observations on one installed model. Substitute
+`planning:installed_inverse` for fixed evidence or `planning:inverse`
+to include fresh callback installation. Each batch checks all weights
+after 100 training rounds. The fresh installation control currently exceeds
+the CPU allowance.
+
 The gate checks the crossing count and fails if **any** sample spends more than
 1% outside the call. This conservative residual includes Python, binding
 conversions and instrumentation. Use a dedicated process with synchronous
@@ -1313,7 +1355,7 @@ correctness of interactions between mechanisms.
 | [89.1–89.8](theory/acting/89-acting-on-what-is-believed.md) | `look_never_lowers` (89.1), `look_worthless` (89.2), `branch_never_worse` (89.3), `log_score_proper` (89.4), `forecast_after_scores_most` (89.5), `legs_cost_less` (89.6), `estimates_lose_little` (89.7), `rollout_improves` (89.8) in `Planning/Acting.lean` | `planner/looking.py`: `Look`, `where_to_look`, `look_worth`; `planner/branching.py`: `Branching`, `Branch`, `rollout`, `narrowed`; `planner/foretelling.py`: `Foretelling`, `Forecast`; `planner/waypoints.py`: `Waypoints`, `plan_through`; `planner/horizon.py`: `Horizon`, `hindsight` | All proved. That a plan of legs finds a way where one exists through the waypoints is checked by test, not proved |
 | [90.1–90.5](theory/agency/90-meaningful-choice.md) | `average_at_most_best`, `parts_ordered` (90.1), `no_choice_no_worth` (90.2), `more_choices_add_nothing` (90.3), `floored_unbeaten` (90.4), `price_chooses_same` (90.5) in `Agency/Choice.lean` | `planner/agency.py`: `meaningful_choice`, `Choice`, `Plans`, `judged`, `reachable`, `floored`, `priced`, `least_price`, `shortfall`; exploring for choices (90.3) is `planner/looking.py` with `priced` values | All proved |
 | [91.1–91.4](theory/causes/91-watching-doing-and-what-would-have-been.md) | `watching_is_doing` (91.1), `watching_cannot_tell_direction` (91.2), `unchanged_is_what_was` (91.3), `doing_does_not_settle` (91.4) in `Causes/Rungs.lean` | `evidence/causes.py`: `Causal`, `Mechanism`, `Structures`, `structures` | All proved. That rows made by doing tell apart what watching cannot is checked by test |
-| [92.1–92.3](theory/agency/92-what-others-want.md) | `shift_says_nothing` (92.1), `favouring_moves_raise` (92.2), `gradient_is_expectation` (92.3), `log_policy_derivative` in `Agency/Wanting.lean` | `planner/wanting.py`: `Watching`, `MaximumEntropy`; `planner/agency.py`: `Plans` with `along` | Log policy derivative proved for differentiable scores. The stochastic recursion is checked by finite differences. |
+| [92.1–92.3](theory/agency/92-what-others-want.md) | `shift_says_nothing` (92.1), `favouring_moves_raise` (92.2), `gradient_is_expectation` (92.3), `stochastic_action_derivative`, `log_policy_derivative` in `Agency/Wanting.lean` | `planner/wanting.py`: `Watching`, `MaximumEntropy`; `native/inverse.elisa.inc`: `Inverse::solve`; `planner/agency.py`: `Plans` with `along` | One stochastic action derivative step for fixed transitions and differentiable suffixes, and the log policy derivative for differentiable scores, proved over the reals. Floating-point recursion checked by finite differences and differential tests. |
 
 ### Additional theorem declarations
 

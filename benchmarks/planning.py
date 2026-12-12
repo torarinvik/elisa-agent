@@ -520,3 +520,57 @@ def _catalog(modules: list[Module], available: tuple[str, ...], goals: tuple[str
         return len(queries)
 
     return run
+
+
+def installed_inverse() -> Callable[[], int]:
+    """Refit an installed stochastic model, including checking the output."""
+    return inverse(installed=True)
+
+
+def changing_inverse() -> Callable[[], int]:
+    """Alternate observations on the installed model, packing paths on every fit."""
+    return inverse(installed=True, changing=True)
+
+
+def inverse(*, installed: bool = False, changing: bool = False) -> Callable[[], int]:
+    """Fit a stochastic model, including the callback snapshot and result conversion."""
+    from nca.planner.wanting import MaximumEntropy
+
+    def transition(state: int, action: int) -> dict[int, float]:
+        return {(state + action) % 12: .75, (state + action + 1) % 12: .25}
+
+    def features(state: int) -> list[float]:
+        return [float(state % 4 == i) for i in range(4)]
+
+    learner = MaximumEntropy((-1, 0, 1), transition, features, spread=3.)
+    paths = []
+    for seed in range(8):
+        states = [seed]
+        moves = []
+        for step in range(12):
+            move = (seed + step * step) % 3 - 1
+            states.append((states[-1] + move + int((step + seed) % 4 == 0)) % 12)
+            moves.append(move)
+        paths.append((states, moves))
+
+    batch = learner.prepare(paths) if installed else None
+    alternate = [(states, [(action + 2) % 3 - 1 for action in moves]) for states, moves in paths]
+    changed = False
+
+    def run() -> int:
+        nonlocal changed
+        changed = changing and not changed
+        if batch is None:
+            weights = learner.fit(paths, rate=.005, rounds=100)
+        elif changing:
+            weights = batch.fit(alternate if changed else paths, rate=.005, rounds=100)
+        else:
+            weights = batch.fit(rate=.005, rounds=100)
+        reference = ((.3285794047546479, -.18887096429492095, .010252397018298007, -.1499608374780249)
+                     if changed else
+                     (-.43602788670662435, .16138658137834955, -.08783760940735595, .3624789147356308))
+        if not all(abs(x - y) < 1e-10 for x, y in zip(weights, reference, strict=True)):
+            raise RuntimeError("inverse planning disagrees with the stochastic reference")
+        return 100
+
+    return run

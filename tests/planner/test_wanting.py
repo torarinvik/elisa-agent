@@ -99,3 +99,99 @@ def test_rare_moves_retain_log_likelihood() -> None:
     assert watching.weights() == pytest.approx({0: 0.5, 4: 0.5})
     learner = MaximumEntropy(MOVES, line, lambda state: [float(state)])
     assert learner.likelihood([1000.0], [([2, 1], ["left"])]) == pytest.approx(-2000.0)
+
+
+@pytest.mark.parametrize("seed", [3, 17, 49])
+def test_native_stochastic_suffixes_match_reference(seed: int, monkeypatch: pytest.MonkeyPatch) -> None:
+    from random import Random
+
+    random = Random(seed)
+    probabilities = {(s, a): random.random() for s in range(5) for a in range(3)}
+    features = [[random.uniform(-2., 2.) for _ in range(4)] for _ in range(5)]
+
+    def model(state: int, action: int) -> dict[int, float]:
+        p = probabilities[state, action]
+        return {(state + action) % 5: p, (state + action + 1) % 5: 1. - p}
+
+    learner = MaximumEntropy((0, 1, 2), model, features.__getitem__, spread=1.7)
+    if learner.backend != "elisa":
+        pytest.skip("requires the native planning extension")
+    weights = [random.uniform(-1., 1.) for _ in range(4)]
+    paths = [([random.randrange(5) for _ in range(n + 1)], [random.randrange(3) for _ in range(n)])
+             for n in (0, 1, 3, 6, 2, 6)]
+    paths.append(paths[-1])
+    batch = learner.prepare(paths)
+    likelihood, gradient = batch.evaluate(weights)
+    learned = batch.fit(rate=.007, rounds=13)
+    replacement = [([3, 1, 2, 3], [0, 2, 1]), ([1], []), ([0, 3], [1])]
+    changed = batch.fit(replacement, rate=.01, rounds=7)
+    assert batch.fit(rate=.007, rounds=13) == learned
+    expected = learner.expected_features(weights, 4, 6)
+    policy = learner.policy(weights)(4, 6)
+    monkeypatch.setenv("NCA_NATIVE", "0")
+    assert learner.backend == "python"
+    assert likelihood == pytest.approx(learner.likelihood(weights, paths), abs=1e-12)
+    assert gradient == pytest.approx(learner.gradient(weights, paths), abs=1e-12)
+    assert learned == pytest.approx(learner.fit(paths, rate=.007, rounds=13), abs=1e-12)
+    assert changed == pytest.approx(learner.fit(replacement, rate=.01, rounds=7), abs=1e-12)
+    assert expected == pytest.approx(learner.expected_features(weights, 4, 6), abs=1e-12)
+    assert policy == pytest.approx(learner.policy(weights)(4, 6), abs=1e-12)
+
+
+def test_installed_fit_is_isolated_and_queries_only_reachable_rows() -> None:
+    calls: list[tuple[int, str]] = []
+
+    def advance(state: int, action: str) -> dict[int, float]:
+        assert state < 3
+        calls.append((state, action))
+        return {state + 1: 1.}
+
+    features = [[float(i)] for i in range(4)]
+    learner = MaximumEntropy(("x", "y"), advance, features.__getitem__, spread=2.)
+    if learner.backend != "elisa":
+        pytest.skip("requires the native planning extension")
+    states = [0, 1, 2, 3]
+    moves = ["x", "y", "x"]
+    batch = learner.prepare([(states, moves)])
+    assert len(calls) == 6
+    features[2][0] = float("nan")
+    moves.clear()
+    assert batch.fit(rounds=20) == [0.]
+    assert batch.evaluate([2.])[1] == pytest.approx([-.5])
+    assert len(calls) == 6
+    with pytest.raises(ValueError, match="invalid inverse"):
+        batch.fit([([2, 3, 4], ["x", "y"])])
+    with pytest.raises(ValueError, match="weight vector"):
+        batch.evaluate([1., 2.])
+
+
+def test_empty_evidence_and_deep_native_horizons() -> None:
+    learner: MaximumEntropy[int, int] = MaximumEntropy((0,), lambda state, _: {state: 1.}, lambda _: [1.], spread=2.)
+    assert learner.likelihood([3.], []) == 0.
+    assert learner.gradient([3.], []) == [-.75]
+    assert learner.fit([([0], [])]) == [0.]
+    if learner.backend == "elisa":
+        assert learner.expected_features([.5], 0, 5000) == [5000.]
+        assert learner.policy([.5])(0, 5000) == {0: 1.}
+
+
+def test_native_inverse_rejects_invalid_shapes_mass_and_missing_transitions() -> None:
+    from nca import native
+
+    kernel = native.load("planning")
+    if kernel is None:
+        pytest.skip("requires the native planning extension")
+    for ends, targets, chances, observed, limits in [
+        ([1], [1], [1.], [0], [1]),
+        ([2], [0], [1.], [0], [1]),
+        ([1], [0], [float("nan")], [0], [1]),
+        ([1], [0], [.75], [0], [1]),
+        ([1], [0], [1.], [-1], [1]),
+        ([1], [0], [1.], [0], [2]),
+        ([0], [], [], [0], [1]),
+    ]:
+        with pytest.raises(kernel.PlanningError):
+            kernel.inverse(1, ends, targets, chances, [0.], observed, limits, -1, [0.], 1., .1, 1)
+    for boundaries in ([], [2, 1], [-1, 1], [0]):
+        with pytest.raises(kernel.PlanningError):
+            kernel.inverse_paths(1, [1], [0], [1.], [0.], [0], boundaries, [0.], 1., .1, 1)

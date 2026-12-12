@@ -124,7 +124,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("provider", help="installed module:factory")
     parser.add_argument("--kernel", choices=("episodes", "planning"), default="episodes")
-    parser.add_argument("--entry", choices=("solve", "pareto", "join", "install", "scoped",
+    parser.add_argument("--entry", choices=("inverse", "inverse_paths", "solve", "pareto", "join", "install", "scoped",
                                             "ordered_solve", "ordered_pareto", "populate",
                                             "witnesses", "ordered_witnesses", "stable", "shallow", "prefixes", "depths", "extract", "risk_prices", "route_bounds"),
                         action="append", help="planning operation (repeat for multiple operations)")

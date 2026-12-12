@@ -57,4 +57,19 @@ theorem log_policy_derivative {A : Type*} (actions : Finset A) (chosen : A)
     (Finset.sum_pos (fun a _ => Real.exp_pos _) ⟨chosen, member⟩).ne'
   exact (smooth chosen member).sub ((HasDerivAt.fun_sum each).log positive)
 
+/-- The stochastic action update in §92.2 moves a coordinate derivative through
+the transition sum. Transition weights must be independent of that coordinate. -/
+theorem stochastic_action_derivative {S : Type*} (states : Finset S)
+    (transition feature fixedReward : S → ℝ) (future : S → ℝ → ℝ)
+    (derivative : S → ℝ) (x : ℝ)
+    (suffix : ∀ s ∈ states, HasDerivAt (future s) (derivative s) x) :
+    HasDerivAt (fun t => ∑ s ∈ states, transition s *
+        (fixedReward s + t * feature s + future s t))
+      (∑ s ∈ states, transition s * (feature s + derivative s)) x := by
+  apply HasDerivAt.fun_sum
+  intro s hs
+  have reward : HasDerivAt (fun t => fixedReward s + t * feature s) (feature s) x := by
+    simpa using ((hasDerivAt_id x).mul_const (feature s)).const_add (fixedReward s)
+  exact (reward.add (suffix s hs)).const_mul (transition s)
+
 end NCA
