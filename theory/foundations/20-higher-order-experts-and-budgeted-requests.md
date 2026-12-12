@@ -644,6 +644,15 @@ on elapsed time, resources consumed inside an expert or effects of failed
 calls. A discarded episode publishes no new evidence if it stages changes
 in disjoint storage and commits only after every call and release succeeds.
 
+For a map over k supplied elements with a ground body of price c > 0,
+test k ≤ ⌊B/c⌋ before invoking the body. This implies kc ≤ B and
+bounds the product by the signed limit when B fits
+(`NCA.Episode.sequence_reservation`). The empty map needs no calls.
+Each accepted result occupies the same position as its input element.
+A rejected element prevents publication of the whole value, while
+completed invocations still incur their prices. This argument does
+not prove the byte framing or the expert implementation.
+
 ## 20.25 Minimum-price chains and partial execution
 
 Consider a finite ordered library of one-input experts with strictly positive

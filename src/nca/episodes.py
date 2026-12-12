@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Callable, Iterable, Sequence, TypeVar
 
 from nca import native
-from nca.abi import Module, TypeId
+from nca.abi import Module, TypeId, seq_type
 
 if TYPE_CHECKING:
     from nca.planner import MapPlanner
@@ -311,6 +311,7 @@ class GraphSession:
                 types.extend((*contract.inputs, contract.output))
                 modules.append(module)
         self._planner = MapPlanner(modules, types)
+        self._input_types = tuple(inputs)
         self._run = run
         handle = self._planner.type_handle
         paths = tuple(os.fspath(implementation.library.resolve()) for _, implementation in entries)
@@ -323,6 +324,8 @@ class GraphSession:
         self._givens = tuple(dict(handle=handle(t), tokens=tuple(self._planner.type_tokens(t))) for t in inputs)
         self._prepare = getattr(kernel, "prepare_graph", None)
         self._run_prepared = getattr(kernel, "run_prepared_graph", None)
+        self._prepare_map = getattr(kernel, "prepare_sequence_map", None)
+        self._run_map = getattr(kernel, "run_sequence_map", None)
         encoded_paths = bytearray()
         columns = array("q")
         for (module, implementation), library in zip(entries, paths, strict=True):
@@ -363,6 +366,30 @@ class GraphSession:
         program = array("q", self._prepare(self._experts, self._givens, options, self._planner.witness(row)))
         return PreparedGraph(self._run_prepared, memoryview(program).toreadonly(), self._paths,
                              self._call_columns, confidence, capacity, scratch, workspace)
+
+    def prepare_sequence_map(self, row: int, *, input_element: TypeId, output_element: TypeId,
+                             element_capacity: int, budget: int, confidence: float,
+                             scratch: bytearray, storage: bytearray,
+                             intermediate_capacity: int | None = None,
+                             tape_cells: int = 1 << 20) -> PreparedSequenceMap:
+        """Prepare a ground map over one supplied sequence of typed values."""
+        if self._prepare_map is None or self._run_map is None:
+            raise RuntimeError("Sequence map execution requires an updated episodes extension")
+        source = seq_type(input_element)
+        if self._input_types != (source,):
+            raise ValueError("the map source must be the supplied sequence type")
+        if element_capacity <= 0:
+            raise ValueError("expected a positive element capacity")
+        intermediate = element_capacity if intermediate_capacity is None else intermediate_capacity
+        element = dict(handle=self._planner.type_handle(input_element),
+                       tokens=self._planner.type_tokens(input_element))
+        episode = dict(target=self._planner.type_handle(output_element), budget=budget,
+                       confidence=confidence, capacity=element_capacity,
+                       intermediate_capacity=intermediate, tape_cells=tape_cells)
+        program = array("q", self._prepare_map(self._experts, element, self._planner.type_tokens(source),
+                                               episode, self._planner.witness(row)))
+        return PreparedSequenceMap(self._run_map, memoryview(program).toreadonly(),
+                                   self._paths, self._call_columns, confidence, scratch, storage)
 
     def run(self, row: int, observations: Packed, *, steps: int, output_type: TypeId,
             capacity: int, budget: int, confidence: float, scratch: bytearray,
@@ -436,6 +463,51 @@ class PreparedGraph:
         spent, attempts, accepted = self._counters
         return Result(spent, attempts, accepted, self._workspace._choices, self._workspace._lengths,
                       self._capacity, self._workspace._storage)
+
+
+@dataclass(frozen=True, slots=True)
+class SequenceResult:
+    """Execution totals and reusable storage for one encoded sequence."""
+
+    spent: int
+    attempts: int
+    written: int
+    storage: bytearray
+
+    def value(self) -> memoryview | None:
+        """Borrow the output value. An encoded empty sequence is eight bytes."""
+        return memoryview(self.storage)[:self.written].toreadonly() if self.written else None
+
+
+class PreparedSequenceMap:
+    """A compiled singleton body evaluated independently for each sequence item.
+
+    Output storage reserves 8 bytes for the count and 8 bytes plus the
+    configured element capacity per item. Scratch is reused for each body.
+    """
+
+    def __init__(self, execute: Callable[..., None], program: memoryview, paths: bytes,
+                 columns: memoryview, confidence: float, scratch: bytearray, storage: bytearray) -> None:
+        if scratch is storage:
+            raise ValueError("sequence scratch and output buffers must be disjoint")
+        self._execute = execute
+        self._program = program
+        self._paths = paths
+        self._columns = columns
+        self._confidence = confidence
+        self._scratch = scratch
+        self._storage = storage
+        self._counters = array("q", [0, 0, 0])
+
+    def run(self, payload: bytes | bytearray | memoryview) -> SequenceResult:
+        """Execute one framed sequence. The next run invalidates its output view."""
+        owner = payload.obj if isinstance(payload, memoryview) else payload
+        if owner is self._scratch or owner is self._storage:
+            raise ValueError("sequence input, scratch and output buffers must be disjoint")
+        counters = self._counters
+        self._execute(self._program, self._paths, self._columns, self._confidence,
+                      payload, self._scratch, self._storage, counters)
+        return SequenceResult(counters[0], counters[1], counters[2], self._storage)
 
 
 class Stream:

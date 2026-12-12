@@ -69,6 +69,15 @@ theorem exact_charge {budget : Nat} {s : Ledger} {e : Event}
   omega
 
 
+/-- Dividing the available budget by the positive body price before
+starting a map bounds the total even at the signed integer limit. -/
+theorem sequence_reservation {budget price count : Nat}
+    (positive : 0 < price) (fits : count ≤ budget / price)
+    (bounded : budget ≤ 2^63 - 1) :
+    count * price ≤ budget ∧ count * price ≤ 2^63 - 1 := by
+  have total := (Nat.le_div_iff_mul_le positive).mp fits
+  exact ⟨total, total.trans bounded⟩
+
 /-- A partial traversal of a fully affordable path pays exactly for the
 invoked prefix. The unused suffix cannot affect this bill. -/
 theorem prefix_spending (budget : Nat) (s : Ledger) (events suffix : List Event)

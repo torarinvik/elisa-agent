@@ -494,6 +494,90 @@ def test_prepared_graph_empty_batch_needs_no_row_storage() -> None:
     assert counters.tolist() == [0, 0, 0]
 
 
+def framed_sequence(*items: bytes) -> bytes:
+    return len(items).to_bytes(8, "little") + b"".join(
+        len(item).to_bytes(8, "little") + item for item in items)
+
+
+@pytest.mark.skipif(os.getenv("NCA_NATIVE") == "0", reason="native execution disabled")
+def test_sequence_map_runs_ground_body_in_independent_scopes(library: Path, port_library: Path) -> None:
+    entries = [
+        (Declaration("transform", "a", "middle"), PortExpert(port_library)),
+        (Declaration("finish", "middle", "b"), PortExpert(library, abi=1)),
+    ]
+    session = GraphSession(entries, ["seq[a]"], ["seq[b]"])
+    planner = session.planner
+    planner.run(array("q", [planner.type_handle("seq[a]")]),
+                array("q", [1, planner.type_handle("seq[b]"), 4]))
+    prepared = session.prepare_sequence_map(0, input_element="a", output_element="b",
+                                            element_capacity=1, budget=4, confidence=1.,
+                                            scratch=bytearray(2), storage=bytearray(26))
+    payload = framed_sequence(b"a", b"z")
+    result = prepared.run(payload)
+    assert (result.spent, result.attempts) == (4, 4)
+    # The ABI v1 fixture uses the previous answer if one is provided.
+    # Independent map elements must never see a sibling's answer.
+    assert result.value() == framed_sequence(b"`", b"{")
+    empty = prepared.run(framed_sequence())
+    assert (empty.spent, empty.attempts) == (0, 0)
+    assert empty.value() == framed_sequence()
+
+    for malformed in (b"", payload[:-1], payload + b"extra", framed_sequence(b"", b"x"),
+                      b"\xff" * 8):
+        with pytest.raises(RuntimeError) as rejected:
+            prepared.run(malformed)
+        assert getattr(rejected.value, "code") == 2
+
+    limited = session.prepare_sequence_map(0, input_element="a", output_element="b",
+                                           element_capacity=1, budget=3, confidence=1.,
+                                           scratch=bytearray(2), storage=bytearray(26))
+    blocked = limited.run(payload)
+    assert (blocked.spent, blocked.attempts, blocked.value()) == (0, 0, None)
+    with pytest.raises(RuntimeError) as wrong_target:
+        session.prepare_sequence_map(0, input_element="a", output_element="middle",
+                                     element_capacity=1, budget=4, confidence=1.,
+                                     scratch=bytearray(2), storage=bytearray(26))
+    assert getattr(wrong_target.value, "code") == 1
+
+
+@pytest.mark.skipif(os.getenv("NCA_NATIVE") == "0", reason="native execution disabled")
+def test_sequence_map_checks_resource_bounds_before_loading() -> None:
+    kernel = native.load("episodes")
+    assert kernel is not None
+    # The ordinary singleton body is one unary expert. The library need
+    # not exist to reject unaffordable or undersized requests.
+    path = b"/not-present/native-ports.so\0"
+    columns = array("q", [len(path), 1, 1, 2])
+    program = array("q", [1, 2, 1, 1, -1, 0])
+    payload = framed_sequence(b"x", b"y")
+    counters = array("q", [99, 99, 99])
+    with pytest.raises(RuntimeError) as small:
+        kernel.run_sequence_map(program, path, columns, 1., payload, bytearray(1), bytearray(25), counters)
+    assert getattr(small.value, "code") == 7
+    assert counters.tolist() == [99, 99, 99]
+    program[1] = 1
+    kernel.run_sequence_map(program, path, columns, 1., payload, bytearray(1), bytearray(26), counters)
+    assert counters.tolist() == [0, 0, 0]
+
+
+@pytest.mark.skipif(os.getenv("NCA_NATIVE") == "0", reason="native execution disabled")
+def test_sequence_map_lifts_a_join_with_repeated_children(port_library: Path) -> None:
+    expert = PortExpert(port_library)
+    session = GraphSession([
+        (Declaration("lift", "a", "middle"), expert),
+        (Declaration("pair", ("middle", "middle"), "b"), expert),
+    ], ["seq[a]"], ["seq[b]"])
+    planner = session.planner
+    planner.run(array("q", [planner.type_handle("seq[a]")]),
+                array("q", [1, planner.type_handle("seq[b]"), 4]))
+    prepared = session.prepare_sequence_map(
+        0, input_element="a", output_element="b", element_capacity=2, intermediate_capacity=1,
+        budget=6, confidence=1., scratch=bytearray(3), storage=bytearray(28))
+    result = prepared.run(framed_sequence(b"A", b"C"))
+    assert (result.spent, result.attempts, result.written) == (6, 6, 28)
+    assert result.value() == framed_sequence(b"@@", b"BB")
+
+
 @pytest.mark.skipif(os.getenv("NCA_NATIVE") == "0", reason="native execution disabled")
 @pytest.mark.parametrize("hops", [2, 3, 4, 17])
 def test_minimum_route_working_memory_and_budget(library: Path, hops: int) -> None:

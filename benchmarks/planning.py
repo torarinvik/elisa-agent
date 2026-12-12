@@ -737,6 +737,39 @@ def _graph_execution(*, prepared: bool) -> Callable[[], int]:
     return run
 
 
+def sequence_execution() -> Callable[[], int]:
+    """Run a ground map body over a framed sequence with the native test expert."""
+    import os
+    from pathlib import Path
+
+    from nca.episodes import GraphSession, PortExpert
+
+    library = Path(os.environ["NCA_BENCH_PORT_EXPERT"])
+    expert = PortExpert(library)
+    length = 256
+    session = GraphSession([
+        (Declaration(Manifest("first", "1", Contract(("source",), "middle"))), expert),
+        (Declaration(Manifest("second", "1", Contract(("middle",), "target"))), expert),
+    ], ["seq[source]"], ["seq[target]"])
+    planner = session.planner
+    planner.run(array("q", [planner.type_handle("seq[source]")]),
+                array("q", [1, planner.type_handle("seq[target]"), 4]))
+    size = (1).to_bytes(8, "little")
+    source = length.to_bytes(8, "little") + b"".join(size + bytes([i]) for i in range(length))
+    prepared = session.prepare_sequence_map(
+        0, input_element="source", output_element="target", element_capacity=1,
+        budget=2 * length, confidence=1., scratch=bytearray(2), storage=bytearray(len(source)))
+
+    def run() -> int:
+        result = prepared.run(source)
+        if (result.spent != 2 * length or result.attempts != 2 * length
+                or result.written != len(source) or result.storage != source):
+            raise RuntimeError("unexpected result from the planned sequence map")
+        return length
+
+    return run
+
+
 def changing_sources() -> Callable[[], int]:
     """Plan and inspect changing requests through the public convenience API."""
     from nca.planner import Apply, Given, Map, plan

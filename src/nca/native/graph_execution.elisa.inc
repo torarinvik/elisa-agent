@@ -112,7 +112,7 @@ extend Native:
                 raise EpisodeError.InvalidObservation if stop <= first or stop.usize() > payload.len
                 first <- stop
 
-        def execute_graph(experts: view[GraphCall], codes: view[i64], cost: i64, applications: i64, ports: i64, given_count: i64, episode: GraphEpisode, payload: view[u8], ends: view[i64], scratch: mutable view[u8], output: mutable view[u8], lengths: mutable view[i64], choices: mutable view[i64]) -> Outcome error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+        def execute_graph(experts: view[GraphCall], codes: view[i64], cost: i64, applications: i64, ports: i64, given_count: i64, remember: bool, episode: GraphEpisode, payload: view[u8], ends: view[i64], scratch: mutable view[u8], output: mutable view[u8], lengths: mutable view[i64], choices: mutable view[i64]) -> Outcome error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             return Outcome{spent: 0, attempts: 0, accepted: 0} if lengths.len == 0
             if cost >= 0 and applications > 0:
                 payload_bytes: i64 = largest_row(ends, given_count)
@@ -148,9 +148,10 @@ extend Native:
                         if result.length > 0:
                             accepted += 1
                             lengths[row] <- result.length
-                            previous_length <- result.length
-                            for index, byte in output[offset:offset + result.length].enumerate() |previous|:
-                                previous[index] <- byte
+                            if remember:
+                                previous_length <- result.length
+                                for index, byte in output[offset:offset + result.length].enumerate() |previous|:
+                                    previous[index] <- byte
                 for entry in loaded |released: mutable bool = true| -> (outcome, failure, released):
                     if entry is expert:
                         released <- false if close_library(expert.handle) != 0
@@ -200,7 +201,7 @@ extend Native:
             try check_observations(episode, givens.count.i64(), payload, ends, output.len, lengths.len, choices.len)
             tape: GraphTape::Tape = try GraphTape::compile(witness, givens, experts, episode)
             calls: darray[GraphCall] = [GraphCall{library: expert.library, ports: expert.inputs.count.i64(), cost: expert.cost, abi: expert.abi} for expert in experts]
-            try execute_graph(calls[0:calls.count], tape.codes[0:tape.codes.count], tape.cost, tape.applications, tape.ports, givens.count.i64(), episode, payload, ends, scratch, output, lengths, choices)
+            try execute_graph(calls[0:calls.count], tape.codes[0:tape.codes.count], tape.cost, tape.applications, tape.ports, givens.count.i64(), true, episode, payload, ends, scratch, output, lengths, choices)
 
         # The caller installs these words once, retaining the same catalog
         # order when it supplies the packed call descriptors to execution.
@@ -220,7 +221,9 @@ extend Native:
                 codes: view[i64] = program[4:program.len]
                 experts: darray[GraphCall] = try packed_calls(paths, columns)
                 cost, applications, ports = try tape_statistics(codes, experts[0:experts.count], given_count, episode.budget)
-                try execute_graph(experts[0:experts.count], codes, cost, applications, ports, given_count, episode, payload, ends, scratch, output, lengths, choices)
+                try execute_graph(experts[0:experts.count], codes, cost, applications, ports, given_count, true, episode, payload, ends, scratch, output, lengths, choices)
             counters[0] <- outcome.spent
             counters[1] <- outcome.attempts
             counters[2] <- outcome.accepted
+
+include "./sequence_execution.elisa.inc"

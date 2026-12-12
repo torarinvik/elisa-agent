@@ -1,0 +1,162 @@
+# A sequence is an eight-byte little-endian count followed by one
+# eight-byte length and a nonempty byte span per element. A nested
+# sequence can occupy a span without changing this framing.
+module PackedSequence:
+    public:
+        struct Batch:
+            bytes: darray[u8]
+            ends: darray[i64]
+            affordable: bool
+
+        def length_word(payload: view[u8], offset: i64) -> i64 error[EpisodeError] can[Abort.Panic]:
+            raise EpisodeError.InvalidObservation if offset < 0 or offset > payload.len.i64() - 8
+            raise EpisodeError.InvalidObservation if payload[offset + 7] >= 128
+            for byte in 0..<8 |word: mutable i64 = 0| -> word:
+                word <- word | (payload[offset + byte].i64() << (8 * byte))
+
+        def unpack(payload: view[u8], capacity: i64, item_capacity: i64, affordable: i64) -> Batch error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
+            requires capacity >= 0 and item_capacity > 0 and affordable >= 0
+            cursor, bytes, ends, fits =
+                count: i64 = try length_word(payload, 0)
+                raise EpisodeError.InvalidObservation if count > (payload.len.i64() - 8) / 9
+                fits: bool = count <= affordable
+                if fits:
+                    raise EpisodeError.ResourceLimit if capacity < 8 or count > (capacity - 8) / 8
+                    raise EpisodeError.ResourceLimit if count > 0 and item_capacity > (capacity - 8 - count * 8) / count
+                for row in 0..<count |cursor: mutable i64 = 8, bytes: mutable darray[u8] = [], ends: mutable darray[i64] = []| -> (cursor, bytes, ends, fits):
+                    cursor <- |bytes, ends|
+                        size: i64 = try length_word(payload, cursor)
+                        start: i64 = cursor + 8
+                        raise EpisodeError.InvalidObservation if size <= 0 or size > payload.len.i64() - start
+                        if fits:
+                            bytes.extend(payload[start:start + size])
+                            ends.push(bytes.count.i64())
+                        start + size
+            raise EpisodeError.InvalidObservation if cursor != payload.len.i64()
+            Batch{bytes: bytes, ends: ends, affordable: fits}
+
+        def write_word(word: i64, output: mutable view[u8], offset: i64) -> void can[Abort.Panic]:
+            requires word >= 0 and offset >= 0 and offset <= output.len.i64() - 8
+            for byte in 0..<8 |output|:
+                output[offset + byte] <- ((word >> (8 * byte)) & 255).u8()
+
+        def pack(items: view[u8], lengths: view[i64], stride: i64, output: mutable view[u8]) -> i64 can[Abort.Panic]:
+            requires stride > 0 and output.len >= 8
+            write_word(lengths.len.i64(), output, 0)
+            for row, size in lengths.enumerate() |offset: mutable i64 = 8, output| -> offset:
+                write_word(size, output, offset)
+                for index, byte in items[row.i64() * stride:row.i64() * stride + size].enumerate() |output|:
+                    output[offset + 8 + index.i64()] <- byte
+                offset += 8 + size
+
+
+module MapWitness:
+    private:
+        def same(left: view[i64], right: view[i64]) -> bool can[Abort.Panic]:
+            left.len == right.len and (all index in 0..<left.len where left[index] == right[index])
+
+        struct Row:
+            start: i64
+            inputs: i64
+            limit: i64
+
+        def offsets(witness: view[i64], limit: i64) -> darray[Row] error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
+            while cursor < witness.len.i64() |cursor: mutable i64 = 0, rows: mutable darray[Row] = []| -> rows:
+                cursor <- |rows|
+                    raise EpisodeError.ResourceLimit if rows.count.i64() >= limit
+                    raise EpisodeError.InvalidContract if witness.len.i64() - cursor < 2
+                    next_row: Row =
+                        arity: i64 = witness[cursor + 1]
+                        raise EpisodeError.InvalidContract if arity < 0
+                        inputs: i64 =
+                            start: i64 = cursor + 2
+                            if witness[cursor] == -1 or witness[cursor] == -2:
+                                size: i64 = try token_count(witness, start)
+                                start + 1 + size
+                            else:
+                                raise EpisodeError.UnsupportedWitness if witness[cursor] < 0
+                                start
+                        raise EpisodeError.InvalidContract if arity > witness.len.i64() - inputs
+                        Row{start: cursor, inputs: inputs, limit: inputs + arity}
+                    rows.push(next_row)
+                    next_row.limit
+
+        def token_count(witness: view[i64], start: i64) -> i64 error[EpisodeError] can[Abort.Panic]:
+            raise EpisodeError.InvalidContract if start.usize() >= witness.len
+            size: i64 = witness[start]
+            raise EpisodeError.InvalidContract if size <= 0 or size > witness.len.i64() - start - 1
+            size
+
+    public:
+        # The source is a given sequence. Drop its record and adjust body
+        # ordinals. The ordinary graph compiler then checks the entire body
+        # against the singleton element context and the installed catalog.
+        def body(witness: view[i64], source: view[i64], element: view[i64], limit: i64) -> darray[i64] error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
+            raise EpisodeError.InvalidContract if source.len == 0 or element.len == 0
+            raise EpisodeError.InvalidContract if not same(source[1:source.len], element)
+            rows: darray[Row] = try offsets(witness, limit)
+            raise EpisodeError.UnsupportedWitness if rows.count < 3
+            source_node: i64 =
+                index, body_node =
+                    lifted: Row = rows[rows.count - 1]
+                    raise EpisodeError.UnsupportedWitness if witness[lifted.start] != -2 or lifted.limit - lifted.inputs != 2
+                    raise EpisodeError.InvalidContract if not same(witness[lifted.start + 3:lifted.inputs], element)
+                    (witness[lifted.inputs + 1], witness[lifted.inputs])
+                raise EpisodeError.InvalidContract if index < 0 or index >= rows.count.i64() - 1
+                raise EpisodeError.InvalidContract if body_node != rows.count.i64() - (3 if index == rows.count.i64() - 2 else 2)
+                provided: Row = rows[index]
+                raise EpisodeError.UnsupportedWitness if witness[provided.start] != -1 or provided.limit != provided.inputs
+                if same(witness[provided.start + 3:provided.inputs], source):
+                    index
+                else:
+                    raise EpisodeError.InvalidContract
+            for index, row in rows[0:rows.count - 1].enumerate() |words: mutable darray[i64] = []| -> words:
+                continue if index == source_node
+                raise EpisodeError.UnsupportedWitness if witness[row.start] == -2
+                words.extend(witness[row.start:row.inputs])
+                for child in witness[row.inputs:row.limit] |words|:
+                    raise EpisodeError.InvalidContract if child == source_node or child < 0 or child >= index
+                    words.push(child - 1 if child > source_node else child)
+
+struct SequenceOutcome:
+    spent: i64
+    attempts: i64
+    written: i64
+
+extend Native:
+    public:
+        def prepare_sequence_map(experts: darray[PortExpert], element: PortType, source: view[i64], episode: GraphEpisode, witness: view[i64]) -> darray[i64] error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
+            body: darray[i64] = try MapWitness::body(witness, source, element.tokens[0:element.tokens.count], episode.tape_cells)
+            try prepare_graph(experts, [element], episode, body[0:body.count])
+
+        def run_sequence_map(program: view[i64], paths: view[u8], columns: view[i64], confidence: f64, payload: view[u8], scratch: mutable view[u8], output: mutable view[u8]) -> SequenceOutcome error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            raise EpisodeError.InvalidContract if program.len < 4 or program[0] != 1 or program[1] < 0 or program[2] <= 0 or program[3] <= 0
+            raise EpisodeError.InvalidContract if not (confidence >= 0.0 and confidence <= 1.0)
+            outcome, written = |scratch, output|
+                episode: GraphEpisode = GraphEpisode{target: 0, budget: program[1], capacity: program[2], intermediate_capacity: program[3], confidence: confidence, tape_cells: 0}
+                calls: darray[GraphCall] = try packed_calls(paths, columns)
+                codes: view[i64] = program[4:program.len]
+                cost, applications, ports = try tape_statistics(codes, calls[0:calls.count], 1, episode.budget)
+                batch: PackedSequence::Batch =
+                    affordable: i64 = 0 if cost < 0 else episode.budget / cost if cost > 0 else payload.len.i64()
+                    try PackedSequence::unpack(payload, output.len.i64(), episode.capacity, affordable)
+                if not batch.affordable:
+                    return SequenceOutcome{spent: 0, attempts: 0, written: 0}
+                if batch.ends.count == 0:
+                    try emit_empty_sequence(output)
+                    return SequenceOutcome{spent: 0, attempts: 0, written: 8}
+                steps: i64 = batch.ends.count.i64()
+                elements: mutable darray[u8] = [0 for _ in 0..<(steps * episode.capacity)]
+                lengths: mutable darray[i64] = [0 for _ in 0..<steps]
+                choices: mutable darray[i64] = [0 for _ in 0..<steps]
+                outcome: Outcome = try execute_graph(calls[0:calls.count], codes, cost, applications, ports, 1, false, episode, batch.bytes[0:batch.bytes.count], batch.ends[0:batch.ends.count], scratch, elements[0:elements.count], lengths[0:lengths.count], choices[0:choices.count])
+                if outcome.accepted == steps:
+                    (outcome, PackedSequence::pack(elements[0:elements.count], lengths[0:lengths.count], episode.capacity, output))
+                else:
+                    (outcome, 0)
+            SequenceOutcome{spent: outcome.spent, attempts: outcome.attempts, written: written}
+
+    private:
+        def emit_empty_sequence(output: mutable view[u8]) -> void error[EpisodeError] can[Abort.Panic]:
+            raise EpisodeError.ResourceLimit if output.len < 8
+            PackedSequence::write_word(0, output, 0)

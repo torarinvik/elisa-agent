@@ -283,6 +283,22 @@ polymorphic registrations are outside this execution path.
 export fn nca_step_v2(storage: view[u8], starts: view[i64], stops: view[i64], previous: view[u8], output: mutable view[u8], confidence: mutable f64&) -> i64 = apply
 ```
 
+[`GraphSession.prepare_sequence_map`](src/nca/episodes.py) accepts a root
+`Map` witness whose source is the supplied sequence and whose body is a
+ground graph. Elisa removes the source record and checks the body against
+the singleton element context before compiling its tape. Each element
+starts with fresh execution state. Prior answers from other elements are
+unavailable. The whole map must fit the budget before dispatch. A rejected
+element suppresses publication of the sequence. Completed calls still
+consume their declared costs.
+
+The byte format begins with an eight-byte little-endian element count.
+Each element has an eight-byte little-endian length followed by that
+many bytes. Lengths are positive and all words fit in signed 64-bit
+integers. An empty sequence has only the count word. A nested sequence
+can be carried in an element span. Executing nested `Map` witnesses and
+maps over computed sources still requires a more general executor.
+
 [Standalone integration test](tests/native/standalone.elisa) shows the Elisa
 entry point. To exercise it and the Python binding, set `ELISA_STAGE1` to an
 Elisa compiler supporting record returns with error unions and
@@ -1214,6 +1230,12 @@ uses the same observations, experts, buffer sizes and result checks as
 `planning:graph_execution`. It compiles the checked tape once at setup.
 This execution control met the CPU and growth allowances across five
 samples of 1,024 groups. It excludes planning and installation.
+`planning:sequence_execution --kernel episodes --entry run_sequence_map`
+uses the same native port test expert and profiles a prepared two-expert
+body mapped over 256 elements. It times validation, unpacking, dispatch,
+accounting, packing and the packed byte comparison. It excludes source
+creation, planning and registration. This control met both the CPU
+and memory-growth allowances with reusable native counters.
 `planning:nested_batch --kernel planning --entry coverage_batch --batches 16`
 checks the same 256 queries grouped by 16, including result comparison.
 For a sustained check use `--samples 3 --batches 1024 --max-growth-bytes 8388608`.
