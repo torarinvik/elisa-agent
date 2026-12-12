@@ -448,6 +448,26 @@ extend Specialize:
                 try search_sources(arities, program, ends, available, goal, sources[0:sources.count], search.result.reached, cells, pool, records, true)
             try write_route(nodes[0:nodes.count], pool, records, layout, result, cursor)
 
+        def map_request(arities: view[i64], program: view[i64], ends: view[i64], rules: view[i64], layout: view[RuleLayout], available: view[i64], goal: view[i64], fuel: i64, cells: i64, pool: mutable view[i64], records: mutable view[i64], cache: mutable view[i64], terms: mutable view[i64], result: mutable view[i64], cursor: i64) -> i64 error[PlanningError] can[Memory.Allocate, Abort.Panic]:
+            catch ordered_request(arities, program, ends, rules, layout, available, goal, fuel, cells, pool, records, cache, terms, result, cursor):
+                used:
+                    used
+                error failure:
+                    if failure == PlanningError.RequiresScope:
+                        try scoped_request(arities, program, ends, rules, layout, available, goal, fuel, cells, pool, records, cache, terms, result, cursor)
+                    else:
+                        raise failure
+
+        def registered_type(arities: view[i64], types: view[i64], limits: view[i64], handle: i64) -> view[i64] error[PlanningError] can[Abort.Panic]:
+            raise PlanningError.InvalidGraph if handle < 0 or handle.usize() >= limits.len
+            term: view[i64] =
+                first: i64 = limits[handle - 1] if handle > 0 else 0
+                last: i64 = limits[handle]
+                raise PlanningError.InvalidGraph if first < 0 or last <= first or last.usize() > types.len
+                types[first:last]
+            raise PlanningError.InvalidGraph if (try end_of(term, arities, 0)) != term.len.i64() or (any token in term where token < 0)
+            term
+
     public:
         # Exclusive ends for available terms and the single goal, then
         # fuel. Each result row ends at result[row]. A miss has no nodes.
@@ -464,14 +484,33 @@ extend Specialize:
                 stop: i64 = requests[row * 3]
                 last: i64 = requests[row * 3 + 1]
                 raise PlanningError.InvalidWorkspace if stop < start or stop.usize() > available.len or last <= first or last.usize() > goals.len
-                cursor <- |pool, records, cache, terms, result|
-                    catch ordered_request(arities, program, ends, rules[0:rules.count], layout[0:layout.count], available[start:stop], goals[first:last], requests[row * 3 + 2], cells, pool, records, cache, terms, result, cursor):
-                        used:
-                            used
-                        error failure:
-                            if failure == PlanningError.RequiresScope:
-                                try scoped_request(arities, program, ends, rules[0:rules.count], layout[0:layout.count], available[start:stop], goals[first:last], requests[row * 3 + 2], cells, pool, records, cache, terms, result, cursor)
-                            else:
-                                raise failure
+                cursor <- try map_request(arities, program, ends, rules[0:rules.count], layout[0:layout.count], available[start:stop], goals[first:last], requests[row * 3 + 2], cells, pool, records, cache, terms, result, cursor)
                 result[row] <- cursor
                 start, first <- stop, last
+
+
+        # Request triples give the exclusive input handle end, goal
+        # handle and fuel. Input expansion reuses one row of scratch.
+        def map_indexed_batch(arities: view[i64], program: view[i64], ends: view[i64], types: view[i64], limits: view[i64], inputs: view[i64], requests: view[i64], cells: i64, expanded: mutable view[i64], pool: mutable view[i64], records: mutable view[i64], cache: mutable view[i64], terms: mutable view[i64], result: mutable view[i64]) -> i64 error[PlanningError] can[Memory.Allocate, Abort.Panic]:
+            raise PlanningError.InvalidGraph if program.len < 3 or ends.len == 0 or ends[ends.len - 1] != program.len.i64()
+            raise PlanningError.InvalidWorkspace if requests.len % 3 != 0 or cells < 0
+            count: i64 = requests.len.i64() / 3
+            raise PlanningError.ResourceLimit if result.len.i64() < count
+            raise PlanningError.InvalidWorkspace if (requests[requests.len - 3] if count > 0 else 0) != inputs.len.i64()
+            rules: darray[i64] = try forward_rules(arities, program[0:program.len - 3], ends[0:ends.len - 1])
+            layout: darray[RuleLayout] = try layouts(arities, program, ends)
+            for row in 0..<count |start: mutable i64 = 0, cursor: mutable i64 = count, expanded, pool, records, cache, terms, result| -> cursor:
+                stop: i64 = requests[row * 3]
+                raise PlanningError.InvalidWorkspace if stop < start or stop.usize() > inputs.len
+                cursor <- |expanded, pool, records, cache, terms, result|
+                    goal: view[i64] = try registered_type(arities, types, limits, requests[row * 3 + 1])
+                    used: i64 =
+                        for handle in inputs[start:stop] |used: mutable i64 = 0, expanded| -> used:
+                            source: view[i64] = try registered_type(arities, types, limits, handle)
+                            raise PlanningError.ResourceLimit if source.len.i64() > expanded.len.i64() - used
+                            for token in source |used, expanded|:
+                                expanded[used] <- token
+                                used += 1
+                    try map_request(arities, program, ends, rules[0:rules.count], layout[0:layout.count], expanded[0:used], goal, requests[row * 3 + 2], cells, pool, records, cache, terms, result, cursor)
+                result[row] <- cursor
+                start <- stop

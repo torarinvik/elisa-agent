@@ -209,6 +209,19 @@ theorem planIdx_eq {lib : List (Contract Ty)} {idx : Ty → List (Contract Ty)}
 
 end Index
 
+/-- Looking up registered type handles preserves input positions and
+multiplicity when every supplied handle resolves to its intended type. -/
+theorem registered_givens_exact {T : Type} (catalog : List T)
+    (handle : T → Nat) (givens : List T)
+    (lookup : ∀ t ∈ givens, catalog[handle t]? = some t) :
+    traverse (fun h => catalog[h]?) (givens.map handle) = some givens := by
+  induction givens with
+  | nil => rfl
+  | cons t rest ih =>
+    have head := lookup t List.mem_cons_self
+    have tail := ih (fun x hx => lookup x (List.mem_cons_of_mem _ hx))
+    simp [traverse, head, tail]
+
 /-- **Prefix results survive installation.** Installing contracts appends to
 the library, and planning with a prefix that existed before sees exactly the
 same contracts, so results cached for it stay valid. -/

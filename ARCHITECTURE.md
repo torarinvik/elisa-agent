@@ -662,6 +662,19 @@ The workspace budget covers four scratch columns and the result column.
 Graph temporaries and the decision table are separate, with
 `decision_cells` bounding the table and graph dimensions.
 
+[`nca.planner.MapPlanner`](src/nca/planner/specialize.py) registers a
+fixed rule library and canonical ground request types. Handles are
+zero-based and local to that planner. The input buffer is a stream of
+given type handles. Each request triple holds its exclusive given end,
+a goal type handle, and positive depth. `Specialize::map_indexed_batch`
+validates the handles and expands one input row at a time, preserving
+order and repeated positions. It runs the same search and produces the
+same packed witness format as `map_batch`. Its workspace budget includes
+a fifth scratch column for expanded input tokens. The result buffer is
+valid until the next call. Use separate planners for concurrent calls.
+Python inspection decodes a selected tree on demand. The corresponding
+list lookup property is `NCA.registered_givens_exact`.
+
 [`CoverageBatch`](src/nca/planner/specialize.py) packs independent
 (givens, alternative goals, fuel) requests for input-determined
 contracts without callable slots. Its read-only result contains pairs
@@ -1133,6 +1146,11 @@ full packed result each time. Request packing and Python tree inspection
 occur once at setup. `planning:scoped_source_batch` uses the same
 benchmark options and checks 32 packed witnesses and misses with
 competing open source productions.
+`planning:indexed_source_batch --kernel planning --entry map_indexed_batch`
+uses the same scoped queries in changing orders. Each timed call copies
+given and goal handles into reused buffers, validates and expands them
+in Elisa, and compares the packed witnesses. It excludes registration,
+creation of external type handles, and Python tree inspection.
 `planning:nested_batch --kernel planning --entry coverage_batch --batches 16`
 checks the same 256 queries grouped by 16, including result comparison.
 For a sustained check use `--samples 3 --batches 1024 --max-growth-bytes 8388608`.

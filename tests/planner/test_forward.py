@@ -11,7 +11,7 @@ from nca import native
 from nca.abi import Contract, Manifest, Module
 from nca.index import ProducerIndex
 from nca.optimize import _reference_min, _reference_pareto
-from nca.planner import Apply, CoverageBatch, Given, Map, MapBatch, _plan, _shallow, plan
+from nca.planner import Apply, CoverageBatch, Given, Map, MapBatch, MapPlanner, _plan, _shallow, plan
 from nca.planner.ground import GroundPlanner, UnsupportedContract
 from nca.planner.witnesses import WitnessBatch
 
@@ -517,6 +517,86 @@ def test_map_batch_orders_open_applications_before_map_solutions(has_element: bo
     with catch_warnings():
         simplefilter("error", RuntimeWarning)
         assert plan(modules, root, goal, 4) == winner
+
+
+def test_map_planner_reuses_handles_with_changing_inputs_and_goals() -> None:
+    modules: list[Module] = [
+        Declaration(Manifest("unwrap", "1", Contract(("box[?x]",), "?x"))),
+        Declaration(Manifest("convert", "1", Contract(("a",), "b"))),
+    ]
+    planner = MapPlanner(modules, ["seq[b]", "box[seq[a]]", "a", "seq[missing]", "a"])
+    handle = planner.type_handle
+    groups: list[list[tuple[tuple[str, ...], str, int]]] = [
+        [(("box[seq[a]]",), "seq[b]", 3), (("a",), "seq[missing]", 4)],
+        [(("a",), "a", 1), ((), "seq[b]", 2), (("box[seq[a]]",), "seq[b]", 3)],
+        [],
+    ]
+    for group in groups:
+        givens, bounds = array("q"), array("q")
+        for root, goal, depth in group:
+            givens.extend(handle(t) for t in root)
+            bounds.extend((len(givens), handle(goal), depth))
+        packed = planner.run(memoryview(givens).toreadonly(), memoryview(bounds).toreadonly())
+        reference = MapBatch(modules, group)
+        reference.run()
+        assert packed.readonly
+        if group:
+            assert packed[len(group) - 1] == len(packed)
+        assert [planner.result(i) for i in range(len(group))] == [
+            reference.result(i) for i in range(len(group))]
+        with pytest.raises(IndexError):
+            planner.result(len(group))
+
+
+def test_map_planner_does_not_publish_failed_rows() -> None:
+    kernel = native.load("planning")
+    assert kernel is not None
+    planner = MapPlanner([], ["a"])
+    givens = array("q", [0, 0])
+    requests = array("q", [1, 0, 1, 2, 0, 1])
+    planner.run(givens, requests)
+    assert planner.result(1) == Given("a")
+    for bad in ([1, 0, 1, 2, 1, 1], [1, 0, 1, 2, -1, 1],
+                [1, 0, 1, 2, 0, 0], [3, 0, 1, 2, 0, 1], [2, 0]):
+        with pytest.raises(kernel.PlanningError):
+            planner.run(givens, array("q", bad))
+        with pytest.raises(RuntimeError):
+            planner.result(0)
+    invalid_givens = array("q", [0, 1])
+    with pytest.raises(kernel.PlanningError):
+        planner.run(invalid_givens, requests)
+    with pytest.raises(RuntimeError):
+        planner.result(0)
+    with pytest.raises(MemoryError):
+        MapPlanner([], ["a"], workspace_bytes=0).run(givens, requests)
+    with pytest.raises(ValueError, match="ground"):
+        MapPlanner([], ["?x"])
+
+
+def test_map_planner_grows_native_input_workspace_within_budget() -> None:
+    givens = array("q", [0]) * 300
+    bounds = array("q", [len(givens), 0, 1])
+    planner = MapPlanner([], ["a"])
+    planner.run(givens, bounds)
+    assert planner.result(0) == Given("a")
+    with pytest.raises(MemoryError):
+        MapPlanner([], ["a"], workspace_bytes=8192).run(givens, bounds)
+
+
+def test_map_planner_rejects_malformed_registered_terms() -> None:
+    kernel = native.load("planning")
+    assert kernel is not None
+    buffers = tuple(array("q", [0]) * 64 for _ in range(6))
+    for types, limits, givens, request in [
+        ([0, 1], [2], [0], [1, 0, 1]),
+        ([-1], [1], [0], [1, 0, 1]),
+        ([0], [3], [0], [1, 0, 1]),
+        ([0, 1], [1, 0], [1], [1, 0, 1]),
+        ([0, 1], [1, 2], [1], [1, 0, 1]),
+    ]:
+        with pytest.raises(kernel.PlanningError):
+            kernel.map_indexed_batch([0, 1], [1, -1, -1], [3], types, limits,
+                                     givens, request, 512, *buffers)
 
 
 def test_map_batch_validates_program_and_every_request_boundary() -> None:

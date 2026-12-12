@@ -568,11 +568,7 @@ def source_batch() -> Callable[[], int]:
     return run
 
 
-def scoped_source_batch() -> Callable[[], int]:
-    """Check witnesses with competing open source productions and bounded misses."""
-    from nca.index import ProducerIndex
-    from nca.planner import MapBatch, _shallow
-
+def _scoped_source_workload() -> tuple[list[Module], list[tuple[tuple[str, ...], str, int]]]:
     modules: list[Module] = [
         Declaration(Manifest("wrap", "1", Contract(("?x",), "box[?x]"))),
         Declaration(Manifest("project", "1", Contract(("box[?x]",), "?x"))),
@@ -582,6 +578,15 @@ def scoped_source_batch() -> Callable[[], int]:
         source, target = f"s{index}", f"t{index}"
         modules.append(Declaration(Manifest(f"convert-{index}", "1", Contract((source,), f"box[{target}]"))))
         requests.extend([((f"box[seq[{source}]]",), f"seq[{target}]", depth) for depth in (3, 4)])
+    return modules, requests
+
+
+def scoped_source_batch() -> Callable[[], int]:
+    """Check witnesses with competing open source productions and bounded misses."""
+    from nca.index import ProducerIndex
+    from nca.planner import MapBatch, _shallow
+
+    modules, requests = _scoped_source_workload()
     producer_index = ProducerIndex(modules)
     expected = [_shallow(producer_index, producer_index.size, root, goal, depth) for root, goal, depth in requests]
     if any((route is not None) != bool(i % 2) for i, route in enumerate(expected)):
@@ -594,6 +599,45 @@ def scoped_source_batch() -> Callable[[], int]:
     def run() -> int:
         if batch.run().tobytes() != reference:
             raise RuntimeError("changed packed scoped witnesses")
+        return len(requests)
+
+    return run
+
+
+def indexed_source_batch() -> Callable[[], int]:
+    """Accept changing typed request buffers and check the packed witnesses."""
+    from nca.index import ProducerIndex
+    from nca.planner import MapPlanner, _shallow
+
+    modules, requests = _scoped_source_workload()
+    registered = tuple(t for root, goal, _ in requests for t in (*root, goal))
+    planner = MapPlanner(modules, registered)
+    producer_index = ProducerIndex(modules)
+    scenarios: list[tuple[array[int], array[int], bytes]] = []
+    for group in (requests, requests[8:] + requests[:8]):
+        givens = array("q", (planner.type_handle(root[0]) for root, _, _ in group))
+        goals = array("q", (planner.type_handle(goal) for _, goal, _ in group))
+        bounds = array("q", (value for row, (_, goal, depth) in enumerate(group)
+                             for value in (row + 1, planner.type_handle(goal), depth)))
+        reference = planner.run(givens, bounds).tobytes()
+        expected = [_shallow(producer_index, producer_index.size, root, goal, depth)
+                    for root, goal, depth in group]
+        if any(planner.result(i) != route for i, route in enumerate(expected)):
+            raise RuntimeError("indexed source witnesses differ from recursive search")
+        scenarios.append((givens, goals, reference))
+    givens = array("q", [0]) * len(requests)
+    bounds = array("q", (value for row, (_, _, depth) in enumerate(requests)
+                         for value in (row + 1, 0, depth)))
+    scenario = 0
+
+    def run() -> int:
+        nonlocal scenario
+        source_handles, goal_handles, reference = scenarios[scenario]
+        scenario ^= 1
+        givens[:] = source_handles
+        bounds[1::3] = goal_handles
+        if planner.run(givens, bounds).tobytes() != reference:
+            raise RuntimeError("changed packed indexed witnesses")
         return len(requests)
 
     return run

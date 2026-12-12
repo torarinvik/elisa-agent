@@ -41,6 +41,7 @@ from nca.planner.specialize import (
     CoverageBatch as CoverageBatch,
     FirstMap,
     MapBatch as MapBatch,
+    MapPlanner as MapPlanner,
     map_witness,
     specialize as _specialize,
 )

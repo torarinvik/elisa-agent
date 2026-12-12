@@ -408,72 +408,43 @@ class CoverageBatch:
                 self._scratch = tuple(array("q", [0]) * self._capacity for _ in range(3))
 
 
-class MapBatch:
-    """Plan independent ground queries with native source discovery and search.
+def _map_program(modules: Sequence[Module]) -> _Program:
+    program = _Program()
+    for module in modules:
+        contract = module.manifest.contract
+        if contract.slots or contract.free or not contract.variables <= frozenset().union(
+                *(type_variables(parse_type(t)) for t in contract.inputs)):
+            raise UnsupportedContract("map batches require input- and output-determined rules without slots")
+        program.register(_types(contract))
+    program.register((seq_type("?element"), "?element"))
+    return program
 
-    Each request is (available types, goal, positive depth). Declarations must
-    be determined by both their inputs and their output, without callable slots.
-    An incomplete search raises UnsupportedContract for the whole batch.
-    """
 
-    def __init__(self, modules: Sequence[Module],
-                 requests: Sequence[tuple[Sequence[TypeId], TypeId, int]], *,
-                 workspace_bytes: int = DEFAULT_SPECIALIZATION_BYTES,
-                 decision_cells: int = DEFAULT_SPECIALIZATION_BYTES // 8) -> None:
-        from nca import native
-
-        if not 0 <= workspace_bytes <= sys.maxsize or not 0 <= decision_cells <= sys.maxsize:
-            raise ValueError("invalid map batch budget")
-        kernel = native.load("planning")
-        if kernel is None:
-            raise RuntimeError("map batches require native planning")
-        program = _Program()
-        for module in modules:
-            contract = module.manifest.contract
-            if contract.slots or contract.free or not contract.variables <= frozenset().union(
-                    *(type_variables(parse_type(t)) for t in contract.inputs)):
-                raise UnsupportedContract("map batches require input- and output-determined rules without slots")
-            program.register(_types(contract))
-        program.register((seq_type("?element"), "?element"))
-        if any(depth <= 0 for _, _, depth in requests):
-            raise ValueError("map batches require positive depths")
-        arities, available, goals, bounds = _requests(
-            program, ((root, (goal,), depth) for root, goal, depth in requests))
-        self._columns = (arities, program.tokens, program.ends, available, goals, bounds, decision_cells)
-        self._catalog = tuple(program.constructors)
-        self._names = program.names
-        self._modules = tuple(modules)
-        self._kernel = kernel
-        self._count = len(requests)
-        self._limit = workspace_bytes // 8
-        self._ready = False
-        self._allocate(min(self._limit, max(640, 20 * len(program.tokens), 64 * self._count)))
+class _MapWitnessResults:
+    _scratch_columns = 4
+    _kernel: ModuleType
+    _catalog: tuple[tuple[str, int], ...]
+    _names: list[tuple[str, ...]]
+    _modules: tuple[Module, ...]
+    _count: int
+    _limit: int
+    _ready = False
 
     def _allocate(self, words: int) -> None:
         self._words = words
-        size = words // 5
-        self._scratch = tuple(array("q", [0]) * size for _ in range(4))
-        self._result = array("q", [0]) * (words - 4 * size)
-        self._arguments = (*self._columns, *self._scratch, self._result)
+        size = words // (self._scratch_columns + 1)
+        self._scratch = tuple(array("q", [0]) * size for _ in range(self._scratch_columns))
+        self._result = array("q", [0]) * (words - self._scratch_columns * size)
         self._view = memoryview(self._result).toreadonly()
 
-    def run(self) -> memoryview:
-        """Return packed witnesses valid until the next run, without decoding trees."""
-        self._ready = False
-        while True:
-            try:
-                used = self._kernel.map_batch(*self._arguments)
-            except self._kernel.PlanningError as error:
-                if error.code == 5:
-                    raise UnsupportedContract("map batch needs additional scopes or positions") from error
-                if error.code != 4:
-                    raise
-                if self._words >= self._limit:
-                    raise MemoryError("map batch exceeds workspace or decision budget") from error
-                self._allocate(min(self._limit, 2 * self._words))
-            else:
-                self._ready = True
-                return self._view[:used]
+    def _retry(self, error: BaseException, code: int) -> None:
+        if code == 5:
+            raise UnsupportedContract("map batch needs additional scopes or positions") from error
+        if code != 4:
+            raise error
+        if self._words >= self._limit:
+            raise MemoryError("map batch exceeds workspace or decision budget") from error
+        self._allocate(min(self._limit, 2 * self._words))
 
     def result(self, index: int) -> Plan | None:
         """Decode one inspected route from the last successful run."""
@@ -505,3 +476,116 @@ class MapBatch:
                 built.append(Apply(self._modules[origin], args, binding=binding))
             cursor += size
         return built[-1] if built else None
+
+
+class MapBatch(_MapWitnessResults):
+    """Plan independent ground queries with native source discovery and search.
+
+    Each request is (available types, goal, positive depth). Declarations must
+    be determined by both their inputs and their output, without callable slots.
+    An incomplete search raises UnsupportedContract for the whole batch.
+    """
+
+    def __init__(self, modules: Sequence[Module],
+                 requests: Sequence[tuple[Sequence[TypeId], TypeId, int]], *,
+                 workspace_bytes: int = DEFAULT_SPECIALIZATION_BYTES,
+                 decision_cells: int = DEFAULT_SPECIALIZATION_BYTES // 8) -> None:
+        from nca import native
+
+        if not 0 <= workspace_bytes <= sys.maxsize or not 0 <= decision_cells <= sys.maxsize:
+            raise ValueError("invalid map batch budget")
+        kernel = native.load("planning")
+        if kernel is None:
+            raise RuntimeError("map batches require native planning")
+        program = _map_program(modules)
+        if any(depth <= 0 for _, _, depth in requests):
+            raise ValueError("map batches require positive depths")
+        arities, available, goals, bounds = _requests(
+            program, ((root, (goal,), depth) for root, goal, depth in requests))
+        self._columns = (arities, program.tokens, program.ends, available, goals, bounds, decision_cells)
+        self._catalog = tuple(program.constructors)
+        self._names = program.names
+        self._modules = tuple(modules)
+        self._kernel = kernel
+        self._count = len(requests)
+        self._limit = workspace_bytes // 8
+        self._ready = False
+        self._allocate(min(self._limit, max(640, 20 * len(program.tokens), 64 * self._count)))
+
+    def _allocate(self, words: int) -> None:
+        super()._allocate(words)
+        self._arguments = (*self._columns, *self._scratch, self._result)
+
+    def run(self) -> memoryview:
+        """Return packed witnesses valid until the next run, without decoding trees."""
+        self._ready = False
+        while True:
+            try:
+                used = self._kernel.map_batch(*self._arguments)
+            except self._kernel.PlanningError as error:
+                self._retry(error, error.code)
+            else:
+                self._ready = True
+                return self._view[:used]
+
+
+class MapPlanner(_MapWitnessResults):
+    """Reuse a catalog and workspace for changing batches of ground queries.
+
+    Register all types the caller may supply as givens or goals. A request
+    buffer contains triples of exclusive given handle end, goal handle, and
+    positive depth. Both request buffers hold signed 64-bit words.
+    """
+
+    _scratch_columns = 5
+
+    def __init__(self, modules: Sequence[Module], types: Iterable[TypeId], *,
+                 workspace_bytes: int = DEFAULT_SPECIALIZATION_BYTES,
+                 decision_cells: int = DEFAULT_SPECIALIZATION_BYTES // 8) -> None:
+        from nca import native
+
+        if not 0 <= workspace_bytes <= sys.maxsize or not 0 <= decision_cells <= sys.maxsize:
+            raise ValueError("invalid map batch budget")
+        kernel = native.load("planning")
+        if kernel is None:
+            raise RuntimeError("map batches require native planning")
+        program = _map_program(modules)
+        terms, limits = array("q"), array("q")
+        self._handles: dict[TypeId, int] = {}
+        for kind in types:
+            if kind in self._handles:
+                continue
+            term = parse_type(kind)
+            if type_variables(term) or canonical_type(kind) != kind:
+                raise ValueError("planning requires canonical ground types")
+            self._handles[kind] = len(limits)
+            program.encode(terms, term, {})
+            limits.append(len(terms))
+        arities = array("q", (arity for _, arity in program.constructors))
+        self._columns = (arities, program.tokens, program.ends, terms, limits)
+        self._catalog = tuple(program.constructors)
+        self._names = program.names
+        self._modules = tuple(modules)
+        self._kernel = kernel
+        self._cells = decision_cells
+        self._limit = workspace_bytes // 8
+        self._count = 0
+        self._allocate(min(self._limit, max(768, 24 * len(program.tokens))))
+
+    def type_handle(self, kind: TypeId) -> int:
+        """Return the handle for a type registered with this planner."""
+        return self._handles[kind]
+
+    def run(self, givens: array[int] | memoryview, requests: array[int] | memoryview) -> memoryview:
+        """Execute a batch and return packed witnesses until the next run."""
+        self._ready = False
+        while True:
+            try:
+                used = self._kernel.map_indexed_batch(
+                    *self._columns, givens, requests, self._cells, *self._scratch, self._result)
+            except self._kernel.PlanningError as error:
+                self._retry(error, error.code)
+            else:
+                self._count = len(requests) // 3
+                self._ready = True
+                return self._view[:used]
