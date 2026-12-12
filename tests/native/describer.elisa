@@ -1,0 +1,14 @@
+@intrinsic("elisa.f64_to_bits")
+extern f64_to_bits(value: f64) -> u64
+
+# Describe an observation by its bytes, each centred on zero, as little-endian doubles.
+def describe(input: view[u8], previous: view[u8], output: mutable view[u8], chance: mutable f64&) -> i64 can[Abort.Panic]:
+    return -1 if output.len % 8 != 0
+    chance <- 1.0
+    for place in 0..<(output.len / 8) |output|:
+        bits: u64 = f64_to_bits(input[place].f64() - 128.0 if place < input.len else 0.0)
+        for byte in 0..<8 |output|:
+            output[8 * place + byte] <- ((bits >> (8 * byte).u64()) & 255).u8()
+    output.len.i64()
+
+export fn nca_step_v1(input: view[u8], previous: view[u8], output: mutable view[u8], chance: mutable f64&) -> i64 = describe

@@ -144,6 +144,90 @@ theorem only_confirmer_found (confirms : E → Bool) (library : List E) (right :
 
 end Order
 
+section Ahead
+
+variable {E : Type} (score : E → ℝ) (fits : E → Bool) (index : E → ℕ)
+
+/-- The comparison by which the native chooser takes experts from its queue: the higher score first, and of
+equal scores the one installed earlier, with the smaller index. -/
+def Ahead (first second : E) : Prop :=
+  score second < score first ∨ (score first = score second ∧ index first < index second)
+
+theorem placed_perm (expert : E) (order : List E) : (placed score expert order).Perm (expert :: order) := by
+  induction order with
+  | nil => simp [placed]
+  | cons first rest ih =>
+    by_cases behind : score expert ≤ score first
+    · simp only [placed, behind, if_true]
+      exact (ih.cons first).trans (List.Perm.swap expert first rest)
+    · simp [placed, behind]
+
+theorem askingOrder_perm (library : List E) :
+    (askingOrder score fits library).Perm (library.filter fits) := by
+  induction library with
+  | nil => simp [askingOrder]
+  | cons newest older ih =>
+    cases fit : fits newest with
+    | true => simpa [askingOrder, fit] using (placed_perm score newest _).trans (ih.cons newest)
+    | false => simpa [askingOrder, fit] using ih
+
+/-- An expert installed after all those in an order sorted by `Ahead` keeps it sorted when placed. -/
+theorem placed_sorted (expert : E) (order : List E) (sorted : order.Pairwise (Ahead score index))
+    (newer : ∀ other ∈ order, index other < index expert) :
+    (placed score expert order).Pairwise (Ahead score index) := by
+  induction order with
+  | nil => simp [placed]
+  | cons first rest ih =>
+    obtain ⟨first_ahead, rest_sorted⟩ := List.pairwise_cons.mp sorted
+    by_cases behind : score expert ≤ score first
+    · simp only [placed, behind, if_true]
+      refine List.pairwise_cons.mpr ⟨fun other member => ?_, ih rest_sorted fun other inside =>
+        newer other (List.mem_cons_of_mem first inside)⟩
+      rcases (mem_placed score expert other rest).mp member with rfl | later
+      · rcases lt_or_eq_of_le behind with lower | equal
+        · exact Or.inl lower
+        · exact Or.inr ⟨equal.symm, newer first List.mem_cons_self⟩
+      · exact first_ahead other later
+    · simp only [placed, behind, if_false]
+      have above : score first < score expert := lt_of_not_ge behind
+      refine List.pairwise_cons.mpr ⟨fun other member => ?_, sorted⟩
+      rcases List.mem_cons.mp member with rfl | later
+      · exact Or.inl above
+      · rcases first_ahead other later with lower | ⟨equal, _⟩
+        · exact Or.inl (lower.trans above)
+        · exact Or.inl (equal ▸ above)
+
+/-- Of a library listed newest first, the experts asked are sorted by `Ahead`. -/
+theorem askingOrder_sorted (library : List E) (newest_first : library.Pairwise fun newer older => index older < index newer) :
+    (askingOrder score fits library).Pairwise (Ahead score index) := by
+  induction library with
+  | nil => simp [askingOrder]
+  | cons newest older ih =>
+    obtain ⟨newer, rest⟩ := List.pairwise_cons.mp newest_first
+    cases fit : fits newest with
+    | true =>
+      simp only [askingOrder, fit, if_true]
+      exact placed_sorted score index newest _ (ih rest) fun other member =>
+        newer other ((mem_askingOrder score fits older other).mp member).1
+    | false => simpa [askingOrder, fit] using ih rest
+
+/-- 83.1 in the native chooser: whatever order it takes the experts that fit in, if each comes before every
+one behind it by `Ahead`, it is the order of the model. A max-heap on `Ahead` gives such an order; that it
+does is checked against the Python chooser by test, not proved here. -/
+theorem native_order_is_asking_order (library taken : List E)
+    (newest_first : library.Pairwise fun newer older => index older < index newer)
+    (same : taken.Perm (library.filter fits)) (sorted : taken.Pairwise (Ahead score index)) :
+    taken = askingOrder score fits library := by
+  refine List.Perm.eq_of_pairwise (le := Ahead score index) (fun first second _ _ ahead behind => ?_) sorted
+    (askingOrder_sorted score fits index library newest_first) (same.trans (askingOrder_perm score fits library).symm)
+  rcases ahead with lower | ⟨equal, earlier⟩ <;> rcases behind with higher | ⟨equal', later⟩
+  · exact absurd (lower.trans higher) (lt_irrefl _)
+  · exact absurd (equal' ▸ lower) (lt_irrefl _)
+  · exact absurd (equal ▸ higher) (lt_irrefl _)
+  · exact absurd (earlier.trans later) (lt_irrefl _)
+
+end Ahead
+
 section Wrong
 
 /-- 83.4: where in no place of the order more than `rate` of the situations has an expert that confirms wrongly,

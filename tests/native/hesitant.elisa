@@ -1,0 +1,9 @@
+# Answer with the first byte inverted, as sure as the second byte says; abstain when it is zero.
+def answer(input: view[u8], previous: view[u8], output: mutable view[u8], chance: mutable f64&) -> i64 can[Abort.Panic]:
+    return -1 if input.len < 2 or output.len < 1
+    return 0 if input[1] == 0
+    chance <- input[1].f64() / 255.0
+    output[0] <- input[0] ^ 255
+    1
+
+export fn nca_step_v1(input: view[u8], previous: view[u8], output: mutable view[u8], chance: mutable f64&) -> i64 = answer

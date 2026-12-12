@@ -54,6 +54,19 @@ module Native:
                 _ = close_library(handle)
             null
 
+        # Counts stay where a double still holds every integer, so sums of rewards count exactly.
+        const LargestExactCount: i64 = 9007199254740991
+
+        # Rewards are -1 where none was observed, else between nought and one; each expert's
+        # evidence has room for one more confirmation per observation.
+        def check_evidence(confirmed: view[i64], paid: view[f64], experts: usize, feedback: view[f64]) -> void error[EpisodeError] can[Abort.Panic]:
+            for reward in feedback:
+                raise EpisodeError.InvalidObservation if not (reward == -1.0 or (reward >= 0.0 and reward <= 1.0))
+            raise EpisodeError.InvalidContract if confirmed.len != experts or paid.len != experts
+            for index, count in confirmed.enumerate():
+                raise EpisodeError.InvalidContract if count < 0 or count > LargestExactCount - feedback.len.i64()
+                raise EpisodeError.InvalidContract if not (paid[index] >= 0.0 and paid[index] <= count.f64())
+
         def reliability(confirmed: i64, paid: f64) -> f64:
             (paid + 1.0) / (confirmed.f64() + 1.0)
 
@@ -184,12 +197,7 @@ module Native:
             raise EpisodeError.InvalidObservation if feedback.len != observations.count + ends.len or choices.len != feedback.len or lengths.len != feedback.len
             for observation in observations:
                 raise EpisodeError.InvalidObservation if observation.count == 0
-            for reward in feedback:
-                raise EpisodeError.InvalidObservation if not (reward == -1.0 or (reward >= 0.0 and reward <= 1.0))
-            raise EpisodeError.InvalidContract if confirmed.len != experts.count or paid.len != experts.count
-            for index in 0..<confirmed.len:
-                raise EpisodeError.InvalidContract if confirmed[index] < 0 or confirmed[index] > 9007199254740991 - feedback.len.i64()
-                raise EpisodeError.InvalidContract if not (paid[index] >= 0.0 and paid[index] <= confirmed[index].f64())
+            try check_evidence(confirmed, paid, experts.count, feedback)
             route: Route =
                 if from_witness:
                     try Routes::from_witness(experts, episode.input_type, episode.output_type, episode.budget, given, witness)

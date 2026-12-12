@@ -16,6 +16,11 @@ the description and its key, and from nothing else: not from the other experts, 
 there are. The **order of asking** is the experts that fit, those of larger score first and those of
 equal score as they came.
 
+Any way of taking the experts that fit puts them in this order if each one taken comes before every one
+left behind it: of larger score, or of equal score and installed earlier. The order is unique, so a
+chooser that keeps the waiting experts in a heap ordered that way asks exactly the order of asking,
+whichever heap it keeps.
+
 An expert asked either **confirms** that it can help or does not. They are asked in order until one
 confirms, so a rejection widens the search by itself. The **shortlist** of `m` is the first `m`.
 
@@ -113,6 +118,7 @@ each level but the errors of the levels multiply.
 In Lean 83.1 is `NCA.unfitting_changes_nothing`, `NCA.installing_keeps_order` and
 `NCA.shortlist_gains_only_newest`, 83.2 `NCA.shortlisted_if_few_score_more`, 83.3
 `NCA.some_confirms_iff` and `NCA.only_confirmer_found`, 83.4 `NCA.wrong_confirmations_le`, 83.5
-`NCA.in_turns_soon`, and 83.6 `NCA.mistakes_bounded`.
+`NCA.in_turns_soon`, and 83.6 `NCA.mistakes_bounded`. That the order of asking is the one taken by
+score and then by when the experts came is `NCA.native_order_is_asking_order`.
 
 [Theory index](../../THEORY.md)

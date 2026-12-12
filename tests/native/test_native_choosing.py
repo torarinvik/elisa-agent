@@ -1,0 +1,169 @@
+"""Choose native experts in Elisa as the Python chooser would (§83.1, §83.6)."""
+
+import os
+import random
+import subprocess
+import sys
+from array import array
+from dataclasses import dataclass
+from pathlib import Path
+
+import numpy as np
+import pytest
+from test_episodes import compile_object
+
+from nca.choosing import Chooser, Keys, NativeChooser, Records
+from nca.episodes import Expert, Packed, Workspace
+from nca.memory.working import WorkingMemory
+from nca.thinking import Opinion, Thresholds, think
+
+pytestmark = pytest.mark.skipif(os.getenv("NCA_NATIVE") == "0", reason="native execution disabled")
+WIDTH = 3
+
+
+@pytest.fixture(scope="module")
+def libraries(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Path]:
+    directory = tmp_path_factory.mktemp("choosing")
+    built = {}
+    for source in ("expert", "hesitant", "describer"):
+        target = directory / (source + ".so")
+        subprocess.run(["cc", "-dynamiclib" if sys.platform == "darwin" else "-shared",
+                        compile_object(source, directory), "-o", target], check=True, timeout=10)
+        built[source] = target
+    return built
+
+
+def describe(observation: bytes) -> np.ndarray:
+    return np.array([(observation[place] if place < len(observation) else 128) - 128.0
+                     for place in range(WIDTH)])
+
+
+@dataclass
+class Answering:
+    """A Python twin of a test library: ``expert`` echoes, ``hesitant`` inverts as sure as its second byte."""
+
+    kind: str
+    cost: int
+    rows: list[bytes]
+    previous: list[bytes]
+
+    def think(self, memory: WorkingMemory) -> Opinion:
+        row = self.rows[-1]
+        if self.kind == "expert":
+            out = bytes([row[0] if not self.previous else self.previous[-1][0] ^ row[0]])
+            return Opinion(chances=[1.0], hypotheses=[out])
+        if row[1] == 0:
+            return Opinion()
+        return Opinion(chances=[row[1] / 255.0], hypotheses=[bytes([row[0] ^ 255])])
+
+
+def packed(rows: list[bytes]) -> Packed:
+    return Packed(b"".join(rows), array("q", np.cumsum([len(row) for row in rows]).tolist()))
+
+
+@pytest.mark.parametrize("seed", range(8))
+def test_matches_the_python_chooser(libraries: dict[str, Path], seed: int) -> None:
+    generator = random.Random(seed)
+    rows: list[bytes] = []
+    previous: list[bytes] = []
+    native = NativeChooser(libraries["describer"], width=WIDTH, sharpness=3.0)
+    keys = Keys(lambda memory: describe(rows[-1]), sharpness=3.0)
+    experts: dict[str, Answering] = {}
+    fitting: list[str] = []
+    for index in range(7):
+        kind = generator.choice(["expert", "hesitant"])
+        output = "sink" if index != 3 else "elsewhere"
+        cost = generator.randint(1, 4)
+        native.install(Expert(libraries[kind], "source", output, cost))
+        experts[str(index)] = Answering(kind, cost, rows, previous)
+        if output == "sink":
+            fitting.append(str(index))
+        for _ in range(generator.choice([0, 1, 1, 2])):
+            key = [generator.uniform(-1.0, 1.0) for _ in range(WIDTH)]
+            native.add_key(index, key)
+            keys.add(str(index), np.array(key))
+    offered, step_budget = (None, 2, 4)[seed % 3], (None, 5)[seed % 2]
+    records = Records()
+    chooser = Chooser(experts, keys, fits=lambda memory: fitting, count=offered, records=records)
+    observations = [bytes(generator.randrange(256) for _ in range(WIDTH)) for _ in range(60)]
+    feedback = [generator.choice([-1.0, 0.0, 0.0, 0.5, 1.0]) for _ in observations]
+    budget, memory = 230, WorkingMemory({})
+    spent = attempts = 0
+    expected: list[tuple[int, bytes | None]] = []
+    for observation, paid in zip(observations, feedback, strict=True):
+        rows.append(observation)
+        choice = chooser.at(memory)
+        limit = budget - spent if step_budget is None else min(budget - spent, step_budget)
+        thought = think(choice, memory, Thresholds(prob=0.6), budget=limit)
+        spent, attempts = spent + int(thought.cost), attempts + thought.asked
+        expected.append((int(choice.asked[-1][-1]) if choice.asked else -1, thought.out))
+        if thought.out is not None:
+            previous.append(thought.out)
+            if paid >= 0:
+                chooser.judge(choice, thought, paid)
+    workspace = Workspace(len(observations), WIDTH)
+    result = native.run(packed(observations), input_type="source", output_type="sink", budget=budget,
+                        confidence=0.6, workspace=workspace, feedback=array("d", feedback),
+                        step_budget=step_budget, offered=offered)
+    assert [(choice, result.value(row) and bytes(result.value(row)))
+            for row, choice in enumerate(result.choices)] == expected
+    assert (result.spent, result.attempts, result.accepted) == (spent, attempts, len(previous))
+    for index in map(int, fitting):
+        assert native.belief(index) == records.belief(str(index))
+
+
+def test_keys_put_the_likeliest_first(libraries: dict[str, Path]) -> None:
+    native = NativeChooser(libraries["describer"], width=WIDTH)
+    for direction in ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0]):
+        native.install(Expert(libraries["expert"], "source", "sink"), direction)
+    rows = [bytes([255, 128, 128]), bytes([128, 255, 128])]
+    result = native.run(packed(rows), input_type="source", output_type="sink", budget=10, confidence=0.5,
+                        workspace=Workspace(2, WIDTH))
+    assert list(result.choices) == [0, 1]
+    assert (result.spent, result.attempts, result.accepted) == (2, 2, 2)
+
+
+def test_records_pass_over_an_expert_that_is_not_paid(libraries: dict[str, Path]) -> None:
+    native = NativeChooser(libraries["describer"], width=WIDTH)
+    native.install(Expert(libraries["expert"], "source", "sink"), [1.0, 0.0, 0.0])
+    native.install(Expert(libraries["hesitant"], "source", "sink", 2))
+    rows = [bytes([255, 255, 128])] * 3
+    result = native.run(packed(rows), input_type="source", output_type="sink", budget=20, confidence=0.6,
+                        workspace=Workspace(3, WIDTH), feedback=array("d", [0.0, 1.0, 1.0]))
+    # Unpaid once, the first expert's belief falls to a half, below what is asked, and the second answers.
+    assert list(result.choices) == [0, 1, 1]
+    assert (result.spent, result.attempts, result.accepted) == (7, 5, 3)
+    assert native.evidence(0) == (1, 0.0) and native.evidence(1) == (2, 2.0)
+
+
+def test_budgets_and_offers_stop_the_asking(libraries: dict[str, Path]) -> None:
+    native = NativeChooser(libraries["describer"], width=WIDTH)
+    for cost in (1, 1, 3):
+        native.install(Expert(libraries["hesitant"], "source", "sink", cost))
+    unsure = [bytes([7, 25, 128])] * 2
+    stopped = native.run(packed(unsure), input_type="source", output_type="sink", budget=6, confidence=0.5,
+                         workspace=Workspace(2, WIDTH), step_budget=4)
+    assert list(stopped.choices) == [1, 1] and stopped.accepted == 0
+    assert (stopped.spent, stopped.attempts) == (4, 4)
+    offered = native.run(packed(unsure), input_type="source", output_type="sink", budget=20, confidence=0.5,
+                         workspace=Workspace(2, WIDTH), offered=1)
+    assert list(offered.choices) == [0, 0] and offered.spent == 2
+
+
+def test_invalid_descriptions_and_contracts_publish_nothing(libraries: dict[str, Path]) -> None:
+    native = NativeChooser(libraries["expert"], width=WIDTH)
+    native.install(Expert(libraries["expert"], "source", "sink"))
+    rows = [bytes([1, 2, 3])]
+    with pytest.raises(RuntimeError) as invalid:
+        native.run(packed(rows), input_type="source", output_type="sink", budget=5, confidence=0.5,
+                   workspace=Workspace(1, WIDTH), feedback=array("d", [1.0]))
+    assert invalid.value.code == 4
+    assert native.evidence(0) == (0, 0.0)
+    valid = NativeChooser(libraries["describer"], width=WIDTH)
+    valid.install(Expert(libraries["expert"], "source", "sink"))
+    with pytest.raises(RuntimeError) as contract:
+        valid.run(packed(rows), input_type="source", output_type="sink", budget=5, confidence=1.5,
+                  workspace=Workspace(1, WIDTH))
+    assert contract.value.code == 1
+    with pytest.raises(ValueError, match="width"):
+        valid.add_key(0, [1.0, 0.0])

@@ -19,6 +19,10 @@ that one which confirms whatever it is asked is soon passed over (§83.6). ``fit
 kernel that a situation's types allow. Given an ``nca.exploring.Exploring``, a chooser at times asks one expert
 first out of its turn, within the allowance, so that an expert the order passes over can still be found (§87.5).
 
+``NativeChooser`` does the same for native experts in Elisa, a batch of observations at a time: a native
+describer gives each observation its description, and the experts are asked as a ``Chooser`` with ``Keys`` and
+``Records`` would give them to ``nca.thinking.think``, with no Python between one observation and the next.
+
 Nothing here says what a situation, an expert or a description is.
 """
 from __future__ import annotations
@@ -26,13 +30,18 @@ from __future__ import annotations
 import heapq
 import itertools
 import math
+import os
+from array import array
 from collections.abc import Callable, Iterable, Iterator, Mapping, MutableMapping, Sequence
 from dataclasses import dataclass, replace
+from pathlib import Path
 from typing import Protocol, runtime_checkable
 
 import numpy as np
 
+from nca import native
 from nca.abi import Message, Request
+from nca.episodes import Expert, Packed, Result, Workspace
 from nca.exploring.allowance import Exploring, Taken
 from nca.exploring.worth import Offer
 from nca.memory.working import WorkingMemory
@@ -392,3 +401,102 @@ def fitting(templates: RequestTemplates, messages: Sequence[Message], *,
             if ref not in found:
                 found[ref] = replace(candidate.request, provider=ref)
     return found
+
+
+class NativeChooser:
+    """Ask native experts in Elisa, the likeliest for its cost first, a batch of observations at a time.
+
+    ``describer`` is a native library whose ``nca_step_v1`` writes the description of an observation as ``width``
+    little-endian doubles. Of the experts whose types are those asked for, each observation asks them in the order
+    their keys give for its cost, until one confirms with a belief times its confidence of at least ``confidence``,
+    the ``offered`` most have been asked, or the next would pass the batch's ``budget`` or the observation's
+    ``step_budget`` (§83.1). An observation's accepted output is paid its feedback, unless that is -1, and the
+    expert's record is published once the whole batch has succeeded (§83.6). Experts and keys may be added between
+    batches (§86.4).
+    """
+
+    def __init__(self, describer: Path, *, width: int, sharpness: float = 14.0) -> None:
+        if type(width) is not int or width <= 0:
+            raise ValueError("a description needs a positive width")
+        if not (math.isfinite(sharpness) and sharpness > 0):
+            raise ValueError("the sharpness of keys must be positive")
+        module = native.load("episodes")
+        if module is None or not hasattr(module, "run_routed"):
+            raise RuntimeError("native choosing requires a compiled episodes extension with run_routed")
+        self._run = module.run_routed
+        self._describer = _library_path(describer) + b"\0"
+        self.width, self.sharpness = width, sharpness
+        self._types: dict[str, int] = {}
+        self._paths = bytearray()
+        self._columns = array("q")
+        self._keys, self._owners = array("d"), array("q")
+        self._confirmed, self._paid = array("q"), array("d")
+        self._missing = array("d")
+
+    def __len__(self) -> int:
+        return len(self._confirmed)
+
+    def install(self, expert: Expert, key: Sequence[float] | None = None) -> int:
+        """Add an expert, with a key if one is given, and return its index."""
+        if type(expert.cost) is not int or expert.cost <= 0:
+            raise ValueError("a native expert's cost must be a positive integer")
+        self._paths += _library_path(expert.library) + b"\0"
+        self._columns.extend((len(self._paths), self._type(expert.input_type), self._type(expert.output_type),
+                              expert.cost))
+        self._confirmed.append(0)
+        self._paid.append(0.0)
+        if key is not None:
+            self.add_key(len(self) - 1, key)
+        return len(self) - 1
+
+    def add_key(self, index: int, key: Sequence[float]) -> None:
+        """Give an expert one more key; an expert serving unlike situations may have one for each kind."""
+        if not 0 <= index < len(self):
+            raise IndexError("no expert has this index")
+        values = array("d", key)
+        if len(values) != self.width or not all(math.isfinite(value) for value in values):
+            raise ValueError("a key must have the description's width and finite values")
+        self._keys.extend(values)
+        self._owners.append(index)
+
+    def evidence(self, index: int) -> tuple[int, float]:
+        """How often an expert's output was paid for, and the sum of what it was paid."""
+        return self._confirmed[index], self._paid[index]
+
+    def belief(self, index: int) -> float:
+        """How far an expert that confirms is believed: one until it has failed."""
+        return (self._paid[index] + 1.0) / (self._confirmed[index] + 1.0)
+
+    def run(self, observations: Packed, *, input_type: str, output_type: str, budget: int, confidence: float,
+            workspace: Workspace, feedback: Sequence[float] | None = None, step_budget: int | None = None,
+            offered: int | None = None) -> Result:
+        """Choose and ask experts for each observation; the workspace's capacity bounds each output."""
+        count = len(observations.ends)
+        capacity = len(workspace._storage) // max(len(workspace._lengths), 1)
+        if len(workspace._lengths) != count or capacity <= 0:
+            raise ValueError("workspace does not fit this batch")
+        if feedback is None:
+            if len(self._missing) != count:
+                self._missing = array("d", [-1.0]) * count
+            feedback = self._missing
+        routing = dict(input_type=self._types.get(input_type, -1), output_type=self._types.get(output_type, -1),
+                       budget=budget, step_budget=-1 if step_budget is None else step_budget,
+                       confidence=confidence, capacity=capacity, sharpness=self.sharpness, width=self.width,
+                       offered=-1 if offered is None else offered)
+        outcome = self._run(self._paths, self._columns, self._describer, self._keys, self._owners,
+                            self._confirmed, self._paid, routing, observations.data, observations.ends, feedback,
+                            workspace._storage, workspace._lengths, workspace._choices)
+        return Result(**outcome, choices=workspace._choices, lengths=workspace._lengths, capacity=capacity,
+                      storage=workspace._storage)
+
+    def _type(self, name: str) -> int:
+        if not name:
+            raise ValueError("a native expert needs input and output types")
+        return self._types.setdefault(name, len(self._types))
+
+
+def _library_path(library: Path) -> bytes:
+    path = os.fsencode(Path(library).resolve())
+    if b"\0" in path:
+        raise ValueError("native library paths must not contain NUL")
+    return path
