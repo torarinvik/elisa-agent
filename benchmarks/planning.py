@@ -540,6 +540,32 @@ def nested_batch() -> Callable[[], int]:
     return run
 
 
+def changing_sources() -> Callable[[], int]:
+    """Plan and inspect changing requests through the public convenience API."""
+    from nca.planner import Apply, Given, Map, plan
+
+    project = Declaration(Manifest("project", "1", Contract(("box[?x]",), "?x")))
+    convert = Declaration(Manifest("convert", "1", Contract(("?x",), "pair[?x,?x]")))
+    modules: list[Module] = [project, convert]
+    cursor = 0
+
+    def run() -> int:
+        nonlocal cursor
+        element = f"t{cursor}"
+        cursor = (cursor + 1) % 32
+        source = f"seq[{element}]"
+        wrapped = f"box[{source}]"
+        goal = f"seq[pair[{element},{element}]]"
+        route = plan(modules, ("seq[other]", wrapped), goal, fuel=3)
+        expected = Map(element, Apply(convert, (Given(element),), binding=(("x", element),)),
+                       Apply(project, (Given(wrapped),), binding=(("x", source),)))
+        if route != expected:
+            raise RuntimeError("incorrect polymorphic map source or binding")
+        return 1
+
+    return run
+
+
 def first_maps() -> Callable[[], int]:
     """Alternate the last source-only depth and the first reachable map layer."""
     modules: list[Module] = [

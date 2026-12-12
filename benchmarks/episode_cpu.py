@@ -99,7 +99,7 @@ def build(directory: Path, kernel: str, entries: list[str], *, source: Path | No
 
 
 def measure(run: Callable[[], int], clock: Any, batches: int,
-            entries: list[str], calls_per_batch: int) -> dict[str, int | float]:
+            entries: list[str], calls_per_batch: list[int]) -> dict[str, int | float]:
     before = clock.episode_elapsed()
     calls = [clock.episode_calls(i) for i in range(len(entries))]
     start = time.perf_counter_ns()
@@ -114,7 +114,8 @@ def measure(run: Callable[[], int], clock: Any, batches: int,
     wall = time.perf_counter_ns() - start
     inside = clock.episode_elapsed() - before
     counts = {name: clock.episode_calls(i) - calls[i] for i, name in enumerate(entries)}
-    if any(count != batches * calls_per_batch for count in counts.values()):
+    if any(count != batches * expected
+           for count, expected in zip(counts.values(), calls_per_batch, strict=True)):
         raise RuntimeError(f"unexpected native call counts {counts}")
     if not 0 < inside <= total:
         raise RuntimeError("missing or inconsistent native measurements")
@@ -132,10 +133,11 @@ def main() -> int:
     branching_entries = ("plan", "stochastic_decide", "stochastic_plan")
     parser.add_argument("--entry", choices=(*causal_entries, *branching_entries, "replay", "lessons", "simulate", "inverse", "inverse_paths", "infer_goals", "meaningful_choice", "solve", "pareto", "join", "install", "scoped",
                                             "ordered_solve", "ordered_pareto", "populate", "write", "write_encoded", "advance_encoded", "read_into", "read_cached_into", "read_working_into",
-                                            "coverage", "coverage_batch", "witnesses", "ordered_witnesses", "stable", "shallow", "prefixes", "depths", "extract", "risk_prices", "route_bounds"),
+                                            "forward", "specialize", "coverage", "coverage_batch", "witnesses", "ordered_witnesses", "stable", "shallow", "prefixes", "depths", "extract", "risk_prices", "route_bounds"),
                         action="append", help="native operation (repeat for multiple operations)")
     parser.add_argument("--batches", type=int, default=32)
-    parser.add_argument("--calls-per-batch", type=int, default=1)
+    parser.add_argument("--calls-per-batch", type=int, action="append",
+                        help="one count for all entries or repeat in entry order (default 1)")
     parser.add_argument("--samples", type=int, default=5)
     parser.add_argument("--max-growth-bytes", type=int,
                         help="limit process peak RSS growth across timed samples after warmup")
@@ -154,8 +156,11 @@ def main() -> int:
     entries = args.entry or [{"planning": "solve", "episodes": "run", "causal": "infer", "forecasting": "score", "branching": "decide", "horizon": "run", "adaptive": "run", "residency": "replay", "page_journal": "write"}[args.kernel]]
     if len(set(entries)) != len(entries):
         parser.error("specify each entry once")
-    if args.calls_per_batch < 1:
-        parser.error("expected a positive number of calls")
+    calls = args.calls_per_batch or [1]
+    if len(calls) == 1:
+        calls = calls * len(entries)
+    if len(calls) != len(entries) or min(calls) < 1:
+        parser.error("expected a positive call count for each entry")
     if args.batches < 2 or args.samples < 2:
         parser.error("use at least two batches and samples")
     if os.getenv("NCA_NATIVE") == "0":
@@ -174,7 +179,7 @@ def main() -> int:
         prepared = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
         run()
         first_peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-        samples = [measure(run, clock, args.batches, entries, args.calls_per_batch)
+        samples = [measure(run, clock, args.batches, entries, calls)
                    for _ in range(args.samples)]
         unit = 1 if sys.platform == "darwin" else 1024
         growth = (resource.getrusage(resource.RUSAGE_SELF).ru_maxrss - first_peak) * unit
@@ -187,6 +192,7 @@ def main() -> int:
         rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
         compliant = all(sample["outside_percent"] <= 1.0 for sample in samples)
         print(json.dumps(dict(provider=args.provider, kernel=args.kernel, entry=entries[0] if len(entries) == 1 else entries,
+                              calls_per_batch=dict(zip(entries, calls, strict=True)),
                               samples=samples, python_peak_bytes=peak,
                               process_peak_bytes=rss * unit,
                               first_batch_peak_increase_bytes=(first_peak - prepared) * unit,
