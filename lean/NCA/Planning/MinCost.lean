@@ -351,4 +351,21 @@ theorem Derivable.specialize {lib kept : List (Contract Ty)} (active : Nat → T
     obtain ⟨candidate, he, hs⟩ := maps n avail a e ha root
     exact .map candidate (body he) (source hs)
 
+omit [DecidableEq Ty] in
+/-- In a scope with no map candidates, discarding all instances that
+require arguments outside the candidate pool preserves derivability. -/
+theorem Derivable.finiteJoin {lib kept : List (Contract Ty)}
+    {avail pool : List Ty} {n : Nat} {t : Ty}
+    (noMaps : elemCandidates lib avail = [])
+    (givenIn : ∀ x ∈ avail, x ∈ pool)
+    (outputIn : ∀ c ∈ lib, c.output ∈ pool)
+    (keep : ∀ c ∈ lib, (∀ x ∈ c.inputs, x ∈ pool) → c ∈ kept)
+    (h : Derivable lib avail n t) : t ∈ pool ∧ Derivable kept avail n t := by
+  induction h with
+  | given ht => exact ⟨givenIn _ ht, .given ht⟩
+  | apply hc _ ih =>
+    exact ⟨outputIn _ hc, .apply (keep _ hc fun x hx => (ih x hx noMaps givenIn).1)
+      fun x hx => (ih x hx noMaps givenIn).2⟩
+  | map ha _ _ _ _ => simp [noMaps] at ha
+
 end NCA

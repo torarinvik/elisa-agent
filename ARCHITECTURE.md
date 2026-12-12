@@ -405,7 +405,15 @@ plans = planner.solve(array("q", [1, 8, 32]), fuel=12)
 
 Only the declared goals are queryable. A larger fuel requires a new
 catalog. `plan_min` and `plan_pareto` specialize automatically for one
-request. Libraries with free variables require pattern search. When
+request. [Specialize::join](src/nca/native/specialize.elisa.inc) handles
+free input variables in one scope with ground outputs, no callable slots
+and no sequence among givens or outputs. It visits distinct givens then
+outputs in declaration order. Each input extends the binding prefix.
+Backtracking restores the prefix length. The depth solver rejects
+unreachable combinations. If a type has multiple producers with different
+inputs, the first feasible producer may vary by depth. Unless the type is
+given or the first producer is nullary, this case uses reference search.
+Other free-variable cases also use reference search. When
 sequences occur, a generic sequence output or a bare variable output can
 introduce additional map sources. This combination also uses pattern search.
 
@@ -427,7 +435,9 @@ defaults to 64 MiB split equally between term storage (including scratch
 for the next term) and records. Exhaustion raises `MemoryError`. Allow
 separately for program storage, temporary allocations and the resulting
 ground graph. Theorems 2.4 and 2.14 cover uniqueness and abstract closure.
-Tests check the encoding, depth restriction and exact tree order.
+[Derivable.finiteJoin](lean/NCA/Planning/MinCost.lean) proves Theorem 2.15
+for the abstract ground library. Tests check the encoding, depth restriction
+and exact tree order.
 
 ### Cost and risk frontiers
 
@@ -483,6 +493,10 @@ The object uses O2 and position-independent code to match the extension
 defaults. For search, run
 `python benchmarks/episode_cpu.py planning:batched --kernel planning`.
 Use `planning:specialized` for nested output-determined types.
+Measure changing input scopes separately with
+`planning:binding_installation --kernel planning --entry join --calls-per-batch 2`.
+This includes Python graph construction and a buffer growth retry on every
+installation. It excludes solving and currently exceeds the CPU allowance.
 Use `planning:constrained` to require all three input positions and
 `planning:prices` for the same requests without decision storage.
 For risk-constrained selection run

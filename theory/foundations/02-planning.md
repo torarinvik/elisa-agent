@@ -456,4 +456,21 @@ when its producers are independent of context and depth. Sequence
 candidate preservation is a separate premise. The theorem concerns
 derivability and makes no assertion about tie order or numerical prices.
 
+## 2.15 Finite input candidates
+
+**Theorem 2.15.** In a fixed scope with no map candidates, let P contain
+the available types and the outputs of every ground rule in a library.
+Retain every rule whose inputs all belong to P. Every derivable target
+belongs to P and remains derivable at the same fuel.
+
+Induct on the derivation. A given belongs to P by hypothesis and remains
+available. For an application the induction hypotheses put every argument
+in P, so the rule is retained, and give all its argument derivations.
+Its output belongs to P by construction. A map would require a candidate.
+
+In particular, when declarations have ground outputs and all variables
+occur in ordinary inputs, matching input patterns against P suffices to
+enumerate all usable instances. Membership alone need not imply a plan.
+For example, a cycle may have no available starting point.
+
 [Theory index](../../THEORY.md)

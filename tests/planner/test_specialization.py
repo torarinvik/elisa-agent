@@ -1,4 +1,4 @@
-"""Native instantiation of output-determined declarations."""
+"""Native instantiation of generic declarations."""
 
 from array import array
 from dataclasses import dataclass
@@ -110,4 +110,51 @@ def test_native_prefix_program_validation() -> None:
         with pytest.raises(kernel.PlanningError) as failure:
             kernel.specialize([0, 1], program, ends, goals, 1,
                               array("q", [0]) * 16, array("q", [0]) * 16)
+        assert failure.value.code == 1
+
+
+def test_free_join_preserves_order_depth_and_required_positions() -> None:
+    rng = Random(524)
+    patterns = (("x[?a]", "y[?a]"), ("x[?a]", "x[?b]", "pair[?a,?b]"),
+                ("pair[?a,?a]",), ("?a", "y[?a]"), ("z[?a]",), ("?a",))
+    available = ("x[b]", "x[a]", "x[b]", "a")
+    for trial in range(36):
+        rules = [(("a",), "y[a]"), ((), "y[b]"), (("absent",), "x[c]"),
+                 ((), "pair[b,a]"), (("y[a]",), "pair[a,a]"),
+                 (rng.choice(patterns), "z[a]"), (rng.choice(patterns), "z[b]"),
+                 (patterns[trial % len(patterns)], "goal")]
+        rng.shuffle(rules)
+        modules: list[Module] = [
+            Declaration(Manifest(str(i), "1", Contract(args, target), rng.choice((0., 1.))))
+            for i, (args, target) in enumerate(rules)]
+        errors = {m.manifest.ref: rng.choice((0., .125, .25)) for m in modules}
+        required = (frozenset[int](), frozenset({2}), frozenset({0, 1}))[trial // 6 % 3]
+        planner = GroundPlanner(modules, available, goals=("goal",), specialization_fuel=4,
+                                required=required)
+        for fuel in (1, 2, 3, 4):
+            plans = planner.solve([2], fuel=fuel)
+            fronts = planner.frontiers([2], "goal", errors, fuel=fuel)
+            assert plans.result(0, "goal") == _reference_min(
+                modules, available, "goal", 2, fuel, required=required)
+            assert fronts.result(0) == _reference_pareto(
+                modules, available, "goal", 2, errors, fuel, required=required)
+
+
+def test_free_join_rejects_depth_dependent_order_and_exhaustion() -> None:
+    modules = [Declaration(Manifest(str(i), "1", Contract(args, output))) for i, (args, output)
+               in enumerate([(("x[?a]",), "goal"), (("b",), "x[a]"), ((), "x[b]"),
+                             ((), "x[a]"), ((), "b")])]
+    with pytest.raises(ValueError, match="single-scope"):
+        GroundPlanner(modules, (), goals=("goal",), specialization_fuel=4)
+    assert plan_min(modules[:1], ("x[a]",), "goal", 1, max_specialization_bytes=80)
+    with pytest.raises(MemoryError, match="max_specialization_bytes"):
+        plan_min(modules[:1], ("x[a]",), "goal", 1, max_specialization_bytes=79)
+    kernel = native.load("planning")
+    assert kernel is not None
+    for program, ends, available in [
+            ([-1], [1], []), ([0, -2], [2], []), ([0, 1], [2], []),
+            ([0], [1], [-1]), ([0], [1], [1]), ([0], [0, 1], [])]:
+        with pytest.raises(kernel.PlanningError) as failure:
+            kernel.join([0, 1], program, ends, available,
+                        array("q", [0]) * 16, array("q", [0]) * 16)
         assert failure.value.code == 1

@@ -1,4 +1,4 @@
-"""Installation boundary for output-determined native contract instances."""
+"""Installation boundary for native contract instances."""
 
 from __future__ import annotations
 
@@ -32,10 +32,21 @@ def _contains_sequence(term: Term) -> bool:
 
 def supported_instances(modules: Sequence[Module], available: Sequence[TypeId],
                         goals: Sequence[TypeId]) -> bool:
-    """Free bindings and discovery of polymorphic map sources need pattern search."""
+    """Check whether native enumeration preserves the reference binding order."""
     contracts = [m.manifest.contract for m in modules]
     if any(c.free for c in contracts):
-        return False
+        # With a single scope and no map sources, every argument is a given
+        # or a producer output. A later producer of the same type could become
+        # the first viable one at a different depth, changing tie order.
+        if any(c.polymorphic or c.slots for c in contracts):
+            return False
+        first: dict[TypeId, Contract] = {}
+        for contract in contracts:
+            prior = first.setdefault(contract.output, contract)
+            if (prior.inputs and prior.inputs != contract.inputs
+                    and contract.output not in available):
+                return False
+        return all(elem_type(t) is None for t in (*available, *first))
     if not any(c.polymorphic and (isinstance(parse_type(c.output), Var)
                                   or elem_type(c.output) is not None) for c in contracts):
         return True
@@ -69,14 +80,16 @@ class _Program:
         self.ends.append(len(self.tokens))
 
 
-def specialize(kernel: ModuleType, modules: Sequence[Module], goals: Sequence[TypeId],
+def specialize(kernel: ModuleType, modules: Sequence[Module],
+               available: Sequence[TypeId], goals: Sequence[TypeId],
                fuel: int, budget: int) -> list[Instance]:
-    """Resolve every reachable output once in Elisa, then unpack in registration order."""
+    """Enumerate ground instances in Elisa, then unpack in registration order."""
     if not goals or fuel < 0 or not 0 <= budget <= sys.maxsize:
         raise ValueError("specialization requires goals, nonnegative fuel and a valid budget")
     program = _Program()
     seeds = array("q")
-    targets = dict.fromkeys(goals)
+    join = any(m.manifest.contract.free for m in modules)
+    targets = dict.fromkeys(available if join else goals)
     for module in modules:
         contract = module.manifest.contract
         program.register(_types(contract))
@@ -84,7 +97,8 @@ def specialize(kernel: ModuleType, modules: Sequence[Module], goals: Sequence[Ty
             targets[contract.output] = None
     # Mapping a sequence introduces its element as the body goal. Ground
     # sequence producers above supply the possible source goals.
-    program.register((seq_type("?element"), "?element"))
+    if not join:
+        program.register((seq_type("?element"), "?element"))
     for target in targets:
         program.encode(seeds, parse_type(target), {})
     constructors = tuple(program.constructors)
@@ -95,8 +109,11 @@ def specialize(kernel: ModuleType, modules: Sequence[Module], goals: Sequence[Ty
         pool = array("q", [0]) * capacity
         records = array("q", [0]) * capacity
         try:
-            used = kernel.specialize(arities, program.tokens, program.ends, seeds, fuel,
-                                     pool, records)
+            if join:
+                used = kernel.join(arities, program.tokens, program.ends, seeds, pool, records)
+            else:
+                used = kernel.specialize(arities, program.tokens, program.ends, seeds, fuel,
+                                         pool, records)
         except kernel.PlanningError as error:
             if error.code != 4:
                 raise

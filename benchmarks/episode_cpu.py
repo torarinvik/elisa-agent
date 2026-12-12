@@ -3,7 +3,7 @@
 A provider named module:factory configures the session once. Its returned
 callable must do all recurring preparation, execution and result handling and
 return the number of steps processed. Each invocation must call the selected
-native entry point exactly once. This gate covers CPU-only workloads.
+native entry point the declared number of times (default one). This gate covers CPU-only workloads.
 """
 
 from __future__ import annotations
@@ -74,7 +74,8 @@ def build(directory: Path, kernel: str, entry: str) -> Path:
     return library
 
 
-def measure(run: Callable[[], int], clock: Any, batches: int) -> dict[str, int | float]:
+def measure(run: Callable[[], int], clock: Any, batches: int,
+            calls_per_batch: int = 1) -> dict[str, int | float]:
     before = clock.episode_elapsed()
     calls = clock.episode_calls()
     start = time.perf_counter_ns()
@@ -89,7 +90,7 @@ def measure(run: Callable[[], int], clock: Any, batches: int) -> dict[str, int |
     wall = time.perf_counter_ns() - start
     inside = clock.episode_elapsed() - before
     crossings = clock.episode_calls() - calls
-    if crossings != batches or not 0 < inside <= total:
+    if crossings != batches * calls_per_batch or not 0 < inside <= total:
         raise RuntimeError("missing or inconsistent native measurements")
     return dict(steps=steps, crossings=crossings, process_ns=total, native_ns=inside,
                 outside_percent=100 * (total - inside) / total,
@@ -100,13 +101,16 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("provider", help="installed module:factory")
     parser.add_argument("--kernel", choices=("episodes", "planning"), default="episodes")
-    parser.add_argument("--entry", choices=("solve", "pareto"), help="planning operation")
+    parser.add_argument("--entry", choices=("solve", "pareto", "join"), help="planning operation")
     parser.add_argument("--batches", type=int, default=32)
+    parser.add_argument("--calls-per-batch", type=int, default=1)
     parser.add_argument("--samples", type=int, default=5)
     args = parser.parse_args()
     if args.entry and args.kernel != "planning":
         parser.error("--entry requires the planning kernel")
     entry = (args.entry or "solve") if args.kernel == "planning" else "run"
+    if args.calls_per_batch < 1:
+        parser.error("expected a positive number of calls")
     if args.batches < 2 or args.samples < 2:
         parser.error("use at least two batches and samples")
     if os.getenv("NCA_NATIVE") == "0":
@@ -123,7 +127,8 @@ def main() -> int:
         module, factory = args.provider.split(":", 1)
         run = getattr(importlib.import_module(module), factory)()
         run()
-        samples = [measure(run, clock, args.batches) for _ in range(args.samples)]
+        samples = [measure(run, clock, args.batches, args.calls_per_batch)
+                   for _ in range(args.samples)]
         # Trace Python allocations separately to avoid biasing the CPU samples.
         tracemalloc.start()
         run()

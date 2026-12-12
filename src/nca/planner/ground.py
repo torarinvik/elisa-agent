@@ -34,7 +34,7 @@ def _nonnegative(value: float) -> bool:
 
 def supported(modules: Sequence[Module], expected: bool, available: Sequence[TypeId],
               goals: Sequence[TypeId]) -> bool:
-    """Require output-determined instances and complete, nonnegative prices."""
+    """Require native specialization and complete, nonnegative prices."""
     for module in modules:
         m = module.manifest
         calls = m.expected_calls if expected and m.expected_calls is not None else m.calls
@@ -75,7 +75,8 @@ class GroundPlanner:
                  specialization_fuel: int | None = None,
                  max_specialization_bytes: int = DEFAULT_SPECIALIZATION_BYTES) -> None:
         if not supported(modules, expected, available, goals):
-            raise ValueError("expected ground or output-determined contracts with complete nonnegative costs")
+            raise ValueError("expected ground, output-determined or finite single-scope contracts "
+                             "with complete nonnegative costs")
         kernel = native.load("planning")
         if kernel is None:
             raise RuntimeError("ground planning requires the native planning extension")
@@ -88,11 +89,11 @@ class GroundPlanner:
         self._depth_limit: int | None = None
         if any(m.manifest.contract.variables for m in modules):
             if specialization_fuel is None or not goals:
-                raise ValueError("provide goals and specialization_fuel for generic contracts")
+                raise ValueError("provide ground goals and specialization_fuel for generic contracts")
             if any(type_variables(parse_type(t)) for t in (*root, *goals)):
                 raise ValueError("expected ground goals and inputs")
             self._depth_limit = specialization_fuel
-            instances = specialize(kernel, modules, goals, specialization_fuel,
+            instances = specialize(kernel, modules, root, goals, specialization_fuel,
                                    max_specialization_bytes)
         else:
             instances = [Instance(m, m.manifest.contract) for m in modules]

@@ -132,3 +132,30 @@ def pareto() -> Callable[[], int]:
         return len(lengths)
 
     return run
+
+
+def binding_installation() -> Callable[[], int]:
+    """Measure installation when the available scope changes between requests."""
+    from itertools import cycle
+
+    modules: list[Module] = [
+        Declaration(Manifest(str(i), "1", Contract(("x[?a]", "y[?a]"), f"z[t{i}]")))
+        for i in range(8)]
+    modules.append(Declaration(Manifest("finish", "1", Contract(("z[?b]",), "goal"))))
+    scopes = [tuple(f"{name}[t{i}]" for name in ("x", "y") for i in range(8) if i != skip)
+              for skip in range(8)]
+    requests = cycle(scopes)
+
+    def install(available: tuple[str, ...]) -> GroundPlanner:
+        return GroundPlanner(modules, available, goals=("goal",), specialization_fuel=3)
+
+    for scope in scopes:
+        result = install(scope).solve([1], fuel=3).result(0, "goal")
+        if result is None or result != _reference_min(modules, scope, "goal", 1, 3):
+            raise RuntimeError("incorrect free binding")
+
+    def run() -> int:
+        install(next(requests))
+        return 1
+
+    return run

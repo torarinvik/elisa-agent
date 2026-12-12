@@ -23,10 +23,16 @@ module Specialize:
                     pending += arities[token]
                     raise PlanningError.InvalidGraph if pending > tokens.len.i64() - position
 
+        def width_after(pattern: view[i64], bound: i64) -> i64 error[PlanningError] can[Abort.Panic]:
+            for token in pattern |count: mutable i64 = bound| -> count:
+                if token < 0:
+                    raise PlanningError.InvalidGraph if -1 - token > count
+                    count += 1 if -1 - token == count
+
         # The first occurrence binds a whole ground subtree. Later occurrences
         # must match it exactly, including the constructor arities.
-        def matches(pattern: view[i64], pool: view[i64], offset: i64, arities: view[i64], bindings: mutable view[i64]) -> bool error[PlanningError] can[Abort.Panic]:
-            for token in pattern |position: mutable i64 = offset + 1, count: mutable i64 = 0, bindings| -> position == pool[offset]:
+        def matches(pattern: view[i64], pool: view[i64], offset: i64, bound: i64, arities: view[i64], bindings: mutable view[i64]) -> bool error[PlanningError] can[Abort.Panic]:
+            for token in pattern |position: mutable i64 = offset + 1, count: mutable i64 = bound, bindings| -> position == pool[offset]:
                 return false if position >= pool[offset]
                 if token >= 0:
                     return false if token != pool[position]
@@ -65,6 +71,23 @@ module Specialize:
                 break if equal(pool[offset + 1:pool[offset]], pool[used + 1:stop])
                 offset <- pool[offset]
 
+        def seed(goals: view[i64], arities: view[i64], pool: mutable view[i64]) -> i64 error[PlanningError] can[Abort.Panic]:
+            for token in goals:
+                raise PlanningError.InvalidGraph if token < 0
+            while cursor.usize() < goals.len |pool, cursor: mutable i64 = 0, used: mutable i64 = 0| -> used:
+                stop: i64 = try end_of(goals, arities, cursor)
+                used <- |pool|
+                    offset: i64 = try intern(goals[cursor:stop], goals[0:0], pool, used)
+                    pool[offset] if offset == used else used
+                cursor <- stop
+
+        def ground_output(program: view[i64], arities: view[i64], start: i64, stop: i64, pool: mutable view[i64], used: i64) -> i64 error[PlanningError] can[Abort.Panic]:
+            output: i64 = try end_of(program, arities, start)
+            raise PlanningError.InvalidGraph if output > stop
+            for token in program[start:output]:
+                raise PlanningError.InvalidGraph if token < 0
+            intern(program[start:output], program[0:0], pool, used)
+
     public:
         # Each rule is an output pattern followed by its dependencies.
         # Records contain rule, target, two offsets per binding, then one
@@ -78,11 +101,7 @@ module Specialize:
                         output: i64 = try end_of(program, arities, start)
                         raise PlanningError.InvalidGraph if output > stop
                         _ = |widths|
-                            width: i64 =
-                                for token in program[start:output] |count: mutable i64 = 0| -> count:
-                                    if token < 0:
-                                        raise PlanningError.InvalidGraph if -1 - token > count
-                                        count += 1 if -1 - token == count
+                            width: i64 = try width_after(program[start:output], 0)
                             for token in program[output:stop]:
                                 raise PlanningError.InvalidGraph if token < 0 and -1 - token >= width
                             while cursor < stop |cursor: mutable i64 = output|:
@@ -91,22 +110,14 @@ module Specialize:
                             widths.push(2 * width)
                         outputs.push(output)
                     start <- stop
-            for token in goals:
-                raise PlanningError.InvalidGraph if token < 0
-            initial: i64 =
-                while cursor.usize() < goals.len |pool, cursor: mutable i64 = 0, used: mutable i64 = 0| -> used:
-                    stop: i64 = try end_of(goals, arities, cursor)
-                    used <- |pool|
-                        offset: i64 = try intern(goals[cursor:stop], goals[0:0], pool, used)
-                        pool[offset] if offset == used else used
-                    cursor <- stop
+            initial: i64 = try seed(goals, arities, pool)
             bindings: mutable darray[i64] = [0 for _ in 0..<(2 * program.len)]
             for _ in 0..<fuel |pool, records, bindings, head: mutable i64 = 0, used: mutable i64 = initial, written: mutable i64 = 0| -> Specialization{terms: used, records: written}:
                 break if head == used
                 boundary: i64 = used
                 while head < boundary |head, used, pool, records, bindings, written|:
                     for rule in 0..<ends.len |used, pool, records, bindings, written|:
-                        continue if not (try matches(program[(ends[rule - 1] if rule > 0 else 0):outputs[rule]], pool, head, arities, bindings[0:bindings.count]))
+                        continue if not (try matches(program[(ends[rule - 1] if rule > 0 else 0):outputs[rule]], pool, head, 0, arities, bindings[0:bindings.count]))
                         raise PlanningError.ResourceLimit if records.len.i64() - written < 2 + widths[rule]
                         records[written] <- rule.i64()
                         records[written + 1] <- head
@@ -124,3 +135,53 @@ module Specialize:
                             written += 1
                             cursor <- stop
                     head <- pool[head]
+
+        # Single scope with ground outputs. Every input must be a given
+        # or a registered output. Search their ordered union left to right.
+        # Earlier bindings occupy a prefix, so resuming a frame implicitly
+        # discards just the bindings introduced below that frame.
+        def join(arities: view[i64], program: view[i64], ends: view[i64], available: view[i64], pool: mutable view[i64], records: mutable view[i64]) -> Specialization error[PlanningError] can[Memory.Allocate, Abort.Panic]:
+            raise PlanningError.InvalidGraph if (ends[ends.len - 1] if ends.len > 0 else 0) != program.len.i64()
+            used, targets =
+                for stop in ends |start: mutable i64 = 0, used: mutable i64 = try seed(available, arities, pool), pool, targets: mutable darray[i64] = []| -> (used, targets):
+                    raise PlanningError.InvalidGraph if stop <= start or stop.usize() > program.len
+                    used <- |pool, targets|
+                        offset: i64 = try ground_output(program, arities, start, stop, pool, used)
+                        targets.push(offset)
+                        pool[offset] if offset == used else used
+                    start <- stop
+            bindings: mutable darray[i64] = [0 for _ in 0..<(2 * program.len)]
+            for rule in 0..<ends.len |records, bindings, written: mutable i64 = 0| -> Specialization{terms: used, records: written}:
+                stops, widths =
+                    while true |cursor: mutable i64 = try end_of(program, arities, (ends[rule - 1] if rule > 0 else 0)), count: mutable i64 = 0, stops: mutable darray[i64] = [], widths: mutable darray[i64] = []| -> (stops, widths):
+                        stops.push(cursor)
+                        widths.push(2 * count)
+                        break if cursor == ends[rule]
+                        cursor <- |count|
+                            stop: i64 = try end_of(program, arities, cursor)
+                            raise PlanningError.InvalidGraph if stop > ends[rule]
+                            count <- try width_after(program[cursor:stop], count)
+                            stop
+                size: i64 = stops.count.i64() - 1
+                choices: mutable darray[i64] = [0 for _ in 0..<size]
+                while depth >= 0 |depth: mutable i64 = 0, choices, records, written, bindings|:
+                    if depth == size:
+                        raise PlanningError.ResourceLimit if records.len.i64() - written < 2 + widths[size] + size
+                        records[written] <- rule.i64()
+                        records[written + 1] <- targets[rule]
+                        written += 2
+                        for value in bindings[0:widths[size]] |records, written|:
+                            records[written] <- value
+                            written += 1
+                        for value in choices |records, written|:
+                            records[written] <- value
+                            written += 1
+                        depth <- depth - 1
+                    elif choices[depth] == used:
+                        choices[depth] <- 0
+                        depth <- depth - 1
+                    elif (try matches(program[stops[depth]:stops[depth + 1]], pool, choices[depth], widths[depth], arities, bindings[0:bindings.count])):
+                        depth += 1
+                        continue
+                    if depth >= 0:
+                        choices[depth] <- pool[choices[depth]]

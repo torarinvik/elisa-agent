@@ -1,6 +1,25 @@
 include "../../src/nca/native/pareto.elisa.inc"
 include "../../src/nca/native/specialize.elisa.inc"
 
+# Only the second candidate has a matching partner.
+def joined() -> i32 can[Memory.Allocate, Abort.Panic]:
+    arities: i64[5] = [0, 0, 1, 1, 0]
+    program: i64[5] = [4, 2, -1, 3, -1]
+    ends: i64[1] = [5]
+    available: i64[6] = [2, 0, 2, 1, 3, 1]
+    pool: mutable i64[11] = []
+    records: mutable i64[6] = []
+    catch Specialize::join(arities[0:5], program[0:5], ends[0:1], available[0:6], pool[0:11], records[0:6]):
+        used:
+            if used.terms != 11 or used.records != 6:
+                14
+            elif records[1] != 9 or records[2] != 5 or records[3] != 6 or records[4] != 3 or records[5] != 6:
+                15
+            else:
+                0
+        error failure:
+            16
+
 # A repeated variable matches the two equal subtrees of the first goal.
 # Its substituted input then matches the second production.
 def specialization() -> i32 can[Memory.Allocate, Abort.Panic]:
@@ -109,7 +128,9 @@ def main() -> i32 can[Memory.Allocate, Abort.Panic]:
     elif choices[5] != 2 or choices[8] != 1 or choices[17] != 2:
         3
     else:
-        risk: i32 =
-            status: i32 = constrained()
-            tradeoffs() if status == 0 else status
-        specialization() if risk == 0 else risk
+        result: i32 =
+            risk: i32 =
+                status: i32 = constrained()
+                tradeoffs() if status == 0 else status
+            specialization() if risk == 0 else risk
+        joined() if result == 0 else result

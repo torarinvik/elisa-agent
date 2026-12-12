@@ -17,9 +17,13 @@ def pareto(given: view[u8], outputs: view[i64], splits: view[i64], ends: view[i6
 def specialize(arities: view[i64], program: view[i64], ends: view[i64], goals: view[i64], fuel: i64, pool: mutable view[i64], records: mutable view[i64]) -> Specialization error[PlanningError] can[Memory.Allocate, Abort.Panic]:
     Specialize::expand(arities, program, ends, goals, fuel, pool, records)
 
+def join(arities: view[i64], program: view[i64], ends: view[i64], available: view[i64], pool: mutable view[i64], records: mutable view[i64]) -> Specialization error[PlanningError] can[Memory.Allocate, Abort.Panic]:
+    Specialize::join(arities, program, ends, available, pool, records)
+
 export pymodule planning:
     fn solve
     fn size
     fn expand
     fn pareto
     fn specialize
+    fn join
