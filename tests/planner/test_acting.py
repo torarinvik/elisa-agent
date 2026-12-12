@@ -1,10 +1,12 @@
 """Acting on what is believed (THEORY §89): looking, branching plans, forecasts, waypoints and depth."""
+from array import array
 import itertools
 import math
 from random import Random
 
 import pytest
 
+from nca import native
 from nca.evidence.explanations import OPEN
 from nca.planner.branching import Branching, narrowed, outcomes, rollout
 from nca.planner.dynamics import plan_actions
@@ -13,6 +15,50 @@ from nca.planner.horizon import Horizon, hindsight
 from nca.planner.looking import Look, acting, after, best, look_worth, where_to_look
 from nca.planner.waypoints import Waypoints, plan_through
 from nca.runtime import BudgetExceeded
+
+
+@pytest.mark.parametrize("share", [0.0, 0.04])
+def test_native_forecast_episode_matches_interactive_scoring(share: float) -> None:
+    if native.load("forecasting") is None:
+        pytest.skip("requires the native forecasting extension")
+    source = Foretelling({
+        "fixed": lambda _: {0: .75, 1: .25},
+        "act": lambda action: {0: .9, 1: .1} if action == "left" else {0: .1, 1: .9},
+        "certain": lambda _: {1: 1.},
+    }, open=math.log(.5), share=share, least=1e-12)
+    source.foretell("left")
+    source.seen(0)
+    batch = source.prepare(("left", "right"), (0, 1))
+    for episode in (
+        [("left", 0), ("right", 1), ("left", None), ("right", 0)] * 50,
+        [("right", 1), ("left", 1), ("left", None)] * 50,
+    ):
+        actual = batch.score(episode)
+        surprises = []
+        for action, outcome in episode:
+            source.foretell(action)
+            surprises.append(source.seen(outcome))
+        assert actual == pytest.approx(math.fsum(surprises), rel=1e-12)
+        assert batch.weights() == pytest.approx(source.weights(), rel=1e-12)
+    before = batch.weights()
+    with pytest.raises(ValueError, match="invalid installed forecast or episode"):
+        batch.score_encoded(array("q", [0, 0, 1, 2]))
+    assert batch.weights() == before
+
+
+def test_native_forecast_snapshot_and_impossible_observation() -> None:
+    if native.load("forecasting") is None:
+        pytest.skip("requires the native forecasting extension")
+    mutable = {0: 1., 1: 0.}
+    source = Foretelling({"model": lambda _: mutable}, open=-math.inf)
+    batch = source.prepare((0,), (0, 1))
+    mutable[0], mutable[1] = 0., 1.
+    assert batch.score([(0, 0)]) == pytest.approx(-math.log(.9))
+    assert batch.weights() == {OPEN: 0., "model": 1.}
+    open_only = Foretelling({}, open=-math.inf).prepare((0,), (0, 1))
+    with pytest.raises(ValueError, match="no explanation"):
+        open_only.score([(0, None), (0, 1)])
+    assert open_only.weights() == {OPEN: 1.}
 
 VALUES = {"left": [1.0, 1.0, 0.0, 0.0], "right": [0.0, 0.0, 1.0, 1.0]}
 WHICH_SIDE = Look("side", [[1.0, 0.0], [1.0, 0.0], [0.0, 1.0], [0.0, 1.0]], price=0.1)

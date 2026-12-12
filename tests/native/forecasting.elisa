@@ -1,0 +1,19 @@
+include "../../src/nca/native/forecasting.elisa.inc"
+
+extern fabs(x: f64) -> f64
+
+# Two observed outcomes with a missing outcome between them. The joint
+# predictive chance is 0.2 * 0.5^2 + 0.8 * 0.75^2 = 0.5.
+def main() -> i32 can[Memory.Allocate, Abort.Panic]:
+    probabilities: f64[2] = [0.75, 0.25]
+    rows: i64[6] = [0, 0, 0, -1, 0, 0]
+    weights: mutable f64[2] = [log(0.2), log(0.8)]
+    catch Forecasting::seal(probabilities[0:2], 0.000001):
+        scores:
+            catch Forecasting::score(1, 2, scores[0:scores.count], rows[0:6], log(0.5), 0.0, weights[0:2]):
+                surprise:
+                    0 if fabs(surprise + log(0.5)) < 1e-15 and fabs(exp(weights[1]) - 0.9) < 1e-15 else 1
+                error failure:
+                    2
+        error failure:
+            3

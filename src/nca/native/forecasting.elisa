@@ -1,0 +1,11 @@
+include "./forecasting.elisa.inc"
+
+def score(actions: i64, outcomes: i64, scores: view[f64], rows: view[i64], broad: f64, share: f64, weights: mutable view[f64]) -> f64 error[ForecastError] can[Abort.Panic, Memory.Allocate]:
+    Forecasting::score(actions, outcomes, scores, rows, broad, share, weights)
+
+def seal(probabilities: view[f64], least: f64) -> darray[f64] error[ForecastError] can[Abort.Panic, Memory.Allocate]:
+    Forecasting::seal(probabilities, least)
+
+export pymodule forecasting:
+    fn score
+    fn seal

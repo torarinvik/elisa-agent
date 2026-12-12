@@ -11,10 +11,12 @@ outcomes are the caller's.
 from __future__ import annotations
 
 import math
-from collections.abc import Callable, Hashable, Mapping
+from array import array
+from collections.abc import Callable, Hashable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from types import MappingProxyType
 
+from nca import native
 from nca.evidence.explanations import OPEN, Explanations
 
 Model = Callable[[object], Mapping[Hashable, float]]
@@ -59,9 +61,16 @@ class Foretelling:
     def __init__(self, models: Mapping[Hashable, Model], *, open: float, least: float = 1e-6,
                  share: float = 0.0) -> None:
         self._sealed = {name: _Sealed(model, least) for name, model in models.items()}
+        self._least = least
         self.beliefs = Explanations(self._sealed, open=open, share=share)
         self.record: list[Forecast] = []
         self._waiting = False
+
+    def prepare(self, actions: Sequence[Hashable], outcomes: Sequence[Hashable]) -> ForecastBatch:
+        """Snapshot stationary forecasts and current beliefs for long episodes."""
+        if self._waiting:
+            raise ValueError("score the outstanding forecast before preparing a batch")
+        return ForecastBatch(self, actions, outcomes)
 
     def foretell(self, action: object) -> dict[Hashable, Mapping[Hashable, float]]:
         """Each model's chances for what ``action`` will bring, sealed until ``seen``."""
@@ -77,7 +86,7 @@ class Foretelling:
             raise ValueError("an outcome can be scored only against a forecast made before it")
         surprise = self.beliefs.observe(outcome)
         for name, sealed in self._sealed.items():
-            if name in self.beliefs.weights() and sealed.pending is not None:
+            if name in self.beliefs.named and sealed.pending is not None:
                 self.record.append(Forecast(name, sealed.action, sealed.pending, outcome, sealed.correct(outcome)))
             sealed.pending = None
         self._waiting = False
@@ -92,3 +101,65 @@ class Foretelling:
     def unforeseen(self, level: float) -> bool:
         """Whether "none of these" weighs more than ``level``: no model foretells well, so plan again."""
         return self.beliefs.weight(OPEN) > level
+
+
+class ForecastBatch:
+    """An independent, stationary forecast model and streaming belief state."""
+
+    def __init__(self, source: Foretelling, actions: Sequence[Hashable], outcomes: Sequence[Hashable]) -> None:
+        kernel = native.load("forecasting")
+        if kernel is None:
+            raise RuntimeError("batch forecasting requires the native forecasting extension")
+        self._kernel = kernel
+        self._actions = {action: index for index, action in enumerate(actions)}
+        self._outcomes = {outcome: index for index, outcome in enumerate(outcomes)}
+        if (not actions or not outcomes or None in self._outcomes
+                or len(self._actions) != len(actions) or len(self._outcomes) != len(outcomes)):
+            raise ValueError("actions and outcomes need distinct labels, with None reserved for missing evidence")
+        names = tuple(source.beliefs.named)
+        if OPEN in names or any(source.beliefs.named[name] is not source._sealed.get(name) for name in names):
+            raise ValueError("batch forecasting requires stationary forecast models")
+        broad = source.beliefs.open
+        if callable(broad):
+            raise ValueError("batch forecasting requires a constant open log likelihood")
+        self._broad, self._share = broad, source.beliefs.share
+        self._names = (OPEN, *names)
+        self._log = array("d", (source.beliefs._log[name] for name in self._names))
+        probabilities = array("d")
+        for action in actions:
+            for name in names:
+                chances = source._sealed[name].model(action)
+                if not chances.keys() <= self._outcomes.keys():
+                    raise ValueError("forecast has an outcome outside the declared domain")
+                probabilities.extend(chances.get(outcome, 0.) for outcome in outcomes)
+        try:
+            self._table = array("d", kernel.seal(probabilities, source._least))
+        except kernel.ForecastError as error:
+            raise ValueError("forecast probabilities must be in [0, 1] and the floor in (0, 1]") from error
+
+    def score(self, episode: Iterable[tuple[Hashable, Hashable | None]]) -> float:
+        """Assimilate action/outcome pairs in order and return their total surprise."""
+        rows = array("q")
+        for action, outcome in episode:
+            try:
+                rows.append(self._actions[action])
+                rows.append(-1 if outcome is None else self._outcomes[outcome])
+            except KeyError as error:
+                raise ValueError("forecast episode contains an undeclared action or outcome") from error
+        return self.score_encoded(rows)
+
+    def score_encoded(self, rows: Sequence[int]) -> float:
+        """Score a flat buffer of action/outcome codes, with -1 for a missing outcome."""
+        try:
+            surprise: float = self._kernel.score(
+                len(self._actions), len(self._outcomes), self._table, rows,
+                self._broad, self._share, self._log)
+        except self._kernel.ForecastError as error:
+            if error.code == 3:
+                raise ValueError("no explanation, not even the open one, allows this observation") from error
+            raise ValueError(f"invalid installed forecast or episode: {error}") from error
+        return surprise
+
+    def weights(self) -> dict[Hashable, float]:
+        """Current weights, including the open explanation."""
+        return {name: math.exp(weight) for name, weight in zip(self._names, self._log, strict=True)}
