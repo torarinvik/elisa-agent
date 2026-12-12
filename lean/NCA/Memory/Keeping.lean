@@ -189,4 +189,31 @@ theorem wait_ticket_mass (wait total : Nat) :
   have positive : 0 < ((max 1 wait : Nat) : ℚ) := by positivity
   rw [div_mul_div_comm, mul_comm (total : ℚ), mul_div_mul_left _ _ positive.ne']
 
+/-- Discounted miss counts in clock order, one pair per completed step (§85.5). -/
+def shadowTotals (fade : ℚ) (steps : List (Nat × Nat)) : ℚ × ℚ :=
+  steps.foldl (fun totals missed =>
+    (fade * totals.1 + missed.1, fade * totals.2 + missed.2)) (0, 0)
+
+/-- No access in the current step or any later step can affect this decision. -/
+def useCandidate (fade : ℚ) (clock : Nat) (steps : List (Nat × Nat)) : Prop :=
+  let totals := shadowTotals fade (steps.take clock)
+  totals.1 < totals.2
+
+theorem guard_causal (fade : ℚ) (past future other : List (Nat × Nat)) :
+    useCandidate fade past.length (past ++ future) ↔
+    useCandidate fade past.length (past ++ other) := by
+  simp [useCandidate]
+
+/-- Collapsing an arbitrary gap of idle steps preserves both shadow totals. -/
+theorem shadow_idle (fade : ℚ) (past : List (Nat × Nat)) (gap : Nat) :
+    shadowTotals fade (past ++ List.replicate gap (0, 0)) =
+      (fade ^ gap * (shadowTotals fade past).1, fade ^ gap * (shadowTotals fade past).2) := by
+  induction gap with
+  | zero => simp
+  | succ gap ih =>
+    rw [List.replicate_succ', ← List.append_assoc]
+    unfold shadowTotals at *
+    rw [List.foldl_append, ih]
+    simp [pow_succ, mul_assoc, mul_left_comm]
+
 end NCA

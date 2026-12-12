@@ -51,7 +51,21 @@ def check_policy() -> bool can[Memory.Allocate, Abort.Panic]:
         error failure:
             false
 
+def check_guard() -> bool can[Memory.Allocate, Abort.Panic]:
+    sizes: i64[3] = [1, 1, 1]
+    steps: i64[7] = [0, 0, 1, 1, 2, 2, 4]
+    tokens: i64[7] = [0, 1, 0, 1, 0, 0, 2]
+    flags: mutable u8[7] = [1, 1, 0, 1, 0, 0, 1]
+    # The candidate keeps page zero. Its step-one advantage is visible
+    # only on step two. An empty step resets a unit window to a tie.
+    catch Hindsight::guard(sizes[0:3], steps[0:7], tokens[0:7], 1, 1, 1, flags[0:7]):
+        _:
+            flags[0] == 0 and flags[1] == 0 and flags[2] == 0 and flags[3] == 0 and flags[4] == 1 and flags[5] == 1 and flags[6] == 0
+        error failure:
+            false
+
 def main() -> i32 can[Memory.Allocate, Abort.Panic]:
+    return 6 if not check_guard()
     return 5 if not check_policy()
     return 3 if not check_lessons()
     return 4 if not check_entry_limit()

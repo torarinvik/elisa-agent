@@ -177,9 +177,13 @@ extend Hindsight:
             try Residency::validate_sizes(sizes)
             try validate(written, steps, trace, 9223372036854775807)
 
+        def candidate_capacity(total: i64, entries: i64) -> i64:
+            requires total >= 0 and entries >= 0
+            total if total <= entries else entries + 1
+
         def start(total: i64, entries: i64) -> Cache can[Memory.Allocate, Abort.Panic]:
             requires total >= 0 and entries >= 0
-            capacity: i64 = total if total <= entries else entries + 1
+            capacity: i64 = candidate_capacity(total, entries)
             Cache{pages: [Page{history: empty(), latest: -1, held: false} for _ in 0..<total], slots: [0 for _ in 0..<capacity], count: 0, bytes: 0, misses: 0}
 
         # Use the same validated trace and sizes throughout a run. The
@@ -218,3 +222,37 @@ extend Hindsight:
                 cache.count -= 1
                 cache.slots[victim] <- cache.slots[cache.count]
                 scores[victim] <- scores[cache.count]
+
+extend Hindsight:
+    private:
+        # Skip clock gaps in logarithmic time, including a unit window.
+        def decay(fade: f64, steps: i64) -> f64:
+            requires steps >= 0
+            while remaining > 0 |remaining: mutable i64 = steps, factor: mutable f64 = fade, result: mutable f64 = 1.0| -> result:
+                if remaining % 2 == 1:
+                    result *= factor
+                factor *= factor
+                remaining <- remaining / 2
+
+    public:
+        # On a validated trace, replace the candidate's per-touch miss flags
+        # with policy choices. One means use the candidate, zero means recency.
+        # Only completed steps influence the decision for a new step.
+        def guard(sizes: view[i64], steps: view[i64], trace: view[i64], budget: i64, entries: i64, window: i64, flags: mutable view[u8]) -> void error[ResidencyError] can[Memory.Allocate, Abort.Panic]:
+            requires trace.len == steps.len and flags.len == trace.len and entries >= 0 and budget >= 0
+            raise ResidencyError.InvalidBudget if window < 1
+            fade: f64 = 1.0 - 1.0 / window.f64()
+            for index, token in trace.enumerate() |cache: mutable Cache = start(sizes.len.i64(), entries), scores: mutable darray[f32] = [0.0 for _ in 0..<candidate_capacity(sizes.len.i64(), entries)], candidate: mutable f64 = 0.0, recent: mutable f64 = 0.0, pending: mutable i64 = 0, previous: mutable i64 = 0, flags|:
+                if index > 0 and steps[index] > steps[index - 1]:
+                    recent <- |candidate|
+                        skipped: f64 = decay(fade, steps[index] - steps[index - 1] - 1)
+                        candidate <- (fade * candidate + pending.f64()) * skipped
+                        (fade * recent + (cache.misses - previous).f64()) * skipped
+                    previous <- cache.misses
+                    pending <- 0
+                pending += flags[index].i64()
+                flags[index] <- 1 if candidate < recent else 0
+                cache <- touch(cache, sizes, token, steps[index], index.i64())
+                if cache.bytes > budget or cache.count > entries:
+                    # Equal scores leave the exact last-touch ordinal as the tie break.
+                    cache <- try trim(cache, sizes, scores[0:cache.count], budget, entries)

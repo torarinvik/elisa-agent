@@ -99,13 +99,22 @@ What is fetched ahead is resident like any other entry and is moved out by the s
 
 ## 85.5 A rule followed only while it does better
 
-A fitted rule may meet reading unlike any it was fitted to. For it and for the fixed rule, keep the names of
-the entries each would hold resident were it alone, with as many entries as the memory holds. A read outside a
-rule's names counts as a miss. This exactly simulates each rule only when the shadow sees the same ordered
-admissions, reads and removals, reproduces the same tie breaks and uses the same capacity constraint.
-Sampling the resident count at eviction time gives a proxy when page sizes vary, reads are grouped,
-or extra headroom changes how many entries are removed. Let the counts fade and follow the fitted rule
-only while its count is lower. This is the comparison with the rule replaced, made all the time and without payment.
+Compare a candidate and a fixed rule on two independent resident sets, called shadows.
+Hold page sizes and histories in each shadow. Apply each read in order, counting a miss
+before admission if a fetch is needed. A write costs no fetch. Use the same trimming
+boundaries, capacity constraints, expiration and tie breaks as the corresponding rule
+running alone. Under these conditions, for deterministic predictions based on the same
+history, equality of states follows by induction over touches. This comparison assumes
+the same external inputs. For example, prefetches triggered by the live policy may
+differ from the prefetches either rule would have triggered on its own.
+
+Let $m_t^r$ count the misses of rule $r$ on step $t$, $w$ be a positive integer window
+and $f=1-1/w$. Start with $D_0^r=0$ and set
+$D_{t+1}^r=fD_t^r+m_t^r$. At every decision on step $t$, use the candidate only if
+$D_t^{\mathrm{candidate}}<D_t^{\mathrm{fixed}}$. All decisions within a step therefore
+use the same comparison, independent of the current and later reads. Across $g$ idle
+steps the counts are multiplied by $f^g$, including the case $w=1$ where a single
+idle step restores a tie.
 
 What the memory itself misses is not the lesser of the two counts: after a change of rule the resident entries
 are those the other rule chose, and it takes about one filling of the memory for that to pass.

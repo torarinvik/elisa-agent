@@ -1155,6 +1155,16 @@ catalog and entry limit throughout. Histories occupy one record per page.
 Resident slots allow one pending admission above the entry limit, capped
 by catalog size. This simulation leaves storage and payloads untouched.
 
+`Hindsight::guard` consumes the candidate's miss flags for a validated
+trace. It replays recency independently and overwrites each flag with
+the choice based on earlier completed steps. Replay those choices on a
+third cold cache, retaining its contents across switches. The packed
+model assumes durable point reads, fixed sizes, full catalog history
+and no prefetch. The interactive `Guarded` also handles pending writes,
+grouped trims, spare capacity, history limits and expiry. Both shadows
+observe the live prefetches. A rule that mutates state during prediction
+can diverge from its isolated run.
+
 `page_journal:encoded --kernel page_journal --entry write_encoded`
 advances three durable channels with a fixed retention window in batches of
 256 clock steps. `page_journal:labeled --kernel page_journal --entry write`
@@ -1996,6 +2006,7 @@ with the commands above.
 | §85.2 lesson extraction | `NCA.waitRows_open`, `NCA.waitRows_bound`, `NCA.censored_wait_bound` (`Memory/Keeping.lean`) | Lean bounds the abstract per-page row count and censored wait. Differential and standalone residency tests check the concrete history, ordering and buffer writes. |
 | §85.2 wait sampling | `NCA.wait_ticket_count`, `NCA.wait_ticket_elapsed`, `NCA.wait_ticket_mass` (`Memory/Keeping.lean`) | Under uniform draws the flattened and two-stage samplers give the same probability to each position. The proofs do not establish generator quality. The independent policy package checks sampled training updates against expanded intervals. |
 | §85.2 point-read residency | `NCA.bounded_resident_iff`, `NCA.bounded_resident_entries`, `NCA.bounded_resident_bytes`, `NCA.bounded_resident_oversized` (`Memory/Keeping.lean`) | Lean bounds the abstract recency prefix. The native journal's directory and snapshot behavior are checked by the reference LRU and standalone tests. |
+| §85.5 policy comparison | `NCA.guard_causal`, `NCA.shadow_idle` (`Memory/Keeping.lean`) | The rational recurrence depends only on completed steps and admits a closed form across idle gaps. Independent stores check the interactive shadows. `tests/native/residency.elisa` checks the switch timing and unit window. |
 | §85 what to keep resident | `NCA.first_miss_without`, `NCA.later_used_misses_later` (`Memory/Keeping.lean`) | `memory/keeping.py`; `tests/memory/test_keeping.py` checks that no rule changes a read, that the fixed rule is least recently used, that a guarded rule is followed only where it misses less, groups, and the lessons of a log. Fitted rules live in packages. |
 | §86 when to change and when to add | `NCA.permission_le_need`, `NCA.need_after`, `NCA.need_passes`, `NCA.permission_stays_below` (`Reliability/Need.lean`) | `retention/plasticity.py`, `retention/reasons.py`; `tests/retention/test_plasticity.py`, `tests/retention/test_reasons.py` and `test_an_expert_installed_is_given_its_place`. Making an expert, judging what is familiar and trying other experts are the host's. |
 | §87 what to explore and practise | `NCA.shown_never_lowers`, `NCA.given_up_bounded`, `NCA.allowance_recovers`, `NCA.returns_few`, `NCA.refuted_stays`, `NCA.out_of_turn_costs` (`Reliability/Exploring.lean`) | `exploring/`: `Weighing` orders offers by one worth within a risk limit, `Exploring` pays gaps from an allowance and trusts signals by what they found, `Practice` follows progress and returns to what was set aside, `Hypotheses` keeps what was shown apart from what was proposed in a store channel, `Wondering` is a concept that answers from them or has the kernel make a test; `choosing.Chooser(exploring=)` asks one expert out of its turn within the allowance and credits it in `judge`; `tests/exploring/test_exploring.py`, and the two out-of-turn tests in `tests/runtime/test_choosing.py`. The estimates of usefulness, knowledge, cost and risk, the signals, the scores and the maker of hypotheses are the host's. |
