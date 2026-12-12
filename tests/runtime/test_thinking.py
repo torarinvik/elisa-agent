@@ -7,7 +7,7 @@ import pytest
 from nca.abi import Contract, Manifest, Request
 from nca.kernel import Kernel
 from nca.memory import WorkingMemory
-from nca.thinking import Answer, Opinion, Thought, Thresholds, decides, think, through
+from nca.thinking import Answer, Opinion, Thought, Thresholds, decides, think, thinking, through
 from nca.workspace import Workspace
 
 COUNT, DOUBLE = "count.hypothetical", "double.hypothetical"
@@ -326,3 +326,25 @@ def test_an_answer_restarts_the_opinion_and_shares_the_remaining_refinements() -
     decision = think([Gather()], held, ask=lambda request: Answer(42, 2.), passes=2)
     assert held.scratch.read(DOUBLE) == 42
     assert decision == Thought(None, None, 0., 1., 1., 3, 5., 1)
+
+
+def test_single_use_concepts_replay_lazily_after_requests_and_between_passes() -> None:
+    class Fetch:
+        cost = 1.0
+
+        def think(self, held: WorkingMemory) -> Opinion:
+            if COUNT in held.scratch:
+                return Opinion([1.0], [held.scratch.read(COUNT)])
+            return Opinion([1.0], [Request(COUNT, ())])
+
+    def source() -> itertools.chain:
+        return itertools.chain([Fetch()], itertools.repeat(Fixed(Opinion())))
+
+    result = think(source(), memory(), ask=lambda request: Answer(7), budget=2.0)
+    assert result.out == 7 and result.asked == 2
+    running = thinking(source(), memory(), budget=2.0)
+    assert next(running) == Request(COUNT, ())
+    with pytest.raises(StopIteration) as done:
+        running.send(7)
+    assert done.value.value == result
+    assert think(iter([Fixed(Opinion())]), memory(), passes=3).asked == 3

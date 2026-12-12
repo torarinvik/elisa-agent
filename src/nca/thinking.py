@@ -24,8 +24,9 @@ about.
 from __future__ import annotations
 
 import math
-from collections.abc import Callable, Generator, Sequence
+from collections.abc import Callable, Generator, Iterable, Iterator, Sequence
 from dataclasses import dataclass, replace
+from itertools import tee
 from typing import Literal, Protocol
 
 from nca.abi import Message, Request
@@ -145,6 +146,7 @@ class KernelAsking:
         route = self.kernel.resolve(request, ())
         if route is None:
             return Answer(None)
+        assert isinstance(request.inputs, tuple)  # Request normalizes mappings at construction.
         inputs = [Message(type_id, value, "input") for type_id, value in request.inputs]
         try:
             result = attempt(route, inputs, self.workspace, self.budget, self.kernel, limit)
@@ -180,7 +182,18 @@ def _risk(value: float, name: str) -> float:
     return float(value)
 
 
-def think(concepts: Sequence[Concept], memory: WorkingMemory, thresholds: Thresholds | Adapting = Thresholds(), *,
+class _Replay:
+    """Restart a single-use source without evaluating beyond the current budget."""
+
+    def __init__(self, source: Iterator[Concept]) -> None:
+        self._source = source
+
+    def __iter__(self) -> Iterator[Concept]:
+        self._source, traversal = tee(self._source)
+        return traversal
+
+
+def think(concepts: Iterable[Concept], memory: WorkingMemory, thresholds: Thresholds | Adapting = Thresholds(), *,
           wait: float = 1.0, budget: float = math.inf, ask: Asking | None = None, rounds: int = 4,
           passes: int = 1) -> Thought:
     """Ask the concepts in turn until a hypothesis is put out, the step is settled, or the budget would be passed.
@@ -204,6 +217,8 @@ def think(concepts: Sequence[Concept], memory: WorkingMemory, thresholds: Thresh
         raise ValueError("passes must be a positive integer")
     if math.isnan(budget) or budget < 0:
         raise ValueError("thinking budget must be nonnegative")
+    if isinstance(concepts, Iterator) and (passes > 1 or (ask is not None and rounds)):
+        concepts = _Replay(concepts)
     risk, asked, spent, asks = _risk(wait, "the risk of going on"), 0, 0.0, 0
     best: int | None = None
     chance, acting = 0.0, 1.0
@@ -264,7 +279,7 @@ def think(concepts: Sequence[Concept], memory: WorkingMemory, thresholds: Thresh
         hypotheses = None
 
 
-def thinking(concepts: Sequence[Concept], memory: WorkingMemory, thresholds: Thresholds | Adapting = Thresholds(), *,
+def thinking(concepts: Iterable[Concept], memory: WorkingMemory, thresholds: Thresholds | Adapting = Thresholds(), *,
              wait: float = 1.0, budget: float = math.inf, rounds: int = 4,
              passes: int = 1) -> Generator[Request, object, Thought]:
     """``think`` for an expert the kernel is itself running, which has no kernel to ask (§76.6).
@@ -277,6 +292,8 @@ def thinking(concepts: Sequence[Concept], memory: WorkingMemory, thresholds: Thr
     """
     if type(rounds) is not int or rounds < 0:
         raise ValueError("rounds must be a nonnegative integer")
+    if isinstance(concepts, Iterator) and rounds:
+        concepts = _Replay(concepts)
     asked, spent, asks = 0, 0.0, 0
     while True:
         thought = think(concepts, memory, thresholds, wait=wait, budget=budget - spent, passes=passes)
