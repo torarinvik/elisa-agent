@@ -1,3 +1,6 @@
+extern log(x: f64) -> f64
+extern nextafter(x: f64, y: f64) -> f64
+
 # A route is a dependency-ordered table. Each row adds its own charge,
 # ordinary arguments and weighted slot fillings, in that order. A map
 # has one ordinary source and one body with multiplicity equal to length.
@@ -79,3 +82,31 @@ module RouteRisk:
                 try fill(sources, splits, ends, inputs, fixed, rates, length, fixed[0:0], column, compensated, values[0:values.count])
                 result[column] <- values[roots[0]]
             width
+
+        # Replace nonnegative weights with lower bounds on their proportional
+        # shares. Scaling by the maximum avoids overflow of the raw sum.
+        # On error discard the scratch vector.
+        def allocate(beta: f64, weights: mutable view[f64]) -> void error[PlanningError] can[Abort.Panic]:
+            raise PlanningError.InvalidCost if not (beta > 0.0 and beta < 1.0)
+            largest, active =
+                for weight in weights |maximum: mutable f64 = 0.0, count: mutable i64 = 0| -> (maximum, count):
+                    raise PlanningError.InvalidCost if not (weight >= 0.0 and weight - weight == 0.0)
+                    maximum <- weight if weight > maximum else maximum
+                    count += 1 if weight > 0.0 else 0
+            return if active == 0
+            denominator: f64 =
+                for weight in weights |total: mutable f64 = 0.0| -> total:
+                    if weight > 0.0:
+                        upper: f64 = 1.0 if weight == largest else nextafter(weight / largest, 2.0)
+                        total <- nextafter(total + upper, -log(0.0))
+            for column, weight in weights.enumerate() |weights|:
+                if weight > 0.0:
+                    weights[column] <-
+                        if active == 1:
+                            beta
+                        else:
+                            level: f64 =
+                                lower: f64 = 1.0 if weight == largest else nextafter(weight / largest, 0.0)
+                                nextafter(nextafter(lower / denominator, 0.0) * beta, 0.0)
+                            raise PlanningError.InvalidCost if level <= 0.0
+                            level

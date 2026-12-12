@@ -38,7 +38,7 @@ from nca.router import sign_test
 from nca.runtime import Invocation, Resolver, RiskLedger, execute
 from nca.stats import clopper_pearson_upper, family_audit_alpha, poisson_binomial_upper_bound
 from nca.workspace import Workspace
-from nca.evidence.risk import RiskProgram as RiskProgram
+from nca.evidence.risk import RiskProgram as RiskProgram, audit_levels
 from nca.evidence.attestations import (
     EVALUATION as EVALUATION,
     PURITY as PURITY,
@@ -309,14 +309,14 @@ def route_bound(plan: Plan, store: Store, benches: Mapping[str, Ref], issuers: I
             if count is None:
                 return None
             counts[identity] = count
-    total = sum(counts.values())
+    levels = audit_levels(beta, tuple(counts.values()))
     bounds = {i: 0.0 for i in identities if i not in counts}
-    for identity, count in counts.items():
-        if not count:  # Never invoked: its rate is never charged.
+    for identity, level in zip(counts, levels, strict=True):
+        if not level:  # Never invoked: its rate is never charged.
             bounds[identity] = 0.0
             continue
         bound = (None if identity not in benches else
-                 error_bound(store, identity, benches[identity], issuers, beta * count / total))
+                 error_bound(store, identity, benches[identity], issuers, level))
         if bound is None:
             return None
         bounds[identity] = bound

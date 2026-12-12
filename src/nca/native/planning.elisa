@@ -59,7 +59,11 @@ def route_bounds(width: i64, sources: view[i64], splits: view[i64], ends: view[i
 def route_counts(width: i64, sources: view[i64], splits: view[i64], ends: view[i64], inputs: view[i64], fixed: view[f64], rates: view[f64], roots: view[i64], length: i64, compensated: bool, result: mutable view[f64]) -> i64 error[PlanningError] can[Abort.Panic, Memory.Allocate]:
     RouteRisk::counts(width, sources, splits, ends, inputs, fixed, rates, roots, length, compensated, result)
 
+def audit_levels(beta: f64, weights: mutable view[f64]) -> void error[PlanningError] can[Abort.Panic]:
+    try RouteRisk::allocate(beta, weights)
+
 export pymodule planning:
+    fn audit_levels
     fn route_counts
     fn route_bounds
     fn risk_prices

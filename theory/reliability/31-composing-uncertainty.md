@@ -122,6 +122,12 @@ one invoked once per element. Splitting in proportion to `νₑ` gives the
 frequently invoked experts the larger share; it is a rule of thumb, not an
 optimum.
 
+Conservative rounding can leave part of the budget unused. For a
+nonempty set of positive weights, put `wₑ = νₑ / maxⱼ νⱼ`. If
+`D ≥ Σₑ wₑ` and each share satisfies `0 ≤ βₑ D ≤ β wₑ`, summing gives
+`D Σₑ βₑ ≤ β D`. Since `D ≥ 1`, the allocation respects the budget.
+Zero weights need no allocation, including when all weights are zero.
+
 An expert whose exactness is established otherwise, by a proof or by
 construction, and attested by a trusted issuer, is charged rate `0` and
 needs no share: its premise is the attestation, as purity's is (§32.3),

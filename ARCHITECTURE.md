@@ -599,8 +599,16 @@ order. Missing bounds use −1, even for a zero multiplier. Use disjoint
 input and output buffers. Rebuild after changing a declaration or route.
 For full plans use `RiskProgram(routes)` with one result per root and
 length. A single-root program also exposes `counts(length)` for the
-invocation weights used by `evidence.route_bound`. Trusted attestation
-lookup and confidence allocation remain in Python.
+invocation weights used by `evidence.route_bound`. Python checks trusted
+attestations and looks up audit outcomes. Before reading outcomes,
+`RouteRisk::allocate` splits the confidence budget among experts whose
+weights are positive and whose exactness is unattested. It rescales by
+the maximum, rounds the denominator up and each share down, and refuses
+allocation if a positive share rounds down to zero. A sole recipient
+gets the full budget.
+[`routeAllocation_budget`](lean/NCA/Reliability/Risk.lean) proves §31.5's
+budget inequality under these rounding bounds. Exact-ratio tests check
+the binary64 implementation independently.
 
 [RouteRisk::evaluate](src/nca/native/route_risk.elisa.inc) walks a
 dependency-ordered table in Elisa. Source codes −1, −2 and −3−i denote

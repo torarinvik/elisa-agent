@@ -126,4 +126,19 @@ theorem routeCharge_basis [DecidableEq E] (size : ℕ)
       rw [ih _ lt (lt_trans lt hi), Finset.mul_sum]
       simp only [mul_assoc]
 
+/-- §31.5. An upper bound on the scaled total and lower bounds on the
+individual shares suffice, even when the unscaled sum is too large for
+the implementation's number format. -/
+theorem routeAllocation_budget (scaled level : E → ℝ) (budget denominator : ℝ)
+    (hb : 0 ≤ budget) (hd : 0 < denominator)
+    (total : ∑ e, scaled e ≤ denominator)
+    (shares : ∀ e, level e * denominator ≤ budget * scaled e) :
+    ∑ e, level e ≤ budget := by
+  apply le_of_mul_le_mul_right _ hd
+  rw [Finset.sum_mul]
+  calc
+    _ ≤ ∑ e, budget * scaled e := Finset.sum_le_sum fun e _ => shares e
+    _ = budget * ∑ e, scaled e := (Finset.mul_sum ..).symm
+    _ ≤ budget * denominator := mul_le_mul_of_nonneg_left total hb
+
 end NCA

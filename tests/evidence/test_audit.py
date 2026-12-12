@@ -200,3 +200,43 @@ def test_cross_audits_refute_by_disagreement_without_labels() -> None:
     silent.manifest = Manifest("c", "1", Contract(("glyph.v1",), "other.v1"))
     with pytest.raises(ValueError, match="contract"):
         cross_audit(sample(honest, 3), silent, same)
+
+
+def test_route_levels_respect_exact_proportions() -> None:
+    import sys
+    from fractions import Fraction
+
+    from nca.evidence.risk import audit_levels
+
+    rng = random.Random(103)
+    huge = sys.float_info.max
+    cases = [[1.] * 7, [huge, huge, 0.], [0., 0.], [], [0., huge]]
+    cases.extend([rng.random() * 2. ** rng.randrange(-400, 401) for _ in range(23)]
+                 for _ in range(64))
+    budget = Fraction(.05)
+    for counts in cases:
+        levels = audit_levels(float(budget), counts)
+        total = sum(map(Fraction, counts))
+        assert sum(map(Fraction, levels)) <= budget
+        for count, level in zip(counts, levels, strict=True):
+            if count == 0.:
+                assert level == 0.
+            else:
+                target = budget * Fraction(count) / total
+                assert 0 < Fraction(level) <= target
+                assert level == pytest.approx(float(target), rel=1e-13, abs=0.)
+    tiny = 5e-324
+    assert list(audit_levels(tiny, [0., huge])) == [0., tiny]
+    with pytest.raises(ValueError, match="underflow"):
+        audit_levels(tiny, [1., 1.])
+
+
+@pytest.mark.parametrize("value", [-1., float("inf"), float("nan")])
+def test_route_levels_reject_invalid_inputs(value: float) -> None:
+    from nca.evidence.risk import audit_levels
+
+    with pytest.raises(ValueError):
+        audit_levels(.1, [value])
+    for beta in (value, 0., 1.):
+        with pytest.raises(ValueError):
+            audit_levels(beta, [])
