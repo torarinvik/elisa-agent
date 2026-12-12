@@ -30,10 +30,17 @@ def routers() -> Callable[[], int]:
     return _choosing(groups=4)
 
 
-def _choosing(*, groups: int) -> Callable[[], int]:
+def exploring() -> Callable[[], int]:
+    """Choose as ``routers`` does while every group explores on its own allowance, from the same state each
+    batch."""
+    return _choosing(groups=4, exploring=True)
+
+
+def _choosing(*, groups: int, exploring: bool = False) -> Callable[[], int]:
     width, steps, count = 16, 256, 32
     generator = random.Random(0)
-    chooser = NativeChooser(Path(os.environ["NCA_BENCH_DESCRIBER"]), width=width, sharpness=4.0)
+    chooser = NativeChooser(Path(os.environ["NCA_BENCH_DESCRIBER"]), width=width, sharpness=4.0,
+                            signals=("seldom", "stale") if exploring else (), lasting=20.0)
     libraries = (Path(os.environ["NCA_BENCH_EXPERT"]), Path(os.environ["NCA_BENCH_HESITANT"]))
     for index in range(count):
         keys = [[generator.uniform(-1.0, 1.0) for _ in range(width)] for _ in range(1 + index % 2)]
@@ -44,12 +51,15 @@ def _choosing(*, groups: int) -> Callable[[], int]:
     for group in range(1, groups):
         key = [generator.uniform(-1.0, 1.0) for _ in range(width)]
         chooser.install(Expert(Path(os.environ["NCA_BENCH_ROUTER"]), "source", "source", 1), key, leads_to=group)
+    for group in range(groups if exploring else 0):
+        chooser.explore([group], rate=0.25, cap=2.0, trust=2.0)
     data = bytes(generator.randrange(256) for _ in range(steps * width))
     observations = Packed(data, array("q", range(width, steps * width + 1, width)))
-    # Every accepted answer is paid in full, so beliefs stay at one and each batch chooses alike.
+    # Every batch starts from the same records and explorings, so each chooses alike.
     feedback = array("d", [1.0]) * steps
     workspace = Workspace(steps, width)
     budget = 4 * count * steps
+    start = chooser.snapshot()
     reference = chooser.run(observations, input_type="source", output_type="sink", budget=budget,
                             confidence=0.6, workspace=workspace, feedback=feedback)
     expected = (reference.spent, reference.attempts, reference.accepted, bytes(reference.storage),
@@ -59,6 +69,7 @@ def _choosing(*, groups: int) -> Callable[[], int]:
         raise RuntimeError("the choosing workload should accept most steps after several askings")
 
     def run() -> int:
+        chooser.restore(start)
         result = chooser.run(observations, input_type="source", output_type="sink", budget=budget,
                              confidence=0.6, workspace=workspace, feedback=feedback)
         if (result.spent, result.attempts, result.accepted) != expected[:3] or result.storage != expected[3] \

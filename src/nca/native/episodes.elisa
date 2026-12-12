@@ -1,5 +1,6 @@
 include "./experts.elisa.inc"
-include "./routing.elisa.inc"
+include "./choosing/exploring.elisa.inc"
+include "./choosing/routing.elisa.inc"
 
 def run(state: mutable view[i64], carry: mutable view[u8], minimum_cost: bool, intermediate_capacity: i64, experts: darray[Expert], confirmed: mutable view[i64], paid: mutable view[f64], episode: Episode, observations: darray[darray[u8]], payload: view[u8], ends: view[i64], feedback: view[f64], output: mutable view[u8], lengths: mutable view[i64], choices: mutable view[i64]) -> Outcome error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
     Native::advance(state, carry, minimum_cost, intermediate_capacity, experts, confirmed, paid, episode, observations, payload, ends, feedback, output, lengths, choices)
@@ -72,8 +73,8 @@ def run_inner_computed_map(program: view[i64], paths: view[u8], columns: view[i6
 def plan(experts: darray[Expert], source: sview, target: sview, budget: i64) -> Route error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
     Routes::minimum(experts, source, target, budget)
 
-def run_routed(paths: view[u8], columns: view[i64], describer: view[u8], keys: view[f64], owners: view[i64], confirmed: mutable view[i64], paid: mutable view[f64], routing: Routing, payload: view[u8], ends: view[i64], feedback: view[f64], output: mutable view[u8], lengths: mutable view[i64], choices: mutable view[i64]) -> Outcome error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-    Native::run_routed(paths, columns, describer, keys, owners, confirmed, paid, routing, payload, ends, feedback, output, lengths, choices)
+def run_routed(paths: view[u8], columns: view[i64], describer: view[u8], keys: view[f64], owners: view[i64], confirmed: mutable view[i64], paid: mutable view[f64], routing: Routing, exploration: Exploration, payload: view[u8], ends: view[i64], feedback: view[f64], output: mutable view[u8], lengths: mutable view[i64], choices: mutable view[i64]) -> Outcome error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+    Native::run_routed(paths, columns, describer, keys, owners, confirmed, paid, routing, exploration, payload, ends, feedback, output, lengths, choices)
 
 def prepare_graph_maps(contracts: GraphContracts, givens: darray[PortType], sequence: i64, target: view[i64], episode: GraphEpisode, map_capacity: i64, source_capacity: i64, leaf_capacity: i64, witness: view[i64]) -> darray[i64] error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
     Native::prepare_graph_maps(contracts, givens, sequence, target, episode, map_capacity, source_capacity, leaf_capacity, witness)

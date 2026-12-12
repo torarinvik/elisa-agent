@@ -1,4 +1,4 @@
-"""Choose native experts in Elisa as the Python chooser would (§83.1, §83.6, §84.2)."""
+"""Choose native experts in Elisa as the Python chooser would (§83.1, §83.6, §84.2, §87.5)."""
 
 import os
 import random
@@ -14,6 +14,7 @@ from test_episodes import compile_object
 
 from nca.choosing import Chooser, Keys, NativeChooser, Records, Routed
 from nca.episodes import Expert, Packed, Workspace
+from nca.exploring import Counts, Exploring, Weighing
 from nca.memory.working import WorkingMemory
 from nca.thinking import Opinion, Thresholds, think
 
@@ -80,32 +81,65 @@ def packed(rows: list[bytes]) -> Packed:
     return Packed(b"".join(rows), array("q", np.cumsum([len(row) for row in rows]).tolist()))
 
 
-@pytest.mark.parametrize("seed", range(12))
+@dataclass
+class Exploration:
+    """The explorings of a seed: one ``Exploring`` for each, the exploring of each group, and the record the
+    count-based signals read."""
+
+    explorings: list[Exploring]
+    groups: list[int]
+    counts: Counts
+
+
+def explorations(generator: random.Random, native: NativeChooser, groups: int, doubts: list[list[float]],
+                 counts: Counts) -> Exploration:
+    signals = {f"{kind} {place}": (lambda name, place=place: doubts[int(name)][place]) if kind == "given"
+               else getattr(counts, kind) for place, kind in enumerate(native.signals)}
+    explorings: list[Exploring] = []
+    assigned = [generator.randrange(-1, 2) for _ in range(groups)]
+    assigned[0] = generator.choice([0, 0, -1])
+    for index in range(max(assigned) + 1):
+        rate, cap = generator.uniform(0.05, 0.6), generator.uniform(0.5, 2.0)
+        terms = dict(rate=rate, cap=cap, start=generator.uniform(0.0, cap), trust=generator.uniform(0.5, 3.0),
+                     floor=generator.uniform(0.0, 0.2), pace=generator.uniform(0.05, 0.5))
+        opportunities = generator.uniform(0.0, 5.0)
+        native.explore([group for group, chosen in enumerate(assigned) if chosen == index], **terms,
+                       opportunities=opportunities)
+        explorings.append(Exploring(Weighing(opportunities=opportunities), signals, **terms))
+    return Exploration(explorings, assigned, counts)
+
+
+@pytest.mark.parametrize("seed", range(24))
 def test_matches_the_python_chooser(libraries: dict[str, Path], seed: int) -> None:
     generator = random.Random(seed)
-    routers = seed >= 4
+    routers, exploring = seed % 12 >= 4, seed >= 12
     situations: dict[int, bytes] = {}
     previous: list[bytes] = []
     kept: list[WorkingMemory] = []
-    native = NativeChooser(libraries["describer"], width=WIDTH, sharpness=3.0)
+    native = NativeChooser(libraries["describer"], width=WIDTH, sharpness=3.0,
+                           signals=("given", "seldom", "stale", "given") if exploring else (), lasting=4.0)
     groups = 3 if routers else 1
     keys = [Keys(lambda memory: describe(situations[id(memory)]), sharpness=3.0) for _ in range(groups)]
     members: list[dict[str, Answering | Leading]] = [{} for _ in range(groups)]
     fitting: list[list[str]] = [[] for _ in range(groups)]
     leading: list[tuple[Leading, int]] = []
+    doubts: list[list[float]] = []
     for index in range(9 if routers else 7):
         group = 0 if index < 2 else generator.randrange(groups)
         kind = generator.choice(["expert", "hesitant", "router"] if routers and index else ["expert", "hesitant"])
         cost = generator.randint(1, 4)
+        doubts.append([generator.uniform(-0.5, 1.5) for _ in range(4)] if exploring else [])
+        given = (doubts[-1][0], doubts[-1][3]) if exploring else ()
         if kind == "router":
             target = generator.randrange(groups)
-            native.install(Expert(libraries["router"], "source", "source", cost), group=group, leads_to=target)
+            native.install(Expert(libraries["router"], "source", "source", cost), group=group, leads_to=target,
+                           doubts=given)
             members[group][str(index)] = router = Leading(cost, situations, kept)
             leading.append((router, target))
             fitting[group].append(str(index))
         else:
             output = "sink" if index != 3 else "elsewhere"
-            native.install(Expert(libraries[kind], "source", output, cost), group=group)
+            native.install(Expert(libraries[kind], "source", output, cost), group=group, doubts=given)
             members[group][str(index)] = Answering(kind, cost, situations, previous)
             if output == "sink":
                 fitting[group].append(str(index))
@@ -113,10 +147,13 @@ def test_matches_the_python_chooser(libraries: dict[str, Path], seed: int) -> No
             key = [generator.uniform(-1.0, 1.0) for _ in range(WIDTH)]
             native.add_key(index, key)
             keys[group].add(str(index), np.array(key))
+    explored = explorations(generator, native, groups, doubts, Counts(lasting=4.0)) if exploring else None
     offered, step_budget = (None, 2, 4)[seed % 3], (None, 5, 9)[seed % 3 if routers else seed % 2]
     records = Records()
     choosers = [Chooser(members[group], keys[group], fits=lambda memory, group=group: fitting[group],
-                        count=offered, records=records) for group in range(groups)]
+                        count=offered, records=records,
+                        exploring=None if explored is None or explored.groups[group] < 0
+                        else explored.explorings[explored.groups[group]]) for group in range(groups)]
     for router, target in leading:
         router.chooser = choosers[target]
     observations = [bytes(generator.randrange(256) for _ in range(WIDTH)) for _ in range(60)]
@@ -135,8 +172,11 @@ def test_matches_the_python_chooser(libraries: dict[str, Path], seed: int) -> No
         expected.append((int(choice.asked[-1][-1]) if choice.asked else -1, thought.out))
         if thought.out is not None:
             previous.append(thought.out)
-            if paid >= 0:
-                choosers[0].judge(choice, thought, paid)
+        if paid >= 0:
+            choosers[0].judge(choice, thought, paid)
+        if explored is not None:
+            for path in choice.asked:
+                explored.counts.note(path[-1])
     workspace = Workspace(len(observations), WIDTH)
     result = native.run(packed(observations), input_type="source", output_type="sink", budget=budget,
                         confidence=0.6, workspace=workspace, feedback=array("d", feedback),
@@ -146,6 +186,14 @@ def test_matches_the_python_chooser(libraries: dict[str, Path], seed: int) -> No
     assert (result.spent, result.attempts, result.accepted) == (spent, attempts, len(previous))
     for index in range(len(native)):
         assert native.belief(index) == records.belief(str(index))
+    if explored is not None:
+        # Python weighs keys in single precision, Elisa in double.
+        for index, exploring_python in enumerate(explored.explorings):
+            assert native.allowance(index) == pytest.approx(exploring_python.allowance, rel=1e-6, abs=1e-9)
+            assert native.given_up(index) == pytest.approx(exploring_python.given_up, rel=1e-6, abs=1e-9)
+            assert native.trust(index) == pytest.approx(tuple(exploring_python.trust.values()), rel=1e-6, abs=1e-9)
+        assert [native.asked(index) for index in range(len(native))] == [
+            explored.counts.times.get(str(index), 0) for index in range(len(native))]
 
 
 def test_a_router_leads_to_its_group(libraries: dict[str, Path]) -> None:
@@ -217,3 +265,30 @@ def test_invalid_descriptions_and_contracts_publish_nothing(libraries: dict[str,
     assert contract.value.code == 1
     with pytest.raises(ValueError, match="width"):
         valid.add_key(0, [1.0, 0.0])
+
+
+def test_a_failed_batch_leaves_exploring_as_it_was(libraries: dict[str, Path]) -> None:
+    # The hesitant expert costs more, so it is asked out of its turn, which its given doubt pays for.
+    native = NativeChooser(libraries["describer"], width=WIDTH, signals=("given", "stale"), lasting=2.0)
+    native.install(Expert(libraries["hesitant"], "source", "sink", 2), doubts=[1.0])
+    native.install(Expert(libraries["expert"], "source", "sink"), doubts=[0.0])
+    native.explore([0], rate=1.0, cap=1.0, trust=5.0)
+    rows = [bytes([7, 0, 9]), bytes([7, 200, 9])]
+    result = native.run(packed(rows), input_type="source", output_type="sink", budget=20, confidence=0.5,
+                        workspace=Workspace(2, WIDTH), feedback=array("d", [1.0, 0.0]))
+    assert list(result.choices) == [1, 0] and (native.asked(0), native.asked(1)) == (2, 1)
+    assert native.given_up(0) == pytest.approx(1.0) and native.trust(0)[0] < 5.0
+    before = native.snapshot()
+    # An observation without a second byte makes the hesitant expert fail after the first was answered.
+    with pytest.raises(RuntimeError) as failed:
+        native.run(packed([bytes([7, 200, 9]), bytes([7])]), input_type="source", output_type="sink", budget=20,
+                   confidence=0.5, workspace=Workspace(2, WIDTH), feedback=array("d", [1.0, 1.0]))
+    assert failed.value.code == 4
+    assert native.snapshot() == before
+    native.run(packed(rows), input_type="source", output_type="sink", budget=20, confidence=0.5,
+               workspace=Workspace(2, WIDTH), feedback=array("d", [1.0, 0.0]))
+    assert native.snapshot() != before
+    native.restore(before)
+    assert native.snapshot() == before
+    with pytest.raises(ValueError, match="one exploring"):
+        native.explore([0], rate=1.0, cap=1.0)
