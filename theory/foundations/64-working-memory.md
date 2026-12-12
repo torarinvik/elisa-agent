@@ -188,3 +188,10 @@ against the same committed snapshot for each requested range.
 `NCA.readPageRange_spec` and `NCA.readPageRange_order` cover the range
 selection in this model. The single-snapshot property of the native
 reader depends on the database transaction.
+
+For a working-memory read at clock `t`, a finite retention limit `L > 0`
+admits addresses `t − L < a ≤ t`, equivalently ages `0 ≤ t − a < L`.
+An unbounded channel omits the lower address cutoff. A pin also admits
+the stored page. A pending write overrides the value at `a = t` and
+leaves every other address alone. These rules assume a single snapshot
+whose clock agrees with the working memory.

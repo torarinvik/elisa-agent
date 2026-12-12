@@ -232,4 +232,33 @@ theorem readPageRange_order (stored : List (SnapshotPage K V)) (request : PageRa
     (readPageRange stored request).Sublist stored := by
   exact List.filter_sublist
 
+/-- A zero retention limit encodes an unbounded history. Compare the
+address against the cutoff so even extreme signed addresses are safe. -/
+abbrev visiblePage (clock limit : Nat) (address : Int) (pinned : Bool) : Prop :=
+  (address ≤ clock ∧ (limit = 0 ∨ (clock : Int) - limit < address)) ∨ pinned
+
+theorem visiblePage_age (clock limit : Nat) (address : Int) (pinned : Bool) :
+    visiblePage clock limit address pinned ↔
+      pinned ∨ (0 ≤ (clock : Int) - address ∧
+        (limit = 0 ∨ (clock : Int) - address < limit)) := by
+  unfold visiblePage
+  cases pinned <;> simp
+  omega
+
+/-- Overlay a pending page only at the working clock. -/
+def workingPage (clock limit : Nat) (address : Int) (pinned : Bool)
+    (pending stored : Option V) : Option V :=
+  if address = clock ∧ pending.isSome then pending
+  else if visiblePage clock limit address pinned then stored else none
+
+theorem workingPage_pending (clock limit : Nat) (pinned : Bool) (value : V) (stored : Option V) :
+    workingPage clock limit clock pinned (some value) stored = some value := by
+  simp [workingPage]
+
+theorem workingPage_other (clock limit : Nat) (address : Int) (pinned : Bool)
+    (pending stored : Option V) (other : address ≠ clock) :
+    workingPage clock limit address pinned pending stored =
+      workingPage clock limit address pinned none stored := by
+  simp [workingPage, other]
+
 end NCA

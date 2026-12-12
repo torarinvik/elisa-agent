@@ -166,6 +166,26 @@ class PageJournal:
             raise
         return result
 
+    def _read_working_into(self, clock: int, names: Sequence[str], capacities: Mapping[str, int | None],
+                           pending: Mapping[tuple[str, int], tuple[bytes, bytes | None]],
+                           points: array[int] | memoryview, rows: array[int] | memoryview,
+                           payload: bytearray | memoryview, resident_bytes: int,
+                           resident_entries: int) -> CachedPageReadResult:
+        channels = []
+        for name in names:
+            page = pending.get((name, clock))
+            channels.append(dict(retention=capacities[name] or 0, pending=page is not None,
+                                 encoded=page[0] if page is not None else b""))
+        try:
+            result: CachedPageReadResult = self._kernel.read_working_into(
+                self._path, {"clock": clock, "channels": channels}, names, points, rows, payload,
+                {"bytes": resident_bytes, "entries": resident_entries},
+            )
+        except self._kernel.PageJournalError as error:
+            self._raise(error.code, error.payload)
+            raise
+        return result
+
     @staticmethod
     def _raise(code: int, sqlite_code: int | None) -> None:
         # Match the order of PageJournalError in the Elisa definition.

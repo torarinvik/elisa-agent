@@ -451,3 +451,67 @@ def test_live_batch_failure_preserves_pending_state_clock_and_expiry(journal_pat
     with pytest.raises(ValueError, match="clock changed"):
         memory.advance_encoded(array("q", [1, -1]), b"y")
     assert memory.step == 2 and store.read("page", 2) == []
+
+
+def test_working_reads_match_at_for_pins_retention_and_pending_writes(journal_path: tuple[Path, Store]) -> None:
+    path, store = journal_path
+    store.write([("a", 0, b"pin", None), ("a", 1, b"expired", None), ("a", 4, b"live", None),
+                 ("a", 7, b"future", None), ("b", -2, b"early", None), ("b", 4, b"", None)], 5)
+    store.pin("a", 0, True)
+    memory = WorkingMemory({"a": 2, "local": 5, "b": None}, store=store,
+                           codecs=dict.fromkeys(("b", "a"), Codec(encode_bytes, bytes)), resident_bytes=16)
+    memory.write("a", b"pending")
+    memory.write("b", b"")
+    requests = [(0, 1), (0, 0), (1, -2), (0, 4), (1, 4), (0, 5), (0, 7), (1, 5), (0, 5), (0, 4)]
+    points = array("q", (cell for pair in requests for cell in pair))
+    rows = array("q", [-1]) * (3 * len(requests))
+    payload = bytearray(64)
+    initial = snapshot(path)
+    result = memory.read_encoded_into(points, rows, payload, resident_entries=4)
+    assert result["clock"] == 5 and result["hits"] == 4 and result["fetches"] == 6
+    assert snapshot(path) == initial
+    assert memory.paging.resident_bytes == 7 and memory.paging.disk_reads == 0
+    expected_rows, expected_payload = array("q"), bytearray()
+    for index, (channel, address) in enumerate(requests):
+        try:
+            value = memory.at(("a", "b")[channel], address)
+        except KeyError:
+            continue
+        assert isinstance(value, bytes)
+        expected_payload.extend(value)
+        expected_rows.extend((index, address, len(expected_payload)))
+    assert rows[:3 * result["rows"]] == expected_rows
+    assert payload[:result["bytes"]] == expected_payload
+
+
+def test_working_reads_reject_stale_clock_and_keep_outputs_atomic(journal_path: tuple[Path, Store]) -> None:
+    _, store = journal_path
+    store.write([("a", 0, b"old", None)], 1)
+    memory = WorkingMemory({"a": None}, store=store, codecs={"a": Codec(encode_bytes, bytes)}, resident_bytes=0)
+    memory.write("a", b"new")
+    rows, payload = array("q", [-1]) * 6, bytearray(b"!" * 6)
+    points = array("q", [0, 0, 0, 1])
+    with pytest.raises(BufferError):
+        memory.read_encoded_into(points, rows, memoryview(payload)[:5], resident_entries=0)
+    assert rows == array("q", [-1]) * 6 and payload == b"!!!!!!"
+    store.write([], 2)
+    with pytest.raises(ValueError, match="clock changed"):
+        memory.read_encoded_into(points, rows, payload, resident_entries=0)
+    assert rows == array("q", [-1]) * 6 and payload == b"!!!!!!"
+    assert memory.at("a", 1) == b"new"
+
+
+@pytest.mark.parametrize(("resident_bytes", "expected_hits"), [(4, 0), (5, 1), (None, 1)])
+def test_working_cache_shares_budget_and_checks_extreme_addresses(
+        journal_path: tuple[Path, Store], resident_bytes: int | None, expected_hits: int) -> None:
+    _, store = journal_path
+    lowest, highest = -(2**63), 2**63 - 1
+    store.write([("a", lowest, b"hidden", None), ("a", 1, b"ab", None)], highest)
+    memory = WorkingMemory({"a": highest}, store=store, codecs={"a": Codec(encode_bytes, bytes)},
+                           resident_bytes=resident_bytes)
+    memory.write("a", b"new")
+    rows, payload = array("q", [-1]) * 6, bytearray(4)
+    result = memory.read_encoded_into(array("q", [0, lowest, 0, 1, 0, 1]), rows, payload, resident_entries=1)
+    assert result == {"clock": highest, "rows": 2, "bytes": 4, "hits": expected_hits, "fetches": 3 - expected_hits}
+    assert rows == array("q", [1, 1, 2, 2, 1, 4]) and payload == b"abab"
+    assert memory.paging.resident_bytes == 3

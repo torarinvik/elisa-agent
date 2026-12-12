@@ -113,7 +113,7 @@ def encoded_reads() -> Callable[[], int]:
     return run
 
 
-def point_reads(resident_bytes: int, resident_entries: int, fetches: int) -> Callable[[], int]:
+def point_reads(resident_bytes: int, resident_entries: int, fetches: int, *, working: bool = False) -> Callable[[], int]:
     directory = TemporaryDirectory()
     path = Path(directory.name) / "memory.sqlite"
     pages = [bytes([address % 256]) * (32 + address % 5 * 24) for address in range(768)]
@@ -136,10 +136,18 @@ def point_reads(resident_bytes: int, resident_entries: int, fetches: int) -> Cal
     payload = bytearray(len(expected_payload))
     expected = {"clock": 767, "rows": count, "bytes": len(payload), "hits": count - fetches, "fetches": fetches}
     journal = PageJournal(path)
+    memory = None
+    if working:
+        store = Store(path, capacity_bytes=1_000_000)
+        memory = WorkingMemory(dict.fromkeys(CHANNELS, 768), store=store, resident_bytes=resident_bytes,
+                               codecs=dict.fromkeys(CHANNELS, Codec(encode, bytes)))
 
     def run() -> int:
-        result = journal.read_cached_into(CHANNELS, points, rows, payload,
-                                          resident_bytes=resident_bytes, resident_entries=resident_entries)
+        if memory is None:
+            result = journal.read_cached_into(CHANNELS, points, rows, payload,
+                                              resident_bytes=resident_bytes, resident_entries=resident_entries)
+        else:
+            result = memory.read_encoded_into(points, rows, payload, resident_entries=resident_entries)
         if result != expected:
             raise RuntimeError(f"unexpected point read counts {result} in {directory.name}")
         return count
@@ -159,12 +167,18 @@ def uncached_points() -> Callable[[], int]:
     return point_reads(0, 0, 24_576)
 
 
+def working_points() -> Callable[[], int]:
+    """Read through the live memory's retention policy and snapshot clock."""
+    return point_reads(16_384, 768, 2_837, working=True)
+
+
+def encode(value: object) -> bytes:
+    assert isinstance(value, bytes)
+    return value
+
+
 def working_steps() -> Callable[[], int]:
     """Advance live working memory with three encoded channels per step."""
-    def encode(value: object) -> bytes:
-        assert isinstance(value, bytes)
-        return value
-
     directory = TemporaryDirectory()
     store = Store(Path(directory.name) / "memory.sqlite", capacity_bytes=CAPACITY)
     memory = WorkingMemory(dict.fromkeys(CHANNELS, WINDOW), store=store, resident_bytes=0,

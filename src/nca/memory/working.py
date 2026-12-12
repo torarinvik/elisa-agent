@@ -30,7 +30,7 @@ from nca.memory.records import MemoryRecord
 from nca.objects import Ref
 from nca.memory.keeping import Access, Ahead, Keeping, Use
 from nca.memory.store import Store
-from nca.memory.journal import PageJournal
+from nca.memory.journal import CachedPageReadResult, PageJournal
 
 
 @dataclass(frozen=True)
@@ -185,6 +185,33 @@ class WorkingMemory:
         self._persist(following, expire)
         return self._finish_advance(following)
 
+    def _paged_channels(self) -> tuple[str, ...]:
+        return tuple(name for name in self.capacities if name in self._codecs)
+
+    def read_encoded_into(self, points: array[int] | memoryview, rows: array[int] | memoryview,
+                          payload: bytearray | memoryview, *, resident_entries: int) -> CachedPageReadResult:
+        """Read packed (paged channel index, step) pairs at the current clock.
+
+        Channel indices follow registration order. Each visible page adds a
+        signed 64-bit (request index, step, exclusive byte end) triple and
+        its encoded bytes. Missing pages add no row. Pins extend retention.
+        Current pending writes are visible without flushing.
+
+        A private snapshot cache uses the remaining resident byte budget.
+        Its hits and pending reads count as hits in the receipt. Fetches
+        count SQLite lookups. Batch statistics are separate from interactive
+        paging, access logs and learned policies. Keep the memory and disjoint
+        buffers exclusive to this call. Failure leaves both outputs intact.
+        """
+        if self.store is None or not self._codecs:
+            raise ValueError("encoded reads require paged channels")
+        available = memoryview(payload).nbytes
+        if self.resident_bytes is not None:
+            available = min(available, max(0, self.resident_bytes - self.paging.resident_bytes))
+        journal = PageJournal(self.store._journal_path())
+        return journal._read_working_into(self.step, self._paged_channels(), self.capacities, self._unwritten,
+                                          points, rows, payload, available, resident_entries)
+
     def advance_encoded(self, sizes: array[int] | memoryview, payload: bytes | memoryview) -> int:
         """Commit a sequence of already encoded steps in one native transaction.
 
@@ -201,7 +228,7 @@ class WorkingMemory:
             raise ValueError("encoded steps require paged channels")
         if self._unwritten:
             raise ValueError("flush pending writes before advancing encoded steps")
-        names = tuple(name for name in self.capacities if name in self._codecs)
+        names = self._paged_channels()
         limits = array("q", (self.capacities[name] or 0 for name in names))
         journal = PageJournal(self.store._journal_path())
         following = journal.advance_encoded(self.step, names, limits, sizes, payload)
