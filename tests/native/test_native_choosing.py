@@ -196,6 +196,17 @@ def test_matches_the_python_chooser(libraries: dict[str, Path], seed: int) -> No
             explored.counts.times.get(str(index), 0) for index in range(len(native))]
 
 
+def test_chooses_and_explores_without_python(libraries: dict[str, Path]) -> None:
+    runtime = os.environ.get("ELISA_RUNTIME_OBJ")
+    if not runtime:
+        pytest.skip("set ELISA_RUNTIME_OBJ to link the standalone test")
+    directory = libraries["expert"].parent
+    program = directory / "choosing"
+    subprocess.run(["cc", compile_object("choosing", directory), runtime, "-ldl", "-lm", "-o", program],
+                   check=True, timeout=10)
+    subprocess.run([program], cwd=directory, check=True, timeout=5)
+
+
 def test_a_router_leads_to_its_group(libraries: dict[str, Path]) -> None:
     native = NativeChooser(libraries["describer"], width=WIDTH)
     native.install(Expert(libraries["router"], "source", "source"), [1.0, 0.0, 0.0], leads_to=1)

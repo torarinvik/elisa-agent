@@ -68,7 +68,9 @@ compares it with `Chooser`, `Keys`, `Records`, `Router`, `Exploring`,
 `Counts` and `thinking.think` over random libraries, including routers that
 lead back into their own groups and explorings shared by several groups;
 choices, outputs and accounting agree exactly, allowances and trusts to
-within the single-precision key weights of `Keys`. Expert libraries are
+within the single-precision key weights of `Keys`. `tests/native/choosing.elisa`
+runs an exploring batch without CPython and checks the outcome, records and
+exploring state against the values Python gives. Expert libraries are
 opened for each call and closed after it; most of a native batch's time goes
 to the system loader.
 

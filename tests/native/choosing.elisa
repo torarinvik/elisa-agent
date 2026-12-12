@@ -1,0 +1,61 @@
+include "../../src/nca/native/experts.elisa.inc"
+include "../../src/nca/native/choosing/exploring.elisa.inc"
+include "../../src/nca/native/choosing/routing.elisa.inc"
+
+# Whether two doubles agree to within what printing them in the test loses.
+def close(value: f64, expected: f64) -> bool:
+    value - expected < 1.0e-9 and expected - value < 1.0e-9
+
+# Two experts of one group choose for two observations without CPython. The dearer,
+# hesitant one is given a doubt that has it asked out of its turn; the values checked
+# are those `NativeChooser` gives for the same batch through Python.
+def exploring_episode() -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+    confirmed: mutable i64[2] = []
+    paid: mutable f64[2] = []
+    allowances: mutable f64[1] = []
+    given_up: mutable f64[1] = []
+    trust: mutable f64[2] = [5.0, 5.0]
+    taken: mutable i64[2] = []
+    last: mutable i64[2] = [-1, -1]
+    tally: mutable i64[2] = []
+    usual: mutable f64[1] = []
+    output: mutable u8[6] = []
+    lengths: mutable i64[2] = []
+    choices: mutable i64[2] = []
+    outcome: Outcome =
+        # "./hesitant.so" and "./expert.so", each ended by a nought.
+        paths: u8[26] = [46, 47, 104, 101, 115, 105, 116, 97, 110, 116, 46, 115, 111, 0, 46, 47, 101, 120, 112, 101, 114, 116, 46, 115, 111, 0]
+        describer: u8[15] = [46, 47, 100, 101, 115, 99, 114, 105, 98, 101, 114, 46, 115, 111, 0]
+        # Path end, input type, output type, cost, group and the group led to.
+        columns: i64[12] = [14, 0, 1, 2, 0, -1, 26, 0, 1, 1, 0, -1]
+        no_keys: f64[1] = []
+        no_owners: i64[1] = []
+        routing: Routing = Routing{input_type: 0, output_type: 1, budget: 20, step_budget: -1, confidence: 0.5, capacity: 3, situation_capacity: 3, sharpness: 14.0, width: 3, offered: -1}
+        # Rate, cap, floor, pace and opportunities; signals of a given value and of how long ago.
+        parameters: f64[5] = [1.0, 1.0, 0.05, 0.02, 1.0]
+        groups: i64[1] = [0]
+        kinds: i64[2] = [0, 2]
+        lasting: f64[2] = [2.0, 2.0]
+        given: f64[4] = [1.0, 0.0, 0.0, 0.0]
+        exploration: Exploration = Exploration{parameters: parameters[0:5], allowances: allowances[0:1], given_up: given_up[0:1], trust: trust[0:2], groups: groups[0:1], kinds: kinds[0:2], lasting: lasting[0:2], given: given[0:4], taken: taken[0:2], last: last[0:2], tally: tally[0:2], usual: usual[0:1]}
+        payload: u8[6] = [7, 0, 9, 7, 200, 9]
+        ends: i64[2] = [3, 6]
+        feedback: f64[2] = [1.0, 0.0]
+        catch Native::run_routed(paths[0:26], columns[0:12], describer[0:15], no_keys[0:0], no_owners[0:0], confirmed[0:2], paid[0:2], routing, exploration, payload[0:6], ends[0:2], feedback[0:2], output[0:6], lengths[0:2], choices[0:2]):
+            result:
+                result
+            error failure:
+                return 1
+    if outcome.spent != 5 or outcome.attempts != 3 or outcome.accepted != 2:
+        2
+    elif choices[0] != 1 or choices[1] != 0 or lengths[0] != 1 or lengths[1] != 1 or output[0] != 7 or output[3] != 248:
+        3
+    elif confirmed[0] != 1 or confirmed[1] != 1 or paid[0] != 0.0 or paid[1] != 1.0:
+        4
+    elif taken[0] != 2 or taken[1] != 1 or last[0] != 3 or last[1] != 2 or tally[0] != 3 or tally[1] != 2:
+        5
+    else:
+        0 if close(allowances[0], 0.5) and close(given_up[0], 1.0) and close(trust[0], 4.87575) and close(trust[1], 4.92525) and close(usual[0], 0.5) else 6
+
+def main() -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+    exploring_episode()
