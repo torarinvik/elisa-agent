@@ -142,6 +142,26 @@ def test_shallow_planner_and_stable_routing() -> None:
     assert plan_stable([need1, make1, from2], avail, "t0") == before
 
 
+def test_stable_prefix_includes_declaration_enabling_a_nested_map() -> None:
+    from nca.index import ProducerIndex
+
+    # A single map over all four steps exceeds the depth bound. A
+    # declaration makes the intermediate sequence a candidate source,
+    # even though its own input is unavailable.
+    modules = [fn(f"step{i}", [f"t{i}"], f"t{i+1}", lambda value: value) for i in range(4)]
+    index = ProducerIndex(modules)
+    available = ("seq[t0]",)
+    goal = "seq[t4]"
+    assert plan_stable_indexed(index, available, goal, fuel=5) is None
+    index.append(fn("candidate", ["absent"], "seq[t2]", lambda value: value))
+    route = plan_stable_indexed(index, available, goal, fuel=5)
+    assert isinstance(route, Map) and isinstance(route.source, Map)
+    assert infer(modules, available, route) == goal
+    assert index.routes[available, goal, 5, frozenset()] == (5, route)
+    index.append(fn("shortcut", ["seq[t0]"], goal, lambda value: value))
+    assert plan_stable_indexed(index, available, goal, fuel=5) is route
+
+
 def test_stable_planning_bounds_deep_search_by_a_shallow_witness(monkeypatch: pytest.MonkeyPatch) -> None:
     from nca import planner
 

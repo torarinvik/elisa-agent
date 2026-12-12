@@ -521,7 +521,7 @@ def plan_stable(
 
 
 def _witness_prefix(index: ProducerIndex, witness: Plan) -> int:
-    """Smallest prefix containing every provider used by this plan."""
+    """An upper bound on the first prefix that admits this witness."""
     positions = {id(index.modules[i]): i + 1 for i in range(index.size - 1, -1, -1)}
     limit = 0
     pending = [witness]
@@ -531,6 +531,10 @@ def _witness_prefix(index: ProducerIndex, witness: Plan) -> int:
             limit = max(limit, positions[id(node.module)])
             pending.extend((*node.args, *node.slots))
         elif isinstance(node, Map):
+            # A map can produce an intermediate sequence whose type only
+            # enters the source catalog through a later, unused declaration.
+            if isinstance(node.source, Map):
+                return index.size
             pending.extend((node.source, node.body))
     return limit
 
