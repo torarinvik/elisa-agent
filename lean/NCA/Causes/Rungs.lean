@@ -1,0 +1,47 @@
+import Mathlib.Tactic
+
+/-! Watching, doing and what would have been (§91): watching is doing where nothing drives both, watching
+cannot tell which way a cause runs, what would have been unchanged is what was, and doing does not settle what
+would have been. -/
+namespace NCA
+
+open Finset
+
+/-- 91.1: where `X` does not depend on `Z`, `P(y | x)` is the adjusted sum, which is `P(y | do(x))`. -/
+theorem watching_is_doing {Z : Type*} (zs : Finset Z) (pz pyxz : Z → ℝ) (px : ℝ) (positive : 0 < px)
+    (total : ∑ z ∈ zs, pz z = 1) :
+    (∑ z ∈ zs, pz z * px * pyxz z) / (∑ z ∈ zs, pz z * px) = ∑ z ∈ zs, pz z * pyxz z := by
+  have joint : ∑ z ∈ zs, pz z * px * pyxz z = px * ∑ z ∈ zs, pz z * pyxz z := by
+    rw [Finset.mul_sum]
+    exact Finset.sum_congr rfl fun z _ => by ring
+  have seen : ∑ z ∈ zs, pz z * px = px := by rw [← Finset.sum_mul, total, one_mul]
+  rw [joint, seen, mul_div_cancel_left₀ _ positive.ne']
+
+/-- 91.2: `X` making `Y` and `Y` making `X` give a joint chance the same likelihood. -/
+theorem watching_cannot_tell_direction (pxy px py : ℝ) (hx : px ≠ 0) (hy : py ≠ 0) :
+    px * (pxy / px) = py * (pxy / py) := by
+  field_simp
+
+/-- 91.3: under every noise left by what was seen, making `X` what it was makes `Y` what it was. -/
+theorem unchanged_is_what_was {U X Y : Type*} [DecidableEq Y] (noises : Finset U) (posterior : U → ℝ)
+    (f : X → U → Y) (x : X) (y : Y) (total : ∑ u ∈ noises, posterior u = 1)
+    (consistent : ∀ u ∈ noises, posterior u ≠ 0 → f x u = y) :
+    ∑ u ∈ noises, posterior u * (if f x u = y then 1 else 0) = 1 := by
+  conv_rhs => rw [← total]
+  refine Finset.sum_congr rfl fun u hu => ?_
+  by_cases h : posterior u = 0
+  · simp [h]
+  · simp [consistent u hu h]
+
+/-- 91.4: `Y = X ⊕ U` and `Y = U`, with `U` a fair coin, answer doing alike for both values of `X`; having seen
+`X = 1, Y = 1`, the first says `Y` would have been `0` had `X` been `0`, the second that it would have been `1`. -/
+theorem doing_does_not_settle :
+    let first := fun (x u : Bool) => xor x u
+    let second := fun (_ u : Bool) => u
+    (∀ x : Bool, (Finset.univ.filter fun u => first x u = true).card =
+        (Finset.univ.filter fun u => second x u = true).card) ∧
+    (∀ u : Bool, first true u = true → first false u = false) ∧
+    (∀ u : Bool, second true u = true → second false u = true) := by
+  decide
+
+end NCA

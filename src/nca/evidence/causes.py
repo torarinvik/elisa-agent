@@ -1,0 +1,236 @@
+"""Watching, doing, and what would have been (THEORY §91).
+
+A ``Causal`` model makes each variable from its parents and a noise of its own. ``chances`` answers what goes
+with what (watching) and, given settings, what happens when variables are made so (doing). ``would_have``
+answers what would have been in a case already seen: it weighs the noises by what was seen, makes the settings,
+and reads the rest off the mechanisms (91.1).
+
+``Structures`` weighs competing structures by the rows watched or made (91.2). A variable that was set says
+nothing of how it is made, so rows made by doing tell apart structures that watching cannot. ``telling`` is how
+much a setting's row is expected to tell about which structure holds.
+
+Enumeration covers every choice of noise and every row, using floating-point probabilities. It suits
+few variables with few values. The variables, values and mechanisms are the caller's.
+"""
+
+from __future__ import annotations
+
+from collections import Counter
+from collections.abc import Callable, Hashable, Iterable, Iterator, Mapping, Sequence
+from dataclasses import dataclass
+from itertools import combinations, product
+from math import exp, fsum, isclose, isfinite, log, log1p
+from types import MappingProxyType
+
+from nca.evidence.experiments import expected_test_gain
+
+Variable = Hashable
+Value = Hashable
+Row = Mapping[Variable, Value]
+
+
+@dataclass(frozen=True)
+class Mechanism:
+    """How a variable is made: from its parents' values, in order, and a noise of its own."""
+
+    parents: tuple[Variable, ...]
+    noise: Mapping[Hashable, float]
+    make: Callable[[tuple[Value, ...], Hashable], Value]
+
+
+class Causal:
+    """A causal model: each variable made by its mechanism, the noises independent (91.1)."""
+
+    def __init__(self, mechanisms: Mapping[Variable, Mechanism]) -> None:
+        frozen: dict[Variable, Mechanism] = {}
+        for variable, mechanism in mechanisms.items():
+            if not set(mechanism.parents) <= frozen.keys():
+                raise ValueError("each variable's parents must come before it")
+            noise = dict(mechanism.noise)
+            if not all(0 <= p <= 1 for p in noise.values()) or not isclose(fsum(noise.values()), 1.0):
+                raise ValueError("noise probabilities must form a distribution")
+            if len(set(mechanism.parents)) != len(mechanism.parents):
+                raise ValueError("duplicate parent")
+            frozen[variable] = Mechanism(tuple(mechanism.parents), MappingProxyType(noise), mechanism.make)
+        self.mechanisms = MappingProxyType(frozen)
+
+    def made(self, noises: Mapping[Variable, Hashable], settings: Row | None = None) -> dict[Variable, Value]:
+        """Every variable's value for a choice of noises, with the variables in ``settings`` made so."""
+        if settings and not self.mechanisms.keys() >= settings.keys():
+            raise ValueError("unknown intervention variable")
+        values: dict[Variable, Value] = {}
+        for variable, mechanism in self.mechanisms.items():
+            if settings and variable in settings:
+                values[variable] = settings[variable]
+            else:
+                values[variable] = mechanism.make(tuple(values[parent] for parent in mechanism.parents),
+                                                  noises[variable])
+        return values
+
+    def cases(self) -> Iterator[tuple[float, dict[Variable, Hashable]]]:
+        """Every choice of noises, with its chance."""
+        for log_mass, noises in self._log_cases():
+            yield exp(log_mass), noises
+
+    def _log_cases(self) -> Iterator[tuple[float, dict[Variable, Hashable]]]:
+        names = list(self.mechanisms)
+        choices = [[(noise, log(p)) for noise, p in self.mechanisms[name].noise.items() if p > 0]
+                   for name in names]
+        for choice in product(*choices):
+            yield fsum(weight for _, weight in choice), {
+                name: noise for name, (noise, _) in zip(names, choice, strict=True)
+            }
+
+    def chances(self, variable: Variable, *, given: Row | None = None, settings: Row | None = None
+                ) -> dict[Value, float]:
+        """The chance of each value of ``variable`` where ``given`` is seen, with ``settings`` made so: watching
+        without settings, doing with them."""
+        return self._conditional(variable, given or {}, settings, settings)
+
+    def would_have(self, variable: Variable, *, seen: Row, settings: Row) -> dict[Value, float]:
+        """The chance of each value ``variable`` would have had, in the case where ``seen`` was seen, had
+        ``settings`` been made so (91.1)."""
+        return self._conditional(variable, seen, None, settings)
+
+    def _conditional(self, variable: Variable, evidence: Row, observed: Row | None,
+                     hypothetical: Row | None) -> dict[Value, float]:
+        totals: dict[Value, float] = {}
+        for log_mass, noises in self._log_cases():
+            values = self.made(noises, observed)
+            if not all(values[name] == value for name, value in evidence.items()):
+                continue
+            if hypothetical is not observed:
+                values = self.made(noises, hypothetical)
+            value = values[variable]
+            previous = totals.get(value, float("-inf"))
+            totals[value] = max(previous, log_mass) + log1p(exp(-abs(previous - log_mass)))
+        if not totals:
+            raise ValueError("evidence has no chance")
+        peak = max(totals.values())
+        scaled = {value: exp(weight - peak) for value, weight in totals.items()}
+        total = fsum(scaled.values())
+        return {value: weight / total for value, weight in scaled.items()}
+
+
+Structure = Mapping[Variable, tuple[Variable, ...]]
+
+
+def _acyclic(structure: Structure) -> bool:
+    remaining = set(structure)
+    while remaining:
+        ready = {v for v in remaining if remaining.isdisjoint(structure[v])}
+        if not ready:
+            return False
+        remaining -= ready
+    return True
+
+
+def structures(variables: Sequence[Variable], most_parents: int) -> list[dict[Variable, tuple[Variable, ...]]]:
+    """Every choice of at most ``most_parents`` parents for each variable with no variable its own ancestor."""
+    if len(set(variables)) != len(variables) or type(most_parents) is not int or most_parents < 0:
+        raise ValueError("require distinct variables and a nonnegative parent limit")
+    choices = [[parents for size in range(min(most_parents, len(variables) - 1) + 1)
+                for parents in combinations([other for other in variables if other != variable], size)]
+               for variable in variables]
+    found = []
+    for choice in product(*choices):
+        structure = dict(zip(variables, choice, strict=True))
+        if _acyclic(structure):
+            found.append(structure)
+    return found
+
+
+class Structures:
+    """Competing causal structures over variables of finitely many values, weighed by the rows seen (91.2).
+
+    Each structure gives every variable's values, for each choice of its parents' values, a Dirichlet prior of
+    weight ``sample_size / (q r)`` on each of ``r`` values for ``q`` choices of parents, so that structures that
+    watching cannot tell apart are given the same evidence by watched rows."""
+
+    def __init__(self, domains: Mapping[Variable, Sequence[Value]], candidates: Sequence[Structure], *,
+                 prior: Sequence[float] | None = None, sample_size: float = 1.0) -> None:
+        if not candidates:
+            raise ValueError("there must be at least one structure")
+        self.domains = {variable: tuple(values) for variable, values in domains.items()}
+        if any(not values or len(set(values)) != len(values) for values in self.domains.values()):
+            raise ValueError("domains must contain distinct values and be nonempty")
+        if not isfinite(sample_size) or sample_size <= 0:
+            raise ValueError("sample size must be finite and positive")
+        self.candidates = [{v: tuple(parents) for v, parents in c.items()} for c in candidates]
+        for graph in self.candidates:
+            if graph.keys() != self.domains.keys() or any(
+                len(set(parents)) != len(parents) or not set(parents) <= graph.keys()
+                for parents in graph.values()
+            ) or not _acyclic(graph):
+                raise ValueError("each structure must be a directed acyclic graph over the domains")
+        weights = [1.0] * len(candidates) if prior is None else prior
+        if (len(weights) != len(candidates) or not any(weights)
+                or any(not isfinite(w) or w < 0 for w in weights)):
+            raise ValueError("require one finite nonnegative weight per structure and positive total mass")
+        self._log = [log(weight) if weight > 0.0 else float("-inf") for weight in weights]
+        self.sample_size = sample_size
+        self._counts: dict[tuple[Variable, tuple[Variable, ...], tuple[Value, ...]], Counter[Value]] = {}
+
+    def _alpha(self, variable: Variable, parents: tuple[Variable, ...]) -> float:
+        choices = 1
+        for parent in parents:
+            choices *= len(self.domains[parent])
+        return self.sample_size / (choices * len(self.domains[variable]))
+
+    def predictive(self, index: int, row: Row, settings: Iterable[Variable] = ()) -> float:
+        """The chance structure ``index`` gives the values of ``row`` not set, after the rows seen so far."""
+        return exp(self._log_predictive(index, row, self._validate(row, settings)))
+
+    def _validate(self, row: Row, settings: Iterable[Variable]) -> set[Variable]:
+        fixed = set(settings)
+        if (row.keys() != self.domains.keys() or not fixed <= row.keys()
+                or any(value not in self.domains[v] for v, value in row.items())):
+            raise ValueError("require a complete row of domain values and known interventions")
+        return fixed
+
+    def _log_predictive(self, index: int, row: Row, fixed: set[Variable]) -> float:
+        terms = []
+        for variable, parents in self.candidates[index].items():
+            if variable in fixed:
+                continue
+            counts = self._counts.get((variable, parents, tuple(row[parent] for parent in parents)), Counter())
+            alpha = self._alpha(variable, parents)
+            if alpha == 0:
+                raise ArithmeticError("Dirichlet concentration underflow")
+            terms.append(log(counts[row[variable]] + alpha) - log(counts.total() + alpha * len(self.domains[variable])))
+        return fsum(terms)
+
+    def seen(self, row: Row, settings: Iterable[Variable] = ()) -> None:
+        """Weigh the structures by a row in which the variables in ``settings`` were set, then count it."""
+        fixed = self._validate(row, settings)
+        self._log = [weight + self._log_predictive(index, row, fixed)
+                     for index, weight in enumerate(self._log)]
+        for key in {(variable, parents) for candidate in self.candidates for variable, parents in candidate.items()
+                    if variable not in fixed}:
+            variable, parents = key
+            self._counts.setdefault((variable, parents, tuple(row[parent] for parent in parents)),
+                                    Counter())[row[variable]] += 1
+
+    def weights(self) -> list[float]:
+        top = max(self._log)
+        raw = [exp(value - top) for value in self._log]
+        total = fsum(raw)
+        return [value / total for value in raw]
+
+    def rows(self, settings: Row) -> list[dict[Variable, Value]]:
+        """Every row a setting may give: the set variables as set, the rest any of their values."""
+        if any(v not in self.domains or value not in self.domains[v] for v, value in settings.items()):
+            raise ValueError("intervention outside domain")
+        free = [variable for variable in self.domains if variable not in settings]
+        return [dict(settings) | dict(zip(free, values, strict=True))
+                for values in product(*(self.domains[variable] for variable in free))]
+
+    def telling(self, settings: Row) -> float:
+        """How much a row made with ``settings`` (watching, where empty) is expected to tell, in nats, about
+        which structure holds."""
+        rows = self.rows(settings)
+        likelihoods = [[self.predictive(index, row, settings) for row in rows]
+                       for index in range(len(self.candidates))]
+        return expected_test_gain(self.weights(), likelihoods,
+                                  lambda belief: fsum(weight * log(weight) for weight in belief if weight > 0.0),
+                                  1, 0.0)
