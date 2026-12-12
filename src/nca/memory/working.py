@@ -1,10 +1,17 @@
-"""Working memory: channels that hold the recent past by step, read back by experts and kept from (§64).
+"""Working memory: channels that hold the past by step, read back by experts, in RAM or on disk (§64).
 
 A channel has a name the host gives it and an optional retention limit in steps. An entry is whatever
 the host writes, held as it is. A channel with a finite limit holds, at step ``n``, the entry written at
 ``i`` with ``i <= n < i + capacity``. With no limit, entries remain addressable for the lifetime of the
-memory, subject to available process memory. An entry may also be pinned or written to a durable store
-by a record the caller makes of it (§64.4).
+memory. An entry may be pinned, which keeps it past its channel's limit (§64.4).
+
+A memory given a ``Store`` is also the long-term memory (§64.10). A channel given a ``Codec`` there is
+**paged**: each entry is written through to the store when its step ends, and RAM holds the entries read or
+written most lately, up to a budget of encoded bytes. An entry is read by the same address wherever it lies;
+reading one that is not resident fetches it. Moving an entry out of RAM loses nothing and is a different act
+from forgetting, which only a retention limit does. A memory opened on a store that an earlier one wrote goes
+on from its step, with all it held. An entry may be written under a key and the newest entry of a key found
+without knowing its step.
 
 Beside the channels the memory has a scratchpad (§76.6): notes that whoever thinks leaves for the same step
 and for later ones, each under a name and held until it is written again, dropped, or as old as the life it
@@ -12,13 +19,16 @@ was given.
 """
 from __future__ import annotations
 
-from collections import OrderedDict
+import time
+from collections import OrderedDict, deque
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 
 from nca.memory.backend import MemoryBackend
 from nca.memory.records import MemoryRecord
 from nca.objects import Ref
+from nca.memory.keeping import Access, Ahead, Keeping, Use
+from nca.memory.store import Store
 
 
 @dataclass(frozen=True)
@@ -27,6 +37,27 @@ class Entry:
 
     step: int
     item: object
+
+
+@dataclass(frozen=True)
+class Codec:
+    """How the entries of a paged channel are written to bytes and read from them. The frame gives an entry
+    no type and no encoding: both are the host's."""
+
+    encode: Callable[[object], bytes]
+    decode: Callable[[bytes], object]
+
+
+@dataclass
+class Paging:
+    """What the paged channels hold in RAM, and what reading from the store has cost."""
+
+    resident_bytes: int = 0
+    resident_entries: int = 0
+    disk_reads: int = 0
+    misses: int = 0
+    fetched_ahead: int = 0
+    disk_seconds: float = 0.0
 
 
 class Scratchpad:
@@ -83,51 +114,177 @@ class Scratchpad:
 class WorkingMemory:
     """Named channels and a scratchpad over one step clock, each with a host-selected limit.
 
-    A channel with capacity ``None`` keeps all its writes in memory. A channel address is its name and
-    write step. A scratchpad note can hold this address and read the entry later through ``at``.
+    A channel with capacity ``None`` keeps all its writes. A channel address is its name and write step. A
+    scratchpad note can hold this address and read the entry later through ``at``.
+
+    With a ``store``, the channels named in ``codecs`` are paged (§64.10), ``resident_bytes`` is the most their
+    entries may take in RAM, by their encoded size, with no limit when ``None``, and the clock goes on from
+    where the store's last writer left it. ``log`` is how many of the latest reads are kept in ``accesses``,
+    each with ``reader`` as it stood, which a host sets to whoever it lets read, and of as many entries moved
+    out their use is recalled. ``keeping`` says which resident entries to move out, the one read longest ago
+    where there is none, and ``ahead`` which to fetch with one that was missed (§85); neither can change what
+    is read. Each time entries are moved out, the share ``spare`` of the budget is freed beyond it, so that a
+    rule that is dear to ask is asked less often.
     """
 
-    def __init__(self, capacities: Mapping[str, int | None], notes: int | None = 64) -> None:
+    def __init__(self, capacities: Mapping[str, int | None], notes: int | None = 64, *, store: Store | None = None,
+                 codecs: Mapping[str, Codec] | None = None, resident_bytes: int | None = None,
+                 log: int = 0, keeping: Keeping | None = None, ahead: Ahead | None = None,
+                 spare: float = 0.0) -> None:
         if any(capacity is not None and (type(capacity) is not int or capacity < 1)
                for capacity in capacities.values()):
             raise ValueError("a channel's capacity must be a positive number of steps or None")
+        if resident_bytes is not None and (type(resident_bytes) is not int or resident_bytes < 0):
+            raise ValueError("the resident budget must be a nonnegative number of bytes or None")
+        if codecs and (store is None or not set(codecs) <= set(capacities)):
+            raise ValueError("codecs are for channels of a memory that has a store")
         self.capacities = dict(capacities)
-        self.step = 0
+        self.store, self.resident_bytes, self.paging = store, resident_bytes, Paging()
+        self.step = 0 if store is None else store.clock()
         self.scratch = Scratchpad(notes)
+        self.scratch.step = self.step
+        self.reader: str | None = None
+        if not 0.0 <= spare < 1.0:
+            raise ValueError("the spare share of the budget must be at least nought and below one")
+        self.keeping, self.ahead, self.spare = keeping, ahead, spare
+        self._uses: dict[tuple[str, int], Use] = {}
+        self._gone: OrderedDict[tuple[str, int], Use] = OrderedDict()
+        self._read: dict[tuple[str, int], None] = {}
+        self.accesses: deque[Access] = deque(maxlen=log)
+        self._codecs = dict(codecs or {})
         self._held: dict[str, OrderedDict[int, Entry]] = {name: OrderedDict() for name in capacities}
         self._pinned: dict[str, dict[int, Entry]] = {name: {} for name in capacities}
+        self._keys: dict[str, dict[bytes, OrderedDict[int, None]]] = {name: {} for name in capacities}
+        self._key_at: dict[tuple[str, int], bytes] = {}
+        self._resident: OrderedDict[tuple[str, int], bytes] = OrderedDict()
+        self._unwritten: dict[tuple[str, int], tuple[bytes, bytes | None]] = {}
 
-    def open(self, channel: str, capacity: int | None) -> None:
+    def open(self, channel: str, capacity: int | None, codec: Codec | None = None) -> None:
         """Add a channel at this step, for whoever is to write it. It holds from now on what a channel of that
         capacity there from the first step would hold of what is written to it, and no other channel is
-        touched (§64.1)."""
+        touched (§64.1). With a codec it is paged."""
         if channel in self.capacities:
             raise ValueError(f"channel {channel!r} is already there")
         if capacity is not None and (type(capacity) is not int or capacity < 1):
             raise ValueError("a channel's capacity must be a positive number of steps or None")
+        if codec is not None and self.store is None:
+            raise ValueError("a paged channel needs a memory that has a store")
         self.capacities[channel] = capacity
-        self._held[channel], self._pinned[channel] = OrderedDict(), {}
+        self._held[channel], self._pinned[channel], self._keys[channel] = OrderedDict(), {}, {}
+        if codec is not None:
+            self._codecs[channel] = codec
 
     def advance(self) -> int:
         """Go to the next step, letting go of every entry no channel holds any longer (§64.1) and of every
-        note as old as its life (§76.6)."""
-        self.step += 1
-        self.scratch.advance(self.step)
+        note as old as its life (§76.6), and writing what paged channels were written through to the store."""
+        following = self.step + 1
+        expire = {name: following - capacity + 1 for name, capacity in self.capacities.items()
+                  if name in self._codecs and capacity is not None}
+        self._persist(following, expire)
+        previous, self.step = self.step, following
+        self.scratch.advance(following)
         for name, held in self._held.items():
             capacity = self.capacities[name]
             if capacity is None:
                 continue
-            while held and next(iter(held)) + capacity <= self.step:
-                held.popitem(last=False)
-        return self.step
+            if name in self._codecs:
+                self._leave(name, following - capacity)
+                continue
+            while held and next(iter(held)) + capacity <= following:
+                address, _ = held.popitem(last=False)
+                if address not in self._pinned[name]:
+                    self._unindex(name, address)
+        reads = tuple(self._read)
+        self._read.clear()
+        for rule in (self.keeping, self.ahead):
+            if rule is not None and reads:
+                rule.seen(previous, reads)
+        self._trim()
+        return following
 
-    def write(self, channel: str, item: object) -> Entry:
-        """Write the entry of this step to a channel; a channel has one entry a step."""
-        held = self._held[channel]
-        if self.step in held:
+    def _persist(self, clock: int, expire: Mapping[str, int]) -> None:
+        if self.store is not None:
+            rows = [(channel, step, encoded, key) for (channel, step), (encoded, key) in self._unwritten.items()]
+            self.store.write(rows, clock, expire=expire)
+            self._unwritten.clear()
+
+    def flush(self) -> None:
+        """Persist pending pages without advancing time. Failed writes remain pending."""
+        self._persist(self.step, {})
+        self._trim()
+
+    def _trim(self) -> None:
+        if self.resident_bytes is None or self.paging.resident_bytes <= self.resident_bytes:
+            return
+        held = list(self._resident)
+        if self.keeping is not None:
+            waits = self.keeping.foretell(self.step, held, [self._uses[key] for key in held])
+            held = [held[place] for place in sorted(range(len(held)), key=lambda place: -waits[place])]
+        room = self.resident_bytes * (1.0 - self.spare)
+        for key in held:
+            if self.paging.resident_bytes <= room:
+                break
+            self._leave(*key)
+
+    def write(self, channel: str, item: object, key: bytes | None = None) -> Entry:
+        """Write the entry of this step to a channel; a channel has one entry a step. Under a ``key``, the entry
+        can be found by it (``newest``)."""
+        entry, held = Entry(self.step, item), self._held[channel]
+        if self.step in held or (channel, self.step) in self._unwritten:
             raise ValueError("this channel already has an entry at this step")
-        held[self.step] = Entry(self.step, item)
-        return held[self.step]
+        if channel in self._codecs:
+            assert self.store is not None
+            if self.store.read(channel, self.step):
+                raise ValueError("this channel already has an entry at this step")
+            encoded = bytes(self._codecs[channel].encode(item))
+            self._unwritten[channel, self.step] = encoded, key
+            self._settle(channel, self.step, encoded)
+            self._trim()
+            if self.accesses.maxlen:
+                self.accesses.append(Access(self.step, channel, self.step, self.reader, True, True))
+        else:
+            held[self.step] = entry
+            if key is not None:
+                self._keys[channel].setdefault(key, OrderedDict())[self.step] = None
+                self._key_at[channel, self.step] = key
+        return entry
+
+    def _unindex(self, channel: str, step: int) -> None:
+        key = self._key_at.pop((channel, step), None)
+        if key is not None:
+            addresses = self._keys[channel][key]
+            del addresses[step]
+            if not addresses:
+                del self._keys[channel][key]
+
+    def _leave(self, channel: str, step: int) -> None:
+        """Take an entry out of RAM, if it is there."""
+        found = self._resident.pop((channel, step), None)
+        if found is not None:
+            self.paging.resident_bytes -= len(found)
+            self.paging.resident_entries -= 1
+            use = self._uses.pop((channel, step))
+            if self.accesses.maxlen:
+                self._gone[channel, step] = use
+                if len(self._gone) > self.accesses.maxlen:
+                    self._gone.popitem(last=False)
+
+    def _settle(self, channel: str, step: int, encoded: bytes) -> None:
+        self._resident[channel, step] = encoded
+        self._uses[channel, step] = self._gone.pop((channel, step), Use(step))
+        self.paging.resident_bytes += len(encoded)
+        self.paging.resident_entries += 1
+
+    def newest(self, channel: str, key: bytes) -> int | None:
+        """The newest retained address under a key, including pins and pending writes."""
+        if channel not in self._codecs:
+            addresses = self._keys[channel].get(key)
+            return next(reversed(addresses)) if addresses else None
+        pending = self._unwritten.get((channel, self.step))
+        if pending is not None and pending[1] == key:
+            return self.step
+        assert self.store is not None
+        return self.store.newest(channel, key)
 
     def serves(self, channel: str, age: int) -> bool:
         """Whether the retention policy serves this nonnegative age (§64.1, §64.9)."""
@@ -141,10 +298,58 @@ class WorkingMemory:
         limits = (self.capacities[channel] for channel in channels)
         return min((limit for limit in limits if limit is not None), default=None)
 
+    def _entry(self, channel: str, step: int) -> Entry | None:
+        """An available entry, fetched if it is paged and not resident."""
+        if channel not in self._codecs:
+            return self._held[channel].get(step) or self._pinned[channel].get(step)
+        assert self.store is not None
+        if not self.serves(channel, self.step - step) and not self.store.pinned(channel, step):
+            return None
+        resident = (channel, step) in self._resident
+        if not resident:
+            pending = self._unwritten.get((channel, step))
+            if pending is not None:
+                self._settle(channel, step, pending[0])
+                resident = True
+            else:
+                self.paging.misses += 1
+                more = [] if self.ahead is None else [
+                    other for other in dict.fromkeys(self.ahead.after(channel, step))
+                    if other != step and (channel, other) not in self._resident and self.serves(channel, self.step - other)]
+                began = time.perf_counter()
+                rows = self.store.read_some(channel, [step, *more]) if more else self.store.read(channel, step)
+                self._take(channel, rows, began)
+                self.paging.fetched_ahead += sum(address != step for address, _ in rows)
+        try:
+            return self._read_page(channel, step, resident)
+        finally:
+            self._trim()
+
+    def _read_page(self, channel: str, step: int, resident: bool) -> Entry | None:
+        address = (channel, step)
+        encoded = self._resident.get(address)
+        if encoded is None:
+            return None
+        self._resident.move_to_end(address)
+        self._uses[address] = self._uses[address].read(self.step)
+        if self.keeping is not None or self.ahead is not None:
+            self._read[address] = None
+        if self.accesses.maxlen:
+            self.accesses.append(Access(self.step, channel, step, self.reader, resident))
+        return Entry(step, self._codecs[channel].decode(encoded))
+
+    def _take(self, channel: str, rows: list[tuple[int, bytes]], began: float) -> None:
+        """Cache immutable encodings so payload mutations cannot change a later read."""
+        self.paging.disk_reads += 1
+        self.paging.disk_seconds += time.perf_counter() - began
+        for step, encoded in rows:
+            if (channel, step) not in self._resident:
+                self._settle(channel, step, encoded)
+
     def at(self, channel: str, step: int) -> object:
         """What a channel was written at a step, where that is held or pinned; ``KeyError`` where it is gone
         or was never written."""
-        entry = self._held[channel].get(step) or self._pinned[channel].get(step)
+        entry = self._entry(channel, step)
         if entry is None:
             raise KeyError(f"channel {channel!r} has nothing available from step {step}")
         return entry.item
@@ -160,6 +365,23 @@ class WorkingMemory:
         if not self.serves(channel, steps - 1):
             raise LookupError(f"channel {channel!r} does not serve {steps} steps")
         cutoff = self.step - steps + 1
+        if channel in self._codecs:
+            wanted = range(max(cutoff, 0), self.step + 1)
+            assert self.store is not None
+            pending = self._unwritten.get((channel, self.step))
+            if pending is not None and (channel, self.step) not in self._resident:
+                self._settle(channel, self.step, pending[0])
+            hits = {step for step in wanted if (channel, step) in self._resident}
+            if len(hits) < len(wanted):
+                began = time.perf_counter()
+                rows = self.store.read(channel, wanted.start, self.step)
+                self._take(channel, rows, began)
+                self.paging.misses += sum(step not in hits for step, _ in rows)
+            try:
+                return tuple(entry for step in wanted
+                             if (entry := self._read_page(channel, step, step in hits)) is not None)
+            finally:
+                self._trim()
         entries = []
         for step, entry in reversed(self._held[channel].items()):
             if step < cutoff:
@@ -168,19 +390,29 @@ class WorkingMemory:
         return tuple(reversed(entries))
 
     def pin(self, channel: str, step: int) -> None:
-        """Keep a held entry in the holding until it is released (§64.4); ``KeyError`` where it is gone."""
-        self._pinned[channel][step] = self._held[channel].get(step) or self._pinned[channel][step]
+        """Keep an available entry until it is released (§64.4); ``KeyError`` where it is gone."""
+        entry = self._entry(channel, step)
+        if entry is None:
+            raise KeyError(f"channel {channel!r} has nothing available from step {step}")
+        if channel in self._codecs:
+            assert self.store is not None
+            self.flush()
+            self.store.pin(channel, step, True)
+        else:
+            self._pinned[channel][step] = entry
 
     def release(self, channel: str, step: int) -> None:
         """Stop keeping a pinned entry; it stays while its channel still holds it."""
-        self._pinned[channel].pop(step, None)
+        if channel in self._codecs:
+            assert self.store is not None
+            capacity = self.capacities[channel]
+            before = self.step - capacity + 1 if capacity is not None else None
+            self.store.pin(channel, step, False, before=before)
+            if not self.serves(channel, self.step - step):
+                self._leave(channel, step)
+        elif self._pinned[channel].pop(step, None) is not None and step not in self._held[channel]:
+            self._unindex(channel, step)
 
     def keep(self, channel: str, step: int, backend: MemoryBackend, record: Callable[[Entry], MemoryRecord]) -> Ref:
-        """Write an available entry to a durable store as the record the caller makes of it (§64.4, §43).
-
-        The frame assigns the entry no type and no encoding: both are the caller's, in ``record``.
-        """
-        entry = self._held[channel].get(step) or self._pinned[channel].get(step)
-        if entry is None:
-            raise KeyError(f"channel {channel!r} has nothing available from step {step}")
-        return backend.append(record(entry))
+        """Append a host-encoded snapshot of an available entry as an independent record (§64.4)."""
+        return backend.append(record(Entry(step, self.at(channel, step))))

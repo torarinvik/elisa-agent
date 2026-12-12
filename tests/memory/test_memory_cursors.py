@@ -6,7 +6,6 @@ from pathlib import Path
 
 import pytest
 
-from nca.memory import MemoryStore
 from test_memory import authority, record, store
 
 
@@ -51,37 +50,51 @@ def test_all_small_append_eviction_reopen_traces(tmp_path: Path) -> None:
         memory.close()
 
 
-def legacy_database(path: Path) -> None:
+def legacy_database(path: Path, version: int) -> str:
+    """A record store as it was written before channels, holding one record at position 7 of 9 issued."""
+    kept = record(b"kept")
     with sqlite3.connect(path) as db:
-        db.execute("CREATE TABLE memory_meta (id INTEGER PRIMARY KEY, version INTEGER, "
-                   "capacity INTEGER, used INTEGER, records INTEGER)")
-        db.execute("INSERT INTO memory_meta VALUES (1, 1, 10000, 0, 0)")
+        db.execute("CREATE TABLE memory_meta (id INTEGER PRIMARY KEY, version INTEGER, capacity INTEGER, "
+                   "used INTEGER, records INTEGER" + (", position INTEGER NOT NULL DEFAULT 0)" if version == 2 else ")"))
+        db.execute("INSERT INTO memory_meta VALUES (1, ?, 10000, ?, 1" + (", 9)" if version == 2 else ")"),
+                   (version, len(kept.encode()) + len(kept.ref)))
         db.execute("CREATE TABLE memory_records (ref TEXT PRIMARY KEY, encoded BLOB NOT NULL, "
                    "position INTEGER UNIQUE NOT NULL) WITHOUT ROWID")
+        db.execute("CREATE TABLE memory_parents (parent TEXT NOT NULL, child TEXT NOT NULL, "
+                   "PRIMARY KEY (parent, child)) WITHOUT ROWID")
+        db.execute("INSERT INTO memory_records VALUES (?, ?, 7)", (kept.ref, kept.encode()))
+    return kept.ref
+
+
+def test_a_store_from_before_channels_is_taken_over_with_its_positions(tmp_path: Path) -> None:
+    path = tmp_path / "old.sqlite"
+    kept = legacy_database(path, 2)
+    for opening in range(2):
+        memory = store(path)
+        with authority():
+            assert memory.get(kept) == record(b"kept")
+            assert memory.usage() == (len(record(b"kept").encode()) + len(kept), 1)
+            assert memory.scan(limit=5)[0] == (7, kept)
+            child = memory.append(record(b"child", parents=(kept,)))
+            assert memory.scan(after=9, limit=1) == ((10 + opening, child),)
+            with pytest.raises(ValueError, match="parent"):
+                memory.remove(kept)
+            memory.remove(child)
+        memory.close()
 
 
 def test_legacy_deleted_positions_cannot_be_silently_reconstructed(tmp_path: Path) -> None:
-    path = tmp_path / "old.sqlite"
-    legacy_database(path)
-    with pytest.raises(ValueError, match="legacy_cursor"):
+    path = tmp_path / "older.sqlite"
+    legacy_database(path, 1)
+    with pytest.raises(ValueError, match="schema 1"):
         store(path)
-    migrated = MemoryStore(path, capacity_bytes=10000, read_effect="test.recall",
-                           write_effect="test.append", legacy_cursor=100)
-    with authority():
-        reference = migrated.append(record())
-        assert migrated.scan(after=100, limit=1) == ((101, reference),)
-    migrated.close()
-    reopened = store(path)
-    with authority():
-        assert reopened.scan(after=100, limit=1) == ((101, reference),)
-    reopened.close()
 
 
 def test_record_and_cursor_counter_rollback_together(tmp_path: Path) -> None:
     path = tmp_path / "memory.sqlite"
     memory = store(path)
     with sqlite3.connect(path) as db:
-        db.execute("CREATE TRIGGER deny_counter BEFORE UPDATE OF position ON memory_meta "
+        db.execute("CREATE TRIGGER deny_counter BEFORE INSERT ON channels "
                    "BEGIN SELECT RAISE(ABORT, 'injected failure'); END")
     with authority():
         with pytest.raises(sqlite3.IntegrityError, match="injected failure"):
@@ -94,3 +107,46 @@ def test_record_and_cursor_counter_rollback_together(tmp_path: Path) -> None:
         reference = memory.append(record())
         assert memory.scan(limit=1) == ((1, reference),)
     memory.close()
+
+
+def test_old_cursor_migration_needs_a_valid_bound_and_known_version(tmp_path: Path) -> None:
+    from nca.memory import Store
+
+    path = tmp_path / "old.sqlite"
+    legacy_database(path, 1)
+    with pytest.raises(ValueError, match="cursor"):
+        Store(path, capacity_bytes=10000, legacy_cursor=6)
+    db = Store(path, capacity_bytes=10000, legacy_cursor=17)
+    records = db.records(read_effect="test.recall", write_effect="test.append")
+    with authority():
+        assert records.append_position(record(b"new"))[0] == 18
+    db.close()
+    future = tmp_path / "future.sqlite"
+    legacy_database(future, 2)
+    with sqlite3.connect(future) as connection:
+        connection.execute("UPDATE memory_meta SET version=999")
+    with pytest.raises(ValueError, match="version"):
+        store(future)
+    with sqlite3.connect(future) as connection:
+        assert connection.execute("SELECT version FROM memory_meta").fetchone() == (999,)
+
+
+def test_previous_channel_layout_reopens_with_distinct_kinds(tmp_path: Path) -> None:
+    from nca.memory import MemoryStore
+
+    path = tmp_path / "channels.sqlite"
+    memory = store(path)
+    with authority():
+        reference = memory.append(record())
+    memory.store.write([("page", 1, b"a", None)], 1)
+    memory.close()
+    with sqlite3.connect(path) as connection:
+        connection.execute("ALTER TABLE channels DROP COLUMN kind")
+        connection.execute("UPDATE store_meta SET version=3")
+    again = MemoryStore(path, capacity_bytes=10000, read_effect="test.recall", write_effect="test.append")
+    assert again.store.read("page", 1) == [(1, b"a")]
+    with authority():
+        assert again.get(reference) == record()
+    with pytest.raises(ValueError, match="channel"):
+        again.store.write([("records", 2, b"b", None)], 2)
+    again.close()

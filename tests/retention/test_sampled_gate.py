@@ -8,16 +8,16 @@ import pytest
 
 from nca.effects import effect_scope, expert_scope
 from nca.evidence import benchmark, evaluation
-from nca.memory import MemoryRecord, MemoryStore
+from nca.memory import MemoryRecord, Records, record_store
 from nca.objects import Attestation
 from nca.retention.sampled import SampledGate, decision_level, required_cases
 
-Memory = tuple[MemoryStore, tuple[str, ...]]
+Memory = tuple[Records, tuple[str, ...]]
 
 
 @pytest.fixture
 def memory(tmp_path: Path) -> Iterator[Memory]:
-    store = MemoryStore(tmp_path / "memory.sqlite", capacity_bytes=100000,
+    store = record_store(tmp_path / "memory.sqlite", capacity_bytes=100000,
                         read_effect="read", write_effect="write")
     try:
         with effect_scope(frozenset({"read", "write"})), expert_scope(frozenset({"read", "write"})):
@@ -32,7 +32,7 @@ def retained(identity: str, refs: tuple[str, ...], bits: tuple[bool, ...]) -> At
     return evaluation(identity, benchmark(refs), bits, "lab", records=refs)
 
 
-def gate(store: MemoryStore, claims: tuple[Attestation, ...]) -> SampledGate:
+def gate(store: Records, claims: tuple[Attestation, ...]) -> SampledGate:
     return SampledGate(store, claims, {"lab"}, tolerance=0.5, confidence=0.5, seed=7,
                        max_cases=1000)
 

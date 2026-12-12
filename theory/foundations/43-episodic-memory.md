@@ -16,6 +16,9 @@ and further insertions preserve every previous lookup. These algebraic results
 assume collision-free identities and faithful storage; they do not prove a
 particular database, hash implementation or crash recovery algorithm.
 
+Records lie in a channel of the same store that holds the working memory's paged channels (64.10), under
+the same limit of bytes. A record is addressed by its digest and by its place in the order of appending.
+
 ## 43.2 Provenance and permissions
 
 All parent references must already exist in the same store. Supersession requires

@@ -11,8 +11,8 @@ the step it was written at; the frame gives a channel a name and no meaning. A c
 `c`: at step `n` it **holds** the entry written at step `i` when `i ≤ n < i + c`. The **age** of an entry
 is `n - i`.
 
-Apart from what a channel holds, an entry may be **kept**: pinned in the holding, or written to the
-durable store of chapter 43. An entry is **available** at a step when it is held or kept.
+Apart from what a channel holds, an entry may be **kept**: pinned in the holding, which a paged
+channel (64.10) carries to the durable store, or copied into an independent record (chapter 43). An entry is **available** at a step when it is held or kept.
 
 What a channel holds is given by its own capacity and its own entries and by no other channel. So a
 channel may be **opened** at any step, by whoever writes it: from then on it holds what a channel of
@@ -146,3 +146,23 @@ The reader can look up the address while processing only its current input. The 
 writes is absent from the retention condition. The proposition assumes the entries fit in available
 storage and that the reader has the address. It provides no guarantee about finding a relevant
 address by content, the time needed to look up an address, or the size of physical memory.
+
+## 64.10 One address, wherever the entry lies
+
+Long-term memory is earlier working memory. Let a memory be two maps from addresses to entries: what is
+**resident**, in RAM, and what is **stored**, on disk. A **read** looks in the first and otherwise in the
+second. An entry is written to both. **Moving out** takes an entry from the resident map alone, and
+**fetching** copies it back. **Forgetting** takes it from both, and is done only by a channel's limit (64.1).
+The memory is **faithful** when every resident entry is the stored one.
+
+**Proposition 64.10 (paging changes no read).** In a faithful memory, a read at any address after any run of
+movings out and fetchings, in any order and number, is the read before it. A forgotten entry is read by
+nobody, and a write or a forgetting leaves the read at every other address as it was.
+
+So how much is resident, and the rule for what is moved out, bear on what a read costs and never on what it
+gives. A rule for what to move out may therefore be learned without any risk to answers. The proposition takes
+the store to return what it was given; it says nothing of the time a fetch takes, nor of finding an address
+by content. Where a writer gives an entry a key, the newest entry of a key can be found by an index of the
+store at a cost that grows with the logarithm of what is held, which is the read of chapter 73 with a match
+that says yes or no. In Lean this is `NCA.Paged.read_after_paging`, with
+`NCA.Paged.moved_out_differs_from_forgotten` and `NCA.Paged.read_after_write`.

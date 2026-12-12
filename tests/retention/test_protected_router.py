@@ -11,19 +11,19 @@ import pytest
 from nca.abi import Contract, Manifest, Message
 from nca.effects import effect_scope, expert_scope
 from nca.retention.routes import ProtectedRoute, ReplayContext, RouteCatalog
-from nca.memory import MemoryRecord, MemoryStore
+from nca.memory import MemoryRecord, Records, record_store
 from nca.planner import Apply, Given
 from nca.router import ReplayRejected, Router
 from test_guarded_routes import Version, claim, correct, decode, route
 from test_guarded_routes import memory as memory
 
 
-def context(store: MemoryStore, cases: int = 2, budget: int = 2) -> ReplayContext:
+def context(store: Records, cases: int = 2, budget: int = 2) -> ReplayContext:
     return ReplayContext(store, {"lab"}, max_cases=cases, budget=budget)
 
 
 def test_normal_upgrade_and_rollback_are_guarded(
-    memory: tuple[MemoryStore, tuple[str, ...]],
+    memory: tuple[Records, tuple[str, ...]],
 ) -> None:
     store, refs = memory
     old, good, bad = Version("1"), Version("2"), Version("3", matches=())
@@ -46,7 +46,7 @@ def test_normal_upgrade_and_rollback_are_guarded(
 
 
 def test_rollback_cannot_discard_new_retained_successes(
-    memory: tuple[MemoryStore, tuple[str, ...]],
+    memory: tuple[Records, tuple[str, ...]],
 ) -> None:
     store, refs = memory
     old, good = Version("1", matches=(b"a",)), Version("2")
@@ -61,7 +61,7 @@ def test_rollback_cannot_discard_new_retained_successes(
 
 
 def test_protected_mutation_cannot_bypass_replay(
-    memory: tuple[MemoryStore, tuple[str, ...]],
+    memory: tuple[Records, tuple[str, ...]],
 ) -> None:
     store, refs = memory
     old, bad = Version("1"), Version("2", matches=())
@@ -83,7 +83,7 @@ def test_protected_mutation_cannot_bypass_replay(
 
 
 def test_unknown_signatures_do_not_fall_back_to_planning(
-    memory: tuple[MemoryStore, tuple[str, ...]],
+    memory: tuple[Records, tuple[str, ...]],
 ) -> None:
     _, refs = memory
     old = Version("1")
@@ -95,7 +95,7 @@ def test_unknown_signatures_do_not_fall_back_to_planning(
 
 
 def test_protection_preserves_existing_pins_and_detaches_legacy_aliases(
-    memory: tuple[MemoryStore, tuple[str, ...]],
+    memory: tuple[Records, tuple[str, ...]],
 ) -> None:
     _, refs = memory
     old = Version("1")
@@ -117,7 +117,7 @@ def test_protection_preserves_existing_pins_and_detaches_legacy_aliases(
 
 
 def test_ambiguous_bindings_are_explicit_but_all_roots_remain_protected(
-    memory: tuple[MemoryStore, tuple[str, ...]],
+    memory: tuple[Records, tuple[str, ...]],
 ) -> None:
     store, refs = memory
     old = Version("1")
@@ -137,7 +137,7 @@ def test_ambiguous_bindings_are_explicit_but_all_roots_remain_protected(
 
 
 def test_replan_allows_different_internal_wiring(
-    memory: tuple[MemoryStore, tuple[str, ...]],
+    memory: tuple[Records, tuple[str, ...]],
 ) -> None:
     store, refs = memory
     old, new = Version("1"), Version("2")
@@ -150,7 +150,7 @@ def test_replan_allows_different_internal_wiring(
 
 
 def test_missing_registered_evidence_blocks_expert_replacement(
-    memory: tuple[MemoryStore, tuple[str, ...]],
+    memory: tuple[Records, tuple[str, ...]],
 ) -> None:
     store, refs = memory
     old, new = Version("1"), Version("2")
@@ -165,7 +165,7 @@ def test_missing_registered_evidence_blocks_expert_replacement(
 
 
 def test_reentrant_upgrade_cannot_publish_and_the_lock_recovers(
-    memory: tuple[MemoryStore, tuple[str, ...]],
+    memory: tuple[Records, tuple[str, ...]],
 ) -> None:
     store, refs = memory
     old, new = Version("1"), Version("2")
@@ -189,7 +189,7 @@ def test_reentrant_upgrade_cannot_publish_and_the_lock_recovers(
 
 
 def test_lookup_keeps_old_snapshot_during_replay(
-    memory: tuple[MemoryStore, tuple[str, ...]],
+    memory: tuple[Records, tuple[str, ...]],
     tmp_path: Path,
 ) -> None:
     _, refs = memory
@@ -208,7 +208,7 @@ def test_lookup_keeps_old_snapshot_during_replay(
     candidate = Apply(new, (Given("input", 0),))
 
     def update() -> None:
-        handle = MemoryStore(
+        handle = record_store(
             tmp_path / "memory.sqlite",
             capacity_bytes=10000,
             read_effect="read",
@@ -235,7 +235,7 @@ def test_lookup_keeps_old_snapshot_during_replay(
 
 
 def test_replay_context_is_not_silently_ignored_by_unprotected_router(
-    memory: tuple[MemoryStore, tuple[str, ...]],
+    memory: tuple[Records, tuple[str, ...]],
 ) -> None:
     store, _ = memory
     old = Version("1")
@@ -250,7 +250,7 @@ def test_replay_context_is_not_silently_ignored_by_unprotected_router(
 
 
 def test_expert_replacement_publishes_all_bound_signatures(
-    memory: tuple[MemoryStore, tuple[str, ...]],
+    memory: tuple[Records, tuple[str, ...]],
 ) -> None:
     store, refs = memory
     old, new = Version("1"), Version("2")
@@ -273,7 +273,7 @@ def test_expert_replacement_publishes_all_bound_signatures(
 
 
 def test_router_replay_denies_unrequested_effects(
-    memory: tuple[MemoryStore, tuple[str, ...]],
+    memory: tuple[Records, tuple[str, ...]],
 ) -> None:
     from nca.effects import EffectDenied, require_effect
 
@@ -308,7 +308,7 @@ def test_router_replay_denies_unrequested_effects(
     assert performed == [b"a"]
 
 
-def test_replay_effect_limits_are_frozen(memory: tuple[MemoryStore, tuple[str, ...]]) -> None:
+def test_replay_effect_limits_are_frozen(memory: tuple[Records, tuple[str, ...]]) -> None:
     store, _ = memory
     effects = {"write"}
     replay = replace(context(store), effects=effects)

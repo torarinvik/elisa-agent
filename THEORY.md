@@ -112,6 +112,10 @@ link for its definitions, arguments, and results.
 - [82. Rules learned by parts and exchanged](theory/foundations/82-rules-learned-by-parts-and-exchanged.md)
 - [82 (continued). Parts believed by signs](theory/foundations/82b-parts-believed-by-signs.md)
 
+## Memory that pages
+
+- [85. What to keep resident, learned in hindsight](theory/memory/85-what-to-keep-resident.md)
+
 ## Beliefs about the world
 
 - [88. Competing explanations, revised as evidence arrives](theory/believing/88-competing-explanations.md)

@@ -6,21 +6,21 @@ from pathlib import Path
 import pytest
 
 from nca.effects import effect_scope, expert_scope
-from nca.memory import MemoryRecord, MemoryStore
+from nca.memory import MemoryRecord, Records, record_store
 from nca.planner import Apply, Given
 from nca.retention.routes import ReplayContext, RouteCatalog
 from nca.retention.sampled import SampledGate
 from nca.router import ReplayRejected, Router
 from test_guarded_routes import Version, claim, route
 
-Memory = tuple[MemoryStore, tuple[str, ...]]
+Memory = tuple[Records, tuple[str, ...]]
 VALUES = tuple(str(i).encode() for i in range(200))
 EVEN = tuple(value for value in VALUES if int(value) % 2 == 0)
 
 
 @pytest.fixture
 def memory(tmp_path: Path) -> Iterator[Memory]:
-    store = MemoryStore(tmp_path / "memory.sqlite", capacity_bytes=200000,
+    store = record_store(tmp_path / "memory.sqlite", capacity_bytes=200000,
                         read_effect="read", write_effect="write")
     try:
         with effect_scope(frozenset({"read", "write"})), expert_scope(frozenset({"read", "write"})):
@@ -30,7 +30,7 @@ def memory(tmp_path: Path) -> Iterator[Memory]:
         store.close()
 
 
-def sampler(store: MemoryStore, claims: tuple[object, ...]) -> SampledGate:
+def sampler(store: Records, claims: tuple[object, ...]) -> SampledGate:
     return SampledGate(store, claims, {"lab"}, tolerance=0.2, confidence=0.2, seed=3,
                        max_cases=10000)
 

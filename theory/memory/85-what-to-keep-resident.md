@@ -1,0 +1,61 @@
+# 85. What to keep resident, learned in hindsight
+
+Chapter 64.10 shows that which entries are resident bears on what a read costs and never on what it gives. This
+chapter is about the cost. A rule that says what to move out may be learned, and it needs no payment to learn
+from: what was read afterwards says which choice was right.
+
+## 85.1 Reads, misses and the entry to move out
+
+Let the reads to come be a list of addresses. Of the entries held, some are **resident**. A read of an entry
+that is not resident is a **miss**, and costs a fetch. The **first miss** of a resident set is the place in the
+list of the first read outside it. The **next use** of an entry is the place of its first read in the list, and
+the length of the list where it is never read again.
+
+**Proposition 85.1 (moving out one entry).** With one entry moved out of a resident set, the first miss is the
+lesser of the set's first miss and the entry's next use. So of two entries, moving out the one used later puts
+the first miss no earlier, and the entry whose next use is farthest puts it as late as any choice can.
+
+Over a whole run with a fixed number of resident entries, always moving out the entry used farthest ahead has
+the fewest misses of any rule (Belady 1966; Mattson and others 1970). That is not proved here; 85.1 is the step
+it rests on. In Lean: `NCA.first_miss_without` and `NCA.later_used_misses_later`.
+
+## 85.2 Lessons from the log
+
+A log of reads and writes gives, for each entry at each moment between two of its reads, how long it was until
+the next. Where the log ends before the entry is read again the wait is only known to be at least what was
+left, and the lesson says so. No judgement and no payment enter. A rule fitted to these lessons **foretells**,
+for an entry, the wait until its next read, and the memory moves out the entry foretold to wait longest. A rule
+that puts the entries in the order of their true waits moves out what 85.1 says.
+
+The fixed rule this is compared with moves out the entry read longest ago. It is the rule that foretells, for
+every entry, a wait equal to the time since its last read.
+
+## 85.3 What a foretelling may turn on
+
+A rule sees of an entry only its own past: when it was written, how often it was read, and when it was read the
+last few times, all as lengths of time back from now. It sees no address, no count of entries held and no
+budget. So a rule fitted at one size of history and one budget is defined, unchanged, at every other (64.9).
+An entry's age since writing and its age since reading are apart: an old entry that is still read has a short
+wait foretold, whatever its age.
+
+## 85.4 Read together, fetched together
+
+Two entries are **read together** when they are read in the same step. Count, for each entry, how often it was
+read and how often with each other. On a miss of one entry, the entries read with it in at least a given share
+of its reads are fetched with it, in one reading of the store. An entry may be so joined to many others, and
+being joined is not symmetric. Where a fetch costs `c` whatever it brings and a partner is next read with the
+entry with chance `p`, fetching the partner saves `p·c` and costs room for one entry otherwise idle with chance
+`1 − p`; counts decide nothing about whether that pays, which is measured by misses and time.
+
+What is fetched ahead is resident like any other entry and is moved out by the same rule.
+
+## 85.5 A rule followed only while it does better
+
+A fitted rule may meet reading unlike any it was fitted to. For it and for the fixed rule, keep the names of
+the entries each would hold resident were it alone, with as many entries as the memory holds. A read outside a
+rule's names is a miss that rule would have had, so each rule's misses are counted exactly, for the price of
+names and with no second memory. Let the counts fade and follow the fitted rule only while its count is the
+lower. This is the comparison with the rule replaced, made all the time and without payment.
+
+What the memory itself misses is not the lesser of the two counts: after a change of rule the resident entries
+are those the other rule chose, and it takes about one filling of the memory for that to pass.

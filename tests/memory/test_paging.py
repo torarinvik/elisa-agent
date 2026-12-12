@@ -1,0 +1,246 @@
+"""One address for an entry wherever it lies: paged channels, the resident budget and the access log (§64.10)."""
+import itertools
+import json
+from pathlib import Path
+from random import Random
+
+import pytest
+
+from nca.effects import effect_scope, expert_scope
+from nca.memory import Codec, MemoryFull, MemoryRecord, Store, WorkingMemory
+
+JSON = Codec(lambda item: json.dumps(item).encode(), json.loads)
+BOTH = frozenset({"read", "write"})
+
+
+def paged(path: Path, capacity: int | None = None, resident: int | None = 0, **more: object) -> WorkingMemory:
+    store = Store(path, capacity_bytes=more.pop("limit", 10**6))
+    return WorkingMemory({"seen": capacity, "plain": capacity}, store=store, codecs={"seen": JSON},
+                         resident_bytes=resident, **more)
+
+
+@pytest.mark.parametrize("capacity, resident", list(itertools.product((None, 1, 3, 8), (0, 10, 40, None))))
+def test_a_paged_channel_reads_what_an_unpaged_one_does_at_every_budget(
+        tmp_path: Path, capacity: int | None, resident: int | None) -> None:
+    """read_after_moving_out and moved_out_differs_from_forgotten (64.10), against the channel held in RAM."""
+    memory, random = paged(tmp_path / "m.sqlite", capacity, resident), Random(capacity)
+    pinned: set[int] = set()
+
+    def same(read: object) -> None:
+        results = []
+        for channel in ("seen", "plain"):
+            try:
+                results.append(read(channel))
+            except LookupError as error:
+                results.append(type(error))
+        assert results[0] == results[1]
+
+    for _ in range(60):
+        item = [memory.step, random.random()]
+        for channel in ("seen", "plain"):
+            memory.write(channel, item)
+        for _ in range(4):
+            step, age, steps = random.randrange(memory.step + 1), random.randrange(12), random.randrange(1, 9)
+            same(lambda channel: memory.at(channel, step))
+            same(lambda channel: memory.back(channel, age))
+            same(lambda channel: memory.recent(channel, steps))
+        if random.random() < 0.2:
+            step = random.randrange(memory.step + 1)
+            same(lambda channel: memory.pin(channel, step))
+            pinned.add(step)
+        if pinned and random.random() < 0.1:
+            step = pinned.pop()
+            for channel in ("seen", "plain"):
+                memory.release(channel, step)
+        memory.advance()
+        if resident is not None:
+            assert memory.paging.resident_bytes <= resident
+
+
+def test_the_resident_budget_bounds_ram_and_everything_is_still_read(tmp_path: Path) -> None:
+    memory = paged(tmp_path / "m.sqlite", resident=200, log=4)
+    for step in range(500):
+        memory.write("seen", {"step": step})
+        memory.advance()
+    assert memory.paging.resident_bytes <= 200 and memory.paging.resident_entries < 20
+    memory.reader = "someone"
+    assert [memory.at("seen", step)["step"] for step in (0, 250, 499, 499)] == [0, 250, 499, 499]
+    assert memory.paging.disk_reads == 2 and memory.paging.disk_seconds > 0
+    assert [(access.address, access.reader, access.resident) for access in memory.accesses] == [
+        (0, "someone", False), (250, "someone", False), (499, "someone", True), (499, "someone", True)]
+    assert [entry.step for entry in memory.recent("seen", 50)] == list(range(451, 501))[:-1]
+
+
+def test_a_memory_opened_again_goes_on_from_its_step_with_all_it_held(tmp_path: Path) -> None:
+    memory = paged(tmp_path / "m.sqlite")
+    for step in range(5):
+        memory.write("seen", step, key=b"even" if step % 2 == 0 else b"odd")
+        memory.advance()
+    memory.write("seen", "unflushed")
+    memory.flush()
+    memory.store.close()
+    again = paged(tmp_path / "m.sqlite")
+    assert again.step == 5 and again.at("seen", 2) == 2 and again.at("seen", 5) == "unflushed"
+    assert again.newest("seen", b"even") == 4 and again.newest("seen", b"odd") == 3
+    assert again.newest("seen", b"never") is None
+    with pytest.raises(ValueError):
+        again.write("seen", "a second entry of step 5")
+
+
+def test_the_newest_entry_of_a_key_is_found_while_its_channel_serves_it(tmp_path: Path) -> None:
+    memory = paged(tmp_path / "m.sqlite", capacity=3)
+    for channel in ("seen", "plain"):
+        memory.write(channel, "first", key=b"k")
+    assert memory.newest("seen", b"k") == memory.newest("plain", b"k") == 0
+    for _ in range(3):
+        memory.advance()
+    assert memory.newest("seen", b"k") is None and memory.newest("plain", b"k") is None
+    for channel in ("seen", "plain"):
+        memory.write(channel, "again", key=b"k")
+        assert memory.newest(channel, b"k") == 3
+
+
+def test_forgetting_frees_the_store_and_a_full_store_refuses_and_writes_nothing(tmp_path: Path) -> None:
+    memory = paged(tmp_path / "m.sqlite", capacity=2, limit=40)
+    for step in range(30):
+        memory.write("seen", "0123456789")
+        memory.advance()
+    assert memory.store.usage() == (12, 40)
+    unbounded = paged(tmp_path / "n.sqlite", limit=40)
+    for step in range(3):
+        unbounded.write("seen", "0123456789")
+        unbounded.advance()
+    unbounded.write("seen", "0123456789")
+    with pytest.raises(MemoryFull):
+        unbounded.advance()
+    assert unbounded.store.usage()[0] == 36 and unbounded.at("seen", 3) == "0123456789"
+
+
+def test_records_and_channels_share_one_store_and_one_limit(tmp_path: Path) -> None:
+    memory = paged(tmp_path / "m.sqlite", limit=300)
+    records = memory.store.records(read_effect="read", write_effect="write")
+    with effect_scope(BOTH), expert_scope(BOTH):
+        reference = records.append(MemoryRecord("observation", b"kept", "host@1", 0.0))
+        memory.write("seen", "x" * 50)
+        memory.advance()
+        used = records.usage()[0]
+        assert memory.store.usage() == (used + 52, 300) and records.get(reference).payload == b"kept"
+        memory.write("seen", "x" * 300)
+        with pytest.raises(MemoryFull):
+            memory.flush()
+        with pytest.raises(MemoryFull):
+            records.append(MemoryRecord("observation", b"x" * 200, "host@1", 0.0))
+        assert memory.at("seen", 0) == "x" * 50 and records.scan(limit=5) == ((1, reference),)
+
+
+def test_codecs_need_a_store_and_a_channel() -> None:
+    with pytest.raises(ValueError):
+        WorkingMemory({"seen": None}, codecs={"seen": JSON})
+    with pytest.raises(ValueError):
+        WorkingMemory({"seen": None}).open("other", None, JSON)
+    with pytest.raises(ValueError):
+        WorkingMemory({"seen": None}, resident_bytes=-1)
+
+
+def test_record_channels_resist_raw_operations_across_handles(tmp_path: Path) -> None:
+    path = tmp_path / "m.sqlite"
+    first = Store(path, capacity_bytes=4096)
+    second = Store(path, capacity_bytes=4096)
+    records = first.records(read_effect="read", write_effect="write")
+    with effect_scope(BOTH), expert_scope(BOTH):
+        parent = records.append(MemoryRecord("observation", b"parent", "host@1", 0.0))
+        child = records.append(MemoryRecord("observation", b"child", "host@1", 0.0, parents=(parent,)))
+        charge = first.usage()
+        assert second.read("records", 1, 2) == []
+        assert second.read_some("records", [1, 2]) == []
+        second.forget("records", 3)
+        second.pin("records", 1, True)
+        with pytest.raises(ValueError, match="channel"):
+            second.write([("records", 3, b"x", None)], 3)
+        assert second.usage() == charge and second.clock() == 0
+        with pytest.raises(ValueError, match="parent"):
+            records.remove(parent)
+        records.remove(child)
+        records.remove(parent)
+        assert first.usage()[0] == 0
+        with pytest.raises(ValueError, match="channel"):
+            second.write([("records", 4, b"x", None)], 4)
+        assert records.append_position(MemoryRecord("observation", b"next", "host@1", 0.0))[0] == 3
+    second.write([("plain", 1, b"x", None)], 2)
+    with pytest.raises(ValueError, match="channel"):
+        first.records(channel="plain", read_effect="read", write_effect="write")
+    with pytest.raises(ValueError, match="clock"):
+        first.write([], 1)
+    assert first.clock() == 2
+    first.close()
+    second.close()
+
+
+def test_failed_advance_preserves_scratch_and_all_channel_history(tmp_path: Path) -> None:
+    store = Store(tmp_path / "m.sqlite", capacity_bytes=10)
+    memory = WorkingMemory({"a": 2, "b": None}, store=store, codecs={"a": JSON, "b": JSON})
+    memory.write("a", "12345678")
+    memory.advance()
+    memory.scratch.note("pending", 1, life=1)
+    memory.write("b", "123456789")
+    with pytest.raises(MemoryFull):
+        memory.advance()
+    assert memory.step == store.clock() == 1
+    assert memory.scratch.read("pending") == 1 and memory.at("a", 0) == "12345678"
+    assert memory.at("b", 1) == "123456789" and store.usage() == (10, 10)
+    store.close()
+
+
+def test_expiring_entries_fund_the_same_atomic_advance(tmp_path: Path) -> None:
+    memory = paged(tmp_path / "m.sqlite", capacity=2, limit=4)
+    for step in range(5):
+        memory.write("seen", "xx")
+        memory.advance()
+        assert memory.store.usage() == (4, 4) and memory.at("seen", step) == "xx"
+    memory.store.close()
+
+
+def test_paged_snapshots_pins_duplicate_writes_and_resident_limit(tmp_path: Path) -> None:
+    path = tmp_path / "m.sqlite"
+    memory = paged(path, capacity=2, resident=4)
+    original = [1]
+    memory.write("seen", original, key=b"k")
+    original.append(2)
+    memory.at("seen", 0).append(3)
+    assert memory.recent("seen", 1)[0].item == [1]
+    memory.pin("seen", 0)
+    memory.advance()
+    memory.write("seen", [2], key=b"k")
+    memory.flush()
+    with pytest.raises(ValueError):
+        memory.write("seen", [3])
+    memory.advance()
+    memory.advance()
+    assert memory.newest("seen", b"k") == 0
+    memory.store.close()
+    again = paged(path, capacity=2)
+    assert again.at("seen", 0) == [1] and again.paging.resident_bytes == 0
+    again.release("seen", 0)
+    with pytest.raises(KeyError):
+        again.at("seen", 0)
+    assert again.store.usage()[0] == 0
+    again.store.close()
+
+
+def test_key_index_tracks_only_live_plain_entries_and_paged_drafts(tmp_path: Path) -> None:
+    memory = paged(tmp_path / "m.sqlite", capacity=2)
+    for channel in ("seen", "plain"):
+        memory.write(channel, 0, key=b"k")
+        memory.pin(channel, 0)
+    memory.advance()
+    for step in range(1, 121):
+        for channel in ("seen", "plain"):
+            memory.write(channel, step, key=b"k" if step == 1 else bytes([step]))
+        memory.advance()
+    assert not memory._keys["seen"] and len(memory._keys["plain"]) == 2
+    for channel in ("seen", "plain"):
+        assert memory.newest(channel, b"k") == 0
+        memory.release(channel, 0)
+        assert memory.newest(channel, b"k") is None
+    assert len(memory._key_at) == 1
+    memory.store.close()

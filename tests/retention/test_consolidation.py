@@ -10,7 +10,7 @@ import pytest
 from nca.abi import Contract, Manifest, Message
 from nca.effects import effect_scope, expert_scope
 from nca.evidence import benchmark, evaluation
-from nca.memory import MemoryRecord, MemoryStore
+from nca.memory import MemoryRecord, Records, record_store
 from nca.planner import Apply, Given
 from nca.retention.consolidation import Example, consolidate
 from nca.retention.routes import ProtectedRoute, RouteCatalog
@@ -80,12 +80,12 @@ def correct(output: Any, label: Any) -> bool:
     return output == label
 
 
-Memory = tuple[MemoryStore, tuple[str, ...]]
+Memory = tuple[Records, tuple[str, ...]]
 
 
 @pytest.fixture
 def memory(tmp_path: Path) -> Iterator[Memory]:
-    store = MemoryStore(tmp_path / "memory.sqlite", capacity_bytes=100000,
+    store = record_store(tmp_path / "memory.sqlite", capacity_bytes=100000,
                         read_effect="read", write_effect="write")
     try:
         with effect_scope(frozenset({"read", "write"})), expert_scope(frozenset({"read", "write"})):

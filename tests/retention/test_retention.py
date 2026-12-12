@@ -8,14 +8,14 @@ import pytest
 
 from nca.effects import effect_scope, expert_scope
 from nca.evidence import benchmark, evaluation
-from nca.memory import MemoryRecord, MemoryStore
+from nca.memory import MemoryRecord, Records, record_store
 from nca.objects import Attestation
 from nca.retention import replay_gate
 
 
 @pytest.fixture
-def memory(tmp_path: Path) -> Iterator[tuple[MemoryStore, tuple[str, ...]]]:
-    store = MemoryStore(
+def memory(tmp_path: Path) -> Iterator[tuple[Records, tuple[str, ...]]]:
+    store = record_store(
         tmp_path / "memory.sqlite", capacity_bytes=10000, read_effect="read", write_effect="write"
     )
     try:
@@ -34,7 +34,7 @@ def retained(identity: str, refs: tuple[str, ...], bits: tuple[bool, ...]) -> At
 
 
 def test_route_losses_cannot_be_offset_by_another_routes_wins(
-    memory: tuple[MemoryStore, tuple[str, ...]],
+    memory: tuple[Records, tuple[str, ...]],
 ) -> None:
     store, refs = memory
     claims = (
@@ -62,7 +62,7 @@ def test_route_losses_cannot_be_offset_by_another_routes_wins(
 
 
 def test_zero_loss_preserves_every_retained_success(
-    memory: tuple[MemoryStore, tuple[str, ...]],
+    memory: tuple[Records, tuple[str, ...]],
 ) -> None:
     store, refs = memory
     claims = (retained("old", refs, (True, False, True, False)),)
@@ -73,7 +73,7 @@ def test_zero_loss_preserves_every_retained_success(
 
 
 def test_family_is_frozen_before_any_evaluation(
-    memory: tuple[MemoryStore, tuple[str, ...]],
+    memory: tuple[Records, tuple[str, ...]],
 ) -> None:
     store, refs = memory
     first = retained("first", refs[:1], (True,))
@@ -93,7 +93,7 @@ def test_family_is_frozen_before_any_evaluation(
 
 
 def test_budget_and_family_errors_happen_before_callbacks(
-    memory: tuple[MemoryStore, tuple[str, ...]],
+    memory: tuple[Records, tuple[str, ...]],
 ) -> None:
     store, refs = memory
     claim = retained("route", refs, (True,) * 4)
@@ -113,7 +113,7 @@ def test_budget_and_family_errors_happen_before_callbacks(
     assert calls == []
 
 
-def test_missing_evidence_prevents_result(memory: tuple[MemoryStore, tuple[str, ...]]) -> None:
+def test_missing_evidence_prevents_result(memory: tuple[Records, tuple[str, ...]]) -> None:
     store, _ = memory
     claim = retained("route", ("missing",), (True,))
     with pytest.raises(KeyError):
@@ -132,7 +132,7 @@ def test_missing_evidence_prevents_result(memory: tuple[MemoryStore, tuple[str, 
     ],
 )
 def test_malformed_claim_is_rejected(
-    memory: tuple[MemoryStore, tuple[str, ...]], mutation: dict
+    memory: tuple[Records, tuple[str, ...]], mutation: dict
 ) -> None:
     store, refs = memory
     claim = retained("route", refs[:1], (True,))
@@ -142,7 +142,7 @@ def test_malformed_claim_is_rejected(
 
 
 def test_legacy_evaluation_without_memory_binding_is_not_replay_evidence(
-    memory: tuple[MemoryStore, tuple[str, ...]],
+    memory: tuple[Records, tuple[str, ...]],
 ) -> None:
     store, refs = memory
     claim = evaluation("route", benchmark(refs), (True,) * 4, "lab")
@@ -150,7 +150,7 @@ def test_legacy_evaluation_without_memory_binding_is_not_replay_evidence(
         replay_gate(store, (claim,), {"lab"}, lambda identity, record: True, max_cases=4)
 
 
-def test_evaluator_must_return_boolean(memory: tuple[MemoryStore, tuple[str, ...]]) -> None:
+def test_evaluator_must_return_boolean(memory: tuple[Records, tuple[str, ...]]) -> None:
     store, refs = memory
     with pytest.raises(TypeError):
         replay_gate(
@@ -162,7 +162,7 @@ def test_evaluator_must_return_boolean(memory: tuple[MemoryStore, tuple[str, ...
         )
 
 
-def test_signed_baseline_is_verified(memory: tuple[MemoryStore, tuple[str, ...]]) -> None:
+def test_signed_baseline_is_verified(memory: tuple[Records, tuple[str, ...]]) -> None:
     pytest.importorskip("cryptography")
     from nca.evidence.trust import Ed25519Signer, Trust
 
@@ -176,14 +176,14 @@ def test_signed_baseline_is_verified(memory: tuple[MemoryStore, tuple[str, ...]]
         replay_gate(store, (forged,), trust, lambda identity, record: True, max_cases=1)
 
 
-def test_empty_family_protects_nothing(memory: tuple[MemoryStore, tuple[str, ...]]) -> None:
+def test_empty_family_protects_nothing(memory: tuple[Records, tuple[str, ...]]) -> None:
     store, _ = memory
     result = replay_gate(store, (), set(), lambda identity, record: False, max_cases=0)
     assert result.accepted and result.routes == ()
 
 
 @pytest.mark.parametrize("value", [-1, True, 1.5])
-def test_invalid_replay_budget(memory: tuple[MemoryStore, tuple[str, ...]], value: object) -> None:
+def test_invalid_replay_budget(memory: tuple[Records, tuple[str, ...]], value: object) -> None:
     store, _ = memory
     with pytest.raises(ValueError):
         replay_gate(store, (), set(), lambda identity, record: True, max_cases=value)
@@ -203,7 +203,7 @@ def test_retained_evaluation_validates_its_binding() -> None:
 
 
 def test_single_string_does_not_act_as_substring_issuer_policy(
-    memory: tuple[MemoryStore, tuple[str, ...]],
+    memory: tuple[Records, tuple[str, ...]],
 ) -> None:
     store, refs = memory
     with pytest.raises(TypeError):
@@ -217,7 +217,7 @@ def test_single_string_does_not_act_as_substring_issuer_policy(
 
 
 def test_retained_binding_survives_artifact_store_round_trip(
-    memory: tuple[MemoryStore, tuple[str, ...]],
+    memory: tuple[Records, tuple[str, ...]],
     tmp_path: Path,
 ) -> None:
     from nca.abi import Contract, Manifest
@@ -241,7 +241,7 @@ def test_retained_binding_survives_artifact_store_round_trip(
 
 
 def test_multiple_baselines_union_distinct_cases_per_route(
-    memory: tuple[MemoryStore, tuple[str, ...]],
+    memory: tuple[Records, tuple[str, ...]],
 ) -> None:
     store, refs = memory
     first = retained("route", refs[:2], (True, True))

@@ -52,7 +52,10 @@ class BlockLibrary:
             del self._names[name]
             del self._read[name]
         elif what == "register":
-            self._readers[name] = [str(read) for read in entry[2]]  # type: ignore[union-attr]
+            reads = entry[2]
+            if not isinstance(reads, list) or not all(isinstance(read, str) for read in reads):
+                raise ValueError("registration must contain a list of block names")
+            self._readers[name] = list(reads)
             for read in self._readers[name]:
                 self._read[read] += 1
         else:

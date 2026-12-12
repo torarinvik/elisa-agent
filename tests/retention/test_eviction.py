@@ -8,19 +8,19 @@ import pytest
 
 from nca.effects import effect_scope, expert_scope
 from nca.evidence import benchmark, evaluation
-from nca.memory import MemoryRecord, MemoryStore
+from nca.memory import MemoryRecord, Records, record_store
 from nca.planner import Apply, Given
 from nca.retention.eviction import candidates, evict, protected
 from nca.retention.routes import ProtectedRoute, RouteCatalog
 from nca.retention.sampled import SampledGate
 from test_consolidation import Incumbent, correct, decode
 
-Memory = tuple[MemoryStore, tuple[str, ...]]
+Memory = tuple[Records, tuple[str, ...]]
 SCOPE = frozenset({"read", "write"})
 
 
-def open_store(path: Path, capacity: int = 100000) -> MemoryStore:
-    return MemoryStore(path, capacity_bytes=capacity, read_effect="read", write_effect="write")
+def open_store(path: Path, capacity: int = 100000) -> Records:
+    return record_store(path, capacity_bytes=capacity, read_effect="read", write_effect="write")
 
 
 @pytest.fixture
@@ -66,7 +66,7 @@ def test_existing_stores_gain_a_parent_index_on_open(tmp_path: Path) -> None:
         store.append(MemoryRecord("case", b"c", "src", 1.0, parents=(parent,)))
         store.close()
         with sqlite3.connect(path) as db:
-            db.execute("DROP TABLE memory_parents")
+            db.execute("DROP TABLE parents")
         reopened = open_store(path)
         with pytest.raises(ValueError, match="parent"):
             reopened.remove(parent)

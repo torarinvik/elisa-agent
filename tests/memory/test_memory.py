@@ -8,7 +8,7 @@ import sqlite3
 import pytest
 
 from nca.effects import EffectDenied, effect_scope, expert_scope
-from nca.memory import MemoryFull, MemoryRecord, MemoryStore
+from nca.memory import MemoryFull, MemoryRecord, Records, record_store
 
 READ = "test.recall"
 WRITE = "test.append"
@@ -25,8 +25,8 @@ def record(value: bytes = b"\x00\xff", **kwargs: object) -> MemoryRecord:
     return MemoryRecord("observation", value, "producer@version", 1.0, **kwargs)
 
 
-def store(path: Path, capacity: int = 10000) -> MemoryStore:
-    return MemoryStore(path, capacity_bytes=capacity, read_effect=READ, write_effect=WRITE)
+def store(path: Path, capacity: int = 10000) -> Records:
+    return record_store(path, capacity_bytes=capacity, read_effect=READ, write_effect=WRITE)
 
 
 def test_durable_exact_recall_and_idempotence(tmp_path: Path) -> None:
@@ -161,7 +161,7 @@ def test_corrupted_record_is_not_recalled_as_valid(tmp_path: Path) -> None:
         reference = memory.append(record())
     # Host-side file corruption is outside the permission boundary.
     with sqlite3.connect(path) as database:
-        database.execute("UPDATE memory_records SET encoded=? WHERE ref=?", (b"{}", reference))
+        database.execute("UPDATE entries SET encoded=? WHERE ref=?", (b"{}", reference))
     with authority(), pytest.raises(ValueError, match="digest mismatch"):
         memory.get(reference)
     memory.close()

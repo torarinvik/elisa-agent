@@ -11,7 +11,7 @@ from nca.abi import Contract, Manifest, Message, seq_type
 from nca.effects import effect_scope, expert_scope
 from nca.evidence import benchmark, evaluation
 from nca.retention.routes import ProtectedRoute, RouteCatalog
-from nca.memory import MemoryRecord, MemoryStore
+from nca.memory import MemoryRecord, Records, record_store
 from nca.planner import Apply, Given, Map
 from nca.runtime import BudgetExceeded
 
@@ -50,8 +50,8 @@ def route(anchor: str, module: Version) -> ProtectedRoute:
 
 
 @pytest.fixture
-def memory(tmp_path: Path) -> Iterator[tuple[MemoryStore, tuple[str, ...]]]:
-    store = MemoryStore(
+def memory(tmp_path: Path) -> Iterator[tuple[Records, tuple[str, ...]]]:
+    store = record_store(
         tmp_path / "memory.sqlite", capacity_bytes=10000, read_effect="read", write_effect="write"
     )
     try:
@@ -76,7 +76,7 @@ def claim(anchor: str, refs: tuple[str, ...], bits: tuple[bool, ...] | None = No
 
 
 def test_publication_is_atomic_and_old_snapshots_remain_pinned(
-    memory: tuple[MemoryStore, tuple[str, ...]],
+    memory: tuple[Records, tuple[str, ...]],
 ) -> None:
     store, refs = memory
     old, other = Version("1"), Version("1", name="other")
@@ -101,7 +101,7 @@ def test_publication_is_atomic_and_old_snapshots_remain_pinned(
 
 
 def test_successes_acquired_after_original_attestation_are_protected(
-    memory: tuple[MemoryStore, tuple[str, ...]],
+    memory: tuple[Records, tuple[str, ...]],
 ) -> None:
     store, refs = memory
     original = Version("1", matches=(b"a",))
@@ -119,7 +119,7 @@ def test_successes_acquired_after_original_attestation_are_protected(
 
 
 def test_every_affected_route_needs_evidence_before_any_invocation(
-    memory: tuple[MemoryStore, tuple[str, ...]],
+    memory: tuple[Records, tuple[str, ...]],
 ) -> None:
     store, refs = memory
     old, new = Version("1"), Version("2")
@@ -131,7 +131,7 @@ def test_every_affected_route_needs_evidence_before_any_invocation(
     assert old.calls == new.calls == []
 
 
-def test_slots_maps_and_arguments_are_included(memory: tuple[MemoryStore, tuple[str, ...]]) -> None:
+def test_slots_maps_and_arguments_are_included(memory: tuple[Records, tuple[str, ...]]) -> None:
     store, refs = memory
     old, new = Version("1"), Version("2")
 
@@ -179,7 +179,7 @@ def test_slots_maps_and_arguments_are_included(memory: tuple[MemoryStore, tuple[
 
 @pytest.mark.parametrize("budget,cost", [(0, None), (1, 0.5)])
 def test_budget_errors_do_not_publish(
-    memory: tuple[MemoryStore, tuple[str, ...]], budget: int, cost: float | None
+    memory: tuple[Records, tuple[str, ...]], budget: int, cost: float | None
 ) -> None:
     store, refs = memory
     old = Version("1")
@@ -192,7 +192,7 @@ def test_budget_errors_do_not_publish(
 
 
 def test_metadata_is_snapshotted_and_returned_as_independent_copies(
-    memory: tuple[MemoryStore, tuple[str, ...]],
+    memory: tuple[Records, tuple[str, ...]],
 ) -> None:
     store, refs = memory
     old = Version("1")
@@ -207,7 +207,7 @@ def test_metadata_is_snapshotted_and_returned_as_independent_copies(
     assert not outcome.accepted
 
 
-def test_bad_changes_are_rejected(memory: tuple[MemoryStore, tuple[str, ...]]) -> None:
+def test_bad_changes_are_rejected(memory: tuple[Records, tuple[str, ...]]) -> None:
     store, refs = memory
     old, new = Version("1"), Version("2")
     catalog = RouteCatalog((route("root", old),), (claim("root", refs),))
@@ -224,7 +224,7 @@ def test_bad_changes_are_rejected(memory: tuple[MemoryStore, tuple[str, ...]]) -
 
 
 def test_untrusted_and_missing_records_never_publish(
-    memory: tuple[MemoryStore, tuple[str, ...]],
+    memory: tuple[Records, tuple[str, ...]],
 ) -> None:
     store, refs = memory
     old = Version("1")
@@ -237,7 +237,7 @@ def test_untrusted_and_missing_records_never_publish(
     assert old.calls == []
 
 
-def test_no_match_is_an_explicit_noop(memory: tuple[MemoryStore, tuple[str, ...]]) -> None:
+def test_no_match_is_an_explicit_noop(memory: tuple[Records, tuple[str, ...]]) -> None:
     store, refs = memory
     old = Version("1")
     catalog = RouteCatalog((route("root", old),), (claim("root", refs),))
@@ -262,7 +262,7 @@ def test_registration_checks_types_and_anchor_coverage() -> None:
         RouteCatalog((route("root", module),), (claim("unknown", ("record",)),))
 
 
-def test_polymorphic_binding_is_preserved(memory: tuple[MemoryStore, tuple[str, ...]]) -> None:
+def test_polymorphic_binding_is_preserved(memory: tuple[Records, tuple[str, ...]]) -> None:
     store, refs = memory
     contract = Contract(("?a",), "?a")
     old, new = Version("1", contract=contract), Version("2", contract=contract)
@@ -275,7 +275,7 @@ def test_polymorphic_binding_is_preserved(memory: tuple[MemoryStore, tuple[str, 
     assert outcome.catalog.routes["root"].plan.binding == plan.binding
 
 
-def test_opaque_implementations_stay_pinned(memory: tuple[MemoryStore, tuple[str, ...]]) -> None:
+def test_opaque_implementations_stay_pinned(memory: tuple[Records, tuple[str, ...]]) -> None:
     store, refs = memory
     old = Version("1")
 
@@ -298,7 +298,7 @@ def test_opaque_implementations_stay_pinned(memory: tuple[MemoryStore, tuple[str
 
 
 def test_decoding_is_independent_for_current_and_candidate(
-    memory: tuple[MemoryStore, tuple[str, ...]],
+    memory: tuple[Records, tuple[str, ...]],
 ) -> None:
     store, refs = memory
 
@@ -321,7 +321,7 @@ def test_decoding_is_independent_for_current_and_candidate(
 
 
 def test_signed_retained_metadata_survives_catalog_snapshot(
-    memory: tuple[MemoryStore, tuple[str, ...]],
+    memory: tuple[Records, tuple[str, ...]],
 ) -> None:
     pytest.importorskip("cryptography")
     from nca.evidence.trust import Ed25519Signer, Trust
@@ -336,7 +336,7 @@ def test_signed_retained_metadata_survives_catalog_snapshot(
 
 
 def test_multiple_sources_publish_together_or_not_at_all(
-    memory: tuple[MemoryStore, tuple[str, ...]],
+    memory: tuple[Records, tuple[str, ...]],
 ) -> None:
     store, refs = memory
     first = Version("1", name="first")
@@ -363,7 +363,7 @@ def test_multiple_sources_publish_together_or_not_at_all(
 
 
 def test_case_budget_is_checked_before_route_invocation(
-    memory: tuple[MemoryStore, tuple[str, ...]],
+    memory: tuple[Records, tuple[str, ...]],
 ) -> None:
     store, refs = memory
     old, new = Version("1"), Version("2")
@@ -374,7 +374,7 @@ def test_case_budget_is_checked_before_route_invocation(
 
 
 def test_rewritten_snapshot_updates_reverse_dependencies(
-    memory: tuple[MemoryStore, tuple[str, ...]],
+    memory: tuple[Records, tuple[str, ...]],
 ) -> None:
     store, refs = memory
     old, new, third = Version("1"), Version("2"), Version("3")
@@ -397,7 +397,7 @@ def test_cyclic_explicit_routes_are_rejected() -> None:
 
 @pytest.mark.parametrize("changed", ["source", "unrelated"])
 def test_in_place_manifest_changes_cannot_reuse_validation(
-    memory: tuple[MemoryStore, tuple[str, ...]],
+    memory: tuple[Records, tuple[str, ...]],
     changed: str,
 ) -> None:
     store, refs = memory
@@ -411,7 +411,7 @@ def test_in_place_manifest_changes_cannot_reuse_validation(
 
 
 def test_indexed_evidence_preserves_family_order_and_copy_isolation(
-    memory: tuple[MemoryStore, tuple[str, ...]],
+    memory: tuple[Records, tuple[str, ...]],
 ) -> None:
     store, refs = memory
     old, new = Version("1"), Version("2")
