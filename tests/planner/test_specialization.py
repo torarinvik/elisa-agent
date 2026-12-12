@@ -352,3 +352,51 @@ def test_witness_rejects_corrupt_reachable_decisions() -> None:
     ]:
         with pytest.raises(kernel.PlanningError):
             kernel.extract(*graph, rules, starts, children, links, floor, root, 1)
+
+
+def test_scope_templates_relocate_only_ordinary_arguments() -> None:
+    kernel = native.load("planning")
+    assert kernel is not None
+    # A slot in the second scope and an ordinary input in the caller.
+    # Only the root has the sequence source, which introduces one map.
+    origins = array("q", [9, 9, 9])
+    outputs = array("q", [1, 9, 9])
+    splits = array("q", [1, 9, 9])
+    ends = array("q", [2, 9, 9])
+    inputs = array("q", [4, 0, 9, 9, 9, 9])
+    prices = array("d", [3., 9., 9.])
+    fixed = array("d", [2., 0., 9., 9., 9., 9.])
+    rates = array("d", [.5, 0., 9., 9., 9., 9.])
+    assert kernel.populate(3, 1, [2, 0, 1], [0], [1, 1], origins, outputs, splits, ends,
+                           inputs, prices, fixed, rates) == 3
+    assert list(origins) == [0, -1, 0]
+    assert list(outputs) == [1, 2, 4]
+    assert list(splits) == [1, 3, 5]
+    assert list(ends) == [2, 4, 6]
+    assert list(inputs) == [4, 0, 3, 2, 4, 3]
+    assert list(prices) == [3., 0., 3.]
+    assert list(fixed) == [2., 0., 0., 0., 2., 0.]
+    assert list(rates) == [.5, 0., 1., 0., .5, 0.]
+
+
+def test_scope_validation_precedes_mutation() -> None:
+    kernel = native.load("planning")
+    assert kernel is not None
+    for types, sequences, sources, limits, argument, code in [
+        (2, [0, 1], [], [0, 0], 0, 1),
+        (2, [0, 1, 2], [], [0, 0], 0, 1),
+        (2, [0, 1, 0], [1], [1, 1], 0, 1),
+        (2, [0, 1, 0], [0], [1, 0], 0, 1),
+        (2, [0, 1, 0], [0], [1, 1], 0, 2),
+        (2, [], [], [0, 0], 2, 1),
+        (2**62, [], [], [0, 0], 0, 4),
+    ]:
+        columns: list[array[int] | array[float]] = [
+            array("q", values) for values in ([7, 7], [1, 7], [0, 7], [1, 7], [argument, 7])
+        ]
+        columns.extend(array("d", [0., 7.]) for _ in range(3))
+        before = [list(column) for column in columns]
+        with pytest.raises(kernel.PlanningError) as failure:
+            kernel.populate(types, 1, sequences, sources, limits, *columns)
+        assert failure.value.code == code
+        assert [list(column) for column in columns] == before

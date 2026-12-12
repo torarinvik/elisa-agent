@@ -327,8 +327,20 @@ a library and its available inputs. A vertex pairs a type with an input
 scope. A production has a target, base cost, slot fillings and arguments.
 Each slot sees only its declared inputs. Map bodies see just the element
 type and are priced once per element. Map alternatives follow direct
-producers in the original planner order. Registration expands the rules
-over scopes in Python. Rebuild the snapshot after declaration changes.
+producers in the original planner order. Rebuild the snapshot after
+declaration changes.
+
+Python assigns type and scope indices, orders distinct sequence sources
+and packs each declaration once. [Scopes::populate](src/nca/native/scopes.elisa.inc)
+expands the templates into disjoint output columns in place. Each scope
+gets all declarations followed by its maps in target then source order.
+Callable ports are absolute indices. Ordinary ports start as local types
+and acquire the caller's scope offset. Negative origins encode map source
+elements as −1 − type index. For S scopes, D declarations, P template
+ports and M maps, reserve S × D + M rules and S × P + 2M ports.
+[`scopeTemplate_reads`](lean/NCA/Planning/MinCost.lean) proves the
+premise lookup identity in §13.10 under the table layout assumption.
+Validation and registration order are tested separately.
 
 ```python
 from array import array
@@ -568,7 +580,7 @@ Use `planning:constrained` to require all three input positions and
 `planning:prices` for the same requests without decision storage.
 For risk-constrained selection run
 `python benchmarks/episode_cpu.py planning:pareto --kernel planning --entry pareto`.
-Use `planning:single --kernel planning --entry solve --entry extract`
+Use `planning:single --kernel planning --entry populate --entry solve --entry extract`
 to include repeated registration and Python tree
 construction. This path currently exceeds the CPU budget.
 The gate checks the crossing count and fails if **any** sample spends more than

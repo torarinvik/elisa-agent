@@ -398,6 +398,18 @@ theorem producerRank_stable {V R : Type} (reach : Nat → Finset V)
     | succ n _ ih => rw [advance, ih, ← advance, ← eq]
   rw [stable _ (by omega : k ≤ bound + extra), stable bound hk]
 
+/-- Relocating the ordinary ports of a template while keeping its
+callable ports absolute preserves the ordered list of premise values.
+A map has one fixed body port and one local source port. -/
+theorem scopeTemplate_reads {Value : Type} (width caller : Nat)
+    (slots : List (Nat × Nat)) (args : List Nat)
+    (table : Nat → Value) (values : Nat → Nat → Value)
+    (layout : ∀ scope vertex, table (scope * width + vertex) = values scope vertex) :
+    ((slots.map fun p => p.1 * width + p.2) ++
+      (args.map fun v => caller * width + v)).map table =
+      (slots.map fun p => values p.1 p.2) ++ args.map (values caller) := by
+  simp only [List.map_append, List.map_map, Function.comp_def, layout]
+
 /-- Replaying a dependency-ordered stream agrees with the source DAG
 when each record preserves its constructor and ordered child references.
 The source map need not be injective and child ordinals may repeat. -/

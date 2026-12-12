@@ -98,6 +98,15 @@ the same argument plans and each map the same source and body. The ordered
 candidate lists agree, so the scan gives the same result. This reasoning
 requires separate read and write layers, even when all prices are zero.
 
+For a table of width W, place the entry for context c and type v at
+cW + v with 0 ≤ v < W. A declaration template lists fixed pairs (s, t)
+for callable slots followed by local type indices u for ordinary inputs.
+In context c the slots read sW + t and the ordinary inputs read cW + u.
+Assuming the packed table represents the context table, each read returns
+the same premise value in the same order, including repeated inputs.
+A map has a fixed body context and a local source. This argument assumes
+exact index arithmetic and a consistent context and type catalog.
+
 **13.11. Coverage by ordinary arguments.** Let R be a set of required
 input positions and Uᵢ the positions actually used by ordinary argument i.
 Then R is contained in the union of Uᵢ exactly when there are pairwise

@@ -1,6 +1,7 @@
 include "./pareto.elisa.inc"
 include "./specialize.elisa.inc"
 include "./witness.elisa.inc"
+include "./scopes.elisa.inc"
 
 def solve(given: view[u8], outputs: view[i64], splits: view[i64], ends: view[i64], inputs: view[i64], prices: view[f64], fixed: view[f64], rates: view[f64], lengths: view[i64], fuel: i64, compensated: bool, costs: mutable view[f64], choices: mutable view[i64]) -> i64 error[PlanningError] can[Memory.Allocate, Abort.Panic]:
     Planning::solve(given, outputs, splits, ends, inputs, prices, fixed, rates, lengths, fuel, compensated, costs, choices)
@@ -39,7 +40,11 @@ def ordered_pareto(schedule: view[i64], given: view[u8], outputs: view[i64], spl
 def extract(given: view[u8], outputs: view[i64], ends: view[i64], inputs: view[i64], rules: view[i64], starts: view[i64], children: view[i64], links: view[i64], floor: i64, first: i64, target: i64) -> darray[i64] error[PlanningError] can[Memory.Allocate, Abort.Panic]:
     Witness::extract(given, outputs, ends, inputs, rules, starts, children, links, floor, first, target)
 
+def populate(types: i64, count: i64, sequences: view[i64], sources: view[i64], limits: view[i64], origins: mutable view[i64], outputs: mutable view[i64], splits: mutable view[i64], ends: mutable view[i64], inputs: mutable view[i64], prices: mutable view[f64], fixed: mutable view[f64], rates: mutable view[f64]) -> i64 error[PlanningError] can[Abort.Panic]:
+    Scopes::populate(types, count, sequences, sources, limits, origins, outputs, splits, ends, inputs, prices, fixed, rates)
+
 export pymodule planning:
+    fn populate
     fn solve
     fn size
     fn expand

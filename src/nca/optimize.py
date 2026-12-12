@@ -47,7 +47,10 @@ from nca.abi import Binding, Manifest, Module, TypeId, elem_type, parse_type, se
 from nca.index import ProducerIndex
 from nca.planner import (Apply, Given, Map, Plan, _ground_slots_possible, assignments,
                          free_bindings, map_candidates, slot_goals)
-from nca.planner.ground import DEFAULT_EXPANSION_BYTES, DEFAULT_FRONTIER_BYTES, GroundPlanner, supported
+from nca.planner.ground import (
+    DEFAULT_EXPANSION_BYTES, DEFAULT_FRONTIER_BYTES, GroundPlanner, UnsupportedContract,
+)
+from nca.planner.ground import supported as supported
 from nca.planner.specialize import DEFAULT_SPECIALIZATION_BYTES
 
 
@@ -82,6 +85,22 @@ def _given(available: Sequence[TypeId], goal: TypeId, required: frozenset[int]) 
                  for k in positions if required <= {k}), None)
 
 
+def _prepare(modules: Sequence[Module], available: Sequence[TypeId], goal: TypeId,
+             length: int, fuel: int, expected: bool, required: frozenset[int],
+             max_expansion_bytes: int, max_specialization_bytes: int) -> GroundPlanner | None:
+    if (type(length) is not int or not 0 <= length < 2**63
+            or any(type_variables(parse_type(t)) for t in (*available, goal))
+            or native.load("planning") is None):
+        return None
+    try:
+        return GroundPlanner(modules, available, goals=(goal,), expected=expected,
+                             required=required, max_expansion_bytes=max_expansion_bytes,
+                             specialization_fuel=fuel,
+                             max_specialization_bytes=max_specialization_bytes)
+    except UnsupportedContract:
+        return None
+
+
 def plan_min(modules: Sequence[Module], available: Sequence[TypeId], goal: TypeId,
              length: int, fuel: int = 8, expected: bool = False,
              required: frozenset[int] = frozenset(), *,
@@ -91,14 +110,9 @@ def plan_min(modules: Sequence[Module], available: Sequence[TypeId], goal: TypeI
     that uses every available input whose position is in ``required``."""
     if fuel <= 0 or any(not 0 <= i < len(available) for i in required):
         return None
-    if (type(length) is int and 0 <= length < 2**63
-            and supported(modules, expected, available, (goal,))
-            and not any(type_variables(parse_type(t)) for t in (*available, goal))
-            and native.load("planning") is not None):
-        planner = GroundPlanner(modules, available, goals=(goal,), expected=expected,
-                                required=required, max_expansion_bytes=max_expansion_bytes,
-                                specialization_fuel=fuel,
-                                max_specialization_bytes=max_specialization_bytes)
+    planner = _prepare(modules, available, goal, length, fuel, expected, required,
+                       max_expansion_bytes, max_specialization_bytes)
+    if planner is not None:
         return planner.solve((length,), fuel=fuel).result(0, goal)
     if os.getenv("NCA_NATIVE") != "0":
         warnings.warn("plan_min is using Python search for an unsupported problem or missing "
@@ -197,15 +211,11 @@ def plan_pareto(modules: Sequence[Module], available: Sequence[TypeId], goal: Ty
     """
     if fuel <= 0 or any(not 0 <= i < len(available) for i in required):
         return []
-    if (type(length) is int and 0 <= length < 2**63
-            and supported(modules, expected, available, (goal,))
-            and not any(type_variables(parse_type(t)) for t in (*available, goal))
-            and all(getattr(module, "assess", None) is None for module in modules)
-            and native.load("planning") is not None):
-        planner = GroundPlanner(modules, available, goals=(goal,), expected=expected,
-                                required=required, max_expansion_bytes=max_expansion_bytes,
-                                specialization_fuel=fuel,
-                                max_specialization_bytes=max_specialization_bytes)
+    planner = None
+    if all(getattr(module, "assess", None) is None for module in modules):
+        planner = _prepare(modules, available, goal, length, fuel, expected, required,
+                           max_expansion_bytes, max_specialization_bytes)
+    if planner is not None:
         return planner.frontiers((length,), goal, errors, fuel=fuel,
                                  max_workspace_bytes=max_workspace_bytes).result(0)
     if os.getenv("NCA_NATIVE") != "0":

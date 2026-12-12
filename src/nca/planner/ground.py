@@ -8,10 +8,11 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from functools import partial
 from itertools import islice
+from types import ModuleType
 from typing import TYPE_CHECKING
 
 from nca import native
-from nca.abi import Binding, Calls, Module, TypeId, elem_type, parse_type, type_variables
+from nca.abi import Module, TypeId, elem_type, parse_type, type_variables
 from nca.planner.specialize import (
     DEFAULT_SPECIALIZATION_BYTES,
     Instance,
@@ -49,19 +50,8 @@ def supported(modules: Sequence[Module], expected: bool, available: Sequence[Typ
             or supported_instances(modules, available, goals))
 
 
-@dataclass(frozen=True, slots=True)
-class _Production:
-    module: Module | None
-    element: TypeId | None
-    children: tuple[int, ...]
-    slots: int
-    binding: Binding = ()
-
-    def build(self, values: tuple[Plan, ...]) -> Plan:
-        if self.module is None:
-            assert self.element is not None
-            return Map(self.element, values[0], values[1])
-        return Apply(self.module, values[self.slots:], values[:self.slots], self.binding)
+class UnsupportedContract(ValueError):
+    """The declaration set is outside the native planner's supported fragment."""
 
 
 class GroundPlanner:
@@ -91,8 +81,9 @@ class GroundPlanner:
                  specialization_fuel: int | None = None,
                  max_specialization_bytes: int = DEFAULT_SPECIALIZATION_BYTES) -> None:
         if not supported(modules, expected, available, goals):
-            raise ValueError("expected ground, output-determined or finite single-scope contracts "
-                             "with complete nonnegative costs")
+            raise UnsupportedContract(
+                "expected ground, output-determined or finite single-scope contracts "
+                "with complete nonnegative costs")
         kernel = native.load("planning")
         if kernel is None:
             raise RuntimeError("ground planning requires the native planning extension")
@@ -116,12 +107,13 @@ class GroundPlanner:
                                    max_specialization_bytes)
         else:
             instances = [Instance(m, m.manifest.contract) for m in modules]
-        self._rules: list[_Production] = []
+        self._instances: Sequence[Instance] = ()
+        self._declarations = array("q")
         self._joined: JoinedGraph | None = None
         if isinstance(instances, JoinedGraph):
             self._install_joined(instances, root, goals, required)
         else:
-            self._install_instances(instances, root, goals, required, expected)
+            self._install_instances(kernel, instances, root, goals, required, expected)
         self._base_rules = len(self._outputs)
         self._base_width = self._width
         self._offset = 0
@@ -197,7 +189,7 @@ class GroundPlanner:
         self._fixed = array("d", [0.]) * len(self._inputs)
         self._rates = array("d", [0.]) * len(self._inputs)
 
-    def _install_instances(self, instances: Sequence[Instance], root: tuple[TypeId, ...],
+    def _install_instances(self, kernel: ModuleType, instances: Sequence[Instance], root: tuple[TypeId, ...],
                            goals: Sequence[TypeId], required: frozenset[int], expected: bool) -> None:
         scopes = dict.fromkeys([root, *(inputs for item in instances
                                        for inputs, _ in item.contract.slots)])
@@ -220,62 +212,71 @@ class GroundPlanner:
         self._names = tuple(types)
         self._targets = {name: i for i, name in enumerate(types)}
         self._width = len(scopes) * len(types)
-        bases = {scope: i * len(types) for i, scope in enumerate(scopes)}
-
-        def vertex(scope: tuple[TypeId, ...], name: TypeId) -> int:
-            return bases[scope] + self._targets[name]
+        scope_ids = {scope: i for i, scope in enumerate(scopes)}
+        self._instances = instances
+        width = len(types)
+        ids = self._targets
+        sequence_ids: dict[TypeId, int] = {}
+        sequences = array("q")
+        for name in types:
+            element = elem_type(name)
+            if element is not None:
+                sequence_ids[name] = len(sequence_ids)
+                sequences.extend((ids[name], ids[element], scope_ids[(element,)]))
 
         self._given = bytearray(self._width)
-        self._outputs = array("q")
-        self._splits = array("q")
-        self._ends = array("q")
-        self._inputs = array("q")
-        self._prices = array("d")
-        self._fixed = array("d")
-        self._rates = array("d")
-
-        def register(target: int, rule: _Production, price: float, calls: tuple[Calls, ...]) -> None:
-            self._outputs.append(target)
-            self._prices.append(price)
-            self._rules.append(rule)
-            self._splits.append(len(self._inputs) + rule.slots)
-            self._inputs.extend(rule.children)
-            self._ends.append(len(self._inputs))
-            for call in calls:
-                self._fixed.append(call.fixed)
-                self._rates.append(call.per_element)
-            for _ in range(rule.slots, len(rule.children)):
-                self._fixed.append(0.)
-                self._rates.append(0.)
-
-        for scope in scopes:
+        sources = array("q")
+        limits = array("q")
+        for scope, position in scope_ids.items():
             for name in scope:
-                self._given[vertex(scope, name)] = 1
-            for item in instances:
-                m = item.module.manifest
-                contract = item.contract
-                fills = tuple(vertex(inputs, out) for inputs, out in contract.slots)
-                args = tuple(vertex(scope, arg) for arg in contract.inputs)
-                calls = m.expected_calls if expected and m.expected_calls is not None else m.calls
-                register(vertex(scope, contract.output),
-                         _Production(item.module, None, fills + args, len(fills), item.binding), m.cost, calls)
-            # Map sources follow available inputs, then registration order.
-            sources = dict.fromkeys((*scope, *outputs))
-            for target in types:
-                body = elem_type(target)
-                if body is None:
-                    continue
-                for source in sources:
-                    element = elem_type(source)
-                    if element is not None:
-                        pair = vertex((element,), body), vertex(scope, source)
-                        register(vertex(scope, target), _Production(None, element, pair, 1),
-                                 0., (Calls(per_element=1.),))
+                self._given[position * width + ids[name]] = 1
+            if sequence_ids:
+                # Preserve the reference order of distinct sequence sources.
+                sources.extend(sequence_ids[t] for t in dict.fromkeys((*scope, *outputs))
+                               if t in sequence_ids)
+            limits.append(len(sources))
+
+        maps = len(sequence_ids) * len(sources)
+        rules = len(scopes) * len(instances) + maps
+        ports = len(scopes) * sum(len(i.contract.inputs) + len(i.contract.slots)
+                                  for i in instances) + 2 * maps
+        self._declarations = array("q", [0]) * rules
+        self._outputs = array("q", [0]) * rules
+        self._splits = array("q", [0]) * rules
+        self._ends = array("q", [0]) * rules
+        self._inputs = array("q", [0]) * ports
+        self._prices = array("d", [0.]) * rules
+        self._fixed = array("d", [0.]) * ports
+        self._rates = array("d", [0.]) * ports
+
+        # Pack one template. Slot inputs are absolute, ordinary inputs local.
+        port = 0
+        for index, item in enumerate(instances):
+            m = item.module.manifest
+            contract = item.contract
+            self._outputs[index] = ids[contract.output]
+            self._prices[index] = m.cost
+            calls = m.expected_calls if expected and m.expected_calls is not None else m.calls
+            for (inputs, target), call in zip(contract.slots, calls, strict=True):
+                self._inputs[port] = scope_ids[inputs] * width + ids[target]
+                self._fixed[port] = call.fixed
+                self._rates[port] = call.per_element
+                port += 1
+            self._splits[index] = port
+            for arg in contract.inputs:
+                self._inputs[port] = ids[arg]
+                port += 1
+            self._ends[index] = port
+        filled = kernel.populate(width, len(instances), sequences, sources, limits, self._declarations,
+                                 self._outputs, self._splits, self._ends, self._inputs, self._prices,
+                                 self._fixed, self._rates)
+        if filled != rules:
+            raise RuntimeError("incomplete native scope expansion")
 
         # A root shared with a slot or a map body must retain its fixed
         # givens. Map source discovery may itself depend on availability.
         independent = (not required and len(set(root)) == len(root)
-                       and all(elem_type(t) is None for t in types)
+                       and not sequence_ids
                        and all(args != root for item in instances
                                for args, _ in item.contract.slots))
         self._optional = array("q", (self._targets[t] for t in root)) if independent else None
@@ -308,11 +309,15 @@ class GroundPlanner:
                 if index >= self._base_rules:
                     index = self._origins[index - self._base_rules]
                 values = tuple(map(built.__getitem__, islice(stream, arity))) if arity else ()
-                if self._joined is None:
-                    built.append(self._rules[index].build(values))
-                else:
+                if self._joined is not None:
                     built.append(Apply(self._joined.module(index), values,
                                        binding=self._joined.binding(index)))
+                elif (origin := self._declarations[index]) < 0:
+                    built.append(Map(self._names[-1 - origin], values[0], values[1]))
+                else:
+                    item = self._instances[origin]
+                    slots = len(item.contract.slots)
+                    built.append(Apply(item.module, values[slots:], values[:slots], item.binding))
         return roots
 
     def scoped_prices(self, masks: bytes | bytearray | memoryview, lengths: Sequence[int],
@@ -419,11 +424,13 @@ class Frontiers:
         self._errors = array("d")
         by_module: dict[int, float] = {}
         for index in range(planner._base_rules):
-            module = (planner._joined.module(index) if planner._joined is not None
-                      else planner._rules[index].module)
-            if module is None:
+            if planner._joined is not None:
+                module = planner._joined.module(index)
+            elif (origin := planner._declarations[index]) < 0:
                 self._errors.append(0.)
                 continue
+            else:
+                module = planner._instances[origin].module
             if id(module) not in by_module:
                 if getattr(module, "assess", None) is not None:
                     raise ValueError("native frontiers require additive slot errors")
