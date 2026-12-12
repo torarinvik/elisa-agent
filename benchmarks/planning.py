@@ -134,14 +134,19 @@ def pareto() -> Callable[[], int]:
     return run
 
 
-def binding_installation() -> Callable[[], int]:
-    """Measure installation when the available scope changes between requests."""
-    from itertools import cycle
-
+def _joins() -> list[Module]:
     modules: list[Module] = [
         Declaration(Manifest(str(i), "1", Contract(("x[?a]", "y[?a]"), f"z[t{i}]")))
         for i in range(8)]
     modules.append(Declaration(Manifest("finish", "1", Contract(("z[?b]",), "goal"))))
+    return modules
+
+
+def binding_installation() -> Callable[[], int]:
+    """Measure installation when the available scope changes between requests."""
+    from itertools import cycle
+
+    modules = _joins()
     scopes = [tuple(f"{name}[t{i}]" for name in ("x", "y") for i in range(8) if i != skip)
               for skip in range(8)]
     requests = cycle(scopes)
@@ -157,5 +162,37 @@ def binding_installation() -> Callable[[], int]:
     def run() -> int:
         install(next(requests))
         return 1
+
+    return run
+
+
+def changing_inputs() -> Callable[[], int]:
+    """The eight installation scopes streamed as masks over their union."""
+    return _masked(tuple(255 ^ (1 << bit) for bit in range(8)))
+
+
+def all_subsets() -> Callable[[], int]:
+    """Every subset of eight input pairs, including no available pairs."""
+    return _masked(tuple(range(256)))
+
+
+def _masked(subsets: tuple[int, ...]) -> Callable[[], int]:
+    modules = _joins()
+    available = tuple(f"{name}[t{i}]" for name in ("x", "y") for i in range(8))
+    planner = GroundPlanner(modules, available, goals=("goal",), specialization_fuel=3)
+    lengths = array("q", [1]) * len(subsets)
+    masks = bytearray()
+    expected = array("d")
+    for bits in subsets:
+        row = bytes((bits >> (i % 8)) & 1 for i in range(len(available)))
+        masks.extend(row)
+        scope = tuple(t for t, enabled in zip(available, row, strict=True) if enabled)
+        result = _reference_min(modules, scope, "goal", 1, 3)
+        expected.append(-1. if result is None else result[1])
+
+    def run() -> int:
+        if planner.scoped_prices(masks, lengths, "goal", fuel=3) != expected:
+            raise RuntimeError("incorrect prices for changing inputs")
+        return len(lengths)
 
     return run

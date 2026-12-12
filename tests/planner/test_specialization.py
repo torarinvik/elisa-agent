@@ -158,3 +158,41 @@ def test_free_join_rejects_depth_dependent_order_and_exhaustion() -> None:
             kernel.join([0, 1], program, ends, available,
                         array("q", [0]) * 16, array("q", [0]) * 16)
         assert failure.value.code == 1
+
+
+def test_changing_givens_price_all_subsets_without_stale_rules() -> None:
+    modules = [
+        Declaration(Manifest("join", "1", Contract(("x[?a]", "y[?a]"), "goal"), 2.)),
+        Declaration(Manifest("make", "1", Contract(("a",), "y[b]"), 3.)),
+        Declaration(Manifest("fallback", "1", Contract(("b",), "goal"), 7.)),
+    ]
+    available = ("a", "b", "x[a]", "x[b]", "y[a]", "goal")
+    planner = GroundPlanner(modules, available, goals=("goal",), specialization_fuel=4)
+    rows = [bytes((bits >> i) & 1 for i in range(len(available))) for bits in range(64)]
+    lengths = array("q", range(len(rows)))
+    for fuel in range(5):
+        expected = array("d")
+        for length, row in enumerate(rows):
+            scope = tuple(t for t, enabled in zip(available, row, strict=True) if enabled)
+            answer = _reference_min(modules, scope, "goal", length, fuel)
+            expected.append(-1. if answer is None else answer[1])
+        assert planner.scoped_prices(b"".join(rows), lengths, "goal", fuel=fuel) == expected
+    assert planner.solve([1], fuel=1).cost(0, "goal") == 0.
+
+
+def test_scoped_prices_preserve_fixed_slot_inputs_and_validate_rows() -> None:
+    kernel = native.load("planning")
+    assert kernel is not None
+    module = Declaration(Manifest("call", "1", Contract(("a",), "b", ((("c",), "d"),)),
+                                  1., (Calls(0., 2.),)))
+    fill = Declaration(Manifest("fill", "1", Contract(("c",), "d"), 3.))
+    planner = GroundPlanner([module, fill], ("a",))
+    for masks, lengths in [(b"", [1]), (b"\1\2", [1, 2]), (b"\1", [-1])]:
+        with pytest.raises(kernel.PlanningError):
+            planner.scoped_prices(masks, lengths, "b")
+    assert planner.scoped_prices(memoryview(b"\1\0\1"), [1, 2, 3], "b") == array("d", [7., -1., 19.])
+    assert planner.scoped_prices(b"", [], "b") == array("d")
+    for other in (GroundPlanner([module], ("c",)), GroundPlanner([], ("a", "a")),
+                  GroundPlanner([], ("seq[a]",)), GroundPlanner([], ("a",), required=frozenset({0}))):
+        with pytest.raises(ValueError, match="independent"):
+            other.scoped_prices(b"\1", [1], "a")

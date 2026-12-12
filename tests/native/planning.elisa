@@ -1,6 +1,21 @@
 include "../../src/nca/native/pareto.elisa.inc"
 include "../../src/nca/native/specialize.elisa.inc"
 
+def changing_inputs() -> i32 can[Memory.Allocate, Abort.Panic]:
+    base: u8[2] = [1, 0]
+    optional: i64[1] = [0]
+    masks: u8[3] = [1, 0, 1]
+    outputs: i64[1] = [1]
+    zero: i64[1] = [0]
+    prices: f64[1] = [2.0]
+    lengths: i64[3] = [0, 1, 2]
+    result: mutable f64[3] = []
+    catch Planning::scoped(base[0:2], optional[0:1], masks[0:3], outputs[0:1], zero[0:1], outputs[0:1], zero[0:1], prices[0:1], prices[0:1], prices[0:1], lengths[0:3], 2, true, 1, result[0:3]):
+        count:
+            0 if count == 3 and result[0] == 2.0 and result[1] == -1.0 and result[2] == 2.0 else 17
+        error failure:
+            18
+
 # Only the second candidate has a matching partner.
 def joined() -> i32 can[Memory.Allocate, Abort.Panic]:
     arities: i64[5] = [0, 0, 1, 1, 0]
@@ -128,9 +143,11 @@ def main() -> i32 can[Memory.Allocate, Abort.Panic]:
     elif choices[5] != 2 or choices[8] != 1 or choices[17] != 2:
         3
     else:
-        result: i32 =
-            risk: i32 =
-                status: i32 = constrained()
-                tradeoffs() if status == 0 else status
-            specialization() if risk == 0 else risk
-        joined() if result == 0 else result
+        binding: i32 =
+            result: i32 =
+                risk: i32 =
+                    status: i32 = constrained()
+                    tradeoffs() if status == 0 else status
+                specialization() if risk == 0 else risk
+            joined() if result == 0 else result
+        changing_inputs() if binding == 0 else binding

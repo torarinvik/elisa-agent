@@ -20,6 +20,9 @@ def specialize(arities: view[i64], program: view[i64], ends: view[i64], goals: v
 def join(arities: view[i64], program: view[i64], ends: view[i64], available: view[i64], pool: mutable view[i64], records: mutable view[i64]) -> Specialization error[PlanningError] can[Memory.Allocate, Abort.Panic]:
     Specialize::join(arities, program, ends, available, pool, records)
 
+def scoped(base: view[u8], optional: view[i64], masks: view[u8], outputs: view[i64], splits: view[i64], ends: view[i64], inputs: view[i64], prices: view[f64], fixed: view[f64], rates: view[f64], lengths: view[i64], fuel: i64, compensated: bool, target: i64, result: mutable view[f64]) -> i64 error[PlanningError] can[Memory.Allocate, Abort.Panic]:
+    Planning::scoped(base, optional, masks, outputs, splits, ends, inputs, prices, fixed, rates, lengths, fuel, compensated, target, result)
+
 export pymodule planning:
     fn solve
     fn size
@@ -27,3 +30,4 @@ export pymodule planning:
     fn pareto
     fn specialize
     fn join
+    fn scoped

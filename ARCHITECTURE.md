@@ -393,6 +393,25 @@ and covers extra packed flags (one byte each), rules including origins
 allocator overhead and the solve workspace calculated above using the
 expanded graph.
 
+### Price queries with changing inputs
+
+Install the union of distinct possible input types once. For each query,
+supply one byte per input in installation order. A zero removes that
+given, without preventing a producer from deriving its type. For example,
+with two inputs these rows enable the first, second and both, respectively.
+
+```python
+prices = planner.scoped_prices(bytes([1, 0, 0, 1, 1, 1]), array("q", [1, 2, 3]), goal)
+```
+
+[Planning::scoped](src/nca/native/planning.elisa.inc) reuses the graph
+and two cost rows, returning one double per query (−1 if unreachable).
+Each mask resets the optional givens and leaves distinct slot contexts
+unchanged. Theorem 2.15 applies separately to each subset using the same
+candidate pool. This price-only API requires nonempty inputs, no position
+requirements, no sequence vertices and no slot sharing the root scope.
+Changing the union requires reinstallation.
+
 ### Specializing generic contracts
 
 If every variable occurs in the output, pass explicit ground goals and
@@ -497,6 +516,10 @@ Measure changing input scopes separately with
 `planning:binding_installation --kernel planning --entry join --calls-per-batch 2`.
 This includes Python graph construction and a buffer growth retry on every
 installation. It excludes solving and currently exceeds the CPU allowance.
+Use `planning:changing_inputs` and `planning:all_subsets` with
+`--kernel planning --entry scoped` to measure pricing on prepared masks.
+These include result allocation and comparison. They exclude installation
+and mask creation and also currently exceed the allowance.
 Use `planning:constrained` to require all three input positions and
 `planning:prices` for the same requests without decision storage.
 For risk-constrained selection run

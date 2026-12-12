@@ -71,6 +71,21 @@ module Planning:
                                 if choices.len > 0:
                                     choices[target] <- rule.i64()
 
+        def relax(given: view[u8], outputs: view[i64], splits: view[i64], ends: view[i64], inputs: view[i64], prices: view[f64], fixed: view[f64], rates: view[f64], length: f64, fuel: i64, compensated: bool, costs: mutable view[f64], scratch: mutable view[f64], choices: mutable view[i64]) -> void error[PlanningError] can[Abort.Panic]:
+            requires given.len == costs.len and given.len == scratch.len and fuel >= 0
+            for vertex in 0..<given.len |costs|:
+                costs[vertex] <- -1.0
+            for depth in 0..<fuel.usize() |costs, choices, scratch|:
+                decision_width: usize = given.len if choices.len > 0 else 0
+                offset: usize = depth * decision_width
+                if depth % 2 == 0:
+                    try layer(given, outputs, splits, ends, inputs, prices, fixed, rates, length, compensated, costs, scratch, choices[offset:offset + decision_width])
+                else:
+                    try layer(given, outputs, splits, ends, inputs, prices, fixed, rates, length, compensated, scratch, costs, choices[offset:offset + decision_width])
+            if fuel % 2 == 1:
+                for vertex in 0..<given.len |costs|:
+                    costs[vertex] <- scratch[vertex]
+
     public:
         # Layout: one final row per query and one decision row per positive depth.
         # An empty choices buffer requests prices only at every depth.
@@ -89,18 +104,33 @@ module Planning:
             scratch: mutable darray[f64] = [0.0 for _ in given]
             for query in 0..<lengths.len |costs, choices, scratch|:
                 base: usize = query * given.len
-                for vertex in base..<(base + given.len) |costs|:
-                    costs[vertex] <- -1.0
-                for depth in 0..<fuel.usize() |costs, choices, scratch|:
-                    decision_width: usize = given.len if choices.len > 0 else 0
-                    offset: usize = (query * fuel.usize() + depth) * decision_width if decision_width > 0 else 0
-                    if depth % 2 == 0:
-                        try layer(given, outputs, splits, ends, inputs, prices, fixed, rates, lengths[query].f64(), compensated, costs[base:base + given.len], scratch[0:scratch.count], choices[offset:offset + decision_width])
-                    else:
-                        try layer(given, outputs, splits, ends, inputs, prices, fixed, rates, lengths[query].f64(), compensated, scratch[0:scratch.count], costs[base:base + given.len], choices[offset:offset + decision_width])
-                if fuel % 2 == 1:
-                    for vertex in 0..<given.len |costs|:
-                        costs[base + vertex] <- scratch[vertex]
+                stride: usize = given.len * fuel.usize() if choices.len > 0 else 0
+                try relax(given, outputs, splits, ends, inputs, prices, fixed, rates, lengths[query].f64(), fuel, compensated, costs[base:base + given.len], scratch[0:scratch.count], choices[query * stride:(query + 1) * stride])
+            lengths.len.i64()
+
+        # One byte per optional input in each row. Constant givens in
+        # other scopes are preserved. A failed batch has no valid prices.
+        def scoped(base: view[u8], optional: view[i64], masks: view[u8], outputs: view[i64], splits: view[i64], ends: view[i64], inputs: view[i64], prices: view[f64], fixed: view[f64], rates: view[f64], lengths: view[i64], fuel: i64, compensated: bool, target: i64, result: mutable view[f64]) -> i64 error[PlanningError] can[Memory.Allocate, Abort.Panic]:
+            try validate(base.len, outputs, splits, ends, inputs, prices, fixed, rates)
+            raise PlanningError.InvalidGraph if target < 0 or target.usize() >= base.len
+            raise PlanningError.InvalidWorkspace if fuel < 0 or result.len != lengths.len or optional.len == 0
+            raise PlanningError.InvalidWorkspace if masks.len % optional.len != 0 or masks.len / optional.len != lengths.len
+            given: mutable darray[u8] = [value for value in base]
+            for index in optional |given|:
+                raise PlanningError.InvalidGraph if index < 0 or index.usize() >= base.len or given[index] == 0
+                given[index] <- 0
+            costs: mutable darray[f64] = [0.0 for _ in base]
+            scratch: mutable darray[f64] = [0.0 for _ in base]
+            decisions: mutable darray[i64] = []
+            for length in lengths |row: mutable usize = 0, costs, scratch, decisions, given, result|:
+                raise PlanningError.InvalidCost if length < 0
+                for index in optional |given, column: mutable usize = row * optional.len|:
+                    raise PlanningError.InvalidGraph if masks[column] > 1
+                    given[index] <- masks[column]
+                    column += 1
+                try relax(given[0:given.count], outputs, splits, ends, inputs, prices, fixed, rates, length.f64(), fuel, compensated, costs[0:costs.count], scratch[0:scratch.count], decisions[0:0])
+                result[row] <- costs[target]
+                row += 1
             lengths.len.i64()
 
 include "./requirements.elisa.inc"

@@ -81,6 +81,7 @@ class GroundPlanner:
         if kernel is None:
             raise RuntimeError("ground planning requires the native planning extension")
         self._solve = kernel.solve
+        self._scoped = kernel.scoped
         root = tuple(available)
         if any(not 0 <= i < len(root) for i in required):
             raise ValueError("required position outside available inputs")
@@ -171,6 +172,13 @@ class GroundPlanner:
                         register(vertex(scope, target), _Production(None, element, pair, 1),
                                  0., (Calls(per_element=1.),))
 
+        # A root shared with a slot or a map body must retain its fixed
+        # givens. Map source discovery may itself depend on availability.
+        independent = (not required and len(set(root)) == len(root)
+                       and all(elem_type(t) is None for t in types)
+                       and all(args != root for item in instances
+                               for args, _ in item.contract.slots))
+        self._optional = array("q", (self._targets[t] for t in root)) if independent else None
         self._base_width = self._width
         self._offset = 0
         self._origins = array("q")
@@ -221,6 +229,23 @@ class GroundPlanner:
         if index >= len(self._rules):
             index = self._origins[index - len(self._rules)]
         return self._rules[index]
+
+    def scoped_prices(self, masks: bytes | bytearray | memoryview, lengths: Sequence[int],
+                      goal: TypeId, *, fuel: int = 8) -> array[float]:
+        """Price a stream of subsets of the installed inputs in a single native call.
+
+        Each row has one byte (0 or 1) per input in installation order.
+        A missing plan costs -1. Requires distinct nonempty inputs, no maps
+        or position requirements and no slot sharing the root scope.
+        """
+        self._check_depth(fuel)
+        if not self._optional:
+            raise ValueError("expected independent, distinct optional inputs")
+        result = array("d", [0.]) * len(lengths)
+        self._scoped(self._given, self._optional, masks, self._outputs, self._splits,
+                     self._ends, self._inputs, self._prices, self._fixed, self._rates,
+                     lengths, fuel, sys.version_info >= (3, 12), self._targets[goal], result)
+        return result
 
     def frontiers(self, lengths: Sequence[int], goal: TypeId,
                   errors: Mapping[str, float] | Callable[[Module], float | None], *,
