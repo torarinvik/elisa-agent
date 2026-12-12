@@ -1,0 +1,78 @@
+"""Replay a fixed mixed-size, multi-channel paging trace across byte budgets."""
+
+from __future__ import annotations
+
+import random
+from array import array
+from collections import OrderedDict
+from collections.abc import Callable, Sequence
+
+from nca.memory.keeping import Access, Key
+
+
+def fixture() -> tuple[dict[Key, int], tuple[int, ...], list[Access], array[int]]:
+    rng = random.Random(3692)
+    sizes: dict[Key, int] = {}
+    trace: list[Access] = []
+    encoded = array("q")
+    pages: list[Key] = []
+    for step in range(8192):
+        channel = ("events", "notes", "observations")[step % 3]
+        page = (channel, step)
+        sizes[page] = rng.choice((48, 128, 512, 2048, 8192))
+        pages.append(page)
+        trace.append(Access(step, *page, None, True, wrote=True))
+        encoded.append(~step)
+        for _ in range(12):
+            history = rng.choice((16, 128, 512, 4096))
+            index = step - rng.randrange(min(step + 1, history))
+            trace.append(Access(step, *pages[index], None, False))
+            encoded.append(index)
+    return sizes, (4096, 65536, 32768, 262144, 1048576, 4194304), trace, encoded
+
+
+def reference(sizes: Sequence[int], trace: Sequence[int], budget: int) -> int:
+    """Simulate one byte budget with explicit admissions and evictions."""
+    resident: OrderedDict[int, int] = OrderedDict()
+    used = misses = 0
+    for token in trace:
+        page = token if token >= 0 else ~token
+        if page in resident:
+            resident.move_to_end(page)
+            continue
+        misses += token >= 0
+        size = sizes[page]
+        resident[page] = size
+        used += size
+        while used > budget:
+            _, removed = resident.popitem(last=False)
+            used -= removed
+    return misses
+
+
+def _workload(*, encoded: bool) -> Callable[[], int]:
+    from nca.memory.replay import ResidencyReplay
+
+    sizes, budgets, trace, packed = fixture()
+    replay = ResidencyReplay(sizes, budgets)
+    weights = tuple(sizes.values())
+    expected = tuple(reference(weights, packed, budget) for budget in budgets)
+    reads = sum(token >= 0 for token in packed)
+
+    def run() -> int:
+        report = replay.run_encoded(packed) if encoded else replay.run(trace)
+        if report.misses != expected or report.reads != reads:
+            raise RuntimeError("residency replay disagrees with explicit eviction")
+        return len(packed)
+
+    return run
+
+
+def labeled() -> Callable[[], int]:
+    """Charge conversion from labeled observations on each invocation."""
+    return _workload(encoded=False)
+
+
+def encoded() -> Callable[[], int]:
+    """Run directly on trace buffers recorded by the caller."""
+    return _workload(encoded=True)

@@ -22,6 +22,8 @@ from nca.memory.keeping import ReadTogether as ReadTogether
 from nca.memory.keeping import Recent as Recent
 from nca.memory.keeping import Use as Use
 from nca.memory.keeping import hindsight as hindsight
+from nca.memory.replay import ResidencyReplay as ResidencyReplay
+from nca.memory.replay import ResidencyReport as ResidencyReport
 from nca.memory.working import Codec as Codec
 from nca.memory.working import Entry as Entry
 from nca.memory.working import Scratchpad as Scratchpad

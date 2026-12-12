@@ -1,0 +1,7 @@
+include "./residency.elisa.inc"
+
+def replay(sizes: view[i64], trace: view[i64], budgets: view[i64], misses: mutable view[i64]) -> i64 error[ResidencyError] can[Memory.Allocate, Abort.Panic]:
+    try Residency::replay(sizes, trace, budgets, misses)
+
+export pymodule residency:
+    fn replay

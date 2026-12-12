@@ -30,6 +30,22 @@ that puts the entries in the order of their true waits moves out what 85.1 says.
 The fixed rule this is compared with moves out the entry read longest ago. It is the rule that foretells, for
 every entry, a wait equal to the time since its last read.
 
+### Replay across byte budgets
+
+Start empty, give each address a fixed nonnegative byte size, and let each read or write move its address to
+the front of the recency order. A read checks residency before moving. After each touch, remove the oldest
+resident entries until the resident bytes fit. In the total recency order of all entries seen, the resident
+entries form the longest prefix whose byte sum fits. A touch can only increase the prefix bytes of entries
+it passes, and leaves the prefix bytes of entries older than its old position unchanged. Thus a touch cannot
+make another previously absent entry fit. This preserves the prefix invariant starting from the empty order.
+
+A first read misses at every budget. A repeated read hits exactly when the budget covers the read entry and
+all distinct entries touched more recently. The threshold includes the read entry's own bytes. A write can
+change subsequent thresholds and contributes no read miss. This model assumes fixed sizes and no expiry,
+prefetch, pending-write reads or extra headroom for eviction. Each touch trims separately. A bulk read
+that trims only at the end follows a different residency transition. In Lean, `NCA.resident_prefix_iff`
+relates a rank's membership in the greedy prefix to its inclusive byte threshold.
+
 ## 85.3 What a foretelling may turn on
 
 A rule sees of an entry only its own past: when it was written, how often it was read, and when it was read the

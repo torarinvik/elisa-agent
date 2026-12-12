@@ -40,4 +40,35 @@ theorem later_used_misses_later (resident : K → Bool) (sooner later : K) (read
   rw [first_miss_without, first_miss_without]
   omega
 
+/-- Take the newest entries whose combined encoded sizes fit, in recency order. -/
+def residentPrefix (budget : Nat) : List Nat → List Nat
+  | [] => []
+  | size :: older =>
+      if size ≤ budget then size :: residentPrefix (budget - size) older else []
+
+/-- The bytes through an entry at a given recency rank, including its own bytes. -/
+def residentBytesThrough (sizes : List Nat) (rank : Nat) : Nat :=
+  (sizes.take (rank + 1)).sum
+
+/-- An in-range rank is resident exactly at budgets that cover its recency prefix. -/
+theorem resident_prefix_iff (sizes : List Nat) (rank budget : Nat) (valid : rank < sizes.length) :
+    rank < (residentPrefix budget sizes).length ↔ residentBytesThrough sizes rank ≤ budget := by
+  induction sizes generalizing rank budget with
+  | nil => simp at valid
+  | cons size older ih =>
+    by_cases fits : size ≤ budget
+    · cases rank with
+      | zero => simp [residentPrefix, residentBytesThrough, fits]
+      | succ rank =>
+        have inOlder : rank < older.length := by simpa using valid
+        simp only [residentPrefix, if_pos fits, List.length_cons, Nat.succ_lt_succ_iff]
+        rw [ih rank (budget - size) inOlder]
+        simp only [residentBytesThrough, ← Nat.succ_eq_add_one, List.take_succ_cons, List.sum_cons]
+        omega
+    · cases rank with
+      | zero => simp [residentPrefix, residentBytesThrough, fits]
+      | succ rank =>
+        simp [residentPrefix, residentBytesThrough, fits, List.take_succ_cons]
+        omega
+
 end NCA
