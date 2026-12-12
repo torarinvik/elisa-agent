@@ -7,6 +7,23 @@ struct Specialization:
 struct MapLayer:
     depth: i64
     source: i64
+    unique: bool
+
+# A zero reached depth certifies absence. The single-source graph
+# suffices only through single_depth, even on a positive query.
+struct Reachability:
+    reached: i64
+    single_depth: i64
+
+# Each active scope has a relative term pool in the suffix at base.
+struct ReachFrame:
+    base: i64
+    used: mutable i64
+    fuel: i64
+    depth: mutable i64
+    boundary: mutable i64
+    cursor: mutable i64
+    stable: mutable bool
 
 struct InstalledGraph:
     vertices: i64
@@ -179,19 +196,19 @@ module Specialize:
             raise PlanningError.InvalidGraph if fuel < 0 or (ends[ends.len - 1] if ends.len > 0 else 0) != program.len.i64()
             raise PlanningError.InvalidGraph if source_head < -1 or source_head >= arities.len.i64()
             initial: i64 = try seed(available, arities, pool)
-            for layer in 0..<fuel |state: mutable Specialization = Specialization{terms: initial, records: 0}, pool, records| -> (state, MapLayer{depth: 0, source: -1}):
+            for layer in 0..<fuel |state: mutable Specialization = Specialization{terms: initial, records: 0}, pool, records| -> (state, MapLayer{depth: 0, source: -1, unique: false}):
                 boundary: i64 = 0 if layer == 0 else state.terms
                 state <- try enumerate_inputs(arities, program, ends, ends[0:0], boundary, state.terms, pool, records)
                 # A map needs its source one layer earlier. Inspect only
                 # new top-level terms, including givens on layer zero.
                 if source_head >= 0 and layer + 1 < fuel:
-                    source: i64 =
-                        while offset < state.terms |offset: mutable i64 = boundary, found: mutable i64 = -1| -> found:
+                    source, unique =
+                        while offset < state.terms |offset: mutable i64 = boundary, found: mutable i64 = -1, single: mutable bool = true| -> (found, single):
                             if pool[offset + 1] == source_head:
-                                raise PlanningError.RequiresScope if found >= 0
+                                single <- false if found >= 0
                                 found <- offset
                             offset <- pool[offset]
-                    return (state, MapLayer{depth: layer + 2, source: source}) if source >= 0
+                    return (state, MapLayer{depth: layer + 2, source: source, unique: unique}) if source >= 0
                 break if state.terms == boundary
 
     public:
@@ -258,6 +275,133 @@ module Specialize:
                     if depth >= 0:
                         choices[order[depth]] <- pool[choices[order[depth]]]
 
+        def intersects(goals: view[i64], arities: view[i64], terms: view[i64]) -> bool error[PlanningError] can[Abort.Panic]:
+            while start.usize() < goals.len |start: mutable i64 = 0| -> false:
+                stop: i64 = try end_of(goals, arities, start)
+                while offset.usize() < terms.len |offset: mutable i64 = 0|:
+                    return true if equal(goals[start:stop], terms[offset + 1:terms[offset]])
+                    offset <- terms[offset]
+                start <- stop
+
+        # Cache each completed body as (end, depth, stable, lifted terms).
+        # Its first term is always the lifted singleton given, so it
+        # also serves as the source key in the enclosing scope.
+        def remember(terms: view[i64], depth: i64, stable: bool, head: i64, cache: mutable view[i64], start: i64) -> i64 error[PlanningError] can[Abort.Panic]:
+            requires start >= 0 and depth > 0
+            raise PlanningError.ResourceLimit if cache.len.i64() - start < 3
+            cache[start + 1] <- depth
+            cache[start + 2] <- 1 if stable else 0
+            stop: i64 =
+                while offset.usize() < terms.len |offset: mutable i64 = 0, used: mutable i64 = start + 3, cache| -> used:
+                    end: i64 = terms[offset]
+                    raise PlanningError.ResourceLimit if cache.len.i64() - used <= end - offset
+                    cache[used] <- used + 1 + (end - offset)
+                    cache[used + 1] <- head
+                    used <-
+                        for token in terms[offset + 1:end] |position: mutable i64 = used + 2, cache| -> position:
+                            cache[position] <- token
+                            position += 1
+                    offset <- end
+            cache[start] <- stop
+            stop
+
+        def lookup(source: view[i64], depth: i64, cache: view[i64]) -> i64 can[Abort.Panic]:
+            while row.usize() < cache.len |row: mutable i64 = 0| -> -1:
+                row <-
+                    reusable: bool = cache[row + 1] == depth or (cache[row + 2] == 1 and cache[row + 1] < depth)
+                    if reusable and equal(source, cache[row + 4:cache[row + 3]]):
+                        return row
+                    else:
+                        cache[row]
+
+    public:
+        # Membership is an upper bound. Ignore positions, prices and
+        # source ordering here. Only absence can settle a planning query.
+        def coverage(arities: view[i64], program: view[i64], ends: view[i64], available: view[i64], goals: view[i64], fuel: i64, head: i64, pool: mutable view[i64], records: mutable view[i64], cache: mutable view[i64]) -> Reachability error[PlanningError] can[Memory.Allocate, Abort.Panic]:
+            raise PlanningError.InvalidGraph if fuel < 0 or head < 0 or head.usize() >= arities.len or arities[head] != 1
+            raise PlanningError.InvalidGraph if (ends[ends.len - 1] if ends.len > 0 else 0) != program.len.i64()
+            for token in goals:
+                raise PlanningError.InvalidGraph if token < 0
+            while cursor.usize() < goals.len |cursor: mutable i64 = 0|:
+                cursor <- try end_of(goals, arities, cursor)
+            root: ReachFrame = ReachFrame{base: 0, used: try seed(available, arities, pool), fuel: fuel, depth: 0, boundary: 0, cursor: -1, stable: false}
+            while true |frame: mutable ReachFrame = root, parents: mutable darray[ReachFrame] = [], saved: mutable i64 = 0, first: mutable i64 = -1, single: mutable i64 = fuel, pool, records, cache| -> Reachability{reached: 0, single_depth: 0}:
+                if frame.depth == frame.fuel or (frame.cursor < 0 and frame.stable):
+                    break if parents.count == 0
+                    saved <- try remember(pool[frame.base:frame.base + frame.used], frame.depth, frame.stable, head, cache, saved)
+                    frame <- parents.pop()
+                    continue
+                if frame.cursor < 0:
+                    frame.boundary <- 0 if frame.depth == 0 else frame.used
+                    frame.used <- |pool, records|
+                        step: Specialization = try enumerate_inputs(arities, program, ends, ends[0:0], frame.boundary, frame.used, pool[frame.base:pool.len], records)
+                        step.terms
+                    # A stationary root is conclusive only if every
+                    # reachable body has also reached a fixed point.
+                    frame.stable <- frame.used == frame.boundary
+                    frame.cursor <- 0
+                if frame.cursor == frame.boundary:
+                    if parents.count == 0 and (try intersects(goals, arities, pool[0:frame.used])):
+                        depth: i64 = frame.depth + 1
+                        return Reachability{reached: depth, single_depth: single if single < depth else depth}
+                    frame.depth += 1
+                    frame.cursor <- -1
+                    continue
+                source: i64 = frame.base + frame.cursor
+                stop: i64 = pool[source]
+                if pool[source + 1] != head:
+                    frame.cursor <- stop
+                    continue
+                # A new source at depth d can change a root map at
+                # d + 1. A nested map can affect the suspended root
+                # step, whose preceding depth is in the oldest frame.
+                if parents.count > 0:
+                    single <- parents[0].depth if parents[0].depth < single
+                elif first < 0:
+                    first <- source
+                elif source != first and frame.depth < single:
+                    single <- frame.depth
+                row: i64 = lookup(pool[source + 1:frame.base + stop], frame.depth, cache[0:saved])
+                if row < 0:
+                    # Suspend the parent until the singleton scope reaches
+                    # the preceding depth. Its storage is reused on return.
+                    base: i64 = frame.base + frame.used
+                    size: i64 = stop - frame.cursor - 1
+                    raise PlanningError.ResourceLimit if pool.len.i64() - base < size
+                    pool[base] <- size
+                    for index in 1..<size |pool|:
+                        pool[base + index] <- pool[source + 1 + index]
+                    parents.push(frame)
+                    frame <- ReachFrame{base: base, used: size, fuel: frame.depth, depth: 0, boundary: 0, cursor: -1, stable: false}
+                else:
+                    frame.stable <- false if cache[row + 2] == 0
+                    frame.used <-
+                        while item < cache[row] |item: mutable i64 = row + 3, used: mutable i64 = frame.used, pool| -> used:
+                            used <- |pool|
+                                offset: i64 = try intern(cache[item + 1:cache[item]], ends[0:0], pool[frame.base:pool.len], used)
+                                pool[frame.base + offset] if offset == used else used
+                            item <- cache[item]
+                    frame.cursor <- stop
+
+        # Request triples are exclusive input and goal ends, then fuel.
+        # Result pairs follow request order. All workspaces are reusable
+        # across requests. Consume the result only on a successful return.
+        def coverage_batch(arities: view[i64], program: view[i64], ends: view[i64], available: view[i64], goals: view[i64], requests: view[i64], head: i64, pool: mutable view[i64], records: mutable view[i64], cache: mutable view[i64], result: mutable view[i64]) -> i64 error[PlanningError] can[Memory.Allocate, Abort.Panic]:
+            raise PlanningError.InvalidWorkspace if requests.len % 3 != 0 or result.len != 2 * (requests.len / 3)
+            count: i64 = requests.len.i64() / 3
+            raise PlanningError.InvalidWorkspace if (requests[requests.len - 3] if count > 0 else 0) != available.len.i64()
+            raise PlanningError.InvalidWorkspace if (requests[requests.len - 2] if count > 0 else 0) != goals.len.i64()
+            for index in 0..<count |start: mutable i64 = 0, first: mutable i64 = 0, pool, records, cache, result| -> count:
+                stop: i64 = requests[index * 3]
+                last: i64 = requests[index * 3 + 1]
+                raise PlanningError.InvalidWorkspace if stop < start or stop.usize() > available.len or last <= first or last.usize() > goals.len
+                result[index * 2 + 1] <- |pool, records, cache, result|
+                    bounds: Reachability = try coverage(arities, program, ends, available[start:stop], goals[first:last], requests[index * 3 + 2], head, pool, records, cache)
+                    result[index * 2] <- bounds.reached
+                    bounds.single_depth
+                start, first <- stop, last
+
+    private:
         # Append any missing targets only after expansion. They are
         # queryable vertices but never seed derivations.
         def locate(goals: view[i64], arities: view[i64], pool: mutable view[i64], used: i64, identifiers: mutable view[i64]) -> i64 error[PlanningError] can[Abort.Panic]:
@@ -287,12 +431,31 @@ module Specialize:
                     if layer.source >= 0:
                         raise PlanningError.RequiresScope if not probe
                         raise PlanningError.InvalidGraph if arities[source_head] != 1
-                        # The body sees only the source element. Borrow the
-                        # unused input column for its independent term pool.
-                        term: SplitView[i64] = pool.split_at(pool[layer.source].usize())
-                        _ = try derive(arities, program, ends, term.left[layer.source + 2:term.left.len], layer.depth - 1, inputs, records, source_head)
-                        return InstalledGraph{vertices: 0, rules: 0, ports: 0, terms: reached.terms, records: 0, map_depth: layer.depth, source: layer.source}
-                    reached
+                        simple: bool = |inputs, records|
+                            if layer.unique:
+                                term: SplitView[i64] = pool.split_at(pool[layer.source].usize())
+                                _, nested = try scan(arities, program, ends, term.left[layer.source + 2:term.left.len], layer.depth - 1, inputs, records, source_head)
+                                nested.source < 0
+                            else:
+                                false
+                        # The root pool stays intact for a positive probe.
+                        # Only a conclusive miss may drop every producer.
+                        bound: i64 = |inputs, records, origins|
+                            if simple and (layer.depth == fuel or (try intersects(goals, arities, pool[0:reached.terms]))):
+                                layer.depth
+                            else:
+                                result: Reachability = try coverage(arities, program, ends, available, goals, fuel, source_head, inputs, records, origins)
+                                if result.reached == 0:
+                                    0
+                                else:
+                                    result.single_depth if result.single_depth > layer.depth else layer.depth
+                        if bound > 0:
+                            raise PlanningError.RequiresScope if not simple
+                            return InstalledGraph{vertices: 0, rules: 0, ports: 0, terms: reached.terms, records: 0, map_depth: bound, source: layer.source}
+                        else:
+                            Specialization{terms: try seed(available, arities, pool), records: 0}
+                    else:
+                        reached
             raise PlanningError.InvalidWorkspace if identifiers.len == 0 and goals.len > 0
             terms: i64 = try locate(goals, arities, pool, space.terms, identifiers)
             vertices: mutable darray[i64] = [0 for _ in 0..<terms]

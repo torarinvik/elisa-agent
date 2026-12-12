@@ -267,3 +267,64 @@ def specialize(kernel: ModuleType, modules: Sequence[Module],
         contract = Contract(arguments, output, slots, original.relevant) if binding else original
         grouped[index].append(Instance(module, contract, index + 1, binding))
     return [item for group in grouped for item in group]
+
+
+class CoverageBatch:
+    """Screen independent planning requests with a shared native workspace.
+
+    Supply (givens, alternative goals, fuel) triples. Each output pair is
+    the first possibly reachable depth (zero excludes all alternatives)
+    and the depth checked without competing or nested map sources.
+    Positive reachability alone does not establish a valid ordered plan.
+    """
+
+    def __init__(self, modules: Sequence[Module],
+                 requests: Sequence[tuple[Sequence[TypeId], Sequence[TypeId], int]], *,
+                 workspace_bytes: int = DEFAULT_SPECIALIZATION_BYTES) -> None:
+        from nca import native
+
+        if not 0 <= workspace_bytes <= sys.maxsize:
+            raise ValueError("invalid coverage workspace size")
+        kernel = native.load("planning")
+        if kernel is None:
+            raise RuntimeError("coverage batches require native planning")
+        program = _Program()
+        for module in modules:
+            contract = module.manifest.contract
+            if contract.slots or not contract.variables <= frozenset().union(
+                    *(type_variables(parse_type(t)) for t in contract.inputs)):
+                raise UnsupportedContract("coverage requires input-determined rules without slots")
+            program.register(_types(contract), forward=True)
+        head = program.constructors.setdefault(("seq", 1), len(program.constructors))
+        available, goals, bounds = (array("q") for _ in range(3))
+        for inputs, targets, fuel in requests:
+            if not targets or not 0 <= fuel <= sys.maxsize:
+                raise ValueError("coverage requires goals and nonnegative fuel")
+            for terms, destination in ((inputs, available), (targets, goals)):
+                for t in terms:
+                    term = parse_type(t)
+                    if type_variables(term) or canonical_type(t) != t:
+                        raise ValueError("coverage requires canonical ground types")
+                    program.encode(destination, term, {})
+            bounds.extend((len(available), len(goals), fuel))
+        arities = array("q", (arity for _, arity in program.constructors))
+        self._columns = (arities, program.tokens, program.ends, available, goals, bounds, head)
+        self._kernel = kernel
+        self._limit = workspace_bytes // 24
+        self._capacity = min(self._limit, max(64, 4 * len(program.tokens)))
+        self._scratch = tuple(array("q", [0]) * self._capacity for _ in range(3))
+        self._result = array("q", [0]) * (2 * len(requests))
+
+    def run(self) -> memoryview:
+        """Return a read-only view valid until the next invocation."""
+        while True:
+            try:
+                self._kernel.coverage_batch(*self._columns, *self._scratch, self._result)
+                return memoryview(self._result).toreadonly()
+            except self._kernel.PlanningError as error:
+                if error.code != 4:
+                    raise
+                if self._capacity >= self._limit:
+                    raise MemoryError("coverage exceeds workspace_bytes") from error
+                self._capacity = min(self._limit, 2 * self._capacity)
+                self._scratch = tuple(array("q", [0]) * self._capacity for _ in range(3))

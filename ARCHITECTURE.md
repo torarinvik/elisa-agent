@@ -582,20 +582,36 @@ adapter enables `probe`. A unique earliest source at depth d causes
 a second scan with only its element supplied, using the unused input
 column as scratch. If the body needs no earlier map, the result gives
 the source offset and map depth d + 1 instead of graph columns.
-The adapter seeds output-directed expansion with that source alongside
-the goals. Only the root needs a map edge for each destination, and
-only the source needs an element scope. A sequence row with body scope
-−1 is destination-only. `Scopes::populate` rejects it in the source
-list before writing any graph columns. The resulting scoped graph
-supports requests through d + 1.
-For a larger limit, only a successful shallow search can stop there.
-A miss, a deeper cost or prefix query, competing earliest sources or a
-nested map require further search. The direct planner rejects incomplete
-graphs and convenience APIs warn before using Python search.
+When this first layer cannot settle the request,
+[Specialize::coverage](src/nca/native/specialize.elisa.inc) extends
+the input closure in separate singleton scopes. A stack suspends the
+outer search while each source element supplies the givens for its
+body. Cached results are keyed by that element and depth, with reuse
+at larger depths only after stabilization. A miss for every requested
+goal permits a graph with givens and no producers. A workspace error
+never counts as a miss.
 
-[Derivable.forwardWithoutSources and Derivable.firstMap](lean/NCA/Planning/MinCost.lean)
-prove the two retention arguments in §2.18 assuming forward closure.
-They do not verify the packed representation or the backward enumerator.
+The traversal also bounds the depth before a competing source or a
+nested map can affect search. The adapter seeds output-directed
+expansion with the unique source alongside the goals. Only the root
+needs a map edge for each destination. A sequence row with body scope
+−1 is destination-only. `Scopes::populate` rejects it in the source
+list before writing any graph columns. Beyond the certified depth only
+a successful shallow search can stop early. The direct planner rejects
+incomplete graphs and convenience APIs warn before using Python search.
+
+[`CoverageBatch`](src/nca/planner/specialize.py) packs independent
+(givens, alternative goals, fuel) requests for input-determined
+contracts without callable slots. Its read-only result contains pairs
+of first possible depth (zero for a miss) and single-source depth.
+An entry is valid until the next call. The Elisa entry point
+`Specialize::coverage_batch` takes cumulative input and goal ends plus
+fuel per request. Its three scratch buffers are reused between requests.
+Only consume the output on success.
+
+[Derivable.scopedReach, singleSource, forwardWithoutSources and firstMap](lean/NCA/Planning/MinCost.lean)
+prove the closure and retention arguments in §2.18. They do not verify
+the packed representation, caching or the backward enumerator.
 
 [Specialize::expand](src/nca/native/specialize.elisa.inc) takes prefix terms.
 A nonnegative token indexes a constructor and its arity. Negative tokens
@@ -1044,6 +1060,15 @@ An eight-batch sample exceeded the allowance.
 alternates depths two and three for a unique source and 33 sequence
 goals, including a miss. This installed control met the allowance.
 It excludes installation, request packing and Python tree decoding.
+`planning:nested_sources --kernel planning --entry coverage --batches 256`
+checks individual packed reachability queries and exceeded the allowance.
+`planning:nested_batch --kernel planning --entry coverage_batch --batches 16`
+checks the same 256 queries grouped by 16, including result comparison.
+For a sustained check use `--samples 3 --batches 1024 --max-growth-bytes 8388608`.
+The packed batch met both the CPU and memory limits. It excludes packing
+and witness construction. The optional growth limit checks the increase
+in process peak RSS from the first warm batch through the timed samples,
+before tracing Python allocations. Earlier peaks can mask small leaks.
 `planning:competing --kernel planning --entry ordered_solve --entry extract` alternates
 depths on a prepared graph and inspects each winning Python tree.
 This path currently exceeds the allowance.

@@ -98,7 +98,9 @@ def test_specialization_limits_are_enforced_before_search() -> None:
     with pytest.raises(MemoryError, match="max_specialization_bytes"):
         plan_min([module], available, "a", 1, fuel=10, max_specialization_bytes=128)
     with pytest.raises(ValueError, match="output-determined"):
-        GroundPlanner([module], ("seq[a]",), goals=("seq[b]",), specialization_fuel=3)
+        GroundPlanner([module], ("seq[a]",), goals=("seq[b]", "seq[a]"), specialization_fuel=3)
+    missing = GroundPlanner([module], ("seq[a]",), goals=("seq[b]",), specialization_fuel=3)
+    assert missing.shallow("seq[b]", fuel=3) is None
 
 
 def test_native_prefix_program_validation() -> None:

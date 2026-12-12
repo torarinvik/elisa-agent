@@ -132,12 +132,16 @@ def main() -> int:
     branching_entries = ("plan", "stochastic_decide", "stochastic_plan")
     parser.add_argument("--entry", choices=(*causal_entries, *branching_entries, "replay", "lessons", "simulate", "inverse", "inverse_paths", "infer_goals", "meaningful_choice", "solve", "pareto", "join", "install", "scoped",
                                             "ordered_solve", "ordered_pareto", "populate", "write", "write_encoded", "advance_encoded", "read_into", "read_cached_into", "read_working_into",
-                                            "witnesses", "ordered_witnesses", "stable", "shallow", "prefixes", "depths", "extract", "risk_prices", "route_bounds"),
+                                            "coverage", "coverage_batch", "witnesses", "ordered_witnesses", "stable", "shallow", "prefixes", "depths", "extract", "risk_prices", "route_bounds"),
                         action="append", help="native operation (repeat for multiple operations)")
     parser.add_argument("--batches", type=int, default=32)
     parser.add_argument("--calls-per-batch", type=int, default=1)
     parser.add_argument("--samples", type=int, default=5)
+    parser.add_argument("--max-growth-bytes", type=int,
+                        help="limit process peak RSS growth across timed samples after warmup")
     args = parser.parse_args()
+    if args.max_growth_bytes is not None and args.max_growth_bytes < 0:
+        parser.error("expected a nonnegative memory growth limit")
     if args.entry and args.kernel in ("episodes", "forecasting", "horizon"):
         parser.error("the selected kernel has one timed entry")
     if any((entry in causal_entries) != (args.kernel == "causal")
@@ -172,6 +176,9 @@ def main() -> int:
         first_peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
         samples = [measure(run, clock, args.batches, entries, args.calls_per_batch)
                    for _ in range(args.samples)]
+        unit = 1 if sys.platform == "darwin" else 1024
+        growth = (resource.getrusage(resource.RUSAGE_SELF).ru_maxrss - first_peak) * unit
+        growth_ok = None if args.max_growth_bytes is None else growth <= args.max_growth_bytes
         # Trace Python allocations separately to avoid biasing the CPU samples.
         tracemalloc.start()
         run()
@@ -181,10 +188,12 @@ def main() -> int:
         compliant = all(sample["outside_percent"] <= 1.0 for sample in samples)
         print(json.dumps(dict(provider=args.provider, kernel=args.kernel, entry=entries[0] if len(entries) == 1 else entries,
                               samples=samples, python_peak_bytes=peak,
-                              process_peak_bytes=rss if sys.platform == "darwin" else rss * 1024,
-                              first_batch_peak_increase_bytes=(first_peak - prepared) * (1 if sys.platform == "darwin" else 1024),
+                              process_peak_bytes=rss * unit,
+                              first_batch_peak_increase_bytes=(first_peak - prepared) * unit,
+                              steady_peak_increase_bytes=growth,
+                              max_growth_bytes=args.max_growth_bytes, within_growth_budget=growth_ok,
                               within_budget=compliant), indent=2))
-        return 0 if compliant else 1
+        return 0 if compliant and growth_ok is not False else 1
 
 
 if __name__ == "__main__":

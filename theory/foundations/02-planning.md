@@ -571,6 +571,30 @@ depth d in both scopes and retaining a as a map candidate preserves
 the map derivation. This gives no guarantee for deeper maps or
 ordering between competing source types.
 
+**Scoped closure.** For each context Γ let R₀(Γ) be empty. Build
+Rₙ₊₁(Γ) from the givens and ordinary applications as for Pₙ₊₁, and
+include seq(e) whenever seq(a) belongs to Rₙ(Γ) and e belongs to
+Rₙ([a]). In particular the body cannot combine givens from two
+different sources. This rule may include more sources than a particular
+planner can enumerate. It ignores required positions and charges.
+
+Every derivation of depth at most n has its result in Rₙ in the same
+context. Induct on the derivation. The map case uses the source and
+body induction hypotheses in their respective contexts. Consequently
+absence excludes a witness, including at smaller depths by monotonicity.
+Presence alone cannot determine the preferred plan. An unchanged layer
+is a fixed point if all its source body closures have also stabilized.
+Otherwise a later body may still add a result.
+
+More generally, suppose that every candidate sequence reachable below
+the bound has the same element a in the root context. Suppose also that
+the singleton context [a] has no candidate source below the bound
+minus one. The first-map retention argument applies to every map in
+the root derivation. Induct on the root derivation, applying the
+no-source argument to each body. Under the same closure and retention
+conditions, one element scope suffices for the entire bound, even if
+the same source occurs repeatedly.
+
 For binding order, rank distinct outputs by the first applicable
 instance, ordering instances of one declaration by the previous layer's
 input ranks as in §2.17. The order can keep changing after the set of

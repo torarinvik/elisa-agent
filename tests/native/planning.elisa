@@ -39,6 +39,22 @@ def changing_inputs() -> i32 can[Memory.Allocate, Abort.Panic]:
         error failure:
             18
 
+# Two nested sequences require two independent element scopes.
+def nested_reach() -> i32 can[Memory.Allocate, Abort.Panic]:
+    arities: i64[3] = [0, 0, 1]
+    program: i64[2] = [1, 0]
+    ends: i64[1] = [2]
+    available: i64[3] = [2, 2, 0]
+    goals: i64[3] = [2, 2, 1]
+    pool: mutable i64[64] = []
+    records: mutable i64[64] = []
+    cache: mutable i64[64] = []
+    catch Specialize::coverage(arities[0:3], program[0:2], ends[0:1], available[0:3], goals[0:3], 4, 2, pool[0:64], records[0:64], cache[0:64]):
+        result:
+            0 if result.reached == 4 and result.single_depth == 2 else 89
+        error failure:
+            90
+
 # Removing the outer constructor exposes one sequence at depth two.
 def first_map() -> i32 can[Memory.Allocate, Abort.Panic]:
     arities: i64[3] = [0, 1, 1]
@@ -406,6 +422,7 @@ def main() -> i32 can[Memory.Allocate, Abort.Panic]:
     (minimum_cost()
         .and_then(forward_search)
         .and_then(first_map)
+        .and_then(nested_reach)
         .and_then(witness)
         .and_then(competing)
         .and_then(constrained)

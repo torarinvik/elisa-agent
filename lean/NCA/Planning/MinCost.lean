@@ -391,6 +391,56 @@ theorem Derivable.forwardWithoutSources {lib kept : List (Contract Ty)}
     exact (noSource d bound a ha (source noSource givenIn (Nat.le_of_succ_le bound)).1).elim
 
 omit [DecidableEq Ty] in
+/-- A negative query against a forward closure is conclusive even if
+that closure admits extra sources, ignores positions or drops costs.
+The body must use its own singleton scope at the preceding depth. -/
+theorem Derivable.scopedReach {lib : List (Contract Ty)}
+    {avail : List Ty} {n : Nat} {t : Ty}
+    (reach : List Ty → Nat → Ty → Prop)
+    (givenIn : ∀ ctx d x, x ∈ ctx → reach ctx (d + 1) x)
+    (extend : ∀ ctx d, ∀ c ∈ lib, (∀ x ∈ c.inputs, reach ctx d x) →
+      reach ctx (d + 1) c.output)
+    (lift : ∀ ctx d a e, reach ctx d (seq a) → reach [a] d e →
+      reach ctx (d + 1) (seq e))
+    (h : Derivable lib avail n t) : reach avail n t := by
+  induction h with
+  | given hx => exact givenIn _ _ _ hx
+  | apply hc _ ih => exact extend _ _ _ hc ih
+  | map _ _ _ body source => exact lift _ _ _ _ source body
+
+omit [DecidableEq Ty] in
+/-- Repeated uses of the same root source still need just one body
+scope while no source is reachable early enough inside that body. -/
+theorem Derivable.singleSource {lib kept : List (Contract Ty)}
+    {avail : List Ty} {n fuel : Nat} {t first : Ty}
+    (root body : Nat → Ty → Prop)
+    (unique : ∀ d, d < fuel → ∀ x ∈ elemCandidates lib avail, root d (seq x) → x = first)
+    (simple : ∀ d, d + 1 < fuel → ∀ x ∈ elemCandidates lib [first], ¬ body d (seq x))
+    (givenIn : ∀ d x, x ∈ avail → root (d + 1) x)
+    (element : ∀ d, body (d + 1) first)
+    (extend : ∀ pool ∈ [root, body], ∀ d, d < fuel → ∀ c ∈ lib,
+      (∀ x ∈ c.inputs, pool d x) → pool (d + 1) c.output ∧ c ∈ kept)
+    (lift : ∀ d e, root d (seq first) → body d e → root (d + 1) (seq e))
+    (retain : first ∈ elemCandidates kept avail)
+    (h : Derivable lib avail n t) (bound : n ≤ fuel) :
+    root n t ∧ Derivable kept avail n t := by
+  induction h with
+  | given hx => exact ⟨givenIn _ _ hx, .given hx⟩
+  | @apply ctx d c hc _ ih =>
+    have inputs := fun x hx => ih x hx unique givenIn retain (Nat.le_of_succ_le bound)
+    obtain ⟨out, member⟩ := extend root (by simp) d bound c hc fun x hx => (inputs x hx).1
+    exact ⟨out, .apply member fun x hx => (inputs x hx).2⟩
+  | @map ctx d a e ha inner _ _ ih =>
+    obtain ⟨reached, outer⟩ := ih unique givenIn retain (Nat.le_of_succ_le bound)
+    have same := unique d bound a ha reached
+    subst a
+    obtain ⟨value, inside⟩ := inner.forwardWithoutSources (fuel := d) body
+      (fun k hk => simple k (by omega))
+      (by intro k x hx; simp only [List.mem_singleton] at hx; exact hx.symm ▸ element k)
+      (fun k hk => extend body (by simp) k (by omega)) (Nat.le_refl d)
+    exact ⟨lift d e reached value, .map retain inside outer⟩
+
+omit [DecidableEq Ty] in
 /-- At the first possible map layer the source has used the full
 preceding depth. If it is unique, only its element scope needs to be
 checked for a nested map. Both subderivations survive retention under

@@ -8,11 +8,11 @@ from typing import Any, Callable
 import numpy as np
 import pytest
 
-from nca.abi import (App, Calls, Contract, Manifest, Message, ScopedName, Var,
+from nca.abi import (App, Calls, Contract, Manifest, Message, ScopedName, Term, Var, VarName,
                      format_type, parse_type, type_variables)
 from nca.index import ProducerIndex
 from nca.optimize import plan_min, plan_pareto
-from nca.planner import Apply, Given, Map, Plan, plan, plan_stable
+from nca.planner import Apply, Given, Map, Plan, _shallow, plan, plan_stable
 from nca.router import infer
 from nca.runtime import execute
 from nca.workspace import Workspace
@@ -88,7 +88,7 @@ def test_polymorphic_planning_equals_planning_with_instances() -> None:
         modules = [fn(f"{specs[i][0]}-{trial}", specs[i][1], specs[i][2], lambda *x: x)
                    for i in order]
         instances: list[Fn] = []
-        origin: dict[int, tuple[str, tuple[tuple[str, str], ...]]] = {}
+        origin: dict[int, tuple[str, tuple[tuple[VarName, str], ...]]] = {}
         for module in modules:
             contract = module.manifest.contract
             names = sorted(type_variables(parse_type(contract.output)))
@@ -223,8 +223,10 @@ def test_map_sources_made_by_polymorphic_producers_are_found() -> None:
                      for m in modules
                      for t in (wide if m.manifest.contract.variables else [""])]
         available = (str(rng.choice(universe)),)
+        index = ProducerIndex(modules)
         for goal in rng.choice(goals, size=6):
             found = plan(modules, available, str(goal), fuel=4)
+            assert found == _shallow(index, index.size, available, str(goal), 4), (goal, specs, available)
             expected = plan(instances, available, str(goal), fuel=4)
             assert (found is None) == (expected is None), (goal, specs, available)
             if found is not None:
@@ -392,7 +394,7 @@ def test_resolved_slot_follows_variable_aliases() -> None:
     index = ProducerIndex([nested])
     memo = index.memo(index.size)
     assert planner._resolved_slots_possible(index, index.size, nested, renaming, {}, 3, memo)
-    alias = {scoped: Var("link"), "link": parse_type(INT)}
+    alias: dict[VarName, Term] = {scoped: Var("link"), "link": parse_type(INT)}
     assert not planner._resolved_slots_possible(index, index.size, nested, renaming, alias, 3, memo)
     provider = fn("provider", [INT], "missing.v1", lambda value: value)
     index = ProducerIndex([nested, provider])

@@ -488,6 +488,58 @@ def late_sources() -> Callable[[], int]:
     return _catalog(modules, available, targets + ("seq[missing]",), (3, 4), installed=True)
 
 
+def nested_sources() -> Callable[[], int]:
+    """Alternate a depth-four hit and miss through two nested map scopes."""
+    from nca import native
+
+    kernel = native.load("planning")
+    if kernel is None:
+        raise RuntimeError("native planner required")
+    # Constructors 0 and 1 denote sequences and wrappers. The only
+    # declaration removes a wrapper, so both sequence levels must map.
+    arities = array("q", [1, 1] + [0] * 17)
+    program = array("q", [-1, 1, -1])
+    ends = array("q", [3])
+    requests = [(array("q", (token for i in root for token in (0, 0, 1, i))),
+                 array("q", [0, 0, goal])) for root, goal in _nested_catalog()]
+    scratch = tuple(array("q", [0]) * 4096 for _ in range(3))
+    index = 0
+
+    def run() -> int:
+        nonlocal index
+        available, goals = requests[index]
+        result = kernel.coverage(arities, program, ends, available, goals, 4, 0, *scratch)
+        if result["reached"] != (4 if index % 2 == 0 else 0):
+            raise RuntimeError("nested reachability disagrees with the source catalog")
+        index = (index + 1) % len(requests)
+        return 1
+
+    return run
+
+
+def _nested_catalog() -> list[tuple[list[int], int]]:
+    return [([i for i in range(2, 19) if i != omitted], 18 if omitted % 2 == 0 else omitted)
+            for omitted in range(2, 18)]
+
+
+def nested_batch() -> Callable[[], int]:
+    """Run the same independent nested requests together."""
+    from nca.planner.specialize import CoverageBatch
+
+    project = Declaration(Manifest("project", "1", Contract(("box[?x]",), "?x")))
+    requests = [([f"seq[seq[box[t{i}]]]" for i in root], [f"seq[seq[t{goal}]]"], 4)
+                for root, goal in _nested_catalog()]
+    batch = CoverageBatch([project], requests)
+    expected = array("q", [4, 1, 0, 0] * (len(requests) // 2))
+
+    def run() -> int:
+        if batch.run() != expected:
+            raise RuntimeError("nested batch disagrees with the source catalog")
+        return len(requests)
+
+    return run
+
+
 def first_maps() -> Callable[[], int]:
     """Alternate the last source-only depth and the first reachable map layer."""
     modules: list[Module] = [

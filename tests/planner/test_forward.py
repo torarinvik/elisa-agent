@@ -186,7 +186,11 @@ def test_first_map_miss_preserves_the_requested_depth() -> None:
         assert plan(modules, root, "target", 4) == deeper
     for inputs in [("box[seq[a]]", "box[seq[b]]"), ("box[seq[seq[a]]]",)]:
         with pytest.raises(UnsupportedContract, match="map source"):
-            GroundPlanner(modules, inputs, goals=("target",), specialization_fuel=3)
+            GroundPlanner(modules, inputs, goals=("target", inputs[0]), specialization_fuel=3)
+        missing = GroundPlanner(modules, inputs, goals=("unavailable",), specialization_fuel=5)
+        assert missing.stable("unavailable", fuel=5) is None
+        assert missing.solve([1], fuel=5).result(0, "unavailable") is None
+        assert missing.frontiers([1], "unavailable", {}, fuel=5).result(0) == []
 
 
 def test_query_and_unreachable_sequence_output_do_not_create_sources() -> None:
@@ -201,3 +205,88 @@ def test_query_and_unreachable_sequence_output_do_not_create_sources() -> None:
     assert planner.shallow("goal", fuel=8) is None
     with pytest.raises(UnsupportedContract, match="map source"):
         GroundPlanner(modules, ("absent",), goals=("goal",), specialization_fuel=8)
+
+
+def test_scoped_reach_handles_independent_bodies_and_stationary_layers() -> None:
+    kernel = native.load("planning")
+    assert kernel is not None
+
+    def check(root: list[int], goals: list[int], fuel: int, words: int = 256) -> dict[str, int]:
+        # Constructor 2 is unary. The first ordinary rule sends 0 to 1.
+        # The second needs both 0 and 3, which distinct bodies cannot share.
+        return kernel.coverage([0, 0, 1, 0, 0], [1, 0, 4, 0, 3], [2, 5], root, goals, fuel, 2,
+                               *(array("q", [0]) * words for _ in range(3)))
+
+    for levels in range(1, 5):
+        prefix = [2] * levels
+        for fuel in range(7):
+            reached = check(prefix + [0], prefix + [1], fuel)
+            assert reached["reached"] == (levels + 2 if fuel >= levels + 2 else 0)
+    assert check([2, 0], [2, 1], 4) == {"reached": 3, "single_depth": 3}
+    assert check([2, 0, 2, 3], [2, 1], 4) == {"reached": 3, "single_depth": 1}
+    assert check([2, 0, 2, 3], [2, 4], 1_000_000)["reached"] == 0
+    assert check([2, 0], [2, 4, 2, 1], 4)["reached"] == 3
+    with pytest.raises(kernel.PlanningError) as exhausted:
+        check([2, 0], [2, 1], 3, 5)
+    assert exhausted.value.code == 4
+    for invalid in [[-1], [5], [2], [2, 0, 2]]:
+        with pytest.raises(kernel.PlanningError) as failure:
+            check([2, 0], invalid, 3)
+        assert failure.value.code == 1
+
+
+def test_unique_source_remains_sufficient_until_another_can_map() -> None:
+    modules: list[Module] = [
+        Declaration(Manifest("unwrap", "1", Contract(("box[?x]",), "?x"))),
+        Declaration(Manifest("convert", "1", Contract(("a",), "b"))),
+    ]
+    root = ("seq[a]",)
+    goal = "seq[b]"
+    planner = GroundPlanner(modules, root, goals=(goal,), specialization_fuel=3)
+    answer = _shallow(ProducerIndex(modules), 2, root, goal, 3)
+    assert answer is not None
+    assert planner.shallow(goal, fuel=2) is None
+    assert planner.shallow(goal, fuel=3) == answer
+    assert planner.stable(goal, fuel=3) == (2, 3, answer)
+    assert planner.solve([4], fuel=3).result(0, goal) == _reference_min(modules, root, goal, 4, 3)
+
+
+def test_coverage_batch_matches_independent_nested_searches() -> None:
+    from nca.planner.specialize import CoverageBatch
+
+    modules: list[Module] = [
+        Declaration(Manifest("unwrap", "1", Contract(("box[?x]",), "?x"))),
+        Declaration(Manifest("convert", "1", Contract(("a",), "b"))),
+        Declaration(Manifest("pair", "1", Contract(("a", "c"), "d"))),
+    ]
+    index = ProducerIndex(modules)
+    requests = [
+        (root, (goal, "missing"), fuel)
+        for root in [(), ("seq[a]", "seq[c]"), ("box[seq[a]]",), ("seq[seq[box[a]]]",)]
+        for goal in ["seq[a]", "seq[b]", "seq[d]", "seq[seq[a]]", "seq[seq[b]]"]
+        for fuel in range(6)
+    ]
+    expected = [next((d for d in range(1, fuel + 1)
+                      if any(_plan(index, index.size, root, t, d) is not None for t in goals)), 0)
+                for root, goals, fuel in requests]
+    batch = CoverageBatch(modules, requests)
+    for _ in range(2):
+        results = batch.run()
+        assert results.readonly and results[::2].tolist() == expected
+    assert not CoverageBatch(modules, []).run()
+    with pytest.raises(MemoryError, match="workspace_bytes"):
+        CoverageBatch(modules, requests, workspace_bytes=24).run()
+    with pytest.raises(ValueError, match="ground"):
+        CoverageBatch(modules, [(("?x",), ("a",), 3)])
+    with pytest.raises(UnsupportedContract):
+        CoverageBatch([Declaration(Manifest("open", "1", Contract((), "?a")))], requests)
+
+
+def test_coverage_batch_rejects_malformed_request_offsets() -> None:
+    kernel = native.load("planning")
+    assert kernel is not None
+    for bounds in ([1, 1], [2, 1, 1], [1, 0, 1], [1, 1, -1], [2, 1, 1, 1, 1, 1]):
+        with pytest.raises(kernel.PlanningError):
+            kernel.coverage_batch([0, 1], [], [], [0], [0], bounds, 1,
+                                  *(array("q", [0]) * 16 for _ in range(3)),
+                                  array("q", [0]) * (2 * (len(bounds) // 3)))
