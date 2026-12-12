@@ -1,0 +1,244 @@
+"""Acting on what is believed (THEORY §89): looking, branching plans, forecasts, waypoints and depth."""
+import itertools
+import math
+from random import Random
+
+import pytest
+
+from nca.evidence.explanations import OPEN
+from nca.planner.branching import Branching, narrowed, outcomes, rollout
+from nca.planner.dynamics import plan_actions
+from nca.planner.foretelling import Foretelling
+from nca.planner.horizon import Horizon, hindsight
+from nca.planner.looking import Look, acting, after, best, look_worth, where_to_look
+from nca.planner.waypoints import Waypoints, plan_through
+from nca.runtime import BudgetExceeded
+
+VALUES = {"left": [1.0, 1.0, 0.0, 0.0], "right": [0.0, 0.0, 1.0, 1.0]}
+WHICH_SIDE = Look("side", [[1.0, 0.0], [1.0, 0.0], [0.0, 1.0], [0.0, 1.0]], price=0.1)
+WHICH_WITHIN = Look("within", [[1.0, 0.0], [0.0, 1.0], [1.0, 0.0], [0.0, 1.0]], price=0.0)
+
+
+def test_a_look_is_taken_only_where_it_can_change_the_choice() -> None:
+    """Both looks halve the uncertainty; only the one that tells the sides apart is worth anything (89.1, 89.2)."""
+    belief = [0.25] * 4
+    assert look_worth(belief, VALUES, WHICH_WITHIN) == pytest.approx(0.0)
+    assert look_worth(belief, VALUES, WHICH_SIDE) == pytest.approx(0.5 - 0.1)
+    assert where_to_look(belief, VALUES, [WHICH_WITHIN, WHICH_SIDE]) is WHICH_SIDE
+    assert where_to_look([0.75, 0.2, 0.03, 0.02], VALUES, [WHICH_SIDE]) is None
+    assert best(after(belief, WHICH_SIDE, 1), VALUES) == "right"
+
+
+def test_a_free_look_never_lowers_what_acting_is_worth() -> None:
+    random = Random(3)
+    for _ in range(200):
+        worlds, outcomes_count = random.randint(1, 5), random.randint(1, 4)
+        raw = [random.random() for _ in range(worlds)]
+        belief = [value / sum(raw) for value in raw]
+        rows = [[random.random() + 1e-9 for _ in range(outcomes_count)] for _ in range(worlds)]
+        look = Look("any", [[value / sum(row) for value in row] for row in rows])
+        values = {action: [random.uniform(-1, 1) for _ in range(worlds)] for action in range(3)}
+        assert look_worth(belief, values, look) >= -1e-12
+        assert acting(belief, values) == pytest.approx(max(
+            sum(weight * value for weight, value in zip(belief, row, strict=True)) for row in values.values()))
+
+
+def two_doors(world: str, state: str, action: str) -> tuple[str, str, float]:
+    """Two doors, one open: walking to the open one pays 1, to the shut one costs 1; peeking costs 0.05."""
+    if state != "hall":
+        return state, "nothing", 0.0
+    if action == "peek":
+        return "hall", world, -0.05
+    return ("through", "open", 1.0) if action == world else ("hall", "shut", -1.0)
+
+
+def test_a_plan_that_peeks_first_beats_walking_blind() -> None:
+    planner = Branching(["peek", "left", "right"], two_doors, leaf=lambda belief: 0.0)
+    belief = {("left", "hall"): 0.5, ("right", "hall"): 0.5}
+    plan = planner.plan(belief, depth=2)
+    assert plan.action == "peek" and plan.worth == pytest.approx(0.95)
+    assert plan.then["left"].action == "left" and plan.then["right"].action == "right"
+    blind = max(outcomes(belief, door, two_doors)[0] for door in ("left", "right"))
+    assert blind == pytest.approx(0.0)
+
+
+def test_branching_is_never_worse_than_one_sequence() -> None:
+    """89.3 over random worlds of three states, two actions and two outcomes."""
+    random = Random(5)
+    for _ in range(40):
+        table = {(world, state, action): (random.randrange(3), random.randrange(2), random.uniform(-1, 1))
+                 for world in range(2) for state in range(3) for action in range(2)}
+
+        def step(world: int, state: int, action: int, table: dict = table) -> tuple[int, int, float]:
+            return table[(world, state, action)]
+
+        belief = {(0, 0): 0.4, (1, 0): 0.6}
+        tree = Branching([0, 1], step, leaf=lambda belief: 0.0).plan(belief, depth=3)
+        sequences = []
+        for sequence in itertools.product(range(2), repeat=3):
+            total = 0.0
+            for (world, state), weight in belief.items():
+                for action in sequence:
+                    state, _, paid = step(world, state, action)
+                    total += weight * paid
+            sequences.append(total)
+        assert tree.worth >= max(sequences) - 1e-12
+
+
+def test_a_rollout_counts_what_its_policy_learns_and_a_plan_over_it_is_never_worse() -> None:
+    """Valued at nothing beyond the horizon, one step ahead cannot see that peeking pays; valued by the rollout
+    of a policy that walks to the likeliest door, it peeks where that is worth more than the policy (89.8)."""
+    belief = {("left", "hall"): 0.5, ("right", "hall"): 0.5}
+
+    def likeliest(held: object) -> str:
+        weights: dict[str, float] = {}
+        for (world, _), weight in held.items():  # type: ignore[attr-defined]
+            weights[world] = weights.get(world, 0.0) + weight
+        return max(sorted(weights), key=weights.__getitem__)
+
+    walking = rollout(belief, likeliest, two_doors, steps=3)
+    assert walking == pytest.approx(0.5 * 1.0 + 0.5 * (-1.0 + 1.0))
+    assert narrowed(belief, "left", "shut", two_doors) == {("right", "hall"): 1.0}
+    blind = Branching(["peek", "left", "right"], two_doors, leaf=lambda held: 0.0).plan(belief, depth=1)
+    ahead = Branching(["peek", "left", "right"], two_doors,
+                      leaf=lambda held: rollout(held, likeliest, two_doors, steps=3)).plan(belief, depth=1)
+    assert blind.action != "peek" and ahead.action == "peek"
+    assert ahead.worth >= walking
+
+
+def test_branching_keeps_to_its_budget() -> None:
+    planner = Branching(["peek", "left", "right"], two_doors, leaf=lambda belief: 0.0, budget=5)
+    with pytest.raises(BudgetExceeded):
+        planner.plan({("left", "hall"): 0.5, ("right", "hall"): 0.5}, depth=3)
+
+
+def test_forecasts_are_sealed_before_the_outcome_and_tell_models_apart() -> None:
+    random = Random(1)
+    models = {"fair": lambda action: {"heads": 0.5, "tails": 0.5},
+              "loaded": lambda action: {"heads": 0.9, "tails": 0.1}}
+    foretelling = Foretelling(models, open=math.log(0.5))
+    with pytest.raises(ValueError):
+        foretelling.seen("heads")
+    for _ in range(60):
+        foretelling.foretell("toss")
+        with pytest.raises(ValueError):
+            foretelling.foretell("toss")
+        foretelling.seen("heads" if random.random() < 0.9 else "tails")
+    assert foretelling.best() == "loaded" and not foretelling.unforeseen(0.5)
+    assert {forecast.model for forecast in foretelling.record} == {"fair", "loaded"}
+
+
+def test_none_of_the_models_foretelling_well_calls_for_planning_again() -> None:
+    models = {"always heads": lambda action: {"heads": 0.99, "tails": 0.01}}
+    foretelling = Foretelling(models, open=math.log(0.5))
+    for _ in range(20):
+        foretelling.foretell("toss")
+        foretelling.seen("tails")
+    assert foretelling.best() is OPEN and foretelling.unforeseen(0.9)
+
+
+ROOMS, SIDE = 6, 7
+
+
+def rooms(state: tuple[int, int], action: tuple[int, int]) -> tuple[int, int]:
+    """A square of rooms of side 7, each wall between two rooms with one door in its middle."""
+    x, y = state[0] + action[0], state[1] + action[1]
+    if not (0 <= x < ROOMS * SIDE and 0 <= y < ROOMS * SIDE):
+        return state
+    if (x % SIDE == 0 and x > 0 and action[0] != 0 and y % SIDE != SIDE // 2) or (
+            y % SIDE == 0 and y > 0 and action[1] != 0 and x % SIDE != SIDE // 2):
+        return state
+    return (x, y)
+
+
+MOVES = [(1, 0), (-1, 0), (0, 1), (0, -1)]
+
+
+def test_waypoints_learned_from_earlier_ways_reach_a_goal_for_less_search() -> None:
+    random = Random(2)
+    waypoints = Waypoints()
+    far = ROOMS * SIDE - 2
+
+    def near_goal(state: tuple[int, int]) -> bool:
+        return state[0] >= far - 1 and state[1] >= far - 1
+
+    for _ in range(30):
+        start = (random.randrange(ROOMS * SIDE), random.randrange(ROOMS * SIDE))
+        way = [start]
+        plan = plan_actions(start, near_goal, MOVES, rooms, key=lambda state: state, max_calls=10 ** 6,
+                            max_states=10 ** 6) or []
+        for action in plan:
+            way.append(rooms(way[-1], action))
+        waypoints.learn(way)
+    doors = waypoints.most(2 / waypoints.ways)
+    last_room = (ROOMS - 1) * SIDE
+    assert {(last_room, last_room + SIDE // 2), (last_room + SIDE // 2, last_room)} & doors.keys()
+    calls = {"flat": 0, "legs": 0}
+
+    def counted(name: str) -> object:
+        def predict(state: tuple[int, int], action: tuple[int, int]) -> tuple[int, int]:
+            calls[name] += 1
+            return rooms(state, action)
+        return predict
+
+    start = (1, 1)
+    flat = plan_actions(start, near_goal, MOVES, counted("flat"), key=lambda state: state, max_calls=10 ** 6,
+                        max_states=10 ** 6)
+    way = plan_through(start, near_goal, MOVES, counted("legs"), lambda state: state, doors, reach=SIDE + 1,
+                       max_calls=10 ** 6)
+    assert flat is not None and way is not None
+    state = start
+    for action in way:
+        state = rooms(state, action)
+    assert near_goal(state)
+    assert calls["legs"] < calls["flat"], calls
+
+
+def test_the_horizon_looks_deep_only_where_deep_looks_have_helped() -> None:
+    horizon = Horizon([0, 2, 6], cost=lambda depth: 0.01 * depth)
+    for _ in range(40):
+        for context, deep_helps in (("trap", True), ("open", False)):
+            if horizon.depth(context) == horizon.deepest:
+                values = {"safe": 1.0, "greedy": 0.2 if deep_helps else 1.0}
+                choices = {0: "greedy", 2: "greedy", 6: "safe"} if deep_helps else {0: "greedy", 2: "safe", 6: "safe"}
+                horizon.judged(context, hindsight(choices, values))
+    assert horizon.loss[("trap", 0)] == pytest.approx(0.8) and horizon.loss[("open", 0)] == pytest.approx(0.0)
+    picked = {context: [horizon.depth(context) for _ in range(9)] for context in ("trap", "open")}
+    assert set(picked["open"]) <= {0, 6} and picked["open"].count(0) >= 8
+    assert set(picked["trap"]) == {6}
+
+
+def test_forecast_probabilities_cannot_be_revised() -> None:
+    chances = {"a": 0.01, "b": 0.99}
+    forecasts = Foretelling({"model": lambda _: chances}, open=math.log(0.5))
+    published = forecasts.foretell("act")
+    chances.update(a=0.99, b=0.01)
+    with pytest.raises(TypeError):
+        published["model"]["a"] = 0.99  # type: ignore[index]
+    forecasts.seen("a")
+    record, = forecasts.record
+    assert record.score == pytest.approx(math.log(0.01))
+    assert record.chances["a"] == 0.01
+    with pytest.raises(TypeError):
+        record.chances["a"] = 0.99  # type: ignore[index]
+
+
+def test_close_beliefs_can_reverse_the_best_action() -> None:
+    planner = Branching(["left", "right"], two_doors, leaf=lambda _: 0.0)
+    low, high = 0.5 - 1e-13, 0.5 + 1e-13
+    assert planner.plan({("left", "hall"): high, ("right", "hall"): low}, 1).action == "left"
+    assert planner.plan({("left", "hall"): low, ("right", "hall"): high}, 1).action == "right"
+
+
+def test_waypoints_accept_initial_goal_without_spending() -> None:
+    assert plan_through(0, lambda s: s == 0, [1], int.__add__, int, {}, reach=1, max_calls=0) == []
+
+
+def test_dead_end_waypoint_does_not_discard_a_truncated_search() -> None:
+    def step(state: int, action: int) -> int:
+        return state if state == -1 else state + action
+
+    assert plan_through(0, lambda s: s == 2, [-1, 1], step, int, {-1: 0.0},
+                        reach=1, max_calls=10) == [1, 1]
+    with pytest.raises(BudgetExceeded):
+        plan_through(0, lambda s: s == 2, [-1, 1], step, int, {-1: 0.0}, reach=1, max_calls=9)

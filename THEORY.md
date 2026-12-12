@@ -111,3 +111,16 @@ link for its definitions, arguments, and results.
 - [81. A skill passed along a chain](theory/foundations/81-a-skill-passed-along-a-chain.md)
 - [82. Rules learned by parts and exchanged](theory/foundations/82-rules-learned-by-parts-and-exchanged.md)
 - [82 (continued). Parts believed by signs](theory/foundations/82b-parts-believed-by-signs.md)
+
+## Beliefs about the world
+
+- [88. Competing explanations, revised as evidence arrives](theory/believing/88-competing-explanations.md)
+
+## Acting on what is believed
+
+- [89. Acting on what is believed](theory/acting/89-acting-on-what-is-believed.md)
+
+## Agency
+
+- [90. Meaningful choice, for oneself and for others](theory/agency/90-meaningful-choice.md)
+- [92. What others want, from what they do](theory/agency/92-what-others-want.md)
