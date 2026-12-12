@@ -49,6 +49,13 @@ class PageReadResult(TypedDict):
     bytes: int
 
 
+class CachedPageReadResult(PageReadResult):
+    """Snapshot receipt with resident hits and SQLite lookups."""
+
+    hits: int
+    fetches: int
+
+
 def _frame(frame: PageFrame) -> _Frame:
     groups: dict[str, list[_Page]] = {name: [] for name in frame.expire}
     for name, address, encoded, key in frame.rows:
@@ -118,6 +125,28 @@ class PageJournal:
         """
         try:
             result: PageReadResult = self._kernel.read_into(self._path, names, ranges, rows, payload)
+        except self._kernel.PageJournalError as error:
+            self._raise(error.code, error.payload)
+            raise
+        return result
+
+    def read_cached_into(self, names: Sequence[str], points: array[int] | memoryview,
+                         rows: array[int] | memoryview, payload: bytearray | memoryview, *,
+                         resident_bytes: int, resident_entries: int) -> CachedPageReadResult:
+        """Read point addresses in one snapshot with an initially empty LRU.
+
+        Input pairs are (channel index, address) and channel names must be unique.
+        Outputs follow the format and capacity rules of `read_into`.
+        Both limits are nonnegative. Pages
+        larger than the byte budget are returned and evict the cache. Empty
+        pages consume an entry. Missing addresses contribute a lookup and
+        produce no row. Residency lasts for this call.
+        """
+        try:
+            result: CachedPageReadResult = self._kernel.read_cached_into(
+                self._path, names, points, rows, payload,
+                {"bytes": resident_bytes, "entries": resident_entries},
+            )
         except self._kernel.PageJournalError as error:
             self._raise(error.code, error.payload)
             raise

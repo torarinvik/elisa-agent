@@ -1,4 +1,5 @@
 include "std:collections.elisa"
+include "./resident_pages.elisa.inc"
 
 extern JournalDatabase
 extern JournalStatement
@@ -54,6 +55,13 @@ struct PageReadResult:
     rows: i64
     bytes: i64
 
+struct CachedPageReadResult:
+    clock: i64
+    rows: i64
+    bytes: i64
+    hits: i64
+    fetches: i64
+
 module PageJournal:
     private:
         const SqliteOk: i32 = 0
@@ -78,6 +86,8 @@ module PageJournal:
         struct FetchedPages:
             rows: darray[i64]
             payload: darray[u8]
+            hits: i64
+            fetches: i64
 
         struct Statements:
             expired: JournalStatement
@@ -277,64 +287,143 @@ module PageJournal:
                     try decode_channels(names, groups, pages, payload, first, frames[2 * frame + 1])
                 result.push(JournalFrame{clock: frames[2 * frame], channels: changes})
 
+        def find_range(statement: JournalStatement, name: sview, first: i64, last: i64) -> void error[PageJournalError]:
+            try bind_name(statement, name)
+            try checked(sqlite3_bind_int64(statement, 2, first))
+            try checked(sqlite3_bind_int64(statement, 3, last))
+
+        def append_blob(database: JournalDatabase, statement: JournalStatement, payload: mutable darray[u8], byte_capacity: usize) -> darray[u8] error[PageJournalError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            raise PageJournalError.IncompatibleStore if sqlite3_column_type(statement, 1) != SqliteBlob
+            size: usize = sqlite3_column_bytes(statement, 1).usize()
+            raise PageJournalError.OutputCapacity if size > byte_capacity - payload.count
+            if size == 0:
+                raise PageJournalError.Database(SqliteNoMemory) if sqlite3_errcode(database) == SqliteNoMemory
+                payload
+            else:
+                _ = |payload|
+                    bytes: u8& = get sqlite3_column_blob(statement, 1) else raise PageJournalError.Database(SqliteNoMemory)
+                    first: usize = payload.count
+                    payload.resize(first + size)
+                    # SQLite owns this borrow until the next step or reset.
+                    memcpy((&payload[first]).cast[mutable void&], bytes.cast[void&], size)
+                payload
+
+        def reuse_bytes(payload: mutable darray[u8], span: PageSpan, capacity: usize) -> darray[u8] error[PageJournalError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            requires span.end >= span.first and span.end <= payload.count
+            length: usize = span.end - span.first
+            raise PageJournalError.OutputCapacity if length > capacity - payload.count
+            if length == 0:
+                payload
+            else:
+                _ = |payload|
+                    first: usize = payload.count
+                    payload.resize(first + length)
+                    memcpy((&payload[first]).cast[mutable void&], (&payload[span.first]).cast[void&], length)
+                payload
+
+        def range_cursor(database: JournalDatabase) -> JournalStatement error[PageJournalError]:
+            try prepare(database, "SELECT address, encoded FROM entries WHERE channel=?1 AND ref IS NULL AND address BETWEEN ?2 AND ?3 ORDER BY address")
+
         def fetch(database: JournalDatabase, names: darray[sview]&, ranges: view[i64], row_cells: usize, byte_capacity: usize) -> FetchedPages error[PageJournalError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
-            statement: JournalStatement = try prepare(database, "SELECT address, encoded FROM entries WHERE channel=?1 AND ref IS NULL AND address BETWEEN ?2 AND ?3 ORDER BY address")
+            statement: JournalStatement = try range_cursor(database)
             defer function:
                 _ = sqlite3_finalize(statement)
-            for request in 0..<(ranges.len.i64() / 3) |rows: mutable darray[i64] = [], payload: mutable darray[u8] = []| -> FetchedPages{rows: rows, payload: payload}:
+            for request in 0..<(ranges.len.i64() / 3) |rows: mutable darray[i64] = [], payload: mutable darray[u8] = []| -> FetchedPages{rows: rows, payload: payload, hits: 0, fetches: ranges.len.i64() / 3}:
                 _ =
-                    name: sview =
-                        index: i64 = ranges[3 * request]
-                        raise PageJournalError.InvalidFrame if index < 0 or index >= names.count
-                        names[index]
-                    try bind_name(statement, name)
-                try checked(sqlite3_bind_int64(statement, 2, ranges[3 * request + 1]))
-                try checked(sqlite3_bind_int64(statement, 3, ranges[3 * request + 2]))
+                    index: i64 = ranges[3 * request]
+                    raise PageJournalError.InvalidFrame if index < 0 or index >= names.count
+                    try find_range(statement, names[index], ranges[3 * request + 1], ranges[3 * request + 2])
                 while try next_row(statement) |rows, payload|:
-                    raise PageJournalError.IncompatibleStore if sqlite3_column_type(statement, 1) != SqliteBlob
                     raise PageJournalError.OutputCapacity if row_cells - rows.count < 3
-                    payload <- |payload|
-                        size: usize = sqlite3_column_bytes(statement, 1).usize()
-                        raise PageJournalError.OutputCapacity if size > byte_capacity - payload.count
-                        if size == 0:
-                            raise PageJournalError.Database(SqliteNoMemory) if sqlite3_errcode(database) == SqliteNoMemory
-                            payload
-                        else:
-                            _ = |payload|
-                                bytes: u8& = get sqlite3_column_blob(statement, 1) else raise PageJournalError.Database(SqliteNoMemory)
-                                first: usize = payload.count
-                                payload.resize(first + size)
-                                # SQLite owns the pointer until the cursor moves or resets.
-                                memcpy((&payload[first]).cast[mutable void&], bytes.cast[void&], size)
-                            payload
+                    payload <- try append_blob(database, statement, payload, byte_capacity)
                     rows.push(request)
                     rows.push(sqlite3_column_int64(statement, 0))
                     rows.push(payload.count.i64())
                 try checked(sqlite3_reset(statement))
 
-    public:
-        # Read all ranges in one SQLite snapshot. Disjoint outputs receive
-        # (request index, address, payload end) rows and concatenated BLOBs.
-        def read_into(path: cstr, names: darray[sview]&, ranges: view[i64], rows: mutable view[i64], payload: mutable view[u8]) -> PageReadResult error[PageJournalError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
-            raise PageJournalError.InvalidFrame if ranges.len % 3 != 0 or rows.len % 3 != 0
-            result, clock =
-                database: JournalDatabase = try open_database(path)
-                defer block:
-                    _ = sqlite3_close(database)
-                try checked(sqlite3_busy_timeout(database, 5000))
+        def fetch_points(database: JournalDatabase, names: darray[sview]&, points: view[i64], row_cells: usize, byte_capacity: usize, budget: ResidentBudget) -> FetchedPages error[PageJournalError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Global.Read, Global.Write]:
+            statement: JournalStatement = try prepare(database, "SELECT address, encoded FROM entries WHERE channel=?1 AND address=?2 AND ref IS NULL")
+            defer function:
+                _ = sqlite3_finalize(statement)
+            for request in 0..<(points.len.i64() / 2) |rows: mutable darray[i64] = [], payload: mutable darray[u8] = [], cache: mutable ResidentPages = PageResidency::empty(), hits: mutable i64 = 0| -> FetchedPages{rows: rows, payload: payload, hits: hits, fetches: points.len.i64() / 2 - hits}:
+                page: PageAddress = PageAddress{channel: points[2 * request], address: points[2 * request + 1]}
+                raise PageJournalError.InvalidFrame if page.channel < 0 or page.channel >= names.count
+                found: bool = |cache, payload, hits|
+                    if PageResidency::touch(cache, page) is span:
+                        payload <- try reuse_bytes(payload, span, byte_capacity)
+                        hits += 1
+                        true
+                    else:
+                        try bind_name(statement, names[page.channel])
+                        try checked(sqlite3_bind_int64(statement, 2, page.address))
+                        defer block:
+                            _ = sqlite3_reset(statement)
+                        if try next_row(statement):
+                            cache <- |payload, cache|
+                                first: usize = payload.count
+                                payload <- try append_blob(database, statement, payload, byte_capacity)
+                                PageResidency::remember(cache, page, PageSpan{first: first, end: payload.count}, budget) can Global{Read,Write}
+                            true
+                        else:
+                            false
+                if found:
+                    raise PageJournalError.OutputCapacity if row_cells - rows.count < 3
+                    rows.push(request)
+                    rows.push(page.address)
+                    rows.push(payload.count.i64())
+
+        def open_reader(path: cstr) -> JournalDatabase error[PageJournalError]:
+            database: JournalDatabase = try open_database(path)
+            status: i32 =
+                timeout: i32 = sqlite3_busy_timeout(database, 5000)
                 # Reopening a WAL file can require recreating its companion files.
-                try command(database, "PRAGMA query_only=ON")
-                try command(database, "BEGIN")
-                clock: i64 = (try snapshot(database)).clock
-                result: FetchedPages = try fetch(database, names, ranges, rows.len, payload.len)
-                try command(database, "COMMIT")
-                (result, clock)
-            _ =
-                for index, cell in result.rows[0:result.rows.count].enumerate() |rows|:
-                    rows[index] <- cell
+                sqlite3_exec(database, "PRAGMA query_only=ON; BEGIN", null, null, null) if timeout == SqliteOk else timeout
+            if status == SqliteOk:
+                database
+            else:
+                _ = sqlite3_close(database)
+                raise PageJournalError.Database(status)
+
+        def publish(result: FetchedPages, rows: mutable view[i64], payload: mutable view[u8]) -> void can[Abort.Panic, Unsafe.PointerCast]:
+            for index, cell in result.rows[0:result.rows.count].enumerate() |rows|:
+                rows[index] <- cell
             if result.payload.count > 0:
                 _ = memcpy((&payload[0]).cast[mutable void&], (&result.payload[0]).cast[void&], result.payload.count)
+
+    public:
+        # Disjoint outputs receive (request index, address, payload end)
+        # triples and concatenated BLOBs from one SQLite snapshot.
+        def read_into(path: cstr, names: darray[sview]&, ranges: view[i64], rows: mutable view[i64], payload: mutable view[u8]) -> PageReadResult error[PageJournalError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            raise PageJournalError.InvalidFrame if rows.len % 3 != 0 or ranges.len % 3 != 0
+            result, clock =
+                database: JournalDatabase = try open_reader(path)
+                defer block:
+                    _ = sqlite3_close(database)
+                clock: i64 = (try snapshot(database)).clock
+                fetched: FetchedPages = try fetch(database, names, ranges, rows.len, payload.len)
+                try command(database, "COMMIT")
+                (fetched, clock)
+            publish(result, rows, payload)
             PageReadResult{clock: clock, rows: result.rows.count.i64() / 3, bytes: result.payload.count.i64()}
+
+        # Point reads use (channel index, address) pairs. Residency starts
+        # empty and belongs to this snapshot alone.
+        def read_cached_into(path: cstr, names: darray[sview]&, points: view[i64], rows: mutable view[i64], payload: mutable view[u8], budget: ResidentBudget) -> CachedPageReadResult error[PageJournalError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Global.Read, Global.Write]:
+            raise PageJournalError.InvalidFrame if rows.len % 3 != 0 or points.len % 2 != 0 or budget.bytes < 0 or budget.entries < 0
+            _ =
+                for name in names[0:names.count] |seen: mutable set[sview] = {}| -> seen:
+                    raise PageJournalError.InvalidFrame if name in seen
+                    seen <- seen.add(name)
+            result, clock =
+                database: JournalDatabase = try open_reader(path)
+                defer block:
+                    _ = sqlite3_close(database)
+                clock: i64 = (try snapshot(database)).clock
+                fetched: FetchedPages = try fetch_points(database, names, points, rows.len, payload.len, budget) can Global{Read,Write}
+                try command(database, "COMMIT")
+                (fetched, clock)
+            publish(result, rows, payload)
+            CachedPageReadResult{clock: clock, rows: result.rows.count.i64() / 3, bytes: result.payload.count.i64(), hits: result.hits, fetches: result.fetches}
 
         def write_encoded(path: cstr, names: darray[sview]&, frames: view[i64], groups: view[i64], pages: view[i64], payload: view[u8]) -> i64 error[PageJournalError] can[Abort.Panic, Memory.Allocate]:
             try write(path, try decode(names, frames, groups, pages, payload))

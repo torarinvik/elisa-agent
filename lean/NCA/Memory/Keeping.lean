@@ -71,4 +71,32 @@ theorem resident_prefix_iff (sizes : List Nat) (rank budget : Nat) (valid : rank
         simp [residentPrefix, residentBytesThrough, fits, List.take_succ_cons]
         omega
 
+/-- Apply the byte and entry caps to a newest-first list of candidate pages. -/
+def boundedResident (bytes entries : Nat) (sizes : List Nat) : List Nat :=
+  (residentPrefix bytes sizes).take entries
+
+theorem bounded_resident_entries (bytes entries : Nat) (sizes : List Nat) :
+    (boundedResident bytes entries sizes).length ≤ entries := by
+  simp [boundedResident, List.length_take]
+
+theorem bounded_resident_bytes (bytes entries : Nat) (sizes : List Nat) :
+    (boundedResident bytes entries sizes).sum ≤ bytes := by
+  induction sizes generalizing bytes entries with
+  | nil => simp [boundedResident, residentPrefix]
+  | cons size older ih =>
+    by_cases fits : size ≤ bytes
+    · cases entries with
+      | zero => simp [boundedResident]
+      | succ entries =>
+        simp only [boundedResident, residentPrefix, if_pos fits, List.take_succ_cons, List.sum_cons]
+        have rest := ih (bytes - size) entries
+        unfold boundedResident at rest
+        omega
+    · simp [boundedResident, residentPrefix, fits]
+
+/-- An over-budget admission empties the resident list, including empty pages. -/
+theorem bounded_resident_oversized (bytes entries size : Nat) (older : List Nat)
+    (tooLarge : bytes < size) : boundedResident bytes entries (size :: older) = [] := by
+  simp [boundedResident, residentPrefix, Nat.not_le.mpr tooLarge]
+
 end NCA

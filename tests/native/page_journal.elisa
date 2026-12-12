@@ -1,6 +1,24 @@
 include "../../src/nca/native/page_journal.elisa.inc"
 
-def main() -> i32 can[Abort.Panic, Memory.Allocate]:
+def check_cache() -> i32 can[Abort.Panic, Memory.Allocate, Global.Read, Global.Write]:
+    # Two different exact addresses share one directory bucket.
+    second: PageAddress = PageAddress{channel: 1, address: ctx_hash_u64(1).i64()}
+    first: PageAddress = PageAddress{channel: 0, address: 0}
+    cache: mutable ResidentPages = PageResidency::empty()
+    _ = |cache|
+        limit: ResidentBudget = ResidentBudget{bytes: 2, entries: 2}
+        cache <- PageResidency::remember(cache, first, PageSpan{first: 1, end: 2}, limit) can Global{Read,Write}
+        cache <- PageResidency::remember(cache, second, PageSpan{first: 2, end: 3}, limit) can Global{Read,Write}
+        PageResidency::remember(cache, PageAddress{channel: 1, address: 3}, PageSpan{first: 3, end: 4}, limit) can Global{Read,Write}
+    if PageResidency::touch(cache, first) is _:
+        5
+    elif PageResidency::touch(cache, second) is span:
+        0 if span.first == 2 and span.end == 3 else 6
+    else:
+        7
+
+def main() -> i32 can[Abort.Panic, Memory.Allocate, Global.Read, Global.Write]:
+    return 5 if (check_cache() can Global{Read,Write}) != 0
     encoded: u8[3] = [0, 255, 42]
     frames: darray[JournalFrame] =
         page: JournalPage = JournalPage{address: 1, encoded: encoded[0:3], keyed: true, key: encoded[0:0]}
@@ -15,7 +33,16 @@ def main() -> i32 can[Abort.Panic, Memory.Allocate]:
             names: darray[sview] = ["events"]
             catch PageJournal::read_into("./journal.sqlite", &names, requests[0:3], rows[0:3], payload[0:3]):
                 result:
-                    0 if result.clock == 1 and result.rows == 1 and result.bytes == 3 and rows[0] == 0 and rows[1] == 1 and rows[2] == 3 and payload[0] == 0 and payload[1] == 255 and payload[2] == 42 else 3
+                    return 3 if result.clock != 1 or result.rows != 1 or result.bytes != 3 or rows[0] != 0 or rows[1] != 1 or rows[2] != 3 or payload[0] != 0 or payload[1] != 255 or payload[2] != 42
+                    points: i64[4] = [0, 1, 0, 1]
+                    point_rows: mutable i64[6] = []
+                    point_bytes: mutable u8[6] = []
+                    limit: ResidentBudget = ResidentBudget{bytes: 3, entries: 1}
+                    catch (PageJournal::read_cached_into("./journal.sqlite", &names, points[0:4], point_rows[0:6], point_bytes[0:6], limit) can Global{Read,Write}):
+                        cached:
+                            0 if cached.clock == 1 and cached.rows == 2 and cached.bytes == 6 and cached.hits == 1 and cached.fetches == 1 and point_bytes[4] == 255 else 8
+                        error failure:
+                            9
                 error failure:
                     4
         error failure:

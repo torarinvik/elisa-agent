@@ -46,6 +46,12 @@ prefetch, pending-write reads or extra headroom for eviction. Each touch trims s
 that trims only at the end follows a different residency transition. In Lean, `NCA.resident_prefix_iff`
 relates a rank's membership in the greedy prefix to its inclusive byte threshold.
 
+An entry budget also counts empty payloads. Taking at most that many entries
+from the byte-bounded recency prefix satisfies both caps. If the newest entry
+exceeds the byte budget, the prefix is empty. In Lean,
+`NCA.bounded_resident_entries`, `NCA.bounded_resident_bytes` and
+`NCA.bounded_resident_oversized` prove these properties.
+
 ## 85.3 What a foretelling may turn on
 
 A rule sees of an entry only its own past: when it was written, how often it was read, and when it was read the

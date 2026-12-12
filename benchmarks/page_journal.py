@@ -5,6 +5,7 @@ from __future__ import annotations
 from array import array
 from collections.abc import Callable
 from pathlib import Path
+from random import Random
 from tempfile import TemporaryDirectory
 
 from nca.memory import PageFrame, PageJournal, Store
@@ -78,8 +79,6 @@ def labeled() -> Callable[[], int]:
 
 def encoded_reads() -> Callable[[], int]:
     """Read mixed point and range requests from a single durable snapshot."""
-    from random import Random
-
     directory = TemporaryDirectory()
     path = Path(directory.name) / "memory.sqlite"
     store = Store(path, capacity_bytes=2_000_000)
@@ -112,3 +111,49 @@ def encoded_reads() -> Callable[[], int]:
         return count
 
     return run
+
+
+def point_reads(resident_bytes: int, resident_entries: int, fetches: int) -> Callable[[], int]:
+    directory = TemporaryDirectory()
+    path = Path(directory.name) / "memory.sqlite"
+    pages = [bytes([address % 256]) * (32 + address % 5 * 24) for address in range(768)]
+    store = Store(path, capacity_bytes=1_000_000)
+    try:
+        store.write([(name, address, page, None) for name in CHANNELS
+                     for address, page in enumerate(pages)], 767)
+    finally:
+        store.close()
+    rng = Random(1904)
+    count = 24_576
+    requests = [(rng.randrange(len(CHANNELS)), rng.randrange(32) if rng.random() < .88 else rng.randrange(768))
+                for _ in range(count)]
+    points = array("q", (cell for request in requests for cell in request))
+    expected_rows, expected_payload = array("q"), bytearray()
+    for index, (_, address) in enumerate(requests):
+        expected_payload.extend(pages[address])
+        expected_rows.extend((index, address, len(expected_payload)))
+    rows = array("q", [0]) * len(expected_rows)
+    payload = bytearray(len(expected_payload))
+    expected = {"clock": 767, "rows": count, "bytes": len(payload), "hits": count - fetches, "fetches": fetches}
+    journal = PageJournal(path)
+
+    def run() -> int:
+        result = journal.read_cached_into(CHANNELS, points, rows, payload,
+                                          resident_bytes=resident_bytes, resident_entries=resident_entries)
+        if result != expected:
+            raise RuntimeError(f"unexpected point read counts {result} in {directory.name}")
+        return count
+
+    run()
+    assert rows == expected_rows and payload == expected_payload
+    return run
+
+
+def cached_points() -> Callable[[], int]:
+    """Replay hot and cold addresses at the reference LRU's 16 KiB budget."""
+    return point_reads(16_384, 768, 2_837)
+
+
+def uncached_points() -> Callable[[], int]:
+    """Replay the same native point trace while bypassing residency."""
+    return point_reads(0, 0, 24_576)

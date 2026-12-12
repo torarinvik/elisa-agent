@@ -4,6 +4,7 @@ import sqlite3
 import subprocess
 import sys
 from array import array
+from collections import OrderedDict
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -305,3 +306,71 @@ def test_native_read_reopens_after_the_last_writer_closes(journal_path: tuple[Pa
         "clock": 0, "rows": 1, "bytes": 7,
     }
     assert rows == array("q", [0, 0, 7]) and payload == b"durable"
+
+
+@pytest.mark.parametrize(("byte_limit", "entry_limit"), [(0, 0), (0, 2), (16, 1), (8, 3), (24, 8)])
+def test_snapshot_cache_matches_reference_lru(
+        journal_path: tuple[Path, Store], byte_limit: int, entry_limit: int) -> None:
+    path, store = journal_path
+    names = ("events", "observations", "")
+    pages = {(channel, address): bytes([channel, address + 1]) * (address % 7)
+             for channel in range(3) for address in range(-1, 10)}
+    store.write([(names[channel], address, value, None)
+                 for (channel, address), value in pages.items()], 9)
+    rng = Random(910)
+    requests = [(rng.randrange(3), rng.randrange(-1, 12)) for _ in range(480)]
+    expected_rows, expected_payload = array("q"), bytearray()
+    resident: OrderedDict[tuple[int, int], bytes] = OrderedDict()
+    hits = 0
+    for index, point in enumerate(requests):
+        if point in resident:
+            resident.move_to_end(point)
+            hits += 1
+        elif point in pages and entry_limit:
+            value = pages[point]
+            while resident and (len(resident) >= entry_limit
+                                or sum(map(len, resident.values())) + len(value) > byte_limit):
+                resident.popitem(last=False)
+            if len(value) <= byte_limit:
+                resident[point] = value
+        if point in pages:
+            expected_payload.extend(pages[point])
+            expected_rows.extend((index, point[1], len(expected_payload)))
+    rows = array("q", [-1]) * (len(expected_rows) + 3)
+    payload = bytearray(len(expected_payload)) + b"!"
+    points = array("q", (cell for request in requests for cell in request))
+    result = PageJournal(path).read_cached_into(
+        names, points, rows, payload, resident_bytes=byte_limit, resident_entries=entry_limit,
+    )
+    assert result == {"clock": 9, "rows": len(expected_rows) // 3, "bytes": len(expected_payload),
+                      "hits": hits, "fetches": len(requests) - hits}
+    assert rows == expected_rows + array("q", [-1, -1, -1])
+    assert payload == expected_payload + b"!"
+
+
+def test_snapshot_cache_fails_atomically_and_does_not_reuse_old_data(journal_path: tuple[Path, Store]) -> None:
+    path, store = journal_path
+    store.write([("pages", 1, b"first", None)], 1)
+    journal = PageJournal(path)
+    valid = array("q", [0, 1, 0, 1])
+    rows, payload = array("q", [-1]) * 6, bytearray(b"!" * 12)
+    for names, points, output, expected in (
+        (("pages",), array("q", [0, 1, 99, 1]), payload, ValueError),
+        (("pages", "pages"), valid, payload, ValueError),
+        (("pages",), valid, memoryview(payload)[:9], BufferError),
+    ):
+        with pytest.raises(expected):
+            journal.read_cached_into(names, points, rows, output, resident_bytes=12, resident_entries=1)
+        assert rows == array("q", [-1]) * 6 and payload == b"!" * 12
+    assert journal.read_cached_into(("pages",), valid, rows, payload,
+                                    resident_bytes=12, resident_entries=1)["hits"] == 1
+    assert payload == b"firstfirst!!"
+    writer = sqlite3.connect(path)
+    try:
+        with writer:
+            writer.execute("UPDATE entries SET encoded=? WHERE channel='pages'", (b"other",))
+    finally:
+        writer.close()
+    assert journal.read_cached_into(("pages",), valid, rows, payload,
+                                    resident_bytes=12, resident_entries=1)["hits"] == 1
+    assert payload == b"otherother!!"
