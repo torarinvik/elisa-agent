@@ -663,6 +663,15 @@ only to chains chosen under the minimum-price policy. A given-only
 witness forwards the input without a call, so these forwards do not
 count toward the expert acceptance inequality in §20.24.
 
+For ordinary applications of any arity, visit the argument trees in
+their declared order and then invoke the expert. The tape cost is the
+sum of prices over application occurrences
+(`NCA.Episode.applicationTape_cost`). Two references to the same
+witness node can denote two occurrences in the tree, so both contribute
+to that sum. Counting each distinct witness node only once would
+require a separate sharing rule. The invocation tape here excludes
+maps.
+
 Represent registrations as vertices. Initialize each source-compatible
 vertex with its price and all others with infinity. Settle the cheapest
 unsettled vertex and relax every matching successor by adding its price.

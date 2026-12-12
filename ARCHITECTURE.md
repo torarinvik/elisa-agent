@@ -249,6 +249,31 @@ abstains, only invocations already made consume budget. A given-only
 row forwards the observation as a zero-cost result with no feedback.
 Maps, polymorphic calls and joins require a broader execution ABI.
 
+[`GraphSession`](src/nca/episodes.py) consumes packed ground witnesses
+with multiple input ports. It compiles a child-first witness into an
+ordered invocation tape in Elisa. A repeated child ordinal is expanded
+at every occurrence, preserving evaluation order, calls and prices.
+The full plan price and workspace requirements are checked before any
+expert library is opened. Caller-supplied scratch holds an observation
+and a capacity-sized slot per intermediate application occurrence.
+The operation limit bounds tape expansion independently of byte capacity.
+
+ABI v2 receives the initialized value arena and two parallel arrays of
+start and exclusive end offsets in contract port order. Offsets can
+repeat and need not be increasing. A zero-input expert receives empty
+offset arrays. The previous accepted goal value is supplied only at the
+root within the current batch. Ordered spans and the output storage are
+borrowed for the call. Unary ABI v1 registrations can run beside v2
+registrations. The planner and runner share a local type catalog, and
+input types in a graph observation must be distinct because this witness
+format names givens by type. Graph execution does not assign per-expert
+reward from the final answer. Sequence maps, callable slots and
+polymorphic registrations are outside this execution path.
+
+```elisa
+export fn nca_step_v2(storage: view[u8], starts: view[i64], stops: view[i64], previous: view[u8], output: mutable view[u8], confidence: mutable f64&) -> i64 = apply
+```
+
 [Standalone integration test](tests/native/standalone.elisa) shows the Elisa
 entry point. To exercise it and the Python binding, set `ELISA_STAGE1` to an
 Elisa compiler supporting record returns with error unions and
@@ -1169,6 +1194,12 @@ profiles a two-expert packed chain over 256 observations. Set
 witness validation, execution, accounting and packed byte comparison.
 It prepares the witness during setup and measures one Python crossing
 per execution batch. The current control exceeds the 1% allowance.
+`planning:graph_execution --kernel episodes --entry run_graph` uses
+`NCA_BENCH_PORT_EXPERT` pointing to a shared library built from
+[`tests/native/ports.elisa`](tests/native/ports.elisa). It times execution
+and packed result comparison for 256 observations through a two-input
+join. The planner witness is prepared at setup. The current control
+exceeds the 1% CPU allowance.
 `planning:nested_batch --kernel planning --entry coverage_batch --batches 16`
 checks the same 256 queries grouped by 16, including result comparison.
 For a sustained check use `--samples 3 --batches 1024 --max-growth-bytes 8388608`.

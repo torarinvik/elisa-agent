@@ -6,10 +6,14 @@ def run(state: mutable view[i64], carry: mutable view[u8], minimum_cost: bool, i
 def run_witness(state: mutable view[i64], carry: mutable view[u8], given: view[i64], witness: view[i64], intermediate_capacity: i64, experts: darray[Expert], confirmed: mutable view[i64], paid: mutable view[f64], episode: Episode, observations: darray[darray[u8]], payload: view[u8], ends: view[i64], feedback: view[f64], output: mutable view[u8], lengths: mutable view[i64], choices: mutable view[i64]) -> Outcome error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
     Native::advance_witness(state, carry, given, witness, intermediate_capacity, experts, confirmed, paid, episode, observations, payload, ends, feedback, output, lengths, choices)
 
+def run_graph(experts: darray[PortExpert], givens: darray[PortType], episode: GraphEpisode, witness: view[i64], payload: view[u8], ends: view[i64], scratch: mutable view[u8], output: mutable view[u8], lengths: mutable view[i64], choices: mutable view[i64]) -> Outcome error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+    Native::run_graph(experts, givens, episode, witness, payload, ends, scratch, output, lengths, choices)
+
 def plan(experts: darray[Expert], source: sview, target: sview, budget: i64) -> Route error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
     Routes::minimum(experts, source, target, budget)
 
 export pymodule episodes:
     fn run
     fn run_witness
+    fn run_graph
     fn plan

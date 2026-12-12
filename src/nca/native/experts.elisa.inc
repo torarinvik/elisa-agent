@@ -14,6 +14,7 @@ error EpisodeError:
     InvalidResponse
     ReleaseFailed
     UnsupportedWitness
+    ResourceLimit
 
 struct Expert:
     library: cstr
@@ -46,9 +47,9 @@ module Native:
             handle: void&
             step: void&
 
-        def load(path: cstr) -> Loaded?:
+        def load(path: cstr, symbol: cstr = "nca_step_v1") -> Loaded?:
             if open_library(path, 2) is handle:
-                if lookup_symbol(handle, "nca_step_v1") is step:
+                if lookup_symbol(handle, symbol) is step:
                     return Loaded{handle: handle, step: step}
                 _ = close_library(handle)
             null
@@ -274,3 +275,5 @@ module Native:
                 confirmed[index] <- counts[index]
                 paid[index] <- rewards[index]
             outcome
+
+include "./graph_execution.elisa.inc"

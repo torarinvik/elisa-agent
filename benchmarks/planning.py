@@ -681,6 +681,42 @@ def witness_execution() -> Callable[[], int]:
     return run
 
 
+def graph_execution() -> Callable[[], int]:
+    """Execute a packed fork and join with the native multiport test expert."""
+    import os
+    from pathlib import Path
+
+    from nca.episodes import GraphSession, Packed, PortExpert, Workspace
+
+    library = Path(os.environ["NCA_BENCH_PORT_EXPERT"])
+    expert = PortExpert(library)
+    steps = 256
+    session = GraphSession([
+        (Declaration(Manifest("left", "1", Contract(("source-a",), "middle-a"))), expert),
+        (Declaration(Manifest("right", "1", Contract(("source-b",), "middle-b"))), expert),
+        (Declaration(Manifest("join", "1", Contract(("middle-a", "middle-b"), "target"))), expert),
+    ], ["source-a", "source-b"], ["target"])
+    planner = session.planner
+    planner.run(array("q", [planner.type_handle("source-a"), planner.type_handle("source-b")]),
+                array("q", [2, planner.type_handle("target"), 3]))
+    data = bytes((i * 3) % 256 for i in range(2 * steps))
+    observations = Packed(data, array("q", range(1, 2 * steps + 1)))
+    scratch = bytearray(4)
+    workspace = Workspace(steps, 2)
+    expected = bytes(value ^ 1 for value in data)
+
+    def run() -> int:
+        result = session.run(0, observations, steps=steps, output_type="target",
+                             capacity=2, intermediate_capacity=1, budget=3 * steps,
+                             confidence=1., scratch=scratch, workspace=workspace)
+        if (result.spent != 3 * steps or result.attempts != 3 * steps
+                or result.accepted != steps or result.storage != expected):
+            raise RuntimeError("unexpected result from the planned graph")
+        return steps
+
+    return run
+
+
 def changing_sources() -> Callable[[], int]:
     """Plan and inspect changing requests through the public convenience API."""
     from nca.planner import Apply, Given, Map, plan

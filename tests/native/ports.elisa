@@ -1,0 +1,16 @@
+def apply(storage: view[u8], starts: view[i64], stops: view[i64], previous: view[u8], output: mutable view[u8], confidence: mutable f64&) -> i64 can[Abort.Panic]:
+    return -1 if starts.len != stops.len or output.len == 0
+    confidence[0] <- 1.0
+    if starts.len == 0:
+        output[0] <- 42
+        return 1
+    if starts.len == 1:
+        return -1 if starts[0] < 0 or starts[0].usize() >= storage.len or stops[0] <= starts[0]
+        output[0] <- storage[starts[0]] ^ 1.u8()
+        return 1
+    return -1 if output.len < starts.len
+    for port, first in starts.enumerate() |output| -> starts.len.i64():
+        return -1 if first < 0 or first.usize() >= storage.len or stops[port] <= first
+        output[port] <- storage[first]
+
+export fn nca_step_v2(storage: view[u8], starts: view[i64], stops: view[i64], previous: view[u8], output: mutable view[u8], confidence: mutable f64&) -> i64 = apply

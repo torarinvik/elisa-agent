@@ -128,6 +128,58 @@ theorem Chain.tape_cost {lib : List (Contract Ty)} {source : Ty}
     · simp [chainTape, projected]
     · simp [List.map_append, List.sum_append, cost, Plan.cost, Plan.costArgs, Nat.add_comm]
 
+mutual
+/-- Child-first execution of an ordinary application tree, preserving
+argument order and repetitions. Maps require a separate runtime. -/
+def applicationTape : Plan Ty → Option (List (Contract Ty))
+  | .given _ => some []
+  | .apply c args => (argumentTape args).map (· ++ [c])
+  | .map _ _ _ => none
+
+def argumentTape : List (Plan Ty) → Option (List (Contract Ty))
+  | [] => some []
+  | p :: ps => do
+    let first ← applicationTape p
+    let rest ← argumentTape ps
+    pure (first ++ rest)
+end
+
+mutual
+/-- Every application occurrence contributes its own price. -/
+theorem applicationTape_cost (price : Contract Ty → Nat) (length : Nat) :
+    (p : Plan Ty) → ∀ {tape}, applicationTape p = some tape →
+      (tape.map price).sum = p.cost price length
+  | .given _, _, h => by
+    simp [applicationTape] at h
+    simp [h, Plan.cost]
+  | .apply c args, tape, h => by
+    cases projected : argumentTape args with
+    | none => simp [applicationTape, projected] at h
+    | some calls =>
+      simp [applicationTape, projected] at h
+      subst tape
+      simpa [Plan.cost, Nat.add_comm] using argumentTape_cost price length args projected
+  | .map _ _ _, _, h => by simp [applicationTape] at h
+
+theorem argumentTape_cost (price : Contract Ty → Nat) (length : Nat) :
+    (ps : List (Plan Ty)) → ∀ {tape}, argumentTape ps = some tape →
+      (tape.map price).sum = Plan.costArgs price length ps
+  | [], _, h => by
+    simp [argumentTape] at h
+    simp [h, Plan.costArgs]
+  | p :: ps, tape, h => by
+    cases head : applicationTape p with
+    | none => simp [argumentTape, head] at h
+    | some first =>
+      cases tail : argumentTape ps with
+      | none => simp [argumentTape, head, tail] at h
+      | some rest =>
+        simp [argumentTape, head, tail] at h
+        subst tape
+        simp [Plan.costArgs, applicationTape_cost price length p head,
+          argumentTape_cost price length ps tail]
+end
+
 /-- A lower-bound certificate for nonempty routes. Labels can be capped
 at the winning price, including on vertices outside the budget. -/
 structure Certificate (lib : List (Contract Ty)) (source target : Ty)

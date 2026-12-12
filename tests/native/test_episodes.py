@@ -12,7 +12,7 @@ import pytest
 
 from nca import native
 from nca.abi import Contract, Manifest as RuleManifest
-from nca.episodes import Expert, Packed, PlannedSession, Result, Session, Workspace
+from nca.episodes import Expert, GraphSession, Packed, PlannedSession, PortExpert, Result, Session, Workspace
 
 HERE = Path(__file__).parent
 
@@ -206,8 +206,9 @@ def test_discover_native_manifests(monkeypatch: pytest.MonkeyPatch, tmp_path: Pa
 
 
 class Declaration:
-    def __init__(self, name: str, source: str, target: str) -> None:
-        self.manifest = RuleManifest(name, "1", Contract((source,), target))
+    def __init__(self, name: str, source: str | tuple[str, ...], target: str) -> None:
+        inputs = (source,) if isinstance(source, str) else source
+        self.manifest = RuleManifest(name, "1", Contract(inputs, target))
 
     @property
     def identity(self) -> str:
@@ -311,6 +312,116 @@ def test_witness_stream_carries_given_into_paid_invocation(library: Path) -> Non
     assert counts.tolist() == [1] and rewards.tolist() == [1.]
     assert execute([-1, 0, 1, 0, 0, 1, 0], b"z", 1.) == (0, 0, 0)
     assert state.tolist() == [1, 1] and counts.tolist() == [1]
+
+
+@pytest.fixture(scope="module")
+def port_library(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    directory = tmp_path_factory.mktemp("port-experts")
+    target = directory / "ports.so"
+    obj = compile_object("ports", directory)
+    subprocess.run(["cc", "-dynamiclib" if sys.platform == "darwin" else "-shared",
+                    obj, "-o", target], check=True, timeout=10)
+    return target
+
+
+def test_standalone_graph(port_library: Path) -> None:
+    runtime = os.environ.get("ELISA_RUNTIME_OBJ")
+    if not runtime:
+        pytest.skip("set ELISA_RUNTIME_OBJ to link the standalone test")
+    directory = port_library.parent
+    obj = compile_object("graph", directory)
+    program = directory / "graph"
+    subprocess.run(["cc", obj, runtime, "-ldl", "-lm", "-o", program], check=True, timeout=10)
+    subprocess.run([program], cwd=directory, check=True, timeout=5)
+
+
+@pytest.mark.skipif(os.getenv("NCA_NATIVE") == "0", reason="native execution disabled")
+def test_graph_executes_join_in_declared_port_order(library: Path, port_library: Path,
+                                                    monkeypatch: pytest.MonkeyPatch) -> None:
+    entries = [
+        (Declaration("left", "a", "m"), PortExpert(library, cost=2, abi=1)),
+        (Declaration("right", "b", "n"), PortExpert(port_library)),
+        (Declaration("join", ("m", "n"), "target"), PortExpert(port_library, cost=3)),
+    ]
+    session = GraphSession(entries, ["b", "a"], ["target"])
+    planner = session.planner
+    handle = planner.type_handle
+    planner.run(array("q", [handle("b"), handle("a")]), array("q", [2, handle("target"), 3]))
+    assert planner.result(0) is not None
+
+    def reject(index: int) -> Never:
+        raise AssertionError(f"decoded witness {index} in Python")
+
+    monkeypatch.setattr(planner, "result", reject)
+    payload = Packed(b"BAyg", array("q", [1, 2, 3, 4]))
+    result = session.run(0, payload, steps=2, output_type="target", capacity=2,
+                         intermediate_capacity=1, scratch=bytearray(4), budget=12, confidence=1.)
+    assert (result.spent, result.attempts, result.accepted) == (12, 6, 2)
+    assert list(result.choices) == [2, 2]
+    assert [result.value(i) for i in range(2)] == [b"AC", b"gx"]
+    with pytest.raises(RuntimeError) as small:
+        session.run(0, payload, steps=2, output_type="target", capacity=2,
+                    intermediate_capacity=1, scratch=bytearray(3), budget=12, confidence=1.)
+    assert getattr(small.value, "code") == 7
+
+
+@pytest.mark.skipif(os.getenv("NCA_NATIVE") == "0", reason="native execution disabled")
+def test_graph_repeats_shared_occurrences_and_bounds_the_tape(port_library: Path) -> None:
+    entries = [
+        (Declaration("lift", "a", "m"), PortExpert(port_library)),
+        (Declaration("join", ("m", "m"), "target"), PortExpert(port_library)),
+    ]
+    session = GraphSession(entries, ["a"], ["target"])
+    planner = session.planner
+    handle = planner.type_handle
+    planner.run(array("q", [handle("a")]), array("q", [1, handle("target"), 3]))
+
+    def execute(budget: int, tape_cells: int = 64) -> Result:
+        return session.run(0, Packed(b"A", array("q", [1])), steps=1,
+                           output_type="target", capacity=2, intermediate_capacity=1,
+                           scratch=bytearray(3), budget=budget, confidence=1., tape_cells=tape_cells)
+
+    blocked = execute(2)
+    assert (blocked.spent, blocked.attempts, blocked.accepted) == (0, 0, 0)
+    result = execute(3)
+    assert (result.spent, result.attempts, result.accepted) == (3, 3, 1)
+    assert result.value(0) == b"@@"
+    with pytest.raises(RuntimeError) as limited:
+        execute(3, tape_cells=4)
+    assert getattr(limited.value, "code") == 7
+
+
+@pytest.mark.skipif(os.getenv("NCA_NATIVE") == "0", reason="native execution disabled")
+def test_graph_executes_nullary_plan_without_a_payload(port_library: Path) -> None:
+    session = GraphSession([(Declaration("constant", (), "result"), PortExpert(port_library))],
+                           [], ["result"])
+    planner = session.planner
+    planner.run(array("q"), array("q", [0, planner.type_handle("result"), 1]))
+    result = session.run(0, Packed(b"", array("q")), steps=2, output_type="result",
+                         capacity=1, scratch=bytearray(), budget=2, confidence=1.)
+    assert (result.spent, result.attempts, result.accepted) == (2, 2, 2)
+    assert [result.value(i) for i in range(2)] == [b"*", b"*"]
+
+
+@pytest.mark.skipif(os.getenv("NCA_NATIVE") == "0", reason="native execution disabled")
+@pytest.mark.parametrize("witness", [
+    [-1, 0, 1, 0, -1, 0, 1, 1, 0, 2, 1, 0],
+    [-1, 0, 1, 0, -1, 0, 1, 1, 0, 2, 0, 0],
+    [-1, 0, 1, 0, -1, 0, 1, 1, 0, 2, 0, 2],
+    [-1, 0, 1, 0, -1, 0, 1, 1],
+])
+def test_graph_rejects_forged_dependency_before_opening_library(witness: list[int]) -> None:
+    kernel = native.load("episodes")
+    assert kernel is not None
+    expert = dict(library="/not-present/native-ports.so", inputs=[0, 1], output=2, abi=2, cost=1)
+    givens = [dict(handle=0, tokens=[0]), dict(handle=1, tokens=[1])]
+    episode = dict(target=2, capacity=1, intermediate_capacity=1, budget=5,
+                   confidence=1., tape_cells=64)
+    with pytest.raises(kernel.EpisodeError) as rejected:
+        kernel.run_graph([expert], givens, episode, array("q", witness), b"ab",
+                         array("q", [1, 2]), bytearray(2), bytearray(1),
+                         array("q", [0]), array("q", [-1]))
+    assert rejected.value.code == 1
 
 
 @pytest.mark.skipif(os.getenv("NCA_NATIVE") == "0", reason="native execution disabled")

@@ -267,6 +267,93 @@ class PlannedSession:
         return self._session.evidence(index)
 
 
+@dataclass(frozen=True, slots=True)
+class PortExpert:
+    """Native implementation of a planning contract, using ABI v2 by default."""
+
+    library: Path
+    cost: int = 1
+    abi: int = 2
+
+
+class GraphSession:
+    """Execute packed ground plans with ordered native input ports.
+
+    Each observation has one nonempty byte span for every declared input
+    type, in order. The same type can feed several ports through repeated
+    plan edges. Each application occurrence runs separately.
+    """
+
+    def __init__(self, entries: Sequence[tuple[Module, PortExpert]],
+                 inputs: Sequence[TypeId], outputs: Iterable[TypeId], *,
+                 allow: frozenset[str] | None = None) -> None:
+        from nca.effects import check_effects, effect_scope
+        from nca.planner import MapPlanner
+
+        kernel = native.load("episodes")
+        run = getattr(kernel, "run_graph", None)
+        if run is None:
+            raise RuntimeError("Graph execution requires a native episodes extension with run_graph")
+        if len(set(inputs)) != len(inputs):
+            raise ValueError("graph observations require distinct input types")
+        types = [*inputs, *outputs]
+        modules: list[Module] = []
+        with effect_scope(allow):
+            for module, implementation in entries:
+                contract = module.manifest.contract
+                if contract.variables or contract.slots:
+                    raise ValueError("graph execution requires ground expert contracts without slots")
+                if implementation.abi != 2 and (implementation.abi != 1 or len(contract.inputs) != 1):
+                    raise ValueError("native graphs require ABI v2 or a unary ABI v1 expert")
+                if type(implementation.cost) is not int or not 0 < implementation.cost < 2**63:
+                    raise ValueError("native costs must be positive signed 64-bit integers")
+                check_effects(module.manifest.effects)
+                types.extend((*contract.inputs, contract.output))
+                modules.append(module)
+        self._planner = MapPlanner(modules, types)
+        self._run = run
+        handle = self._planner.type_handle
+        self._experts = tuple(dict(
+            library=os.fspath(implementation.library.resolve()),
+            inputs=tuple(handle(t) for t in module.manifest.contract.inputs),
+            output=handle(module.manifest.contract.output), cost=implementation.cost,
+            abi=implementation.abi,
+        ) for module, implementation in entries)
+        self._givens = tuple(dict(handle=handle(t), tokens=tuple(self._planner.type_tokens(t))) for t in inputs)
+
+    @property
+    def planner(self) -> MapPlanner:
+        """Plan using the same ordered registration catalog as execution."""
+        return self._planner
+
+    def run(self, row: int, observations: Packed, *, steps: int, output_type: TypeId,
+            capacity: int, budget: int, confidence: float, scratch: bytearray,
+            workspace: Workspace | None = None, intermediate_capacity: int | None = None,
+            tape_cells: int = 1 << 20) -> Result:
+        """Execute one packed witness for each observation in a batch.
+
+        Scratch holds the input row and one slot per intermediate application
+        occurrence. Packed byte ends delimit individual ports across all rows.
+        A plan with no inputs takes an empty payload and an explicit row count.
+        """
+        if steps < 0 or capacity <= 0:
+            raise ValueError("expected nonnegative steps and positive capacity")
+        if workspace is None:
+            workspace = Workspace(steps, capacity)
+        storage, lengths, choices = workspace._storage, workspace._lengths, workspace._choices
+        if len(lengths) != steps or len(storage) < steps * capacity:
+            raise ValueError("workspace does not fit this batch")
+        if scratch is observations.data or scratch is storage or storage is observations.data:
+            raise ValueError("graph input, scratch and output buffers must be disjoint")
+        intermediate = capacity if intermediate_capacity is None else intermediate_capacity
+        options = dict(target=self._planner.type_handle(output_type), budget=budget,
+                       confidence=confidence, capacity=capacity, intermediate_capacity=intermediate,
+                       tape_cells=tape_cells)
+        outcome = self._run(self._experts, self._givens, options, self._planner.witness(row),
+                            observations.data, observations.ends, scratch, storage, lengths, choices)
+        return Result(**outcome, choices=choices, lengths=lengths, capacity=capacity, storage=storage)
+
+
 class Stream:
     """One continuing episode. Streams of the same session share expert evidence."""
 

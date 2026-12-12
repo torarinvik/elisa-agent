@@ -1,0 +1,41 @@
+include "../../src/nca/native/experts.elisa.inc"
+include "../../src/nca/native/pareto.elisa.inc"
+include "../../src/nca/native/specialize.elisa.inc"
+include "../../src/nca/native/witness.elisa.inc"
+include "../../src/nca/native/shallow.elisa.inc"
+include "../../src/nca/native/map_witness.elisa.inc"
+
+def main() -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+    words: darray[i64] =
+        arities: i64[4] = [0, 0, 0, 1]
+        program: i64[6] = [2, 0, 1, 3, -1, -1]
+        rules: i64[2] = [3, 6]
+        types: i64[3] = [0, 1, 2]
+        type_ends: i64[3] = [1, 2, 3]
+        inputs: i64[2] = [1, 0]
+        requests: i64[3] = [2, 2, 2]
+        expanded: mutable i64[8] = []
+        pool: mutable i64[64] = []
+        records: mutable i64[64] = []
+        cache: mutable i64[64] = []
+        terms: mutable i64[64] = []
+        witness: mutable i64[16] = []
+        catch Specialize::map_indexed_batch(arities[0:4], program[0:6], rules[0:2], types[0:3], type_ends[0:3], inputs[0:2], requests[0:3], 256, expanded[0:8], pool[0:64], records[0:64], cache[0:64], terms[0:64], witness[0:16]):
+            used:
+                [word for word in witness[1:used]]
+            error failure:
+                return 1
+    expert: PortExpert = PortExpert{library: "./ports.so", inputs: [0, 1], output: 2, cost: 2, abi: 2}
+    givens: darray[PortType] = [PortType{handle: 1, tokens: [1]}, PortType{handle: 0, tokens: [0]}]
+    episode: GraphEpisode = GraphEpisode{target: 2, budget: 3, confidence: 1.0, capacity: 2, intermediate_capacity: 2, tape_cells: 16}
+    payload: u8[4] = [80, 65, 81, 66]
+    ends: i64[4] = [1, 2, 3, 4]
+    scratch: mutable u8[2] = []
+    output: mutable u8[4] = []
+    lengths: mutable i64[2] = []
+    choices: mutable i64[2] = []
+    catch Native::run_graph([expert], givens, episode, words[0:words.count], payload[0:4], ends[0:4], scratch[0:2], output[0:4], lengths[0:2], choices[0:2]):
+        outcome:
+            0 if outcome.spent == 2 and outcome.attempts == 1 and outcome.accepted == 1 and output[0] == 65 and output[1] == 80 and lengths[1] == 0 else 2
+        error failure:
+            3
