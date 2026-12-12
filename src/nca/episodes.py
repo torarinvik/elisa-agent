@@ -80,6 +80,14 @@ def discover(*packages: str, allow: frozenset[str] = frozenset()) -> dict[str, M
 
 
 @dataclass(frozen=True, slots=True)
+class Route:
+    """Registration indices in invocation order, with their exact total price."""
+
+    cost: int
+    indices: tuple[int, ...]
+
+
+@dataclass(frozen=True, slots=True)
 class Packed:
     """Borrow adjacent observations delimited by exclusive, increasing byte offsets."""
 
@@ -129,6 +137,7 @@ class Session:
         if module is None:
             raise RuntimeError("Native episodes require an enabled, compiled episodes extension")
         self._run = module.run
+        self._plan = module.plan
         self._experts = tuple(
             dict(library=os.fspath(item.library.resolve()), input_type=item.input_type,
                  output_type=item.output_type, cost=item.cost)
@@ -137,14 +146,26 @@ class Session:
         self._confirmed = array("q", [0]) * len(experts)
         self._paid = array("d", [0.0]) * len(experts)
 
+    def plan(self, input_type: str, output_type: str, *, budget: int) -> Route | None:
+        """Find a minimum-cost typed chain without opening any expert libraries."""
+        result = self._plan(self._experts, input_type, output_type, budget)
+        if result["cost"] < 0:
+            return None
+        return Route(result["cost"], tuple(result["indices"]))
+
     def evidence(self, index: int) -> tuple[int, float]:
         """Read the number of observed rewards and their sum for one expert."""
         return self._confirmed[index], self._paid[index]
 
     def run(self, observations: Sequence[bytes] | Packed, *, input_type: str, output_type: str,
             capacity: int, budget: int, confidence: float, feedback: Sequence[float],
-            workspace: Workspace | None = None) -> Result:
-        """Run one batch. Use -1 for missing feedback and [0, 1] for observed rewards."""
+            workspace: Workspace | None = None, minimum_cost: bool = False,
+            intermediate_capacity: int | None = None) -> Result:
+        """Run one batch with -1 for missing feedback and [0, 1] for observed rewards.
+
+        Minimum-cost mode plans once per batch. Multi-expert routes require missing
+        feedback. Intermediate spans default to the final output capacity.
+        """
         if capacity <= 0:
             raise ValueError("capacity must be positive")
         if isinstance(observations, Packed):
@@ -162,6 +183,7 @@ class Session:
             raise ValueError("workspace does not fit this batch")
         options = dict(input_type=input_type, output_type=output_type, capacity=capacity,
                        budget=budget, confidence=confidence)
-        outcome = self._run(self._experts, self._confirmed, self._paid, options,
-                            messages, data, ends, feedback, storage, lengths, choices)
+        intermediate = capacity if intermediate_capacity is None else intermediate_capacity
+        outcome = self._run(minimum_cost, intermediate, self._experts, self._confirmed, self._paid,
+                            options, messages, data, ends, feedback, storage, lengths, choices)
         return Result(**outcome, choices=choices, lengths=lengths, capacity=capacity, storage=storage)

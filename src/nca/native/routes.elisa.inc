@@ -1,0 +1,48 @@
+# Each registration is a vertex. An edge to the next expert exists exactly
+# when its input identifier matches this vertex's output. Prices are positive.
+struct Route:
+    cost: i64
+    indices: darray[i64]
+
+module Routes:
+    private:
+        def nearest(distance: view[i64], settled: view[bool]) -> i64 can[Abort.Panic]:
+            requires distance.len == settled.len
+            for cost in distance |index: mutable i64 = 0, best: mutable i64 = -1| -> best:
+                if cost >= 0 and not settled[index] and (best < 0 or cost < distance[best]):
+                    best <- index
+                index <- index + 1
+
+        def reconstruct(previous: view[i64], last: i64, cost: i64) -> Route can[Memory.Allocate, Abort.Panic]:
+            requires last >= 0 and last.usize() < previous.len
+            indices: darray[i64] =
+                reverse: darray[i64] =
+                    while cursor >= 0 |cursor: mutable i64 = last, path: mutable darray[i64] = []| -> path:
+                        path.push(cursor)
+                        cursor <- previous[cursor]
+                [reverse[reverse.count - 1 - index] for index in 0..<reverse.count]
+            Route{cost: cost, indices: indices}
+
+    public:
+        def validate(experts: darray[Expert]&, source: sview, target: sview, budget: i64) -> void error[EpisodeError] can[Abort.Panic]:
+            raise EpisodeError.InvalidContract if source == "" or target == "" or budget < 0
+            for expert in experts:
+                raise EpisodeError.InvalidContract if expert.cost <= 0 or expert.input_type == "" or expert.output_type == ""
+
+        # Positive integer prices make settlement final. For equal costs take
+        # the earliest final registration, then the earliest predecessor.
+        def minimum(experts: darray[Expert]&, source: sview, target: sview, budget: i64) -> Route error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
+            try validate(experts, source, target, budget)
+            for _ in experts |distance: mutable darray[i64] = [expert.cost if expert.input_type == source and expert.cost <= budget else -1 for expert in experts], settled: mutable darray[bool] = [false for _ in experts], previous: mutable darray[i64] = [-1 for _ in experts]| -> Route{cost: -1, indices: []}:
+                current: i64 = nearest(distance[0:distance.count], settled[0:settled.count])
+                break if current < 0
+                if experts[current].output_type == target:
+                    return reconstruct(previous[0:previous.count], current, distance[current])
+                settled[current] <- true
+                for next in 0..<experts.count |distance, previous|:
+                    continue if settled[next] or experts[next].input_type != experts[current].output_type
+                    continue if experts[next].cost > budget - distance[current]
+                    candidate: i64 = distance[current] + experts[next].cost
+                    if distance[next] < 0 or candidate < distance[next] or (candidate == distance[next] and current < previous[next]):
+                        distance[next] <- candidate
+                        previous[next] <- current

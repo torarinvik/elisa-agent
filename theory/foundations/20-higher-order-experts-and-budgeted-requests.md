@@ -643,3 +643,46 @@ This accounts for declared prices on completed calls. It imposes no bound
 on elapsed time, resources consumed inside an expert or effects of failed
 calls. A discarded episode publishes no new evidence if it stages changes
 in disjoint storage and commits only after every call and release succeeds.
+
+## 20.25 Minimum-price chains and partial execution
+
+Consider a finite ordered library of one-input experts with strictly positive
+integer prices. A nonempty chain starts at an expert accepting the source
+type, matches every output to the next input, and ends at an expert producing
+the requested target. This requires at least one invocation even when source
+and target coincide. It is a specialization of composition without slots,
+polymorphism or sequence lifting.
+
+Represent registrations as vertices. Initialize each source-compatible
+vertex with its price and all others with infinity. Settle the cheapest
+unsettled vertex and relax every matching successor by adding its price.
+Discard candidates above budget. Break ties by registration order, comparing
+the last expert first, then its predecessor, and so on.
+
+**Optimality certificate.** Let C be the cost of a chain producing the goal.
+Suppose each registration v has a natural label d(v) satisfying
+
+- d(v) ≤ price(v) for every possible start,
+- d(v) ≤ d(u) + price(v) for each matching transition u → v,
+- C ≤ d(v) for every possible finish.
+
+Then the chain is well typed and of minimum price. Inductively each prefix
+ending at v costs at least d(v), starting with the first inequality and
+applying the second at each extension. The last inequality bounds every
+alternative by C from below.
+
+At the first settled finish, cap the tentative distances at C, taking C for
+unreached vertices. Every vertex with label below C has already had its
+outgoing edges relaxed. For all other vertices the transition inequality
+holds by the cap. Ignoring over-budget sums cannot affect any label below C.
+Positive prices make each predecessor strictly cheaper than its successor,
+so reconstruction terminates. If no finish is reached, no affordable chain
+exists, since along any such chain the first unsettled vertex would have
+received an affordable candidate from its predecessor or initialization.
+
+**Partial charges.** Check the full price against remaining budget before
+starting a chain. If a call abstains or a confidence check stops traversal,
+the invoked prefix costs precisely the sum of its prices. The unused suffix
+has nonnegative cost, so every partial sum fits and each charge is exact
+by §20.24. Score multiplication is a selection heuristic. No independence
+or calibration of expert errors is asserted.

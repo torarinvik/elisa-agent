@@ -1,3 +1,4 @@
+import NCA.Planning.Cost
 import NCA.Execution.State
 
 /-! Accounting for budgeted native episodes (§20.24). The trace records selected
@@ -66,5 +67,80 @@ theorem exact_charge {budget : Nat} {s : Ledger} {e : Event}
   constructor
   · simp [charge, positive, fits]
   omega
+
+
+/-- A partial traversal of a fully affordable path pays exactly for the
+invoked prefix. The unused suffix cannot affect this bill. -/
+theorem prefix_spending (budget : Nat) (s : Ledger) (events suffix : List Event)
+    (valid : Valid budget s) (positive : ∀ e ∈ events, 0 < e.cost)
+    (fits : s.spent + ((events ++ suffix).map Event.cost).sum ≤ budget)
+    (bounded : budget ≤ 2^63 - 1) :
+    (stateRun (charge budget) s (events.map some)).spent =
+      s.spent + (events.map Event.cost).sum := by
+  induction events generalizing s with
+  | nil => simp [stateRun]
+  | cons e rest ih =>
+    simp only [List.cons_append, List.map_cons, List.sum_cons] at fits
+    have paid := (exact_charge valid (positive e (by simp)) (by omega) bounded).1
+    simp only [List.map_cons, stateRun, List.sum_cons]
+    rw [ih _ (charge_valid valid _) (fun x hx => positive x (by simp [hx])) (by omega)]
+    omega
+
+variable {Ty : Type}
+
+/-- A nonempty chain, stored goal-first as in predecessor reconstruction. -/
+inductive Chain (lib : List (Contract Ty)) (source : Ty) :
+    Contract Ty → Plan Ty → Prop
+  | first {c : Contract Ty} : c ∈ lib → c.inputs = [source] →
+      Chain lib source c (.apply c [.given source])
+  | next {c d : Contract Ty} {p : Plan Ty} : Chain lib source c p →
+      d ∈ lib → d.inputs = [c.output] → Chain lib source d (.apply d [p])
+
+theorem Chain.typed [SeqTypes Ty] {lib : List (Contract Ty)} {source : Ty}
+    {c : Contract Ty} {p : Plan Ty} (h : Chain lib source c p) :
+    WellTyped lib [source] p c.output := by
+  induction h with
+  | first member inputs =>
+    apply WellTyped.apply member
+    rw [inputs]
+    exact .cons (.given (by simp)) .nil
+  | next _ member inputs ih =>
+    apply WellTyped.apply member
+    rw [inputs]
+    exact .cons ih .nil
+
+/-- A lower-bound certificate for nonempty routes. Labels can be capped
+at the winning price, including on vertices outside the budget. -/
+structure Certificate (lib : List (Contract Ty)) (source target : Ty)
+    (price label : Contract Ty → Nat) (winning : Nat) : Prop where
+  start : ∀ c ∈ lib, c.inputs = [source] → label c ≤ price c
+  relax : ∀ c ∈ lib, ∀ d ∈ lib, d.inputs = [c.output] → label d ≤ label c + price d
+  goal : ∀ c ∈ lib, c.output = target → winning ≤ label c
+
+theorem Certificate.lower {lib : List (Contract Ty)} {source target : Ty}
+    {price label : Contract Ty → Nat} {winning : Nat}
+    (cert : Certificate lib source target price label winning)
+    {c : Contract Ty} {p : Plan Ty} (route : Chain lib source c p) :
+    c ∈ lib ∧ label c ≤ p.cost price 0 := by
+  induction route with
+  | first member inputs =>
+    exact ⟨member, by simpa [Plan.cost, Plan.costArgs] using cert.start _ member inputs⟩
+  | next _ member inputs ih =>
+    have step := cert.relax _ ih.1 _ member inputs
+    refine ⟨member, ?_⟩
+    simp only [Plan.cost, Plan.costArgs]
+    have := ih.2
+    omega
+
+theorem Certificate.optimal [SeqTypes Ty] {lib : List (Contract Ty)} {source target : Ty}
+    {price label : Contract Ty → Nat} {winner alternative : Plan Ty}
+    {last other : Contract Ty}
+    (cert : Certificate lib source target price label (winner.cost price 0))
+    (winning : Chain lib source last winner) (goal : last.output = target)
+    (path : Chain lib source other alternative) (reaches : other.output = target) :
+    WellTyped lib [source] winner target ∧ winner.cost price 0 ≤ alternative.cost price 0 := by
+  refine ⟨goal ▸ winning.typed, ?_⟩
+  obtain ⟨installed, lower⟩ := cert.lower path
+  exact (cert.goal _ installed reaches).trans lower
 
 end NCA.Episode

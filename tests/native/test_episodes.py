@@ -199,3 +199,79 @@ def test_discover_native_manifests(monkeypatch: pytest.MonkeyPatch, tmp_path: Pa
     entries.append(metadata.EntryPoint(name="second", value="test:provider", group="nca.packages"))
     with pytest.raises(ValueError, match="duplicate native expert"):
         discover(allow=frozenset({"write"}))
+
+
+@pytest.mark.skipif(os.getenv("NCA_NATIVE") == "0", reason="native execution disabled")
+@pytest.mark.parametrize("hops", [2, 3, 4, 17])
+def test_minimum_route_working_memory_and_budget(library: Path, hops: int) -> None:
+    goal = str(hops)
+    chain = [Expert(library, str(i), str(i + 1)) for i in range(hops)]
+    # Neither the more expensive direct call nor the cycle may be loaded.
+    missing = library.with_suffix(".missing")
+    session = Session([Expert(missing, "0", goal, hops + 1), *chain, Expert(missing, "1", "0")])
+    planned = session.plan("0", goal, budget=3 * hops - 1)
+    assert planned is not None and planned.cost == hops
+    assert planned.indices == tuple(range(1, hops + 1))
+    assert session.plan("0", goal, budget=hops - 1) is None
+    result = session.run([b"a", b"b", b"c"], input_type="0", output_type=goal,
+                         budget=3 * hops - 1, confidence=1., capacity=1, feedback=[-1.] * 3,
+                         minimum_cost=True)
+    assert (result.spent, result.attempts, result.accepted) == (2 * hops, 2 * hops, 2)
+    assert list(result.choices) == [hops, hops, -1]
+    assert [result.value(i) for i in range(3)] == [b"a", b"\x03", None]
+    assert all(session.evidence(i) == (0, 0.) for i in planned.indices)
+    with pytest.raises(RuntimeError):
+        session.run([b"a"], input_type="0", output_type=goal, budget=hops, confidence=0.,
+                    capacity=1, feedback=[1.], minimum_cost=True)
+
+
+@pytest.mark.skipif(os.getenv("NCA_NATIVE") == "0", reason="native execution disabled")
+def test_minimum_route_stops_at_rejected_intermediate(library: Path) -> None:
+    session = Session([Expert(library, "a", "b"), Expert(library.with_suffix(".missing"), "b", "c")])
+    session.run([b"x"], input_type="a", output_type="b", capacity=1,
+                budget=1, confidence=1., feedback=[0.])
+    result = session.run([b"y", b"z"], input_type="a", output_type="c", capacity=1,
+                         budget=2, confidence=0.75, feedback=[-1., -1.], minimum_cost=True)
+    assert result.spent == result.attempts == 1 and result.accepted == 0
+    assert list(result.choices) == [0, -1]
+    assert result.value(0) is None and session.evidence(0) == (1, 0.)
+
+
+@pytest.mark.skipif(os.getenv("NCA_NATIVE") == "0", reason="native execution disabled")
+def test_minimum_route_avoids_overflow_and_missing_paths(library: Path) -> None:
+    limit = 2**63 - 1
+    session = Session([Expert(library, "a", "b", limit), Expert(library, "b", "c")])
+    assert session.plan("a", "c", budget=limit) is None
+    direct = session.plan("a", "b", budget=limit)
+    assert direct is not None and direct.cost == limit
+    result = session.run([b"x"], input_type="a", output_type="c", capacity=1, budget=limit,
+                         confidence=1., feedback=[-1.], minimum_cost=True)
+    assert result.spent == result.attempts == result.accepted == 0
+    assert result.value(0) is None and result.choices[0] == -1
+
+
+@pytest.mark.skipif(os.getenv("NCA_NATIVE") == "0", reason="native execution disabled")
+def test_native_routes_match_all_three_type_graphs(tmp_path: Path) -> None:
+    """Positive charges imply a cheapest nonempty walk uses at most three edges here."""
+    vertices = ("a", "b", "c")
+    pairs = tuple(itertools.permutations(vertices, 2))
+    for costs in itertools.product(range(3), repeat=len(pairs)):
+        edges = [Expert(tmp_path / "missing.so", start, end, price)
+                 for (start, end), price in zip(pairs, costs) if price]
+        session = Session(edges)
+        # Enumerate walks independently of the planner's distance and predecessor tables.
+        paths: dict[tuple[str, str], list[tuple[int, tuple[int, ...]]]] = {}
+        for size in range(1, 4):
+            for path in itertools.product(range(len(edges)), repeat=size):
+                if any(edges[i].output_type != edges[j].input_type for i, j in zip(path, path[1:])):
+                    continue
+                key = edges[path[0]].input_type, edges[path[-1]].output_type
+                paths.setdefault(key, []).append((sum(edges[i].cost for i in path), path[::-1]))
+        for start, end in itertools.product(vertices, repeat=2):
+            best = min(paths.get((start, end), ()), default=None)
+            result = session.plan(start, end, budget=6)
+            if best is None:
+                assert result is None
+            else:
+                assert result is not None and (result.cost, result.indices[::-1]) == best
+                assert session.plan(start, end, budget=best[0] - 1) is None

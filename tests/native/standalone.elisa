@@ -1,6 +1,6 @@
 include "../../src/nca/native/experts.elisa.inc"
 
-def main() -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+def feedback_episode() -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
     counts: mutable i64[2] = []
     rewards: mutable f64[2] = []
     output: mutable u8[5] = []
@@ -25,3 +25,31 @@ def main() -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.P
         4
     else:
         0 if output[3] == 4 and output[1] == 3 else 5
+
+
+def main() -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+    return 1 if feedback_episode() != 0
+    counts: mutable i64[3] = []
+    rewards: mutable f64[3] = []
+    output: mutable u8[3] = []
+    lengths: mutable i64[3] = []
+    choices: mutable i64[3] = []
+    outcome: Outcome =
+        first: Expert = Expert{library: "./expert.so", input_type: "a", output_type: "b", cost: 1}
+        second: Expert = Expert{library: "./expert.so", input_type: "b", output_type: "c", cost: 2}
+        direct: Expert = Expert{library: "./missing.so", input_type: "a", output_type: "c", cost: 4}
+        episode: Episode = Episode{input_type: "a", output_type: "c", budget: 7, confidence: 1.0, capacity: 1}
+        payload: u8[3] = [1, 2, 3]
+        ends: i64[3] = [1, 2, 3]
+        feedback: f64[3] = [-1.0, -1.0, -1.0]
+        catch Native::execute(true, 2, [second, direct, first], counts[0:3], rewards[0:3], episode, [], payload[0:3], ends[0:3], feedback[0:3], output[0:3], lengths[0:3], choices[0:3]):
+            result:
+                result
+            error failure:
+                return 2
+    if outcome.spent != 6 or outcome.attempts != 4 or outcome.accepted != 2:
+        3
+    elif counts[0] != 0 or rewards[0] != 0.0 or choices[0] != 0 or choices[2] != -1:
+        4
+    else:
+        0 if output[1] == 3 and lengths[2] == 0 else 5

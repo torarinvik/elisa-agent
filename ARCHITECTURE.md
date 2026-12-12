@@ -272,6 +272,36 @@ caller can register the same library and type identifiers directly without
 Python entry points. The full planner and expert certification still require
 the existing runtime.
 
+### Minimum-cost native composition
+
+`Session.plan(input_type, output_type, budget=...)` returns the lowest-cost
+nonempty chain of exact unary matches or `None`. It never opens libraries.
+`Session.run(..., minimum_cost=True)` plans once per batch, checks the full
+chain's affordability before starting each observation, and charges every
+invoked hop, including an abstention. `Result.choices` records the last
+expert attempted on each observation or −1 when no call was made.
+`attempts` counts invocations and `accepted` counts final answers. Only the
+final expert receives the previous accepted answer. An intermediate
+abstention or a product of reliability-adjusted scores below the threshold
+stops that observation. Multi-hop routes require missing feedback (−1)
+because an endpoint reward does not identify which expert earned it.
+
+`Routes::minimum` and `Native::execute` expose planning and execution in
+Elisa. The [planner](src/nca/native/routes.elisa.inc) uses quadratic time
+and linear auxiliary space in registrations. Equal costs prefer the first
+registration when comparing chains backwards. `intermediate_capacity`
+defaults to the output capacity. One scratch span suffices for two calls,
+two spans for longer paths. These spans are shared across the batch.
+The default direct selector remains feedback-sensitive. General polymorphic,
+multi-input and higher-order plans still use the existing planner.
+
+[§20.25](theory/foundations/20-higher-order-experts-and-budgeted-requests.md#2025-minimum-price-chains-and-partial-execution)
+gives a lower-bound certificate. Lean proves its sufficiency and exact
+prefix charging. Establishing that the compiled search constructs the
+certificate remains a refinement obligation. Tests compare all 729 graphs
+on three distinct types with each non-loop edge absent or priced 1 or 2
+against walk enumeration, and exercise longer paths and overflow separately.
+
 ### Measuring episode CPU time
 
 Run `python benchmarks/episode_cpu.py module:factory` with the compiler and
@@ -578,6 +608,7 @@ correctness of interactions between mechanisms.
 | [20.7](theory/foundations/20-higher-order-experts-and-budgeted-requests.md) | `Prog.runB_le` | `Continuation` |
 | [20.23](theory/foundations/20-higher-order-experts-and-budgeted-requests.md) | `fuelWalk_finished`, `fuelWalk_completes` | `Continuation` |
 | [20.24](theory/foundations/20-higher-order-experts-and-budgeted-requests.md) | `Episode.episode_bounds`, `Episode.exact_charge` | `Execution/Episode` |
+| [20.25](theory/foundations/20-higher-order-experts-and-budgeted-requests.md) | `Episode.Chain.typed`, `Episode.Certificate.optimal`, `Episode.prefix_spending` | `Execution/Episode` |
 | [20.8](theory/foundations/20-higher-order-experts-and-budgeted-requests.md) | `choice_cost_le` | `Slots` |
 | [20.9](theory/foundations/20-higher-order-experts-and-budgeted-requests.md) | `PTyped.erase`, `WellTyped.positional` | `Relevance` |
 | [20.10](theory/foundations/20-higher-order-experts-and-budgeted-requests.md) | `PPlan.uses_apply`, `PPlan.given_not_relevant`, `PTyped.uses_lt` | `Relevance` |
