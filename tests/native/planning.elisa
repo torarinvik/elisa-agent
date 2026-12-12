@@ -56,7 +56,7 @@ def forward_search() -> i32 can[Memory.Allocate, Abort.Panic]:
     limits: mutable i64[4] = []
     inputs: mutable i64[4] = []
     prices: mutable f64[4] = []
-    catch Specialize::forward(3, goals[0:3], identifiers[0:3], arities[0:4], program[0:6], ends[0:2], available[0:1], charges[0:2], pool[0:32], records[0:32], origins[0:4], outputs[0:4], limits[0:4], inputs[0:4], prices[0:4]):
+    catch Specialize::forward(3, goals[0:3], identifiers[0:3], arities[0:4], program[0:6], ends[0:2], available[0:1], charges[0:2], pool[0:32], records[0:32], origins[0:4], outputs[0:4], limits[0:4], inputs[0:4], prices[0:4], 2):
         used:
             0 if used.vertices == 5 and used.rules == 3 and identifiers[0] == 2 and identifiers[1] == 4 and identifiers[2] == 2 and outputs[0] == 2 and inputs[0] == 1 else 85
         error failure:

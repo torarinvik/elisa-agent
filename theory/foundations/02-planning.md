@@ -551,6 +551,14 @@ and its output enters the next layer. This argument applies to every
 finite ground library under the stated inclusion assumption. It does
 not establish any tie order.
 
+The same conclusion holds when map candidates exist but no candidate
+source sequence belongs to any Pₙ strictly below the fuel limit. In a
+putative map derivation of depth n + 1, apply the induction hypothesis
+to its source in the original scope. This gives a sequence in Pₙ,
+contradicting the assumption. No hypothesis about the body scope is
+needed. In particular, a sequence first produced at the final layer
+can answer a query but cannot supply a map within the bound.
+
 For binding order, rank distinct outputs by the first applicable
 instance, ordering instances of one declaration by the previous layer's
 input ranks as in §2.17. The order can keep changing after the set of

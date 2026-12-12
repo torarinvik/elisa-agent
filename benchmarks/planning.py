@@ -478,6 +478,16 @@ def forward_catalog() -> Callable[[], int]:
     return _catalog(modules, available, goals, (4, 8), installed=True)
 
 
+def late_sources() -> Callable[[], int]:
+    """Expose sequence values exactly at the catalog's maximum depth."""
+    modules: list[Module] = [
+        Declaration(Manifest("project", "1", Contract(("wrap[?x]",), "?x"))),
+    ]
+    targets = tuple(f"seq[t{i}]" for i in range(32))
+    available = tuple("wrap[" * 3 + t + "]" * 3 for t in targets)
+    return _catalog(modules, available, targets + ("seq[missing]",), (3, 4), installed=True)
+
+
 def _cyclic_catalog(installed: bool) -> Callable[[], int]:
     goals = tuple(f"t{i}" for i in range(32))
     return _catalog(library(), ("t0",), goals, (12,), installed=installed)

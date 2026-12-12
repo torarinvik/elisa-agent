@@ -126,3 +126,45 @@ def test_output_determined_positions_survive_pattern_closure() -> None:
     assert _shallow(ProducerIndex(modules), 2, available, "goal", 3) == expected
     assert graph.shallow("wrap[a]", fuel=3) == wrapped
     assert graph.stable("goal", fuel=3) == (2, 3, expected)
+
+
+@pytest.mark.parametrize("layers", [1, 2, 4])
+def test_source_only_needs_map_scope_below_requested_depth(layers: int) -> None:
+    modules: list[Module] = [
+        Declaration(Manifest("unwrap", "1", Contract(("box[?x]",), "?x"))),
+        Declaration(Manifest("convert", "1", Contract(("a",), "b"))),
+    ]
+    root = ("box[" * layers + "seq[a]" + "]" * layers,)
+    depth = layers + 1
+    goals = ("seq[a]", "seq[b]")
+    index = ProducerIndex(modules)
+    required = frozenset({0})
+    planner = GroundPlanner(modules, root, goals=goals, specialization_fuel=depth, required=required)
+    assert planner.shallow(goals[0], fuel=depth) is not None
+    assert planner.shallow(goals[1], fuel=depth) is None
+    for goal in goals:
+        for fuel in range(1, depth + 1):
+            route = _shallow(index, index.size, root, goal, fuel, required)
+            assert planner.shallow(goal, fuel=fuel) == route
+            assert planner.solve([3], fuel=fuel).result(0, goal) == _reference_min(
+                modules, root, goal, 3, fuel, required=required)
+            assert planner.frontiers([3], goal, {}, fuel=fuel).result(0) == _reference_pareto(
+                modules, root, goal, 3, {}, fuel, required=required)
+    # One more layer allows a map. Never report a native miss here.
+    with pytest.raises(UnsupportedContract, match="map source"):
+        GroundPlanner(modules, root, goals=goals, specialization_fuel=depth + 1)
+    assert _shallow(index, index.size, root, goals[1], depth + 1, required) is not None
+
+
+def test_query_and_unreachable_sequence_output_do_not_create_sources() -> None:
+    modules: list[Module] = [
+        Declaration(Manifest("unwrap", "1", Contract(("box[?x]",), "?x"))),
+        Declaration(Manifest("missing", "1", Contract(("absent",), "seq[a]"))),
+        Declaration(Manifest("consume", "1", Contract(("seq[?x]",), "goal"))),
+    ]
+    planner = GroundPlanner(modules, ("box[a]",), goals=("a", "seq[a]", "goal"), specialization_fuel=8)
+    assert planner.stable("a", fuel=8) == (1, 2, Apply(modules[0], (Given("box[a]"),), binding=(("x", "a"),)))
+    assert planner.shallow("seq[a]", fuel=8) is None
+    assert planner.shallow("goal", fuel=8) is None
+    with pytest.raises(UnsupportedContract, match="map source"):
+        GroundPlanner(modules, ("absent",), goals=("goal",), specialization_fuel=8)

@@ -554,7 +554,7 @@ stabilization bound in §2.17. Tests check concrete winner order.
 
 [Specialize::forward](src/nca/native/specialize.elisa.inc) handles a
 mixture of free inputs and generic outputs in one scope without
-sequences or slots when every variable occurs in an input. The program
+slots when every variable occurs in an input. The program
 numbers variables in first input occurrence order even though each
 record begins with its output. Each layer matches the preceding pool,
 substitutes complete bindings into outputs and retains the resulting
@@ -572,9 +572,15 @@ the retention implication in §2.18 for ground derivations. Tests compare
 the concrete enumeration, tie order, input positions and prices with
 recursive search.
 
-Other free-variable cases use reference search. When
-sequences occur, a generic sequence output or a bare variable output can
-introduce additional map sources. This combination also uses pattern search.
+When polymorphic producers can introduce additional map sources,
+forward expansion checks the supplied sequence constructor identifier
+(`source_head`) against the root of each new term before the final
+layer. Nested occurrences and goals appended after expansion cannot
+trigger the check. An earlier source raises `PlanningError.RequiresScope`.
+The direct planner reports `UnsupportedContract` and the convenience
+APIs warn before using pattern search. This also applies to unsupported
+free-variable cases. [Derivable.forwardWithoutSources](lean/NCA/Planning/MinCost.lean)
+proves the retention argument for the bounded source check in §2.18.
 
 [Specialize::expand](src/nca/native/specialize.elisa.inc) takes prefix terms.
 A nonnegative token indexes a constructor and its arity. Negative tokens
@@ -1015,6 +1021,10 @@ alternates depths two and three for 68 packed queries with competing
 producers. Use `planning:forward_catalog` with the same flags and
 `--batches 8` for mixed input and output patterns at depths four and
 eight. Both installed workloads met the allowance.
+`planning:late_sources --kernel planning --entry ordered_witnesses --batches 256`
+alternates depths three and four on a catalog that first exposes
+sequence values at depth four. This sustained packed control passed.
+An eight-batch sample exceeded the allowance.
 `planning:competing --kernel planning --entry ordered_solve --entry extract` alternates
 depths on a prepared graph and inspects each winning Python tree.
 This path currently exceeds the allowance.

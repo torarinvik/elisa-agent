@@ -34,28 +34,33 @@ def _contains_sequence(term: Term) -> bool:
                                      or any(map(_contains_sequence, term.args)))
 
 
+class UnsupportedContract(ValueError):
+    """The declarations need capabilities outside the native planner's current scope."""
+
+
+def _check_sources(contracts: Sequence[Contract], available: Sequence[TypeId],
+                   goals: Sequence[TypeId]) -> bool:
+    """Can output-directed expansion miss a polymorphic map source?"""
+    return (any(c.polymorphic and (isinstance(parse_type(c.output), Var)
+                                   or elem_type(c.output) is not None) for c in contracts)
+            and any(_contains_sequence(parse_type(t))
+                    for t in (*available, *goals, *(t for c in contracts for t in _types(c)))))
+
+
 def supported_instances(modules: Sequence[Module], available: Sequence[TypeId],
                         goals: Sequence[TypeId]) -> bool:
-    """Check whether native enumeration preserves the reference binding order."""
+    """Check installation prerequisites. Forward closure checks reachable map sources."""
     contracts = [m.manifest.contract for m in modules]
-    if any(c.free for c in contracts):
-        if any(c.slots for c in contracts) or not all(
-                canonical_type(t) == t for t in (*available, *goals)):
-            return False
-        if any(c.polymorphic for c in contracts):
-            # Forward closure needs every output variable supplied by
-            # an argument. Sequence mapping introduces additional scopes.
-            return (not any(_contains_sequence(parse_type(t))
-                            for t in (*available, *goals, *(t for c in contracts for t in _types(c))))
-                    and all(c.variables <= frozenset().union(
-                        *(type_variables(parse_type(t)) for t in c.inputs)) for c in contracts))
-        return (not any(elem_type(c.output) is not None for c in contracts)
-                and all(elem_type(t) is None for t in available))
-    if not any(c.polymorphic and (isinstance(parse_type(c.output), Var)
-                                  or elem_type(c.output) is not None) for c in contracts):
+    if not any(c.free for c in contracts) and not _check_sources(contracts, available, goals):
         return True
-    return not any(_contains_sequence(parse_type(t))
-                   for t in (*available, *goals, *(t for c in contracts for t in _types(c))))
+    if any(c.slots for c in contracts) or not all(
+            canonical_type(t) == t for t in (*available, *goals)):
+        return False
+    if any(c.polymorphic for c in contracts):
+        return all(c.variables <= frozenset().union(
+            *(type_variables(parse_type(t)) for t in c.inputs)) for c in contracts)
+    return (not any(elem_type(c.output) is not None for c in contracts)
+            and all(elem_type(t) is None for t in available))
 
 
 class _Program:
@@ -155,13 +160,14 @@ def specialize(kernel: ModuleType, modules: Sequence[Module],
         raise ValueError("specialization requires goals, nonnegative fuel and a valid budget")
     program = _Program()
     seeds = array("q")
-    join = any(m.manifest.contract.free for m in modules)
-    forward = join and any(m.manifest.contract.polymorphic for m in modules)
+    contracts = [m.manifest.contract for m in modules]
+    join = any(c.free for c in contracts) or _check_sources(contracts, available, goals)
+    forward = join and any(c.polymorphic for c in contracts)
     targets = dict.fromkeys(available if join else goals)
     for module in modules:
         contract = module.manifest.contract
         program.register(_types(contract), forward=forward)
-        if not contract.polymorphic and elem_type(contract.output) is not None:
+        if not join and not contract.polymorphic and elem_type(contract.output) is not None:
             targets[contract.output] = None
     # Mapping a sequence introduces its element as the body goal. Ground
     # sequence producers above supply the possible source goals.
@@ -192,12 +198,16 @@ def specialize(kernel: ModuleType, modules: Sequence[Module],
                 inputs = array("q", [0]) * capacity
                 columns = (arities, program.tokens, program.ends, seeds, charges,
                            pool, records, origins, outputs, limits, inputs, prices)
-                used = (kernel.forward(fuel, queries, identifiers, *columns)
+                used = (kernel.forward(fuel, queries, identifiers, *columns,
+                                       program.constructors.get(("seq", 1), -1))
                         if forward else kernel.install(*columns))
             else:
                 used = kernel.specialize(arities, program.tokens, program.ends, seeds, fuel,
                                          pool, records)
         except kernel.PlanningError as error:
+            if error.code == 5:
+                raise UnsupportedContract("reachable map source needs scopes beyond output-determined "
+                                          "specialization") from error
             if error.code != 4:
                 raise
             if capacity >= maximum:

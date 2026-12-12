@@ -18,6 +18,7 @@ from nca.planner.specialize import (
     DEFAULT_SPECIALIZATION_BYTES,
     Instance,
     JoinedGraph,
+    UnsupportedContract as UnsupportedContract,
     specialize,
     supported_instances,
 )
@@ -49,10 +50,6 @@ def supported(modules: Sequence[Module], expected: bool, available: Sequence[Typ
             return False
     return (not any(m.manifest.contract.variables for m in modules)
             or supported_instances(modules, available, goals))
-
-
-class UnsupportedContract(ValueError):
-    """The declaration set is outside the native planner's supported fragment."""
 
 
 class GroundPlanner:

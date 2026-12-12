@@ -6,6 +6,7 @@ error PlanningError:
     InvalidWorkspace
     InvalidCost
     ResourceLimit
+    RequiresScope
 
 module Planning:
     public:

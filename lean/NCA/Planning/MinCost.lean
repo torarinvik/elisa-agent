@@ -372,6 +372,27 @@ theorem Derivable.finiteJoin {lib kept : List (Contract Ty)}
 omit [DecidableEq Ty] in
 /-- An input-driven enumerator may use just the preceding layer. If it
 keeps every enabled instance through the depth bound, the retained
+library preserves derivations when no source is reachable early enough. -/
+theorem Derivable.forwardWithoutSources {lib kept : List (Contract Ty)}
+    {avail : List Ty} {n fuel : Nat} {t : Ty} (pool : Nat → Ty → Prop)
+    (noSource : ∀ d, d < fuel → ∀ a ∈ elemCandidates lib avail, ¬ pool d (seq a))
+    (givenIn : ∀ d x, x ∈ avail → pool (d + 1) x)
+    (extend : ∀ d, d < fuel → ∀ c ∈ lib, (∀ x ∈ c.inputs, pool d x) →
+      pool (d + 1) c.output ∧ c ∈ kept)
+    (h : Derivable lib avail n t) (bound : n ≤ fuel) :
+    pool n t ∧ Derivable kept avail n t := by
+  induction h with
+  | given ht => exact ⟨givenIn _ _ ht, .given ht⟩
+  | @apply avail d c hc _ ih =>
+    have inputs := fun x hx => ih x hx noSource givenIn (Nat.le_of_succ_le bound)
+    obtain ⟨out, member⟩ := extend d bound c hc fun x hx => (inputs x hx).1
+    exact ⟨out, .apply member fun x hx => (inputs x hx).2⟩
+  | @map avail d a e ha _ _ _ source =>
+    exact (noSource d bound a ha (source noSource givenIn (Nat.le_of_succ_le bound)).1).elim
+
+omit [DecidableEq Ty] in
+/-- An input-driven enumerator may use just the preceding layer. If it
+keeps every enabled instance through the depth bound, the retained
 library preserves every derivation in that scope within the bound. -/
 theorem Derivable.forwardJoin {lib kept : List (Contract Ty)}
     {avail : List Ty} {n fuel : Nat} {t : Ty} (pool : Nat → Ty → Prop)
@@ -381,13 +402,7 @@ theorem Derivable.forwardJoin {lib kept : List (Contract Ty)}
       pool (d + 1) c.output ∧ c ∈ kept)
     (h : Derivable lib avail n t) (bound : n ≤ fuel) :
     pool n t ∧ Derivable kept avail n t := by
-  induction h with
-  | given ht => exact ⟨givenIn _ _ ht, .given ht⟩
-  | @apply avail d c hc _ ih =>
-    have inputs := fun x hx => ih x hx noMaps givenIn (Nat.le_of_succ_le bound)
-    obtain ⟨out, member⟩ := extend d bound c hc fun x hx => (inputs x hx).1
-    exact ⟨out, .apply member fun x hx => (inputs x hx).2⟩
-  | map ha _ _ _ _ => simp [noMaps] at ha
+  exact h.forwardWithoutSources pool (by simp [noMaps]) givenIn extend bound
 
 /-- Every producer ranking determined by the preceding reachable set
 stabilizes after at most one additional layer beyond the vertex bound. -/
