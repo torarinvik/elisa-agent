@@ -110,3 +110,41 @@ def test_sampled_consolidation_trains_only_on_drawn_cases(libraries: dict[str, P
     assert replay.current(route) == admitted.candidate
     # What was known of the replaced version's answers is forgotten.
     assert replay.known(drawn[0]) is None
+
+
+def test_selection_takes_the_first_library_that_reproduces_the_route(libraries: dict[str, Path], tmp_path: Path) -> None:
+    replay, route = routed(libraries, 40)
+    hesitant = replay.library(libraries["hesitant"])
+    twins = [replay.library(Path(shutil.copy(libraries["expert"], tmp_path / f"twin-{index}.so"))) for index in range(2)]
+    # The inverting library reproduces nothing the echoing version answers, so it is passed over.
+    assert replay.consolidate_selected(route, [hesitant], range(40)) is None
+    assert replay.current(route) == 0
+    taken = replay.consolidate_selected(route, [hesitant, twins[1], twins[0]], range(0, 40, 3))
+    assert taken is not None and taken.accepted and taken.candidate == twins[1] and taken.retired == (0,)
+    assert taken.examples == 14 and taken.verdict.cases == 40 and replay.current(route) == twins[1]
+    # A selection agrees with the two-step consolidation whose fitter makes the same choice.
+    other, second = routed(libraries, 40)
+    same = other.consolidate(second, lambda recorded: Path(tmp_path / "twin-1.so"), range(0, 40, 3))
+    assert (same.accepted, same.verdict.cases, same.examples) == (taken.accepted, taken.verdict.cases, taken.examples)
+    for unknown in ([99], []):
+        with pytest.raises(RuntimeError):
+            replay.consolidate_selected(route, unknown, range(40))
+
+
+def test_selection_respects_abstentions_and_the_gate(libraries: dict[str, Path], tmp_path: Path) -> None:
+    replay = NativeReplay(capacity=3, max_cases=8, confidence=0.5)
+    hesitant = replay.library(libraries["hesitant"])
+    route = replay.route(hesitant)
+    # The current version abstains on the second case, which its baseline got right.
+    for input, label in ((b"\x01\xff", b"\xfe"), (b"\x02\x10", b"\xfd"), (b"\x03\xff", b"\xfc")):
+        replay.retain(route, input, label, passed=True)
+    expert = replay.library(libraries["expert"])
+    twin = replay.library(Path(shutil.copy(libraries["hesitant"], tmp_path / "hesitant-twin.so")))
+    taken = replay.consolidate_selected(route, [expert, twin], [0, 1, 2])
+    # The twin abstains where the version did, so it loses the case the baseline got right.
+    assert taken is not None and taken.candidate == twin
+    recorded = replay._recorded
+    assert recorded is not None and bytes(recorded.answers[:2]) == b"\xfe\xfc" and list(recorded.ends) == [1, 1, 2]
+    assert not taken.accepted and replay.current(route) == hesitant
+    lenient = replay.consolidate_selected(route, [expert, twin], [0, 1, 2], max_losses=1)
+    assert lenient is not None and lenient.accepted and replay.current(route) == twin

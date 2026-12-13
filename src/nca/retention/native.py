@@ -89,6 +89,7 @@ class NativeReplay:
         if module is None or not hasattr(module, "replay"):
             raise RuntimeError("native replay requires a compiled episodes extension with replay")
         self._replay, self._record = module.replay, getattr(module, "record_answers", None)
+        self._select = getattr(module, "consolidate_selected", None)
         self.capacity, self.max_cases, self.confidence = capacity, max_cases, confidence
         self._paths, self._library_ends = bytearray(), array("q")
         self._recorded: Recorded | None = None
@@ -198,15 +199,19 @@ class NativeReplay:
         current versions before the next proposal is replayed. A proposal changes what is known, and what is
         installed, only if its whole replay succeeds; a failure leaves the proposals before it in place.
         """
+        batch = self._replay(self._paths, self._library_ends, self._routes, candidates, self._owners, self._retained,
+                             self._settings(max_losses, install), self._known, self._outcomes, tallies, verdicts)
+        return batch["cases"]
+
+    def _settings(self, max_losses: int, install: bool) -> dict[str, int | float | bool]:
+        """How a replay is asked and gated, as the kernel reads it."""
         replaying = self._replaying.get((max_losses, install))
         if replaying is None:
             if type(max_losses) is not int or max_losses < 0:
                 raise ValueError("replay budgets must be nonnegative integers")
             replaying = self._replaying[max_losses, install] = dict(
                 capacity=self.capacity, confidence=self.confidence, max_losses=max_losses, install=bool(install))
-        batch = self._replay(self._paths, self._library_ends, self._routes, candidates, self._owners, self._retained,
-                             replaying, self._known, self._outcomes, tallies, verdicts)
-        return batch["cases"]
+        return replaying
 
     def record(self, cases: Sequence[int], *, room: int | None = None, route: int | None = None,
                into: Recorded | None = None) -> Recorded:
@@ -272,6 +277,34 @@ class NativeReplay:
         # A library still serves if any route names it as its version or its judge.
         retired = (replaced,) if verdict.accepted and replaced not in self._routes else ()
         return NativeConsolidation(verdict, candidate, len(chosen), retired)
+
+    def consolidate_selected(self, route: int, options: Sequence[int], cases: Sequence[int], *,
+                             max_losses: int = 0) -> NativeConsolidation | None:
+        """Consolidate a route by selection, in one Elisa call (§43.10).
+
+        The current version's answers on ``cases`` are recorded, the first of the registered libraries
+        ``options`` that reproduces every one of them, abstentions included, becomes the candidate, and it is
+        installed only if the replay gate admits it. ``None`` where no option reproduces the recording.
+        """
+        if self._select is None:
+            raise RuntimeError("selection requires a compiled episodes extension with consolidate_selected")
+        chosen = cases if isinstance(cases, array) and cases.typecode == "q" else array("q", cases)
+        offered = options if isinstance(options, array) and options.typecode == "q" else array("q", options)
+        width, room, into = len(self), self.capacity * len(chosen), self._recorded
+        if into is None or len(into.answers) != room or len(into.ends) != len(chosen):
+            into = Recorded(chosen, bytearray(room), array("q", bytes(8 * len(chosen))), 0)
+        self._recorded = into
+        if len(self._tallies) != _TALLY_COLUMNS * width:
+            self._tallies = array("q", bytes(8 * _TALLY_COLUMNS * width))
+        verdict, replaced = self._verdict, self._routes[2 * route] if 0 <= route < width else -1
+        candidate = self._select(self._paths, self._library_ends, self._routes, self._owners, self._retained,
+                                 self._settings(max_losses, True), self._known, self._outcomes, self._tallies,
+                                 verdict, route, offered, chosen, into.answers, into.ends)
+        if candidate < 0:
+            return None
+        accepted = verdict[0] == 1
+        retired = (replaced,) if accepted and replaced not in self._routes else ()
+        return NativeConsolidation(ReplayVerdict(accepted, verdict[1], verdict[2]), candidate, len(chosen), retired)
 
     def tally(self, route: int) -> tuple[int, int, int, int]:
         """A route's losses and wins against its retained baseline, then against its current version, in the last

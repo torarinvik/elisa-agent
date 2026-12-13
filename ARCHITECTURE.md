@@ -544,6 +544,16 @@ the limit: each crossing costs about 0.6 µs outside Elisa and the fitter's
 call and the results about 2 µs more. A fitter that is itself native, called
 from Elisa between recording and gating, is what would remove them.
 
+`NativeReplay.consolidate_selected` is that for fitting by selection: one
+Elisa call (`consolidate_selected`) records the current version's answers,
+takes the first of the offered registered libraries that reproduces every
+one of them, abstentions included, and replays it as the route's proposal,
+installed if admitted. `learning.consolidation:selecting`, which offers a
+library that reproduces nothing and then a twin, over 16,384 cases, reports
+0.54–0.76% outside Elisa at 0.46–0.52 ms a consolidation. A fitter that
+makes a new expert from the recording still runs in Python between the two
+calls of `consolidate`.
+
 `retention.native.NativeSampledGate` decides proposals over the same cases by
 sampled admission (§43.7) in Elisa (`sample`,
 `src/nca/native/retention/sampling.elisa.inc`). Each route's pool holds its

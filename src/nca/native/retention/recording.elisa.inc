@@ -25,6 +25,40 @@ extend Native:
         def recorded(recording: Recording, length: i64) -> Recording:
             Recording{cases: recording.cases + 1, answered: recording.answered + (1 if length > 0 else 0), bytes: recording.bytes + length}
 
+        # Whether a library answers each recorded case as it was recorded, abstaining where the
+        # recording has no answer: 1 if so, 0 if not, -1 where an answer breaks its contract.
+        def reproduces(expert: Loaded, retained: RetainedCases, cases: view[i64], answers: view[u8], answer_ends: view[i64], scratch: mutable view[u8], confidence: f64) -> i64 can[Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            for position in 0..<cases.len |scratch, verdict: mutable i64 = 1| -> verdict:
+                verdict <-
+                    length: i64 = answer_length(expert, packed_piece(retained.inputs, retained.input_ends, cases[position].usize()), scratch, confidence)
+                    recorded: view[u8] = answers[(answer_ends[position - 1].usize() if position > 0 else 0):answer_ends[position].usize()]
+                    if length < 0:
+                        -1
+                    elif length.usize() == recorded.len and same_bytes(scratch[0:recorded.len], recorded):
+                        1
+                    else:
+                        0
+                break if verdict != 1
+
+        # The first of `options` that reproduces the recording, or -1 where none does.
+        def first_reproducing(paths: view[u8], library_ends: view[i64], options: view[i64], retained: RetainedCases, cases: view[i64], answers: view[u8], answer_ends: view[i64], capacity: i64, confidence: f64) -> i64 error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            chosen, failure =
+                names: darray[cstr] = try library_names(paths, library_ends)
+                for option in options |scratch: mutable darray[u8] = [0 for _ in 0..<capacity], chosen: mutable i64 = -1, failure: mutable Failure = Failure.None| -> (chosen, failure):
+                    if (load(names[option]) can Global{Read,Write}) is expert:
+                        verdict: i64 = reproduces(expert, retained, cases, answers, answer_ends, scratch[0:scratch.count], confidence)
+                        chosen, failure <- (option if verdict == 1 else chosen, Failure.InvalidResponse if verdict < 0 else Failure.None)
+                    else:
+                        failure <- Failure.Unavailable
+                    break if chosen >= 0 or failure != Failure.None
+            closed: bool = settled() can Global{Read,Write}
+            raise EpisodeError.Unavailable if failure == Failure.Unavailable
+            raise EpisodeError.InvalidResponse if failure == Failure.InvalidResponse
+            if closed:
+                chosen
+            else:
+                raise EpisodeError.ReleaseFailed
+
     public:
         # Ask each of `cases` of its route's current version and pack the answers into `answers`,
         # `answer_ends[position]` the end of the answer to `cases[position]`. `answers` must keep
@@ -59,3 +93,21 @@ extend Native:
                 recording
             else:
                 raise EpisodeError.ReleaseFailed
+
+        # Consolidate a route by selection: record what its current version answers on `cases`, take
+        # the first of `options` that reproduces every recorded answer, and replay it as a proposal
+        # for the route, installed where `replaying` asks and the gate admits it. Returns the library
+        # taken, or -1 where no option reproduces the recording and nothing is replayed; `verdict`
+        # receives the proposal's acceptance, cases and calls.
+        def consolidate_selected(paths: view[u8], library_ends: view[i64], routes: mutable view[i64], owners: view[i64], retained: RetainedCases, replaying: Replaying, known: mutable view[u8], outcomes: mutable view[u8], tallies: mutable view[i64], verdict: mutable view[i64], route: i64, options: view[i64], cases: view[i64], answers: mutable view[u8], answer_ends: mutable view[i64]) -> i64 error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            raise EpisodeError.InvalidContract if route < 0 or route.usize() >= routes.len / ReplayColumns or verdict.len != ReplayVerdictColumns or options.len == 0
+            raise EpisodeError.InvalidContract if any option in options where not is_library(option, library_ends.len)
+            _ = try record_answers(paths, library_ends, routes, owners, retained, cases, route, replaying.capacity, replaying.confidence, answers, answer_ends) can Global{Read,Write}
+            chosen: i64 = try first_reproducing(paths, library_ends, options, retained, cases, answers, answer_ends, replaying.capacity, replaying.confidence) can Global{Read,Write}
+            if chosen < 0:
+                for column in 0..<verdict.len |verdict|:
+                    verdict[column] <- 0
+            else:
+                candidates: darray[i64] = [chosen if index == route.usize() else -1 for index in 0..<routes.len / ReplayColumns]
+                _ = try replay(paths, library_ends, routes, candidates[0:candidates.count], owners, retained, replaying, known, outcomes, tallies, verdict) can Global{Read,Write}
+            chosen
