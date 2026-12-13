@@ -58,3 +58,28 @@ def test_the_kernel_refuses_shapes_that_do_not_fit() -> None:
         assert failure.value.code == 1
     with pytest.raises(ValueError, match="rectangular"):
         least_squares([(1.0, 2.0), (1.0,)], [(1.0,), (2.0,)])
+
+
+def test_affine_maps_refuse_shapes_that_do_not_fit() -> None:
+    episodes = native.load("episodes")
+
+    def fit(count: int, width: int, inputs: int, outputs: int, weights: int, design: int, work: int) -> int:
+        return episodes.fit_affine(array("d", [1.0] * inputs), array("d", [1.0] * outputs), count, width, 0.0,
+                                   array("d", bytes(8 * weights)), array("d", bytes(8 * design)),
+                                   array("d", bytes(8 * work)))
+
+    assert fit(2, 1, 2, 2, 2, 4, 8) == 1
+    for shape in ((0, 1, 0, 0, 0, 0, 4), (2, -1, 2, 2, 2, 4, 8), (2, 1, 3, 2, 2, 4, 8), (2, 1, 2, 3, 2, 4, 8),
+                  (2, 1, 2, 2, 3, 4, 8), (2, 1, 2, 2, 2, 5, 8), (2, 1, 2, 2, 2, 4, 7)):
+        with pytest.raises(episodes.EpisodeError) as failure:
+            fit(*shape)
+        assert failure.value.code == 1
+    for weights, count, width, inputs, outputs in ((3, 1, 1, 1, 1), (2, 1, 1, 2, 1), (2, 1, 1, 1, 2), (2, -1, 1, 1, 1)):
+        with pytest.raises(episodes.EpisodeError) as failure:
+            episodes.apply_affine(array("d", [1.0] * weights), count, width, array("d", [1.0] * inputs),
+                                  array("d", bytes(8 * outputs)))
+        assert failure.value.code == 1
+    # A map of nought inputs gives every vector its offsets.
+    offsets = array("d", bytes(8 * 4))
+    episodes.apply_affine(array("d", [0.5, -0.5]), 2, 0, array("d"), offsets)
+    assert list(offsets) == [0.5, -0.5, 0.5, -0.5]

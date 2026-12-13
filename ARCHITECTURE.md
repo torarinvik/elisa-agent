@@ -1566,14 +1566,17 @@ writes, and `Trust.weights` is made from it when first read after a fit. Five
 used 0.18–0.20% at 0.60 ms a batch. Both met the growth allowance. The asker
 still packs each name in Python as it keeps it.
 
-`learning.acquisition:vector_fit --kernel episodes --entry least_squares`
+`learning.acquisition:vector_fit --kernel episodes --entry fit_affine`
 acquires a vector interface (§36.19) from 256 examples of eight inputs and
-four outputs, as `fit_vector_affine` is called with tuples: 0.40 ms a batch,
-70.66–70.78% CPU outside Elisa. The native solve takes about 0.12 ms. Python
-validates every number of the examples, packs them and builds the adapter,
-whose identity digest serializes its weights. Acquisition meets the allowance
-only when examples arrive packed and adapters, manifests and digests are
-built natively.
+four outputs, as `fit_vector_affine` is called with tuples: 0.34 ms a batch,
+65.27–65.74% CPU outside Elisa, nearly all of it checking each of the 3,072
+numbers in Python. `learning.acquisition:packed_fit` fits the same examples
+packed through an `AffineFitting` reused from fit to fit, as a loop proposing
+candidates does: 0.12 ms a batch, 0.51–0.60%. An adapter's manifest, whose
+name digests its weights, is made when first read, so a candidate that is
+never installed is never digested. `learning.acquisition:applying --entry
+apply_affine` maps 4,096 packed vectors a crossing with a fitted interface:
+0.071 ms a batch, 0.39–0.44%. Neither the fit nor the map uses NumPy.
 `planning:nested_batch --kernel planning --entry coverage_batch --batches 16`
 checks the same 256 queries grouped by 16, including result comparison.
 For a sustained check use `--samples 3 --batches 1024 --max-growth-bytes 8388608`.
@@ -2456,7 +2459,8 @@ strict floating-point compilation for conservative numeric bounds.
 | `causal.elisa` | `evidence.causes.CausalBatch`: finite observational, interventional and counterfactual inference |
 | `planning.elisa` | `optimize.plan_min`, `planner.ground`: depth-bounded minimum costs and decisions |
 | `assignment.elisa` | `planner.terms`: stable position-assignment ordering for bounded cached tables |
-| `episodes.elisa` (`least_squares`) | `learning.numeric.least_squares`, used by `learning.vector` and `learning.projections`: least squares of least norm by Elisa Learn's Jacobi decomposition, with NumPy's `lstsq` cutoff; `tests/native/test_native_least_squares.py` checks ranks and solutions against `lstsq` |
+| `episodes.elisa` (`least_squares`) | `learning.numeric.least_squares`, used by `learning.projections`: least squares of least norm by Elisa Learn's Jacobi decomposition, with NumPy's `lstsq` cutoff; `tests/native/test_native_least_squares.py` checks ranks and solutions against `lstsq` |
+| `learning/affine.elisa.inc` (`fit_affine`, `apply_affine`) | `learning.vector`: affine maps fitted to packed examples by the same decomposition with a column of ones, and applied a batch of vectors at a time with Elisa Learn's `Linear::multiply`; numbers that are not finite are refused in Elisa |
 
 The page journal requires the system SQLite library at build time. A host
 provisions a version 4 store, then submits one or more frames through

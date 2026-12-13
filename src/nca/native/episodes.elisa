@@ -4,7 +4,7 @@ include "./choosing/routing.elisa.inc"
 include "./retention/replay.elisa.inc"
 include "./retention/sampling.elisa.inc"
 include "./asking/trust.elisa.inc"
-include "estimation/least_squares.elisa"
+include "./learning/affine.elisa.inc"
 
 def run(state: mutable view[i64], carry: mutable view[u8], minimum_cost: bool, intermediate_capacity: i64, experts: darray[Expert], confirmed: mutable view[i64], paid: mutable view[f64], episode: Episode, observations: darray[darray[u8]], payload: view[u8], ends: view[i64], feedback: view[f64], output: mutable view[u8], lengths: mutable view[i64], choices: mutable view[i64]) -> Outcome error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
     Native::advance(state, carry, minimum_cost, intermediate_capacity, experts, confirmed, paid, episode, observations, payload, ends, feedback, output, lengths, choices) can Global{Read,Write}
@@ -116,10 +116,21 @@ def least_squares(design: view[f64], targets: view[f64], columns: i64, cutoff: f
     raise EpisodeError.ResourceLimit if rank < 0
     rank
 
+# Fits an affine map to packed examples and applies one to packed vectors (AffineMaps).
+def fit_affine(inputs: view[f64], outputs: view[f64], count: i64, width: i64, cutoff: f64, weights: mutable view[f64], design: mutable view[f64], work: mutable view[f64]) -> i64 error[EpisodeError] can[Abort.Panic]:
+    raise EpisodeError.InvalidContract if count < 1 or width < 0
+    AffineMaps::fit(inputs, outputs, count.usize(), width.usize(), cutoff, weights, design, work)
+
+def apply_affine(weights: view[f64], count: i64, width: i64, inputs: view[f64], outputs: mutable view[f64]) -> void error[EpisodeError] can[Abort.Panic]:
+    raise EpisodeError.InvalidContract if count < 0 or width < 0
+    try AffineMaps::apply(weights, count.usize(), width.usize(), inputs, outputs)
+
 export pymodule episodes:
     fn keep_libraries
     fn fit_trust
     fn least_squares
+    fn fit_affine
+    fn apply_affine
     fn run_routed
     fn replay
     fn sample

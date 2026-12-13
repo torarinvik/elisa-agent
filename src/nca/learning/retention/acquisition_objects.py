@@ -112,8 +112,7 @@ def _object(store: Store, model: Module, bindings: tuple[Binding, ...],
         _metadata(model, rebuilt)
         return affine_object(rebuilt, size=size)
     if kind is VectorAffineAdapter:
-        rebuilt = VectorAffineAdapter(model.manifest.contract, model._weights.tolist(),
-                                      model.manifest.cost)
+        rebuilt = VectorAffineAdapter(model.manifest.contract, model.rows(), model.manifest.cost)
         _metadata(model, rebuilt)
         return vector_affine_object(rebuilt, size=size)
     if kind is Decoder:

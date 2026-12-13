@@ -1,5 +1,7 @@
 """Vector bridges preserve nominal interfaces and generalize coordinate mixing."""
 
+from array import array
+from itertools import chain
 from pathlib import Path
 
 import pytest
@@ -8,7 +10,7 @@ from nca import native
 from nca.abi import Contract
 from nca.objects import Store
 from nca.packages import install
-from nca.learning.vector import fit_vector_affine, vector_affine_object
+from nca.learning.vector import AffineFitting, VectorAffineAdapter, fit_vector_affine, vector_affine_object
 
 # Least squares are fitted only by the native episodes kernel.
 pytestmark = pytest.mark.skipif(native.load("episodes") is None, reason="needs the native episodes kernel")
@@ -86,3 +88,36 @@ def test_typed_bridge_uses_teacher_only_during_training() -> None:
     assert proposal.expert.invoke((0.3, 0.7)) is True
     assert proposal.expert.invoke((0.3, -0.7)) is False
     assert teacher.calls == 3
+
+
+def test_packed_fitting_and_batches_agree_with_tuples() -> None:
+    contract = Contract(("source",), "target")
+    keys = [(float(i), float(i * i % 7), 1.5 - i) for i in range(12)]
+    labels = [(2.0 * a - b + 0.5, a + c) for a, b, c in keys]
+    model = fit_vector_affine(contract, keys, labels, cost=1)
+    fitting = AffineFitting(len(keys), 3, 2)
+    packed = fitting.fit(contract, array("d", chain.from_iterable(keys)), array("d", chain.from_iterable(labels)),
+                         cost=1)
+    again = fitting.fit(contract, array("d", chain.from_iterable(keys)), array("d", chain.from_iterable(labels)),
+                        cost=1)
+    assert packed.rows() == model.rows() == again.rows() and packed.manifest == model.manifest
+    outputs = array("d", bytes(8 * 2 * len(keys)))
+    packed.invoke_into(array("d", chain.from_iterable(keys)), outputs, len(keys))
+    assert list(outputs) == [value for key in keys for value in model.invoke(key)]
+    assert list(outputs) == pytest.approx([value for label in labels for value in label])
+    with pytest.raises(ValueError, match="shape"):
+        fitting.fit(contract, array("d", [0.0] * 3), array("d", [0.0] * 2), cost=1)
+
+
+def test_nonfinite_examples_and_predictions_are_refused() -> None:
+    contract = Contract(("source",), "target")
+    fitting = AffineFitting(2, 1, 1)
+    with pytest.raises(ValueError, match="finite"):
+        fitting.fit(contract, array("d", [0.0, float("nan")]), array("d", [1.0, 2.0]), cost=1)
+    huge = VectorAffineAdapter(contract, [(1e308,), (0.0,)], cost=1)
+    with pytest.raises(ValueError, match="finite"):
+        huge.invoke((10.0,))
+    with pytest.raises(ValueError, match="finite"):
+        huge.invoke_into(array("d", [float("inf")]), array("d", [0.0]), 1)
+    with pytest.raises(ValueError, match="fit the interface"):
+        huge.invoke_into(array("d", [1.0, 2.0]), array("d", [0.0]), 1)

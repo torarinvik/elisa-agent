@@ -1,41 +1,95 @@
-"""Acquire a vector interface from examples by least squares (§36.19).
+"""Acquire a vector interface from examples by least squares, and apply it (§36.19).
 
-Run with ``benchmarks/episode_cpu.py learning.acquisition:vector_fit
---kernel episodes --entry least_squares`` and ``PYTHONPATH`` naming the
-``benchmarks`` folder. ``vector_fit`` fits an affine map from 256 examples of
-eight inputs to four outputs, as an acquisition step does from the cases it
-kept: validating the examples, packing them, and fitting natively. Each run is
-one fit, checked against the map the examples were made from.
+Run with ``benchmarks/episode_cpu.py learning.acquisition:<name> --kernel
+episodes --entry <entry>`` and ``PYTHONPATH`` naming the ``benchmarks``
+folder. Each fit maps 256 examples of eight inputs to four outputs.
+
+``vector_fit`` (entry ``fit_affine``) fits from tuples, as
+``fit_vector_affine`` is called, checking every number in Python first.
+``packed_fit`` (entry ``fit_affine``) fits the same examples packed, with an
+``AffineFitting`` reused from fit to fit, as an acquisition loop proposing
+candidates does; a candidate's identity digest is made only once it is read.
+``applying`` (entry ``apply_affine``) maps 4,096 packed vectors a crossing
+with the fitted interface. Checks compare with the map the examples were made
+from.
 """
 
 from __future__ import annotations
 
 import random
+from array import array
 from collections.abc import Callable
+from itertools import chain
 
 from nca.abi import Contract
-from nca.learning.vector import fit_vector_affine
+from nca.learning.vector import AffineFitting, VectorAffineAdapter, fit_vector_affine
 
-EXAMPLES, INPUTS, OUTPUTS = 256, 8, 4
+EXAMPLES, INPUTS, OUTPUTS, APPLIED = 256, 8, 4, 4096
+Checked = tuple[Callable[[], int], Callable[[], None]]
 
 
-def vector_fit() -> tuple[Callable[[], int], Callable[[], None]]:
-    """Fit the same examples every run."""
+def _examples(count: int) -> tuple[list[tuple[float, ...]], list[tuple[float, ...]]]:
     rng = random.Random(0)
     truth = [[rng.gauss(0.0, 1.0) for _ in range(OUTPUTS)] for _ in range(INPUTS + 1)]
-    keys = [tuple(rng.gauss(0.0, 1.0) for _ in range(INPUTS)) for _ in range(EXAMPLES)]
+    keys = [tuple(rng.gauss(0.0, 1.0) for _ in range(INPUTS)) for _ in range(count)]
     labels = [tuple(sum(key[i] * truth[i][o] for i in range(INPUTS)) + truth[INPUTS][o] for o in range(OUTPUTS))
               for key in keys]
-    contract = Contract(("hypothetical-input",), "hypothetical-output")
-    probe = keys[0]
-    latest = [fit_vector_affine(contract, keys, labels, cost=1.0)]
+    return keys, labels
+
+
+def _close(found: array | tuple[float, ...], wanted: list[tuple[float, ...]]) -> bool:
+    return all(abs(value - target) <= 1e-9 for value, target in zip(found, chain.from_iterable(wanted), strict=True))
+
+
+CONTRACT = Contract(("hypothetical-input",), "hypothetical-output")
+
+
+def vector_fit() -> Checked:
+    """Fit from tuples every run."""
+    keys, labels = _examples(EXAMPLES)
+    latest = [fit_vector_affine(CONTRACT, keys, labels, cost=1.0)]
 
     def run() -> int:
-        latest[0] = fit_vector_affine(contract, keys, labels, cost=1.0)
+        latest[0] = fit_vector_affine(CONTRACT, keys, labels, cost=1.0)
         return EXAMPLES
 
     def check() -> None:
-        if any(abs(found - wanted) > 1e-9 for found, wanted in zip(latest[0].invoke(probe), labels[0], strict=True)):
+        if not _close(latest[0].invoke(keys[0]), labels[:1]):
             raise RuntimeError("the fitted map misses the examples it was made from")
+
+    return run, check
+
+
+def packed_fit() -> Checked:
+    """Fit packed examples every run, with buffers kept from fit to fit."""
+    keys, labels = _examples(EXAMPLES)
+    inputs, outputs = array("d", chain.from_iterable(keys)), array("d", chain.from_iterable(labels))
+    fitting = AffineFitting(EXAMPLES, INPUTS, OUTPUTS)
+    latest = [fitting.fit(CONTRACT, inputs, outputs, cost=1.0)]
+
+    def run() -> int:
+        latest[0] = fitting.fit(CONTRACT, inputs, outputs, cost=1.0)
+        return EXAMPLES
+
+    def check() -> None:
+        if not _close(latest[0].invoke(keys[0]), labels[:1]):
+            raise RuntimeError("the fitted map misses the examples it was made from")
+
+    return run, check
+
+
+def applying() -> Checked:
+    """Map 4,096 packed vectors every run with an interface fitted once."""
+    keys, labels = _examples(APPLIED)
+    adapter: VectorAffineAdapter = fit_vector_affine(CONTRACT, keys[:EXAMPLES], labels[:EXAMPLES], cost=1.0)
+    inputs, outputs = array("d", chain.from_iterable(keys)), array("d", bytes(8 * APPLIED * OUTPUTS))
+
+    def run() -> int:
+        adapter.invoke_into(inputs, outputs, APPLIED)
+        return APPLIED
+
+    def check() -> None:
+        if not _close(outputs, labels):
+            raise RuntimeError("the fitted map misses vectors drawn from the same map")
 
     return run, check
