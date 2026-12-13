@@ -1,7 +1,8 @@
 """
 Witness search over ground rules without slots (§20, `nca.learning.witness.propose`), as one
-native call. A goal is an output type and the value each example's answer must have; its inputs
-are the scope's values, fixed for the whole search. For a goal the search tries, in order, an
+native call. A goal is a scope of input types, each example's values for them, an output type
+and the value each example's answer must have; the goals a decomposition makes for an expert's
+inputs keep their parent's scope. For a goal the search tries, in order, an
 input already holding every answer, a rule without inputs, one rule applied to inputs, and then
 each rule's example decompositions: an expert's `nca_witness_v1` gives one, `nca_witness_next_v1`
 gives them one per call. Each decomposition's goals are solved with one less fuel, and the
@@ -10,7 +11,7 @@ Successes are remembered by goal and fuel, a goal already being solved is not en
 and every goal, rule, argument choice and decomposition spends one expansion; running out
 abandons the goal, as Python's `spend` does. Values are opaque bytes the caller encoded.
 
-A route is written in preorder: `-1 - p` for scope input p, and a rule's index followed by the
+A route is written in preorder: `-1 - p` for its goal's scope input p, and a rule's index followed by the
 routes of its inputs.
 """
 extend Native:
@@ -37,12 +38,12 @@ extend Native:
         struct SearchContext:
             experts: darray[SearchExpert]
             rules: darray[SearchRule]
-            scope: darray[i64]
-            # Each example's scope values, in scope order.
-            inputs: darray[darray[darray[u8]]]
 
-        # A goal: its output type and every example's answer.
+        # A goal: its scope's input types, each example's values for them in scope order, its
+        # output type and every example's answer.
         struct Goal:
+            scope: darray[i64]
+            inputs: darray[darray[darray[u8]]]
             output: i64
             answers: darray[darray[u8]]
 
@@ -67,7 +68,7 @@ extend Native:
             left.count == right.count and all index in 0..<left.count where left[index] == right[index]
 
         def same_goal(left: Goal&, right: Goal&) -> bool can[Abort.Panic]:
-            left.output == right.output and left.answers.count == right.answers.count and all index in 0..<left.answers.count where same_bytes(left.answers[index], right.answers[index])
+            left.output == right.output and left.answers.count == right.answers.count and left.scope.count == right.scope.count and (all position in 0..<left.scope.count where left.scope[position] == right.scope[position]) and (all index in 0..<left.answers.count where same_bytes(left.answers[index], right.answers[index]) and all position in 0..<left.scope.count where same_bytes(left.inputs[index][position], right.inputs[index][position]))
 
         # A goal's route with `fuel` levels left, threading `entering`'s state; never stopped, as a
         # failed goal does not abandon its parent.
@@ -85,8 +86,8 @@ extend Native:
             [step for step in state.memo[remembered].route] if remembered >= 0 else null
 
         # The first scope input whose values are the goal's answers, if any.
-        def given_input(context: SearchContext&, goal: Goal&) -> i64?:
-            found: i64 = (found if found >= 0 or context.scope[position] != goal.output or not all example in 0..<goal.answers.count where same_bytes(context.inputs[example][position], goal.answers[example]) else position.i64() for position in 0..<context.scope.count with found: i64 = -1)
+        def given_input(goal: Goal&) -> i64?:
+            found: i64 = (found if found >= 0 or goal.scope[position] != goal.output or not all example in 0..<goal.answers.count where same_bytes(goal.inputs[example][position], goal.answers[example]) else position.i64() for position in 0..<goal.scope.count with found: i64 = -1)
             found if found >= 0 else null
 
         def entered(solved: mutable Solved, goal: Goal) -> Solved can[Memory.Allocate]:
@@ -105,7 +106,7 @@ extend Native:
             solved
 
         def searched(context: SearchContext&, entering: Solved, goal: Goal, fuel: i64) -> Solved can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-            if given_input(context, goal) is given:
+            if given_input(goal) is given:
                 return Solved{state: entering.state, route: [-1 - given], stopped: false}
             applied: Solved =
                 constant: Solved = phase(context, entering, goal, fuel, ConstantPhase)
@@ -138,7 +139,7 @@ extend Native:
         # The rule applied to scope inputs of its input types, every choice in the order Python's
         # `product` gives them (the last input fastest), each choice an expansion.
         def applications(context: SearchContext&, entering: Solved, index: i64, rule: SearchRule&, goal: Goal&) -> Solved can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-            candidates: darray[darray[i64]] = [[position.i64() for position in 0..<context.scope.count if context.scope[position] == wanted] for wanted in rule.inputs]
+            candidates: darray[darray[i64]] = [[position.i64() for position in 0..<goal.scope.count if goal.scope[position] == wanted] for wanted in rule.inputs]
             choices: i64 = (total * options.count.i64() for options in candidates with total: i64 = 1)
             for choice in 0..<choices |solved: mutable Solved = Solved{state: entering.state, route: [], stopped: false}| -> solved:
                 solved <- spent(solved)
@@ -151,13 +152,13 @@ extend Native:
             [candidates[input][((choice / (stride * options.count.i64() for options in candidates[input + 1:candidates.count] with stride: i64 = 1)) % candidates[input].count.i64()).usize()] for input in 0..<candidates.count]
 
         def applied(context: SearchContext&, rule: SearchRule&, index: i64, positions: darray[i64], goal: Goal&) -> darray[i64] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-            applied_route(index, positions) if reproduces(context, rule, inputs_at(context, positions), goal) else []
+            applied_route(index, positions) if reproduces(context, rule, inputs_at(goal, positions), goal) else []
 
         def applied_route(index: i64, positions: darray[i64]&) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
             [(index if entry == 0 else -1 - positions[entry - 1]) for entry in 0..<(positions.count + 1)]
 
-        def inputs_at(context: SearchContext&, positions: darray[i64]&) -> darray[darray[darray[u8]]] can[Memory.Allocate, Abort.Panic]:
-            [[context.inputs[example][position.usize()] for position in positions] for example in 0..<context.inputs.count]
+        def inputs_at(goal: Goal&, positions: darray[i64]&) -> darray[darray[darray[u8]]] can[Memory.Allocate, Abort.Panic]:
+            [[goal.inputs[example][position.usize()] for position in positions] for example in 0..<goal.inputs.count]
 
         # A rule's example decompositions, each an expansion, its goals solved with one less fuel.
         def split(context: SearchContext&, entering: Solved, index: i64, rule: SearchRule&, goal: Goal&, fuel: i64) -> Solved can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
@@ -175,7 +176,7 @@ extend Native:
 
         def children_solved(context: SearchContext&, entering: Solved, index: i64, rule: SearchRule&, goal: Goal&, answers: darray[darray[darray[u8]]]&, fuel: i64) -> Solved can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             for input in 0..<rule.inputs.count |solved: mutable Solved = Solved{state: entering.state, route: [], stopped: false}, routes: mutable darray[i64] = [index], complete: mutable bool = true| -> Solved{state: solved.state, route: (routes if complete and reproduces(context, rule, by_example(answers, goal), goal) else []), stopped: false}:
-                solved <- solve(context, solved, Goal{output: rule.inputs[input], answers: answers[input]}, fuel - 1)
+                solved <- solve(context, solved, Goal{scope: goal.scope, inputs: goal.inputs, output: rule.inputs[input], answers: answers[input]}, fuel - 1)
                 complete <- solved.route.count > 0
                 break if not complete
                 routes.extend(solved.route)
@@ -258,8 +259,8 @@ extend Native:
             raise EpisodeError.InvalidContract if not all index in 0..<target_ends.len where target_ends[index] > (target_ends[index - 1] if index > 0 else 0) and target_ends[index].usize() * (scope.len + 1) <= value_ends.len
             try check_packed(values, value_ends)
             found: darray[darray[i64]] =
-                library: SearchContext = try search_library(paths, path_ends, rule_columns, rule_ends, scope) can Global{Read,Write}
-                [searched_target(library, values, value_ends, (target_ends[target - 1] if target > 0 else 0).usize(), target_ends[target].usize(), goal, depth, expansions) for target in 0..<target_ends.len]
+                library: SearchContext = try search_library(paths, path_ends, rule_columns, rule_ends) can Global{Read,Write}
+                [searched_target(library, scope, values, value_ends, (target_ends[target - 1] if target > 0 else 0).usize(), target_ends[target].usize(), goal, depth, expansions) for target in 0..<target_ends.len]
             raise EpisodeError.ReleaseFailed if not (settled() can Global{Read,Write})
             # Entries past the room are counted, not written, so a short `routes` learns its need.
             for target, route in found.enumerate() |routes, route_ends, written: mutable i64 = 0| -> (written if written.usize() <= routes.len else -2 - written):
@@ -273,18 +274,19 @@ extend Native:
         def value_at(values: view[u8], ends: view[i64], index: usize) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
             [byte for byte in values[(ends[index - 1] if index > 0 else 0).usize():ends[index].usize()]]
 
-        # The experts and rules every search shares, with no examples yet.
-        def search_library(paths: view[u8], path_ends: view[i64], rule_columns: view[i64], rule_ends: view[i64], scope: view[i64]) -> SearchContext error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+        # The experts and rules every search shares.
+        def search_library(paths: view[u8], path_ends: view[i64], rule_columns: view[i64], rule_ends: view[i64]) -> SearchContext error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             experts: darray[SearchExpert] = [(try search_expert(paths, path_ends, index) can Global{Read,Write}) for index in 0..<path_ends.len]
             rules: darray[SearchRule] = [try search_rule(rule_columns, rule_ends, index, experts) for index in 0..<rule_ends.len]
-            SearchContext{experts: experts, rules: rules, scope: [kind for kind in scope], inputs: []}
+            SearchContext{experts: experts, rules: rules}
 
         # One search's route over examples `first` up to `last`, empty where none was found; its
         # memo and expansions are its own.
-        def searched_target(library: SearchContext&, values: view[u8], value_ends: view[i64], first: usize, last: usize, goal: i64, depth: i64, expansions: i64) -> darray[i64] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-            width: usize = library.scope.count + 1
-            context: SearchContext = SearchContext{experts: [expert for expert in library.experts], rules: [rule for rule in library.rules], scope: [kind for kind in library.scope], inputs: [[value_at(values, value_ends, example * width + position) for position in 0..<library.scope.count] for example in first..<last]}
-            solve(context, Solved{state: SearchState{memo: [], active: [], remaining: expansions}, route: [], stopped: false}, Goal{output: goal, answers: [value_at(values, value_ends, example * width + library.scope.count) for example in first..<last]}, depth).route
+        def searched_target(library: SearchContext&, scope: view[i64], values: view[u8], value_ends: view[i64], first: usize, last: usize, goal: i64, depth: i64, expansions: i64) -> darray[i64] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            target: Goal =
+                width: usize = scope.len + 1
+                Goal{scope: [kind for kind in scope], inputs: [[value_at(values, value_ends, example * width + position) for position in 0..<scope.len] for example in first..<last], output: goal, answers: [value_at(values, value_ends, example * width + scope.len) for example in first..<last]}
+            solve(library, Solved{state: SearchState{memo: [], active: [], remaining: expansions}, route: [], stopped: false}, target, depth).route
 
         # Expert `index`: its step, and its witness where it exports one.
         def search_expert(paths: view[u8], path_ends: view[i64], index: usize) -> SearchExpert error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
