@@ -567,11 +567,14 @@ test against the Python `consolidate`, whose routes are plans of Python
 modules. `learning.consolidation:consolidating` records, fits and installs
 over 16,384 retained cases a run:
 `python benchmarks/episode_cpu.py learning.consolidation:consolidating --entry record_answers --entry replay`
-reports 1.13–1.30% outside Elisa at 0.28–0.32 ms a consolidation (five
-samples of 256), with test experts that answer in about 10 ns. That is above
-the limit: each crossing costs about 0.6 µs outside Elisa and the fitter's
-call and the results about 2 µs more. A fitter that is itself native, called
-from Elisa between recording and gating, is what would remove them.
+reports 0.86–0.93% outside Elisa at 0.27 ms a consolidation (five samples
+of 256, measured twice on 13 December 2026), with test experts that answer
+in about 10 ns. The margin is thin: with both kernel calls replaced by
+empty Elisa functions of the same signatures a consolidation still takes
+1.7 µs, about 0.6 µs of it in the two crossings and the rest in the
+wrapper, the fitter's call and the results. A fitter that is itself
+native, called from Elisa between recording and gating, is what would
+remove them.
 
 `NativeReplay.consolidate_selected` is that for fitting by selection: one
 Elisa call (`consolidate_selected`) records the current version's answers,
@@ -1473,9 +1476,9 @@ a quiet machine for the rows marked so):
 | training, trust | `learning.trust:fitting` | 0.70–0.86% | 0.12 ms |
 | training, interfaces | `learning.acquisition:packed_fit` | 0.51–0.76% | 0.14 ms |
 | replay | `retained_replay:native` | 0.30–0.42% | 0.32 ms |
-| consolidation, Python fitter | `learning.consolidation:consolidating` | 1.03–1.15% | 0.35 ms |
+| consolidation, Python fitter | `learning.consolidation:consolidating` | 0.86–0.93% | 0.27 ms |
 | consolidation, selection | `learning.consolidation:selecting` | 0.45–0.54% | 0.42 ms |
-| acquisition | `learning.testing:acquiring` (quiet) | 0.81–1.17% | 0.33 ms |
+| acquisition | `learning.testing:acquiring` (quiet) | 0.80–0.91% | 0.33 ms |
 | certification | `learning.testing:sustained_certifying` | 0.45–0.62% | 0.20 ms |
 | evaluation | `learning.testing:sustained_evaluating` | 0.44–0.53% | 0.20 ms |
 | routing | `choosing:routed` | 0.54–0.66% | 0.35 ms |
@@ -1485,9 +1488,10 @@ a quiet machine for the rows marked so):
 | forecasting | `forecasting:encoded_episodes` | 0.29–0.37% | 0.15 ms |
 | expert execution | `execution.streams:sequence_execution` | 0.46–0.53% | 0.17 ms |
 
-Planning with slots, consolidation through a Python fitter and acquisition
-exceed the allowance; the working-memory controls read up to 2% while
-another build loaded the machine.
+Consolidation through a Python fitter and acquisition pass on a quiet
+machine with little margin, 2–3 µs outside Elisa a decision each, and
+exceed the allowance when the machine is loaded; the working-memory
+controls read up to 2% while another build loaded the machine.
 
 Run `python benchmarks/episode_cpu.py module:factory` with the compiler and
 runtime environment above and a trusted installed workload. The factory

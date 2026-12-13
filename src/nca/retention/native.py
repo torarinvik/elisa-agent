@@ -170,22 +170,38 @@ class NativeReplay:
 
     def gate(self, candidates: Mapping[int, int], *, max_losses: int = 0, install: bool = False) -> ReplayVerdict:
         """Replay a proposal giving routes candidate versions, by library index; installed if accepted and asked."""
-        width = len(self)
+        row = self._proposal_row()
+        try:
+            for route, version in candidates.items():
+                if type(route) is not int or not 0 <= route < len(row) or not self._is_library(version):
+                    raise IndexError("a candidate names no route or no library")
+                row[route] = version
+            self.replay_encoded(row, self._verdict, self._tallies, max_losses=max_losses, install=install)
+        finally:
+            for route in candidates:
+                if type(route) is int and 0 <= route < len(row):
+                    row[route] = -1
+        verdict = self._verdict
+        return ReplayVerdict(verdict[0] == 1, verdict[1], verdict[2])
+
+    def _proposal_row(self) -> array[int]:
+        """The reusable one-proposal row, every route without a candidate, and tallies sized to the routes."""
+        width = len(self._routes) // 2
         if len(self._row) != width:
             self._row = array("q", [-1]) * width
         if len(self._tallies) != _TALLY_COLUMNS * width:
             self._tallies = array("q", bytes(8 * _TALLY_COLUMNS * width))
-        row, verdict = self._row, self._verdict
+        return self._row
+
+    def _gate_route(self, route: int, candidate: int, max_losses: int) -> ReplayVerdict:
+        """`gate` for one route's checked candidate, installed if accepted: a consolidation's every step."""
+        row, verdict = self._proposal_row(), self._verdict
+        row[route] = candidate
         try:
-            for route, version in candidates.items():
-                if type(route) is not int or not 0 <= route < width or not self._is_library(version):
-                    raise IndexError("a candidate names no route or no library")
-                row[route] = version
-            self.replay_encoded(row, verdict, self._tallies, max_losses=max_losses, install=install)
+            self._replay(self._paths, self._library_ends, self._routes, row, self._owners, self._retained,
+                         self._settings(max_losses, True), self._known, self._outcomes, self._tallies, verdict)
         finally:
-            for route in candidates:
-                if type(route) is int and 0 <= route < width:
-                    row[route] = -1
+            row[route] = -1
         return ReplayVerdict(verdict[0] == 1, verdict[1], verdict[2])
 
     def replay_encoded(self, candidates: array[int], verdicts: array[int], tallies: array[int], *,
@@ -221,18 +237,22 @@ class NativeReplay:
         default, a capacity for each case, always does. With ``route``, every case must be that route's. ``into``
         gives an earlier recording of as many cases whose buffers this one overwrites instead of making new ones.
         """
-        if self._record is None:
-            raise RuntimeError("recording answers requires a compiled episodes extension with record_answers")
         chosen = cases if isinstance(cases, array) and cases.typecode == "q" else array("q", cases)
         room = self.capacity * len(chosen) if room is None else room
         if type(room) is not int or room < 0:
             raise ValueError("the room for answers is a nonnegative number of bytes")
+        return self._recording(chosen, room, -1 if route is None else route, into)
+
+    def _recording(self, chosen: array[int], room: int, route: int, into: Recorded | None) -> Recorded:
+        """`record` once its cases are packed and its room checked, reusing ``into``'s buffers where they fit."""
+        if self._record is None:
+            raise RuntimeError("recording answers requires a compiled episodes extension with record_answers")
         if into is not None and len(into.answers) == room and len(into.ends) == len(chosen):
             answers, ends = into.answers, into.ends
         else:
             answers, ends = bytearray(room), array("q", bytes(8 * len(chosen)))
         recording = self._record(self._paths, self._library_ends, self._routes, self._owners, self._retained,
-                                 chosen, -1 if route is None else route, self.capacity, self.confidence, answers, ends)
+                                 chosen, route, self.capacity, self.confidence, answers, ends)
         return Recorded(chosen, answers, ends, recording["answered"])
 
     def install(self, route: int, version: int) -> int:
@@ -257,19 +277,19 @@ class NativeReplay:
         decision draws fresh cases, and ``cases`` must already have been drawn (Theorem 43.1). Elisa refuses
         cases that are not the route's.
         """
-        if not 0 <= route < len(self):
+        if type(route) is not int or not 0 <= route < len(self._routes) // 2:
             raise IndexError("no route has this index")
-        chosen = cases if isinstance(cases, array) and cases.typecode == "q" else array("q", cases)
+        chosen = cases if type(cases) is array and cases.typecode == "q" else array("q", cases)
         if sampler is not None and not sampler.unused(route).isdisjoint(chosen):
             raise ValueError("consolidation must not train on cases the gate has not drawn")
-        recorded = self._recorded = self.record(chosen, route=route, into=self._recorded)
+        recorded = self._recorded = self._recording(chosen, self.capacity * len(chosen), route, self._recorded)
         fitted, replaced = distill(recorded), self._routes[2 * route]
         candidate = self.library(fitted) if isinstance(fitted, Path) else fitted
         if not self._is_library(candidate):
             raise IndexError("the fitter named no registered library")
         verdict: ReplayVerdict | SampledVerdict
         if sampler is None:
-            verdict = self.gate({route: candidate}, max_losses=max_losses, install=True)
+            verdict = self._gate_route(route, candidate, max_losses)
         else:
             verdict = sampler.decide({route: candidate})
             if verdict.accepted:
