@@ -1,0 +1,41 @@
+# A learner for tests (expert_abi.elisa): it fits a table from an input's first byte to the
+# answer recorded for it, and its fitted version answers from that table, abstaining on a
+# first byte it was not fitted on. A byte answered two ways, or a recording without a single
+# answer, cannot be fitted.
+
+# Each first byte's answer, then whether it was seen.
+const TableBytes: usize = 512
+const Seen: usize = 256
+
+# Where piece `index` of a packing starts.
+def piece_first(ends: view[i64], index: usize) -> usize can[Abort.Panic]:
+    ends[index - 1].usize() if index > 0 else 0
+
+# Enter one case's answer in the table: false where it contradicts what is there.
+def learned(parameters: mutable view[u8], key: usize, answer: view[u8]) -> bool can[Abort.Panic]:
+    return true if answer.len == 0
+    consistent: bool = answer.len == 1 and (parameters[Seen + key] == 0 or parameters[key] == answer[0])
+    parameters[key] <- answer[0]
+    parameters[Seen + key] <- 1
+    consistent
+
+def fit(inputs: view[u8], input_ends: view[i64], answers: view[u8], answer_ends: view[i64], parameters: mutable view[u8]) -> i64 can[Abort.Panic]:
+    return -1 if input_ends.len != answer_ends.len
+    return TableBytes.i64() if parameters.len < TableBytes
+    for index in 0..<TableBytes |parameters|:
+        parameters[index] <- 0
+    fitted: bool =
+        for case in 0..<input_ends.len |parameters, consistent: mutable bool = true| -> consistent:
+            consistent <- learned(parameters, inputs[piece_first(input_ends, case)].usize(), answers[piece_first(answer_ends, case):answer_ends[case].usize()])
+            break if not consistent
+    TableBytes.i64() if fitted and answers.len > 0 else -1
+
+def apply(parameters: view[u8], input: view[u8], previous: view[u8], output: mutable view[u8], chance: mutable f64&) -> i64 can[Abort.Panic]:
+    return -1 if parameters.len != TableBytes or input.len < 1 or output.len < 1
+    return 0 if parameters[Seen + input[0].usize()] == 0
+    chance <- 1.0
+    output[0] <- parameters[input[0].usize()]
+    1
+
+export fn nca_fit_v1(inputs: view[u8], input_ends: view[i64], answers: view[u8], answer_ends: view[i64], parameters: mutable view[u8]) -> i64 = fit
+export fn nca_fitted_step_v1(parameters: view[u8], input: view[u8], previous: view[u8], output: mutable view[u8], chance: mutable f64&) -> i64 = apply

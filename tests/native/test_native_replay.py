@@ -18,7 +18,8 @@ from nca.evidence import benchmark, evaluation
 from nca.memory import MemoryRecord, Records, record_store
 from nca.objects import Attestation
 from nca.retention import replay_gate
-from nca.retention.native import NativeReplay, NativeSampledGate
+from nca.retention.native import NativeReplay
+from nca.retention.native_sampled import NativeSampledGate
 from nca.retention.sampled import SampledGate, decision_level, required_cases
 from nca.stats import family_audit_alpha
 
@@ -30,7 +31,7 @@ KINDS = ("expert", "hesitant")
 def libraries(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Path]:
     directory = tmp_path_factory.mktemp("replay")
     built = {}
-    for source in (*KINDS, "judge"):
+    for source in (*KINDS, "judge", "learner"):
         target = directory / (source + ".so")
         subprocess.run(["cc", "-dynamiclib" if sys.platform == "darwin" else "-shared",
                         compile_object(source, directory), "-o", target], check=True, timeout=10)

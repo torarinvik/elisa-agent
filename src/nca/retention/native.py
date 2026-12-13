@@ -8,32 +8,33 @@ replays the cases of the routes a proposal changes through both versions and acc
 baseline got right, nor of those its current version gets right. Versions and judges must answer a case alike
 whenever asked, which is what lets the current versions' answers be kept between proposals.
 
-``NativeSampledGate`` decides proposals over the same cases by sampled admission instead (``SampledGate``): each
-decision reads only the fresh cases it draws, however many are retained.
+``nca.retention.native_sampled.NativeSampledGate`` decides proposals over the same cases by sampled admission
+instead.
 """
 from __future__ import annotations
 
 import math
-import random
 from array import array
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
-from itertools import accumulate, chain
 from pathlib import Path
-from typing import NamedTuple
+from typing import TYPE_CHECKING, NamedTuple
 
 from nca import native
 from nca.evidence import Issuers
 from nca.memory import MemoryBackend, MemoryRecord
-from nca.objects import Attestation, Ref
+from nca.objects import Attestation
 from nca.retention import baselines
+
+if TYPE_CHECKING:
+    from nca.retention.native_sampled import NativeSampledGate, SampledVerdict
 
 _UNKNOWN, _WRONG, _RIGHT = 0, 1, 2
 # A replayed proposal's acceptance, cases and calls; each route's losses and wins against its baseline, then its
 # current version.
 _REPLAY_COLUMNS, _TALLY_COLUMNS = 3, 4
-# A sampled decision's index, cases, acceptance and calls.
-_VERDICT_COLUMNS = 4
+# What a fit did (FittedStatus in the kernel), and a span that holds no fitted parameters.
+_REPLAYED, _DECLINED, _NEEDS_ROOM = 0, 1, 2
+_PLAIN = -1
 
 
 class ReplayVerdict(NamedTuple):
@@ -90,8 +91,20 @@ class NativeReplay:
             raise RuntimeError("native replay requires a compiled episodes extension with replay")
         self._replay, self._record = module.replay, getattr(module, "record_answers", None)
         self._select = getattr(module, "consolidate_selected", None)
+        self._fit, self._compact = getattr(module, "consolidate_fitted", None), getattr(module, "compact_parameters", None)
         self.capacity, self.max_cases, self.confidence = capacity, max_cases, confidence
         self._paths, self._library_ends = bytearray(), array("q")
+        # Fitted versions' parameters, `_arena[_spans[2v]:_spans[2v + 1]]`; room past `_arena_used` is free and
+        # `_garbage` bytes before it belong to retired versions.
+        self._spans, self._arena = array("q"), bytearray()
+        self._arena_used = self._garbage = 0
+        self._versions = dict(paths=self._paths, ends=self._library_ends, parameters=self._arena, spans=self._spans)
+        # Learners by path, the free version slots and last fit's bytes of each, and the learner of every slot.
+        self._learners: dict[bytes, int] = {}
+        self._learner_paths: list[bytes] = []
+        self._free_slots: list[list[int]] = []
+        self._fit_bytes: list[int] = []
+        self._slot_learner: dict[int, int] = {}
         self._recorded: Recorded | None = None
         self._row, self._verdict = array("q"), array("q", bytes(8 * _REPLAY_COLUMNS))
         self._replaying: dict[tuple[int, bool], dict[str, int | float | bool]] = {}
@@ -115,10 +128,26 @@ class NativeReplay:
         """The index of a native library, registered once; versions and judges name libraries by it."""
         encoded = native.library_path(path)
         if encoded not in self._libraries:
-            self._paths += encoded
-            self._library_ends.append(len(self._paths))
-            self._libraries[encoded] = len(self._libraries)
+            self._libraries[encoded] = self._entry(encoded)
         return self._libraries[encoded]
+
+    def _entry(self, encoded: bytes) -> int:
+        """A new version entry for a library's encoded path, plain until a learner fits it."""
+        self._paths += encoded
+        self._library_ends.append(len(self._paths))
+        self._spans.extend((_PLAIN, _PLAIN))
+        return len(self._library_ends) - 1
+
+    def learner(self, path: Path) -> int:
+        """The index of a learner library, registered once: it exports ``nca_fit_v1`` and ``nca_fitted_step_v1``
+        (see ``native/abi/expert_abi.elisa``), and `consolidate_fitted` fits versions with it."""
+        encoded = native.library_path(path)
+        if encoded not in self._learners:
+            self._learners[encoded] = len(self._learner_paths)
+            self._learner_paths.append(encoded)
+            self._free_slots.append([])
+            self._fit_bytes.append(0)
+        return self._learners[encoded]
 
     def route(self, current: int, *, judge: int | None = None) -> int:
         """Add a route whose current version is a registered library, judged by another or by equal bytes."""
@@ -198,7 +227,7 @@ class NativeReplay:
         row, verdict = self._proposal_row(), self._verdict
         row[route] = candidate
         try:
-            self._replay(self._paths, self._library_ends, self._routes, row, self._owners, self._retained,
+            self._replay(self._versions, self._routes, row, self._owners, self._retained,
                          self._settings(max_losses, True), self._known, self._outcomes, self._tallies, verdict)
         finally:
             row[route] = -1
@@ -215,7 +244,7 @@ class NativeReplay:
         current versions before the next proposal is replayed. A proposal changes what is known, and what is
         installed, only if its whole replay succeeds; a failure leaves the proposals before it in place.
         """
-        batch = self._replay(self._paths, self._library_ends, self._routes, candidates, self._owners, self._retained,
+        batch = self._replay(self._versions, self._routes, candidates, self._owners, self._retained,
                              self._settings(max_losses, install), self._known, self._outcomes, tallies, verdicts)
         return batch["cases"]
 
@@ -251,7 +280,7 @@ class NativeReplay:
             answers, ends = into.answers, into.ends
         else:
             answers, ends = bytearray(room), array("q", bytes(8 * len(chosen)))
-        recording = self._record(self._paths, self._library_ends, self._routes, self._owners, self._retained,
+        recording = self._record(self._versions, self._routes, self._owners, self._retained,
                                  chosen, route, self.capacity, self.confidence, answers, ends)
         return Recorded(chosen, answers, ends, recording["answered"])
 
@@ -317,7 +346,7 @@ class NativeReplay:
         if len(self._tallies) != _TALLY_COLUMNS * width:
             self._tallies = array("q", bytes(8 * _TALLY_COLUMNS * width))
         verdict, replaced = self._verdict, self._routes[2 * route] if 0 <= route < width else -1
-        candidate = self._select(self._paths, self._library_ends, self._routes, self._owners, self._retained,
+        candidate = self._select(self._versions, self._routes, self._owners, self._retained,
                                  self._settings(max_losses, True), self._known, self._outcomes, self._tallies,
                                  verdict, route, offered, chosen, into.answers, into.ends)
         if candidate < 0:
@@ -325,6 +354,83 @@ class NativeReplay:
         accepted = verdict[0] == 1
         retired = (replaced,) if accepted and replaced not in self._routes else ()
         return NativeConsolidation(ReplayVerdict(accepted, verdict[1], verdict[2]), candidate, len(chosen), retired)
+
+    def consolidate_fitted(self, route: int, learner: int, cases: Sequence[int], *,
+                           max_losses: int = 0) -> NativeConsolidation | None:
+        """Consolidate a route by fitting, in one Elisa call (§43.10).
+
+        The current version's answers on ``cases`` are recorded, the registered ``learner`` fits parameters to
+        them, and the fitted version is installed only if the replay gate admits it. ``None`` where the learner
+        declines. A fitted version that no route names any more is retired: its slot and parameters are reused.
+        """
+        if self._fit is None or self._compact is None:
+            raise RuntimeError("fitting requires a compiled episodes extension with consolidate_fitted")
+        if type(route) is not int or not 0 <= route < len(self):
+            raise IndexError("no route has this index")
+        if type(learner) is not int or not 0 <= learner < len(self._learner_paths):
+            raise IndexError("no learner has this index")
+        chosen = cases if isinstance(cases, array) and cases.typecode == "q" else array("q", cases)
+        into = self._recorded
+        if into is None or len(into.answers) != self.capacity * len(chosen) or len(into.ends) != len(chosen):
+            into = self._recorded = Recorded(chosen, bytearray(self.capacity * len(chosen)),
+                                             array("q", bytes(8 * len(chosen))), 0)
+        self._proposal_row()
+        slot, verdict, replaced = self._slot(learner), self._verdict, self._routes[2 * route]
+        try:
+            self._make_room(self._fit_bytes[learner])
+            while True:
+                fitting = dict(slot=slot, room_first=self._arena_used, room_stop=len(self._arena))
+                fitted = self._fit(self._paths, self._library_ends, self._spans, self._arena, self._routes,
+                                   self._owners, self._retained, self._settings(max_losses, True), self._known,
+                                   self._outcomes, self._tallies, verdict, route, fitting, chosen, into.answers,
+                                   into.ends)
+                if fitted["status"] != _NEEDS_ROOM:
+                    break
+                self._make_room(fitted["bytes"])
+        except BaseException:
+            self._free_slots[learner].append(slot)
+            raise
+        accepted = fitted["status"] == _REPLAYED and verdict[0] == 1
+        if fitted["status"] == _REPLAYED:
+            self._fit_bytes[learner] = fitted["bytes"]
+        if accepted:
+            self._arena_used += fitted["bytes"]
+        else:
+            self._free_slots[learner].append(slot)
+        if fitted["status"] == _DECLINED:
+            return None
+        retired = (replaced,) if accepted and replaced not in self._routes else ()
+        for version in retired:
+            self._retire(version)
+        return NativeConsolidation(ReplayVerdict(accepted, verdict[1], verdict[2]), slot, len(chosen), retired)
+
+    def _slot(self, learner: int) -> int:
+        """A free version slot named by the learner's path: a retired one of its own, or a new entry."""
+        free = self._free_slots[learner]
+        if free:
+            return free.pop()
+        slot = self._entry(self._learner_paths[learner])
+        self._slot_learner[slot] = learner
+        return slot
+
+    def _retire(self, version: int) -> None:
+        """Free a fitted version no route names: its parameters become garbage and its slot its learner's."""
+        learner = self._slot_learner.get(version)
+        if learner is None:
+            return
+        self._garbage += self._spans[2 * version + 1] - self._spans[2 * version]
+        self._spans[2 * version] = self._spans[2 * version + 1] = _PLAIN
+        self._free_slots[learner].append(version)
+
+    def _make_room(self, needed: int) -> None:
+        """At least ``needed`` free bytes past the live parameters: compacted in Elisa when retired ones would make
+        the room, else the arena doubled or grown to fit."""
+        if len(self._arena) - self._arena_used >= needed:
+            return
+        if len(self._arena) - self._arena_used + self._garbage >= needed:
+            self._arena_used, self._garbage = self._compact(self._spans, self._arena), 0
+        if len(self._arena) - self._arena_used < needed:
+            self._arena.extend(bytes(max(needed - (len(self._arena) - self._arena_used), len(self._arena))))
 
     def tally(self, route: int) -> tuple[int, int, int, int]:
         """A route's losses and wins against its retained baseline, then against its current version, in the last
@@ -348,161 +454,4 @@ class NativeReplay:
         return self._routes[2 * route]
 
     def _is_library(self, index: int) -> bool:
-        return type(index) is int and 0 <= index < len(self._libraries)
-
-
-@dataclass(frozen=True)
-class SampledVerdict:
-    """A sampled decision: its place in the risk budget, or ``None`` if it drew nothing; the cases drawn from each
-    changed route; each such route's losses; the routes too short to draw from; and the expert and judge calls."""
-
-    index: int | None
-    cases: int
-    losses: tuple[tuple[int, int], ...]
-    insufficient: tuple[int, ...]
-    calls: int
-
-    @property
-    def accepted(self) -> bool:
-        return not self.insufficient and all(lost == 0 for _, lost in self.losses)
-
-
-class NativeSampledGate:
-    """Sampled admission over the retained cases of a ``NativeReplay`` (§43.7, Theorem 43.1), decided in Elisa.
-
-    Each route's pool holds its cases in draw order: every batch ``add`` gives a route is shuffled with ``seed`` and
-    placed behind its unused cases. A decision draws as many unused cases from every route a proposal changes as the
-    decision's share of ``confidence`` needs, consumes them before they are answered, and accepts only if the
-    candidates answer rightly every drawn case the retained baseline got right. If each pool is an i.i.d. sample of
-    its route's operating distribution, the chance that any decision ever admits a candidate whose loss rate on a
-    changed route exceeds ``tolerance`` is at most ``confidence`` (``NCA.sampledGate_sound``).
-    """
-
-    def __init__(self, replay: NativeReplay, *, tolerance: float, confidence: float, seed: int) -> None:
-        if not (0 < tolerance < 1 and 0 < confidence < 1):
-            raise ValueError("tolerance and confidence must lie in (0, 1)")
-        module = native.load("episodes")
-        if module is None or not hasattr(module, "sample"):
-            raise RuntimeError("native sampled admission requires a compiled episodes extension with sample")
-        self._sample = module.sample
-        self.replay, self.tolerance, self.confidence = replay, tolerance, confidence
-        self._sampling = dict(capacity=replay.capacity, confidence=replay.confidence, tolerance=tolerance,
-                              risk=confidence)
-        self._random = random.Random(seed)
-        self._pools: list[list[int]] = []
-        self._known: set[int] = set()
-        self._attested: dict[tuple[str, Ref], str] = {}
-        self._records: dict[int, Ref] = {}
-        self._positions = array("q", [0])
-        self._pool_record: dict[str, array[int]] = {}
-        self._stale = False
-
-    @property
-    def decisions(self) -> int:
-        """How many decisions have drawn cases."""
-        return self._positions[-1]
-
-    def add(self, route: int, cases: Sequence[int]) -> None:
-        """Shuffle retained cases of a route and place them behind its unused cases."""
-        self._grow()
-        if not 0 <= route < len(self.replay):
-            raise IndexError("no route has this index")
-        if not all(type(case) is int and 0 <= case < self.replay.cases and self.replay.owner(case) == route
-                   for case in cases):
-            raise ValueError("a pooled case is a retained case of its route")
-        fresh = list(cases)
-        self._random.shuffle(fresh)
-        self._pools[route].extend(fresh)
-        self._known.add(route)
-        self._stale = True
-
-    def add_attested(self, memory: MemoryBackend, retained: Sequence[Attestation], issuers: Issuers,
-                     routes: Mapping[str, int], case: Callable[[MemoryRecord], tuple[bytes, bytes]]) -> None:
-        """Retain the unseen cases of trusted evaluation attestations and add them, as ``SampledGate.add`` does:
-        ``routes`` names the route of each attested identity and ``case`` reads a record's input and label."""
-        for identity, baseline in baselines(retained, issuers,
-                                            max_cases=self.replay.max_cases - self.replay.cases).items():
-            fresh = []
-            for reference, bit in baseline.items():
-                known = self._attested.get((identity, reference))
-                if known is None:
-                    input, label = case(memory.get(reference))
-                    fresh.append(self.replay.retain(routes[identity], input, label, passed=bit == "1"))
-                    self._attested[identity, reference] = bit
-                    self._records[fresh[-1]] = reference
-                elif known != bit:
-                    raise ValueError("trusted retained outcomes disagree")
-            self.add(routes[identity], fresh)
-
-    def record(self, case: int) -> Ref | None:
-        """The attested record a case was retained from, if ``add_attested`` retained it."""
-        return self._records.get(case)
-
-    def knows(self, route: int) -> bool:
-        """Whether cases were ever added for a route."""
-        return route in self._known
-
-    def drawn(self, route: int) -> tuple[int, ...]:
-        """A route's cases already drawn, in draw order; no decision will draw them again."""
-        self._grow()
-        return tuple(self._pools[route][:self._positions[route]])
-
-    def unused(self, route: int) -> frozenset[int]:
-        """A route's cases no decision has drawn yet; proposals must not be trained on them."""
-        self._grow()
-        return frozenset(self._pools[route][self._positions[route]:])
-
-    def remaining(self, route: int) -> int:
-        self._grow()
-        return len(self._pools[route]) - self._positions[route]
-
-    def encode(self, proposals: Sequence[Mapping[int, int]]) -> array[int]:
-        """Proposals as ``decide_encoded`` reads them: a row for each, each route's candidate library or -1. A row
-        stays valid until another route is added to the replay."""
-        self._grow()
-        return self.replay.encode(proposals)
-
-    def decide(self, candidates: Mapping[int, int]) -> SampledVerdict:
-        """Admit a proposal giving routes candidate versions, by library index, only if fresh cases show no loss.
-
-        A refusal for too few unused cases draws nothing and spends no budget. Otherwise the drawn cases are
-        consumed, and the decision counted, even if answering them fails.
-        """
-        row = self.encode([candidates])
-        verdicts, losses = array("q", bytes(8 * _VERDICT_COLUMNS)), array("q", bytes(8 * len(row)))
-        self.decide_encoded(row, verdicts, losses)
-        index, cases, _, calls = verdicts
-        lost = tuple((route, losses[route]) for route in candidates)
-        return SampledVerdict(None if index < 0 else index, cases, () if index < 0 else lost,
-                              tuple(route for route, count in lost if count < 0), calls)
-
-    def decide_encoded(self, candidates: array[int], verdicts: array[int], losses: array[int], *,
-                       commit: bool = True) -> int:
-        """Decide encoded proposals in order in one crossing, the libraries opened once for all of them, and return
-        the cases drawn.
-
-        Each decision writes a row of ``verdicts``: its index, or -1 if it drew nothing; its cases; 1 if it was
-        accepted, else 0; and its expert and judge calls. It writes a row of ``losses`` too, each changed route's
-        losses, or -1 where its pool was short. Without ``commit`` the decisions are a trial: each sees the draws of
-        those before it, and afterwards every case is unused and every decision uncounted again, so their verdicts
-        admit nothing.
-        """
-        self._grow()
-        if self._stale:
-            self._pool_record = dict(cases=array("q", chain.from_iterable(self._pools)),
-                                     ends=array("q", accumulate(len(pool) for pool in self._pools)))
-            self._stale = False
-        replay = self.replay
-        batch = self._sample(replay._paths, replay._library_ends, replay._routes, candidates, replay._retained,
-                             self._pool_record, self._sampling,
-                             self._positions if commit else array("q", self._positions), losses, replay._outcomes,
-                             verdicts)
-        return batch["cases"]
-
-    def _grow(self) -> None:
-        """Give routes added to the replay since the last call empty pools."""
-        added = len(self.replay) - len(self._pools)
-        if added > 0:
-            self._pools.extend([] for _ in range(added))
-            self._positions = array("q", chain(self._positions[:-1], [0] * added, self._positions[-1:]))
-            self._stale = True
+        return type(index) is int and 0 <= index < len(self._library_ends)

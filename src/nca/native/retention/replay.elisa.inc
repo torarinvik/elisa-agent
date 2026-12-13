@@ -20,6 +20,16 @@ struct RetainedCases:
     label_ends: view[i64]
     baseline: view[u8]
 
+# The versions routes name: libraries laid end to end as NUL-terminated paths, `ends[v]` the
+# end of version v's path. A version a learner fitted answers with the learner's fitted step
+# and the parameters it fitted, `parameters[spans[2v]:spans[2v + 1]]`; a plain library's span
+# is (-1, -1).
+struct Versions:
+    paths: view[u8]
+    ends: view[i64]
+    parameters: view[u8]
+    spans: view[i64]
+
 struct Replaying:
     # The most bytes of one answer.
     capacity: i64
@@ -58,11 +68,25 @@ extend Native:
         const WrongCase: u8 = 1
         const RightCase: u8 = 2
 
-        # The libraries a replay names, and those it opened as experts and as judges.
+        # The versions a replay names, and those it opened as experts and as judges. Without
+        # `versions` every one is a plain library.
         struct Libraries:
             names: darray[cstr]
+            versions: Versions?
             steps: darray[Loaded?]
             judges: darray[Loaded?]
+
+        # A span of fitted parameters, or none.
+        const PlainVersion: i64 = -1
+
+        # Every version of `versions` named and none opened yet.
+        def unopened(names: darray[cstr], versions: Versions) -> Libraries can[Memory.Allocate, Abort.Panic]:
+            Libraries{names: names, versions: versions, steps: [null for _ in versions.ends], judges: [null for _ in versions.ends]}
+
+        # The libraries `names` names, plain and none opened yet.
+        def unopened_plain(names: darray[cstr]) -> Libraries can[Memory.Allocate, Abort.Panic]:
+            count: usize = names.count
+            Libraries{names: names, versions: null, steps: [null for _ in 0..<count], judges: [null for _ in 0..<count]}
 
         # An answer judged: 1 right, 0 wrong, -1 an answer the contract does not allow.
         struct Judged:
@@ -87,6 +111,17 @@ extend Native:
                 names.push((&paths[first]).cast[cstr] can Unsafe.PointerCast)
                 first <- limit
 
+        # The paths of `versions`, each fitted version's parameters checked to lie in the arena.
+        def version_names(versions: Versions) -> darray[cstr] error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            raise EpisodeError.InvalidContract if versions.spans.len != 2 * versions.ends.len
+            try check_spans(versions.spans, versions.parameters.len)
+            try library_names(versions.paths, versions.ends)
+
+        # Every span is plain or lies in an arena of `length` bytes.
+        def check_spans(spans: view[i64], length: usize) -> void error[EpisodeError] can[Abort.Panic]:
+            raise EpisodeError.InvalidContract if spans.len % 2 != 0
+            raise EpisodeError.InvalidContract if any version in 0..<spans.len / 2 where not ((spans[2 * version] == PlainVersion and spans[2 * version + 1] == PlainVersion) or (spans[2 * version] >= 0 and spans[2 * version] <= spans[2 * version + 1] and spans[2 * version + 1].usize() <= length))
+
         def is_library(index: i64, count: usize) -> bool:
             index >= 0 and index.usize() < count
 
@@ -105,8 +140,13 @@ extend Native:
 
         # The libraries with the expert of `index` opened, if it was not already.
         def with_step(libraries: mutable Libraries, index: i64) -> Libraries can[Memory.Allocate, Abort.Panic]:
-            if libraries.steps[index] == null:
-                libraries.steps[index] <- load(libraries.names[index]) can Global{Read,Write}
+            return libraries if libraries.steps[index] != null
+            opened: Loaded? =
+                if libraries.versions is versions and versions.spans[2 * index] != PlainVersion:
+                    load(libraries.names[index], "nca_fitted_step_v1", versions.parameters[versions.spans[2 * index].usize():versions.spans[2 * index + 1].usize()]) can Global{Read,Write}
+                else:
+                    load(libraries.names[index]) can Global{Read,Write}
+            libraries.steps[index] <- opened
             libraries
 
         # The libraries with the judge of `index` opened, if there is one and it was not already.
@@ -233,13 +273,13 @@ extend Native:
         # candidate outcome. What is known of the current versions, and the current versions where an
         # accepted proposal is installed, change only when that proposal's whole replay succeeds; a
         # failure leaves the proposals before it in place.
-        def replay(paths: view[u8], library_ends: view[i64], routes: mutable view[i64], candidates: view[i64], owners: view[i64], retained: RetainedCases, replaying: Replaying, known: mutable view[u8], outcomes: mutable view[u8], tallies: mutable view[i64], verdicts: mutable view[i64]) -> ReplayBatch error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-            names: darray[cstr] = try library_names(paths, library_ends)
+        def replay(versions: Versions, routes: mutable view[i64], candidates: view[i64], owners: view[i64], retained: RetainedCases, replaying: Replaying, known: mutable view[u8], outcomes: mutable view[u8], tallies: mutable view[i64], verdicts: mutable view[i64]) -> ReplayBatch error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            names: darray[cstr] = try version_names(versions)
             try check_replay(names.count, routes, candidates, owners, retained, replaying, known, outcomes.len, tallies.len, verdicts.len)
             batch, failure, libraries =
                 width: usize = routes.len / ReplayColumns
                 answer: mutable darray[u8] = [0 for _ in 0..<replaying.capacity]
-                for proposal in 0..<candidates.len / width |routes, known, outcomes, tallies, verdicts, answer, libraries: mutable Libraries = Libraries{names: names, steps: [null for _ in library_ends], judges: [null for _ in library_ends]}, batch: mutable ReplayBatch = ReplayBatch{proposals: 0, accepted: 0, cases: 0, calls: 0}, failure: mutable Failure = Failure.None| -> (batch, failure, libraries):
+                for proposal in 0..<candidates.len / width |routes, known, outcomes, tallies, verdicts, answer, libraries: mutable Libraries = unopened(names, versions), batch: mutable ReplayBatch = ReplayBatch{proposals: 0, accepted: 0, cases: 0, calls: 0}, failure: mutable Failure = Failure.None| -> (batch, failure, libraries):
                     break if failure != Failure.None
                     step: Replayed = replayed(libraries, routes, candidates[width * proposal:width * (proposal + 1)], owners, retained, replaying, answer[0:answer.count], known, outcomes, tallies[TallyColumns * width * proposal:TallyColumns * width * (proposal + 1)]) can Global{Read,Write}
                     replay_recorded(verdicts, proposal, step.verdict)

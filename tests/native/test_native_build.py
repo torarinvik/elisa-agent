@@ -41,13 +41,17 @@ def test_builder_builds_kernels_and_experts_and_skips_included_parts(
     (package / "__init__.py").write_text('"""Hypothetical plugin."""\n')
     kernel, part = package / "kernel.elisa", package / "part.elisa"
     expert, second = package / "experts" / "answer.elisa", package / "experts" / "join.elisa"
+    learner = package / "experts" / "table.elisa"
     kernel.write_text('include "./part.elisa"\n\nexport pymodule kernel:\n    fn run\n')
     part.write_text("# only included\ndef run() -> i64:\n    0\n")
     expert.write_text("export fn nca_step_v1(input: view[u8], previous: view[u8], output: mutable view[u8], "
                       "confidence: mutable f64&) -> i64 = answer\n")
     second.write_text("export fn nca_step_v2(storage: view[u8], starts: view[i64], stops: view[i64], "
                       "previous: view[u8], output: mutable view[u8], confidence: mutable f64&) -> i64 = join\n")
-    assert [native.role(path) for path in (kernel, part, expert, second)] == ["kernel", None, "expert", "expert"]
+    learner.write_text("export fn nca_fit_v1(inputs: view[u8], input_ends: view[i64], answers: view[u8], "
+                       "answer_ends: view[i64], parameters: mutable view[u8]) -> i64 = fit\n")
+    assert [native.role(path) for path in (kernel, part, expert, second, learner)] == [
+        "kernel", None, "expert", "expert", "expert"]
     monkeypatch.syspath_prepend(str(tmp_path))
     kernels: list[list[Path]] = []
     experts: list[tuple[Path, Path, Path]] = []
@@ -59,13 +63,14 @@ def test_builder_builds_kernels_and_experts_and_skips_included_parts(
     native.main()
     assert kernels == [[kernel]]
     assert experts == [(expert, Path("/runtime.o"), expert.with_suffix(".so")),
-                       (second, Path("/runtime.o"), second.with_suffix(".so"))]
+                       (second, Path("/runtime.o"), second.with_suffix(".so")),
+                       (learner, Path("/runtime.o"), learner.with_suffix(".so"))]
     monkeypatch.delenv("ELISA_RUNTIME_OBJ", raising=False)
     monkeypatch.setattr(sys, "argv", ["native", "--compiler", "/compiler", "--package", "hypothetical_parts",
                                       "answer"])
     with pytest.raises(SystemExit):
         native.main()
-    assert len(experts) == 2
+    assert len(experts) == 3
 
 
 def test_builder_rejects_a_missing_package(monkeypatch: pytest.MonkeyPatch) -> None:

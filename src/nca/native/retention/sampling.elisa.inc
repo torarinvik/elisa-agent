@@ -218,13 +218,13 @@ extend Native:
         # -1 where a changed route's pool is short (which refuses it and draws nothing), and each
         # drawn case its candidate's outcome. Cases are consumed, and a decision counted, before any is
         # answered, so a failure leaves earlier decisions and the failing one's draws in place.
-        def sample(paths: view[u8], library_ends: view[i64], routes: view[i64], candidates: view[i64], retained: RetainedCases, pools: Pools, sampling: Sampling, positions: mutable view[i64], losses: mutable view[i64], outcomes: mutable view[u8], verdicts: mutable view[i64]) -> SampledBatch error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-            names: darray[cstr] = try library_names(paths, library_ends)
+        def sample(versions: Versions, routes: view[i64], candidates: view[i64], retained: RetainedCases, pools: Pools, sampling: Sampling, positions: mutable view[i64], losses: mutable view[i64], outcomes: mutable view[u8], verdicts: mutable view[i64]) -> SampledBatch error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            names: darray[cstr] = try version_names(versions)
             try check_sampling(names.count, routes, candidates, retained, pools, sampling, positions, losses.len, outcomes.len, verdicts.len)
             batch, failure, libraries =
                 width: usize = pools.ends.len
                 answer: mutable darray[u8] = [0 for _ in 0..<sampling.capacity]
-                for decision in 0..<candidates.len / width |positions, losses, outcomes, verdicts, answer, libraries: mutable Libraries = Libraries{names: names, steps: [null for _ in library_ends], judges: [null for _ in library_ends]}, batch: mutable SampledBatch = SampledBatch{decisions: 0, accepted: 0, cases: 0, calls: 0}, failure: mutable Failure = Failure.None| -> (batch, failure, libraries):
+                for decision in 0..<candidates.len / width |positions, losses, outcomes, verdicts, answer, libraries: mutable Libraries = unopened(names, versions), batch: mutable SampledBatch = SampledBatch{decisions: 0, accepted: 0, cases: 0, calls: 0}, failure: mutable Failure = Failure.None| -> (batch, failure, libraries):
                     break if failure != Failure.None
                     step: Decided = decision(libraries, routes, candidates[width * decision:width * (decision + 1)], retained, pools, sampling, positions, losses[width * decision:width * (decision + 1)], outcomes, answer[0:answer.count])
                     recorded(verdicts, decision, step.verdict)

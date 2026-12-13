@@ -147,12 +147,13 @@ def build_expert(compiler: Path, source: Path, runtime: Path, output: Path) -> N
 
 
 _KERNEL = re.compile(r"^export pymodule \w+:", re.MULTILINE)
-_EXPERT = re.compile(r"^export fn nca_step_v[123]\(", re.MULTILINE)
+_EXPERT = re.compile(r"^export fn (nca_step_v[123]|nca_fit_v1)\(", re.MULTILINE)
 
 
 def role(source: Path) -> str | None:
     """What a package's Elisa source builds: ``"kernel"`` for a Python extension (it exports a pymodule),
-    ``"expert"`` for a standalone expert library (it exports ``nca_step_v1``, ``nca_step_v2`` or ``nca_step_v3``), and
+    ``"expert"`` for a standalone expert library (it exports ``nca_step_v1``, ``nca_step_v2`` or ``nca_step_v3``, or
+    is a learner exporting ``nca_fit_v1``), and
     ``None`` for a part that other sources include."""
     text = source.read_text(encoding="utf-8")
     if _KERNEL.search(text):

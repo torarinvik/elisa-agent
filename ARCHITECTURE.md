@@ -350,9 +350,9 @@ module reference (`id@version`) to `PortExpert`, attached to its installer.
 libraries or checking that they exist, so a graph session can pair each
 planning module with its library. `python -m nca.native --package NAME`
 builds every source of a package that exports a pymodule as a Python
-extension and every source that exports `nca_step_v1`, `nca_step_v2` or
-`nca_step_v3` as a standalone library beside it; sources exporting none
-are parts that others include. `tests/native/test_native_build.py` and
+extension and every source that exports `nca_step_v1`, `nca_step_v2`,
+`nca_step_v3` or the learner entry `nca_fit_v1` as a standalone library
+beside it; sources exporting none are parts that others include. `tests/native/test_native_build.py` and
 `tests/native/test_episodes.py` cover both.
 
 An expert whose contract has slots (§20.2) implements ABI version 3:
@@ -599,11 +599,39 @@ takes the first of the offered registered libraries that reproduces every
 one of them, abstentions included, and replays it as the route's proposal,
 installed if admitted. `learning.consolidation:selecting`, which offers a
 library that reproduces nothing and then a twin, over 16,384 cases, reports
-0.54–0.76% outside Elisa at 0.46–0.52 ms a consolidation. A fitter that
-makes a new expert from the recording still runs in Python between the two
-calls of `consolidate`.
+0.29–0.53% outside Elisa at 0.67–0.71 ms a consolidation (five samples of
+256, 13 December 2026).
 
-`retention.native.NativeSampledGate` decides proposals over the same cases by
+`NativeReplay.consolidate_fitted` is that for a fitter that makes a new
+version from the recording. A learner is a native library registered with
+`NativeReplay.learner`; it exports `nca_fit_v1`, which fits parameters to
+the recorded inputs and answers, and `nca_fitted_step_v1`, which answers
+with them (both in `src/nca/native/abi/expert_abi.elisa`). One Elisa call
+(`consolidate_fitted`, `src/nca/native/retention/fitting.elisa.inc`)
+records the current version's answers, gives them to the learner, and
+replays the fitted version as the route's proposal, installed if admitted.
+Every kernel that opens versions reads them as `Versions`: each library's
+path and, for a fitted version, its span of one parameter arena, so
+fitted versions are opened like any other. A fitted version takes a slot
+named by its learner's path; a refused one leaves its slot and room free,
+and a retired one returns both, so the slots grow with the fitted
+versions in use, not with the consolidations. `compact_parameters` moves
+the live parameters to the front of the arena in Elisa when retired ones
+would make the room a fit needs; otherwise the arena doubles. A learner
+asks for more room by returning more than it was given, and each learner's
+last size is made free before its next fit, so a steady consolidation is one
+call. `tests/native/learner.elisa` is a test learner (a table from an
+input's first byte to its answer); `tests/native/test_native_consolidation.py`
+checks that the fitted version answers as the route did, that slots and
+parameters are reused over many consolidations, that refused and declined
+fits leave the route unchanged, and that spans outside the arena are
+refused. `learning.consolidation:fitting` fits and installs over 16,384
+cases a run (`--entry consolidate_fitted`, with `NCA_BENCH_LEARNER`):
+0.52–0.57% outside Elisa at 0.51 ms a consolidation, against 0.65–0.70%
+and 0.60 ms for the Python-fitter control `consolidating` measured beside
+it (five samples of 256, 13 December 2026).
+
+`retention.native_sampled.NativeSampledGate` decides proposals over the same cases by
 sampled admission (§43.7) in Elisa (`sample`,
 `src/nca/native/retention/sampling.elisa.inc`). Each route's pool holds its
 cases in draw order, every added batch shuffled with the gate's seed. A

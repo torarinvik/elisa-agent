@@ -1,0 +1,179 @@
+"""Deciding proposals over a ``NativeReplay``'s retained cases by sampled admission in Elisa (§43.7).
+
+``NativeSampledGate`` decides as ``SampledGate`` does: each decision reads only the fresh cases it draws, however
+many are retained.
+"""
+from __future__ import annotations
+
+import random
+from array import array
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from itertools import accumulate, chain
+
+from nca import native
+from nca.evidence import Issuers
+from nca.memory import MemoryBackend, MemoryRecord
+from nca.objects import Attestation, Ref
+from nca.retention import baselines
+from nca.retention.native import NativeReplay
+
+# A sampled decision's index, cases, acceptance and calls.
+_VERDICT_COLUMNS = 4
+
+
+@dataclass(frozen=True)
+class SampledVerdict:
+    """A sampled decision: its place in the risk budget, or ``None`` if it drew nothing; the cases drawn from each
+    changed route; each such route's losses; the routes too short to draw from; and the expert and judge calls."""
+
+    index: int | None
+    cases: int
+    losses: tuple[tuple[int, int], ...]
+    insufficient: tuple[int, ...]
+    calls: int
+
+    @property
+    def accepted(self) -> bool:
+        return not self.insufficient and all(lost == 0 for _, lost in self.losses)
+
+
+class NativeSampledGate:
+    """Sampled admission over the retained cases of a ``NativeReplay`` (§43.7, Theorem 43.1), decided in Elisa.
+
+    Each route's pool holds its cases in draw order: every batch ``add`` gives a route is shuffled with ``seed`` and
+    placed behind its unused cases. A decision draws as many unused cases from every route a proposal changes as the
+    decision's share of ``confidence`` needs, consumes them before they are answered, and accepts only if the
+    candidates answer rightly every drawn case the retained baseline got right. If each pool is an i.i.d. sample of
+    its route's operating distribution, the chance that any decision ever admits a candidate whose loss rate on a
+    changed route exceeds ``tolerance`` is at most ``confidence`` (``NCA.sampledGate_sound``).
+    """
+
+    def __init__(self, replay: NativeReplay, *, tolerance: float, confidence: float, seed: int) -> None:
+        if not (0 < tolerance < 1 and 0 < confidence < 1):
+            raise ValueError("tolerance and confidence must lie in (0, 1)")
+        module = native.load("episodes")
+        if module is None or not hasattr(module, "sample"):
+            raise RuntimeError("native sampled admission requires a compiled episodes extension with sample")
+        self._sample = module.sample
+        self.replay, self.tolerance, self.confidence = replay, tolerance, confidence
+        self._sampling = dict(capacity=replay.capacity, confidence=replay.confidence, tolerance=tolerance,
+                              risk=confidence)
+        self._random = random.Random(seed)
+        self._pools: list[list[int]] = []
+        self._known: set[int] = set()
+        self._attested: dict[tuple[str, Ref], str] = {}
+        self._records: dict[int, Ref] = {}
+        self._positions = array("q", [0])
+        self._pool_record: dict[str, array[int]] = {}
+        self._stale = False
+
+    @property
+    def decisions(self) -> int:
+        """How many decisions have drawn cases."""
+        return self._positions[-1]
+
+    def add(self, route: int, cases: Sequence[int]) -> None:
+        """Shuffle retained cases of a route and place them behind its unused cases."""
+        self._grow()
+        if not 0 <= route < len(self.replay):
+            raise IndexError("no route has this index")
+        if not all(type(case) is int and 0 <= case < self.replay.cases and self.replay.owner(case) == route
+                   for case in cases):
+            raise ValueError("a pooled case is a retained case of its route")
+        fresh = list(cases)
+        self._random.shuffle(fresh)
+        self._pools[route].extend(fresh)
+        self._known.add(route)
+        self._stale = True
+
+    def add_attested(self, memory: MemoryBackend, retained: Sequence[Attestation], issuers: Issuers,
+                     routes: Mapping[str, int], case: Callable[[MemoryRecord], tuple[bytes, bytes]]) -> None:
+        """Retain the unseen cases of trusted evaluation attestations and add them, as ``SampledGate.add`` does:
+        ``routes`` names the route of each attested identity and ``case`` reads a record's input and label."""
+        for identity, baseline in baselines(retained, issuers,
+                                            max_cases=self.replay.max_cases - self.replay.cases).items():
+            fresh = []
+            for reference, bit in baseline.items():
+                known = self._attested.get((identity, reference))
+                if known is None:
+                    input, label = case(memory.get(reference))
+                    fresh.append(self.replay.retain(routes[identity], input, label, passed=bit == "1"))
+                    self._attested[identity, reference] = bit
+                    self._records[fresh[-1]] = reference
+                elif known != bit:
+                    raise ValueError("trusted retained outcomes disagree")
+            self.add(routes[identity], fresh)
+
+    def record(self, case: int) -> Ref | None:
+        """The attested record a case was retained from, if ``add_attested`` retained it."""
+        return self._records.get(case)
+
+    def knows(self, route: int) -> bool:
+        """Whether cases were ever added for a route."""
+        return route in self._known
+
+    def drawn(self, route: int) -> tuple[int, ...]:
+        """A route's cases already drawn, in draw order; no decision will draw them again."""
+        self._grow()
+        return tuple(self._pools[route][:self._positions[route]])
+
+    def unused(self, route: int) -> frozenset[int]:
+        """A route's cases no decision has drawn yet; proposals must not be trained on them."""
+        self._grow()
+        return frozenset(self._pools[route][self._positions[route]:])
+
+    def remaining(self, route: int) -> int:
+        self._grow()
+        return len(self._pools[route]) - self._positions[route]
+
+    def encode(self, proposals: Sequence[Mapping[int, int]]) -> array[int]:
+        """Proposals as ``decide_encoded`` reads them: a row for each, each route's candidate library or -1. A row
+        stays valid until another route is added to the replay."""
+        self._grow()
+        return self.replay.encode(proposals)
+
+    def decide(self, candidates: Mapping[int, int]) -> SampledVerdict:
+        """Admit a proposal giving routes candidate versions, by library index, only if fresh cases show no loss.
+
+        A refusal for too few unused cases draws nothing and spends no budget. Otherwise the drawn cases are
+        consumed, and the decision counted, even if answering them fails.
+        """
+        row = self.encode([candidates])
+        verdicts, losses = array("q", bytes(8 * _VERDICT_COLUMNS)), array("q", bytes(8 * len(row)))
+        self.decide_encoded(row, verdicts, losses)
+        index, cases, _, calls = verdicts
+        lost = tuple((route, losses[route]) for route in candidates)
+        return SampledVerdict(None if index < 0 else index, cases, () if index < 0 else lost,
+                              tuple(route for route, count in lost if count < 0), calls)
+
+    def decide_encoded(self, candidates: array[int], verdicts: array[int], losses: array[int], *,
+                       commit: bool = True) -> int:
+        """Decide encoded proposals in order in one crossing, the libraries opened once for all of them, and return
+        the cases drawn.
+
+        Each decision writes a row of ``verdicts``: its index, or -1 if it drew nothing; its cases; 1 if it was
+        accepted, else 0; and its expert and judge calls. It writes a row of ``losses`` too, each changed route's
+        losses, or -1 where its pool was short. Without ``commit`` the decisions are a trial: each sees the draws of
+        those before it, and afterwards every case is unused and every decision uncounted again, so their verdicts
+        admit nothing.
+        """
+        self._grow()
+        if self._stale:
+            self._pool_record = dict(cases=array("q", chain.from_iterable(self._pools)),
+                                     ends=array("q", accumulate(len(pool) for pool in self._pools)))
+            self._stale = False
+        replay = self.replay
+        batch = self._sample(replay._versions, replay._routes, candidates, replay._retained,
+                             self._pool_record, self._sampling,
+                             self._positions if commit else array("q", self._positions), losses, replay._outcomes,
+                             verdicts)
+        return batch["cases"]
+
+    def _grow(self) -> None:
+        """Give routes added to the replay since the last call empty pools."""
+        added = len(self.replay) - len(self._pools)
+        if added > 0:
+            self._pools.extend([] for _ in range(added))
+            self._positions = array("q", chain(self._positions[:-1], [0] * added, self._positions[-1:]))
+            self._stale = True

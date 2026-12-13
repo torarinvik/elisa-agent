@@ -33,7 +33,8 @@ from nca.objects import Attestation
 from nca.planner import Apply, Given
 from nca.retention import replay_gate
 from nca.retention.routes import ProtectedRoute, RouteCatalog
-from nca.retention.native import NativeReplay, NativeSampledGate
+from nca.retention.native import NativeReplay
+from nca.retention.native_sampled import NativeSampledGate
 from nca.retention.sampled import SampledGate, decision_level, required_cases
 from nca.stats import family_audit_alpha
 

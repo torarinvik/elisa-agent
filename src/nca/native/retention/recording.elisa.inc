@@ -41,11 +41,13 @@ extend Native:
                 break if verdict != 1
 
         # The first of `options` that reproduces the recording, or -1 where none does.
-        def first_reproducing(paths: view[u8], library_ends: view[i64], options: view[i64], retained: RetainedCases, cases: view[i64], answers: view[u8], answer_ends: view[i64], capacity: i64, confidence: f64) -> i64 error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+        def first_reproducing(versions: Versions, options: view[i64], retained: RetainedCases, cases: view[i64], answers: view[u8], answer_ends: view[i64], capacity: i64, confidence: f64) -> i64 error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             chosen, failure =
-                names: darray[cstr] = try library_names(paths, library_ends)
-                for option in options |scratch: mutable darray[u8] = [0 for _ in 0..<capacity], chosen: mutable i64 = -1, failure: mutable Failure = Failure.None| -> (chosen, failure):
-                    if (load(names[option]) can Global{Read,Write}) is expert:
+                names: darray[cstr] = try version_names(versions)
+                for option in options |scratch: mutable darray[u8] = [0 for _ in 0..<capacity], libraries: mutable Libraries = unopened(names, versions), chosen: mutable i64 = -1, failure: mutable Failure = Failure.None| -> (chosen, failure):
+                    can Global{Read,Write}:
+                        libraries <- with_step(libraries, option)
+                    if libraries.steps[option] is expert:
                         verdict: i64 = reproduces(expert, retained, cases, answers, answer_ends, scratch[0:scratch.count], confidence)
                         chosen, failure <- (option if verdict == 1 else chosen, Failure.InvalidResponse if verdict < 0 else Failure.None)
                     else:
@@ -64,11 +66,11 @@ extend Native:
         # `answer_ends[position]` the end of the answer to `cases[position]`. `answers` must keep
         # room for one whole answer of `capacity` bytes before every case; ResourceLimit otherwise.
         # With `route` not negative, every case must be that route's.
-        def record_answers(paths: view[u8], library_ends: view[i64], routes: view[i64], owners: view[i64], retained: RetainedCases, cases: view[i64], route: i64, capacity: i64, confidence: f64, answers: mutable view[u8], answer_ends: mutable view[i64]) -> Recording error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-            names: darray[cstr] = try library_names(paths, library_ends)
+        def record_answers(versions: Versions, routes: view[i64], owners: view[i64], retained: RetainedCases, cases: view[i64], route: i64, capacity: i64, confidence: f64, answers: mutable view[u8], answer_ends: mutable view[i64]) -> Recording error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            names: darray[cstr] = try version_names(versions)
             try check_recording(names.count, routes, owners, retained, cases, route, capacity, confidence, answer_ends.len)
             recording, failure =
-                for position in 0..<cases.len |answers, answer_ends, libraries: mutable Libraries = Libraries{names: names, steps: [null for _ in library_ends], judges: [null for _ in library_ends]}, recording: mutable Recording = Recording{cases: 0, answered: 0, bytes: 0}, failure: mutable Failure = Failure.None| -> (recording, failure):
+                for position in 0..<cases.len |answers, answer_ends, libraries: mutable Libraries = unopened(names, versions), recording: mutable Recording = Recording{cases: 0, answered: 0, bytes: 0}, failure: mutable Failure = Failure.None| -> (recording, failure):
                     failure <-
                         case: usize = cases[position].usize()
                         version: i64 = routes[ReplayColumns * owners[case].usize()]
@@ -99,15 +101,15 @@ extend Native:
         # for the route, installed where `replaying` asks and the gate admits it. Returns the library
         # taken, or -1 where no option reproduces the recording and nothing is replayed; `verdict`
         # receives the proposal's acceptance, cases and calls.
-        def consolidate_selected(paths: view[u8], library_ends: view[i64], routes: mutable view[i64], owners: view[i64], retained: RetainedCases, replaying: Replaying, known: mutable view[u8], outcomes: mutable view[u8], tallies: mutable view[i64], verdict: mutable view[i64], route: i64, options: view[i64], cases: view[i64], answers: mutable view[u8], answer_ends: mutable view[i64]) -> i64 error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+        def consolidate_selected(versions: Versions, routes: mutable view[i64], owners: view[i64], retained: RetainedCases, replaying: Replaying, known: mutable view[u8], outcomes: mutable view[u8], tallies: mutable view[i64], verdict: mutable view[i64], route: i64, options: view[i64], cases: view[i64], answers: mutable view[u8], answer_ends: mutable view[i64]) -> i64 error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             raise EpisodeError.InvalidContract if route < 0 or route.usize() >= routes.len / ReplayColumns or verdict.len != ReplayVerdictColumns or options.len == 0
-            raise EpisodeError.InvalidContract if any option in options where not is_library(option, library_ends.len)
-            _ = try record_answers(paths, library_ends, routes, owners, retained, cases, route, replaying.capacity, replaying.confidence, answers, answer_ends) can Global{Read,Write}
-            chosen: i64 = try first_reproducing(paths, library_ends, options, retained, cases, answers, answer_ends, replaying.capacity, replaying.confidence) can Global{Read,Write}
+            raise EpisodeError.InvalidContract if any option in options where not is_library(option, versions.ends.len)
+            _ = try record_answers(versions, routes, owners, retained, cases, route, replaying.capacity, replaying.confidence, answers, answer_ends) can Global{Read,Write}
+            chosen: i64 = try first_reproducing(versions, options, retained, cases, answers, answer_ends, replaying.capacity, replaying.confidence) can Global{Read,Write}
             if chosen < 0:
                 for column in 0..<verdict.len |verdict|:
                     verdict[column] <- 0
             else:
                 candidates: darray[i64] = [chosen if index == route.usize() else -1 for index in 0..<routes.len / ReplayColumns]
-                _ = try replay(paths, library_ends, routes, candidates[0:candidates.count], owners, retained, replaying, known, outcomes, tallies, verdict) can Global{Read,Write}
+                _ = try replay(versions, routes, candidates[0:candidates.count], owners, retained, replaying, known, outcomes, tallies, verdict) can Global{Read,Write}
             chosen

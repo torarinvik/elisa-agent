@@ -10,6 +10,20 @@ It returns the length of its answer in `output`, nought to abstain and a negativ
 for a failure, and sets `confidence`, as in version 2. During the call it may run the
 filling of its slot `slot` with `Slots::call`; the runtime charges every application in
 the filling to the episode's budget.
+
+A learner fits versions of a route to what its current version answers (§43.10). It
+exports two entries:
+
+    export fn nca_fit_v1(inputs: view[u8], input_ends: view[i64], answers: view[u8], answer_ends: view[i64], parameters: mutable view[u8]) -> i64
+    export fn nca_fitted_step_v1(parameters: view[u8], input: view[u8], previous: view[u8], output: mutable view[u8], confidence: mutable f64&) -> i64
+
+`nca_fit_v1` is given the recorded cases packed in order, case i's input ending at
+`input_ends[i]` and its answer at `answer_ends[i]`, an empty answer where the version
+abstained. It writes the fitted parameters at the start of `parameters` and returns
+their length, -1 where it cannot fit the cases, or more than `parameters.len` where it
+needs that much room; it is then called again with at least that much. The fitted
+version answers like a version 1 step, with the parameters it was fitted with first.
+Nothing else of the learner persists between calls.
 """
 
 struct SlotCalls layout(c):

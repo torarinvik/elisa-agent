@@ -80,16 +80,19 @@ module Native:
             InvalidObservation
             ResourceLimit
 
+        # An opened entry point. A fitted version's step also takes the parameters its learner
+        # fitted, borrowed for the call that loaded it.
         struct Loaded:
             handle: void&
             step: void&
+            parameters: view[u8]?
 
         # The entry point `symbol` of the library at `path`, opened unless it is resident. It stays
         # valid until the call ends with `ResidentLibraries::settled`.
-        def load(path: cstr, symbol: cstr = "nca_step_v1") -> Loaded? can[Abort.Panic, Memory.Allocate]:
+        def load(path: cstr, symbol: cstr = "nca_step_v1", parameters: view[u8]? = null) -> Loaded? can[Abort.Panic, Memory.Allocate]:
             if (ResidentLibraries::opened(path) can Global{Read,Write}) is handle:
                 if lookup_symbol(handle, symbol) is step:
-                    return Loaded{handle: handle, step: step}
+                    return Loaded{handle: handle, step: step, parameters: parameters}
             null
 
         # End a call that loaded libraries, closing those past the resident limit.
@@ -151,7 +154,12 @@ module Native:
                     else:
                         &message[0]
                 size: usize = prior_length if prior_length > 0 else carry.len
-                expert.step.call_as[fn(u8&, usize, u8&, usize, mutable u8&, usize, mutable f64&) -> i64](&message[0], message.len, previous, size, &storage[offset], capacity, &chance) can[Unsafe.PointerCast, Unsafe.PointerArithmetic]
+                if expert.parameters is fitted:
+                    # A fitted step takes its parameters first; empty ones point at the message.
+                    parameter_bytes: u8& = &fitted[0] if fitted.len > 0 else &message[0]
+                    expert.step.call_as[fn(u8&, usize, u8&, usize, u8&, usize, mutable u8&, usize, mutable f64&) -> i64](parameter_bytes, fitted.len, &message[0], message.len, previous, size, &storage[offset], capacity, &chance) can[Unsafe.PointerCast, Unsafe.PointerArithmetic]
+                else:
+                    expert.step.call_as[fn(u8&, usize, u8&, usize, mutable u8&, usize, mutable f64&) -> i64](&message[0], message.len, previous, size, &storage[offset], capacity, &chance) can[Unsafe.PointerCast, Unsafe.PointerArithmetic]
             Reply{length: length if length >= 0 and length.usize() <= capacity else -1, confidence: chance}
 
         struct Traversal:

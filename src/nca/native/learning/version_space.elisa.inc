@@ -69,7 +69,7 @@ extend Native:
         # The libraries of the kept hypotheses, opened; Unavailable where one does not open.
         def kept_libraries(names: darray[cstr], kept: view[u8]) -> Libraries error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
             libraries: Libraries =
-                for index in 0..<kept.len |libraries: mutable Libraries = Libraries{names: names, steps: [null for _ in kept], judges: [null for _ in kept]}| -> libraries:
+                for index in 0..<kept.len |libraries: mutable Libraries = unopened_plain(names)| -> libraries:
                     continue if kept[index] == 0
                     can Global{Read,Write}:
                         libraries <- with_step(libraries, index.i64())

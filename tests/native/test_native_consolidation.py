@@ -8,7 +8,8 @@ from pathlib import Path
 import pytest
 from test_native_replay import KINDS, libraries, replayed_routes
 
-from nca.retention.native import NativeReplay, NativeSampledGate, Recorded
+from nca.retention.native import NativeReplay, Recorded
+from nca.retention.native_sampled import NativeSampledGate
 
 pytestmark = pytest.mark.skipif(os.getenv("NCA_NATIVE") == "0", reason="native execution disabled")
 __all__ = ["libraries"]
@@ -148,3 +149,65 @@ def test_selection_respects_abstentions_and_the_gate(libraries: dict[str, Path],
     assert not taken.accepted and replay.current(route) == hesitant
     lenient = replay.consolidate_selected(route, [expert, twin], [0, 1, 2], max_losses=1)
     assert lenient is not None and lenient.accepted and replay.current(route) == twin
+
+
+def test_fitting_installs_a_learned_version_that_answers_as_the_route_did(libraries: dict[str, Path]) -> None:
+    replay, route = routed(libraries, 40)
+    learner, expert = replay.learner(libraries["learner"]), replay.current(route)
+    cases = list(range(40))
+    recorded = [replay.record(cases).answer(position) for position in range(40)]
+    done = replay.consolidate_fitted(route, learner, cases)
+    assert done is not None and done.accepted and done.examples == 40 and done.verdict.cases == 40
+    assert replay.current(route) == done.candidate != expert and done.retired == (expert,)
+    assert [replay.record(cases).answer(position) for position in range(40)] == recorded
+
+
+def test_fitting_reuses_retired_slots_and_compacts_their_parameters(libraries: dict[str, Path]) -> None:
+    replay, route = routed(libraries, 40)
+    learner, cases = replay.learner(libraries["learner"]), list(range(40))
+    recorded = [replay.record(cases).answer(position) for position in range(40)]
+    candidates = []
+    for _ in range(12):
+        done = replay.consolidate_fitted(route, learner, cases)
+        assert done is not None and done.accepted
+        candidates.append(done.candidate)
+        assert [replay.record(cases).answer(position) for position in range(40)] == recorded
+    # Each fit retires the one before, whose slot and parameters the next but one reuses.
+    assert len(set(candidates)) == 2 and len(replay._library_ends) == 3
+    assert len(replay._arena) <= 4 * 512
+    live = [version for version in range(3) if replay._spans[2 * version] >= 0]
+    assert live == [replay.current(route)]
+
+
+def test_fitting_leaves_a_refused_or_declined_route_unchanged(libraries: dict[str, Path]) -> None:
+    # The hesitant version answers wrongly, so a version fitted to it loses what the baseline got right.
+    replay = NativeReplay(capacity=3, max_cases=16)
+    hesitant = replay.library(libraries["hesitant"])
+    route = replay.route(hesitant)
+    for value in range(8):
+        replay.retain(route, bytes([value, 255]), bytes([value]), passed=True)
+    learner = replay.learner(libraries["learner"])
+    done = replay.consolidate_fitted(route, learner, range(8))
+    assert done is not None and not done.accepted and replay.current(route) == hesitant
+    assert replay._arena_used == 0 and all(span == -1 for span in replay._spans)
+    # Where the version abstains on every case there is nothing to fit, and the slot is free again.
+    quiet = replay.route(hesitant)
+    for value in range(4):
+        replay.retain(quiet, bytes([value, 0]), bytes([value]), passed=False)
+    assert replay.consolidate_fitted(quiet, learner, range(8, 12)) is None
+    assert replay.current(quiet) == hesitant and len(replay._library_ends) == 2
+    with pytest.raises(IndexError):
+        replay.consolidate_fitted(route, learner + 1, range(8))
+
+
+
+def test_versions_whose_parameters_lie_outside_the_arena_are_refused(libraries: dict[str, Path]) -> None:
+    replay, route = routed(libraries, 4)
+    replay.consolidate_fitted(route, replay.learner(libraries["learner"]), range(4))
+    fitted = replay.current(route)
+    for first, stop in ((0, len(replay._arena) + 1), (-2, 4), (8, 4)):
+        replay._spans[2 * fitted], replay._spans[2 * fitted + 1] = first, stop
+        with pytest.raises(RuntimeError):
+            replay.record(range(4))
+        with pytest.raises(RuntimeError):
+            replay._compact(replay._spans, replay._arena)
