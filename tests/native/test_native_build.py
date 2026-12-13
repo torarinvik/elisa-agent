@@ -1,5 +1,6 @@
 """The native builder locates optional packages without a fixed catalog."""
 
+import os
 import sys
 from pathlib import Path
 
@@ -205,10 +206,44 @@ def test_failed_link_preserves_installed_expert(tmp_path: Path,
             Path(command[-1]).write_bytes(b"partial")
             raise RuntimeError("link failure")
         assert "-Wnever-leak=strict" in command and "-fstrict-fp" in command
-        assert "obj" in command
+        assert "obj" in command and "-O2" in command
 
     monkeypatch.setattr(native.subprocess, "run", run)
     with pytest.raises(RuntimeError, match="link failure"):
         native.build_expert(Path("compiler"), Path("expert.elisa"), Path("runtime.o"), target)
     assert target.read_bytes() == b"existing"
     assert list(tmp_path.iterdir()) == [target]
+
+
+SORTING_EXPERT = '''include "std:collections.elisa"
+
+def less(left: u8, right: u8) -> bool:
+    left < right
+
+# The input's bytes in ascending order.
+def step(input: view[u8], previous: view[u8], output: mutable view[u8], confidence: mutable f64&) -> i64 can[Memory.Allocate, Abort.Panic]:
+    confidence <- 1.0
+    return -1 if input.len > output.len
+    ordered: mutable darray[u8] = [byte for byte in input]
+    sort(ordered, less)
+    for index, byte in ordered.enumerate() |output|:
+        output[index] <- byte
+    input.len.i64()
+
+export fn nca_step_v1(input: view[u8], previous: view[u8], output: mutable view[u8], confidence: mutable f64&) -> i64 = step
+'''
+
+
+def test_an_expert_using_the_standard_collections_links_beside_the_runtime(tmp_path: Path) -> None:
+    from nca.episodes import Expert, Session
+
+    compiler, runtime = os.environ.get("ELISA_STAGE1"), os.environ.get("ELISA_RUNTIME_OBJ")
+    if not compiler or not runtime:
+        pytest.skip("set ELISA_STAGE1 and ELISA_RUNTIME_OBJ to build an expert")
+    source = tmp_path / "sorting.elisa"
+    source.write_text(SORTING_EXPERT)
+    native.build_expert(Path(compiler), source, Path(runtime), tmp_path / "sorting.so")
+    session = Session([Expert(tmp_path / "sorting.so", "given", "answer")])
+    result = session.run([b"\x03\x01\x02", b"\x09"], input_type="given", output_type="answer", capacity=8,
+                         budget=2, confidence=1., feedback=[-1., -1.])
+    assert [result.value(0), result.value(1)] == [b"\x01\x02\x03", b"\x09"]

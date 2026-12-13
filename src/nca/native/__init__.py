@@ -125,7 +125,11 @@ def link_flags(source: Path) -> tuple[str, ...]:
 
 
 def build_expert(compiler: Path, source: Path, runtime: Path, output: Path) -> None:
-    """Build a standalone POSIX expert library without linking CPython."""
+    """Build a standalone POSIX expert library without linking CPython.
+
+    The expert is optimized, which also leaves only its exported entry points global: the
+    standard-library definitions it includes stay private beside the runtime object's.
+    """
     if output.suffix not in {".so", ".dylib"}:
         raise ValueError("expected a .so or .dylib output")
     if output.resolve() in {path.resolve() for path in (source, compiler, runtime)}:
@@ -133,7 +137,7 @@ def build_expert(compiler: Path, source: Path, runtime: Path, output: Path) -> N
     with tempfile.TemporaryDirectory(dir=output.parent) as directory:
         obj = Path(directory) / "expert.o"
         library = Path(directory) / output.name
-        subprocess.run([str(compiler), *compile_flags(), "-emit", "obj",
+        subprocess.run([str(compiler), *compile_flags(), "-O2", "-emit", "obj",
                         "-o", str(obj), str(source)], check=True)
         flags = (["-dynamiclib", "-install_name", f"@rpath/{output.name}"]
                  if sys.platform == "darwin" else ["-shared", "-Wl,-z,defs"])
