@@ -1771,6 +1771,23 @@ learner: 0.38–0.46% outside Elisa at 0.27–0.29 ms a decision, against
 13 December 2026). Screening, durable history, stages and ranked candidates
 are still the Python acquirer's alone.
 
+A stream may be made natively instead of packed in Python: `CaseSource`
+names a source library exporting `nca_cases_v1`
+(`src/nca/native/retention/sourcing.elisa.inc`), which writes cases
+`first ..< first + count` of the stream its settings name, each depending
+only on the settings and its index. `acquire_sourced` makes the training
+cases and every case the plan's test may draw, then decides as
+`acquire_fitted` does on them, so no case passes through Python, and
+`NativeAcquirer.first_decisions` takes the first decision of many streams of
+one source in one call (`acquire_sourced_many`), each at decision 0's share
+of the confidence. `tests/native/test_native_acquisition.py` checks that a
+sourced decision equals one on the same cases packed in Python and that a
+batched decision equals each stream's own. With the structural expert
+library's program learner and its planted-rule test source, 3,000 first
+decisions in one call spend 0.44–0.51% outside Elisa (0.4–0.5 µs a stream,
+about 92 µs native a decision); packing the same cases in Python had
+cost 57%.
+
 Libraries stay open between calls; while each call reopened them, most of
 the native time was opening and closing libraries (140–280 µs a library).
 The test experts answer in about 18 ns an application, so the fixed cost of

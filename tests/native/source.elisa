@@ -1,0 +1,21 @@
+# A case source for tests (sourcing.elisa.inc): case i's input is a byte mixed from i and a
+# one, and its label that byte turned by the key in the settings' first byte; settings that
+# name no key, or a key above 255 (a second byte), make no cases. It needs two bytes a case.
+
+const BytesPerCase: i64 = 2
+
+def mixed(index: i64) -> u8:
+    (((index * 2654435761) >> 7) & 255).u8()
+
+def cases(settings: view[u8], first: i64, count: i64, inputs: mutable view[u8], input_ends: mutable view[i64], labels: mutable view[u8], label_ends: mutable view[i64]) -> i64 can[Abort.Panic]:
+    return -1 if settings.len != 1 or first < 0 or count < 1 or input_ends.len.i64() != count or label_ends.len.i64() != count
+    return BytesPerCase * count if inputs.len.i64() < BytesPerCase * count or labels.len.i64() < count
+    for case in 0..<count |inputs, input_ends, labels, label_ends|:
+        inputs[2 * case] <- mixed(first + case)
+        inputs[2 * case + 1] <- 1
+        input_ends[case] <- 2 * case + 2
+        labels[case] <- mixed(first + case) ^ settings[0]
+        label_ends[case] <- case + 1
+    0
+
+export fn nca_cases_v1(settings: view[u8], first: i64, count: i64, inputs: mutable view[u8], input_ends: mutable view[i64], labels: mutable view[u8], label_ends: mutable view[i64]) -> i64 = cases

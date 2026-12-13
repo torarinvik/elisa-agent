@@ -12,7 +12,7 @@ from test_native_replay import KINDS, libraries
 from nca.abi import Contract, Manifest, Module
 from nca.retention.acquisition import CertifiedAcquirer, Ranked
 from nca.retention.native import NativeReplay
-from nca.retention.native_acquisition import NativeAcquirer
+from nca.retention.native_acquisition import CaseSource, NativeAcquirer
 from nca.retention.testing import Examiner, FreshCases
 
 pytestmark = pytest.mark.skipif(os.getenv("NCA_NATIVE") == "0", reason="native execution disabled")
@@ -161,3 +161,45 @@ def test_a_library_that_is_no_learner_is_refused(libraries: dict[str, Path]) -> 
     with pytest.raises(ValueError):
         NativeAcquirer(libraries["learner"], train=0, tolerance=0.1, confidence=0.1, validation_cases=200,
                        capacity=2)
+
+
+def source_cases(key: int, first: int, count: int) -> list[tuple[bytes, bytes]]:
+    """The Python twin of the test source: case i's input byte mixed from i, its label turned by the key."""
+    mixed = [((index * 2654435761) >> 7) & 255 for index in range(first, first + count)]
+    return [(bytes([byte, 1]), bytes([byte ^ key])) for byte in mixed]
+
+
+@pytest.mark.parametrize("seed", range(8))
+def test_a_native_source_decides_as_the_same_cases_packed_in_python(libraries: dict[str, Path], seed: int) -> None:
+    generator = random.Random(seed)
+    key, train, start = generator.randrange(256), generator.choice([1, 3]), generator.randrange(1000)
+    sourced, packed = CaseSource(libraries["source"], bytes([key]), start), FreshCases(source_cases(key, start, 4000))
+    sourcing = NativeAcquirer(libraries["learner"], train=train, tolerance=0.1, confidence=0.1,
+                              validation_cases=200, capacity=2)
+    packing = NativeAcquirer(libraries["learner"], train=train, tolerance=0.1, confidence=0.1,
+                             validation_cases=200, capacity=2)
+    for _ in range(4):
+        assert sourcing(sourced) == packing(packed)
+        assert sourced.position - start == packed.position
+
+
+def test_a_source_that_makes_no_cases_is_unavailable(libraries: dict[str, Path]) -> None:
+    acquirer = NativeAcquirer(libraries["learner"], train=2, tolerance=0.1, confidence=0.1, validation_cases=200,
+                              capacity=2)
+    with pytest.raises(RuntimeError):
+        acquirer(CaseSource(libraries["source"], b"\x01\x02"))
+
+
+def test_first_decisions_in_one_call_are_each_streams_own(libraries: dict[str, Path]) -> None:
+    keys = [3, 0, 200, 77, 255]
+    acquirer = NativeAcquirer(libraries["learner"], train=2, tolerance=0.1, confidence=0.1, validation_cases=200,
+                              capacity=2)
+
+    batch = acquirer.first_decisions(libraries["source"], [bytes([key]) for key in keys], room=1)
+    assert len(batch) == len(keys) and acquirer.decisions == 0
+    for stream, key in enumerate(keys):
+        alone = NativeAcquirer(libraries["learner"], train=2, tolerance=0.1, confidence=0.1, validation_cases=200,
+                               capacity=2)
+        assert batch.acquired(stream) == alone(CaseSource(libraries["source"], bytes([key])))
+        assert batch.levels[stream] == alone.level
+        assert batch.acquired(stream).parameters == bytes([key])
