@@ -4,13 +4,16 @@ Witnesses are supplied by expert packages. Their suggestions are not
 certificates: callers must validate candidate routes on independent cases.
 """
 
+from array import array
 from collections.abc import Callable, Generator, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
-from itertools import chain, product
+from itertools import accumulate, chain, product
 from math import isfinite
+from pathlib import Path
 from typing import Any
 
-from nca.abi import (Contract, Manifest, Message, Module, Term, TypeId, canonical_type,
+from nca import native
+from nca.abi import (Binding, Contract, Manifest, Message, Module, Term, TypeId, canonical_type,
                      format_type, match_type, parse_type, type_variables)
 from nca.objects import loaders
 from nca.planner import Apply, Given, Plan, uses
@@ -459,3 +462,85 @@ def propose(modules: Sequence[Module], target: Specification, *, types: Sequence
         return None
 
     return solve(target, depth)
+
+
+_CONSTANT, _APPLIED, _DECOMPOSED = 0, 1, 2
+
+
+def _ground_rules(modules: Sequence[Module], universe: tuple[TypeId, ...]) -> list[tuple[int, TypeId, int, Contract, Binding]]:
+    """Every ground rule `propose` may try, grouped by output type and phase in its order."""
+    rules = []
+    for goal in universe:
+        for index, module in enumerate(modules):
+            pattern = module.manifest.contract
+            binding = pattern.producing(goal)
+            if not pattern.inputs and not pattern.slots and binding is not None and \
+                    frozenset(name for name, _ in binding) == pattern.variables:
+                rules.append((index, goal, _CONSTANT, pattern.instance(binding), binding))
+        for phase in (_APPLIED, _DECOMPOSED):
+            for index, module in enumerate(modules):
+                pattern = module.manifest.contract
+                if (phase == _APPLIED and (not pattern.inputs or pattern.slots)) or \
+                        (phase == _DECOMPOSED and module.manifest.witness is None):
+                    continue
+                matched = pattern.producing(goal)
+                if matched is None or any(value not in universe for _, value in matched):
+                    continue
+                free = tuple(sorted(pattern.variables - dict(matched).keys()))
+                for values in product(universe, repeat=len(free)):
+                    binding = tuple(sorted((*matched, *zip(free, values, strict=True))))
+                    rules.append((index, goal, phase, pattern.instance(binding), binding))
+    return rules
+
+
+def propose_native(modules: Sequence[Module], libraries: Sequence[Path], target: Specification, *,
+                   types: Sequence[TypeId], depth: int, expansions: int,
+                   encode: Callable[[TypeId, Any], bytes]) -> Plan | None:
+    """`propose` in one native call, for experts without slots that run natively.
+
+    ``libraries[i]`` is module ``i``'s native library: its ``nca_step_v2`` runs it and its
+    ``nca_witness_v1`` or ``nca_witness_next_v1`` decomposes goals. ``encode`` gives a value's
+    bytes in the form those libraries read. The search is ``propose``'s without hints, queries or
+    a fallback, and with no per-example execution budget beyond one step a rule.
+    """
+    kernel = native.load("episodes")
+    if kernel is None:
+        raise RuntimeError("missing episodes extension")
+    if len(libraries) != len(modules) or target.required or target.contract.slots:
+        raise ValueError("one library per module and a goal without required inputs are required")
+    if any(module.manifest.contract.slots or module.manifest.effects != frozenset() for module in modules):
+        raise ValueError("native witness search takes pure experts without slots")
+    universe = tuple(dict.fromkeys(types))
+    rules = _ground_rules(modules, universe)
+    ids: dict[TypeId, int] = {}
+    def type_id(typ: TypeId) -> int:
+        return ids.setdefault(typ, len(ids))
+    paths = [native.library_path(library) for library in libraries]
+    columns: list[int] = []
+    record_ends: list[int] = []
+    for index, goal, phase, instance, _ in rules:
+        columns += [index, type_id(goal), phase, *map(type_id, instance.inputs)]
+        record_ends.append(len(columns))
+    scope = [type_id(typ) for typ in target.contract.inputs]
+    pieces = [encode(typ, value) for example in target.examples
+              for typ, value in zip((*target.contract.inputs, target.contract.output),
+                                    (*example.inputs, example.output), strict=True)]
+    room = 64
+    while True:
+        route = array("q", bytes(8 * room))
+        length = kernel.search_witness(b"".join(paths), array("q", accumulate(map(len, paths))), array("q", columns), array("q", record_ends),
+                                       array("q", scope), type_id(target.contract.output), b"".join(pieces),
+                                       array("q", accumulate(map(len, pieces))), depth, expansions, route)
+        if length >= -1:
+            break
+        room = -2 - length
+    if length == -1:
+        return None
+    entries = iter(route[:length])
+    def plan() -> Plan:
+        entry = next(entries)
+        if entry < 0:
+            return Given(target.contract.inputs[-1 - entry], -1 - entry)
+        index, _, _, instance, binding = rules[entry]
+        return Apply(modules[index], tuple(plan() for _ in instance.inputs), binding=binding)
+    return plan()

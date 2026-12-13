@@ -1,0 +1,305 @@
+"""
+Witness search over ground rules without slots (§20, `nca.learning.witness.propose`), as one
+native call. A goal is an output type and the value each example's answer must have; its inputs
+are the scope's values, fixed for the whole search. For a goal the search tries, in order, an
+input already holding every answer, a rule without inputs, one rule applied to inputs, and then
+each rule's example decompositions: an expert's `nca_witness_v1` gives one, `nca_witness_next_v1`
+gives them one per call. Each decomposition's goals are solved with one less fuel, and the
+application is kept where the expert's `nca_step_v2` reproduces every answer from them.
+Successes are remembered by goal and fuel, a goal already being solved is not entered again,
+and every goal, rule, argument choice and decomposition spends one expansion; running out
+abandons the goal, as Python's `spend` does. Values are opaque bytes the caller encoded.
+
+A route is written in preorder: `-1 - p` for scope input p, and a rule's index followed by the
+routes of its inputs.
+"""
+extend Native:
+    private:
+        # Where a rule is tried: without inputs, applied to inputs, or decomposed by a witness.
+        const ConstantPhase: i64 = 0
+        const AppliedPhase: i64 = 1
+        const DecomposedPhase: i64 = 2
+
+        struct SearchRule:
+            expert: i64
+            output: i64
+            phase: i64
+            inputs: darray[i64]
+
+        # An expert's step and whether it takes ordered ports (version 2) or one message (version
+        # 1), and its witness entry point and whether that resumes.
+        struct SearchExpert:
+            step: Loaded
+            ported: bool
+            witness: Loaded?
+            resumable: bool
+
+        struct SearchContext:
+            experts: darray[SearchExpert]
+            rules: darray[SearchRule]
+            scope: darray[i64]
+            # Each example's scope values, in scope order.
+            inputs: darray[darray[darray[u8]]]
+
+        # A goal: its output type and every example's answer.
+        struct Goal:
+            output: i64
+            answers: darray[darray[u8]]
+
+        struct Remembered:
+            goal: Goal
+            fuel: i64
+            route: darray[i64]
+
+        struct SearchState:
+            memo: mutable darray[Remembered]
+            active: mutable darray[Goal]
+            remaining: mutable i64
+
+        # A phase's outcome: the state, the route found (empty where none) and whether the
+        # expansions ran out, which abandons the goal.
+        struct Solved:
+            state: mutable SearchState
+            route: mutable darray[i64]
+            stopped: mutable bool
+
+        def same_bytes(left: darray[u8]&, right: darray[u8]&) -> bool can[Abort.Panic]:
+            left.count == right.count and all index in 0..<left.count where left[index] == right[index]
+
+        def same_goal(left: Goal&, right: Goal&) -> bool can[Abort.Panic]:
+            left.output == right.output and left.answers.count == right.answers.count and all index in 0..<left.answers.count where same_bytes(left.answers[index], right.answers[index])
+
+        # A goal's route with `fuel` levels left, threading `entering`'s state; never stopped, as a
+        # failed goal does not abandon its parent.
+        def solve(context: SearchContext&, entering: Solved, goal: Goal, fuel: i64) -> Solved can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            started: Solved = spent(Solved{state: entering.state, route: [], stopped: false})
+            return Solved{state: started.state, route: [], stopped: false} if fuel <= 0 or started.stopped
+            if recalled(started.state, goal, fuel) is route:
+                return Solved{state: started.state, route: route, stopped: false}
+            return started if any pending in started.state.active where same_goal(pending, goal)
+            finished(searched(context, entered(started, goal), goal, fuel), goal, fuel)
+
+        # The route remembered for the goal at this fuel, if any.
+        def recalled(state: SearchState&, goal: Goal&, fuel: i64) -> darray[i64]? can[Memory.Allocate, Abort.Panic]:
+            remembered: i64 = (found if found >= 0 or entry.fuel != fuel or not same_goal(entry.goal, goal) else index.i64() for index, entry in state.memo.enumerate() with found: i64 = -1)
+            [step for step in state.memo[remembered].route] if remembered >= 0 else null
+
+        # The first scope input whose values are the goal's answers, if any.
+        def given_input(context: SearchContext&, goal: Goal&) -> i64?:
+            found: i64 = (found if found >= 0 or context.scope[position] != goal.output or not all example in 0..<goal.answers.count where same_bytes(context.inputs[example][position], goal.answers[example]) else position.i64() for position in 0..<context.scope.count with found: i64 = -1)
+            found if found >= 0 else null
+
+        def entered(solved: mutable Solved, goal: Goal) -> Solved can[Memory.Allocate]:
+            solved.state.active <- solved.state.active.push(goal)
+            solved
+
+        def finished(solved: mutable Solved, goal: Goal, fuel: i64) -> Solved can[Memory.Allocate, Abort.Panic]:
+            _ = solved.state.active.pop()
+            solved.state.memo <- solved.state.memo.push(Remembered{goal: goal, fuel: fuel, route: solved.route}) if solved.route.count > 0 else solved.state.memo
+            Solved{state: solved.state, route: solved.route, stopped: false}
+
+        # One expansion spent, or the outcome stopped where none is left.
+        def spent(solved: mutable Solved) -> Solved:
+            solved.stopped <- solved.state.remaining <= 0
+            solved.state.remaining <- solved.state.remaining - (0 if solved.stopped else 1)
+            solved
+
+        def searched(context: SearchContext&, entering: Solved, goal: Goal, fuel: i64) -> Solved can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            if given_input(context, goal) is given:
+                return Solved{state: entering.state, route: [-1 - given], stopped: false}
+            applied: Solved =
+                constant: Solved = phase(context, entering, goal, fuel, ConstantPhase)
+                return constant if constant.route.count > 0 or constant.stopped
+                phase(context, constant, goal, fuel, AppliedPhase)
+            return applied if applied.route.count > 0 or applied.stopped
+            phase(context, applied, goal, fuel, DecomposedPhase)
+
+        # Every rule of `kind` producing the goal's type, in order, until one gives a route or the
+        # expansions run out.
+        def phase(context: SearchContext&, entering: Solved, goal: Goal, fuel: i64, kind: i64) -> Solved can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            for index, rule in context.rules.enumerate() |solved: mutable Solved = Solved{state: entering.state, route: [], stopped: false}| -> solved:
+                continue if rule.phase != kind or rule.output != goal.output
+                solved <- spent(solved)
+                break if solved.stopped
+                solved <- tried(context, solved, index.i64(), rule, goal, fuel)
+                break if solved.route.count > 0 or solved.stopped
+
+        def tried(context: SearchContext&, solved: Solved, index: i64, rule: SearchRule&, goal: Goal&, fuel: i64) -> Solved can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            return Solved{state: solved.state, route: ([index] if reproduces(context, rule, unargued(goal), goal) else []), stopped: false} if rule.phase == ConstantPhase
+            return applications(context, solved, index, rule, goal) if rule.phase == AppliedPhase
+            split(context, spent(solved), index, rule, goal, fuel)
+
+        def unargued(goal: Goal&) -> darray[darray[darray[u8]]] can[Memory.Allocate]:
+            [no_arguments() for _ in 0..<goal.answers.count]
+
+        def no_arguments() -> darray[darray[u8]]:
+            []
+
+        # The rule applied to scope inputs of its input types, every choice in the order Python's
+        # `product` gives them (the last input fastest), each choice an expansion.
+        def applications(context: SearchContext&, entering: Solved, index: i64, rule: SearchRule&, goal: Goal&) -> Solved can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            candidates: darray[darray[i64]] = [[position.i64() for position in 0..<context.scope.count if context.scope[position] == wanted] for wanted in rule.inputs]
+            choices: i64 = (total * options.count.i64() for options in candidates with total: i64 = 1)
+            for choice in 0..<choices |solved: mutable Solved = Solved{state: entering.state, route: [], stopped: false}| -> solved:
+                solved <- spent(solved)
+                break if solved.stopped
+                solved.route <- applied(context, rule, index, chosen(candidates, choice), goal)
+                break if solved.route.count > 0
+
+        # The positions of choice `choice` among the candidates, the last input fastest.
+        def chosen(candidates: darray[darray[i64]]&, choice: i64) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
+            [candidates[input][((choice / (stride * options.count.i64() for options in candidates[input + 1:candidates.count] with stride: i64 = 1)) % candidates[input].count.i64()).usize()] for input in 0..<candidates.count]
+
+        def applied(context: SearchContext&, rule: SearchRule&, index: i64, positions: darray[i64], goal: Goal&) -> darray[i64] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            applied_route(index, positions) if reproduces(context, rule, inputs_at(context, positions), goal) else []
+
+        def applied_route(index: i64, positions: darray[i64]&) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
+            [(index if entry == 0 else -1 - positions[entry - 1]) for entry in 0..<(positions.count + 1)]
+
+        def inputs_at(context: SearchContext&, positions: darray[i64]&) -> darray[darray[darray[u8]]] can[Memory.Allocate, Abort.Panic]:
+            [[context.inputs[example][position.usize()] for position in positions] for example in 0..<context.inputs.count]
+
+        # A rule's example decompositions, each an expansion, its goals solved with one less fuel.
+        def split(context: SearchContext&, entering: Solved, index: i64, rule: SearchRule&, goal: Goal&, fuel: i64) -> Solved can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            return entering if entering.stopped
+            expert: SearchExpert = context.experts[rule.expert]
+            witness: Loaded = get expert.witness else return entering
+            while true |solved: mutable Solved = entering, proposal: mutable WitnessProposal = WitnessProposal{status: 0, goals: [], cursor: [0 for _ in 0..<(goal.answers.count + 2)]}, once: mutable bool = false| -> solved:
+                proposal <- proposed(witness, expert.resumable, goal.answers, rule.inputs.count.i64(), proposal.cursor)
+                break if proposal.status != 0 or (once and not expert.resumable)
+                once <- true
+                solved <- spent(solved)
+                break if solved.stopped
+                solved <- children_solved(context, solved, index, rule, goal, proposal.goals, fuel)
+                break if solved.route.count > 0
+
+        def children_solved(context: SearchContext&, entering: Solved, index: i64, rule: SearchRule&, goal: Goal&, answers: darray[darray[darray[u8]]]&, fuel: i64) -> Solved can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            for input in 0..<rule.inputs.count |solved: mutable Solved = Solved{state: entering.state, route: [], stopped: false}, routes: mutable darray[i64] = [index], complete: mutable bool = true| -> Solved{state: solved.state, route: (routes if complete and reproduces(context, rule, by_example(answers, goal), goal) else []), stopped: false}:
+                solved <- solve(context, solved, Goal{output: rule.inputs[input], answers: answers[input]}, fuel - 1)
+                complete <- solved.route.count > 0
+                break if not complete
+                routes.extend(solved.route)
+
+        # Each example's arguments: every goal's answer for it, in input order.
+        def by_example(answers: darray[darray[darray[u8]]]&, goal: Goal&) -> darray[darray[darray[u8]]] can[Memory.Allocate, Abort.Panic]:
+            [[answers[input][example] for input in 0..<answers.count] for example in 0..<goal.answers.count]
+
+        struct WitnessProposal:
+            status: i64
+            goals: darray[darray[darray[u8]]]
+            cursor: darray[i64]
+
+        # The witness's next decomposition of `answers` into `arity` goals: status 0 with them, -2
+        # once there are no more, -1 where it refuses. Room is offered again while it asks for more,
+        # and its enumeration state is left as it was until a decomposition is written.
+        def proposed(witness: Loaded, resumable: bool, answers: darray[darray[u8]]&, arity: i64, cursor: mutable darray[i64]) -> WitnessProposal can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            offered(witness, resumable, joined(answers), bounds(answers, true), bounds(answers, false), answers.count.i64(), arity, cursor)
+
+        def offered(witness: Loaded, resumable: bool, storage: darray[u8]&, starts: darray[i64]&, stops: darray[i64]&, examples: i64, arity: i64, cursor: mutable darray[i64]) -> WitnessProposal can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            while true |room: mutable i64 = 2 * storage.count.i64() + 64, goals: mutable darray[u8] = [], ends: mutable darray[i64] = [], status: mutable i64 = -1| -> WitnessProposal{status: status, goals: (split_goals(goals, ends, arity, examples) if status == 0 else []), cursor: cursor}:
+                goals <- [0.u8() for _ in 0..<room]
+                ends <- [0 for _ in 0..<(arity * examples + 1)]
+                status <- witness.step.call_as[fn(u8&, usize, i64&, usize, i64&, usize, mutable i64&, usize, mutable u8&, usize, mutable i64&, usize) -> i64](&storage[0], storage.count, &starts[0], examples.usize(), &stops[0], examples.usize(), &cursor[0], cursor.count, &goals[0], room.usize(), &ends[0], (arity * examples).usize()) can[Unsafe.PointerCast, Unsafe.PointerArithmetic] if resumable else witness.step.call_as[fn(u8&, usize, i64&, usize, i64&, usize, mutable u8&, usize, mutable i64&, usize) -> i64](&storage[0], storage.count, &starts[0], examples.usize(), &stops[0], examples.usize(), &goals[0], room.usize(), &ends[0], (arity * examples).usize()) can[Unsafe.PointerCast, Unsafe.PointerArithmetic]
+                break if status <= room
+                room <- status
+
+        def split_goals(goals: darray[u8]&, ends: darray[i64]&, arity: i64, examples: i64) -> darray[darray[darray[u8]]] can[Memory.Allocate, Abort.Panic]:
+            [[[goals[byte.usize()] for byte in (ends[(goal * examples + example - 1).usize()] if goal * examples + example > 0 else 0)..<ends[(goal * examples + example).usize()]] for example in 0..<examples] for goal in 0..<arity]
+
+        # Whether the rule's expert, given each example's arguments, answers as the goal does.
+        def reproduces(context: SearchContext&, rule: SearchRule&, arguments: darray[darray[darray[u8]]]&, goal: Goal&) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            all example in 0..<goal.answers.count where answered(context.experts[rule.expert], arguments[example], goal.answers[example])
+
+        def answered(expert: SearchExpert&, arguments: darray[darray[u8]]&, answer: darray[u8]&) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            output: darray[u8]? = stepped(expert, arguments, 2 * answer.count + 64)
+            (get output else []).count == answer.count and same_bytes(get output else [], answer)
+
+        # The step's answer on `arguments`, or none where it declines; `room` is the most bytes
+        # an answer that can match may take. The storage starts with one unused byte and the port
+        # bounds end with an unused entry, so no buffer passed is empty.
+        def stepped(expert: SearchExpert&, arguments: darray[darray[u8]]&, room: usize) -> darray[u8]? can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            return messaged(expert.step, arguments[0], room) if not expert.ported and arguments.count == 1
+            return null if not expert.ported
+            output: mutable darray[u8] = [0.u8() for _ in 0..<room]
+            written: i64 =
+                storage: darray[u8] = joined(arguments)
+                stops: darray[i64] = bounds(arguments, false)
+                starts: darray[i64] = bounds(arguments, true)
+                chance: mutable f64 = 0.0
+                expert.step.step.call_as[fn(u8&, usize, i64&, usize, i64&, usize, u8&, usize, mutable u8&, usize, mutable f64&) -> i64](&storage[0], storage.count, &starts[0], arguments.count, &stops[0], arguments.count, &storage[0], 0.usize(), &output[0], room, &chance) can[Unsafe.PointerCast, Unsafe.PointerArithmetic]
+            [output[index] for index in 0..<written] if written >= 0 and written.usize() <= room else null
+
+        # A version 1 step's answer on one message, with no previous output.
+        def messaged(step: Loaded, message: darray[u8]&, room: usize) -> darray[u8]? can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            output: mutable darray[u8] = [0.u8() for _ in 0..<room]
+            written: i64 =
+                chance: mutable f64 = 0.0
+                step.step.call_as[fn(u8&, usize, u8&, usize, mutable u8&, usize, mutable f64&) -> i64](&message[0], message.count, &message[0], 0.usize(), &output[0], room, &chance) can[Unsafe.PointerCast, Unsafe.PointerArithmetic]
+            [output[index] for index in 0..<written] if written >= 0 and written.usize() <= room else null
+
+        def joined(arguments: darray[darray[u8]]&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            for argument in arguments |storage: mutable darray[u8] = [0]| -> storage:
+                storage.extend(argument)
+
+        # Each argument's first byte in the joined storage (or where it ends), and one spare entry.
+        def bounds(arguments: darray[darray[u8]]&, firsts: bool) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
+            [(0 if index == arguments.count else 1 + (total + arguments[earlier].count.i64() for earlier in 0..<(index if firsts else index + 1) with total: i64 = 0)) for index in 0..<(arguments.count + 1)]
+
+    public:
+        # The route `search_witness` found, written to `route`: its length, -1 where none was
+        # found, or -2 minus the entries it needs where `route` is too small. Experts are
+        # zero-ended library paths, one ending at each of `path_ends`; rule r's columns, up to
+        # `rule_ends[r]`, are its expert, output type, phase and input types. Each example's
+        # values, one ending at each of `value_ends`, are its scope values and then its answer.
+        def search_witness(paths: view[u8], path_ends: view[i64], rule_columns: view[i64], rule_ends: view[i64], scope: view[i64], goal: i64, values: view[u8], value_ends: view[i64], depth: i64, expansions: i64, route: mutable view[i64]) -> i64 error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            raise EpisodeError.InvalidContract if depth < 1 or expansions < 1 or scope.len == 0 or value_ends.len == 0 or value_ends.len % (scope.len + 1) != 0
+            try check_packed(values, value_ends)
+            found: darray[i64] =
+                context: SearchContext = try search_context(paths, path_ends, rule_columns, rule_ends, scope, values, value_ends) can Global{Read,Write}
+                answers: darray[darray[u8]] = [value_at(values, value_ends, example * (scope.len + 1) + scope.len) for example in 0..<(value_ends.len / (scope.len + 1))]
+                solve(context, Solved{state: SearchState{memo: [], active: [], remaining: expansions}, route: [], stopped: false}, Goal{output: goal, answers: answers}, depth).route
+            raise EpisodeError.ReleaseFailed if not (settled() can Global{Read,Write})
+            return -1 if found.count == 0
+            return -2 - found.count.i64() if found.count > route.len
+            for index, entry in found.enumerate() |route|:
+                route[index] <- entry
+            found.count.i64()
+
+    private:
+        def value_at(values: view[u8], ends: view[i64], index: usize) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            [byte for byte in values[(ends[index - 1] if index > 0 else 0).usize():ends[index].usize()]]
+
+        def search_context(paths: view[u8], path_ends: view[i64], rule_columns: view[i64], rule_ends: view[i64], scope: view[i64], values: view[u8], value_ends: view[i64]) -> SearchContext error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            experts: darray[SearchExpert] = [(try search_expert(paths, path_ends, index) can Global{Read,Write}) for index in 0..<path_ends.len]
+            rules: darray[SearchRule] = [try search_rule(rule_columns, rule_ends, index, experts) for index in 0..<rule_ends.len]
+            width: usize = scope.len + 1
+            SearchContext{experts: experts, rules: rules, scope: [kind for kind in scope], inputs: [[value_at(values, value_ends, example * width + position) for position in 0..<scope.len] for example in 0..<(value_ends.len / width)]}
+
+        # Expert `index`: its step, and its witness where it exports one.
+        def search_expert(paths: view[u8], path_ends: view[i64], index: usize) -> SearchExpert error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            path: cstr =
+                first: i64 = path_ends[index - 1] if index > 0 else 0
+                raise EpisodeError.InvalidContract if path_ends[index] <= first or path_ends[index].usize() > paths.len
+                try library_path(paths[first.usize():path_ends[index].usize()])
+            if (load(path, "nca_step_v2") can Global{Read,Write}) is ported:
+                return witnessed(path, ported, true) can Global{Read,Write}
+            step: Loaded =
+                messaged: Loaded? = load(path, "nca_step_v1") can Global{Read,Write}
+                get messaged else raise EpisodeError.Unavailable
+            witnessed(path, step, false) can Global{Read,Write}
+
+        def witnessed(path: cstr, step: Loaded, ported: bool) -> SearchExpert can[Memory.Allocate, Abort.Panic]:
+            if (load(path, "nca_witness_v1") can Global{Read,Write}) is single:
+                return SearchExpert{step: step, ported: ported, witness: single, resumable: false}
+            resumable: Loaded? = load(path, "nca_witness_next_v1") can Global{Read,Write}
+            SearchExpert{step: step, ported: ported, witness: resumable, resumable: true}
+
+        # Rule `index`; a decomposed rule's expert must export a witness.
+        def search_rule(columns: view[i64], ends: view[i64], index: usize, experts: darray[SearchExpert]&) -> SearchRule error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
+            record: view[i64] =
+                first: i64 = ends[index - 1] if index > 0 else 0
+                raise EpisodeError.InvalidContract if ends[index] < first + 3 or ends[index].usize() > columns.len
+                columns[first.usize():ends[index].usize()]
+            raise EpisodeError.InvalidContract if record[0] < 0 or record[0].usize() >= experts.count or record[2] < ConstantPhase or record[2] > DecomposedPhase
+            raise EpisodeError.Unavailable if record[2] == DecomposedPhase and experts[record[0]].witness == null
+            SearchRule{expert: record[0], output: record[1], phase: record[2], inputs: [kind for kind in record[3:record.len]]}
