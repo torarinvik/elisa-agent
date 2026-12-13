@@ -1,20 +1,25 @@
-"""Replay retained cases through native route versions as the Python replay gate would (§43.4, §43.5)."""
+"""Replay and sample retained cases through native route versions as the Python gates would (§43.4, §43.5, §43.7)."""
 
+import functools
 import os
 import random
 import subprocess
 import sys
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
 from test_episodes import compile_object
 
+from nca import native
 from nca.effects import effect_scope, expert_scope
 from nca.evidence import benchmark, evaluation
 from nca.memory import MemoryRecord, Records, record_store
+from nca.objects import Attestation
 from nca.retention import replay_gate
-from nca.retention.native import NativeReplay
+from nca.retention.native import NativeReplay, NativeSampledGate
+from nca.retention.sampled import SampledGate, decision_level, required_cases
+from nca.stats import family_audit_alpha
 
 pytestmark = pytest.mark.skipif(os.getenv("NCA_NATIVE") == "0", reason="native execution disabled")
 KINDS = ("expert", "hesitant")
@@ -157,5 +162,112 @@ def test_replays_without_python(libraries: dict[str, Path]) -> None:
     directory = libraries["expert"].parent
     program = directory / "replay"
     subprocess.run(["cc", compile_object("replay", directory), runtime, "-ldl", "-lm", "-o", program],
+                   check=True, timeout=10)
+    subprocess.run([program], cwd=directory, check=True, timeout=5)
+
+
+def attested(store: Records, generator: random.Random, identity: str, count: int, written: int,
+             baseline: Callable[[tuple[bytes, bytes]], bool]) -> Attestation:
+    """A trusted evaluation of ``count`` fresh random cases, each written at a distinct time after ``written``, whose
+    baseline is right as ``baseline`` says but for one case in twenty, drawn at random."""
+    references, bits = [], []
+    for offset in range(count):
+        input = bytes([generator.randrange(256), generator.choice([0, 255, generator.randrange(256)])])
+        label = generator.choice([input[:1], bytes([input[0] ^ 255]), bytes([generator.randrange(256)])])
+        references.append(store.append(MemoryRecord("case", bytes([len(input)]) + input + label, "source@1",
+                                                    float(written + offset))))
+        bits.append(baseline((input, label)) if generator.random() < 0.95 else generator.random() < 0.5)
+    return evaluation(identity, benchmark(references), tuple(bits), "lab", records=tuple(references))
+
+
+@pytest.mark.parametrize("seed", range(16))
+def test_matches_the_python_sampled_gate(libraries: dict[str, Path], store: Records, seed: int) -> None:
+    generator = random.Random(seed)
+    confidence = generator.choice([0.0, 0.3, 0.7])
+    tolerance, risk = generator.choice([0.2, 0.35, 0.5]), generator.choice([0.1, 0.3, 0.6])
+    replay = NativeReplay(capacity=3, max_cases=2000, confidence=confidence)
+    index = {kind: replay.library(libraries[kind]) for kind in KINDS}
+    judge = replay.library(libraries["judge"])
+    routes = [(generator.choice(KINDS), generator.random() < 0.5) for _ in range(generator.randint(1, 4))]
+    for kind, judged in routes:
+        replay.route(index[kind], judge=judge if judged else None)
+    names = {f"route-{route}": route for route in range(len(routes))}
+    # Each route's baseline follows one version, so a candidate of that version usually loses nothing.
+    baselines = [functools.partial(right, generator.choice(KINDS), judged, confidence=confidence)
+                 for _, judged in routes]
+    written, made = 0, 0
+    claims = []
+    for identity, route in names.items():
+        claims.append(attested(store, generator, identity, generator.randint(3, 40), written, baselines[route]))
+        written += 40
+    python = SampledGate(store, claims, {"lab"}, tolerance=tolerance, confidence=risk, seed=seed, max_cases=2000)
+    gate = NativeSampledGate(replay, tolerance=tolerance, confidence=risk, seed=seed)
+    gate.add_attested(store, claims, {"lab"}, names, case_of)
+    for _ in range(8):
+        if generator.random() < 0.3:
+            identity = generator.choice(list(names))
+            more = [attested(store, generator, identity, generator.randint(1, 20), written, baselines[names[identity]])]
+            written += 20
+            python.add(more)
+            gate.add_attested(store, more, {"lab"}, names, case_of)
+        changed = {route: generator.choice(KINDS) for route in range(len(routes)) if generator.random() < 0.6}
+        decision = python.decide(
+            [f"route-{route}" for route in changed],
+            lambda identity, record, baseline: baseline and not right(
+                changed[names[identity]], routes[names[identity]][1], case_of(record), confidence))
+        verdict = gate.decide({route: index[kind] for route, kind in changed.items()})
+        made += decision.index is not None
+        assert (verdict.index, verdict.cases, verdict.accepted) == (decision.index, decision.cases, decision.accepted)
+        assert verdict.insufficient == tuple(names[identity] for identity in decision.insufficient)
+        assert verdict.losses == tuple((names[result.identity], result.losses) for result in decision.routes)
+        for identity, route in names.items():
+            assert tuple(gate.record(case) for case in gate.drawn(route)) == python.drawn(identity)
+            assert gate.remaining(route) == python.remaining(identity)
+    assert gate.decisions == made
+
+
+@pytest.mark.parametrize("seed", range(4))
+def test_draws_as_many_cases_as_the_python_bound(libraries: dict[str, Path], seed: int) -> None:
+    generator = random.Random(seed)
+    replay = NativeReplay(capacity=3, max_cases=0)
+    expert = replay.library(libraries["expert"])
+    for _ in range(4):
+        replay.route(expert)
+    for _ in range(50):
+        tolerance = generator.choice([10 ** generator.uniform(-9, -0.01), generator.uniform(0.01, 0.99)])
+        risk = generator.choice([10 ** generator.uniform(-12, -0.01), generator.uniform(0.01, 0.99)])
+        affected = generator.randint(1, 4)
+        # No pool holds a case, so every decision is refused with the number of cases it would draw.
+        verdict = NativeSampledGate(replay, tolerance=tolerance, confidence=risk, seed=seed).decide(
+            dict.fromkeys(range(affected), expert))
+        level = family_audit_alpha(decision_level(risk, 0), affected)
+        assert (verdict.index, verdict.cases) == (None, required_cases(tolerance, level))
+        assert verdict.insufficient == tuple(range(affected)) and not verdict.accepted
+
+
+def test_a_failed_decision_still_consumes_its_cases(libraries: dict[str, Path], tmp_path: Path) -> None:
+    replay = NativeReplay(capacity=3, max_cases=40)
+    missing = replay.library(tmp_path / "missing.so")
+    route = replay.route(replay.library(libraries["expert"]))
+    cases = [replay.retain(route, bytes([value, 9]), bytes([value]), passed=True) for value in range(40)]
+    gate = NativeSampledGate(replay, tolerance=0.5, confidence=0.5, seed=3)
+    gate.add(route, cases)
+    episodes = native.load("episodes")
+    assert episodes is not None
+    with pytest.raises(episodes.EpisodeError) as failure:
+        gate.decide({route: missing})
+    assert failure.value.code == 3  # The candidate's library is unavailable.
+    assert gate.decisions == 1 and len(gate.drawn(route)) == 40 - gate.remaining(route) > 0
+    accepted = gate.decide({route: replay.current(route)})
+    assert accepted.index == 1 and accepted.accepted and accepted.losses == ((route, 0),)
+
+
+def test_samples_without_python(libraries: dict[str, Path]) -> None:
+    runtime = os.environ.get("ELISA_RUNTIME_OBJ")
+    if not runtime:
+        pytest.skip("set ELISA_RUNTIME_OBJ to link the standalone test")
+    directory = libraries["expert"].parent
+    program = directory / "sampling"
+    subprocess.run(["cc", compile_object("sampling", directory), runtime, "-ldl", "-lm", "-o", program],
                    check=True, timeout=10)
     subprocess.run([program], cwd=directory, check=True, timeout=5)

@@ -493,8 +493,27 @@ updated only when a replay succeeds, and an accepted proposal can be
 installed. This assumes versions and judges answer each case alike whenever
 asked. `tests/native/test_native_replay.py` compares it with `replay_gate`
 over random routes, judges, confidences, proposals and installs, and
-`tests/native/replay.elisa` replays without CPython. Sampled admission
-(§43.7) and replay through composed plans still run in Python.
+`tests/native/replay.elisa` replays without CPython. Replay through composed
+plans still runs in Python.
+
+`retention.native.NativeSampledGate` decides proposals over the same cases by
+sampled admission (§43.7) in Elisa (`sample`,
+`src/nca/native/retention/sampling.elisa.inc`). Each route's pool holds its
+cases in draw order, every added batch shuffled with the gate's seed. A
+decision computes its case count `m` as `SampledGate` does: the budget
+`δ/((k+1)(k+2))` of decision `k` and its share per changed route rounded
+down, and the least `m` covering the outward bound on `-log(level)` divided
+by `-log(1-ε)`, both decided exactly with `fma` residuals. It refuses
+without drawing when a changed route has fewer than `m` unused cases;
+otherwise it consumes `m` cases of each such route and counts the decision
+before any is answered, and accepts only if the candidates answer rightly
+every drawn case whose baseline was right. A decision reads only the cases
+it draws. Divisors of the budget share above `2^53` are refused as a
+resource limit. `tests/native/test_native_replay.py` compares it decision by
+decision with `SampledGate` over random routes, judges, confidences,
+tolerances, budgets and later additions, including the drawn records, and
+checks `m` against the Python bound for tolerances and budgets down to
+`10^-9` and `10^-12`; `tests/native/sampling.elisa` decides without CPython.
 
 ### Minimum-cost native composition
 
@@ -1438,6 +1457,18 @@ needs `NCA_BENCH_EXPERT`, `NCA_BENCH_HESITANT` and `NCA_BENCH_JUDGE`, the last
 built from `tests/native/judge.elisa`, and compares verdicts and tallies in
 one crossing. Five 256-batch samples used 0.49–0.51% CPU outside Elisa at
 0.87 ms a batch, about 290,000 replayed cases a second.
+`sampled_gate:native --kernel episodes --entry sample` decides proposals that
+each change two of sixteen native routes, alternately to the versions their
+baselines record and to the others, with pools for 2048 decisions. It needs
+the same libraries and checks each decision's index, case count and verdict.
+Five 256-batch samples used 0.51–0.55% CPU outside Elisa at 0.72 ms a
+decision, 124,000–173,000 cases a second as `m` grows, and met the growth
+allowance. Almost all of that time is opening and closing libraries: every
+call of `replay`, `sample` and `run_routed` opens each library it needs,
+about 280 µs a library, and a decision costs the same with 6 or 232 cases.
+These three controls meet the CPU allowance only while that cost remains;
+once libraries stay open between calls, single decisions per crossing would
+leave Python well above 1%, and they need batching.
 `choosing:exploring` lets every group of `choosing:routers` explore, and
 restores the chooser's state before each batch so that batches compare
 alike. Five 256-batch samples used 0.32–0.34% CPU outside Elisa at 1.77 ms a

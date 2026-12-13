@@ -6,6 +6,7 @@ cases replayed per decision. ``validity``: many streams of proposals whose
 true loss rate just exceeds the tolerance, over an in-memory record table,
 measuring how often any is admitted. Losses are synthetic hash draws; this
 measures admission, not learning. Run: python benchmarks/sampled_gate.py.
+``native`` decides proposals on native routes in Elisa, for ``episode_cpu.py``.
 """
 
 from __future__ import annotations
@@ -16,7 +17,8 @@ import json
 import random
 import statistics
 import tempfile
-from collections.abc import Sequence
+import os
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -30,7 +32,9 @@ from nca.objects import Attestation
 from nca.planner import Apply, Given
 from nca.retention import replay_gate
 from nca.retention.routes import ProtectedRoute, RouteCatalog
-from nca.retention.sampled import SampledGate
+from nca.retention.native import NativeReplay, NativeSampledGate
+from nca.retention.sampled import SampledGate, decision_level, required_cases
+from nca.stats import family_audit_alpha
 
 TOLERANCE, CONFIDENCE, SUCCESS = 0.05, 0.05, 0.8
 
@@ -192,6 +196,45 @@ def validity(streams: int, decisions: int, loss: float, seed: int) -> dict[str, 
         admitted_streams += any_admitted
     return {"streams": streams, "decisions": decisions, "loss": loss,
             "admitted": admitted, "streams_with_admission": admitted_streams}
+
+
+def native() -> Callable[[], int]:
+    """Sampled admission in Elisa on sixteen native routes, half judged by a native judge. Each decision changes two
+    routes, to the versions their retained baselines record, which lose nothing, or to the other versions, which
+    lose cases, in turn. The pools hold enough cases for 2048 decisions."""
+    routes, decisions, tolerance = 16, 2048, 0.25
+    pairs = routes // 2
+    counts = [required_cases(tolerance, family_audit_alpha(decision_level(CONFIDENCE, index), 2))
+              for index in range(decisions)]
+    per_route = max(sum(counts[pair::pairs]) for pair in range(pairs))
+    generator = random.Random(0)
+    replay = NativeReplay(capacity=4, max_cases=routes * per_route)
+    versions = [replay.library(Path(os.environ[name])) for name in ("NCA_BENCH_EXPERT", "NCA_BENCH_HESITANT")]
+    judge = replay.library(Path(os.environ["NCA_BENCH_JUDGE"]))
+    gate = NativeSampledGate(replay, tolerance=tolerance, confidence=CONFIDENCE, seed=0)
+    for route in range(routes):
+        replay.route(versions[route % 2], judge=judge if route % 4 < 2 else None)
+        cases = []
+        for _ in range(per_route):
+            input = bytes(generator.randrange(256) for _ in range(generator.choice((2, 3))))
+            # The echoing version answers the first byte; the hesitant one inverts it unless its chance is nought.
+            label = input[:1] if route % 2 == 0 else bytes([input[0] ^ 255])
+            cases.append(replay.retain(route, input, label, passed=route % 2 == 0 or input[1] > 0))
+        gate.add(route, cases)
+    proposals = [({route: versions[route % 2] for route in (2 * pair, 2 * pair + 1)},
+                  {route: versions[1 - route % 2] for route in (2 * pair, 2 * pair + 1)}) for pair in range(pairs)]
+    batch = 0
+
+    def run() -> int:
+        nonlocal batch
+        right = batch // pairs % 2 == 0
+        verdict = gate.decide(proposals[batch % pairs][0 if right else 1])
+        if verdict.index != batch or verdict.cases != counts[batch] or verdict.accepted != right:
+            raise RuntimeError("unexpected sampled decision")
+        batch += 1
+        return 2 * verdict.cases
+
+    return run
 
 
 def main() -> None:

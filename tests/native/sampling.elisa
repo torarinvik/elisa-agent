@@ -1,0 +1,62 @@
+include "../../src/nca/native/experts.elisa.inc"
+include "../../src/nca/native/retention/replay.elisa.inc"
+include "../../src/nca/native/retention/sampling.elisa.inc"
+
+# Ten retained cases of one route, in pool order. The echoing expert answers each case's
+# first byte; it is wrong on cases 5 and 6, and the retained baseline was right on case 5.
+struct Retained:
+    inputs: u8[20]
+    input_ends: i64[10]
+    labels: u8[10]
+    label_ends: i64[10]
+    baseline: u8[10]
+    pool: i64[10]
+
+def retained() -> Retained:
+    Retained{inputs: [0, 9, 1, 9, 2, 9, 3, 9, 4, 9, 5, 9, 6, 9, 7, 9, 8, 9, 9, 9], input_ends: [2, 4, 6, 8, 10, 12, 14, 16, 18, 20], labels: [0, 1, 2, 3, 4, 50, 60, 7, 8, 9], label_ends: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10], baseline: [1, 1, 1, 1, 1, 1, 0, 1, 1, 1], pool: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]}
+
+# One decision on the proposal to give the route the echoing expert; a failed decision has index -2.
+def decide(cases: Retained&, positions: mutable view[i64], losses: mutable view[i64], outcomes: mutable view[u8]) -> Sampled can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+    # "./expert.so", ended by a nought.
+    paths: u8[12] = [46, 47, 101, 120, 112, 101, 114, 116, 46, 115, 111, 0]
+    library_ends: i64[1] = [12]
+    routes: i64[2] = [0, -1]
+    candidates: i64[1] = [0]
+    pool_ends: i64[1] = [10]
+    sampling: Sampling = Sampling{capacity: 3, confidence: 0.0, tolerance: 0.5, risk: 0.5}
+    catch Native::sample(paths[0:12], library_ends[0:1], routes[0:2], candidates[0:1], cases.inputs[0:20], cases.input_ends[0:10], cases.labels[0:10], cases.label_ends[0:10], cases.baseline[0:10], cases.pool[0:10], pool_ends[0:1], sampling, positions, losses, outcomes):
+        result:
+            result
+        error failure:
+            Sampled{index: -2, cases: 0, accepted: false, calls: 0}
+
+# Whether the next decision is the one expected and loses `lost` cases of the route.
+def decided(cases: Retained&, positions: mutable view[i64], losses: mutable view[i64], outcomes: mutable view[u8], expected: Sampled, lost: i64) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+    result: Sampled = decide(cases, positions, losses, outcomes)
+    result.index == expected.index and result.cases == expected.cases and result.accepted == expected.accepted and result.calls == expected.calls and losses[0] == lost
+
+# Decision 0 draws three cases and loses none; decision 1 draws four and loses case 5; decision 2
+# needs five of the three left, so it is refused and draws nothing.
+def sampled_decisions() -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+    positions: mutable i64[2] = []
+    outcomes: mutable u8[10] = []
+    status: i32 =
+        cases: Retained = retained()
+        losses: mutable i64[1] = []
+        if not decided(cases, positions[0:2], losses[0:1], outcomes[0:10], Sampled{index: 0, cases: 3, accepted: true, calls: 3}, 0):
+            1
+        elif not decided(cases, positions[0:2], losses[0:1], outcomes[0:10], Sampled{index: 1, cases: 4, accepted: false, calls: 4}, 1):
+            2
+        elif not decided(cases, positions[0:2], losses[0:1], outcomes[0:10], Sampled{index: -1, cases: 5, accepted: false, calls: 0}, -1):
+            3
+        else:
+            0
+    if status != 0:
+        status
+    elif positions[0] != 7 or positions[1] != 2:
+        4
+    else:
+        0 if outcomes[4] == 1 and outcomes[5] == 0 and outcomes[6] == 0 and outcomes[7] == 0 else 5
+
+def main() -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+    sampled_decisions()
