@@ -1,4 +1,5 @@
-"""An acquirer testing its candidates in Elisa decides as one testing them through Python (§20.9, §20.22)."""
+"""An acquirer testing its candidates in Elisa decides as one testing them through Python, and so does a whole
+decision with a native learner (§20.9, §20.22)."""
 
 import os
 import random
@@ -10,6 +11,8 @@ from test_native_replay import KINDS, libraries
 
 from nca.abi import Contract, Manifest, Module
 from nca.retention.acquisition import CertifiedAcquirer, Ranked
+from nca.retention.native import NativeReplay
+from nca.retention.native_acquisition import NativeAcquirer
 from nca.retention.testing import Examiner, FreshCases
 
 pytestmark = pytest.mark.skipif(os.getenv("NCA_NATIVE") == "0", reason="native execution disabled")
@@ -73,3 +76,88 @@ def test_native_tests_admit_as_the_python_tests_do(libraries: dict[str, Path], s
                          None if admitted is None else acquire.rate(admitted)))
     assert outcomes[0] == outcomes[1]
     assert outcomes[0][1] == outcomes[0][2]
+
+
+class Turned:
+    """The Python twin of the test learner's fitted version: each input's first byte turned by a key."""
+
+    def __init__(self, key: int) -> None:
+        self.key = key
+        self.manifest = Manifest("hypothetical-turned", "1", CONTRACT, effects=frozenset())
+
+    def invoke(self, input: bytes) -> bytes:
+        return bytes([input[0] ^ self.key])
+
+
+def fitted_twin(contract: Contract, inputs: Sequence[bytes], labels: Sequence[bytes]) -> Turned | None:
+    """The Python twin of the test learner's fit: the one key that turns every input into its label."""
+    keys = {input[0] ^ label[0] for input, label in zip(inputs, labels, strict=True)}
+    return Turned(keys.pop()) if len(keys) == 1 and all(len(label) == 1 for label in labels) else None
+
+
+def stream_of(generator: random.Random, count: int, key: int, error_rate: float) -> list[tuple[bytes, bytes]]:
+    """Cases whose label is the input turned by ``key``, a share of them wrong."""
+    cases = []
+    for _ in range(count):
+        byte = generator.randrange(256)
+        wrong = generator.random() < error_rate
+        cases.append((bytes([byte, 1]), bytes([byte ^ key ^ (1 if wrong else 0)])))
+    return cases
+
+
+@pytest.mark.parametrize("seed", range(16))
+def test_native_decisions_are_the_python_acquirers(libraries: dict[str, Path], seed: int) -> None:
+    generator = random.Random(seed)
+    train, validation = generator.choice([1, 3, 6]), generator.choice([60, 200, 500])
+    tolerance, confidence = generator.choice([0.05, 0.1, 0.3]), generator.choice([0.05, 0.2])
+    cases = stream_of(generator, generator.randrange(validation, 6 * (train + validation)),
+                      generator.randrange(256), generator.choice([0.0, 0.01, 0.05, 0.2]))
+    python_stream, native_stream = FreshCases(cases), FreshCases(cases)
+    python = CertifiedAcquirer(fitted_twin, lambda contract, count: python_stream.take(count) or None,
+                               train=train, tolerance=tolerance, confidence=confidence,
+                               validation_cases=validation)
+    acquirer = NativeAcquirer(libraries["learner"], train=train, tolerance=tolerance, confidence=confidence,
+                              validation_cases=validation, capacity=2)
+    for _ in range(8):
+        before = python.labels
+        module = python(CONTRACT)
+        acquired = acquirer(native_stream)
+        assert acquired.labels == python.labels - before and native_stream.position == python_stream.position
+        assert (acquired.admitted is True) == (module is not None)
+        if module is not None:
+            assert acquired.parameters == bytes([module.key])
+    assert acquirer.decisions == python.decisions and acquirer.labels == python.labels
+
+
+def test_a_plan_that_certifies_nothing_draws_no_labels(libraries: dict[str, Path]) -> None:
+    stream = FreshCases(stream_of(random.Random(1), 64, 7, 0.0))
+    acquirer = NativeAcquirer(libraries["learner"], train=2, tolerance=0.01, confidence=0.01, validation_cases=8,
+                              capacity=2)
+    acquired = acquirer(stream)
+    assert acquired.admitted is None and acquired.labels == 0 and stream.position == 0 and acquirer.decisions == 1
+
+
+def test_an_acquired_version_serves_a_route(libraries: dict[str, Path]) -> None:
+    cases = stream_of(random.Random(2), 400, 0, 0.0)
+    acquirer = NativeAcquirer(libraries["learner"], train=4, tolerance=0.1, confidence=0.1, validation_cases=200,
+                              capacity=2)
+    acquired = acquirer(FreshCases(cases))
+    assert acquired.admitted and acquired.parameters == b"\x00" and acquired.errors == 0
+    replay = NativeReplay(capacity=2, max_cases=16)
+    route = replay.route(replay.library(libraries["expert"]))
+    for input, label in cases[:16]:
+        replay.retain(route, input, label, passed=True)
+    version = replay.fitted(replay.learner(libraries["learner"]), acquired.parameters)
+    assert replay.gate({route: version}, install=True).accepted and replay.current(route) == version
+    recorded = replay.record(range(16))
+    assert [recorded.answer(position) for position in range(16)] == [label for _, label in cases[:16]]
+
+
+def test_a_library_that_is_no_learner_is_refused(libraries: dict[str, Path]) -> None:
+    acquirer = NativeAcquirer(libraries["expert"], train=2, tolerance=0.1, confidence=0.1, validation_cases=200,
+                              capacity=2)
+    with pytest.raises(RuntimeError):
+        acquirer(FreshCases(stream_of(random.Random(3), 300, 0, 0.0)))
+    with pytest.raises(ValueError):
+        NativeAcquirer(libraries["learner"], train=0, tolerance=0.1, confidence=0.1, validation_cases=200,
+                       capacity=2)

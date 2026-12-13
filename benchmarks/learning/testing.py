@@ -14,7 +14,9 @@ work a crossing; ``sustained_certifying`` and ``sustained_evaluating`` hand
 over four times as many. ``acquiring`` (entry ``loss_test``) is a whole
 acquisition decision a run: one ``CertifiedAcquirer`` draws four training
 cases, fits, plans a fixed-size test of 16,384 cases and tests its candidate
-natively on a packed stream.
+natively on a packed stream. ``acquiring_fitted`` (entry ``acquire_fitted``,
+with ``NCA_BENCH_LEARNER``) is the same decision with a native learner as the
+fitter: planning, training, fitting and the test are one Elisa call.
 """
 
 from __future__ import annotations
@@ -26,6 +28,7 @@ from pathlib import Path
 
 from nca.abi import Contract, Manifest, Module
 from nca.retention.acquisition import CertifiedAcquirer
+from nca.retention.native_acquisition import Acquired, NativeAcquirer
 from nca.retention.testing import Examiner, FreshCases, LabelledCases
 
 CASES, WRONG, CUTOFF, SCALE = 4096, 37, 64, 4
@@ -141,5 +144,28 @@ def acquiring() -> Checked:
     def check() -> None:
         if latest[0] is not candidate or labels[0] != train + tested or len(stream) != 0:
             raise RuntimeError("the acquirer did not admit its candidate on every fresh case")
+
+    return run, check
+
+
+def acquiring_fitted() -> Checked:
+    """One acquisition decision a run with a native learner: four training cases, a fit and a test of 16,384 fresh
+    cases in one Elisa call."""
+    train, tested = 4, SCALE * CASES
+    stream = FreshCases(_cases(train + tested))
+    acquire = NativeAcquirer(Path(os.environ["NCA_BENCH_LEARNER"]), train=train, tolerance=0.01, confidence=0.05,
+                             validation_cases=tested, capacity=2, judge=Path(os.environ["NCA_BENCH_JUDGE"]))
+    latest: list[Acquired | None] = [None]
+
+    def run() -> int:
+        # Each decision gets the stream afresh; its share of the confidence shrinks with its index.
+        stream.position = 0
+        latest[0] = acquire(stream)
+        return tested
+
+    def check() -> None:
+        done = latest[0]
+        if done is None or not done.admitted or done.labels != train + tested or done.errors != WRONG or len(stream):
+            raise RuntimeError("the native acquirer did not admit its fitted version on every fresh case")
 
     return run, check

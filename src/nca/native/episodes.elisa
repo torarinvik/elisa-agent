@@ -1,4 +1,5 @@
 include "./experts.elisa.inc"
+include "./learning/bounds.elisa.inc"
 include "./graphs/slots.elisa.inc"
 include "./choosing/exploring.elisa.inc"
 include "./choosing/routing.elisa.inc"
@@ -7,6 +8,7 @@ include "./retention/recording.elisa.inc"
 include "./retention/fitting.elisa.inc"
 include "./retention/sampling.elisa.inc"
 include "./retention/testing.elisa.inc"
+include "./retention/acquiring.elisa.inc"
 include "./asking/trust.elisa.inc"
 include "./learning/affine.elisa.inc"
 include "./learning/partitions.elisa.inc"
@@ -126,6 +128,9 @@ def sample(versions: Versions, routes: view[i64], candidates: view[i64], retaine
 def loss_test(examining: Examining, test: LossTest, cases: LabelledCases, counters: mutable view[i64]) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
     try Native::loss_test(examining, test, cases, counters) can Global{Read,Write}
 
+def acquire_fitted(examining: Examining, plan: DecisionPlan, drawing: Drawing, cases: LabelledCases, parameters: mutable view[u8], counters: mutable view[i64], level: mutable view[f64]) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+    try Native::acquire_fitted(examining, plan, drawing, cases, parameters, counters, level) can Global{Read,Write}
+
 def score(examining: Examining, cases: LabelledCases, outcomes: mutable view[u8], counters: mutable view[i64]) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
     try Native::score(examining, cases, outcomes, counters) can Global{Read,Write}
 
@@ -217,6 +222,7 @@ export pymodule episodes:
     fn compact_parameters
     fn sample
     fn loss_test
+    fn acquire_fitted
     fn score
     fn prepare_graph_maps
     fn run_graph_maps

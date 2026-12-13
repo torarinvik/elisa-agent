@@ -286,7 +286,7 @@ class NativeReplay:
 
     def install(self, route: int, version: int) -> int:
         """Make a registered library a route's current version, forgetting what was known of the old one's
-        answers, and return the library it replaces."""
+        answers, and return the library it replaces; a fitted version that no route names any more is retired."""
         if not 0 <= route < len(self) or not self._is_library(version):
             raise IndexError("no route or no library has this index")
         replaced = self._routes[2 * route]
@@ -294,6 +294,8 @@ class NativeReplay:
         for case, owner in enumerate(self._owners):
             if owner == route:
                 self._known[case] = _UNKNOWN
+        if replaced not in self._routes:
+            self._retire(replaced)
         return replaced
 
     def consolidate(self, route: int, distill: Callable[[Recorded], Path | int], cases: Sequence[int], *,
@@ -404,6 +406,20 @@ class NativeReplay:
             self._retire(version)
         return NativeConsolidation(ReplayVerdict(accepted, verdict[1], verdict[2]), slot, len(chosen), retired)
 
+    def fitted(self, learner: int, parameters: bytes) -> int:
+        """Register a version a learner fitted elsewhere, such as an acquired one, by its parameters. Like any
+        fitted version it is retired once an `install` or a consolidation replaces it and no route names it."""
+        if type(learner) is not int or not 0 <= learner < len(self._learner_paths):
+            raise IndexError("no learner has this index")
+        if not parameters:
+            raise ValueError("a fitted version has parameters")
+        self._make_room(len(parameters))
+        slot, first = self._slot(learner), self._arena_used
+        self._arena[first:first + len(parameters)] = parameters
+        self._spans[2 * slot], self._spans[2 * slot + 1] = first, first + len(parameters)
+        self._arena_used += len(parameters)
+        return slot
+
     def _slot(self, learner: int) -> int:
         """A free version slot named by the learner's path: a retired one of its own, or a new entry."""
         free = self._free_slots[learner]
@@ -416,7 +432,7 @@ class NativeReplay:
     def _retire(self, version: int) -> None:
         """Free a fitted version no route names: its parameters become garbage and its slot its learner's."""
         learner = self._slot_learner.get(version)
-        if learner is None:
+        if learner is None or self._spans[2 * version] == _PLAIN:
             return
         self._garbage += self._spans[2 * version + 1] - self._spans[2 * version]
         self._spans[2 * version] = self._spans[2 * version + 1] = _PLAIN
@@ -454,4 +470,6 @@ class NativeReplay:
         return self._routes[2 * route]
 
     def _is_library(self, index: int) -> bool:
-        return type(index) is int and 0 <= index < len(self._library_ends)
+        """A registered library or a live fitted version; a learner's free slot is neither."""
+        return (type(index) is int and 0 <= index < len(self._library_ends)
+                and not (index in self._slot_learner and self._spans[2 * index] == _PLAIN))

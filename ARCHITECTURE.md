@@ -620,8 +620,8 @@ the live parameters to the front of the arena in Elisa when retired ones
 would make the room a fit needs; otherwise the arena doubles. A learner
 asks for more room by returning more than it was given, and each learner's
 last size is made free before its next fit, so a steady consolidation is one
-call. `tests/native/learner.elisa` is a test learner (a table from an
-input's first byte to its answer); `tests/native/test_native_consolidation.py`
+call. `tests/native/learner.elisa` is a test learner (the one byte that
+turns an input's first byte into its answer); `tests/native/test_native_consolidation.py`
 checks that the fitted version answers as the route did, that slots and
 parameters are reused over many consolidations, that refused and declined
 fits leave the route unchanged, and that spans outside the arena are
@@ -1530,9 +1530,11 @@ a quiet machine for the rows marked so):
 | training, trust | `learning.trust:fitting` | 0.70–0.86% | 0.12 ms |
 | training, interfaces | `learning.acquisition:packed_fit` | 0.51–0.76% | 0.14 ms |
 | replay | `retained_replay:native` | 0.30–0.42% | 0.32 ms |
-| consolidation, Python fitter | `learning.consolidation:consolidating` | 0.86–0.93% | 0.27 ms |
-| consolidation, selection | `learning.consolidation:selecting` | 0.45–0.54% | 0.42 ms |
-| acquisition | `learning.testing:acquiring` (quiet) | 0.80–0.91% | 0.33 ms |
+| consolidation, Python fitter | `learning.consolidation:consolidating` | 0.65–0.70% | 0.60 ms |
+| consolidation, native fitter | `learning.consolidation:fitting` | 0.52–0.71% | 0.51 ms |
+| consolidation, selection | `learning.consolidation:selecting` | 0.29–0.53% | 0.69 ms |
+| acquisition, Python fitter | `learning.testing:acquiring` | 0.76–0.86% | 0.35 ms |
+| acquisition, native learner | `learning.testing:acquiring_fitted` | 0.38–0.46% | 0.28 ms |
 | certification | `learning.testing:sustained_certifying` | 0.45–0.62% | 0.20 ms |
 | evaluation | `learning.testing:sustained_evaluating` | 0.44–0.53% | 0.20 ms |
 | routing | `choosing:routed` | 0.54–0.66% | 0.35 ms |
@@ -1542,10 +1544,11 @@ a quiet machine for the rows marked so):
 | forecasting | `forecasting:encoded_episodes` | 0.29–0.37% | 0.15 ms |
 | expert execution | `execution.streams:sequence_execution` | 0.46–0.53% | 0.17 ms |
 
-Consolidation through a Python fitter and acquisition pass on a quiet
-machine with little margin, 2–3 µs outside Elisa a decision each, and
-exceed the allowance when the machine is loaded; the working-memory
-controls read up to 2% while another build loaded the machine.
+Consolidation and acquisition through a Python fitter pass with little
+margin, 2–3 µs outside Elisa a decision each, and exceed the allowance when
+the machine is loaded; with a native learner each decision is one call and
+the share about halves. The working-memory controls read up to 2% while
+another build loaded the machine.
 
 Run `python benchmarks/episode_cpu.py module:factory` with the compiler and
 runtime environment above and a trusted installed workload. The factory
@@ -1727,7 +1730,7 @@ Planning a fixed-size test (`validation_plan`) bisects on
 `stats.binomial_cdf_upper`. That bound summed a table of n × k entries; it
 now multiplies the chance of no failure by the sum of the odds terms, each
 from the one before, every operation rounded up
-([BinomialBound](src/nca/native/stats.elisa)), in k steps. For 16,384
+([BinomialBound](src/nca/native/learning/bounds.elisa.inc)), in k steps. For 16,384
 cases one bound fell from 63 ms to 0.1 ms. The bisection for the cutoff is
 one Elisa call too (`stats.certified_cutoff`). `tests/native/test_stats.py`
 checks the bound against exact rational sums and the cutoff against the
@@ -1748,6 +1751,25 @@ reports 0.80–0.95% outside Elisa (five samples of 256 decisions) on a
 quiet machine, and 0.98–1.83% in two runs while another session's compiler
 checks held the machine at a load of eight. The acquirer's loop over stages and candidates is still Python, about 3 µs a
 decision.
+
+`retention.native_acquisition.NativeAcquirer` takes a whole decision with
+a native learner (the learner ABI of `consolidate_fitted`) in one Elisa call
+(`acquire_fitted`, `src/nca/native/retention/acquiring.elisa.inc`): it plans
+the cutoff as `decision_cutoff` does before drawing anything, draws the
+training cases from the stream, has the learner fit them, and tests the
+fitted version on the fresh cases after them with the loss test's own loop.
+It is `CertifiedAcquirer` with one stage, a fixed-size test and the learner
+as fitter, and `tests/native/test_native_acquisition.py` checks over random
+streams, error rates and sizes that both admit the same decisions, draw the
+same labels and fit the same parameters; it also checks that a plan that
+certifies nothing draws no label and that `NativeReplay.fitted` installs an
+acquired version as a route's. The bounds the plan needs are shared with the
+stats kernel (`src/nca/native/learning/bounds.elisa.inc`).
+`learning.testing:acquiring_fitted` decides as `acquiring` does with a test
+learner: 0.38–0.46% outside Elisa at 0.27–0.29 ms a decision, against
+0.76–0.86% for `acquiring` measured beside it (five samples of 256,
+13 December 2026). Screening, durable history, stages and ranked candidates
+are still the Python acquirer's alone.
 
 Libraries stay open between calls; while each call reopened them, most of
 the native time was opening and closing libraries (140–280 µs a library).
@@ -2729,7 +2751,7 @@ strict floating-point compilation for conservative numeric bounds.
 |---|---|
 | `decoding.elisa` | `decoding`, `prefix`: format, band and cursor operations |
 | `partition.elisa` | `partition.PartitionCursor`: selected/alternative path mass |
-| `stats.elisa` | `stats`, `retention.sampled`: count tails, confidence limits and sample sizing |
+| `stats.elisa` | `stats`, `retention.sampled`: count tails, confidence limits and sample sizing (its bounds, `learning/bounds.elisa.inc`, are shared with `episodes.elisa`) |
 | `polynomial.elisa` | `learning.projections`: supplied polynomial feature evaluation |
 | `prototypes.elisa` | `learning.projections`: certified nearest-prototype selection |
 | `records.elisa` | `learning.features`, `learning.categorical`: record lookup and empirical category scores |

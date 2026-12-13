@@ -68,6 +68,14 @@ extend Native:
             calls: i64
             valid: bool
 
+        # Where a loss test stands: its verdict so far, the cases drawn, those in whole batches and
+        # their answers.
+        struct Examined:
+            verdict: i64
+            drawn: i64
+            whole: i64
+            answers: Answers
+
         # A library's path as the loader reads it: not empty, and ended by a zero byte.
         def library_path(path: view[u8]) -> cstr error[EpisodeError] can[Abort.Panic, Unsafe.PointerCast]:
             raise EpisodeError.InvalidContract if path.len < 2 or path[path.len - 1] != 0 or path[0] == 0
@@ -79,10 +87,17 @@ extend Native:
             try check_packed(cases.labels, cases.label_ends)
             raise EpisodeError.InvalidObservation if cases.label_ends.len != cases.input_ends.len
 
-        def opened(examining: Examining) -> Asked error[EpisodeError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+        # The expert and its judge opened: the expert's version 1 step, or the fitted step of the
+        # learner at its path with `parameters` (expert_abi.elisa).
+        def opened(examining: Examining, parameters: view[u8]?) -> Asked error[EpisodeError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             judge: Loaded? = (load(try library_path(examining.judge), "nca_judge_v1") can Global{Read,Write}) if examining.judge.len > 0 else null
             raise EpisodeError.Unavailable if examining.judge.len > 0 and judge == null
-            if (load(try library_path(examining.expert)) can Global{Read,Write}) is step:
+            expert: Loaded? =
+                if parameters is fitted:
+                    load(try library_path(examining.expert), "nca_fitted_step_v1", fitted) can Global{Read,Write}
+                else:
+                    load(try library_path(examining.expert)) can Global{Read,Write}
+            if expert is step:
                 Asked{expert: step, judge: judge}
             else:
                 raise EpisodeError.Unavailable
@@ -124,6 +139,35 @@ extend Native:
             raise EpisodeError.InvalidResponse if not valid
             raise EpisodeError.ReleaseFailed if not closed
 
+        # A loss test of an opened expert: its verdict, the cases drawn, those in whole batches, and its
+        # answers. The caller concludes the call.
+        def tested_opened(asked: Asked, examining: Examining, test: LossTest, cases: LabelledCases) -> Examined can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            requires test.cases >= 1 and test.max_errors >= 0 and test.max_errors < test.cases and test.batch_limit >= 0
+            requires test.first >= 0 and test.first.usize() <= cases.input_ends.len
+            answer: mutable darray[u8] = [0 for _ in 0..<examining.capacity]
+            unscored: mutable darray[u8] = []
+            available: i64 = cases.input_ends.len.i64() - test.first
+            while true |answer, unscored, previous: mutable i64 = 0, progress: mutable Examined = Examined{verdict: Testing::Admitted, drawn: 0, whole: 0, answers: Answers{right: 0, wrong: 0, abstained: 0, calls: 0, valid: true}}| -> progress:
+                break if progress.whole >= test.cases
+                previous <- batch_size(test, previous, progress.whole)
+                if previous > available - progress.drawn:
+                    progress <- Examined{verdict: Testing::Inconclusive, drawn: available, whole: progress.whole, answers: progress.answers}
+                    break
+                progress <- |answer, unscored|
+                    answers: Answers =
+                        for index in progress.whole..<progress.drawn + previous |answer, unscored, tally: mutable Answers = progress.answers| -> tally:
+                            tally <- with_case(tally, asked, examining, cases, (test.first + index).usize(), answer[0:answer.count], unscored[0:0])
+                            break if not tally.valid or errors(tally) > test.max_errors
+                    Examined{verdict: Testing::Rejected if not answers.valid or errors(answers) > test.max_errors else progress.verdict, drawn: progress.drawn + previous, whole: progress.drawn + previous, answers: answers}
+                break if progress.verdict == Testing::Rejected
+
+        # A whole loss test of the expert, fitted with `parameters` if given: its counters as
+        # `loss_test` leaves them.
+        def tested(examining: Examining, test: LossTest, cases: LabelledCases, parameters: view[u8]?) -> i64[5] error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            examined: Examined = tested_opened((try opened(examining, parameters) can Global{Read,Write}), examining, test, cases)
+            try concluded(examined.answers.valid) can Global{Read,Write}
+            [examined.verdict, examined.drawn, examined.whole, errors(examined.answers), examined.answers.calls]
+
         def counted(counters: mutable view[i64], row: view[i64]) -> void can[Abort.Panic]:
             requires counters.len == row.len
             for column, value in row.enumerate() |counters|:
@@ -137,29 +181,7 @@ extend Native:
             raise EpisodeError.InvalidContract if counters.len != Testing::TestCounters or test.cases < 1 or test.batch_limit < 0 or test.max_errors < 0 or test.max_errors >= test.cases
             try check_examining(examining, cases)
             raise EpisodeError.InvalidContract if test.first < 0 or test.first.usize() > cases.input_ends.len
-            asked: Asked = try opened(examining) can Global{Read,Write}
-            row: i64[5] =
-                verdict, drawn, whole, answers =
-                    answer: mutable darray[u8] = [0 for _ in 0..<examining.capacity]
-                    unscored: mutable darray[u8] = []
-                    available: i64 = cases.input_ends.len.i64() - test.first
-                    while true |answer, unscored, previous: mutable i64 = 0, drawn: mutable i64 = 0, whole: mutable i64 = 0, verdict: mutable i64 = Testing::Admitted, answers: mutable Answers = Answers{right: 0, wrong: 0, abstained: 0, calls: 0, valid: true}| -> (verdict, drawn, whole, answers):
-                        break if whole >= test.cases
-                        previous <- batch_size(test, previous, whole)
-                        if previous > available - drawn:
-                            verdict, drawn <- (Testing::Inconclusive, available)
-                            break
-                        drawn <- drawn + previous
-                        answers <-
-                            for index in whole..<drawn |answer, unscored, tally: mutable Answers = answers| -> tally:
-                                tally <- with_case(tally, asked, examining, cases, (test.first + index).usize(), answer[0:answer.count], unscored[0:0])
-                                break if not tally.valid or errors(tally) > test.max_errors
-                        whole <- drawn
-                        if not answers.valid or errors(answers) > test.max_errors:
-                            verdict <- Testing::Rejected
-                            break
-                try concluded(answers.valid) can Global{Read,Write}
-                [verdict, drawn, whole, errors(answers), answers.calls]
+            row: i64[5] = try tested(examining, test, cases, null) can Global{Read,Write}
             counted(counters, row[0:5])
 
         # Ask the expert every case, write each outcome and leave in `counters` the right, wrong and
@@ -167,7 +189,7 @@ extend Native:
         def score(examining: Examining, cases: LabelledCases, outcomes: mutable view[u8], counters: mutable view[i64]) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             raise EpisodeError.InvalidContract if counters.len != Testing::ScoreCounters or outcomes.len != cases.input_ends.len
             try check_examining(examining, cases)
-            asked: Asked = try opened(examining) can Global{Read,Write}
+            asked: Asked = try opened(examining, null) can Global{Read,Write}
             row: i64[4] =
                 answers: Answers =
                     answer: mutable darray[u8] = [0 for _ in 0..<examining.capacity]
