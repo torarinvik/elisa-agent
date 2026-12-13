@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from array import array
-from collections.abc import Sequence
 from dataclasses import dataclass
 from types import ModuleType
 
@@ -20,16 +19,12 @@ class PositionGraph:
     generations: array[int]
 
     @classmethod
-    def install(cls, kernel: ModuleType, width: int, scopes: Sequence[tuple[str, ...]],
-                names: tuple[str, ...], required: frozenset[int], budget: int,
+    def install(cls, kernel: ModuleType, width: int, limits: array[int], supplied: array[int],
+                required: frozenset[int], budget: int,
                 outputs: array[int], splits: array[int], ends: array[int], inputs: array[int],
                 generations: array[int], rules: int, patterns: bytes) -> PositionGraph:
-        """Retain only populated columns after native graph discovery."""
-        ids = {name: i for i, name in enumerate(names)}
-        limits, supplied = array("q"), array("q")
-        for i, scope in enumerate(scopes):
-            supplied.extend(i * width + ids[name] for name in scope)
-            limits.append(len(supplied))
+        """Retain only populated columns after native graph discovery. Scope s supplies the
+        absolute vertices `supplied[limits[s - 1]:limits[s]]`."""
         ports = ends[rules - 1] if rules else 0
         source = (width, limits, supplied, sorted(required), memoryview(outputs)[:rules],
                   memoryview(splits)[:rules], memoryview(ends)[:rules], memoryview(inputs)[:ports])

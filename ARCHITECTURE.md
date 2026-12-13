@@ -1013,8 +1013,18 @@ sequence opens, in rounds that feed map results back as givens. Distinct
 scopes and instances are interned in a
 [WordTable](src/nca/native/planning_parts/word_table.elisa.inc), so the
 output lists each instance once, in first-seen order.
-[ground_scopes](src/nca/planner/specialize.py) only packs the library and
-decodes that list. `GroundPlanner` uses it for free contracts with slots,
+[Specialize::install_scoped](src/nca/native/planning_parts/scoped_install.elisa.inc)
+then installs that list as the scoped graph in the same call: it numbers
+the types and scopes in first-seen order, packs each instance once with
+its rule's price and slot charges, and has `Scopes::populate` copy it into
+every scope and append the map rules. It also writes the layout Python
+needs to decode a type or an instance on demand, and reports whether the
+position graph is needed and whether the givens are independent.
+[install_scopes](src/nca/planner/scoped.py) prepares a library's patterns
+once and keeps the result as a `ScopedGraph`, whose type names and
+instances decode only when a plan names them. The grounding words share
+`max_specialization_bytes`, and each graph column holds at most that many
+bytes. `GroundPlanner` uses it for free contracts with slots,
 for free contracts that meet sequences, and wherever the map-source probe
 of §2.18 stops short of the requested depth. A library without complete
 prices still answers `shallow` and `stable` natively; `solve`, `frontiers`
@@ -1023,14 +1033,16 @@ and the risk and scoped prices refuse it with `UnsupportedContract`.
 retention argument for givens, applications and maps; slots, the round
 schedule and the candidate premise rest on the argument in §2.19 and on
 `tests/planner/test_slot_grounding.py`, which compares the native plans
-with the reference searches.
+with the reference searches. The installed columns matched the Python
+packing they replaced on every request of the gate below at fuel 0 to 4.
 Run `python benchmarks/episode_cpu.py grounding.scopes:installation
---kernel planning --entry ground --entry populate --entry generations
+--kernel planning --entry install_scoped --entry generations
 --entry positional --entry shallow` to time one installation and query
-per request over changing givens. On 13 December 2026 it took 3.2 ms a
-request, with 9.4% of the process CPU outside Elisa: the workload fails
-the 1% budget. Decoding the grounded instances and packing the installed
-graph still run in Python for each request.
+per request over changing givens. On 13 December 2026 it took 3.4 ms a
+request, with 3.8–6.7% of the process CPU outside Elisa (9.3–10.8% before
+the installation moved to Elisa): the workload still fails the 1% budget.
+Of the request, the native position graph takes 2.8 ms; Python's share is
+the per-request planner and its buffers.
 
 [Specialize::expand](src/nca/native/specialize.elisa.inc) takes prefix terms.
 A nonnegative token indexes a constructor and its arity. Negative tokens
@@ -1444,7 +1456,7 @@ a quiet machine for the rows marked so):
 | Workload | Control | Outside Elisa | A batch |
 | --- | --- | --- | --- |
 | planning | `planning:batched` | 0.20–0.36% | 0.49 ms |
-| planning with slots | `grounding.scopes:installation` | 9.3–10.8% | 3.3 ms |
+| planning with slots | `grounding.scopes:installation` | 3.8–6.7% | 3.4 ms |
 | working memory, steps | `page_journal:working_steps` (quiet) | 0.37–0.52% | 3.9 ms |
 | working memory, reads | `page_journal:working_points` (quiet) | 0.33–0.51% | 2.6 ms |
 | residency | `residency:encoded` | 0.09–0.14% | 2.9 ms |

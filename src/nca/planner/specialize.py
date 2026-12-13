@@ -20,6 +20,12 @@ DEFAULT_SPECIALIZATION_BYTES = 64 * 1024 * 1024
 
 
 @dataclass(frozen=True, slots=True)
+class ScopedGrounding:
+    """Forward grounding scope by scope is the route (THEORY §2.19): the planner installs it
+    with `nca.planner.scoped.install_scopes`."""
+
+
+@dataclass(frozen=True, slots=True)
 class Instance:
     module: Module
     contract: Contract
@@ -199,13 +205,13 @@ class JoinedGraph:
 
 def specialize(kernel: ModuleType, modules: Sequence[Module],
                available: Sequence[TypeId], goals: Sequence[TypeId],
-               fuel: int, budget: int, *, _sources: Sequence[TypeId] = ()) -> list[Instance] | JoinedGraph | FirstMap:
+               fuel: int, budget: int, *, _sources: Sequence[TypeId] = ()) -> list[Instance] | JoinedGraph | FirstMap | ScopedGrounding:
     """Enumerate ground instances in Elisa, then unpack in registration order."""
     if not goals or fuel < 0 or not 0 <= budget <= sys.maxsize:
         raise ValueError("specialization requires goals, nonnegative fuel and a valid budget")
     contracts = [m.manifest.contract for m in modules]
     if not _sources and _scoped_grounding(contracts, available, goals):
-        return ground_scopes(kernel, modules, available, fuel, budget)
+        return ScopedGrounding()
     program = _Program()
     seeds = array("q")
     free = any(c.free for c in contracts)
@@ -270,7 +276,7 @@ def specialize(kernel: ModuleType, modules: Sequence[Module],
                                          pool, records)
         except kernel.PlanningError as error:
             if error.code == 5 and scoped_fallback(modules):
-                return ground_scopes(kernel, modules, available, fuel, budget)
+                return ScopedGrounding()
             if error.code == 5:
                 raise UnsupportedContract("reachable map source needs scopes beyond output-determined "
                                           "specialization") from error
@@ -321,66 +327,6 @@ def specialize(kernel: ModuleType, modules: Sequence[Module],
 
 # Words per buffer the largest grounding so far needed. Later groundings start there, so a
 # sustained workload grounds once per request rather than once per doubling.
-_ground_words = 256
-
-
-def ground_scopes(kernel: ModuleType, modules: Sequence[Module], available: Sequence[TypeId],
-                  fuel: int, budget: int) -> list[Instance]:
-    """The ground instances of input-determined contracts in the root scope and in every
-    scope their slots and map bodies open, derived in Elisa (THEORY §2.19), in registration
-    order and each once."""
-    program = _Program()
-    slot_program, slot_ends, rule_slots = array("q"), array("q"), array("q")
-    for module in modules:
-        contract = module.manifest.contract
-        program.register((contract.output, *contract.inputs), forward=True)
-        numbers = {name: -1 - index for index, name in enumerate(program.names[-1])}
-        for inputs, _ in contract.slots:
-            for slot_input in inputs:
-                program.encode(slot_program, parse_type(slot_input), numbers)
-            slot_ends.append(len(slot_program))
-        if len(numbers) != len(program.names[-1]):
-            raise UnsupportedContract("slot variables must occur in the inputs")
-        rule_slots.append(len(slot_ends))
-    seeds = array("q")
-    for given in available:
-        program.encode(seeds, parse_type(given), {})
-    catalog = tuple(program.constructors)
-    arities = array("q", (arity for _, arity in catalog))
-    sequence = program.constructors.get(("seq", 1), -1)
-    maximum = budget // 24
-    global _ground_words
-    capacity = min(maximum, max(_ground_words, 8 * (len(program.tokens) + len(seeds))))
-    while True:
-        pool, records, output = (array("q", [0]) * capacity for _ in range(3))
-        try:
-            written = kernel.ground(arities, program.tokens, program.ends, slot_program, slot_ends,
-                                    rule_slots, sequence, seeds, fuel, pool, records, output)
-        except kernel.PlanningError as error:
-            if error.code != 4:
-                raise
-            if capacity >= maximum:
-                raise MemoryError("slot scopes exceed max_specialization_bytes") from error
-            capacity = min(maximum, 2 * capacity)
-        else:
-            _ground_words = max(_ground_words, capacity)
-            break
-    found: list[Instance] = []
-    cursor = 0
-    while cursor < written:
-        stop = cursor + 1 + output[cursor]
-        index, position = output[cursor + 1], cursor + 2
-        bound = []
-        for name in program.names[index]:
-            end = position + 1 + output[position]
-            bound.append((name, _decode(catalog, output, position + 1, end)))
-            position = end
-        module, binding = modules[index], tuple(sorted(bound))
-        found.append(Instance(module, module.manifest.contract.instance(binding), index + 1, binding))
-        cursor = stop
-    return sorted(found, key=lambda item: item.generation)
-
-
 def map_witness(kernel: ModuleType, modules: Sequence[Module], available: Sequence[TypeId],
                 goal: TypeId, first: FirstMap, cells: int) -> Plan | None:
     """Search a certified root-source list. Decode only the selected tree."""

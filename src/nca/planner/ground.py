@@ -14,13 +14,14 @@ from typing import TYPE_CHECKING
 from nca import native
 from nca.abi import Module, TypeId, elem_type, variables_of
 from nca.planner.positions import PositionGraph
+from nca.planner.scoped import ScopedGraph, install_scopes
 from nca.planner.specialize import (
     DEFAULT_SPECIALIZATION_BYTES,
     FirstMap,
     Instance,
     JoinedGraph,
+    ScopedGrounding,
     UnsupportedContract as UnsupportedContract,
-    ground_scopes,
     scoped_fallback,
     specialize,
     supported_instances,
@@ -73,7 +74,7 @@ class GroundPlanner:
     additional sequence targets in goals if absent from the library and inputs.
     """
 
-    _names: tuple[TypeId, ...]
+    _names: Sequence[TypeId]
     _targets: dict[TypeId, int]
     _width: int
     _given: bytearray
@@ -131,8 +132,7 @@ class GroundPlanner:
             if (isinstance(instances, FirstMap) and instances.depth < specialization_fuel
                     and not _probe and scoped_fallback(modules)):
                 # Forward grounding reaches every map scope the depth allows.
-                instances = ground_scopes(kernel, modules, root, specialization_fuel,
-                                          max_specialization_bytes)
+                instances = ScopedGrounding()
             if isinstance(instances, FirstMap):
                 self._depth_limit = instances.depth
                 if instances.depth < specialization_fuel and not _probe:
@@ -154,11 +154,16 @@ class GroundPlanner:
         self._instances: Sequence[Instance] = ()
         self._declarations = array("q")
         self._joined: JoinedGraph | None = None
+        self._scoped_graph: ScopedGraph | None = None
         self._implicit_positions = False
         self._required = required
         self._expansion_budget = max_expansion_bytes
         if isinstance(instances, JoinedGraph):
             self._install_joined(instances, root, goals, required)
+        elif isinstance(instances, ScopedGrounding):
+            self._install_scoped(install_scopes(
+                kernel, modules, root, goals, specialization_fuel or 0, max_specialization_bytes,
+                priced=self._priced, expected=expected), root, goals, required)
         else:
             self._install_instances(kernel, instances, root, goals, required, expected, map_sources)
         self._base_rules = len(self._outputs)
@@ -239,6 +244,7 @@ class GroundPlanner:
         self._optional = array("q", range(given)) if not required and given == len(root) else None
         self._joined = graph
         self._scopes: tuple[tuple[str, ...], ...] = (root,)
+        self._scope_givens = (array("q", [len(root)]), array("q", (self._targets[t] for t in root)))
         self._implicit_positions = bool(required) or any(
             not c.free and len(c.inputs) > 1 and (c.polymorphic or any(
                 c.inputs.count(t) > 1 for t in root))
@@ -250,6 +256,26 @@ class GroundPlanner:
         self._prices = graph.prices
         self._fixed = array("d", [0.]) * len(self._inputs)
         self._rates = array("d", [0.]) * len(self._inputs)
+
+    def _install_scoped(self, graph: ScopedGraph, root: tuple[TypeId, ...],
+                        goals: Sequence[TypeId], required: frozenset[int]) -> None:
+        # Elisa numbered the types and scopes; names and instances decode on use.
+        self._scoped_graph = graph
+        self._names = graph.names
+        self._targets = dict(zip(root, graph.given_types, strict=True))
+        self._targets.update(zip(goals, graph.goal_types, strict=True))
+        self._type_count = graph.types
+        self._width = graph.types * graph.scopes
+        self._instances = graph.installed
+        self._scope_givens = graph.scope_givens
+        self._implicit_positions = graph.repeated_supplied
+        self._given = graph.given
+        self._declarations = graph.origins
+        self._outputs, self._splits, self._ends, self._inputs = (
+            graph.outputs, graph.splits, graph.ends, graph.inputs)
+        self._prices, self._fixed, self._rates = graph.prices, graph.fixed, graph.rates
+        self._optional = (array("q", graph.given_types) if not required and graph.independent
+                          else None)
 
     def _install_instances(self, kernel: ModuleType, instances: Sequence[Instance], root: tuple[TypeId, ...],
                            goals: Sequence[TypeId], required: frozenset[int], expected: bool,
@@ -282,6 +308,11 @@ class GroundPlanner:
         # The recursive planner additionally requires supplied positions
         # for repeated argument types, including in slot and map scopes.
         self._scopes = tuple(scopes)
+        given_vertices, given_limits = array("q"), array("q")
+        for position, scope in enumerate(scopes):
+            given_vertices.extend(position * len(types) + self._targets[t] for t in scope)
+            given_limits.append(len(given_vertices))
+        self._scope_givens = (given_limits, given_vertices)
         supplied = {t for scope in scopes for t in scope}
         self._implicit_positions = any(
             len(args) != len(set(args)) and any(t in supplied and args.count(t) > 1 for t in args)
@@ -389,7 +420,7 @@ class GroundPlanner:
         patterns = (b"" if self._joined is None else
                     bytes(bool(m.manifest.contract.free) for m in self._joined.modules))
         return PositionGraph.install(
-            self._kernel, self._type_count, self._scopes, self._names, self._required,
+            self._kernel, self._type_count, *self._scope_givens, self._required,
             self._expansion_budget, self._outputs, self._splits, self._ends, self._inputs,
             self._generations, self._base_rules, patterns)
 
@@ -481,7 +512,10 @@ class GroundPlanner:
 
     @cached_property
     def _generations(self) -> array[int]:
-        if self._joined is None:
+        if self._scoped_graph is not None:
+            registrations = self._scoped_graph.generations
+            origins, records = self._declarations, array("q")
+        elif self._joined is None:
             registrations = array("q", (item.generation for item in self._instances))
             origins, records = self._declarations, array("q")
         else:
@@ -568,7 +602,10 @@ class GroundPlanner:
         kernel = native.load("planning")
         if kernel is None:
             raise RuntimeError("risk pricing requires the native planning extension")
-        if self._joined is None:
+        if self._scoped_graph is not None:
+            modules = self._scoped_graph.modules
+            origins, records = self._declarations, array("q")
+        elif self._joined is None:
             modules = tuple(item.module for item in self._instances)
             origins, records = self._declarations, array("q")
         else:

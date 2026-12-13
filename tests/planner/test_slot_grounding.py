@@ -14,7 +14,7 @@ from nca.index import ProducerIndex
 from nca.optimize import GroundPlanner, _reference_min, _reference_pareto
 from nca.planner.ground import UnsupportedContract
 from nca.planner import _shallow, plan
-from nca.planner import specialize as specialization
+from nca.planner import ground
 from nca.router import infer
 
 pytestmark = pytest.mark.skipif(native.load("planning") is None, reason="native planner disabled")
@@ -59,13 +59,13 @@ def library(rng: Random) -> list[Module]:
 
 def counting(monkeypatch: pytest.MonkeyPatch) -> list[int]:
     calls: list[int] = []
-    original: Callable[..., Any] = specialization.ground_scopes
+    original: Callable[..., Any] = ground.install_scopes
 
-    def counted(*arguments: Any) -> Any:
+    def counted(*arguments: Any, **options: Any) -> Any:
         calls.append(1)
-        return original(*arguments)
+        return original(*arguments, **options)
 
-    monkeypatch.setattr(specialization, "ground_scopes", counted)
+    monkeypatch.setattr(ground, "install_scopes", counted)
     return calls
 
 
