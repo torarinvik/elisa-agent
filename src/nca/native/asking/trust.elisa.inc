@@ -30,16 +30,21 @@ struct TrustPull:
 module TrustFitting:
     public:
         # Fits `weights`, one per source column, to the names in place and returns the Newton
-        # steps taken. `spread` holds sources × sources numbers, `slope` and `means` one per
-        # source and `chance` one per answer; all four are working space.
-        def fit(names: KeptNames, answers: i64, pulled: TrustPull, weights: mutable view[f64], spread: mutable view[f64], slope: mutable view[f64], chance: mutable view[f64], means: mutable view[f64]) -> i64 error[EpisodeError] can[Abort.Panic]:
+        # steps taken. A fit that fails leaves `weights` as they were, kept meanwhile in
+        # `before`. `spread` holds sources × sources numbers, `before`, `slope` and `means` one
+        # per source and `chance` one per answer; all five are working space.
+        def fit(names: KeptNames, answers: i64, pulled: TrustPull, weights: mutable view[f64], before: mutable view[f64], spread: mutable view[f64], slope: mutable view[f64], chance: mutable view[f64], means: mutable view[f64]) -> i64 error[EpisodeError] can[Abort.Panic]:
             raise EpisodeError.InvalidContract if not settled_pull(pulled) or answers < 1 or weights.len == 0
-            raise EpisodeError.InvalidContract if spread.len != weights.len * weights.len or slope.len != weights.len or means.len != weights.len or chance.len != answers.usize()
+            raise EpisodeError.InvalidContract if before.len != weights.len or spread.len != weights.len * weights.len or slope.len != weights.len or means.len != weights.len or chance.len != answers.usize()
             raise EpisodeError.InvalidObservation if not kept(names, answers.usize(), weights.len)
+            for column in 0..<weights.len |before|:
+                before[column] <- weights[column]
             taken: i64 = for step in 0..<pulled.steps |steps: i64 = 0, weights, spread, slope, chance, means| -> steps:
                 largest: f64 = newton_step(names, answers.usize(), pulled, weights, spread, slope, chance, means)
                 steps <- step + 1 if largest == largest else -1
                 break if not (largest >= pulled.tolerance)
+            for column in 0..<weights.len |weights|:
+                weights[column] <- before[column] if taken < 0 else weights[column]
             raise EpisodeError.InvalidObservation if taken < 0
             taken
 

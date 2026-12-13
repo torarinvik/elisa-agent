@@ -1349,14 +1349,23 @@ loaded extension matches the instrumented build before calling `measure`.
 Run `python benchmarks/episode_cpu.py module:factory` with the compiler and
 runtime environment above and a trusted installed workload. The factory
 performs one-time setup and returns a callable that prepares the batch,
-checks the results and returns the step count. The gate expects one call to
+checks the results and returns the step count. It may instead return that
+run and a check of the latest batch apart: comparing with a reference is
+verification, not part of the workload, so the gate checks one batch before
+and one after each timed sample, outside the timed batches and before the
+native calls are counted, and reports the check's CPU. The gate expects one call to
 each selected entry per batch unless `--calls-per-batch` specifies another
 exact count per entry. Repeat `--entry` to time multiple operations.
 Planning builds use `llvm-nm` and `llvm-objcopy` on PATH or the paths in
 `ELISA_LLVM_NM` and `ELISA_LLVM_OBJCOPY` to match the extension linker.
 Keep recurring preparation inside the callable. Use separate providers for
 different input representations. The gate forces required mode and builds
-an isolated binding with a process CPU clock around the emitted Elisa call.
+an isolated binding with the calling thread's CPU clock around the emitted
+Elisa call. That clock reads in 41 ns steps for about 0.1 µs on macOS, where
+the process clock reads in 1 µs steps for 0.25 µs; CPU a kernel's own
+threads spend counts in the process total but not as native, so the share
+stays an upper bound. Figures taken before 13 December 2026 used the
+process clock and timed their checks with the workload.
 The object uses O2 and position-independent code to match the extension
 defaults. For search, run
 `python benchmarks/episode_cpu.py planning:batched --kernel planning`.
@@ -1458,22 +1467,22 @@ setup.
 `planning:graph_map_execution --kernel episodes --entry run_graph_maps`
 runs 256 observations through a graph in which a computed polymorphic
 map of four items feeds a summary that joins a second input: seven
-applications per observation. The control compares accounting and the
-exact output bytes in one crossing; planning, preparation and input
-construction are setup.
+applications per observation. The control checks accounting and the
+exact output bytes; planning, preparation and input construction are
+setup.
 `choosing:routed --kernel episodes --entry run_routed` chooses among 32 keyed
 experts for 256 observations of 16 bytes, about 2.5 askings each, paying
 every accepted answer. `choosing:routers` puts the same experts in three
 groups behind three routers, about 4.7 askings each. They need
 `NCA_BENCH_DESCRIBER`, `NCA_BENCH_EXPERT`, `NCA_BENCH_HESITANT` and
 `NCA_BENCH_ROUTER` built from the test libraries of those names. The control
-compares accounting, choices and output bytes in one crossing.
+checks accounting, choices and output bytes.
 `retained_replay:native --kernel episodes --entry replay` replays 64
 proposals a crossing, each changing four of sixteen native routes with 64
 retained cases each, half of them judged natively, with the current
 versions' answers known. It needs `NCA_BENCH_EXPERT`, `NCA_BENCH_HESITANT`
 and `NCA_BENCH_JUDGE`, the last built from `tests/native/judge.elisa`, and
-compares every verdict and tally row in the same crossing.
+checks every verdict and tally row.
 `sampled_gate:native --kernel episodes --entry sample` decides 1,024
 proposals a crossing as a trial, each changing two of sixteen native
 routes, alternately to the versions their baselines record and to the
@@ -1483,54 +1492,56 @@ count and verdict.
 restores the chooser's state before each batch so that batches compare
 alike.
 
-Every control above that runs expert libraries was measured again on 13
-December 2026, after libraries began to stay open between calls; earlier
-figures were taken while each call reopened them, and most of their native
-time was opening and closing libraries (140–280 µs a library). The same
-batches now take 4 to 15 times less CPU, so the fixed cost of a crossing
-decides the share: about 0.5 µs to call a kernel and borrow its arrays,
-2 µs more where a call passes some 27 arrays, as `run_routed` does, and the
-Python wrappers and result checks of each control. The test experts answer
-in about 18 ns an application. Five 256-batch samples each, CPU outside
-Elisa and time a batch; every control met the growth allowance:
+Libraries stay open between calls; while each call reopened them, most of
+the native time was opening and closing libraries (140–280 µs a library).
+The test experts answer in about 18 ns an application, so the fixed cost of
+a crossing decides the share: the generated binding converts a record and
+borrows an array in some 20 ns each (0.22 µs for `fit_trust`'s two records
+and six arrays), and the Python wrapper of each operation adds the rest.
+These controls check their results apart. A chooser's snapshot keeps the
+layout of its arrays and lends them out, so restoring compares one tuple
+and copies nine slices (0.2 µs, was 0.96 µs), and the chooser reuses its
+routing record while a run's terms stay the same. Five 256-batch samples
+each on 13 December 2026, CPU outside Elisa, time a batch and the check's
+CPU a batch; every control met the growth allowance:
 
-| Control | Outside Elisa | A batch |
-| --- | --- | --- |
-| `sampled_gate:native` | 0.67–0.71% | 1.33 ms |
-| `choosing:exploring` | 0.78–0.83% | 0.56 ms |
-| `choosing:routers` | 0.86–1.01% | 0.49 ms |
-| `retained_replay:native` | 0.99–1.06% | 0.25 ms |
-| `choosing:routed` | 1.15–1.35% | 0.32 ms |
-| `planning:graph_map_execution` | 1.08–1.27% | 0.099 ms |
-| `planning:nested_computed_sequence_execution` | 4.68–4.94% | 0.018 ms |
-| `planning:computed_inner_sequence_execution` | 4.99–5.40% | 0.017 ms |
-| `planning:polymorphic_sequence_execution` | 5.03–5.41% | 0.017 ms |
-| `planning:computed_sequence_execution` | 5.03–5.85% | 0.017 ms |
-| `planning:nested_sequence_execution` | 6.34–7.42% | 0.013 ms |
-| `planning:polymorphic_graph_execution` | 7.06–7.18% | 0.016 ms |
-| `planning:sequence_execution` | 7.21–7.67% | 0.011 ms |
-| `planning:prepared_graph_execution` | 7.30–7.61% | 0.016 ms |
-| `planning:graph_execution` | 12.86–13.36% | 0.017 ms |
-| `planning:witness_execution` | 24.29–28.01% | 0.010 ms |
+| Control | Outside Elisa | A batch | Check |
+| --- | --- | --- | --- |
+| `sampled_gate:native` | 0.11–0.12% | 1.31 ms | 6.5 µs |
+| `choosing:exploring` | 0.34–0.37% | 0.56 ms | 1 µs |
+| `retained_replay:native` | 0.38–0.46% | 0.25 ms | 1 µs |
+| `choosing:routers` | 0.52–0.56% | 0.50 ms | 1 µs |
+| `choosing:routed` | 0.58–0.63% | 0.31 ms | 1 µs |
+| `planning:graph_map_execution` | 0.92–1.01% | 0.087 ms | <0.5 µs |
+| `planning:computed_inner_sequence_execution` | 3.56–4.02% | 0.018 ms | <0.5 µs |
+| `planning:nested_computed_sequence_execution` | 3.67–3.93% | 0.018 ms | <0.5 µs |
+| `planning:computed_sequence_execution` | 3.88–3.96% | 0.019 ms | <0.5 µs |
+| `planning:polymorphic_sequence_execution` | 4.10–4.16% | 0.017 ms | <0.5 µs |
+| `planning:nested_sequence_execution` | 5.09–5.42% | 0.014 ms | <0.5 µs |
+| `planning:sequence_execution` | 5.26–5.97% | 0.014 ms | <0.5 µs |
+| `planning:polymorphic_graph_execution` | 5.75–6.04% | 0.015 ms | <0.5 µs |
+| `planning:prepared_graph_execution` | 5.99–6.16% | 0.015 ms | <0.5 µs |
+| `planning:graph_execution` | 12.11–12.37% | 0.018 ms | <0.5 µs |
+| `planning:witness_execution` | 22.08–22.47% | 0.010 ms | <0.5 µs |
 
-Only the first two meet the allowance throughout. Each of the others hands
-Elisa a few microseconds of work per crossing, so a sustained form needs
-larger batches or a stream that Elisa drives itself.
+The first five meet the allowance. Each planning control hands Elisa 10 to
+90 µs of work per crossing against 0.5 to 2 µs of Python, so a sustained
+form needs larger batches or a stream that Elisa drives itself.
 
 `learning.trust:fitting --kernel episodes --entry fit_trust` refits trust
 (§76.17) over 1,024 kept names from six sources over four answers, from where
 the last fit left the weights, as an asker does after every few names: one
-Newton step, 0.091 ms a batch. Five 256-batch samples used 1.78–1.87% CPU
-outside Elisa, over the allowance: about 0.5 µs in `Trust.fit`, 0.3 µs in the
-control's check and 1 µs converting the call's two records and nine arrays.
+Newton step, 0.090 ms a batch. The fitted weights stay in the array Elisa
+writes, and `Trust.weights` is made from it when first read after a fit. Five
+256-batch samples used 0.63–0.68% CPU outside Elisa.
 `learning.trust:fitting_cold` fits from the starting weight every time and
-used 0.31–0.34% at 0.62 ms a batch. Both met the growth allowance. The asker
+used 0.18–0.20% at 0.60 ms a batch. Both met the growth allowance. The asker
 still packs each name in Python as it keeps it.
 
 `learning.acquisition:vector_fit --kernel episodes --entry least_squares`
 acquires a vector interface (§36.19) from 256 examples of eight inputs and
 four outputs, as `fit_vector_affine` is called with tuples: 0.40 ms a batch,
-70.84–70.96% CPU outside Elisa. The native solve takes about 0.12 ms. Python
+70.66–70.78% CPU outside Elisa. The native solve takes about 0.12 ms. Python
 validates every number of the examples, packs them and builds the adapter,
 whose identity digest serializes its weights. Acquisition meets the allowance
 only when examples arrive packed and adapters, manifests and digests are

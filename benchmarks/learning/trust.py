@@ -34,21 +34,23 @@ def _kept() -> Trust:
     return trust
 
 
-def fitting() -> Callable[[], int]:
+def fitting() -> tuple[Callable[[], int], Callable[[], None]]:
     """Refit from the weights the last fit found."""
     trust = _kept()
     expected = dict(trust.weights)
 
     def run() -> int:
         trust.fit()
-        if any(abs(trust.weights[source] - weight) > 1e-6 for source, weight in expected.items()):
-            raise RuntimeError("a refit moved the fitted weights")
         return NAMES
 
-    return run
+    def check() -> None:
+        if any(abs(trust.weights[source] - weight) > 1e-6 for source, weight in expected.items()):
+            raise RuntimeError("a refit moved the fitted weights")
+
+    return run, check
 
 
-def fitting_cold() -> Callable[[], int]:
+def fitting_cold() -> tuple[Callable[[], int], Callable[[], None]]:
     """Fit from the starting weight every time."""
     trust = _kept()
     expected = dict(trust.weights)
@@ -56,8 +58,10 @@ def fitting_cold() -> Callable[[], int]:
     def run() -> int:
         trust.weights = {}
         trust.fit()
-        if trust.weights != expected:
-            raise RuntimeError("a fit from the start found other weights")
         return NAMES
 
-    return run
+    def check() -> None:
+        if trust.weights != expected:
+            raise RuntimeError("a fit from the start found other weights")
+
+    return run, check

@@ -6,6 +6,7 @@ import math
 import random
 from array import array
 from collections.abc import Callable, Hashable, Mapping, Sequence
+from types import MappingProxyType
 
 import numpy as np
 
@@ -103,7 +104,11 @@ class Trust:
             raise ValueError("the weights are fitted again after a positive number of names")
         self.namer, self.believed, self.start, self.pull = namer, float(believed), float(start), float(pull)
         self.coin, self.every, self.learns = float(coin), every, True
-        self.weights: dict[Hashable, float] = {}
+        # The weights the latest fit left, one per column, or the weights given since then; the view of the
+        # fitted ones is made when they are first read.
+        self._weights = array("d")
+        self._given: Mapping[Hashable, float] | None = None
+        self._view: Mapping[Hashable, float] | None = None
         # The names kept, packed as they come: each source's column, and per entry its column and word.
         self._columns: dict[Hashable, int] = {}
         self._entries, self._words, self._ends, self._named = array("q"), array("d"), array("q"), array("q")
@@ -114,6 +119,19 @@ class Trust:
         self._work: tuple[array, ...] = ()
         self._fit: Callable[..., int] | None = None
         self._fitted, self._tosses = 0, random.Random(seed)
+
+    @property
+    def weights(self) -> Mapping[Hashable, float]:
+        """The weight of each source the latest fit learned, or the weights given since; a source absent is at
+        ``start``."""
+        if self._view is None:
+            self._view = MappingProxyType(dict(zip(self._columns, self._weights)))
+        return self._view
+
+    @weights.setter
+    def weights(self, weights: Mapping[Hashable, float]) -> None:
+        self._given = dict(weights)
+        self._view = MappingProxyType(self._given)
 
     @property
     def named(self) -> array:
@@ -166,11 +184,16 @@ class Trust:
                 raise RuntimeError("fitting trust requires a compiled episodes extension with fit_trust")
             self._fit = module.fit_trust
         count = len(self._columns)
-        if len(self._work) != 4 or len(self._work[1]) != count:
-            self._work = tuple(array("d", bytes(8 * size)) for size in (count * count, count, self._answers, count))
-        weights = array("d", [self.weights.get(source, self.start) for source in self._columns])
-        self._fit(self._kept, self._answers, self._pulled, weights, *self._work)
-        self.weights = dict(zip(self._columns, weights))
+        if len(self._work) != 5 or len(self._work[0]) != count:
+            self._work = tuple(array("d", bytes(8 * size))
+                               for size in (count, count * count, count, self._answers, count))
+        if self._given is not None or len(self._weights) != count:
+            # Start from the weights given, or carry the last fit's over to sources noted since.
+            known = self.weights
+            self._weights = array("d", [known.get(source, self.start) for source in self._columns])
+            self._given = None
+        self._view = None
+        self._fit(self._kept, self._answers, self._pulled, self._weights, *self._work)
 
     def fixed(self) -> Trust:
         """The trust as it stands, as one that keeps no further names and tosses no coin."""

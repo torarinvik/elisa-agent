@@ -100,8 +100,8 @@ def keep_libraries(limit: i64) -> i64 error[EpisodeError] can[Abort.Panic, Memor
     ResidentLibraries::resident() can Global.Read
 
 # Fits how far each source's word is believed (§76.17); see TrustFitting::fit.
-def fit_trust(names: KeptNames, answers: i64, pulled: TrustPull, weights: mutable view[f64], spread: mutable view[f64], slope: mutable view[f64], chance: mutable view[f64], means: mutable view[f64]) -> i64 error[EpisodeError] can[Abort.Panic]:
-    TrustFitting::fit(names, answers, pulled, weights, spread, slope, chance, means)
+def fit_trust(names: KeptNames, answers: i64, pulled: TrustPull, weights: mutable view[f64], before: mutable view[f64], spread: mutable view[f64], slope: mutable view[f64], chance: mutable view[f64], means: mutable view[f64]) -> i64 error[EpisodeError] can[Abort.Panic]:
+    TrustFitting::fit(names, answers, pulled, weights, before, spread, slope, chance, means)
 
 # Whether targets, solution and working space fit a design of `rows` × `columns`.
 def least_squares_shaped(rows: usize, columns: usize, targets: usize, solution: usize, work: usize) -> bool:

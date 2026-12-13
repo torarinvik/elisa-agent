@@ -19,7 +19,7 @@ from nca.learning.vector import fit_vector_affine
 EXAMPLES, INPUTS, OUTPUTS = 256, 8, 4
 
 
-def vector_fit() -> Callable[[], int]:
+def vector_fit() -> tuple[Callable[[], int], Callable[[], None]]:
     """Fit the same examples every run."""
     rng = random.Random(0)
     truth = [[rng.gauss(0.0, 1.0) for _ in range(OUTPUTS)] for _ in range(INPUTS + 1)]
@@ -28,11 +28,14 @@ def vector_fit() -> Callable[[], int]:
               for key in keys]
     contract = Contract(("hypothetical-input",), "hypothetical-output")
     probe = keys[0]
+    latest = [fit_vector_affine(contract, keys, labels, cost=1.0)]
 
     def run() -> int:
-        adapter = fit_vector_affine(contract, keys, labels, cost=1.0)
-        if any(abs(found - wanted) > 1e-9 for found, wanted in zip(adapter.invoke(probe), labels[0], strict=True)):
-            raise RuntimeError("the fitted map misses the examples it was made from")
+        latest[0] = fit_vector_affine(contract, keys, labels, cost=1.0)
         return EXAMPLES
 
-    return run
+    def check() -> None:
+        if any(abs(found - wanted) > 1e-9 for found, wanted in zip(latest[0].invoke(probe), labels[0], strict=True)):
+            raise RuntimeError("the fitted map misses the examples it was made from")
+
+    return run, check

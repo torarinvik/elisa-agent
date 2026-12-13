@@ -10,7 +10,7 @@ from __future__ import annotations
 import math
 from array import array
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from nca import native
@@ -35,6 +35,26 @@ class ChooserState:
     last: array[int]
     tally: array[int]
     usual: array[float]
+    layout: tuple[tuple[str, int], ...] = field(init=False, repr=False, compare=False)
+    """The typecode and length of each array, in the order of the fields. A state lends out each of its arrays
+    for as long as it lives, so none of them can be resized and the layout stays true."""
+    _lent: tuple[memoryview, ...] = field(init=False, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "layout", _layout(self.arrays()))
+        object.__setattr__(self, "_lent", tuple(map(memoryview, self.arrays())))
+
+    def __reduce__(self) -> tuple[type[ChooserState], tuple[array, ...]]:
+        return ChooserState, self.arrays()
+
+    def arrays(self) -> tuple[array, ...]:
+        """The learned arrays, in the order of the fields."""
+        return (self.confirmed, self.paid, self.allowances, self.given_up, self.trust, self.taken, self.last,
+                self.tally, self.usual)
+
+
+def _layout(arrays: Iterable[array]) -> tuple[tuple[str, int], ...]:
+    return tuple((kept.typecode, len(kept)) for kept in arrays)
 
 
 class NativeChooser:
@@ -82,6 +102,12 @@ class NativeChooser:
         self._given, self._taken, self._last = array("d"), array("q"), array("q")
         self._parameters, self._allowances, self._given_up, self._trust = (array("d") for _ in range(4))
         self._groups, self._tally, self._usual = array("q"), array("q", [0, 0]), array("d", [0.0])
+        self._learned = (self._confirmed, self._paid, self._allowances, self._given_up, self._trust, self._taken,
+                         self._last, self._tally, self._usual)
+        # The layout of the learned arrays, kept until an expert or an exploring grows them.
+        self._shape: tuple[tuple[str, int], ...] | None = None
+        # The routing record of the latest run, reused while its terms stay the same.
+        self._routing: tuple[tuple[object, ...], dict[str, int | float]] | None = None
         # The arrays only grow in place, so one record names them for every run.
         self._exploration = dict(parameters=self._parameters, allowances=self._allowances, given_up=self._given_up,
                                  trust=self._trust, groups=self._groups, kinds=self._kinds, lasting=self._lasting,
@@ -112,6 +138,8 @@ class NativeChooser:
         self._given.extend(row)
         self._taken.append(0)
         self._last.append(-1)
+        # A new expert may bring a type the cached routing record did not know.
+        self._shape, self._routing = None, None
         if key is not None:
             self.add_key(len(self) - 1, key)
         return len(self) - 1
@@ -147,6 +175,7 @@ class NativeChooser:
         self._allowances.append(min(start, cap))
         self._given_up.append(0.0)
         self._trust.extend([max(trust, floor)] * len(self.signals))
+        self._shape = None
         return index
 
     def allowance(self, exploring: int) -> float:
@@ -176,21 +205,18 @@ class NativeChooser:
 
     def snapshot(self) -> ChooserState:
         """A copy of what the chooser has learned."""
-        return ChooserState(*(array(state.typecode, state) for state in self._learned()))
+        return ChooserState(*(array(state.typecode, state) for state in self._learned))
 
     def restore(self, state: ChooserState) -> None:
         """Return to what a snapshot of this chooser held, with the same experts and explorings."""
-        saved = (state.confirmed, state.paid, state.allowances, state.given_up, state.trust, state.taken,
-                 state.last, state.tally, state.usual)
-        if any(len(kept) != len(held) or kept.typecode != held.typecode
-               for kept, held in zip(saved, self._learned(), strict=True)):
+        if self._shape is None:
+            self._shape = _layout(self._learned)
+        if state.layout != self._shape:
             raise ValueError("the state was not taken from a chooser with these experts and explorings")
-        for kept, held in zip(saved, self._learned(), strict=True):
-            held[:] = kept
-
-    def _learned(self) -> tuple[array, ...]:
-        return (self._confirmed, self._paid, self._allowances, self._given_up, self._trust, self._taken,
-                self._last, self._tally, self._usual)
+        confirmed, paid, allowances, given_up, trust, taken, last, tally, usual = self._learned
+        confirmed[:], paid[:], allowances[:], given_up[:], trust[:] = (state.confirmed, state.paid, state.allowances,
+                                                                       state.given_up, state.trust)
+        taken[:], last[:], tally[:], usual[:] = state.taken, state.last, state.tally, state.usual
 
     def run(self, observations: Packed, *, input_type: str, output_type: str, budget: int, confidence: float,
             workspace: Workspace, feedback: Sequence[float] | None = None, step_budget: int | None = None,
@@ -205,17 +231,20 @@ class NativeChooser:
             if len(self._missing) != count:
                 self._missing = array("d", [-1.0]) * count
             feedback = self._missing
-        routing = dict(input_type=self._types.get(input_type, -1), output_type=self._types.get(output_type, -1),
-                       budget=budget, step_budget=-1 if step_budget is None else step_budget,
-                       confidence=confidence, capacity=capacity,
-                       situation_capacity=capacity if situation_capacity is None else situation_capacity,
-                       sharpness=self.sharpness, width=self.width, offered=-1 if offered is None else offered)
+        terms = (input_type, output_type, budget, step_budget, confidence, capacity, situation_capacity,
+                 self.sharpness, self.width, offered)
+        if self._routing is None or self._routing[0] != terms:
+            self._routing = terms, dict(
+                input_type=self._types.get(input_type, -1), output_type=self._types.get(output_type, -1),
+                budget=budget, step_budget=-1 if step_budget is None else step_budget, confidence=confidence,
+                capacity=capacity, situation_capacity=capacity if situation_capacity is None else situation_capacity,
+                sharpness=self.sharpness, width=self.width, offered=-1 if offered is None else offered)
         outcome = self._run(self._paths, self._columns, self._describer, self._keys, self._owners,
-                            self._confirmed, self._paid, routing, self._exploration, observations.data,
+                            self._confirmed, self._paid, self._routing[1], self._exploration, observations.data,
                             observations.ends,
                             feedback, workspace._storage, workspace._lengths, workspace._choices)
-        return Result(**outcome, choices=workspace._choices, lengths=workspace._lengths, capacity=capacity,
-                      storage=workspace._storage)
+        return Result(outcome["spent"], outcome["attempts"], outcome["accepted"], workspace._choices,
+                      workspace._lengths, capacity, workspace._storage)
 
     def _type(self, name: str) -> int:
         if not name:

@@ -199,7 +199,7 @@ def validity(streams: int, decisions: int, loss: float, seed: int) -> dict[str, 
             "admitted": admitted, "streams_with_admission": admitted_streams}
 
 
-def native() -> Callable[[], int]:
+def native() -> tuple[Callable[[], int], Callable[[], None]]:
     """Sampled admission in Elisa on sixteen native routes, half judged by a native judge: 1024 decisions a crossing,
     each changing two routes, to the versions their retained baselines record, which lose nothing, or to the others,
     which lose cases, eight decisions at a time. Each batch is a trial from the same state, so it repeats the same
@@ -231,12 +231,13 @@ def native() -> Callable[[], int]:
     verdicts, losses = array("q", bytes(32 * decisions)), array("q", bytes(8 * len(rows)))
 
     def run() -> int:
-        cases = gate.decide_encoded(rows, verdicts, losses, commit=False)
+        return gate.decide_encoded(rows, verdicts, losses, commit=False)
+
+    def check() -> None:
         if verdicts[0::4] != indices or verdicts[1::4] != counts or verdicts[2::4] != accepted:
             raise RuntimeError("unexpected sampled decisions")
-        return cases
 
-    return run
+    return run, check
 
 
 def main() -> None:

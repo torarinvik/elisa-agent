@@ -17,26 +17,26 @@ from collections.abc import Callable
 from pathlib import Path
 
 from nca.choosing import NativeChooser
-from nca.episodes import Expert, Packed, Workspace
+from nca.episodes import Expert, Packed, Result, Workspace
 
 
-def routed() -> Callable[[], int]:
+def routed() -> tuple[Callable[[], int], Callable[[], None]]:
     """Choose among 32 keyed experts for 256 observations, paying every accepted answer."""
     return _choosing(groups=1)
 
 
-def routers() -> Callable[[], int]:
+def routers() -> tuple[Callable[[], int], Callable[[], None]]:
     """Choose for 256 observations among three routers, each leading to a group of keyed experts."""
     return _choosing(groups=4)
 
 
-def exploring() -> Callable[[], int]:
+def exploring() -> tuple[Callable[[], int], Callable[[], None]]:
     """Choose as ``routers`` does while every group explores on its own allowance, from the same state each
     batch."""
     return _choosing(groups=4, exploring=True)
 
 
-def _choosing(*, groups: int, exploring: bool = False) -> Callable[[], int]:
+def _choosing(*, groups: int, exploring: bool = False) -> tuple[Callable[[], int], Callable[[], None]]:
     width, steps, count = 16, 256, 32
     generator = random.Random(0)
     chooser = NativeChooser(Path(os.environ["NCA_BENCH_DESCRIBER"]), width=width, sharpness=4.0,
@@ -68,13 +68,18 @@ def _choosing(*, groups: int, exploring: bool = False) -> Callable[[], int]:
     if reference.accepted < steps // 2 or reference.attempts < 2 * steps:
         raise RuntimeError("the choosing workload should accept most steps after several askings")
 
+    latest: list[Result] = [reference]
+
     def run() -> int:
         chooser.restore(start)
-        result = chooser.run(observations, input_type="source", output_type="sink", budget=budget,
-                             confidence=0.6, workspace=workspace, feedback=feedback)
+        latest[0] = chooser.run(observations, input_type="source", output_type="sink", budget=budget,
+                                confidence=0.6, workspace=workspace, feedback=feedback)
+        return steps
+
+    def check() -> None:
+        result = latest[0]
         if (result.spent, result.attempts, result.accepted) != expected[:3] or result.storage != expected[3] \
                 or result.choices.tobytes() != expected[4]:
             raise RuntimeError("unexpected result from native choosing")
-        return steps
 
-    return run
+    return run, check

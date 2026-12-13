@@ -1,5 +1,6 @@
 """Trust is fitted natively, through Elisa Learn's Cholesky solve, as the Newton fit it replaced (§76.17)."""
 
+import math
 import random
 from array import array
 from collections.abc import Hashable
@@ -95,8 +96,9 @@ def test_the_kernel_refuses_malformed_names() -> None:
             sources: int = 2, answers: int = 2) -> int:
         names = dict(columns=array("q", columns), words=array("d", [0.5] * (answers * len(columns))),
                      ends=array("q", ends), named=array("q", named))
-        return episodes.fit_trust(names, answers, pull, array("d", [0.0] * sources), array("d", [0.0] * sources ** 2),
-                                  array("d", [0.0] * sources), array("d", [0.0] * answers), array("d", [0.0] * sources))
+        return episodes.fit_trust(names, answers, pull, array("d", [0.0] * sources), array("d", [0.0] * sources),
+                                  array("d", [0.0] * sources ** 2), array("d", [0.0] * sources),
+                                  array("d", [0.0] * answers), array("d", [0.0] * sources))
 
     assert fit([0, 1, 0], [2, 3], [1, 0]) >= 1
     for columns, ends, named in (([0, 2], [2], [0]), ([0, 1], [1], [0]), ([0, 1], [2], [2]), ([0, 1, 0, 1], [3, 1], [0, 1]),
@@ -104,7 +106,33 @@ def test_the_kernel_refuses_malformed_names() -> None:
         with pytest.raises(episodes.EpisodeError) as failure:
             fit(columns, ends, named)
         assert failure.value.code == 2
+    # The pull overflows the first step's move to infinity, so the second step finds no factor; the
+    # weights the fit began from are put back.
+    weights = array("d", [1e308, 1e308])
+    with pytest.raises(episodes.EpisodeError) as failure:
+        episodes.fit_trust(dict(columns=array("q", [0, 1, 0]), words=array("d", [0.5, -0.5, 0.0, 0.0, 0.25, 0.25]),
+                                ends=array("q", [2, 3]), named=array("q", [1, 0])), 2, dict(pulled, start=-1e308),
+                           weights, *(array("d", [0.0] * size) for size in (2, 4, 2, 2, 2)))
+    assert failure.value.code == 2 and list(weights) == [1e308, 1e308]
     for pull in (dict(pulled, pull=0.0), dict(pulled, steps=-1), dict(pulled, start=float("nan"))):
         with pytest.raises(episodes.EpisodeError) as failure:
             fit([0, 1], [2], [0], pull=pull)
         assert failure.value.code == 1
+
+
+def test_a_failed_fit_leaves_the_weights_as_they_were() -> None:
+    trust = Trust("namer", 0.9, every=100)
+    for named in (0, 1, 0, 1):
+        trust.note({"namer": (1.0, 0.0), "one": (0.5, -0.5), "two": (0.2, 0.1)}, named)
+    trust.fit()
+    fitted = dict(trust.weights)
+    # A word too large to weigh makes a later Newton step find no factor.
+    trust.note({"namer": (1.0, 0.0), "one": (1e308, -1e308), "two": (0.2, 0.1)}, 0)
+    with pytest.raises(native.load("episodes").EpisodeError):
+        trust.fit()
+    assert trust.weights == fitted
+    trust.weights = {"one": 0.25}
+    assert trust.weights == {"one": 0.25} and trust.chances({"one": (1.0, 0.0)}) == pytest.approx(
+        [math.exp(0.25) / (math.exp(0.25) + 1.0), 1.0 / (math.exp(0.25) + 1.0)])
+    with pytest.raises(TypeError):
+        trust.weights["one"] = 1.0  # type: ignore[index]

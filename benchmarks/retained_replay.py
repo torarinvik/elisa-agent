@@ -126,7 +126,7 @@ def measure(tasks: int, seed: int) -> dict[str, float | int]:
     }
 
 
-def native() -> Callable[[], int]:
+def native() -> tuple[Callable[[], int], Callable[[], None]]:
     """Replay 64 proposals a crossing, each changing four of sixteen native routes, 64 retained cases a route, with
     the current versions' answers already known; half the routes are judged by a native judge."""
     routes, per_route, changed, batch = 16, 64, 4, 64
@@ -158,12 +158,13 @@ def native() -> Callable[[], int]:
     verdicts, tallies = array("q", bytes(8 * len(expected_verdicts))), array("q", bytes(8 * len(expected_tallies)))
 
     def run() -> int:
-        cases = replay.replay_encoded(rows, verdicts, tallies, max_losses=per_route)
+        return replay.replay_encoded(rows, verdicts, tallies, max_losses=per_route)
+
+    def check() -> None:
         if verdicts != expected_verdicts or tallies != expected_tallies:
             raise RuntimeError("unexpected result from native replay")
-        return cases
 
-    return run
+    return run, check
 
 
 def main() -> None:

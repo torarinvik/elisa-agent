@@ -630,24 +630,24 @@ class PreparedGraph:
     def run(self, observations: Packed) -> Result:
         """Execute one new batch and return its packed outputs and counters."""
         self.execute(observations)
-        return self.result()
+        spent, attempts, accepted = self._counters
+        workspace = self._workspace
+        return Result(spent, attempts, accepted, workspace._choices, workspace._lengths, self._capacity,
+                      workspace._storage)
 
     def execute(self, observations: Packed) -> None:
         """Overwrite reusable output buffers with one new packed batch."""
         self._ready = False
-        storage = self._workspace._storage
-        if observations.data is storage or observations.data is self._scratch:
+        workspace, data, scratch, mapping = self._workspace, observations.data, self._scratch, self._map_scratch
+        if data is workspace._storage or data is scratch or (mapping is not None and data is mapping):
             raise ValueError("graph input, scratch and output buffers must be disjoint")
-        if self._map_scratch is None:
-            self._execute(self._program, self._paths, self._columns, self._confidence,
-                          observations.data, observations.ends, self._scratch, storage,
-                          self._workspace._lengths, self._workspace._choices, self._counters)
+        if mapping is None:
+            self._execute(self._program, self._paths, self._columns, self._confidence, data, observations.ends,
+                          scratch, workspace._storage, workspace._lengths, workspace._choices, self._counters)
         else:
-            if observations.data is self._map_scratch:
-                raise ValueError("graph input and map scratch buffers must be disjoint")
-            self._execute(self._program, self._paths, self._columns, self._confidence,
-                          observations.data, observations.ends, self._scratch, self._map_scratch, storage,
-                          self._workspace._lengths, self._workspace._choices, self._counters)
+            self._execute(self._program, self._paths, self._columns, self._confidence, data, observations.ends,
+                          scratch, mapping, workspace._storage, workspace._lengths, workspace._choices,
+                          self._counters)
         self._ready = True
 
     def result(self) -> Result:

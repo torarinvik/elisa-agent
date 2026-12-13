@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from array import array
 from collections.abc import Callable, Sequence
+from typing import Any
 from dataclasses import dataclass
 from itertools import pairwise
 
@@ -644,7 +645,7 @@ def indexed_source_batch() -> Callable[[], int]:
     return run
 
 
-def witness_execution() -> Callable[[], int]:
+def witness_execution() -> tuple[Callable[[], int], Callable[[], None]]:
     """Run a planner-selected chain with the native test expert."""
     import os
     from pathlib import Path
@@ -670,34 +671,39 @@ def witness_execution() -> Callable[[], int]:
     workspace = Workspace(steps, 1)
     expected = bytes([1, 0]) * (steps // 2)
 
+    latest: list[Any] = [None]
+
     def run() -> int:
-        result = session.run(0, observations, input_type="source", output_type="target",
+        latest[0] = session.run(0, observations, input_type="source", output_type="target",
                              capacity=1, budget=2 * steps, confidence=1.,
                              feedback=feedback, workspace=workspace)
+        return steps
+
+    def check() -> None:
+        result = latest[0]
         if (result.spent != 2 * steps or result.attempts != 2 * steps
                 or result.accepted != steps or result.storage != expected):
             raise RuntimeError("unexpected result from the planned native test chain")
-        return steps
 
-    return run
+    return run, check
 
 
-def graph_execution() -> Callable[[], int]:
+def graph_execution() -> tuple[Callable[[], int], Callable[[], None]]:
     """Execute a packed fork and join with the native multiport test expert."""
     return _graph_execution(prepared=False)
 
 
-def prepared_graph_execution() -> Callable[[], int]:
+def prepared_graph_execution() -> tuple[Callable[[], int], Callable[[], None]]:
     """Execute the same observations using a compiled graph and reused storage."""
     return _graph_execution(prepared=True)
 
 
-def polymorphic_graph_execution() -> Callable[[], int]:
+def polymorphic_graph_execution() -> tuple[Callable[[], int], Callable[[], None]]:
     """Exercise the same prepared join using a polymorphic declaration."""
     return _graph_execution(prepared=True, polymorphic=True)
 
 
-def _graph_execution(*, prepared: bool, polymorphic: bool = False) -> Callable[[], int]:
+def _graph_execution(*, prepared: bool, polymorphic: bool = False) -> tuple[Callable[[], int], Callable[[], None]]:
     import os
     from pathlib import Path
 
@@ -739,17 +745,22 @@ def _graph_execution(*, prepared: bool, polymorphic: bool = False) -> Callable[[
                                capacity=2, intermediate_capacity=1, budget=3 * steps,
                                confidence=1., scratch=scratch, workspace=workspace)
 
+    latest: list[Any] = [None]
+
     def run() -> int:
-        result = execute()
+        latest[0] = execute()
+        return steps
+
+    def check() -> None:
+        result = latest[0]
         if (result.spent != 3 * steps or result.attempts != 3 * steps
                 or result.accepted != steps or result.storage != expected):
             raise RuntimeError("unexpected result from the planned graph")
-        return steps
 
-    return run
+    return run, check
 
 
-def sequence_execution() -> Callable[[], int]:
+def sequence_execution() -> tuple[Callable[[], int], Callable[[], None]]:
     """Run a ground map body over a framed sequence with the native test expert."""
     import os
     from pathlib import Path
@@ -772,17 +783,22 @@ def sequence_execution() -> Callable[[], int]:
         0, input_element="source", output_element="target", element_capacity=1,
         budget=2 * length, confidence=1., scratch=bytearray(2), storage=bytearray(len(source)))
 
+    latest: list[Any] = [None]
+
     def run() -> int:
-        result = prepared.run(source)
+        latest[0] = prepared.run(source)
+        return length
+
+    def check() -> None:
+        result = latest[0]
         if (result.spent != 2 * length or result.attempts != 2 * length
                 or result.written != len(source) or result.storage != source):
             raise RuntimeError("unexpected result from the planned sequence map")
-        return length
 
-    return run
+    return run, check
 
 
-def nested_sequence_execution() -> Callable[[], int]:
+def nested_sequence_execution() -> tuple[Callable[[], int], Callable[[], None]]:
     """Map a two-expert graph over the leaves of a ragged supplied sequence."""
     import os
     from pathlib import Path
@@ -817,32 +833,37 @@ def nested_sequence_execution() -> Callable[[], int]:
         0, output_type=target, leaf_capacity=1, budget=price, confidence=1.,
         scratch=bytearray(2), storage=bytearray(len(payload)))
 
+    latest: list[Any] = [None]
+
     def run() -> int:
-        result = prepared.run(payload)
+        latest[0] = prepared.run(payload)
+        return steps
+
+    def check() -> None:
+        result = latest[0]
         if (result.spent != price or result.attempts != price
                 or result.written != len(payload) or result.storage != payload):
             raise RuntimeError("unexpected result from the nested map")
-        return steps
 
-    return run
+    return run, check
 
 
-def computed_sequence_execution() -> Callable[[], int]:
+def computed_sequence_execution() -> tuple[Callable[[], int], Callable[[], None]]:
     """Produce and map a sequence in one native call through the test experts."""
     return _computed_sequence_execution(polymorphic=False)
 
 
-def polymorphic_sequence_execution() -> Callable[[], int]:
+def polymorphic_sequence_execution() -> tuple[Callable[[], int], Callable[[], None]]:
     """Run the same compute and map workload with polymorphic source and body."""
     return _computed_sequence_execution(polymorphic=True)
 
 
-def nested_computed_sequence_execution() -> Callable[[], int]:
+def nested_computed_sequence_execution() -> tuple[Callable[[], int], Callable[[], None]]:
     """Compute two branches of unequal size and map both in one call."""
     return _computed_sequence_execution(polymorphic=True, nested=True)
 
 
-def computed_inner_sequence_execution() -> Callable[[], int]:
+def computed_inner_sequence_execution() -> tuple[Callable[[], int], Callable[[], None]]:
     """Run four distinct source calls and a two-expert body for each leaf."""
     import os
     from pathlib import Path
@@ -878,17 +899,22 @@ def computed_inner_sequence_execution() -> Callable[[], int]:
         source_capacity=capacity, inner_capacity=capacity, budget=price, confidence=1.,
         scratch=bytearray(max(map(len, groups))), storage=storage)
 
+    latest: list[Any] = [None]
+
     def run() -> int:
-        result = prepared.run(payload)
+        latest[0] = prepared.run(payload)
+        return leaves
+
+    def check() -> None:
+        result = latest[0]
         if (result.spent != price or result.attempts != price or result.written != len(expected)
                 or not result.storage.startswith(expected)):
             raise RuntimeError("unexpected result from the computed inner maps")
-        return leaves
 
-    return run
+    return run, check
 
 
-def graph_map_execution() -> Callable[[], int]:
+def graph_map_execution() -> tuple[Callable[[], int], Callable[[], None]]:
     """Feed a computed polymorphic map into an application of a join for 256 observations."""
     import os
     from pathlib import Path
@@ -922,17 +948,22 @@ def graph_map_execution() -> Callable[[], int]:
         workspace=Workspace(steps, 2), intermediate_capacity=1, map_capacity=framed,
         source_capacity=framed, leaf_capacity=1)
 
+    latest: list[Any] = [None]
+
     def run() -> int:
-        result = prepared.run(observations)
+        latest[0] = prepared.run(observations)
+        return steps
+
+    def check() -> None:
+        result = latest[0]
         if (result.spent != price or result.attempts != price or result.accepted != steps
                 or result.storage != expected):
             raise RuntimeError("unexpected result from the graph with a mapped argument")
-        return steps
 
-    return run
+    return run, check
 
 
-def _computed_sequence_execution(*, polymorphic: bool, nested: bool = False) -> Callable[[], int]:
+def _computed_sequence_execution(*, polymorphic: bool, nested: bool = False) -> tuple[Callable[[], int], Callable[[], None]]:
     import os
     from pathlib import Path
 
@@ -986,14 +1017,19 @@ def _computed_sequence_execution(*, polymorphic: bool, nested: bool = False) -> 
         budget=price, confidence=1., scratch=bytearray(length), sequence=bytearray(len(expected)),
         storage=bytearray(len(expected)), nested=nested)
 
+    latest: list[Any] = [None]
+
     def run() -> int:
-        result = prepared.run(observation)
+        latest[0] = prepared.run(observation)
+        return length
+
+    def check() -> None:
+        result = latest[0]
         if (result.spent != price or result.attempts != price
                 or result.written != len(expected) or result.storage != expected):
             raise RuntimeError("unexpected result from the planned computed map")
-        return length
 
-    return run
+    return run, check
 
 
 def changing_sources() -> Callable[[], int]:

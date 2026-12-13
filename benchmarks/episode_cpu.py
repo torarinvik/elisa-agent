@@ -4,6 +4,11 @@ A provider named module:factory configures the session once. Its returned
 callable must do all recurring preparation, execution and result handling and
 return the number of steps processed. Each invocation must call each selected
 native entry point the declared number of times (default one). This gate covers CPU-only workloads.
+
+A provider may instead return its run and a check apart. The check compares
+the latest batch's results with a reference; that is verification, not part of
+the workload. The gate then checks one batch before and one after each timed
+sample, outside the timed batches, and reports the check's CPU separately.
 """
 
 from __future__ import annotations
@@ -28,13 +33,17 @@ from nca import native
 
 # Count only the actual Elisa call as native. Argument conversion, result
 # construction, instrumentation and Python libraries all consume the allowance.
+# The call is timed by the calling thread's CPU clock: it is finer and cheaper
+# to read than the process clock, and CPU any thread started by a kernel spends
+# counts in the process total but not as native, so the share stays an upper
+# bound.
 CLOCK = """
 #include <stdint.h>
 #include <time.h>
 static uint64_t elapsed, calls[ENTRY_COUNT];
-static uint64_t process_ns(void) {
+static uint64_t thread_ns(void) {
     struct timespec value;
-    if (clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &value)) abort();
+    if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &value)) abort();
     return (uint64_t)value.tv_sec * 1000000000ULL + value.tv_nsec;
 }
 uint64_t episode_elapsed(void) { return elapsed; }
@@ -49,8 +58,8 @@ def instrument(source: str, kernel: str, entries: list[str]) -> str:
             raise RuntimeError(f"cannot identify one native invocation for {entry}")
         start = source.index(marker)
         end = source.index(";", start) + 1
-        source = (source[:start] + "uint64_t started = process_ns();\n    " + source[start:end]
-                  + f"\n    elapsed += process_ns() - started; ++calls[{index}];" + source[end:])
+        source = (source[:start] + "uint64_t started = thread_ns();\n    " + source[start:end]
+                  + f"\n    elapsed += thread_ns() - started; ++calls[{index}];" + source[end:])
     clock = CLOCK.replace("ENTRY_COUNT", str(len(entries)))
     return source.replace("#include <Python.h>", "#include <Python.h>\n" + clock, 1)
 
@@ -98,8 +107,21 @@ def build(directory: Path, kernel: str, entries: list[str], *, source: Path | No
     return library
 
 
-def measure(run: Callable[[], int], clock: Any, batches: int,
+def checked(run: Callable[[], int], check: Callable[[], None] | None) -> int:
+    """Run one batch and check it, returning the CPU nanoseconds the check took."""
+    size = run()
+    if type(size) is not int or size <= 0:
+        raise ValueError("workload must process a positive number of steps")
+    if check is None:
+        return 0
+    started = time.process_time_ns()
+    check()
+    return time.process_time_ns() - started
+
+
+def measure(run: Callable[[], int], check: Callable[[], None] | None, clock: Any, batches: int,
             entries: list[str], calls_per_batch: list[int]) -> dict[str, int | float]:
+    checking = checked(run, check)
     before = clock.episode_elapsed()
     calls = [clock.episode_calls(i) for i in range(len(entries))]
     start = time.perf_counter_ns()
@@ -119,9 +141,11 @@ def measure(run: Callable[[], int], clock: Any, batches: int,
         raise RuntimeError(f"unexpected native call counts {counts}")
     if not 0 < inside <= total:
         raise RuntimeError("missing or inconsistent native measurements")
+    checking += checked(run, check)
     return dict(steps=steps, crossings=sum(counts.values()), process_ns=total, native_ns=inside,
                 outside_percent=100 * (total - inside) / total,
-                steps_per_second=steps * 1e9 / wall, mean_batch_ms=wall / batches / 1e6)
+                steps_per_second=steps * 1e9 / wall, mean_batch_ms=wall / batches / 1e6,
+                checked_batches=0 if check is None else 2, check_ns_per_batch=checking // 2)
 
 
 def main() -> int:
@@ -180,11 +204,12 @@ def main() -> int:
         clock = ctypes.CDLL(str(library))
         clock.episode_elapsed.restype = clock.episode_calls.restype = ctypes.c_uint64
         module, factory = args.provider.split(":", 1)
-        run = getattr(importlib.import_module(module), factory)()
+        provided = getattr(importlib.import_module(module), factory)()
+        run, check = provided if isinstance(provided, tuple) else (provided, None)
         prepared = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-        run()
+        checked(run, check)
         first_peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-        samples = [measure(run, clock, args.batches, entries, calls)
+        samples = [measure(run, check, clock, args.batches, entries, calls)
                    for _ in range(args.samples)]
         unit = 1 if sys.platform == "darwin" else 1024
         growth = (resource.getrusage(resource.RUSAGE_SELF).ru_maxrss - first_peak) * unit

@@ -1,6 +1,7 @@
 """Choose native experts in Elisa as the Python chooser would (§83.1, §83.6, §84.2, §87.5)."""
 
 import os
+import pickle
 import random
 import subprocess
 import sys
@@ -303,3 +304,35 @@ def test_a_failed_batch_leaves_exploring_as_it_was(libraries: dict[str, Path]) -
     assert native.snapshot() == before
     with pytest.raises(ValueError, match="one exploring"):
         native.explore([0], rate=1.0, cap=1.0)
+
+
+def test_a_type_installed_after_a_run_is_routed_to(libraries: dict[str, Path]) -> None:
+    native = NativeChooser(libraries["describer"], width=WIDTH)
+    native.install(Expert(libraries["expert"], "source", "sink"))
+    rows = [bytes([1, 2, 3])]
+    unknown = native.run(packed(rows), input_type="source", output_type="other", budget=10, confidence=0.5,
+                         workspace=Workspace(1, WIDTH))
+    assert list(unknown.choices) == [-1]
+    # The same terms again, now that an expert gives the type asked for, must not reuse what the first run knew.
+    native.install(Expert(libraries["expert"], "source", "other"))
+    known = native.run(packed(rows), input_type="source", output_type="other", budget=10, confidence=0.5,
+                       workspace=Workspace(1, WIDTH))
+    assert list(known.choices) == [1] and known.accepted == 1
+
+
+def test_a_state_keeps_its_layout_and_fits_only_its_chooser(libraries: dict[str, Path]) -> None:
+    native = NativeChooser(libraries["describer"], width=WIDTH)
+    native.install(Expert(libraries["expert"], "source", "sink"))
+    state = native.snapshot()
+    with pytest.raises(BufferError):
+        state.paid.append(1.0)
+    assert pickle.loads(pickle.dumps(state)) == state
+    native.install(Expert(libraries["expert"], "source", "sink"))
+    with pytest.raises(ValueError, match="not taken from a chooser"):
+        native.restore(state)
+    larger = native.snapshot()
+    native.run(packed([bytes([1, 2, 3])]), input_type="source", output_type="sink", budget=10, confidence=0.5,
+               workspace=Workspace(1, WIDTH), feedback=array("d", [1.0]))
+    assert native.snapshot() != larger
+    native.restore(larger)
+    assert native.snapshot() == larger
