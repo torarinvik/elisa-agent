@@ -21,7 +21,7 @@ def test_builder_finds_kernels_in_an_independently_installed_package(
                                       "hypothetical_kernels", "first"])
     calls = []
 
-    def build(compiler: Path, sources: list[Path]) -> None:
+    def build(compiler: Path, sources: list[Path], learn: Path | None = None) -> None:
         calls.append((compiler, sources))
 
     monkeypatch.setattr(native, "build", build)
@@ -56,6 +56,27 @@ def test_build_requires_strict_floating_point_for_reference_equivalence(
     assert "-fstrict-fp" in command
     assert "-Wnever-leak=strict" in command
     assert check and environment["PYTHON_BIN"] == sys.executable
+
+
+def test_build_searches_elisa_learn_sources_for_shared_algorithms(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    learn = tmp_path / "learn"
+    (learn / "estimation").mkdir(parents=True)
+    calls = []
+
+    def run(command: list[str], *, check: bool, env: dict[str, str]) -> None:
+        calls.append(command)
+
+    monkeypatch.setattr(native.subprocess, "run", run)
+    monkeypatch.delenv(native.LEARN_SOURCES, raising=False)
+    native.build(tmp_path / "compiler", [tmp_path / "kernel.elisa"], learn)
+    assert calls[0][calls[0].index("-I") + 1] == str(learn.resolve())
+    monkeypatch.setenv(native.LEARN_SOURCES, str(learn))
+    assert native.compile_flags()[-2:] == ("-I", str(learn.resolve()))
+    with pytest.raises(ValueError, match="source folder"):
+        native.compile_flags(tmp_path)
+    monkeypatch.delenv(native.LEARN_SOURCES)
+    assert "-I" not in native.compile_flags()
 
 
 def test_native_integer_record_selection_matches_exhaustive_reference() -> None:

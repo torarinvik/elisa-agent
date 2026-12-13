@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import math
 import random
+from array import array
 from collections.abc import Callable, Hashable, Mapping, Sequence
 
 import numpy as np
+
+from nca import native
 
 
 class Sureness:
@@ -83,7 +86,10 @@ class Trust:
     name is kept with what the other sources had said at a standing, and the weights are fitted to the names
     by likelihood, pulled toward ``start`` with the strength of ``pull`` names, again after ``every`` further
     names. ``coin`` is the share of inquiries named whatever their chances, tossed apart from everything, so
-    that every standing they passed is a fair draw."""
+    that every standing they passed is a fair draw. The fit runs in the native episodes kernel, at most
+    ``STEPS`` Newton steps, stopping at the first that moves no weight by ``TOLERANCE``."""
+
+    STEPS, TOLERANCE = 25, 1e-6
 
     def __init__(self, namer: Hashable, believed: float, start: float = 0.0, pull: float = 1.0, coin: float = 0.0,
                  every: int = 1, seed: int = 0) -> None:
@@ -98,9 +104,21 @@ class Trust:
         self.namer, self.believed, self.start, self.pull = namer, float(believed), float(start), float(pull)
         self.coin, self.every, self.learns = float(coin), every, True
         self.weights: dict[Hashable, float] = {}
-        self.said: list[dict[Hashable, tuple[float, ...]]] = []
-        self.named: list[int] = []
+        # The names kept, packed as they come: each source's column, and per entry its column and word.
+        self._columns: dict[Hashable, int] = {}
+        self._entries, self._words, self._ends, self._named = array("q"), array("d"), array("q"), array("q")
+        self._answers = 0
+        # What every native fit passes: the names (whose arrays only grow in place), the pull, and working space.
+        self._kept = dict(columns=self._entries, words=self._words, ends=self._ends, named=self._named)
+        self._pulled = dict(start=self.start, pull=self.pull, steps=self.STEPS, tolerance=self.TOLERANCE)
+        self._work: tuple[array, ...] = ()
+        self._fit: Callable[..., int] | None = None
         self._fitted, self._tosses = 0, random.Random(seed)
+
+    @property
+    def named(self) -> array:
+        """The answer named right at each name kept, in order."""
+        return self._named
 
     def tossed(self) -> bool:
         """Whether the inquiry now beginning is one the coin names."""
@@ -124,37 +142,35 @@ class Trust:
         """Keep that where the sources had said ``said``, the answer ``named`` was named as right."""
         if not self.learns:
             return
-        self.said.append({source: tuple(float(x) for x in word) for source, word in said.items() if source != self.namer})
-        self.named.append(named)
-        if len(self.named) - self._fitted >= self.every:
+        words = [(source, word) for source, word in said.items() if source != self.namer]
+        answers = self._answers or (len(words[0][1]) if words else 0)
+        if any(len(word) != answers or not answers for _, word in words) or named < 0 or 0 < answers <= named:
+            raise ValueError("each source says one number for each of the same answers, and one of them is named")
+        self._answers = answers
+        for source, word in words:
+            self._entries.append(self._columns.setdefault(source, len(self._columns)))
+            self._words.extend(word)
+        self._ends.append(len(self._entries))
+        self._named.append(named)
+        if len(self._named) - self._fitted >= self.every:
             self.fit()
 
     def fit(self) -> None:
-        """Fit the weights to the names kept."""
-        self._fitted = len(self.named)
-        sources = sorted({source for said in self.said for source in said}, key=repr)
-        if not sources:
+        """Fit the weights to the names kept, natively (Newton's steps on a likelihood with one summit)."""
+        self._fitted = len(self._named)
+        if not self._columns:
             return
-        answers = len(next(word for said in self.said for word in said.values()))
-        words = np.zeros((len(self.said), len(sources), answers))
-        for i, said in enumerate(self.said):
-            for s, source in enumerate(sources):
-                if source in said:
-                    words[i, s] = said[source]
-        named = np.array(self.named)
-        weights = np.array([self.weights.get(source, self.start) for source in sources])
-        for _ in range(25):  # Newton's steps on a likelihood with one summit
-            score = np.einsum("s,isk->ik", weights, words)
-            chance = np.exp(score - score.max(1, keepdims=True))
-            chance /= chance.sum(1, keepdims=True)
-            mean = np.einsum("ik,isk->is", chance, words)
-            slope = (words[np.arange(len(named)), :, named] - mean).sum(0) - self.pull * (weights - self.start)
-            spread = np.einsum("ik,isk,itk->st", chance, words, words) - mean.T @ mean
-            step = np.linalg.solve(spread + self.pull * np.eye(len(sources)), slope)
-            weights = weights + step
-            if np.abs(step).max() < 1e-6:
-                break
-        self.weights = dict(zip(sources, (float(weight) for weight in weights)))
+        if self._fit is None:
+            module = native.load("episodes")
+            if module is None or not hasattr(module, "fit_trust"):
+                raise RuntimeError("fitting trust requires a compiled episodes extension with fit_trust")
+            self._fit = module.fit_trust
+        count = len(self._columns)
+        if len(self._work) != 4 or len(self._work[1]) != count:
+            self._work = tuple(array("d", bytes(8 * size)) for size in (count * count, count, self._answers, count))
+        weights = array("d", [self.weights.get(source, self.start) for source in self._columns])
+        self._fit(self._kept, self._answers, self._pulled, weights, *self._work)
+        self.weights = dict(zip(self._columns, weights))
 
     def fixed(self) -> Trust:
         """The trust as it stands, as one that keeps no further names and tosses no coin."""

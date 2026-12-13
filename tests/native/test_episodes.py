@@ -22,7 +22,7 @@ def compile_object(source: str, directory: Path) -> Path:
     if not compiler:
         pytest.skip("set ELISA_STAGE1 to run the native integration tests")
     target = directory / (source + ".o")
-    subprocess.run([compiler, "-Wnever-leak=strict", "-fstrict-fp", "-emit", "obj",
+    subprocess.run([compiler, *native.compile_flags(), "-emit", "obj",
                     "-o", target, HERE / (source + ".elisa")], check=True, timeout=20)
     return target
 

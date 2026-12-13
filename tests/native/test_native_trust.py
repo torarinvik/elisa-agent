@@ -1,0 +1,110 @@
+"""Trust is fitted natively, through Elisa Learn's Cholesky solve, as the Newton fit it replaced (§76.17)."""
+
+import random
+from array import array
+from collections.abc import Hashable
+
+import numpy as np
+import pytest
+
+from nca import native
+from nca.asking import Trust
+
+pytestmark = pytest.mark.skipif(native.load("episodes") is None, reason="needs the native episodes kernel")
+
+
+def newton_reference(said: list[dict[Hashable, tuple[float, ...]]], named: list[int], start: float, pull: float,
+                     weights: dict[Hashable, float]) -> dict[Hashable, float]:
+    """The dense NumPy fit that ran before the native one, kept as an independent reference."""
+    sources = sorted({source for words in said for source in words}, key=repr)
+    answers = len(next(word for words in said for word in words.values()))
+    words = np.zeros((len(said), len(sources), answers))
+    for i, spoken in enumerate(said):
+        for s, source in enumerate(sources):
+            if source in spoken:
+                words[i, s] = spoken[source]
+    picked, fitted = np.array(named), np.array([weights.get(source, start) for source in sources])
+    for _ in range(Trust.STEPS):
+        score = np.einsum("s,isk->ik", fitted, words)
+        chance = np.exp(score - score.max(1, keepdims=True))
+        chance /= chance.sum(1, keepdims=True)
+        mean = np.einsum("ik,isk->is", chance, words)
+        slope = (words[np.arange(len(picked)), :, picked] - mean).sum(0) - pull * (fitted - start)
+        spread = np.einsum("ik,isk,itk->st", chance, words, words) - mean.T @ mean
+        step = np.linalg.solve(spread + pull * np.eye(len(sources)), slope)
+        fitted = fitted + step
+        if np.abs(step).max() < Trust.TOLERANCE:
+            break
+    return dict(zip(sources, (float(weight) for weight in fitted)))
+
+
+def spoken(rng: random.Random, sources: int, answers: int) -> dict[Hashable, tuple[float, ...]]:
+    """What some of the sources say at one standing; the namer always speaks, the others now and then."""
+    said: dict[Hashable, tuple[float, ...]] = {"namer": tuple(float(answer == 0) for answer in range(answers))}
+    for source in range(sources):
+        if rng.random() < 0.7:
+            said[f"source-{source}"] = tuple(rng.gauss(0.0, 1.0) for _ in range(answers))
+    return said
+
+
+@pytest.mark.parametrize("seed", range(6))
+def test_native_fit_matches_the_newton_reference(seed: int) -> None:
+    rng = random.Random(seed)
+    sources, answers, every = rng.randint(1, 7), rng.randint(2, 5), rng.choice([1, 7, 40])
+    trust = Trust("namer", 0.9, start=rng.uniform(-0.5, 0.5), pull=rng.choice([0.25, 1.0, 4.0]), every=every)
+    kept: list[dict[Hashable, tuple[float, ...]]] = []
+    named: list[int] = []
+    reference: dict[Hashable, float] = {}
+    for _ in range(120):
+        said = spoken(rng, sources, answers)
+        right = rng.randrange(answers)
+        trust.note(said, right)
+        kept.append({source: word for source, word in said.items() if source != "namer"})
+        named.append(right)
+        if len(named) % every == 0 and any(kept):
+            reference = newton_reference(kept, named, trust.start, trust.pull, reference)
+    assert trust.weights.keys() == reference.keys()
+    for source, weight in reference.items():
+        assert trust.weights[source] == pytest.approx(weight, rel=1e-9, abs=1e-9)
+
+
+def test_names_with_no_other_source_fit_nothing() -> None:
+    trust = Trust("namer", 0.9)
+    trust.note({"namer": (1.0, 0.0)}, 0)
+    assert trust.weights == {}
+    trust.note({"namer": (1.0, 0.0), "other": (0.5, -0.5)}, 1)
+    assert set(trust.weights) == {"other"}
+
+
+def test_names_must_agree_on_the_answers() -> None:
+    trust = Trust("namer", 0.9, every=10)
+    trust.note({"one": (1.0, 0.0, 0.0)}, 2)
+    with pytest.raises(ValueError, match="same answers"):
+        trust.note({"one": (1.0, 0.0)}, 0)
+    with pytest.raises(ValueError, match="same answers"):
+        trust.note({"one": (1.0, 0.0, 0.0)}, 3)
+    with pytest.raises(ValueError, match="same answers"):
+        trust.note({"one": (1.0, 0.0, 0.0)}, -1)
+
+
+def test_the_kernel_refuses_malformed_names() -> None:
+    episodes = native.load("episodes")
+    pulled = dict(start=0.0, pull=1.0, steps=25, tolerance=1e-6)
+
+    def fit(columns: list[int], ends: list[int], named: list[int], *, pull: dict[str, float] = pulled,
+            sources: int = 2, answers: int = 2) -> int:
+        names = dict(columns=array("q", columns), words=array("d", [0.5] * (answers * len(columns))),
+                     ends=array("q", ends), named=array("q", named))
+        return episodes.fit_trust(names, answers, pull, array("d", [0.0] * sources), array("d", [0.0] * sources ** 2),
+                                  array("d", [0.0] * sources), array("d", [0.0] * answers), array("d", [0.0] * sources))
+
+    assert fit([0, 1, 0], [2, 3], [1, 0]) >= 1
+    for columns, ends, named in (([0, 2], [2], [0]), ([0, 1], [1], [0]), ([0, 1], [2], [2]), ([0, 1, 0, 1], [3, 1], [0, 1]),
+                                 ([0, 1, 0], [3], [0])):
+        with pytest.raises(episodes.EpisodeError) as failure:
+            fit(columns, ends, named)
+        assert failure.value.code == 2
+    for pull in (dict(pulled, pull=0.0), dict(pulled, steps=-1), dict(pulled, start=float("nan"))):
+        with pytest.raises(episodes.EpisodeError) as failure:
+            fit([0, 1], [2], [0], pull=pull)
+        assert failure.value.code == 1

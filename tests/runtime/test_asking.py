@@ -7,6 +7,7 @@ from collections.abc import Generator, Hashable
 
 import pytest
 
+from nca import native
 from nca.abi import Contract, Manifest, Request
 from nca.kernel import Kernel
 from nca.memory import WorkingMemory
@@ -340,7 +341,11 @@ def told(worth: Worth | Learning, trial: tuple[int, list[int], list[int]], trust
     thought = think([Unsure(inquiry, worth, trust=trust)], memory(), ask=ask, rounds=8)
     return thought.out == truth, {"again": len(inquiry.readings) - 1, "closely": len(inquiry.closely)}
 
+# Trust is fitted only by the native episodes kernel.
+fitted_natively = pytest.mark.skipif(native.load("episodes") is None, reason="needs the native episodes kernel")
 
+
+@fitted_natively
 def test_trust_begun_at_nothing_is_learned_from_the_dear_answers_the_rule_itself_asks_for() -> None:
     """§76.17. With no trial named beforehand, the weight of the further readings begins at nought and the only
     word on what was right is the close reading on the trials where the rule or a try asked for it. The asker
@@ -365,6 +370,7 @@ def test_trust_begun_at_nothing_is_learned_from_the_dear_answers_the_rule_itself
     assert own >= paid([asked_of_both(known.askings.worth(charge), trial) for trial in fresh]) - 0.015
 
 
+@fitted_natively
 def test_a_coin_names_an_inquiry_at_every_standing_it_passed_and_a_fixed_trust_keeps_nothing() -> None:
     """§76.17 (iii). An inquiry the coin chose is not answered before the namer has been asked, and every
     standing it passed is kept with the name; without the coin and with nothing recorded, nothing is asked and

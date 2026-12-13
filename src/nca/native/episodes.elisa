@@ -3,6 +3,7 @@ include "./choosing/exploring.elisa.inc"
 include "./choosing/routing.elisa.inc"
 include "./retention/replay.elisa.inc"
 include "./retention/sampling.elisa.inc"
+include "./asking/trust.elisa.inc"
 
 def run(state: mutable view[i64], carry: mutable view[u8], minimum_cost: bool, intermediate_capacity: i64, experts: darray[Expert], confirmed: mutable view[i64], paid: mutable view[f64], episode: Episode, observations: darray[darray[u8]], payload: view[u8], ends: view[i64], feedback: view[f64], output: mutable view[u8], lengths: mutable view[i64], choices: mutable view[i64]) -> Outcome error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
     Native::advance(state, carry, minimum_cost, intermediate_capacity, experts, confirmed, paid, episode, observations, payload, ends, feedback, output, lengths, choices) can Global{Read,Write}
@@ -97,8 +98,13 @@ def keep_libraries(limit: i64) -> i64 error[EpisodeError] can[Abort.Panic, Memor
     raise EpisodeError.ReleaseFailed if not (ResidentLibraries::kept(limit) can Global{Read,Write})
     ResidentLibraries::resident() can Global.Read
 
+# Fits how far each source's word is believed (§76.17); see TrustFitting::fit.
+def fit_trust(names: KeptNames, answers: i64, pulled: TrustPull, weights: mutable view[f64], spread: mutable view[f64], slope: mutable view[f64], chance: mutable view[f64], means: mutable view[f64]) -> i64 error[EpisodeError] can[Abort.Panic]:
+    TrustFitting::fit(names, answers, pulled, weights, spread, slope, chance, means)
+
 export pymodule episodes:
     fn keep_libraries
+    fn fit_trust
     fn run_routed
     fn replay
     fn sample

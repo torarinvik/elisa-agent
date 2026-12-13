@@ -9,7 +9,10 @@ the running interpreter:
     uv run python -m nca.native
 
 which uses ``elisac-stage1`` from ``PATH`` (or ``--compiler``, or
-``ELISA_STAGE1``). ``NCA_NATIVE=0`` disables the kernels at run time.
+``ELISA_STAGE1``). Kernels include shared learning algorithms from Elisa
+Learn's Elisa sources: name their folder (``src`` of an Elisa Learn checkout
+or source distribution) with ``--learn`` or ``ELISA_LEARN_SOURCES``.
+``NCA_NATIVE=0`` disables the kernels at run time.
 ``NCA_NATIVE=required`` requires every requested module to be a compiled
 extension. The default (``1``) permits missing kernels for reference runs.
 
@@ -35,6 +38,19 @@ from types import ModuleType
 # Expert libraries a kernel keeps open between calls: past it, the least recently used close when a call ends.
 RESIDENT_LIBRARIES = 64
 _KEPT: set[str] = set()
+LEARN_SOURCES = "ELISA_LEARN_SOURCES"
+
+
+def compile_flags(learn: Path | None = None) -> tuple[str, ...]:
+    """Flags every core kernel and native test program is compiled with.
+
+    ``learn`` (default: ``ELISA_LEARN_SOURCES``) is Elisa Learn's source
+    folder, searched for the includes a kernel does not find beside itself.
+    """
+    folder = learn or os.environ.get(LEARN_SOURCES)
+    if folder and not Path(folder, "estimation").is_dir():
+        raise ValueError(f"{folder} is not Elisa Learn's source folder")
+    return ("-Wnever-leak=strict", "-fstrict-fp", *(("-I", str(Path(folder).resolve())) if folder else ()))
 
 
 def library_path(library: Path) -> bytes:
@@ -80,7 +96,7 @@ def keep_libraries(limit: int, kernel: str = "episodes") -> int:
     return module.keep_libraries(limit)
 
 
-def build(compiler: Path, sources: list[Path]) -> None:
+def build(compiler: Path, sources: list[Path], learn: Path | None = None) -> None:
     """Build strict-FP Elisa extensions beside their entry sources.
 
     Reference equivalence and conservative error accounting require ordinary
@@ -88,9 +104,10 @@ def build(compiler: Path, sources: list[Path]) -> None:
     """
     suffix = sysconfig.get_config_var("EXT_SUFFIX")
     environment = dict(os.environ, PYTHON_BIN=sys.executable)
+    flags = compile_flags(learn)
     for source in sources:
         out = source.with_suffix(suffix)
-        subprocess.run([str(compiler), *link_flags(source), "-Wnever-leak=strict", "-fstrict-fp",
+        subprocess.run([str(compiler), *link_flags(source), *flags,
                         "-emit", "pymodule-so", "-o", str(out), str(source)],
                        check=True, env=environment)
 
@@ -111,7 +128,7 @@ def build_expert(compiler: Path, source: Path, runtime: Path, output: Path) -> N
     with tempfile.TemporaryDirectory(dir=output.parent) as directory:
         obj = Path(directory) / "expert.o"
         library = Path(directory) / output.name
-        subprocess.run([str(compiler), "-Wnever-leak=strict", "-fstrict-fp", "-emit", "obj",
+        subprocess.run([str(compiler), *compile_flags(), "-emit", "obj",
                         "-o", str(obj), str(source)], check=True)
         flags = (["-dynamiclib", "-install_name", f"@rpath/{output.name}"]
                  if sys.platform == "darwin" else ["-shared", "-Wl,-z,defs"])
@@ -133,6 +150,8 @@ def main() -> None:
     parser.add_argument("--runtime", type=Path, default=os.environ.get("ELISA_RUNTIME_OBJ"),
                         help="matching Elisa runtime object for standalone experts")
     parser.add_argument("--output", type=Path, help="standalone shared library path")
+    parser.add_argument("--learn", type=Path,
+                        help=f"Elisa Learn's Elisa source folder (default: {LEARN_SOURCES})")
     args = parser.parse_args()
     if args.compiler is None:
         parser.error("no compiler: install elisac-stage1, pass --compiler or set ELISA_STAGE1")
@@ -169,4 +188,4 @@ def main() -> None:
             parser.error(f"unknown kernels: {', '.join(sorted(missing))}")
     else:
         selected = list(sources)
-    build(args.compiler, sorted(selected))
+    build(args.compiler, sorted(selected), args.learn)

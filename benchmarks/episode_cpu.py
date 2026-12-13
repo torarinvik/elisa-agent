@@ -85,7 +85,7 @@ def build(directory: Path, kernel: str, entries: list[str], *, source: Path | No
     # to O0, which inflates the native denominator and hides boundary costs.
     environment = dict(os.environ, ELISA_STAGE1_PIC="1")
     for mode, target in [("obj", obj), ("pymodule-c", wrapper)]:
-        subprocess.run([compiler, "-O2", "-Wnever-leak=strict", "-fstrict-fp", "-emit", mode,
+        subprocess.run([compiler, "-O2", *native.compile_flags(), "-emit", mode,
                         "-o", target, source], env=environment, check=True, timeout=120 if external else 25)
     if external or kernel in ("planning", "page_journal"):
         localize_collections(obj, Path(runtime))
@@ -132,7 +132,7 @@ def main() -> int:
                       "enumerate_structures", "compile_structures")
     episode_entries = ("run", "run_witness", "run_graph", "run_prepared_graph",
                        "run_sequence_map", "run_computed_map", "run_nested_map", "run_inner_computed_map",
-                       "run_graph_maps", "run_routed")
+                       "run_graph_maps", "run_routed", "fit_trust")
     branching_entries = ("plan", "stochastic_decide", "stochastic_plan")
     parser.add_argument("--entry", choices=(*episode_entries, *causal_entries, *branching_entries, "replay", "sample", "lessons", "simulate", "inverse", "inverse_paths", "infer_goals", "infer_goals_into", "meaningful_choice", "solve", "pareto", "join", "install", "scoped",
                                             "ordered_solve", "ordered_pareto", "populate", "write", "write_encoded", "advance_encoded", "read_into", "read_cached_into", "read_working_into",
