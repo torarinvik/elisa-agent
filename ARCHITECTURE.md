@@ -1434,6 +1434,39 @@ Independent packages can reuse `episode_cpu.build` with a source path and
 platform link flags. The package supplies the workload and checks that the
 loaded extension matches the instrumented build before calling `measure`.
 
+`python benchmarks/episode_cpu.py --workloads [NAME ...]` runs the
+representative control of each workload in its own process and prints one
+table row each; a control whose test libraries are not named in
+`NCA_BENCH_*` is listed as not run, and any row outside the allowance makes
+the command fail. Five samples each on 13 December 2026 (a second run on
+a quiet machine for the rows marked so):
+
+| Workload | Control | Outside Elisa | A batch |
+| --- | --- | --- | --- |
+| planning | `planning:batched` | 0.20–0.36% | 0.49 ms |
+| planning with slots | `grounding.scopes:installation` | 9.3–10.8% | 3.3 ms |
+| working memory, steps | `page_journal:working_steps` (quiet) | 0.37–0.52% | 3.9 ms |
+| working memory, reads | `page_journal:working_points` (quiet) | 0.33–0.51% | 2.6 ms |
+| residency | `residency:encoded` | 0.09–0.14% | 2.9 ms |
+| training, trust | `learning.trust:fitting` | 0.70–0.86% | 0.12 ms |
+| training, interfaces | `learning.acquisition:packed_fit` | 0.51–0.76% | 0.14 ms |
+| replay | `retained_replay:native` | 0.30–0.42% | 0.32 ms |
+| consolidation, Python fitter | `learning.consolidation:consolidating` | 1.03–1.15% | 0.35 ms |
+| consolidation, selection | `learning.consolidation:selecting` | 0.45–0.54% | 0.42 ms |
+| acquisition | `learning.testing:acquiring` (quiet) | 0.81–1.17% | 0.33 ms |
+| certification | `learning.testing:sustained_certifying` | 0.45–0.62% | 0.20 ms |
+| evaluation | `learning.testing:sustained_evaluating` | 0.44–0.53% | 0.20 ms |
+| routing | `choosing:routed` | 0.54–0.66% | 0.35 ms |
+| simulation | `adaptive:simulations` | 0.81–0.98% | 0.88 ms |
+| causal inference | `causal:encoded_queries` (quiet) | 0.06–0.07% | 0.70 ms |
+| causal learning | `causal:encoded_learning` | 0.37–0.47% | 0.10 ms |
+| forecasting | `forecasting:encoded_episodes` | 0.29–0.37% | 0.15 ms |
+| expert execution | `execution.streams:sequence_execution` | 0.46–0.53% | 0.17 ms |
+
+Planning with slots, consolidation through a Python fitter and acquisition
+exceed the allowance; the working-memory controls read up to 2% while
+another build loaded the machine.
+
 Run `python benchmarks/episode_cpu.py module:factory` with the compiler and
 runtime environment above and a trusted installed workload. The factory
 performs one-time setup and returns a callable that prepares the batch,
@@ -1801,9 +1834,13 @@ models and goal values from Python callbacks on every episode.
 
 Use `python benchmarks/episode_cpu.py causal:queries --kernel causal` to
 alternate batches of observational, interventional, and counterfactual
-queries. The control includes packing new queries and checks the returned
-distributions against independent callback-based enumeration. It currently
-exceeds the CPU allowance.
+queries. The control packs labeled queries and builds a dictionary per
+answer; its check compares them with independent callback-based
+enumeration. It exceeds the CPU allowance (3.2% on 13 December 2026).
+`causal:encoded_queries --kernel causal --entry infer_into` answers the same
+queries packed once by `StructureBatch.encode`, with `evaluate_encoded`
+writing the masses into a reused buffer (`infer_into`): 0.06–0.07% outside
+Elisa at 0.70 ms a batch of 16 queries.
 
 Use `python benchmarks/episode_cpu.py causal:learning --kernel causal --entry learn_structures`
 for successive labeled batches with posterior output. The control

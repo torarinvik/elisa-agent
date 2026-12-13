@@ -201,11 +201,82 @@ def measure(run: Callable[[], int], check: Callable[[], None] | None, clock: Any
                 checked_batches=0 if check is None else 2, check_ns_per_batch=checking // 2)
 
 
+# The representative sustained control of each workload: its name, provider, kernel, further
+# arguments, and the test libraries (tests/native) it reads from the environment.
+WORKLOADS: tuple[tuple[str, str, str, tuple[str, ...], tuple[str, ...]], ...] = (
+    ("planning", "planning:batched", "planning", (), ()),
+    ("planning with slots", "grounding.scopes:installation", "planning",
+     ("--entry", "ground", "--entry", "populate", "--entry", "generations", "--entry", "positional",
+      "--entry", "shallow"), ()),
+    ("working memory, steps", "page_journal:working_steps", "page_journal", ("--entry", "advance_encoded"), ()),
+    ("working memory, reads", "page_journal:working_points", "page_journal", ("--entry", "read_working_into"), ()),
+    ("residency", "residency:encoded", "residency", (), ()),
+    ("training, trust", "learning.trust:fitting", "episodes", ("--entry", "fit_trust"), ()),
+    ("training, interfaces", "learning.acquisition:packed_fit", "episodes", ("--entry", "fit_affine"), ()),
+    ("replay", "retained_replay:native", "episodes", ("--entry", "replay"), ("EXPERT", "HESITANT")),
+    ("consolidation, Python fitter", "learning.consolidation:consolidating", "episodes",
+     ("--entry", "record_answers", "--entry", "replay"), ("EXPERT", "HESITANT")),
+    ("consolidation, selection", "learning.consolidation:selecting", "episodes",
+     ("--entry", "consolidate_selected"), ("EXPERT", "HESITANT")),
+    ("acquisition", "learning.testing:acquiring", "episodes",
+     ("--entry", "loss_test", "--with", "stats:decision_cutoff:1"), ("EXPERT", "JUDGE")),
+    ("certification", "learning.testing:sustained_certifying", "episodes", ("--entry", "loss_test"),
+     ("EXPERT", "JUDGE")),
+    ("evaluation", "learning.testing:sustained_evaluating", "episodes", ("--entry", "score"), ("EXPERT", "JUDGE")),
+    ("routing", "choosing:routed", "episodes", ("--entry", "run_routed"),
+     ("DESCRIBER", "EXPERT", "HESITANT", "ROUTER")),
+    ("simulation", "adaptive:simulations", "adaptive", ("--entry", "simulate"), ()),
+    ("causal inference", "causal:encoded_queries", "causal", ("--entry", "infer_into"), ()),
+    ("causal learning", "causal:encoded_learning", "causal", ("--entry", "observe_structures"), ()),
+    ("forecasting", "forecasting:encoded_episodes", "forecasting", (), ()),
+    ("expert execution", "execution.streams:sequence_execution", "episodes", ("--entry", "run_sequence_map"),
+     ("PORT_EXPERT",)),
+)
+
+
+def workloads(selected: list[str]) -> int:
+    """Run each workload's control in its own process and print one table row each."""
+    environment = dict(os.environ, PYTHONPATH=os.pathsep.join(
+        (str(Path(__file__).parent), os.environ.get("PYTHONPATH", ""))))
+    print("| Workload | Control | Outside Elisa | A batch | Within |\n| --- | --- | --- | --- | --- |")
+    failed = 0
+    for name, provider, kernel, arguments, libraries in WORKLOADS:
+        if selected and not any(part in provider or part in name for part in selected):
+            continue
+        missing = [f"NCA_BENCH_{library}" for library in libraries if f"NCA_BENCH_{library}" not in os.environ]
+        if missing:
+            print(f"| {name} | `{provider}` | not run: set {', '.join(missing)} | | |", flush=True)
+            failed += 1
+            continue
+        try:
+            done = subprocess.run([sys.executable, __file__, provider, "--kernel", kernel, *arguments],
+                                  env=environment, capture_output=True, text=True, timeout=280)
+        except subprocess.TimeoutExpired:
+            print(f"| {name} | `{provider}` | timed out | | |", flush=True)
+            failed += 1
+            continue
+        start = done.stdout.find("{")
+        report = json.loads(done.stdout[start:]) if start >= 0 else None
+        if report is None:
+            reason = (done.stderr.strip().splitlines() or ["no report"])[-1]
+            print(f"| {name} | `{provider}` | failed: {reason[:100]} | | |", flush=True)
+            failed += 1
+            continue
+        shares = [sample["outside_percent"] for sample in report["samples"]]
+        batch = sum(sample["mean_batch_ms"] for sample in report["samples"]) / len(shares)
+        failed += not report["within_budget"]
+        print(f"| {name} | `{provider}` | {min(shares):.2f}–{max(shares):.2f}% | {batch:.3f} ms | "
+              f"{'yes' if report['within_budget'] else 'no'} |", flush=True)
+    return 1 if failed else 0
+
+
 def main() -> int:
+    if sys.argv[1:2] == ["--workloads"]:
+        return workloads(sys.argv[2:])
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("provider", help="installed module:factory")
+    parser.add_argument("provider", help="installed module:factory, or --workloads [NAME ...] for every workload")
     parser.add_argument("--kernel", choices=("episodes", "planning", "causal", "forecasting", "branching", "horizon", "adaptive", "residency", "page_journal"), default="episodes")
-    causal_entries = ("learn_structures", "observe_structures", "structure_telling",
+    causal_entries = ("infer_into", "learn_structures", "observe_structures", "structure_telling",
                       "enumerate_structures", "compile_structures")
     episode_entries = ("run", "run_witness", "run_graph", "run_prepared_graph", "run_slotted_graph",
                        "run_sequence_map", "run_computed_map", "run_nested_map", "run_inner_computed_map",

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from array import array
 from collections.abc import Callable
+from typing import Any
 from math import fsum
 from random import Random
 
@@ -37,22 +38,48 @@ def _reference(model: Causal, queries: list[CausalQuery]) -> list[dict[Value, fl
     ]
 
 
-def queries() -> Callable[[], int]:
+def queries() -> tuple[Callable[[], int], Callable[[], None]]:
+    """Alternate two query batches; the check compares the latest with independent enumeration."""
     model, schedules = _fixture()
     expected = [_reference(model, schedule) for schedule in schedules]
     batch = model.prepare(dict.fromkeys(model.mechanisms, (0, 1)))
-    schedule = 0
+    latest: list[Any] = [None, 0]
 
     def run() -> int:
-        nonlocal schedule
-        results = batch.evaluate(schedules[schedule])
+        schedule = 1 - latest[1]
+        latest[:] = [batch.evaluate(schedules[schedule]), schedule]
+        return len(latest[0])
+
+    def check() -> None:
+        results, schedule = latest
         for found, correct in zip(results, expected[schedule], strict=True):
             if found.keys() != correct.keys() or any(abs(found[key] - p) > 1e-12 for key, p in correct.items()):
                 raise RuntimeError("causal inference disagrees with independent enumeration")
-        schedule = 1 - schedule
-        return len(results)
 
-    return run
+    return run, check
+
+
+def encoded_queries() -> tuple[Callable[[], int], Callable[[], None]]:
+    """Alternate the same batches packed as codes, with masses written into reused buffers."""
+    model, schedules = _fixture()
+    batch = model.prepare(dict.fromkeys(model.mechanisms, (0, 1)))
+    packed = [batch.encode(schedule) for schedule in schedules]
+    buffers = [array("d", [0.]) * batch.masses(requests) for requests in packed]
+    references = [[result.get(value, -1.) for result in _reference(model, schedule) for value in (0, 1)]
+                  for schedule in schedules]
+    latest = [0]
+
+    def run() -> int:
+        latest[0] = 1 - latest[0]
+        batch.evaluate_encoded(packed[latest[0]], buffers[latest[0]])
+        return len(schedules[latest[0]])
+
+    def check() -> None:
+        found = buffers[latest[0]]
+        if any(abs(mass - correct) > 1e-12 for mass, correct in zip(found, references[latest[0]], strict=True)):
+            raise RuntimeError("causal inference disagrees with independent enumeration")
+
+    return run, check
 
 
 def _learning_fixture() -> tuple[Structures, list[list[tuple[Row, tuple[Variable, ...]]]]]:

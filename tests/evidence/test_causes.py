@@ -185,6 +185,27 @@ def test_installed_batch_conditions_and_intervenes_using_the_same_noise() -> Non
         model.prepare(dict.fromkeys(model.mechanisms, (0, 1)), max_cases=3).evaluate([CausalQuery("y")])
 
 
+def test_encoded_queries_write_the_same_distributions_into_a_buffer() -> None:
+    if native.load("causal") is None:
+        pytest.skip("requires the native causal extension")
+    model = Causal({"x": Mechanism((), COIN, lambda _, noise: noise),
+                    "u": Mechanism((), {0: .7, 1: .3}, lambda _, noise: noise),
+                    "y": Mechanism(("x", "u"), {0: 1.0}, lambda parents, _: parents[0] ^ parents[1])})
+    batch = model.prepare(dict.fromkeys(model.mechanisms, (0, 1)))
+    queries = [CausalQuery("y", evidence={"x": 1, "y": 1}, hypothetical={"x": 0}),
+               CausalQuery("y", observed={"u": 1}), CausalQuery("x", evidence={"y": 1})]
+    requests = batch.encode(queries)
+    masses = array("d", [0.]) * batch.masses(requests)
+    batch.evaluate_encoded(requests, masses)
+    expected = [mass for result in batch.evaluate(queries) for mass in (result.get(0, -1.), result.get(1, -1.))]
+    assert list(masses) == expected
+    with pytest.raises(ValueError, match="invalid causal model or query"):
+        batch.evaluate_encoded(requests, array("d", [0.]) * (len(masses) + 1))
+    with pytest.raises(ValueError, match="evidence has no chance"):
+        impossible = batch.encode([CausalQuery("x", evidence={"x": 1}, observed={"x": 0})])
+        batch.evaluate_encoded(impossible, array("d", [0.]) * 2)
+
+
 def test_installed_batch_preserves_underflowing_evidence_and_checks_snapshot_domains() -> None:
     if native.load("causal") is None:
         pytest.skip("requires the native causal extension")

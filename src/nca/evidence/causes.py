@@ -178,33 +178,58 @@ class CausalBatch:
             row[column] = self._codes[column][value]
         return row
 
-    def evaluate(self, queries: Sequence[CausalQuery]) -> list[dict[Value, float]]:
-        """Answer observational, interventional and counterfactual queries in one native call."""
+    def encode(self, queries: Sequence[CausalQuery]) -> array[int]:
+        """Pack queries as codes: each target, then its observed, evidence and hypothetical rows."""
         requests = array("q")
-        targets = []
         for query in queries:
             if query.variable not in self._names:
                 raise ValueError("unknown causal variable")
-            targets.append(self._names[query.variable])
-            requests.append(targets[-1])
+            requests.append(self._names[query.variable])
             for row in (query.observed, query.evidence, query.hypothetical):
                 requests.extend(self._row(row))
+        return requests
+
+    def masses(self, requests: array[int]) -> int:
+        """How many masses ``evaluate_encoded`` writes for packed ``requests``."""
+        stride = 1 + 3 * len(self._names)
+        if len(requests) % stride:
+            raise ValueError("packed queries must be whole")
+        return sum(self._sizes[requests[start]] for start in range(0, len(requests), stride))
+
+    def evaluate_encoded(self, requests: array[int], masses: array[float]) -> None:
+        """Write each query's distribution into ``masses``, one mass per value of its target in
+        domain order, with -1 where the value cannot occur."""
+        try:
+            self._kernel.infer_into(self._sizes, self._parent_ends, self._parents, self._noise_ends,
+                                    self._noise, self._responses, requests, self._max_cases, masses)
+        except self._kernel.CausalError as error:
+            raise _query_error(error) from error
+
+    def evaluate(self, queries: Sequence[CausalQuery]) -> list[dict[Value, float]]:
+        """Answer observational, interventional and counterfactual queries in one native call."""
+        requests = self.encode(queries)
+        targets = [self._names[query.variable] for query in queries]
         try:
             probabilities = iter(self._kernel.infer(self._sizes, self._parent_ends, self._parents,
                                                     self._noise_ends, self._noise, self._responses,
                                                     requests, self._max_cases))
         except self._kernel.CausalError as error:
-            if error.code == 3:
-                raise ValueError("causal model exceeds its noise case budget") from error
-            if error.code == 4:
-                raise ValueError("evidence has no chance") from error
-            raise ValueError(f"invalid causal model or query: {error}") from error
+            raise _query_error(error) from error
         results = []
         for target in targets:
             masses = (next(probabilities) for _ in self._values[target])
             results.append({value: mass for value, mass in zip(self._values[target], masses, strict=True)
                             if mass >= 0.})
         return results
+
+
+def _query_error(error: Exception) -> ValueError:
+    code = getattr(error, "code", 0)
+    if code == 3:
+        return ValueError("causal model exceeds its noise case budget")
+    if code == 4:
+        return ValueError("evidence has no chance")
+    return ValueError(f"invalid causal model or query: {error}")
 
 
 Structure = Mapping[Variable, tuple[Variable, ...]]
