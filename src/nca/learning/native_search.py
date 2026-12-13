@@ -1,7 +1,8 @@
 """Native composition search: witness search and bottom-up enumeration in Elisa.
 
-Both run over experts without slots whose native libraries step them, on examples packed
-as the bytes those libraries read; two values agree when their bytes are equal. Types are
+Both run over pure experts whose native libraries step them, on examples packed as the bytes
+those libraries read; two values agree when their bytes are equal. The enumeration takes
+experts without slots; the witness search also takes experts with slots. Types are
 indices into a caller's type universe, and a route names an expert, its binding in that
 universe and then its inputs' routes, as the kernels write it. A library object sets up
 experts, rules and patterns once and searches many targets in one call.
@@ -34,7 +35,8 @@ def _packed(parts: Sequence[bytes]) -> tuple[bytes, array]:
 
 
 class _Experts:
-    """Experts without slots, their libraries, a type universe and their patterns over it."""
+    """Pure experts, their libraries, a type universe, each expert's variable, input and slot
+    counts, and the patterns of those without slots over the universe."""
 
     def __init__(self, modules: Sequence[Module], libraries: Sequence[Path], types: Sequence[TypeId],
                  costs: Sequence[int]) -> None:
@@ -43,8 +45,8 @@ class _Experts:
             raise RuntimeError("missing episodes extension")
         if len(libraries) != len(modules):
             raise ValueError("one library per module is required")
-        if any(module.manifest.contract.slots or module.manifest.effects != frozenset() for module in modules):
-            raise ValueError("native search takes pure experts without slots")
+        if any(module.manifest.effects != frozenset() for module in modules):
+            raise ValueError("native search takes pure experts")
         if any(type(cost) is not int or cost < 1 for cost in costs):
             raise ValueError("expert search costs must be positive integers")
         self.modules, self.costs = tuple(modules), tuple(costs)
@@ -56,11 +58,15 @@ class _Experts:
         pattern_ends: list[int] = []
         for index, (module, cost) in enumerate(zip(modules, costs, strict=True)):
             pattern = module.manifest.contract
+            if pattern.slots:
+                continue
             columns += [index, cost, len(self.names[index]), len(pattern.inputs)]
             for typ in (*pattern.inputs, pattern.output):
                 term = _tokens(parse_type(typ), constructors, self.names[index])
                 columns += [len(term), *term]
             pattern_ends.append(len(columns))
+        self.shapes = array("q", (count for module, names in zip(modules, self.names, strict=True) for count in
+                                  (len(names), len(module.manifest.contract.inputs), len(module.manifest.contract.slots))))
         paths = [native.library_path(library) for library in libraries]
         self.paths = _packed(paths)
         self.tables = (array("q", columns), array("q", pattern_ends),
@@ -75,14 +81,15 @@ class _Experts:
     def plan(self, route: Sequence[int], inputs: Sequence[TypeId]) -> Plan:
         """The plan a route written by the kernels stands for, over a scope of ``inputs``."""
         entries = iter(route)
-        def decoded() -> Plan:
+        def decoded(scope: Sequence[TypeId]) -> Plan:
             entry = next(entries)
             if entry < 0:
-                return Given(inputs[-1 - entry], -1 - entry)
+                return Given(scope[-1 - entry], -1 - entry)
             binding = tuple((name, self.universe[next(entries)]) for name in self.names[entry])
             instance = self.modules[entry].manifest.contract.instance(binding)
-            return Apply(self.modules[entry], tuple(decoded() for _ in instance.inputs), binding=binding)
-        return decoded()
+            arguments = tuple(decoded(scope) for _ in instance.inputs)
+            return Apply(self.modules[entry], arguments, tuple(decoded(slot) for slot, _ in instance.slots), binding)
+        return decoded(inputs)
 
 
 def _searched(call: Callable[[array, array], int], targets: int, room: int | None) -> tuple[array, array]:
@@ -111,6 +118,8 @@ class NativeEnumeration:
                  types: Sequence[TypeId], expert_cost: Callable[[Module], int] | None = None) -> None:
         if contract.slots or contract.variables:
             raise ValueError("a ground slot-free contract is required")
+        if any(module.manifest.contract.slots for module in modules):
+            raise ValueError("the native enumeration takes experts without slots")
         self.experts = _Experts(modules, libraries, types,
                                 [1 if expert_cost is None else expert_cost(module) for module in modules])
         self.contract = contract
@@ -139,16 +148,23 @@ class NativeEnumeration:
         return self.experts.plan(route, self.contract.inputs)
 
 
+def _constant_rules(modules: Sequence[Module], goal: TypeId) -> list[tuple[int, TypeId, int, Contract, Binding]]:
+    """The experts without inputs or slots that produce ``goal``, in module order."""
+    rules = []
+    for index, module in enumerate(modules):
+        pattern = module.manifest.contract
+        binding = pattern.producing(goal)
+        if not pattern.inputs and not pattern.slots and binding is not None and \
+                frozenset(name for name, _ in binding) == pattern.variables:
+            rules.append((index, goal, _CONSTANT, pattern.instance(binding), binding))
+    return rules
+
+
 def _ground_rules(modules: Sequence[Module], universe: tuple[TypeId, ...]) -> list[tuple[int, TypeId, int, Contract, Binding]]:
     """Every ground rule `propose` may try, grouped by output type and phase in its order."""
     rules = []
     for goal in universe:
-        for index, module in enumerate(modules):
-            pattern = module.manifest.contract
-            binding = pattern.producing(goal)
-            if not pattern.inputs and not pattern.slots and binding is not None and \
-                    frozenset(name for name, _ in binding) == pattern.variables:
-                rules.append((index, goal, _CONSTANT, pattern.instance(binding), binding))
+        rules += _constant_rules(modules, goal)
         for phase in (_APPLIED, _DECOMPOSED):
             for index, module in enumerate(modules):
                 pattern = module.manifest.contract
@@ -166,11 +182,16 @@ def _ground_rules(modules: Sequence[Module], universe: tuple[TypeId, ...]) -> li
 
 
 class NativeWitnessLibrary:
-    """`propose`'s search, without hints or queries, in Elisa, set up once for many targets.
+    """`propose`'s search, without queries, in Elisa, set up once for many targets.
 
-    ``libraries[i]`` steps module ``i`` through its ``nca_step_v2`` or ``nca_step_v1``; its
-    ``nca_witness_v1`` or ``nca_witness_next_v1`` decomposes goals. Each search has its own memo
-    and expansions and no execution budget beyond one step a rule. With ``fallback_size``, a goal
+    ``libraries[i]`` steps module ``i`` through its ``nca_step_v2``, ``nca_step_v3`` (with slots)
+    or ``nca_step_v1``; its ``nca_witness_v1`` or ``nca_witness_next_v1`` decomposes goals, and
+    an expert with one slot decomposes them through ``nca_slot_witness_v1`` and a hint. With
+    ``hints``, every decomposed rule is also tried with each hint of its inputs: scope inputs of
+    their types, then constant rules' values, as `fit_witness` in nca-structural-experts offers
+    them, but uncharged. Each search has its own memo and expansions and no execution budget
+    beyond one step an application; an answer longer than ``value_room`` bytes is a failure,
+    and a slot is answered with full confidence. With ``fallback_size``, a goal
     no rule solves, without the expansions running out, falls back on `NativeEnumeration`'s
     search up to that size, spending at most ``fallback_work``, as `propose` does with a
     `fit` fallback that gives up when its work runs out.
@@ -178,9 +199,11 @@ class NativeWitnessLibrary:
 
     def __init__(self, modules: Sequence[Module], libraries: Sequence[Path], contract: Contract, *,
                  types: Sequence[TypeId], fallback_size: int = 0, fallback_work: int = 1,
-                 value_room: int = 1 << 16) -> None:
+                 value_room: int = 1 << 16, hints: bool = False) -> None:
         if contract.slots:
             raise ValueError("a contract without slots is required")
+        if fallback_size and any(module.manifest.contract.slots for module in modules):
+            raise ValueError("the native enumeration fallback takes experts without slots")
         if any(type(n) is not int or n < 0 for n in (fallback_size, fallback_work, value_room)) or \
                 (fallback_size and (fallback_work < 1 or value_room < 1)):
             raise ValueError("fallback limits must be non-negative integers, positive when used")
@@ -190,16 +213,22 @@ class NativeWitnessLibrary:
         extra: dict[TypeId, int] = {}
         def type_id(typ: TypeId) -> int:
             return universe.index(typ) if typ in universe else extra.setdefault(typ, len(universe) + len(extra))
+        rules = _ground_rules(modules, universe)
+        named = {typ for _, _, _, instance, _ in rules
+                 for typ in (*instance.inputs, *(kind for inputs, output in instance.slots for kind in (*inputs, output)))}
+        rules += [rule for typ in sorted(named - set(universe)) for rule in _constant_rules(modules, typ)]
         columns: list[int] = []
         record_ends: list[int] = []
-        for index, goal, phase, instance, binding in _ground_rules(modules, universe):
+        for index, goal, phase, instance, binding in rules:
             if any(value not in universe for _, value in binding):
                 raise ValueError(f"rule of {modules[index].manifest.ref} binds a type outside the universe")
             columns += [index, type_id(goal), phase, len(binding), *(universe.index(value) for _, value in binding),
-                        *map(type_id, instance.inputs)]
+                        len(instance.inputs), *map(type_id, instance.inputs), len(instance.slots)]
+            for inputs, output in instance.slots:
+                columns += [len(inputs), *map(type_id, inputs), type_id(output)]
             record_ends.append(len(columns))
-        self._fixed = (*self.experts.paths, array("q", columns), array("q", record_ends), *self.experts.tables,
-                       fallback_size, fallback_work, value_room, array("q", map(self.experts.index, contract.inputs)),
+        self._fixed = (*self.experts.paths, self.experts.shapes, array("q", columns), array("q", record_ends),
+                       *self.experts.tables, fallback_size, fallback_work, value_room, hints, array("q", map(self.experts.index, contract.inputs)),
                        self.experts.index(contract.output))
 
     def search(self, values: bytes, value_ends: array, target_ends: array, *, depth: int,
@@ -219,22 +248,24 @@ class NativeWitnessLibrary:
 
 def propose_native(modules: Sequence[Module], libraries: Sequence[Path], target: Specification, *,
                    types: Sequence[TypeId], depth: int, expansions: int,
-                   encode: Callable[[TypeId, Any], bytes], fallback_size: int = 0, fallback_work: int = 1) -> Plan | None:
+                   encode: Callable[[TypeId, Any], bytes], fallback_size: int = 0, fallback_work: int = 1,
+                   hints: bool = False) -> Plan | None:
     """`propose` in one native call; ``encode`` gives a value's bytes as the libraries read them."""
     return propose_many_native(modules, libraries, [target], types=types, depth=depth, expansions=expansions,
-                               encode=encode, fallback_size=fallback_size, fallback_work=fallback_work)[0]
+                               encode=encode, fallback_size=fallback_size, fallback_work=fallback_work,
+                               hints=hints)[0]
 
 
 def propose_many_native(modules: Sequence[Module], libraries: Sequence[Path], targets: Sequence[Specification], *,
                         types: Sequence[TypeId], depth: int, expansions: int,
                         encode: Callable[[TypeId, Any], bytes], fallback_size: int = 0,
-                        fallback_work: int = 1) -> list[Plan | None]:
+                        fallback_work: int = 1, hints: bool = False) -> list[Plan | None]:
     """`propose` for targets sharing one contract, in one native call (see `NativeWitnessLibrary`)."""
     if not targets or any(target.contract != targets[0].contract or target.required or not target.examples
                           for target in targets):
         raise ValueError("targets need one contract, examples and no required inputs")
     library = NativeWitnessLibrary(modules, libraries, targets[0].contract, types=types,
-                                   fallback_size=fallback_size, fallback_work=fallback_work)
+                                   fallback_size=fallback_size, fallback_work=fallback_work, hints=hints)
     ports = (*library.contract.inputs, library.contract.output)
     values, value_ends = _packed([encode(typ, value) for target in targets for example in target.examples
                                   for typ, value in zip(ports, (*example.inputs, example.output), strict=True)])
