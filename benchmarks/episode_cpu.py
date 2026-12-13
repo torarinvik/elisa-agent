@@ -134,7 +134,7 @@ def main() -> int:
                        "run_sequence_map", "run_computed_map", "run_nested_map", "run_inner_computed_map",
                        "run_graph_maps", "run_routed")
     branching_entries = ("plan", "stochastic_decide", "stochastic_plan")
-    parser.add_argument("--entry", choices=(*episode_entries, *causal_entries, *branching_entries, "replay", "lessons", "simulate", "inverse", "inverse_paths", "infer_goals", "meaningful_choice", "solve", "pareto", "join", "install", "scoped",
+    parser.add_argument("--entry", choices=(*episode_entries, *causal_entries, *branching_entries, "replay", "lessons", "simulate", "inverse", "inverse_paths", "infer_goals", "infer_goals_into", "meaningful_choice", "solve", "pareto", "join", "install", "scoped",
                                             "ordered_solve", "ordered_pareto", "populate", "write", "write_encoded", "advance_encoded", "read_into", "read_cached_into", "read_working_into",
                                             "forward", "specialize", "map_witness", "map_batch", "map_indexed_batch", "coverage", "coverage_batch", "witnesses", "ordered_witnesses", "stable", "shallow", "prefixes", "depths", "extract", "risk_prices", "route_bounds"),
                         action="append", help="native operation (repeat for multiple operations)")

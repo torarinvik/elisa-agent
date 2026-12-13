@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from array import array
 from collections.abc import Mapping
 from math import exp
 
@@ -144,6 +145,14 @@ def test_installed_goal_inference_matches_sequential_predictions(along: bool) ->
     assert watching.prepare([]).posterior() == batch.posterior([])
     with pytest.raises(ValueError, match="invalid goal inference"):
         batch.posterior([(2, "left", 0)])
+    # The buffer form writes the same weights in the goals' order, from labeled or encoded events alike.
+    weights = array("d", [0.0, 0.0, 0.0])
+    batch.posterior_into(weights, batch.encode(alternate))
+    assert list(weights) == list(batch.posterior(alternate).values())
+    batch.posterior_into(weights)
+    assert list(weights) == list(batch.posterior().values())
+    with pytest.raises(ValueError, match="invalid goal inference"):
+        batch.posterior_into(array("d", [0.0]))
 
 
 def test_installed_goal_inference_retains_rare_evidence_and_supports_deep_queries() -> None:

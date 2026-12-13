@@ -175,9 +175,11 @@ class GoalBatch(Generic[G, S, A]):
                                 for goal, enabled in zip(self._keys, active, strict=True))
         if not self._graph.ids:
             self._values.extend(0.0 for _ in goals)
-        self._requests = self._pack(events)
+        self._requests = self.encode(events)
 
-    def _pack(self, events: Sequence[tuple[S, A, int]]) -> array[int]:
+    def encode(self, events: Sequence[tuple[S, A, int]]) -> array[int]:
+        """The events as the native filter reads them, for a caller that receives the same moves again or whose
+        source gives them already encoded."""
         graph, columns = self._graph, self._columns
         requests = array("q")
         for state, action, left in events:
@@ -185,14 +187,21 @@ class GoalBatch(Generic[G, S, A]):
             requests.append(left)
         return requests
 
-    def posterior(self, events: Sequence[tuple[S, A, int]] | None = None) -> dict[G, float]:
+    def posterior(self, events: Sequence[tuple[S, A, int]] | array[int] | None = None) -> dict[G, float]:
         """Weigh the initial goals after all events, with one native call."""
+        weights = array("d", bytes(8 * len(self._keys)))
+        self.posterior_into(weights, events)
+        return dict(zip(self._keys, weights, strict=True))
+
+    def posterior_into(self, weights: array[float],
+                       events: Sequence[tuple[S, A, int]] | array[int] | None = None) -> None:
+        """Write the goals' posterior weights, in the order of the goals given, into ``weights``, after the installed
+        events or those given, labeled or as ``encode`` gives them."""
         graph = self._graph
         try:
-            weights = self._kernel.infer_goals(
+            self._kernel.infer_goals_into(
                 len(self._columns), graph.ends, graph.targets, graph.chances, self._values,
-                self._requests if events is None else self._pack(events),
-                self._priors, self._sureness, self._along)
+                self._requests if events is None else events if isinstance(events, array) else self.encode(events),
+                self._priors, self._sureness, self._along, weights)
         except self._kernel.PlanningError as error:
             raise ValueError(f"invalid goal inference input or no goal supports the evidence: {error}") from error
-        return dict(zip(self._keys, weights, strict=True))

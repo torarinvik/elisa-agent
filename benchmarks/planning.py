@@ -1141,12 +1141,17 @@ def changing_watching() -> Callable[[], int]:
     return _watching(changing=True)
 
 
+def encoded_watching() -> Callable[[], int]:
+    """Alternate two streams of moves that arrive already encoded."""
+    return _watching(changing=True, encoded=True)
+
+
 def fresh_watching() -> Callable[[], int]:
     """Include callback discovery and valuation on each episode."""
     return _watching(install_each_time=True)
 
 
-def _watching(*, changing: bool = False, install_each_time: bool = False) -> Callable[[], int]:
+def _watching(*, changing: bool = False, encoded: bool = False, install_each_time: bool = False) -> Callable[[], int]:
     from nca.planner.wanting import Watching
 
     moves = (-1, 0, 1, 3)
@@ -1169,21 +1174,37 @@ def _watching(*, changing: bool = False, install_each_time: bool = False) -> Cal
          .29116308364553206, .3760112536542567, .20234097218311156, .045981061626895414,
          .00872810929601295, .002159206500154447, .0010449791845140652, .001442380500013258),
     ]
-    installed = None if install_each_time else watcher.prepare(schedules[0])
-    schedule = 0
+    if install_each_time:
+        schedule = 0
+
+        def fresh() -> int:
+            posterior = watcher.prepare(schedules[schedule]).posterior()
+            if not all(abs(p - q) < 1e-11 for p, q in zip(posterior.values(), references[schedule], strict=True)):
+                raise RuntimeError("goal posterior disagrees with the sequential reference")
+            return len(schedules[schedule])
+
+        return fresh
+    installed = watcher.prepare(schedules[0])
+    # Each schedule's first native posterior is checked against the sequential reference, and later
+    # batches against it exactly.
+    expected = []
+    for observations, reference in zip(schedules, references, strict=True):
+        expected.append(array("d", reference))
+        installed.posterior_into(expected[-1], observations)
+        if not all(abs(p - q) < 1e-11 for p, q in zip(expected[-1], reference, strict=True)):
+            raise RuntimeError("goal posterior disagrees with the sequential reference")
+    weights = array("d", expected[0])
+    streams = [installed.encode(observations) for observations in schedules] if encoded else schedules
+    batch = 0
 
     def run() -> int:
-        nonlocal schedule
-        if changing:
-            schedule = 1 - schedule
-        observations = schedules[schedule]
-        if installed is None:
-            posterior = watcher.prepare(observations).posterior()
-        else:
-            posterior = installed.posterior(observations if changing else None)
-        if not all(abs(p - q) < 1e-11 for p, q in zip(posterior.values(), references[schedule], strict=True)):
-            raise RuntimeError("goal posterior disagrees with the sequential reference")
-        return len(observations)
+        nonlocal batch
+        schedule = batch % 2 if changing else 0
+        installed.posterior_into(weights, streams[schedule] if changing else None)
+        if weights != expected[schedule]:
+            raise RuntimeError("goal posterior changed between batches")
+        batch += 1
+        return len(schedules[schedule])
 
     return run
 
