@@ -7,6 +7,7 @@ include "./retention/sampling.elisa.inc"
 include "./retention/testing.elisa.inc"
 include "./asking/trust.elisa.inc"
 include "./learning/affine.elisa.inc"
+include "./learning/partitions.elisa.inc"
 
 # The experts of `run`, `run_witness` and `plan` come packed as PackedExperts::unpacked reads them,
 # and `run` and `run_witness` leave a batch's counters as Outcomes::written does.
@@ -143,10 +144,31 @@ def apply_affine(weights: view[f64], count: i64, width: i64, inputs: view[f64], 
     raise EpisodeError.InvalidContract if count < 0 or width < 0
     try AffineMaps::apply(weights, count.usize(), width.usize(), inputs, outputs)
 
+# The best cut of ordered, labelled measurements (Partitions): writes its position, the commonest
+# label below and above it and the observations those account for; position nought where none cuts.
+def fit_split(values: view[f64], labels: view[i64], classes: i64, purity: bool, split: mutable view[i64]) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
+    raise EpisodeError.InvalidContract if classes <= 0 or split.len != 4
+    raise EpisodeError.ResourceLimit if values.len > Partitions::MaxObservations
+    raise EpisodeError.InvalidObservation if not Partitions::well_formed(values, labels, classes.usize())
+    row: i64[4] =
+        best: Partitions::Split = Partitions::best_split(values, labels, classes.usize(), purity)
+        [best.position, best.lower, best.upper, best.score]
+    for column in 0..<split.len |split|:
+        split[column] <- row[column]
+
+# Refines ordered, labelled measurements into at most `starts.len` intervals and returns how many.
+def fit_regions(values: view[f64], labels: view[i64], classes: i64, purity: bool, starts: mutable view[i64], commonest: mutable view[i64]) -> i64 error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
+    raise EpisodeError.InvalidContract if classes <= 0 or starts.len == 0 or commonest.len != starts.len or values.len == 0
+    raise EpisodeError.ResourceLimit if values.len > Partitions::MaxObservations
+    raise EpisodeError.InvalidObservation if not Partitions::well_formed(values, labels, classes.usize())
+    Partitions::refine(values, labels, classes.usize(), purity, starts, commonest)
+
 export pymodule episodes:
     fn keep_libraries
     fn fit_trust
     fn least_squares
+    fn fit_split
+    fn fit_regions
     fn fit_affine
     fn apply_affine
     fn run_routed

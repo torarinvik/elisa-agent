@@ -2557,6 +2557,7 @@ strict floating-point compilation for conservative numeric bounds.
 | `assignment.elisa` | `planner.terms`: stable position-assignment ordering for bounded cached tables |
 | `episodes.elisa` (`least_squares`) | `learning.numeric.least_squares`, used by `learning.projections`: least squares of least norm by Elisa Learn's Jacobi decomposition, with NumPy's `lstsq` cutoff; `tests/native/test_native_least_squares.py` checks ranks and solutions against `lstsq` |
 | `learning/affine.elisa.inc` (`fit_affine`, `apply_affine`) | `learning.vector`: affine maps fitted to packed examples by the same decomposition with a column of ones, and applied a batch of vectors at a time with Elisa Learn's `Linear::multiply`; numbers that are not finite are refused in Elisa |
+| `learning/partitions.elisa.inc` (`fit_split`, `fit_regions`) | `learning.numeric`: the best cut of ordered, labelled measurements and their greedy refinement into intervals (§36.13, §36.14), ranked by purity where asked; a caller's own Python tie score is still asked by the Python reference, which `tests/native/test_native_partitions.py` compares with the kernel on 600 random cases. A fit of 16,384 observations into eight intervals takes 2.2 ms packed and 3.3 ms from tuples (168 ms in the reference); `learning.partitions:refining` reports 0.07–0.10% outside Elisa |
 
 The page journal requires the system SQLite library at build time. A host
 provisions a version 4 store, then submits one or more frames through

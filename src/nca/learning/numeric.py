@@ -24,6 +24,9 @@ def purity_tiebreak(left: Mapping[Hashable, int], right: Mapping[Hashable, int])
         sum(count * count for count in right.values()) / sum(right.values()))
 
 
+# The most observations the kernel fits cuts for in one call (Partitions::MaxObservations).
+_MAX_NATIVE_OBSERVATIONS = 1 << 26
+
 # The spacing of FP64 numbers at one, the relative cutoff of least squares per row or column.
 _PRECISION = 2.220446049250313e-16
 
@@ -179,8 +182,51 @@ def fit_partition_encoder(measurement: Module, rows: Sequence[tuple[Any, ...]],
     return None if best is None else PartitionEncoder(measurement, best[0], encoding_cost)
 
 
+def _packed(ordered: Sequence[tuple[float, Hashable]]) -> tuple[array[float], array[int], list[Hashable]]:
+    """Ordered observations as the kernel reads them: the numbers, each label's index, and the labels."""
+    index: dict[Hashable, int] = {}
+    labels = array("q", [index.setdefault(label, len(index)) for _, label in ordered])
+    return array("d", [value for value, _ in ordered]), labels, list(index)
+
+
+def _kernel(tie_break: SplitTieBreak | None) -> Any | None:
+    """The episodes kernel where it fits cuts ranked this way: by nothing more, or by ``purity_tiebreak``."""
+    if tie_break is not None and tie_break is not purity_tiebreak:
+        return None
+    module = native.load("episodes")
+    return module if module is not None and hasattr(module, "fit_regions") else None
+
+
+def fit_intervals(values: array[float], labels: array[int], classes: int, starts: array[int],
+                  commonest: array[int], *, purity: bool = False) -> int:
+    """Refine packed observations into at most ``len(starts)`` intervals in one Elisa call (§36.14).
+
+    ``values`` are finite and ordered and ``labels`` their label indices below ``classes``. Writes where each
+    interval begins and its commonest label, and returns how many there are. ``purity`` ranks equally accurate
+    cuts as ``purity_tiebreak`` does.
+    """
+    module = _kernel(None)
+    if module is None:
+        raise RuntimeError("fitting packed intervals requires a compiled episodes extension with fit_regions")
+    return int(module.fit_regions(values, labels, classes, purity, starts, commonest))
+
+
 def _best_split(ordered: Sequence[tuple[float, Hashable]],
                 tie_break: SplitTieBreak | None = None) -> tuple[
+        tuple[float, Hashable, Hashable] | None, int]:
+    """The best cut, fitted in Elisa (``Partitions``) unless a caller's own tie score must be asked."""
+    module = _kernel(tie_break)
+    if module is None or len(ordered) > _MAX_NATIVE_OBSERVATIONS:
+        return _best_split_reference(ordered, tie_break)
+    values, labels, names = _packed(ordered)
+    split = array("q", bytes(32))
+    module.fit_split(values, labels, len(names), tie_break is not None, split)
+    position, lower, upper, score = split
+    return (None if position == 0 else (values[position], names[lower], names[upper])), score
+
+
+def _best_split_reference(ordered: Sequence[tuple[float, Hashable]],
+                          tie_break: SplitTieBreak | None = None) -> tuple[
         tuple[float, Hashable, Hashable] | None, int]:
     left: Counter[Hashable] = Counter()
     right = Counter(label for _, label in ordered)
@@ -250,6 +296,21 @@ def _region_parameters(ordered: Sequence[tuple[float, Hashable]], max_regions: i
                        place_boundary: Callable[[float, float], float] | None,
                        tie_break: SplitTieBreak | None
                        ) -> tuple[tuple[float, ...], dict[int, Hashable]]:
+    module = _kernel(tie_break)
+    if module is not None and len(ordered) <= _MAX_NATIVE_OBSERVATIONS:
+        packed, labels, names = _packed(ordered)
+        limit = min(max_regions, len(ordered))
+        starts, commonest = array("q", bytes(8 * limit)), array("q", bytes(8 * limit))
+        count = module.fit_regions(packed, labels, len(names), tie_break is not None, starts, commonest)
+        return (tuple(_placed_boundary(packed[start - 1], packed[start], place_boundary) for start in starts[1:count]),
+                {index: names[commonest[index]] for index in range(count)})
+    return _region_parameters_reference(ordered, max_regions, place_boundary, tie_break)
+
+
+def _region_parameters_reference(ordered: Sequence[tuple[float, Hashable]], max_regions: int,
+                                 place_boundary: Callable[[float, float], float] | None,
+                                 tie_break: SplitTieBreak | None
+                                 ) -> tuple[tuple[float, ...], dict[int, Hashable]]:
     values = [value for value, _ in ordered]
     regions = [(0, len(ordered))]
     while len(regions) < max_regions:
@@ -259,7 +320,7 @@ def _region_parameters(ordered: Sequence[tuple[float, Hashable]], max_regions: i
             count = Counter(label for _, label in ordered[start:end])
             if len(count) == 1:
                 continue
-            split, score = _best_split(ordered[start:end], tie_break)
+            split, score = _best_split_reference(ordered[start:end], tie_break)
             if split is not None:
                 gain = score - count.most_common(1)[0][1]
                 if gain > best_gain:
