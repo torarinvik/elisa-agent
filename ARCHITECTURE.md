@@ -1526,6 +1526,15 @@ control's check and 1 µs converting the call's two records and nine arrays.
 `learning.trust:fitting_cold` fits from the starting weight every time and
 used 0.31–0.34% at 0.62 ms a batch. Both met the growth allowance. The asker
 still packs each name in Python as it keeps it.
+
+`learning.acquisition:vector_fit --kernel episodes --entry least_squares`
+acquires a vector interface (§36.19) from 256 examples of eight inputs and
+four outputs, as `fit_vector_affine` is called with tuples: 0.40 ms a batch,
+70.84–70.96% CPU outside Elisa. The native solve takes about 0.12 ms. Python
+validates every number of the examples, packs them and builds the adapter,
+whose identity digest serializes its weights. Acquisition meets the allowance
+only when examples arrive packed and adapters, manifests and digests are
+built natively.
 `planning:nested_batch --kernel planning --entry coverage_batch --batches 16`
 checks the same 256 queries grouped by 16, including result comparison.
 For a sustained check use `--samples 3 --batches 1024 --max-growth-bytes 8388608`.
@@ -2408,6 +2417,7 @@ strict floating-point compilation for conservative numeric bounds.
 | `causal.elisa` | `evidence.causes.CausalBatch`: finite observational, interventional and counterfactual inference |
 | `planning.elisa` | `optimize.plan_min`, `planner.ground`: depth-bounded minimum costs and decisions |
 | `assignment.elisa` | `planner.terms`: stable position-assignment ordering for bounded cached tables |
+| `episodes.elisa` (`least_squares`) | `learning.numeric.least_squares`, used by `learning.vector` and `learning.projections`: least squares of least norm by Elisa Learn's Jacobi decomposition, with NumPy's `lstsq` cutoff; `tests/native/test_native_least_squares.py` checks ranks and solutions against `lstsq` |
 
 The page journal requires the system SQLite library at build time. A host
 provisions a version 4 store, then submits one or more frames through

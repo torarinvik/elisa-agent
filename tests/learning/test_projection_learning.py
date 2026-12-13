@@ -6,9 +6,13 @@ from typing import Any
 
 import pytest
 
+from nca import native
 from nca.abi import Contract, Manifest
 from nca.learning.discovery import discover
 from nca.learning.projections import ProjectionEncoder, propose_projections
+
+# Least squares are fitted only by the native episodes kernel.
+fitted_natively = pytest.mark.skipif(native.load("episodes") is None, reason="needs the native episodes kernel")
 
 
 @dataclass
@@ -304,6 +308,7 @@ def test_projection_encoder_fitting_is_label_agnostic_and_bounded() -> None:
         fit_projection_encoders(Measurement(), [(), ()], [0, 1], limit=1, projection_cost=0)
 
 
+@fitted_natively
 def test_regression_projection_acquires_a_continuous_intermediate_type() -> None:
     from nca.learning.affine import fit_affine
     from nca.learning.discovery import Proposal
@@ -332,6 +337,7 @@ def test_regression_projection_acquires_a_continuous_intermediate_type() -> None
     assert observed == [(tuple(rows[:200]), tuple(targets[:200]))]
 
 
+@fitted_natively
 def test_regression_projection_finite_data_and_degenerate_design() -> None:
     from nca.learning.projections import fit_regression_projection
 
@@ -354,6 +360,7 @@ def test_regression_projection_finite_data_and_degenerate_design() -> None:
         fit(Measurement(), [((1.0,),), ((2.0,),)], [1.0, 2.0], projection_cost=-1)
 
 
+@fitted_natively
 def test_polynomial_growth_stops_when_training_feedback_is_explained() -> None:
     from nca.learning.affine import fit_affine
     from nca.learning.discovery import Proposal
@@ -382,6 +389,7 @@ def test_polynomial_growth_stops_when_training_feedback_is_explained() -> None:
     assert [sum(t.outcomes) for t in result.trials] == [0, 200]
 
 
+@fitted_natively
 def test_polynomial_regression_growth_respects_structural_budgets() -> None:
     from nca.learning.projections import fit_polynomial_regression_features
 
@@ -403,6 +411,7 @@ def test_polynomial_regression_growth_respects_structural_budgets() -> None:
                     lifting_cost=0, projection_cost=0)
 
 
+@fitted_natively
 def test_polynomial_growth_snapshot_reuse_preserves_models_and_runtime_source() -> None:
     from nca.learning.projections import fit_polynomial_regression_features
 

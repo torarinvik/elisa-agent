@@ -7,7 +7,7 @@ from typing import Any
 import numpy as np
 
 from nca.abi import Contract, Manifest
-from nca.learning.numeric import _observation
+from nca.learning.numeric import _observation, least_squares
 from nca.objects import Primitive, contract_data, contract_from, digest
 
 
@@ -45,8 +45,9 @@ def fit_vector_affine(contract: Contract, keys: Sequence[Any], labels: Sequence[
                       cost: float) -> VectorAffineAdapter:
     """Fit arbitrary consistent dimensions, including empty vectors.
 
-    Rank-deficient observations use NumPy's minimum-norm least-squares solution;
-    this does not identify unobserved directions or establish generalization.
+    Rank-deficient observations use the minimum-norm least-squares solution
+    (``numeric.least_squares``, native); this does not identify unobserved
+    directions or establish generalization.
     Reject nonfinite data, parameters and predictions. No type alias is created.
     """
     if not keys or len(keys) != len(labels):
@@ -54,12 +55,7 @@ def fit_vector_affine(contract: Contract, keys: Sequence[Any], labels: Sequence[
     xs, ys = list(map(_vector, keys)), list(map(_vector, labels))
     if any(len(x) != len(xs[0]) for x in xs) or any(len(y) != len(ys[0]) for y in ys):
         raise ValueError("inconsistent vector dimensions")
-    design = np.column_stack((np.asarray(xs), np.ones(len(xs))))
-    try:
-        weights = np.linalg.lstsq(design, np.asarray(ys), rcond=None)[0]
-    except np.linalg.LinAlgError as error:
-        raise ValueError("vector least-squares solver failed") from error
-    return VectorAffineAdapter(contract, weights.tolist(), cost)
+    return VectorAffineAdapter(contract, least_squares([(*x, 1.0) for x in xs], ys), cost)
 
 
 def load_vector_affine(contract: dict[str, Any], weights: list[list[float]],

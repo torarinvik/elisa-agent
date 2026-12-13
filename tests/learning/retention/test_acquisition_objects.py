@@ -8,6 +8,7 @@ from typing import NoReturn
 
 import pytest
 
+from nca import native
 from nca.abi import Calls, Contract, Manifest, Module
 from nca.learning.retention.acquisition_objects import store_acquired_model
 from nca.learning.affine import AffineAdapter, affine_object, fit_affine
@@ -20,6 +21,9 @@ from nca.packages import install
 from nca.learning.regional import propose_failure_partitions, propose_regional_experts
 from test_numeric_learning import Measurement
 from test_regional_objects import Identity
+
+# Least squares are fitted only by the native episodes kernel.
+fitted_natively = pytest.mark.skipif(native.load("episodes") is None, reason="needs the native episodes kernel")
 
 
 class CoarseFeature:
@@ -132,6 +136,7 @@ def test_cycles_and_opaque_subclasses_are_not_silently_serialized() -> None:
         store_acquired_model(store, opaque, lambda m: (ref, 0), size=lambda m: 16)
 
 
+@fitted_natively
 def test_parameter_only_vector_model_needs_no_external_binding() -> None:
     from nca.learning.vector import fit_vector_affine
 

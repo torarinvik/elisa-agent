@@ -132,7 +132,7 @@ def main() -> int:
                       "enumerate_structures", "compile_structures")
     episode_entries = ("run", "run_witness", "run_graph", "run_prepared_graph",
                        "run_sequence_map", "run_computed_map", "run_nested_map", "run_inner_computed_map",
-                       "run_graph_maps", "run_routed", "fit_trust")
+                       "run_graph_maps", "run_routed", "fit_trust", "least_squares")
     branching_entries = ("plan", "stochastic_decide", "stochastic_plan")
     parser.add_argument("--entry", choices=(*episode_entries, *causal_entries, *branching_entries, "replay", "sample", "lessons", "simulate", "inverse", "inverse_paths", "infer_goals", "infer_goals_into", "meaningful_choice", "solve", "pareto", "join", "install", "scoped",
                                             "ordered_solve", "ordered_pareto", "populate", "write", "write_encoded", "advance_encoded", "read_into", "read_cached_into", "read_working_into",

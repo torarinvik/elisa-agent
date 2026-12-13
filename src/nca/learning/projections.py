@@ -9,13 +9,11 @@ from heapq import heappop, heappush
 from itertools import combinations
 from typing import Any
 
-import numpy as np
-
 from nca.abi import Module
 from nca.effects import invoke_scoped
 from nca.learning.discovery import Proposal
 from nca.native import load
-from nca.learning.numeric import _observation, _partition_from_ordered, propose_partition
+from nca.learning.numeric import _observation, _partition_from_ordered, least_squares, propose_partition
 from nca.objects import Constructor, canonical
 from nca.learning.vector import _vector
 
@@ -266,13 +264,9 @@ def _regression_direction(values: Sequence[tuple[float, ...]],
     n = len(values)
     means = tuple(math.fsum(value[i] / n for value in values) for i in range(len(values[0])))
     mean_target = math.fsum(target / n for target in targets)
-    design = np.asarray([_vector(tuple(x - m for x, m in zip(value, means, strict=True)))
-                         for value in values])
-    response = np.asarray([_observation(target - mean_target) for target in targets])
-    try:
-        return _vector(tuple(np.linalg.lstsq(design, response, rcond=None)[0].tolist()))
-    except np.linalg.LinAlgError as error:
-        raise ValueError("projection least-squares solver failed") from error
+    design = [_vector(tuple(x - m for x, m in zip(value, means, strict=True))) for value in values]
+    response = [(_observation(target - mean_target),) for target in targets]
+    return _vector(tuple(row[0] for row in least_squares(design, response)))
 
 
 def propose_projections(incumbent: Module, measurement: Module,

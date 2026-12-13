@@ -4,10 +4,14 @@ from pathlib import Path
 
 import pytest
 
+from nca import native
 from nca.abi import Contract
 from nca.objects import Store
 from nca.packages import install
 from nca.learning.vector import fit_vector_affine, vector_affine_object
+
+# Least squares are fitted only by the native episodes kernel.
+pytestmark = pytest.mark.skipif(native.load("episodes") is None, reason="needs the native episodes kernel")
 
 
 @pytest.mark.parametrize("inputs,outputs", [(0, 1), (1, 1), (2, 3), (4, 2), (2, 0)])

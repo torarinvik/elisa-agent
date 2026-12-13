@@ -7,6 +7,7 @@ from typing import Any
 
 import pytest
 
+from nca import native
 from nca.abi import Contract, Manifest, Message
 from nca.learning.discovery import Decoder, Decoded, Proposal, decoder_object, discover
 from nca.learning.interfaces import propose_adapter
@@ -16,6 +17,9 @@ from nca.packages import install
 from nca.planner import plan_stable
 from nca.runtime import execute
 from nca.workspace import Workspace
+
+# Least squares are fitted only by the native episodes kernel.
+fitted_natively = pytest.mark.skipif(native.load("episodes") is None, reason="needs the native episodes kernel")
 
 
 class Source:
@@ -163,6 +167,7 @@ def test_head_acquisition_bounds_and_contract_validation() -> None:
         propose_heads(baseline, [], fit, [(1,)], targets, max_features=0, max_heads=1)
 
 
+@fitted_natively
 def test_head_failures_trigger_training_only_feature_refinement() -> None:
     import random
 

@@ -1,12 +1,14 @@
 """Learn a partition interface over supplied numeric measurements (§36.13)."""
 
 import math
+from array import array
 from bisect import bisect_left, bisect_right
 from collections import Counter
 from collections.abc import Callable, Hashable, Mapping, Sequence
 from dataclasses import replace
 from typing import Any
 
+from nca import native
 from nca.abi import Contract, Module
 from nca.effects import invoke_scoped
 from nca.learning.discovery import Decoded, Decoder, Proposal
@@ -20,6 +22,38 @@ def purity_tiebreak(left: Mapping[Hashable, int], right: Mapping[Hashable, int])
     """Weighted child purity; labels are opaque and both children must be nonempty."""
     return sum(count * count for count in left.values()) / sum(left.values()) + (
         sum(count * count for count in right.values()) / sum(right.values()))
+
+
+# The spacing of FP64 numbers at one, the relative cutoff of least squares per row or column.
+_PRECISION = 2.220446049250313e-16
+
+
+def least_squares(design: Sequence[Sequence[float]], targets: Sequence[Sequence[float]]) -> list[tuple[float, ...]]:
+    """The solution of least norm of ``design @ solution ≈ targets``, one row for each design column.
+
+    Both matrices are given by their rows, already finite and aligned. The episodes kernel fits it
+    with Elisa Learn's Jacobi decomposition; singular values at or below the FP64 spacing at one
+    times the longer side of the design, relative to the largest, count as nought, as in NumPy's
+    ``lstsq`` with ``rcond=None``, so undetermined directions stay at nought.
+    """
+    rows, columns = len(design), len(design[0]) if design else 0
+    outputs = len(targets[0]) if targets else 0
+    if not columns:
+        return []
+    packed = array("d", (value for row in design for value in row))
+    wanted = array("d", (value for row in targets for value in row))
+    if len(packed) != rows * columns or len(targets) != rows or len(wanted) != rows * outputs:
+        raise ValueError("least squares needs a rectangular design and one target row for each of its rows")
+    module = native.load("episodes")
+    if module is None or not hasattr(module, "least_squares"):
+        raise RuntimeError("least squares requires a compiled episodes extension with least_squares")
+    solution = array("d", bytes(8 * columns * outputs))
+    try:
+        module.least_squares(packed, wanted, columns, _PRECISION * max(rows, columns), solution,
+                             array("d", bytes(8 * (rows * columns + columns * columns))))
+    except module.EpisodeError as error:
+        raise ValueError("least-squares solver did not settle") from error
+    return [tuple(solution[column * outputs:(column + 1) * outputs]) for column in range(columns)]
 
 
 def _observation(value: Any) -> float:
