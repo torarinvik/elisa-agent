@@ -319,6 +319,9 @@ def test_zero_error_native_bound_matches_fallback(monkeypatch: pytest.MonkeyPatc
 
 
 def test_nonzero_native_bound_matches_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Both bounds round every operation up, in different orders, so they agree to rounding, not to the bit."""
+    import math
+
     import nca.stats as stats
 
     native = stats._NATIVE
@@ -329,7 +332,7 @@ def test_nonzero_native_bound_matches_fallback(monkeypatch: pytest.MonkeyPatch) 
             monkeypatch.setattr(stats, "_NATIVE", None)
             expected = stats.clopper_pearson_upper(k, n, alpha)
             monkeypatch.setattr(stats, "_NATIVE", native)
-            assert stats.clopper_pearson_upper(k, n, alpha) == expected
+            assert math.isclose(stats.clopper_pearson_upper(k, n, alpha), expected, rel_tol=1e-12, abs_tol=0.0)
 
 
 @pytest.mark.parametrize("reference", [False, True])
@@ -476,3 +479,57 @@ def test_family_shares_are_maximal_exact_lower_bounds() -> None:
     assert family_audit_alpha(2 * tiny, 2) == tiny
     with pytest.raises(ValueError):
         family_audit_alpha(0.05, True)
+
+
+def test_native_binomial_bound_is_above_and_near_the_exact_cdf() -> None:
+    import math
+    import random
+    from fractions import Fraction
+
+    import nca.stats as stats
+
+    bound = getattr(stats._NATIVE, "binomial_cdf_upper", None)
+    if bound is None:
+        pytest.skip("Elisa binomial bound is not built")
+    generator = random.Random(0)
+    for _ in range(600):
+        n = generator.choice([1, 2, 3, 7, 30, 120])
+        k = generator.randrange(n + 1)
+        rate = generator.choice([generator.random(), generator.random() ** 6, 1 - generator.random() ** 6,
+                                 5e-324, 1e-300, 1 - 2 ** -53, 0.5])
+        chance, miss = Fraction(rate), 1 - Fraction(rate)
+        exact = sum(math.comb(n, j) * chance ** j * miss ** (n - j) for j in range(k + 1))
+        found = Fraction(bound(k, n, rate))
+        assert exact <= found <= 1
+        if exact > Fraction(1, 10 ** 300) and found < 1:
+            assert found <= exact * (1 + Fraction(1, 10 ** 9))
+    # Many trials stay within k steps and within the range of a double.
+    assert 0.5 < bound(10 ** 6, 10 ** 9, 1e-3) < 0.5006
+    assert 0.0 < bound(300, 16384, 0.05) < 1e-99
+
+
+def test_native_cutoff_is_the_bisection_of_the_bound(monkeypatch: pytest.MonkeyPatch) -> None:
+    import random
+
+    import nca.stats as stats
+
+    native = stats._NATIVE
+    if getattr(native, "certified_cutoff", None) is None:
+        pytest.skip("Elisa cutoff search is not built")
+    generator = random.Random(1)
+    certified = 0
+    for _ in range(120):
+        cases = generator.choice([1, 2, 9, 64, 300, 1000])
+        alpha, threshold = generator.choice([0.3, 0.05, 1e-4]), generator.choice([0.5, 0.1, 0.02])
+        found = stats.certified_cutoff(cases, alpha, threshold)
+        assert -1 <= found < cases
+        # The cutoff is certified, and one more error is not.
+        assert found < 0 or stats.clopper_pearson_within(found, cases, alpha, threshold)
+        assert found + 1 >= cases or not stats.clopper_pearson_within(found + 1, cases, alpha, threshold)
+        monkeypatch.setattr(stats, "_NATIVE", None)
+        reference = stats.certified_cutoff(cases, alpha, threshold)
+        monkeypatch.setattr(stats, "_NATIVE", native)
+        # The reference rounds in another order, so a borderline count may fall either way.
+        assert abs(found - reference) <= 1
+        certified += found >= 0
+    assert 20 < certified < 120

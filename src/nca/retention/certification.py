@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from typing import Generic, TypeVar
 
 from nca.retention.sampled import required_cases
-from nca.stats import clopper_pearson_within
+from nca.stats import certified_cutoff
 
 T = TypeVar("T")
 
@@ -52,16 +52,7 @@ def validation_plan(tolerance: float, level: float, cases: int | None) -> tuple[
         return required_cases(tolerance, level), 0
     if not 0 < tolerance < 1 or not 0 < level < 1:
         raise ValueError("tolerance and level must lie in (0, 1)")
-    if not clopper_pearson_within(0, cases, level, tolerance):
-        return cases, -1
-    low, high = 0, cases
-    while low + 1 < high:
-        middle = (low + high) // 2
-        if clopper_pearson_within(middle, cases, level, tolerance):
-            low = middle
-        else:
-            high = middle
-    return cases, low
+    return cases, certified_cutoff(cases, level, tolerance)
 
 
 def loss_test(sample: Callable[[int], Sequence[T] | None], agree: Callable[[T], bool], *,

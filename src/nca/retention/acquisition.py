@@ -51,6 +51,7 @@ from nca.retention.screening import FeasibilityScreen
 from nca.retention.history import AcquisitionHistory
 from nca.retention.certification import (loss_test, validate_batch_limit,
                                         validate_validation_cases, validation_plan)
+from nca.retention.testing import NativeTests
 from nca.stats import family_audit_alpha
 
 
@@ -107,6 +108,9 @@ class CertifiedAcquirer:
     insufficient sizes are inconclusive. None retains zero-error admission.
     ``known_decisions`` fixes how many requests this instance will ever decide:
     each receives an equal share and later requests are refused (§50.8).
+    With ``native``, a candidate that has a native examiner is tested in Elisa
+    on the contract's packed stream: the same count rule, with the examiner's
+    judge in place of ``agree``. ``sample`` must then draw from that stream.
     """
 
     def __init__(self, fit: Fitter, sample: Sampler, *, train: int, tolerance: float,
@@ -115,7 +119,7 @@ class CertifiedAcquirer:
                  history: AcquisitionHistory | None = None,
                  stages: Sequence[int] | None = None,
                  batch_limit: int | None = None, validation_cases: int | None = None,
-                 known_decisions: int | None = None) -> None:
+                 known_decisions: int | None = None, native: NativeTests | None = None) -> None:
         if isinstance(train, bool) or not isinstance(train, int) or train < 1:
             raise ValueError("training needs at least one case")
         schedule = (train,) if stages is None else tuple(stages)
@@ -137,6 +141,7 @@ class CertifiedAcquirer:
         self.batch_limit = batch_limit
         self.validation_cases = validation_cases
         self.known_decisions = known_decisions
+        self.native = native
         self.cache_hits = 0
         self.decisions = 0
         self.labels = 0
@@ -215,6 +220,14 @@ class CertifiedAcquirer:
               retain: int) -> tuple[bool | None, list[tuple[Any, Any]]]:
         """Freeze this candidate for one fresh test. Retain bounded drawn
         examples for fitting a later candidate only after this test returns."""
+        if self.native is not None:
+            examiner, stream = self.native.examiner(module, contract), self.native.stream(contract)
+            if examiner is not None and stream is not None:
+                start = stream.position
+                tested = examiner.draw(stream, cases=cases, max_errors=allowance, batch_limit=self.batch_limit)
+                self.labels += tested.drawn
+                return tested.passed, stream.pairs(start, start + min(retain, tested.whole))
+
         def draw(count: int) -> Sequence[tuple[Any, Any]] | None:
             held = self.sample(contract, count)
             if held is not None:

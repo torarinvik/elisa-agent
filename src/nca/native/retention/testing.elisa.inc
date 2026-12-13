@@ -33,6 +33,8 @@ struct LossTest:
     max_errors: i64
     # The most cases of one batch, or 0 for no cap.
     batch_limit: i64
+    # The first fresh case: those before it were drawn by earlier tests.
+    first: i64
 
 module Testing:
     public:
@@ -128,18 +130,19 @@ extend Native:
                 counters[column] <- value
 
     public:
-        # Test the expert on fresh cases, read in order from the first, and leave in `counters` the
+        # Test the expert on fresh cases, read in order from `test.first`, and leave in `counters` the
         # verdict, the cases drawn, those of them in whole batches, the errors found and the expert
         # and judge calls made. InvalidResponse when an answer or a judgement breaks its contract.
         def loss_test(examining: Examining, test: LossTest, cases: LabelledCases, counters: mutable view[i64]) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             raise EpisodeError.InvalidContract if counters.len != Testing::TestCounters or test.cases < 1 or test.batch_limit < 0 or test.max_errors < 0 or test.max_errors >= test.cases
             try check_examining(examining, cases)
+            raise EpisodeError.InvalidContract if test.first < 0 or test.first.usize() > cases.input_ends.len
             asked: Asked = try opened(examining) can Global{Read,Write}
             row: i64[5] =
                 verdict, drawn, whole, answers =
                     answer: mutable darray[u8] = [0 for _ in 0..<examining.capacity]
                     unscored: mutable darray[u8] = []
-                    available: i64 = cases.input_ends.len.i64()
+                    available: i64 = cases.input_ends.len.i64() - test.first
                     while true |answer, unscored, previous: mutable i64 = 0, drawn: mutable i64 = 0, whole: mutable i64 = 0, verdict: mutable i64 = Testing::Admitted, answers: mutable Answers = Answers{right: 0, wrong: 0, abstained: 0, calls: 0, valid: true}| -> (verdict, drawn, whole, answers):
                         break if whole >= test.cases
                         previous <- batch_size(test, previous, whole)
@@ -149,7 +152,7 @@ extend Native:
                         drawn <- drawn + previous
                         answers <-
                             for index in whole..<drawn |answer, unscored, tally: mutable Answers = answers| -> tally:
-                                tally <- with_case(tally, asked, examining, cases, index.usize(), answer[0:answer.count], unscored[0:0])
+                                tally <- with_case(tally, asked, examining, cases, (test.first + index).usize(), answer[0:answer.count], unscored[0:0])
                                 break if not tally.valid or errors(tally) > test.max_errors
                         whole <- drawn
                         if not answers.valid or errors(answers) > test.max_errors:

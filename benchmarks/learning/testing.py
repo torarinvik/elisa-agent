@@ -11,7 +11,10 @@ writes each outcome. Both ask and judge every case in Elisa; the checks
 compare the counts with those the cases were made to give. The test expert
 and judge answer a case in about 10 ns together, so 4,096 cases are 44 µs of
 work a crossing; ``sustained_certifying`` and ``sustained_evaluating`` hand
-over four times as many.
+over four times as many. ``acquiring`` (entry ``loss_test``) is a whole
+acquisition decision a run: a ``CertifiedAcquirer`` draws four training
+cases, fits, plans a fixed-size test of 16,384 cases and tests its candidate
+natively on a packed stream.
 """
 
 from __future__ import annotations
@@ -21,23 +24,32 @@ import random
 from collections.abc import Callable
 from pathlib import Path
 
-from nca.retention.testing import Examiner, LabelledCases
+from nca.abi import Contract, Manifest, Module
+from nca.retention.acquisition import CertifiedAcquirer
+from nca.retention.testing import Examiner, FreshCases, LabelledCases
 
 CASES, WRONG, CUTOFF, SCALE = 4096, 37, 64, 4
 Checked = tuple[Callable[[], int], Callable[[], None]]
 
 
-def _setting(count: int) -> tuple[Examiner, LabelledCases]:
-    """An echoing expert, a judge of first bytes and cases of which it gets ``WRONG`` wrong."""
+def _cases(count: int) -> list[tuple[bytes, bytes]]:
+    """Cases of which an echoing expert gets ``WRONG`` wrong."""
     rng = random.Random(0)
     wrong = set(rng.sample(range(count), WRONG))
     cases = []
     for index in range(count):
         byte = rng.randrange(256)
         cases.append((bytes([byte, 1]), bytes([byte ^ 1 if index in wrong else byte])))
-    examiner = Examiner(Path(os.environ["NCA_BENCH_EXPERT"]), capacity=2,
-                        judge=Path(os.environ["NCA_BENCH_JUDGE"]))
-    return examiner, LabelledCases(cases)
+    return cases
+
+
+def _examiner() -> Examiner:
+    """An echoing expert and a judge of first bytes."""
+    return Examiner(Path(os.environ["NCA_BENCH_EXPERT"]), capacity=2, judge=Path(os.environ["NCA_BENCH_JUDGE"]))
+
+
+def _setting(count: int) -> tuple[Examiner, LabelledCases]:
+    return _examiner(), LabelledCases(_cases(count))
 
 
 def certifying(count: int = CASES) -> Checked:
@@ -82,3 +94,59 @@ def sustained_certifying() -> Checked:
 def sustained_evaluating() -> Checked:
     """One scoring of 16,384 cases a run."""
     return evaluating(SCALE * CASES)
+
+
+class _Candidate:
+    """The echoing expert as an acquirer sees it."""
+
+    def __init__(self, contract: Contract) -> None:
+        self.manifest = Manifest("hypothetical-echo", "1", contract, effects=frozenset())
+
+    def invoke(self, key: bytes) -> bytes:
+        return key[:1]
+
+
+class _Native:
+    _shared: _Native | None = None
+
+    def __init__(self, stream: FreshCases) -> None:
+        self._examiner, self._stream = _examiner(), stream
+
+    @classmethod
+    def shared(cls, stream: FreshCases) -> _Native:
+        """One examiner for every decision on a stream, as a host keeps its candidates' libraries."""
+        if cls._shared is None or cls._shared._stream is not stream:
+            cls._shared = cls(stream)
+        return cls._shared
+
+    def examiner(self, module: Module, contract: Contract) -> Examiner | None:
+        return self._examiner
+
+    def stream(self, contract: Contract) -> FreshCases | None:
+        return self._stream
+
+
+def acquiring() -> Checked:
+    """One acquisition decision a run: four training cases, a fit and a native test of 16,384 fresh cases."""
+    train, tested = 4, SCALE * CASES
+    contract = Contract(("hypothetical-input",), "hypothetical-output")
+    stream = FreshCases(_cases(train + tested))
+    candidate = _Candidate(contract)
+    latest: list[Module | None] = [None]
+    labels = [0]
+
+    def run() -> int:
+        stream.position = 0
+        acquire = CertifiedAcquirer(lambda contract, keys, values: candidate,
+                                    lambda contract, count: stream.take(count) or None, train=train,
+                                    tolerance=0.01, confidence=0.05, validation_cases=tested,
+                                    known_decisions=1, native=_Native.shared(stream))
+        latest[0] = acquire(contract)
+        labels[0] = acquire.labels
+        return tested
+
+    def check() -> None:
+        if latest[0] is not candidate or labels[0] != train + tested or len(stream) != 0:
+            raise RuntimeError("the acquirer did not admit its candidate on every fresh case")
+
+    return run, check

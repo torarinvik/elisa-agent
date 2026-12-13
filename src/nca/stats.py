@@ -225,6 +225,27 @@ def clopper_pearson_within(k: int, n: int, alpha: float, threshold: float) -> bo
     return _binomial_cdf_upper(k, n, threshold) < alpha
 
 
+def certified_cutoff(cases: int, alpha: float, threshold: float) -> int:
+    """The most errors among ``cases`` that ``clopper_pearson_within`` certifies, or -1 if not even none.
+
+    One Elisa call when the kernel is built; otherwise the same bisection over ``clopper_pearson_within``.
+    """
+    native = getattr(_NATIVE, "certified_cutoff", None)
+    if (native is not None and type(cases) is int and 0 < cases < 2**63 and type(alpha) is float
+            and type(threshold) is float and 0 < alpha < 1 and 0 < threshold < 1):
+        return int(native(cases, alpha, threshold))
+    if not clopper_pearson_within(0, cases, alpha, threshold):
+        return -1
+    low, high = 0, cases
+    while low + 1 < high:
+        middle = (low + high) // 2
+        if clopper_pearson_within(middle, cases, alpha, threshold):
+            low = middle
+        else:
+            high = middle
+    return low
+
+
 def poisson_binomial_tails(observed: int, probabilities: Sequence[float]) -> tuple[float, float]:
     """``P(X >= observed)`` and ``P(X <= observed)`` for ``X`` a sum of
     independent Bernoulli variables with the given probabilities (clipped to

@@ -11,12 +11,13 @@ not draw stay fresh. An answer less sure than ``confidence`` is an error.
 from __future__ import annotations
 
 from array import array
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from itertools import accumulate
 from pathlib import Path
-from typing import NamedTuple
+from typing import Any, NamedTuple, Protocol
 
 from nca import native
+from nca.abi import Contract, Module
 
 _ADMITTED, _INCONCLUSIVE = 1, -1
 
@@ -28,6 +29,7 @@ class LabelledCases:
         pairs = list(cases)
         if any(not input or not label for input, label in pairs):
             raise ValueError("a case needs an input and a label")
+        self._pairs = pairs
         self._count = len(pairs)
         self._record = dict(inputs=b"".join(input for input, _ in pairs),
                             input_ends=array("q", accumulate(len(input) for input, _ in pairs)),
@@ -36,6 +38,35 @@ class LabelledCases:
 
     def __len__(self) -> int:
         return self._count
+
+
+class FreshCases:
+    """A stream of fresh labelled cases in draw order, packed once, with the place of the next undrawn one.
+
+    Training draws and native tests advance the same place, so no case is read twice. ``decode`` turns a packed
+    case into the pair a fitter is given.
+    """
+
+    def __init__(self, cases: Iterable[tuple[bytes, bytes]],
+                 decode: Callable[[bytes, bytes], tuple[Any, Any]] | None = None) -> None:
+        self.labelled = LabelledCases(cases)
+        self._decode = decode
+        self.position = 0
+
+    def __len__(self) -> int:
+        """The cases not yet drawn."""
+        return len(self.labelled) - self.position
+
+    def pairs(self, start: int, stop: int) -> list[tuple[Any, Any]]:
+        """Cases by their place in the stream, as a fitter reads them."""
+        held = self.labelled._pairs[start:stop]
+        return held if self._decode is None else [self._decode(input, label) for input, label in held]
+
+    def take(self, count: int) -> list[tuple[Any, Any]]:
+        """Draw up to ``count`` cases."""
+        start = self.position
+        self.position = min(start + count, len(self.labelled))
+        return self.pairs(start, self.position)
 
 
 class Tested(NamedTuple):
@@ -82,18 +113,29 @@ class Examiner:
                                judge=b"" if judge is None else native.library_path(judge),
                                capacity=capacity, confidence=confidence)
         self._tested, self._scored = array("q", bytes(40)), array("q", bytes(32))
-        self._test: tuple[tuple[int, int, int | None], dict[str, int]] | None = None
+        self._test: tuple[tuple[int, int, int | None, int], dict[str, int]] | None = None
+
+    def draw(self, stream: FreshCases, *, cases: int, max_errors: int = 0,
+             batch_limit: int | None = None) -> Tested:
+        """Test on the stream's undrawn cases and move its place past those the test drew."""
+        tested = self.test(stream.labelled, cases=cases, max_errors=max_errors, batch_limit=batch_limit,
+                           first=stream.position)
+        stream.position += tested.drawn
+        return tested
 
     def test(self, fresh: LabelledCases, *, cases: int, max_errors: int = 0,
-             batch_limit: int | None = None) -> Tested:
-        """Test on fresh cases in doubling batches, rejecting as soon as errors exceed the cutoff."""
-        terms = (cases, max_errors, batch_limit)
+             batch_limit: int | None = None, first: int = 0) -> Tested:
+        """Test on fresh cases from ``first`` on, in doubling batches, rejecting as soon as errors exceed the
+        cutoff."""
+        terms = (cases, max_errors, batch_limit, first)
         if self._test is None or self._test[0] != terms:
             if type(cases) is not int or cases < 1 or type(max_errors) is not int or not 0 <= max_errors < cases:
                 raise ValueError("test cases must be positive and the error cutoff below them")
             if batch_limit is not None and (type(batch_limit) is not int or batch_limit < 1):
                 raise ValueError("certification batch limit must be a positive integer or None")
-            self._test = terms, dict(cases=cases, max_errors=max_errors, batch_limit=batch_limit or 0)
+            if type(first) is not int or not 0 <= first <= len(fresh):
+                raise ValueError("the first fresh case lies within the cases")
+            self._test = terms, dict(cases=cases, max_errors=max_errors, batch_limit=batch_limit or 0, first=first)
         counters = self._tested
         self._loss_test(self._examining, self._test[1], fresh._record, counters)
         verdict, drawn, whole, errors, calls = counters
@@ -107,3 +149,20 @@ class Examiner:
         self._score(self._examining, labelled._record, outcomes, counters)
         right, wrong, abstained, calls = counters
         return Scored(right, wrong, abstained, calls, outcomes)
+
+
+class NativeTests(Protocol):
+    """Where an acquirer finds the native form of a candidate's fresh test.
+
+    Either method may return ``None``; the acquirer then tests that candidate through its Python sampler and
+    predicate. A stream given for a contract is the same object each time, and the acquirer's sampler must draw
+    from it too, so that training and tests never read one case twice.
+    """
+
+    def examiner(self, module: Module, contract: Contract) -> Examiner | None:
+        """The frozen candidate as a native expert with its judge."""
+        ...
+
+    def stream(self, contract: Contract) -> FreshCases | None:
+        """The contract's fresh cases."""
+        ...

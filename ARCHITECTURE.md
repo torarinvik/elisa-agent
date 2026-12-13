@@ -1514,9 +1514,32 @@ On 13 December 2026, five 256-batch samples each:
 A call costs about 0.7 µs outside Elisa whatever its size, so it meets the
 allowance from about 70 µs of native work: 6,500 cases of the test expert
 and judge, which answer in about 10 ns together, or fewer of any slower
-expert. `CertifiedAcquirer` still samples and tests through Python
-callables; an acquirer over packed case streams that calls this is not
-written.
+expert. `CertifiedAcquirer(native=...)` tests a candidate this way when its
+host supplies an `Examiner` for it and the contract's `FreshCases`: a packed
+stream whose place the training draws and the tests both advance, so no case
+is read twice. `tests/native/test_native_acquisition.py` checks that it
+admits, refuses and spends labels as the Python path does. Fitting,
+screening and the durable history still run as Python orchestration, once a
+decision.
+
+Planning a fixed-size test (`validation_plan`) bisects on
+`stats.binomial_cdf_upper`. That bound summed a table of n × k entries; it
+now multiplies the chance of no failure by the sum of the odds terms, each
+from the one before, every operation rounded up
+([BinomialBound](src/nca/native/stats.elisa)), in k steps. For 16,384
+cases one bound fell from 63 ms to 0.1 ms. The bisection for the cutoff is
+one Elisa call too (`stats.certified_cutoff`). `tests/native/test_stats.py`
+checks the bound against exact rational sums and the cutoff against the
+Python bisection; the bound's soundness rests on IEEE rounding of single
+operations, not on a Lean proof.
+
+`learning.testing:acquiring` is a whole decision: four training cases, a
+fit, the plan and a native test of 16,384 fresh cases. It took 1.86 s before
+these changes and takes about 0.54 ms now, of which 7 µs (1.2–1.4%, five
+samples of 1,000 decisions, timing both kernels' calls) is outside Elisa:
+the acquirer's levels, shares and bookkeeping. `episode_cpu.py` times one
+kernel's entries, so it counts the plan as outside and reports 66% for this
+control; the split above was timed apart and has no reproducible gate yet.
 
 Libraries stay open between calls; while each call reopened them, most of
 the native time was opening and closing libraries (140–280 µs a library).
