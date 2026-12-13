@@ -85,6 +85,12 @@ remains.
 **Theorem 50.6 (narrowing cost).** If at most `r` classes remain after each case and the first case tests all `M`, narrowing over `s + 1` cases costs at most
 `M + s * r` evaluations, for one goal, and it needs at most `s + 1` labels.
 
+**Theorem 50.10 (narrowing keeps the consistent, in order).** Let a hypothesis agree with a case when it answers the case with exactly its label, an abstention agreeing with nothing. Narrowing leaves a sublist of the family, so the first hypothesis left is the earliest of them, and a hypothesis that agrees with every case is never dropped.
+
+A goal whose true hypothesis is in the family is therefore never told that none fits, and stopping early only leaves classes that the cases read could not separate.
+
+**Theorem 50.11 (a class's earliest member).** In a list of behaviour vectors, the first position holding a vector equal to position `i`'s comes no later than `i` and holds the same vector. Taking that position as the class's member groups exactly the equal vectors, keeping the earliest of each class as 50.1 requires.
+
 With `C` candidates, `N` goals and pool `P`, the total is about `C * (1 + P) + N * M`, in place of `N * C * (1 + s)`. It saves whenever `M` is far below `C`.
 The table's classes are distinct only on the pool, so a hypothesis merged there may be the one a goal's inputs needed. This loss falls as
 the pool grows and needs the pool to resemble the goals' inputs. A single goal shares with nothing, so this does not help a task such as a lone

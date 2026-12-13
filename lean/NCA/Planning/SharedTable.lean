@@ -59,4 +59,51 @@ theorem equal_steps_fold_equally {S A : Type} (f g : S → A → S) (xs : List A
     rw [agree s a (by simp)]
     exact ih _ (fun t b member => agree t b (by simp [member]))
 
+/-- Narrowing as the kernel runs it: read labelled cases in turn, keep the hypotheses that
+answer a case with exactly its label (an abstention, `none`, agrees with nothing), and stop
+once at most one stays after a case was read. -/
+def narrowCases {H X Y : Type} [DecidableEq Y] (run : H → X → Option Y) :
+    List H → List (X × Y) → Bool → List H
+  | staying, [], _ => staying
+  | staying, (x, y) :: rest, read =>
+    if staying.length ≤ 1 ∧ read = true then staying
+    else narrowCases run (staying.filter (fun h => run h x = some y)) rest true
+
+/-- Theorem 50.10 (narrowing keeps the consistent, in order): the hypotheses left are a
+sublist of the family, so the first left is the earliest of them, and a hypothesis that
+answers every case with its label is never dropped. -/
+theorem narrowing_sublist {H X Y : Type} [DecidableEq Y] (run : H → X → Option Y) :
+    ∀ (staying : List H) (cases : List (X × Y)) (read : Bool),
+      (narrowCases run staying cases read).Sublist staying
+  | staying, [], _ => by simp [narrowCases]
+  | staying, (x, y) :: rest, read => by
+    unfold narrowCases
+    split
+    · exact List.Sublist.refl _
+    · exact (narrowing_sublist run _ rest true).trans List.filter_sublist
+
+theorem narrowing_keeps_consistent {H X Y : Type} [DecidableEq Y] (run : H → X → Option Y) (h : H) :
+    ∀ (staying : List H) (cases : List (X × Y)) (read : Bool), h ∈ staying →
+      (∀ c ∈ cases, run h c.1 = some c.2) → h ∈ narrowCases run staying cases read
+  | staying, [], _, member, _ => by simpa [narrowCases] using member
+  | staying, (x, y) :: rest, read, member, agrees => by
+    unfold narrowCases
+    split
+    · exact member
+    · refine narrowing_keeps_consistent run h _ rest true ?_ (fun c inRest => agrees c (by simp [inRest]))
+      exact List.mem_filter.mpr ⟨member, by simpa using agrees (x, y) (by simp)⟩
+
+/-- Theorem 50.11 (a class's earliest member): in a list of behaviour vectors, the first
+position holding a vector equal to position `i`'s comes no later than `i` and holds the same
+vector, so taking it as the class's member groups exactly the equal vectors. -/
+theorem earliest_alike {V : Type} [DecidableEq V] (vectors : List V) (i : ℕ) (inside : i < vectors.length) :
+    vectors.idxOf vectors[i] ≤ i ∧
+      ∃ found : vectors.idxOf vectors[i] < vectors.length, vectors[vectors.idxOf vectors[i]] = vectors[i] := by
+  have found : vectors.idxOf vectors[i] < vectors.length :=
+    List.idxOf_lt_length_iff.mpr (List.getElem_mem inside)
+  refine ⟨?_, found, List.getElem_idxOf found⟩
+  by_contra later
+  have differs := List.not_of_lt_findIdx (p := (· == vectors[i])) (Nat.lt_of_not_le later)
+  simp at differs
+
 end NCA
