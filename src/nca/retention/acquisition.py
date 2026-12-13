@@ -164,8 +164,9 @@ class CertifiedAcquirer:
         else:
             level = family_audit_alpha(self.confidence, self.known_decisions)
         self.decisions += 1
-        level = family_audit_alpha(level, len(self.stages))
-        if validation_plan(self.tolerance, level, self.validation_cases)[1] < 0:
+        level = level if len(self.stages) == 1 else family_audit_alpha(level, len(self.stages))
+        whole = validation_plan(self.tolerance, level, self.validation_cases)
+        if whole[1] < 0:
             return None
         training: list[tuple[Any, Any]] = []
         prefix = min(self.screen.cases, self.stages[0]) if self.screen is not None else 0
@@ -196,8 +197,9 @@ class CertifiedAcquirer:
             builders = _builders(fitted)
             if not builders:
                 continue
-            share = family_audit_alpha(level, len(builders))
-            cases, allowance = validation_plan(self.tolerance, share, self.validation_cases)
+            share = level if len(builders) == 1 else family_audit_alpha(level, len(builders))
+            cases, allowance = whole if share == level else validation_plan(
+                self.tolerance, share, self.validation_cases)
             if allowance < 0:
                 return None
             for build in builders:

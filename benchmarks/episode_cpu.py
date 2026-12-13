@@ -3,7 +3,9 @@
 A provider named module:factory configures the session once. Its returned
 callable must do all recurring preparation, execution and result handling and
 return the number of steps processed. Each invocation must call each selected
-native entry point the declared number of times (default one). This gate covers CPU-only workloads.
+native entry point the declared number of times (default one). A workload that
+calls several kernels names the others' entries with ``--with``; an unnamed
+kernel's time counts as outside Elisa. This gate covers CPU-only workloads.
 
 A provider may instead return its run and a check apart. The check compares
 the latest batch's results with a reference; that is verification, not part of
@@ -51,15 +53,36 @@ uint64_t episode_calls(unsigned index) { return calls[index]; }
 """
 
 
+def timed_value_call(source: str, call: str, counted: str) -> str | None:
+    """Time an entry whose wrapper returns the native value in one statement."""
+    starts = [at for at in range(len(source)) if source.startswith(call, at)
+              and not source[source.rindex("\n", 0, at) + 1:at].startswith("extern")]
+    if len(starts) != 1:
+        return None
+    start, depth = starts[0], 0
+    for end in range(start + len(call) - 1, len(source)):
+        depth += (source[end] == "(") - (source[end] == ")")
+        if depth == 0:
+            break
+    line = source.rindex("\n", 0, start) + 1
+    invocation = source[start:end + 1]
+    return (source[:line] + f"    uint64_t started = thread_ns();\n    __typeof__({invocation}) native_value = {invocation};"
+            + counted + "\n" + source[line:start] + "native_value" + source[end + 1:])
+
+
 def instrument(source: str, kernel: str, entries: list[str]) -> str:
     for index, entry in enumerate(entries):
+        counted = f"\n    elapsed += thread_ns() - started; ++calls[{index}];"
         marker = f"int32_t native_status = elisa_pymodule_{kernel}_{entry}("
         if source.count(marker) != 1:
-            raise RuntimeError(f"cannot identify one native invocation for {entry}")
+            valued = timed_value_call(source, f"elisa_pymodule_{kernel}_{entry}(", counted)
+            if valued is None:
+                raise RuntimeError(f"cannot identify one native invocation for {entry}")
+            source = valued
+            continue
         start = source.index(marker)
         end = source.index(";", start) + 1
-        source = (source[:start] + "uint64_t started = thread_ns();\n    " + source[start:end]
-                  + f"\n    elapsed += thread_ns() - started; ++calls[{index}];" + source[end:])
+        source = source[:start] + "uint64_t started = thread_ns();\n    " + source[start:end] + counted + source[end:]
     clock = CLOCK.replace("ENTRY_COUNT", str(len(entries)))
     return source.replace("#include <Python.h>", "#include <Python.h>\n" + clock, 1)
 
@@ -104,6 +127,36 @@ def build(directory: Path, kernel: str, entries: list[str], *, source: Path | No
     subprocess.run(["cc", "-O2", "-fPIC", *flags, "-I", sysconfig.get_path("include"),
                     wrapper, obj, runtime, *native.link_flags(source), *libraries, "-ldl", "-lm", "-o", library],
                    check=True, timeout=20)
+    return library
+
+
+class Clocks:
+    """The timed entries of several instrumented kernels, read as one."""
+
+    def __init__(self, libraries: list[tuple[Path, int]]) -> None:
+        self._parts: list[tuple[Any, int]] = []
+        for library, entries in libraries:
+            clock = ctypes.CDLL(str(library))
+            clock.episode_elapsed.restype = clock.episode_calls.restype = ctypes.c_uint64
+            self._parts.extend((clock, index) for index in range(entries))
+        self._clocks = list({id(clock): clock for clock, _ in self._parts}.values())
+
+    def episode_elapsed(self) -> int:
+        return sum(clock.episode_elapsed() for clock in self._clocks)
+
+    def episode_calls(self, index: int) -> int:
+        clock, own = self._parts[index]
+        return int(clock.episode_calls(own))
+
+
+def instrumented(work: Path, kernel: str, entries: list[str]) -> Path:
+    """Build one kernel with timed entries and make the workload load that build."""
+    work.mkdir(exist_ok=True)
+    library = build(work, kernel, entries)
+    native.__path__.insert(0, str(work))
+    extension = native.load(kernel)
+    if extension is None or Path(extension.__file__ or "").resolve() != library.resolve():
+        raise RuntimeError("workload is not using the instrumented module")
     return library
 
 
@@ -162,6 +215,8 @@ def main() -> int:
                                             "ordered_solve", "ordered_pareto", "populate", "write", "write_encoded", "advance_encoded", "read_into", "read_cached_into", "read_working_into",
                                             "forward", "specialize", "map_witness", "map_batch", "map_indexed_batch", "coverage", "coverage_batch", "witnesses", "ordered_witnesses", "stable", "shallow", "prefixes", "depths", "extract", "risk_prices", "route_bounds"),
                         action="append", help="native operation (repeat for multiple operations)")
+    parser.add_argument("--with", dest="others", action="append", default=[], metavar="KERNEL:ENTRY:CALLS",
+                        help="also time this entry of another kernel, called this often per batch (repeat)")
     parser.add_argument("--batches", type=int, default=32)
     parser.add_argument("--calls-per-batch", type=int, action="append",
                         help="one count for all entries or repeat in entry order (default 1)")
@@ -190,19 +245,25 @@ def main() -> int:
         calls = calls * len(entries)
     if len(calls) != len(entries) or min(calls) < 1:
         parser.error("expected a positive call count for each entry")
+    others: dict[str, list[str]] = {}
+    other_calls: dict[str, list[int]] = {}
+    for other in args.others:
+        kernel, name, count = other.split(":")
+        if kernel == args.kernel or name in others.setdefault(kernel, []) or int(count) < 1:
+            parser.error("name each other kernel's entry once, with a positive call count")
+        others[kernel].append(name)
+        other_calls.setdefault(kernel, []).append(int(count))
     if args.batches < 2 or args.samples < 2:
         parser.error("use at least two batches and samples")
     if os.getenv("NCA_NATIVE") == "0":
         parser.error("native execution is disabled")
     os.environ["NCA_NATIVE"] = "required"
     with tempfile.TemporaryDirectory() as work:
-        library = build(Path(work), args.kernel, entries)
-        native.__path__.insert(0, work)
-        extension = native.load(args.kernel)
-        if extension is None or Path(extension.__file__ or "").resolve() != library.resolve():
-            raise RuntimeError("workload is not using the instrumented module")
-        clock = ctypes.CDLL(str(library))
-        clock.episode_elapsed.restype = clock.episode_calls.restype = ctypes.c_uint64
+        timed = [(instrumented(Path(work), args.kernel, entries), len(entries))]
+        for kernel, names in others.items():
+            timed.append((instrumented(Path(work) / kernel, kernel, names), len(names)))
+            entries, calls = entries + names, calls + other_calls[kernel]
+        clock = Clocks(timed)
         module, factory = args.provider.split(":", 1)
         provided = getattr(importlib.import_module(module), factory)()
         run, check = provided if isinstance(provided, tuple) else (provided, None)

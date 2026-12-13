@@ -26,6 +26,9 @@ def family_audit_alpha(total: float, audits: int) -> float:
     if (not math.isfinite(total) or not 0 < total < 1
             or isinstance(audits, bool) or not isinstance(audits, int) or audits < 1):
         raise ValueError("requires 0 < total < 1 and a positive integer audit count")
+    native = getattr(_NATIVE, "audit_share", None)
+    if native is not None and total >= 1e-280 and audits <= 2**53 and type(total) is float:
+        return float(native(total, audits))
     numerator, denominator = total.as_integer_ratio()
     denominator *= audits
     level = numerator / denominator

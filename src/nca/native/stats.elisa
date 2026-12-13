@@ -2,6 +2,7 @@
 # Descending updates preserve the preceding row in place.
 extern nextafter(x: f64, y: f64) -> f64
 extern log(x: f64) -> f64
+extern fma(x: f64, y: f64, z: f64) -> f64
 
 def upper_product(a: f64, b: f64) -> f64:
     return 0.0 if a == 0.0 or b == 0.0
@@ -72,42 +73,40 @@ def upper_success_tail(probabilities: view[f64], complements: view[f64], thresho
             active <- active + 1
             result <- upper_add(result, upper_product(p, pmf[threshold - 1]))
             high: i64 = active if active < threshold else threshold - 1
-            for step in 0..<high:
+            for step in 0..<(high + 1):
                 k: i64 = high - step
-                pmf[k] <- upper_add(upper_product(q, pmf[k]), upper_product(p, pmf[k - 1]))
-            pmf[0] <- upper_product(q, pmf[0])
+                pmf[k] <- upper_add(upper_product(q, pmf[k]), upper_product(p, pmf[k - 1])) if k > 0 else upper_product(q, pmf[0])
     return result
 
 # Upper bound on P(successes >= observed), using a short count range.
 def poisson_binomial_upper(probabilities: view[f64], complements: view[f64], observed: i64) -> f64 can[Memory.Allocate, Abort.Panic]:
-    n: i64 = probabilities.len.i64()
-    return 1.0 if complements.len.i64() != n or observed <= 0
-    return 0.0 if observed > n
+    return 1.0 if complements.len != probabilities.len or observed <= 0
+    return 0.0 if observed > probabilities.len.i64()
     certain, active =
-        for i in 0..<n |certain: i64 = 0, active: i64 = 0| -> (certain, active):
+        for i in 0..<probabilities.len |certain: i64 = 0, active: i64 = 0| -> (certain, active):
             p: f64 = probabilities[i]
             q: f64 = complements[i]
             certain <- certain + 1 if p == 1.0 and q == 0.0 else certain
             active <- active + 1 if not fixed_event(p, q) else active
-    threshold: i64 = observed - certain
-    return 1.0 if threshold <= 0
-    return 0.0 if threshold > active
-    width: i64 = active - threshold
-    return upper_success_tail(probabilities, complements, threshold) if threshold < width
+    return 1.0 if observed <= certain
+    return 0.0 if observed - certain > active
+    return upper_success_tail(probabilities, complements, observed - certain) if observed - certain < active - (observed - certain)
+    upper_failure_head(probabilities, complements, active - (observed - certain))
+
+# The chance of at most `width` failures among the events that are not fixed, tracked directly.
+def upper_failure_head(probabilities: view[f64], complements: view[f64], width: i64) -> f64 can[Memory.Allocate, Abort.Panic]:
+    requires width >= 0 and complements.len == probabilities.len
     pmf: darray[f64] =
-        for i in 0..<n |pmf: darray[f64] = [1.0 if j == 0 else 0.0 for j in 0..<(width + 1)], active: i64 = 0| -> pmf:
+        for i in 0..<probabilities.len |pmf: darray[f64] = [1.0 if j == 0 else 0.0 for j in 0..<(width + 1)], active: i64 = 0| -> pmf:
             p: f64 = probabilities[i]
             q: f64 = complements[i]
             continue if fixed_event(p, q)
             active <- active + 1
             high: i64 = active if active < width else width
-            for step in 0..<high:
+            for step in 0..<(high + 1):
                 k: i64 = high - step
-                pmf[k] <- upper_add(upper_product(p, pmf[k]), upper_product(q, pmf[k - 1]))
-            pmf[0] <- upper_product(p, pmf[0])
-    return
-        for i in 0..<(width + 1) |total: f64 = 0.0| -> total:
-            total <- upper_add(total, pmf[i])
+                pmf[k] <- upper_add(upper_product(p, pmf[k]), upper_product(q, pmf[k - 1])) if k > 0 else upper_product(p, pmf[0])
+    (upper_add(total, chance) for chance in pmf with total: f64 = 0.0)
 
 # A positive number as mantissa × 2^(-256 × steps), its mantissa kept clear of overflow and underflow.
 struct Scaled:
@@ -205,16 +204,22 @@ def clopper_upper(k: i64, n: i64, alpha: f64) -> f64 can[Memory.Allocate, Abort.
             else:
                 high <- mid
 
+# Shift once for all certain events, descending to preserve the source.
+def shifted_by_certain(pmf: mutable darray[f64], certain: i64) -> darray[f64] can[Abort.Panic]:
+    return pmf if certain == 0
+    for j in 0..<pmf.count |pmf| -> pmf:
+        k: i64 = pmf.count.i64() - 1 - j.i64()
+        pmf[k] <- 0.0 if k < certain else pmf[k - certain]
+
 def poisson_binomial_pmf(probabilities: view[f64], complements: view[f64]) -> darray[f64] can[Memory.Allocate, Abort.Panic]:
-    n: i64 = probabilities.len.i64()
-    return [] if complements.len.i64() != n
-    bounded: bool =
-        for i in 0..<n |valid: bool = true| -> valid:
-            p: f64 = probabilities[i]
-            q: f64 = complements[i]
-            valid <- valid and p >= 0.0 and p <= 1.0 and q >= 0.0 and q <= 1.0
+    return [] if complements.len != probabilities.len
     pmf, certain =
-        for i in 0..<n |pmf: darray[f64] = [1.0 if j == 0 else 0.0 for j in 0..<(n + 1)], active: i64 = 0, certain: i64 = 0| -> (pmf, certain):
+        bounded: bool =
+            for i in 0..<probabilities.len |valid: bool = true| -> valid:
+                p: f64 = probabilities[i]
+                q: f64 = complements[i]
+                valid <- valid and p >= 0.0 and p <= 1.0 and q >= 0.0 and q <= 1.0
+        for i in 0..<probabilities.len |pmf: mutable darray[f64] = [1.0 if j == 0 else 0.0 for j in 0..<(probabilities.len + 1)], active: i64 = 0, certain: i64 = 0| -> (pmf, certain):
             p: f64 = probabilities[i]
             q: f64 = complements[i]
             continue if bounded and p == 0.0 and q == 1.0
@@ -222,16 +227,10 @@ def poisson_binomial_pmf(probabilities: view[f64], complements: view[f64]) -> da
                 certain <- certain + 1
                 continue
             active <- active + 1
-            for j in 0..<active:
+            for j in 0..<(active + 1):
                 k: i64 = active - j
-                pmf[k] <- pmf[k] * q + pmf[k - 1] * p
-            pmf[0] <- pmf[0] * q
-    # Shift once for all certain events, descending to preserve the source.
-    return pmf if certain == 0
-    for j in 0..<(n + 1):
-        k: i64 = n - j
-        pmf[k] <- 0.0 if k < certain else pmf[k - certain]
-    return pmf
+                pmf[k] <- pmf[k] * q + pmf[k - 1] * p if k > 0 else pmf[0] * q
+    shifted_by_certain(pmf, certain)
 
 # Uncapped upward addition for nonnegative risk-account contributions.
 # FastTwoSum detects only downward rounding; exact sums retain their value.
@@ -244,9 +243,7 @@ def nonnegative_add_upper(a: f64, b: f64) -> f64:
     larger: f64 = a if a >= b else b
     smaller: f64 = b if a >= b else a
     total: f64 = larger + smaller
-    return total if total == infinity
-    residual: f64 = smaller - (total - larger)
-    return nextafter(total, infinity) if residual > 0.0 else total
+    nextafter(total, infinity) if total != infinity and smaller - (total - larger) > 0.0 else total
 
 def negative_log_upper(level: f64) -> f64:
     return log(-1.0) if level != level or level <= 0.0 or level >= 1.0
@@ -254,7 +251,16 @@ def negative_log_upper(level: f64) -> f64:
     # Outward rounding assumes libm's error is within the adjacent value.
     return nextafter(-log(level), -log(0.0))
 
+# The largest binary64 no greater than total / audits, for a count that binary64 holds exactly
+# and a total far enough from underflow that the fused remainder keeps its sign.
+def audit_share(total: f64, audits: i64) -> f64:
+    requires audits >= 1 and audits <= 9007199254740992
+    requires total >= 1.0e-280 and total < 1.0
+    level: f64 = total / audits.f64()
+    nextafter(level, 0.0) if fma(level, audits.f64(), -total) > 0.0 else level
+
 export pymodule stats:
+    fn audit_share
     fn negative_log_upper
     fn nonnegative_add_upper
     fn poisson_binomial_pmf

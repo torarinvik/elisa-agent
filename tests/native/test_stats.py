@@ -533,3 +533,20 @@ def test_native_cutoff_is_the_bisection_of_the_bound(monkeypatch: pytest.MonkeyP
         assert abs(found - reference) <= 1
         certified += found >= 0
     assert 20 < certified < 120
+
+
+def test_native_family_share_is_the_exact_rounded_down_quotient() -> None:
+    import math
+    import random
+    from fractions import Fraction
+    from nca import stats
+
+    share = getattr(stats._NATIVE, "audit_share", None)
+    if share is None:
+        pytest.skip("the statistics kernel is not built")
+    draw = random.Random(7)
+    pairs = [(draw.random() * 10.0 ** -draw.randrange(0, 270) or 0.5, draw.randrange(1, 2**53)) for _ in range(4000)]
+    pairs += [(total, count) for total in (1e-280, 0.1, math.nextafter(1.0, 0.0)) for count in (1, 3, 2**53)]
+    for total, count in pairs:
+        level = share(total, count)
+        assert Fraction(level) * count <= Fraction(total) < Fraction(math.nextafter(level, 1.0)) * count

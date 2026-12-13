@@ -12,7 +12,7 @@ compare the counts with those the cases were made to give. The test expert
 and judge answer a case in about 10 ns together, so 4,096 cases are 44 µs of
 work a crossing; ``sustained_certifying`` and ``sustained_evaluating`` hand
 over four times as many. ``acquiring`` (entry ``loss_test``) is a whole
-acquisition decision a run: a ``CertifiedAcquirer`` draws four training
+acquisition decision a run: one ``CertifiedAcquirer`` draws four training
 cases, fits, plans a fixed-size test of 16,384 cases and tests its candidate
 natively on a packed stream.
 """
@@ -107,17 +107,8 @@ class _Candidate:
 
 
 class _Native:
-    _shared: _Native | None = None
-
     def __init__(self, stream: FreshCases) -> None:
         self._examiner, self._stream = _examiner(), stream
-
-    @classmethod
-    def shared(cls, stream: FreshCases) -> _Native:
-        """One examiner for every decision on a stream, as a host keeps its candidates' libraries."""
-        if cls._shared is None or cls._shared._stream is not stream:
-            cls._shared = cls(stream)
-        return cls._shared
 
     def examiner(self, module: Module, contract: Contract) -> Examiner | None:
         return self._examiner
@@ -134,15 +125,17 @@ def acquiring() -> Checked:
     candidate = _Candidate(contract)
     latest: list[Module | None] = [None]
     labels = [0]
+    acquire = CertifiedAcquirer(lambda contract, keys, values: candidate,
+                                lambda contract, count: stream.take(count) or None, train=train,
+                                tolerance=0.01, confidence=0.05, validation_cases=tested,
+                                native=_Native(stream))
 
     def run() -> int:
+        # Each decision gets the stream afresh; its share of the confidence shrinks with its index.
         stream.position = 0
-        acquire = CertifiedAcquirer(lambda contract, keys, values: candidate,
-                                    lambda contract, count: stream.take(count) or None, train=train,
-                                    tolerance=0.01, confidence=0.05, validation_cases=tested,
-                                    known_decisions=1, native=_Native.shared(stream))
+        before = acquire.labels
         latest[0] = acquire(contract)
-        labels[0] = acquire.labels
+        labels[0] = acquire.labels - before
         return tested
 
     def check() -> None:
