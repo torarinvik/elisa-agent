@@ -538,9 +538,11 @@ test against the Python `consolidate`, whose routes are plans of Python
 modules. `learning.consolidation:consolidating` records, fits and installs
 over 16,384 retained cases a run:
 `python benchmarks/episode_cpu.py learning.consolidation:consolidating --entry record_answers --entry replay`
-reports 1.46–1.57% outside Elisa at 0.30–0.34 ms a consolidation (five
+reports 1.13–1.30% outside Elisa at 0.28–0.32 ms a consolidation (five
 samples of 256), with test experts that answer in about 10 ns. That is above
-the limit: two crossings and the fitter's call cost about 4.6 µs.
+the limit: each crossing costs about 0.6 µs outside Elisa and the fitter's
+call and the results about 2 µs more. A fitter that is itself native, called
+from Elisa between recording and gating, is what would remove them.
 
 `retention.native.NativeSampledGate` decides proposals over the same cases by
 sampled admission (§43.7) in Elisa (`sample`,

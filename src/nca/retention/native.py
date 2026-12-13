@@ -20,6 +20,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from itertools import accumulate, chain
 from pathlib import Path
+from typing import NamedTuple
 
 from nca import native
 from nca.evidence import Issuers
@@ -35,8 +36,7 @@ _REPLAY_COLUMNS, _TALLY_COLUMNS = 3, 4
 _VERDICT_COLUMNS = 4
 
 
-@dataclass(frozen=True)
-class ReplayVerdict:
+class ReplayVerdict(NamedTuple):
     """Whether a proposal was accepted, how many retained cases were replayed, and the expert and judge calls."""
 
     accepted: bool
@@ -44,8 +44,7 @@ class ReplayVerdict:
     calls: int
 
 
-@dataclass(frozen=True)
-class Recorded:
+class Recorded(NamedTuple):
     """What routes' current versions answered on chosen retained cases: the cases, and their answers packed in
     order, ``ends[position]`` the end of the answer to ``cases[position]``. An unanswered case has no bytes, and
     ``answers`` keeps unused room behind the last answer."""
@@ -55,16 +54,12 @@ class Recorded:
     ends: array[int]
     answered: int
 
-    def __len__(self) -> int:
-        return len(self.cases)
-
     def answer(self, position: int) -> bytes:
         """The answer to the case at a position, empty if it had none."""
         return bytes(self.answers[self.ends[position - 1] if position else 0:self.ends[position]])
 
 
-@dataclass(frozen=True)
-class NativeConsolidation:
+class NativeConsolidation(NamedTuple):
     """A consolidation's verdict, the candidate's library, the examples its fitter was given and the libraries
     left without a route to serve."""
 
@@ -97,6 +92,8 @@ class NativeReplay:
         self.capacity, self.max_cases, self.confidence = capacity, max_cases, confidence
         self._paths, self._library_ends = bytearray(), array("q")
         self._recorded: Recorded | None = None
+        self._row, self._verdict = array("q"), array("q", bytes(8 * _REPLAY_COLUMNS))
+        self._replaying: dict[tuple[int, bool], dict[str, int | float | bool]] = {}
         self._libraries: dict[bytes, int] = {}
         self._routes, self._tallies = array("q"), array("q")
         self._owners, self._input_ends, self._label_ends = array("q"), array("q"), array("q")
@@ -172,11 +169,22 @@ class NativeReplay:
 
     def gate(self, candidates: Mapping[int, int], *, max_losses: int = 0, install: bool = False) -> ReplayVerdict:
         """Replay a proposal giving routes candidate versions, by library index; installed if accepted and asked."""
-        row = self.encode([candidates])
-        verdict = array("q", bytes(8 * _REPLAY_COLUMNS))
-        tallies = array("q", bytes(8 * _TALLY_COLUMNS * len(row)))
-        self.replay_encoded(row, verdict, tallies, max_losses=max_losses, install=install)
-        self._tallies = tallies
+        width = len(self)
+        if len(self._row) != width:
+            self._row = array("q", [-1]) * width
+        if len(self._tallies) != _TALLY_COLUMNS * width:
+            self._tallies = array("q", bytes(8 * _TALLY_COLUMNS * width))
+        row, verdict = self._row, self._verdict
+        try:
+            for route, version in candidates.items():
+                if type(route) is not int or not 0 <= route < width or not self._is_library(version):
+                    raise IndexError("a candidate names no route or no library")
+                row[route] = version
+            self.replay_encoded(row, verdict, self._tallies, max_losses=max_losses, install=install)
+        finally:
+            for route in candidates:
+                if type(route) is int and 0 <= route < width:
+                    row[route] = -1
         return ReplayVerdict(verdict[0] == 1, verdict[1], verdict[2])
 
     def replay_encoded(self, candidates: array[int], verdicts: array[int], tallies: array[int], *,
@@ -190,12 +198,14 @@ class NativeReplay:
         current versions before the next proposal is replayed. A proposal changes what is known, and what is
         installed, only if its whole replay succeeds; a failure leaves the proposals before it in place.
         """
-        if type(max_losses) is not int or max_losses < 0:
-            raise ValueError("replay budgets must be nonnegative integers")
+        replaying = self._replaying.get((max_losses, install))
+        if replaying is None:
+            if type(max_losses) is not int or max_losses < 0:
+                raise ValueError("replay budgets must be nonnegative integers")
+            replaying = self._replaying[max_losses, install] = dict(
+                capacity=self.capacity, confidence=self.confidence, max_losses=max_losses, install=bool(install))
         batch = self._replay(self._paths, self._library_ends, self._routes, candidates, self._owners, self._retained,
-                             dict(capacity=self.capacity, confidence=self.confidence, max_losses=max_losses,
-                                  install=install),
-                             self._known, self._outcomes, tallies, verdicts)
+                             replaying, self._known, self._outcomes, tallies, verdicts)
         return batch["cases"]
 
     def record(self, cases: Sequence[int], *, room: int | None = None, route: int | None = None,
@@ -261,7 +271,7 @@ class NativeReplay:
                 self.install(route, candidate)
         # A library still serves if any route names it as its version or its judge.
         retired = (replaced,) if verdict.accepted and replaced not in self._routes else ()
-        return NativeConsolidation(verdict, candidate, len(recorded), retired)
+        return NativeConsolidation(verdict, candidate, len(chosen), retired)
 
     def tally(self, route: int) -> tuple[int, int, int, int]:
         """A route's losses and wins against its retained baseline, then against its current version, in the last

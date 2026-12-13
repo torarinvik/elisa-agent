@@ -35,10 +35,10 @@ def test_recorded_answers_are_the_current_versions(libraries: dict[str, Path], s
     recorded = replay.record(cases)
     expected = [twin(KINDS[index.index(replay.current(replay.owner(case)))], input_of(replay, case), replay.confidence)
                 for case in cases]
-    assert [recorded.answer(position) for position in range(len(recorded))] == expected
+    assert [recorded.answer(position) for position in range(len(recorded.cases))] == expected
     assert bytes(recorded.answers[:len(b"".join(expected))]) == b"".join(expected)
     again = replay.record(cases, into=recorded)
-    assert again.answers is recorded.answers and [again.answer(position) for position in range(len(again))] == expected
+    assert again.answers is recorded.answers and [again.answer(position) for position in range(len(again.cases))] == expected
     assert recorded.answered == sum(1 for answer in expected if answer)
     # Recording judges nothing and learns nothing of the versions.
     assert bytes(replay._known) == known
