@@ -11,6 +11,15 @@
 # case alike whenever asked: what is known of the current versions is kept between
 # calls, and an accepted proposal may be installed, its candidates' answers
 # becoming what is known.
+
+# Retained cases: packed inputs and labels, and whether the trusted baseline was right on each.
+struct RetainedCases:
+    inputs: view[u8]
+    input_ends: view[i64]
+    labels: view[u8]
+    label_ends: view[i64]
+    baseline: view[u8]
+
 struct Replaying:
     # The most bytes of one answer.
     capacity: i64
@@ -26,12 +35,23 @@ struct Verdict:
     cases: i64
     calls: i64
 
+# The proposals of one call, replayed in order.
+struct ReplayBatch:
+    proposals: i64
+    accepted: i64
+    # The cases replayed and the expert and judge calls made, over all of them.
+    cases: i64
+    calls: i64
+
 extend Native:
     private:
         # A route's current version and its judge, or -1 for equal bytes.
         const ReplayColumns: usize = 2
         # Losses and wins against the retained baseline, then against the current version.
         const TallyColumns: usize = 4
+
+        # A replayed proposal's acceptance, cases and calls.
+        const ReplayVerdictColumns: usize = 3
 
         # What is known of a current version on a retained case.
         const UnknownCase: u8 = 0
@@ -55,6 +75,12 @@ extend Native:
             current: Judged
             available: bool
 
+        # One proposal replayed with the libraries opened so far.
+        struct Replayed:
+            libraries: Libraries
+            verdict: Verdict
+            failure: Failure
+
         def library_names(paths: view[u8], ends: view[i64]) -> darray[cstr] error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             for limit in ends |first: mutable i64 = 0, names: mutable darray[cstr] = []| -> names:
                 raise EpisodeError.InvalidContract if limit <= first or limit.usize() > paths.len or paths[limit - 1] != 0 or paths[first] == 0
@@ -64,43 +90,30 @@ extend Native:
         def is_library(index: i64, count: usize) -> bool:
             index >= 0 and index.usize() < count
 
-        def check_replay(libraries: usize, routes: view[i64], candidates: view[i64], owners: view[i64], inputs: view[u8], input_ends: view[i64], labels: view[u8], label_ends: view[i64], baseline: view[u8], replaying: Replaying, known: view[u8], outcomes: usize, tallies: usize) -> void error[EpisodeError] can[Abort.Panic]:
+        def check_replay(libraries: usize, routes: view[i64], candidates: view[i64], owners: view[i64], retained: RetainedCases, replaying: Replaying, known: view[u8], outcomes: usize, tallies: usize, verdicts: usize) -> void error[EpisodeError] can[Abort.Panic]:
             raise EpisodeError.InvalidContract if replaying.capacity <= 0 or replaying.max_losses < 0 or not (replaying.confidence >= 0.0 and replaying.confidence <= 1.0)
-            raise EpisodeError.InvalidContract if routes.len % ReplayColumns != 0 or candidates.len != routes.len / ReplayColumns or tallies != candidates.len * TallyColumns
-            for route in 0..<candidates.len:
-                raise EpisodeError.InvalidContract if not is_library(routes[ReplayColumns * route], libraries)
-                raise EpisodeError.InvalidContract if routes[ReplayColumns * route + 1] != -1 and not is_library(routes[ReplayColumns * route + 1], libraries)
-                raise EpisodeError.InvalidContract if candidates[route] != -1 and not is_library(candidates[route], libraries)
-            try check_packed(inputs, input_ends)
-            try check_packed(labels, label_ends)
-            raise EpisodeError.InvalidObservation if label_ends.len != input_ends.len or owners.len != input_ends.len or baseline.len != input_ends.len or known.len != input_ends.len or outcomes != input_ends.len
-            for owner in owners:
-                raise EpisodeError.InvalidObservation if owner < 0 or owner.usize() >= candidates.len
-            for bit in baseline:
-                raise EpisodeError.InvalidObservation if bit > 1
-            for state in known:
-                raise EpisodeError.InvalidObservation if state > RightCase
+            # Each route names its current version's library and a judge's or -1, and each proposal a row.
+            width: usize = routes.len / ReplayColumns
+            raise EpisodeError.InvalidContract if routes.len % ReplayColumns != 0 or width == 0 or candidates.len % width != 0 or tallies != candidates.len * TallyColumns or verdicts != ReplayVerdictColumns * (candidates.len / width)
+            raise EpisodeError.InvalidContract if any route in 0..<width where not is_library(routes[ReplayColumns * route], libraries) or (routes[ReplayColumns * route + 1] != -1 and not is_library(routes[ReplayColumns * route + 1], libraries))
+            raise EpisodeError.InvalidContract if any candidate in candidates where candidate != -1 and not is_library(candidate, libraries)
+            try check_packed(retained.inputs, retained.input_ends)
+            try check_packed(retained.labels, retained.label_ends)
+            raise EpisodeError.InvalidObservation if retained.label_ends.len != retained.input_ends.len or owners.len != retained.input_ends.len or retained.baseline.len != retained.input_ends.len or known.len != retained.input_ends.len or outcomes != retained.input_ends.len
+            raise EpisodeError.InvalidObservation if (any bit in retained.baseline where bit > 1) or (any state in known where state > RightCase)
+            raise EpisodeError.InvalidObservation if any owner in owners where owner < 0 or owner.usize() >= width
 
         # The libraries with the expert of `index` opened, if it was not already.
         def with_step(libraries: mutable Libraries, index: i64) -> Libraries can[Memory.Allocate, Abort.Panic]:
             if libraries.steps[index] == null:
-                libraries.steps[index] <- load(libraries.names[index])
+                libraries.steps[index] <- load(libraries.names[index]) can Global{Read,Write}
             libraries
 
         # The libraries with the judge of `index` opened, if there is one and it was not already.
         def with_judge(libraries: mutable Libraries, index: i64) -> Libraries can[Memory.Allocate, Abort.Panic]:
             if index >= 0 and libraries.judges[index] == null:
-                libraries.judges[index] <- load(libraries.names[index], "nca_judge_v1")
+                libraries.judges[index] <- load(libraries.names[index], "nca_judge_v1") can Global{Read,Write}
             libraries
-
-        def closed_all(loaded: darray[Loaded?]&) -> bool can[Abort.Panic]:
-            for entry in loaded |closed: mutable bool = true| -> closed:
-                if entry is library:
-                    closed <- false if close_library(library.handle) != 0
-
-        def released(libraries: Libraries&) -> bool can[Abort.Panic]:
-            steps_closed: bool = closed_all(libraries.steps)
-            closed_all(libraries.judges) and steps_closed
 
         def judge_at(libraries: Libraries&, index: i64) -> Loaded? can[Abort.Panic]:
             return null if index < 0
@@ -167,46 +180,74 @@ extend Native:
                 within <- within and (candidates[route] < 0 or (counted[TallyColumns * route] <= max_losses and counted[TallyColumns * route + 2] <= max_losses))
 
         # Publish the tallies of a replay that succeeded and what became known of the current versions,
-        # the candidates' answers where an accepted proposal is installed, and give its verdict.
-        def published(verdict: Verdict, install: bool, learned: darray[u8]&, counted: darray[i64]&, candidates: view[i64], owners: view[i64], outcomes: view[u8], known: mutable view[u8], tallies: mutable view[i64]) -> Verdict can[Abort.Panic]:
+        # the candidates' answers where an accepted proposal is installed, its candidates then becoming
+        # the current versions, and give its verdict.
+        def published(verdict: Verdict, install: bool, learned: darray[u8]&, counted: darray[i64]&, candidates: view[i64], owners: view[i64], outcomes: view[u8], routes: mutable view[i64], known: mutable view[u8], tallies: mutable view[i64]) -> Verdict can[Abort.Panic]:
             for index in 0..<tallies.len |tallies|:
                 tallies[index] <- counted[index]
             for case in 0..<known.len |known|:
                 known[case] <- (RightCase if outcomes[case] == 1 else WrongCase) if verdict.accepted and install and candidates[owners[case]] >= 0 else learned[case]
+            for route in 0..<candidates.len |routes|:
+                routes[ReplayColumns * route] <- candidates[route] if verdict.accepted and install and candidates[route] >= 0 else routes[ReplayColumns * route]
             verdict
 
-    public:
-        # Replay the retained cases of the routes with candidates, writing each such case's
-        # candidate outcome and each route's tallies. What is known of the current versions is
-        # updated only when the whole replay succeeds.
-        def replay(paths: view[u8], library_ends: view[i64], routes: view[i64], candidates: view[i64], owners: view[i64], inputs: view[u8], input_ends: view[i64], labels: view[u8], label_ends: view[i64], baseline: view[u8], replaying: Replaying, known: mutable view[u8], outcomes: mutable view[u8], tallies: mutable view[i64]) -> Verdict error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-            names: darray[cstr] = try library_names(paths, library_ends)
-            try check_replay(names.count, routes, candidates, owners, inputs, input_ends, labels, label_ends, baseline, replaying, known, outcomes.len, tallies.len)
+        # One proposal: every retained case of a changed route answered by its candidate and current
+        # version. What it learns and installs is published only if all of it succeeds.
+        def replayed(libraries: mutable Libraries, routes: mutable view[i64], candidates: view[i64], owners: view[i64], retained: RetainedCases, replaying: Replaying, answer: mutable view[u8], known: mutable view[u8], outcomes: mutable view[u8], tallies: mutable view[i64]) -> Replayed can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             learned: mutable darray[u8] = [state for state in known]
             counted: mutable darray[i64] = [0 for _ in tallies]
-            verdict: Verdict = |learned, outcomes, counted|
-                libraries: mutable Libraries = Libraries{names: names, steps: [null for _ in library_ends], judges: [null for _ in library_ends]}
-                cases, calls, failure =
-                    answer: mutable darray[u8] = [0 for _ in 0..<replaying.capacity]
-                    for case in 0..<owners.len |libraries, learned, outcomes, counted, answer, cases: mutable i64 = 0, calls: mutable i64 = 0, failure: mutable Failure = Failure.None| -> (cases, calls, failure):
-                        route: usize = owners[case].usize()
-                        continue if candidates[route] < 0
+            cases, calls, failure =
+                for case in 0..<owners.len |libraries, learned, outcomes, counted, answer, cases: mutable i64 = 0, calls: mutable i64 = 0, failure: mutable Failure = Failure.None| -> (cases, calls, failure):
+                    route: usize = owners[case].usize()
+                    continue if candidates[route] < 0
+                    can Global{Read,Write}:
                         libraries <- with_judge(with_step(with_step(libraries, routes[ReplayColumns * route]), candidates[route]), routes[ReplayColumns * route + 1])
-                        replayed: CaseReplay =
-                            input_start: usize = input_ends[case - 1].usize() if case > 0 else 0
-                            label_start: usize = label_ends[case - 1].usize() if case > 0 else 0
-                            replay_case(libraries, routes[ReplayColumns * route:ReplayColumns * (route + 1)], candidates[route], learned[case], inputs[input_start:input_ends[case].usize()], labels[label_start:label_ends[case].usize()], answer[0:answer.count], replaying.confidence)
-                        if not replayed.available or replayed.candidate.verdict < 0 or replayed.current.verdict < 0:
-                            failure <- Failure.Unavailable if not replayed.available else Failure.InvalidResponse
-                            break
-                        outcomes[case] <- replayed.candidate.verdict.u8()
-                        learned[case] <- RightCase if replayed.current.verdict == 1 else WrongCase
-                        cases, calls, counted <- (cases + 1, calls + replayed.candidate.calls + replayed.current.calls, tallied(counted, route, baseline[case] == 1, replayed.current.verdict == 1, replayed.candidate.verdict == 1))
-                closed: bool = released(libraries)
-                raise EpisodeError.Unavailable if failure == Failure.Unavailable
-                raise EpisodeError.InvalidResponse if failure == Failure.InvalidResponse
-                if closed:
-                    Verdict{accepted: within(counted, candidates, replaying.max_losses), cases: cases, calls: calls}
-                else:
-                    raise EpisodeError.ReleaseFailed
-            published(verdict, replaying.install, learned, counted, candidates, owners, outcomes, known, tallies)
+                    replayed: CaseReplay =
+                        input_start: usize = retained.input_ends[case - 1].usize() if case > 0 else 0
+                        label_start: usize = retained.label_ends[case - 1].usize() if case > 0 else 0
+                        replay_case(libraries, routes[ReplayColumns * route:ReplayColumns * (route + 1)], candidates[route], learned[case], retained.inputs[input_start:retained.input_ends[case].usize()], retained.labels[label_start:retained.label_ends[case].usize()], answer, replaying.confidence)
+                    if not replayed.available or replayed.candidate.verdict < 0 or replayed.current.verdict < 0:
+                        failure <- Failure.Unavailable if not replayed.available else Failure.InvalidResponse
+                        break
+                    outcomes[case] <- replayed.candidate.verdict.u8()
+                    learned[case] <- RightCase if replayed.current.verdict == 1 else WrongCase
+                    cases, calls, counted <- (cases + 1, calls + replayed.candidate.calls + replayed.current.calls, tallied(counted, route, retained.baseline[case] == 1, replayed.current.verdict == 1, replayed.candidate.verdict == 1))
+            if failure == Failure.None:
+                Replayed{libraries: libraries, verdict: published(Verdict{accepted: within(counted, candidates, replaying.max_losses), cases: cases, calls: calls}, replaying.install, learned, counted, candidates, owners, outcomes, routes, known, tallies), failure: failure}
+            else:
+                Replayed{libraries: libraries, verdict: Verdict{accepted: false, cases: cases, calls: calls}, failure: failure}
+
+        def replay_tallied(batch: ReplayBatch, verdict: Verdict) -> ReplayBatch:
+            ReplayBatch{proposals: batch.proposals + 1, accepted: batch.accepted + (1 if verdict.accepted else 0), cases: batch.cases + verdict.cases, calls: batch.calls + verdict.calls}
+
+        def replay_recorded(verdicts: mutable view[i64], proposal: usize, verdict: Verdict) -> void can[Abort.Panic]:
+            row: i64[3] = [1 if verdict.accepted else 0, verdict.cases, verdict.calls]
+            for column in 0..<ReplayVerdictColumns |verdicts|:
+                verdicts[ReplayVerdictColumns * proposal + column] <- row[column]
+
+    public:
+        # Replay proposals in order, the libraries opened once for all of them. `candidates` holds a
+        # row for each proposal, each route's candidate library or -1. Each proposal writes a row of
+        # `verdicts` (1 if accepted, its cases, its calls), a row of `tallies` (each route's losses and
+        # wins against its baseline, then against its current version) and each replayed case's
+        # candidate outcome. What is known of the current versions, and the current versions where an
+        # accepted proposal is installed, change only when that proposal's whole replay succeeds; a
+        # failure leaves the proposals before it in place.
+        def replay(paths: view[u8], library_ends: view[i64], routes: mutable view[i64], candidates: view[i64], owners: view[i64], retained: RetainedCases, replaying: Replaying, known: mutable view[u8], outcomes: mutable view[u8], tallies: mutable view[i64], verdicts: mutable view[i64]) -> ReplayBatch error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            names: darray[cstr] = try library_names(paths, library_ends)
+            try check_replay(names.count, routes, candidates, owners, retained, replaying, known, outcomes.len, tallies.len, verdicts.len)
+            batch, failure, libraries =
+                width: usize = routes.len / ReplayColumns
+                answer: mutable darray[u8] = [0 for _ in 0..<replaying.capacity]
+                for proposal in 0..<candidates.len / width |routes, known, outcomes, tallies, verdicts, answer, libraries: mutable Libraries = Libraries{names: names, steps: [null for _ in library_ends], judges: [null for _ in library_ends]}, batch: mutable ReplayBatch = ReplayBatch{proposals: 0, accepted: 0, cases: 0, calls: 0}, failure: mutable Failure = Failure.None| -> (batch, failure, libraries):
+                    break if failure != Failure.None
+                    step: Replayed = replayed(libraries, routes, candidates[width * proposal:width * (proposal + 1)], owners, retained, replaying, answer[0:answer.count], known, outcomes, tallies[TallyColumns * width * proposal:TallyColumns * width * (proposal + 1)]) can Global{Read,Write}
+                    replay_recorded(verdicts, proposal, step.verdict)
+                    libraries, batch, failure <- (step.libraries, replay_tallied(batch, step.verdict), step.failure)
+            closed: bool = settled() can Global{Read,Write}
+            raise EpisodeError.Unavailable if failure == Failure.Unavailable
+            raise EpisodeError.InvalidResponse if failure == Failure.InvalidResponse
+            if closed:
+                batch
+            else:
+                raise EpisodeError.ReleaseFailed

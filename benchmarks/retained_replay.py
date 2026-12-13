@@ -4,8 +4,8 @@ Each synthetic task has one opaque key/value fact. A supplied dictionary update
 is the learner fixture; this measures the retained gate, not learned abstraction
 or generalization. Run: python benchmarks/retained_replay.py.
 
-``native`` is a workload for ``episode_cpu.py``: proposals replayed in Elisa
-through native route versions (``NativeReplay``).
+``native`` is a workload for ``episode_cpu.py``: batches of proposals replayed
+in Elisa through native route versions (``NativeReplay``), one crossing each.
 """
 
 from __future__ import annotations
@@ -17,7 +17,9 @@ import os
 import random
 import statistics
 import tempfile
+from array import array
 from collections.abc import Callable
+from itertools import chain
 from pathlib import Path
 from time import perf_counter
 
@@ -125,9 +127,9 @@ def measure(tasks: int, seed: int) -> dict[str, float | int]:
 
 
 def native() -> Callable[[], int]:
-    """Replay proposals that each change four of sixteen native routes, 64 retained cases a route, with the
-    current versions' answers already known; half the routes are judged by a native judge."""
-    routes, per_route, changed = 16, 64, 4
+    """Replay 64 proposals a crossing, each changing four of sixteen native routes, 64 retained cases a route, with
+    the current versions' answers already known; half the routes are judged by a native judge."""
+    routes, per_route, changed, batch = 16, 64, 4, 64
     generator = random.Random(0)
     replay = NativeReplay(capacity=4, max_cases=routes * per_route)
     versions = [replay.library(Path(os.environ[name])) for name in ("NCA_BENCH_EXPERT", "NCA_BENCH_HESITANT")]
@@ -140,24 +142,26 @@ def native() -> Callable[[], int]:
             replay.retain(route, input, label, passed=generator.random() < 0.5)
     proposals = [{route: versions[1 - route % 2] for route in range(first, first + changed)}
                  for first in range(0, routes, changed)]
-    # The first replay of each proposal learns the current versions' answers.
+    # The first replay of each proposal learns the current versions' answers; the batch must agree with the second.
     for proposal in proposals:
         replay.gate(proposal, max_losses=per_route)
-    expected = [(replay.gate(proposal, max_losses=per_route), [replay.tally(route) for route in proposal])
-                for proposal in proposals]
+    expected = [(replay.gate(proposal, max_losses=per_route), array("q", (
+        count for route in range(routes) for count in replay.tally(route)))) for proposal in proposals]
     if not any(verdict.accepted for verdict, _ in expected) or any(verdict.cases != changed * per_route
                                                                    for verdict, _ in expected):
         raise RuntimeError("the replay workload should replay every case of the changed routes")
-    batch = 0
+    rows = replay.encode([proposals[index % len(proposals)] for index in range(batch)])
+    expected_verdicts = array("q", (value for index in range(batch) for value in (
+        expected[index % len(proposals)][0].accepted, expected[index % len(proposals)][0].cases,
+        expected[index % len(proposals)][0].calls)))
+    expected_tallies = array("q", chain.from_iterable(expected[index % len(proposals)][1] for index in range(batch)))
+    verdicts, tallies = array("q", bytes(8 * len(expected_verdicts))), array("q", bytes(8 * len(expected_tallies)))
 
     def run() -> int:
-        nonlocal batch
-        proposal = proposals[batch % len(proposals)]
-        verdict = replay.gate(proposal, max_losses=per_route)
-        if (verdict, [replay.tally(route) for route in proposal]) != expected[batch % len(proposals)]:
+        cases = replay.replay_encoded(rows, verdicts, tallies, max_losses=per_route)
+        if verdicts != expected_verdicts or tallies != expected_tallies:
             raise RuntimeError("unexpected result from native replay")
-        batch += 1
-        return verdict.cases
+        return cases
 
     return run
 

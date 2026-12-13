@@ -14,10 +14,11 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import random
 import statistics
 import tempfile
-import os
+from array import array
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -199,13 +200,14 @@ def validity(streams: int, decisions: int, loss: float, seed: int) -> dict[str, 
 
 
 def native() -> Callable[[], int]:
-    """Sampled admission in Elisa on sixteen native routes, half judged by a native judge. Each decision changes two
-    routes, to the versions their retained baselines record, which lose nothing, or to the other versions, which
-    lose cases, in turn. The pools hold enough cases for 2048 decisions."""
-    routes, decisions, tolerance = 16, 2048, 0.25
+    """Sampled admission in Elisa on sixteen native routes, half judged by a native judge: 1024 decisions a crossing,
+    each changing two routes, to the versions their retained baselines record, which lose nothing, or to the others,
+    which lose cases, eight decisions at a time. Each batch is a trial from the same state, so it repeats the same
+    draws and answers without using up the pools."""
+    routes, decisions, tolerance = 16, 1024, 0.25
     pairs = routes // 2
-    counts = [required_cases(tolerance, family_audit_alpha(decision_level(CONFIDENCE, index), 2))
-              for index in range(decisions)]
+    counts = array("q", (required_cases(tolerance, family_audit_alpha(decision_level(CONFIDENCE, index), 2))
+                         for index in range(decisions)))
     per_route = max(sum(counts[pair::pairs]) for pair in range(pairs))
     generator = random.Random(0)
     replay = NativeReplay(capacity=4, max_cases=routes * per_route)
@@ -223,16 +225,16 @@ def native() -> Callable[[], int]:
         gate.add(route, cases)
     proposals = [({route: versions[route % 2] for route in (2 * pair, 2 * pair + 1)},
                   {route: versions[1 - route % 2] for route in (2 * pair, 2 * pair + 1)}) for pair in range(pairs)]
-    batch = 0
+    rows = gate.encode([proposals[index % pairs][index // pairs % 2] for index in range(decisions)])
+    indices = array("q", range(decisions))
+    accepted = array("q", (1 - index // pairs % 2 for index in range(decisions)))
+    verdicts, losses = array("q", bytes(32 * decisions)), array("q", bytes(8 * len(rows)))
 
     def run() -> int:
-        nonlocal batch
-        right = batch // pairs % 2 == 0
-        verdict = gate.decide(proposals[batch % pairs][0 if right else 1])
-        if verdict.index != batch or verdict.cases != counts[batch] or verdict.accepted != right:
-            raise RuntimeError("unexpected sampled decision")
-        batch += 1
-        return 2 * verdict.cases
+        cases = gate.decide_encoded(rows, verdicts, losses, commit=False)
+        if verdicts[0::4] != indices or verdicts[1::4] != counts or verdicts[2::4] != accepted:
+            raise RuntimeError("unexpected sampled decisions")
+        return cases
 
     return run
 

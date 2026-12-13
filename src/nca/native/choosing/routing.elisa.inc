@@ -377,7 +377,7 @@ extend Native:
                         search.promotions.credits.count.i64() - 1 if branch.proposal >= 0 and search.promotions.proposals[branch.proposal].place > 0 else branch.credit
                     search.promotions.asked.push(index)
                     if asking.loaded[index] == null:
-                        asking.loaded[index] <- load(expert.library)
+                        asking.loaded[index] <- load(expert.library) can Global{Read,Write}
                     if asking.loaded[index] is library:
                         situation: view[u8] = observation if branch.start < 0 else search.situations[branch.start:branch.start + branch.length]
                         reply: Reply =
@@ -458,7 +458,7 @@ extend Native:
             outcome: Outcome = |counts, rewards, output, lengths, choices|
                 asking: mutable Asking =
                     library: cstr = (&describer[0]).cast[cstr] can Unsafe.PointerCast
-                    if load(library) is describing:
+                    if (load(library) can Global{Read,Write}) is describing:
                         Asking{loaded: [null for _ in experts], describer: describing}
                     else:
                         raise EpisodeError.Unavailable
@@ -470,7 +470,7 @@ extend Native:
                         observation: view[u8] =
                             start: usize = ends[position - 1].usize() if position > 0 else 0
                             payload[start:ends[position].usize()]
-                        search <- search_observation(search, asking, experts, keyring, counts[0:counts.count], rewards[0:rewards.count], routing, exploration, routing.budget - spent, observation, previous, previous_length, position * routing.capacity.usize(), output, routed[0:routed.count])
+                        search <- search_observation(search, asking, experts, keyring, counts[0:counts.count], rewards[0:rewards.count], routing, exploration, routing.budget - spent, observation, previous, previous_length, position * routing.capacity.usize(), output, routed[0:routed.count]) can Global{Read,Write}
                         result: Progress = search.progress
                         failed <- result.failure
                         break if failed != Failure.None
@@ -486,10 +486,7 @@ extend Native:
                             if feedback[position] >= 0.0:
                                 counts[result.choice] <- counts[result.choice] + 1
                                 rewards[result.choice] <- rewards[result.choice] + feedback[position]
-                released: bool =
-                    for entry in asking.loaded |released: mutable bool = close_library(asking.describer.handle) == 0| -> released:
-                        if entry is expert:
-                            released <- false if close_library(expert.handle) != 0
+                released: bool = settled() can Global{Read,Write}
                 raise EpisodeError.Unavailable if failed == Failure.Unavailable
                 raise EpisodeError.InvalidResponse if failed == Failure.InvalidResponse
                 if released:

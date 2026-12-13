@@ -1,7 +1,7 @@
 """Replaying and sampling retained cases through native versions of routes in Elisa (§43.4, §43.5, §43.7).
 
 ``NativeReplay`` keeps native routes, their retained cases and what is known of each current version's answers in
-arrays that Elisa reads and updates in one call per proposal. A route is one native expert; each answer is judged
+arrays that Elisa reads and updates in one call for a whole batch of proposals, the libraries opened once for it. A route is one native expert; each answer is judged
 against its case's label by the route's native judge (``nca_judge_v1``) or, without one, by equal bytes. ``gate``
 replays the cases of the routes a proposal changes through both versions and accepts it as ``replay_gate`` and
 ``RouteCatalog.replace`` together would: no changed route may lose more than ``max_losses`` of the cases its retained
@@ -28,6 +28,11 @@ from nca.objects import Attestation, Ref
 from nca.retention import baselines
 
 _UNKNOWN, _WRONG, _RIGHT = 0, 1, 2
+# A replayed proposal's acceptance, cases and calls; each route's losses and wins against its baseline, then its
+# current version.
+_REPLAY_COLUMNS, _TALLY_COLUMNS = 3, 4
+# A sampled decision's index, cases, acceptance and calls.
+_VERDICT_COLUMNS = 4
 
 
 @dataclass(frozen=True)
@@ -58,13 +63,15 @@ class NativeReplay:
         self.capacity, self.max_cases, self.confidence = capacity, max_cases, confidence
         self._paths, self._library_ends = bytearray(), array("q")
         self._libraries: dict[bytes, int] = {}
-        self._routes, self._candidates, self._tallies = array("q"), array("q"), array("q")
+        self._routes, self._tallies = array("q"), array("q")
         self._owners, self._input_ends, self._label_ends = array("q"), array("q"), array("q")
         self._inputs, self._labels = bytearray(), bytearray()
         self._baseline, self._known, self._outcomes = bytearray(), bytearray(), bytearray()
+        self._retained = dict(inputs=self._inputs, input_ends=self._input_ends, labels=self._labels,
+                              label_ends=self._label_ends, baseline=self._baseline)
 
     def __len__(self) -> int:
-        return len(self._candidates)
+        return len(self._routes) // 2
 
     @property
     def cases(self) -> int:
@@ -85,7 +92,6 @@ class NativeReplay:
         if not self._is_library(current) or (judge is not None and not self._is_library(judge)):
             raise IndexError("no library has this index")
         self._routes.extend((current, -1 if judge is None else judge))
-        self._candidates.append(-1)
         self._tallies.extend((0, 0, 0, 0))
         return len(self) - 1
 
@@ -116,24 +122,46 @@ class NativeReplay:
                 input, label = case(memory.get(reference))
                 self.retain(routes[identity], input, label, passed=bit == "1")
 
+    def encode(self, proposals: Sequence[Mapping[int, int]]) -> array[int]:
+        """Proposals as ``replay_encoded`` reads them: a row for each, each route's candidate library or -1. A row
+        stays valid until another route is added."""
+        width = len(self)
+        rows = array("q", [-1]) * (width * len(proposals))
+        for row, candidates in enumerate(proposals):
+            if not all(type(route) is int and 0 <= route < width and self._is_library(version)
+                       for route, version in candidates.items()):
+                raise IndexError("a candidate names no route or no library")
+            for route, version in candidates.items():
+                rows[row * width + route] = version
+        return rows
+
     def gate(self, candidates: Mapping[int, int], *, max_losses: int = 0, install: bool = False) -> ReplayVerdict:
         """Replay a proposal giving routes candidate versions, by library index; installed if accepted and asked."""
+        row = self.encode([candidates])
+        verdict = array("q", bytes(8 * _REPLAY_COLUMNS))
+        tallies = array("q", bytes(8 * _TALLY_COLUMNS * len(row)))
+        self.replay_encoded(row, verdict, tallies, max_losses=max_losses, install=install)
+        self._tallies = tallies
+        return ReplayVerdict(verdict[0] == 1, verdict[1], verdict[2])
+
+    def replay_encoded(self, candidates: array[int], verdicts: array[int], tallies: array[int], *,
+                       max_losses: int = 0, install: bool = False) -> int:
+        """Replay encoded proposals in order in one crossing, the libraries opened once for all of them, and return
+        the cases replayed.
+
+        Each proposal writes a row of ``verdicts``: 1 if it was accepted, else 0; its cases; and its expert and
+        judge calls. It writes a row of ``tallies`` too, each route's losses and wins against its retained
+        baseline, then against its current version. With ``install`` an accepted proposal's candidates become the
+        current versions before the next proposal is replayed. A proposal changes what is known, and what is
+        installed, only if its whole replay succeeds; a failure leaves the proposals before it in place.
+        """
         if type(max_losses) is not int or max_losses < 0:
             raise ValueError("replay budgets must be nonnegative integers")
-        self._proposed(candidates)
-        try:
-            verdict = self._replay(self._paths, self._library_ends, self._routes, self._candidates, self._owners,
-                                   self._inputs, self._input_ends, self._labels, self._label_ends, self._baseline,
-                                   dict(capacity=self.capacity, confidence=self.confidence, max_losses=max_losses,
-                                        install=install),
-                                   self._known, self._outcomes, self._tallies)
-            if install and verdict["accepted"]:
-                for route, version in candidates.items():
-                    self._routes[2 * route] = version
-        finally:
-            for route in candidates:
-                self._candidates[route] = -1
-        return ReplayVerdict(**verdict)
+        batch = self._replay(self._paths, self._library_ends, self._routes, candidates, self._owners, self._retained,
+                             dict(capacity=self.capacity, confidence=self.confidence, max_losses=max_losses,
+                                  install=install),
+                             self._known, self._outcomes, tallies, verdicts)
+        return batch["cases"]
 
     def tally(self, route: int) -> tuple[int, int, int, int]:
         """A route's losses and wins against its retained baseline, then against its current version, in the last
@@ -158,12 +186,6 @@ class NativeReplay:
 
     def _is_library(self, index: int) -> bool:
         return type(index) is int and 0 <= index < len(self._libraries)
-
-    def _proposed(self, candidates: Mapping[int, int]) -> None:
-        if not all(0 <= route < len(self) and self._is_library(version) for route, version in candidates.items()):
-            raise IndexError("a candidate names no route or no library")
-        for route, version in candidates.items():
-            self._candidates[route] = version
 
 
 @dataclass(frozen=True)
@@ -208,8 +230,8 @@ class NativeSampledGate:
         self._known: set[int] = set()
         self._attested: dict[tuple[str, Ref], str] = {}
         self._records: dict[int, Ref] = {}
-        self._positions, self._losses = array("q", [0]), array("q")
-        self._packed, self._ends = array("q"), array("q")
+        self._positions = array("q", [0])
+        self._pool_record: dict[str, array[int]] = {}
         self._stale = False
 
     @property
@@ -271,32 +293,48 @@ class NativeSampledGate:
         self._grow()
         return len(self._pools[route]) - self._positions[route]
 
+    def encode(self, proposals: Sequence[Mapping[int, int]]) -> array[int]:
+        """Proposals as ``decide_encoded`` reads them: a row for each, each route's candidate library or -1. A row
+        stays valid until another route is added to the replay."""
+        self._grow()
+        return self.replay.encode(proposals)
+
     def decide(self, candidates: Mapping[int, int]) -> SampledVerdict:
         """Admit a proposal giving routes candidate versions, by library index, only if fresh cases show no loss.
 
         A refusal for too few unused cases draws nothing and spends no budget. Otherwise the drawn cases are
         consumed, and the decision counted, even if answering them fails.
         """
+        row = self.encode([candidates])
+        verdicts, losses = array("q", bytes(8 * _VERDICT_COLUMNS)), array("q", bytes(8 * len(row)))
+        self.decide_encoded(row, verdicts, losses)
+        index, cases, _, calls = verdicts
+        lost = tuple((route, losses[route]) for route in candidates)
+        return SampledVerdict(None if index < 0 else index, cases, () if index < 0 else lost,
+                              tuple(route for route, count in lost if count < 0), calls)
+
+    def decide_encoded(self, candidates: array[int], verdicts: array[int], losses: array[int], *,
+                       commit: bool = True) -> int:
+        """Decide encoded proposals in order in one crossing, the libraries opened once for all of them, and return
+        the cases drawn.
+
+        Each decision writes a row of ``verdicts``: its index, or -1 if it drew nothing; its cases; 1 if it was
+        accepted, else 0; and its expert and judge calls. It writes a row of ``losses`` too, each changed route's
+        losses, or -1 where its pool was short. Without ``commit`` the decisions are a trial: each sees the draws of
+        those before it, and afterwards every case is unused and every decision uncounted again, so their verdicts
+        admit nothing.
+        """
         self._grow()
         if self._stale:
-            self._packed = array("q", chain.from_iterable(self._pools))
-            self._ends = array("q", accumulate(len(pool) for pool in self._pools))
+            self._pool_record = dict(cases=array("q", chain.from_iterable(self._pools)),
+                                     ends=array("q", accumulate(len(pool) for pool in self._pools)))
             self._stale = False
         replay = self.replay
-        replay._proposed(candidates)
-        try:
-            sampled = self._sample(replay._paths, replay._library_ends, replay._routes, replay._candidates,
-                                   replay._inputs, replay._input_ends, replay._labels, replay._label_ends,
-                                   replay._baseline, self._packed, self._ends, self._sampling, self._positions,
-                                   self._losses, replay._outcomes)
-        finally:
-            for route in candidates:
-                replay._candidates[route] = -1
-        losses = tuple((route, self._losses[route]) for route in candidates)
-        insufficient = tuple(route for route, lost in losses if lost < 0)
-        index = sampled["index"]
-        return SampledVerdict(None if index < 0 else index, sampled["cases"], () if index < 0 else losses,
-                              insufficient, sampled["calls"])
+        batch = self._sample(replay._paths, replay._library_ends, replay._routes, candidates, replay._retained,
+                             self._pool_record, self._sampling,
+                             self._positions if commit else array("q", self._positions), losses, replay._outcomes,
+                             verdicts)
+        return batch["cases"]
 
     def _grow(self) -> None:
         """Give routes added to the replay since the last call empty pools."""
@@ -304,5 +342,4 @@ class NativeSampledGate:
         if added > 0:
             self._pools.extend([] for _ in range(added))
             self._positions = array("q", chain(self._positions[:-1], [0] * added, self._positions[-1:]))
-            self._losses = array("q", bytes(8 * len(self._pools)))
             self._stale = True

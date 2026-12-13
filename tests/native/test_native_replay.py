@@ -3,6 +3,7 @@
 import functools
 import os
 import random
+from array import array
 import subprocess
 import sys
 from collections.abc import Callable, Iterator
@@ -123,6 +124,87 @@ def test_matches_the_python_replay_gate(libraries: dict[str, Path], store: Recor
             routes = [(changed[route], judged) if route in changed else (kind, judged)
                       for route, (kind, judged) in enumerate(routes)]
             assert all(replay.current(route) == index[kind] for route, (kind, _) in enumerate(routes))
+
+
+def replayed_routes(libraries: dict[str, Path], seed: int, extra: Path | None = None) -> tuple[NativeReplay, list[int]]:
+    """Random native routes with random retained cases, and the libraries their versions may name."""
+    generator = random.Random(seed)
+    replay = NativeReplay(capacity=3, max_cases=400, confidence=generator.choice([0.0, 0.3]))
+    index = [replay.library(libraries[kind]) for kind in KINDS]
+    if extra is not None:
+        index.append(replay.library(extra))
+    judge = replay.library(libraries["judge"])
+    for route in range(generator.randint(1, 5)):
+        replay.route(index[generator.randrange(2)], judge=judge if generator.random() < 0.5 else None)
+        for _ in range(generator.randint(1, 15)):
+            input = bytes([generator.randrange(256), generator.choice([0, 255, generator.randrange(256)])])
+            label = generator.choice([input[:1], bytes([input[0] ^ 255]), bytes([generator.randrange(256)])])
+            replay.retain(route, input, label, passed=generator.random() < 0.6)
+    return replay, index
+
+
+@pytest.mark.parametrize("seed", range(8))
+def test_a_replay_batch_matches_proposals_one_at_a_time(libraries: dict[str, Path], seed: int) -> None:
+    alone, index = replayed_routes(libraries, seed)
+    together, _ = replayed_routes(libraries, seed)
+    generator = random.Random(seed + 100)
+    # Large budgets accept most proposals, so installed versions change what later ones replay against.
+    max_losses, install = generator.choice([0, 2, 100]), seed % 4 != 3
+    proposals = [{route: generator.choice(index[:2]) for route in range(len(alone)) if generator.random() < 0.4}
+                 for _ in range(10)]
+    expected = []
+    for proposal in proposals:
+        verdict = alone.gate(proposal, max_losses=max_losses, install=install)
+        expected.append(((verdict.accepted, verdict.cases, verdict.calls),
+                         [alone.tally(route) for route in range(len(alone))]))
+    rows = together.encode(proposals)
+    verdicts, tallies = array("q", bytes(24 * len(proposals))), array("q", bytes(32 * len(rows)))
+    assert together.replay_encoded(rows, verdicts, tallies, max_losses=max_losses, install=install) == sum(
+        cases for (_, cases, _), _ in expected)
+    width = len(together)
+    for row, (verdict, tally) in enumerate(expected):
+        assert tuple(verdicts[3 * row:3 * row + 3]) == verdict
+        assert [tuple(tallies[4 * (row * width + route):4 * (row * width + route) + 4])
+                for route in range(width)] == tally
+    assert [together.current(route) for route in range(width)] == [alone.current(route) for route in range(width)]
+    assert [(together.known(case), together.outcome(case)) for case in range(together.cases)] == [
+        (alone.known(case), alone.outcome(case)) for case in range(alone.cases)]
+
+
+def test_a_failed_proposal_keeps_the_batch_before_it(libraries: dict[str, Path], tmp_path: Path) -> None:
+    replay, index = replayed_routes(libraries, 3, extra=tmp_path / "missing.so")
+    hesitant, missing = index[1], index[2]
+    rows = replay.encode([{0: hesitant}, {0: missing}, {0: hesitant}])
+    verdicts, tallies = array("q", [7] * 9), array("q", bytes(32 * len(rows)))
+    known = [replay.known(case) for case in range(replay.cases)]
+    with pytest.raises(native.load("episodes").EpisodeError) as failure:
+        replay.replay_encoded(rows, verdicts, tallies, install=True, max_losses=1000)
+    assert failure.value.code == 3
+    assert verdicts[0] == 1 and replay.current(0) == hesitant and tuple(verdicts[6:]) == (7, 7, 7)
+    assert known != [replay.known(case) for case in range(replay.cases)]
+
+
+def test_libraries_stay_open_up_to_the_limit(libraries: dict[str, Path]) -> None:
+    replay, index = replayed_routes(libraries, 5)
+    proposal = {route: index[1] for route in range(len(replay))}
+    # The first replay also learns what the current versions answer.
+    replay.gate(proposal, max_losses=100)
+    expected = replay.gate(proposal, max_losses=100)
+    try:
+        assert native.keep_libraries(0) == 0
+        assert replay.gate(proposal, max_losses=100) == expected
+        assert native.keep_libraries(64) == 0
+        # The current versions, the candidates and the judge stay open after the call that used them.
+        used = {replay.current(route) for route in range(len(replay))} | {index[1]}
+        judged = any(replay._routes[2 * route + 1] >= 0 for route in range(len(replay)))
+        assert replay.gate(proposal, max_losses=100) == expected
+        assert native.keep_libraries(64) == len(used) + judged
+        # Past the limit the least recently used close, and a later call opens them again.
+        assert native.keep_libraries(1) == 1
+        assert [replay.gate(proposal, max_losses=100) for _ in range(3)] == [expected] * 3
+        assert native.keep_libraries(1) == 1
+    finally:
+        native.keep_libraries(native.RESIDENT_LIBRARIES)
 
 
 def test_known_answers_are_not_asked_again(libraries: dict[str, Path]) -> None:
@@ -260,6 +342,49 @@ def test_a_failed_decision_still_consumes_its_cases(libraries: dict[str, Path], 
     assert gate.decisions == 1 and len(gate.drawn(route)) == 40 - gate.remaining(route) > 0
     accepted = gate.decide({route: replay.current(route)})
     assert accepted.index == 1 and accepted.accepted and accepted.losses == ((route, 0),)
+
+
+def sampled_routes(libraries: dict[str, Path], seed: int) -> tuple[NativeSampledGate, list[dict[int, int]]]:
+    """A gate over random native routes and pools, and random proposals, some changing no route."""
+    generator = random.Random(seed)
+    replay = NativeReplay(capacity=3, max_cases=1000)
+    index = [replay.library(libraries[kind]) for kind in KINDS]
+    judge = replay.library(libraries["judge"])
+    gate = NativeSampledGate(replay, tolerance=generator.choice([0.3, 0.5]), confidence=0.4, seed=seed)
+    for route in range(4):
+        replay.route(index[route % 2], judge=judge if generator.random() < 0.5 else None)
+        cases = []
+        for _ in range(generator.randint(5, 60)):
+            input = bytes([generator.randrange(256), generator.choice([0, 255, generator.randrange(256)])])
+            # Mostly what the route's own version answers: the first byte, or it inverted.
+            label = bytes([input[0] ^ (255 if (route % 2 == 1) != (generator.random() < 0.1) else 0)])
+            cases.append(replay.retain(route, input, label, passed=generator.random() < 0.8))
+        gate.add(route, cases)
+    proposals = [{route: index[route % 2 if generator.random() < 0.7 else 1 - route % 2] for route in range(4)
+                  if generator.random() < 0.4} for _ in range(12)]
+    return gate, proposals
+
+
+@pytest.mark.parametrize("seed", range(6))
+def test_a_batch_decides_as_decisions_one_at_a_time(libraries: dict[str, Path], seed: int) -> None:
+    alone, proposals = sampled_routes(libraries, seed)
+    together, _ = sampled_routes(libraries, seed)
+    expected = [alone.decide(proposal) for proposal in proposals]
+    rows = together.encode(proposals)
+    verdicts, losses = array("q", bytes(32 * len(proposals))), array("q", bytes(8 * len(rows)))
+    trial = array("q", verdicts)
+    assert together.decide_encoded(rows, trial, array("q", losses), commit=False) == sum(
+        verdict.cases for verdict in expected if verdict.index is not None)
+    assert together.decisions == 0 and all(together.drawn(route) == () for route in range(4))
+    together.decide_encoded(rows, verdicts, losses)
+    assert trial == verdicts
+    for row, (proposal, verdict) in enumerate(zip(proposals, expected, strict=True)):
+        index = -1 if verdict.index is None else verdict.index
+        assert tuple(verdicts[4 * row:4 * row + 4]) == (index, verdict.cases, verdict.accepted, verdict.calls)
+        lost = verdict.losses or tuple((route, -1) for route in verdict.insufficient)
+        assert all(losses[4 * row + route] == count for route, count in lost)
+    assert together.decisions == alone.decisions
+    assert all(together.drawn(route) == alone.drawn(route) for route in range(4))
 
 
 def test_samples_without_python(libraries: dict[str, Path]) -> None:

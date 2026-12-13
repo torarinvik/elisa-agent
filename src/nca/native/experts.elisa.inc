@@ -1,11 +1,13 @@
 # Version 1 borrows the three byte spans for a single synchronous call.
-# Handles stay loaded for the whole episode and never cross the host boundary.
+# Handles stay in the resident table between calls and never cross the host boundary.
 @link_name("dlopen")
 extern open_library(path: cstr, mode: i32) -> void&?
 @link_name("dlsym")
 extern lookup_symbol(library: void&, name: cstr) -> void&?
 @link_name("dlclose")
 extern close_library(library: void&) -> i32
+
+include "./libraries/resident.elisa.inc"
 
 error EpisodeError:
     InvalidContract
@@ -42,17 +44,24 @@ module Native:
             None
             Unavailable
             InvalidResponse
+            InvalidObservation
+            ResourceLimit
 
         struct Loaded:
             handle: void&
             step: void&
 
-        def load(path: cstr, symbol: cstr = "nca_step_v1") -> Loaded?:
-            if open_library(path, 2) is handle:
+        # The entry point `symbol` of the library at `path`, opened unless it is resident. It stays
+        # valid until the call ends with `ResidentLibraries::settled`.
+        def load(path: cstr, symbol: cstr = "nca_step_v1") -> Loaded? can[Abort.Panic, Memory.Allocate]:
+            if (ResidentLibraries::opened(path) can Global{Read,Write}) is handle:
                 if lookup_symbol(handle, symbol) is step:
                     return Loaded{handle: handle, step: step}
-                _ = close_library(handle)
             null
+
+        # End a call that loaded libraries, closing those past the resident limit.
+        def settled() -> bool can[Abort.Panic, Memory.Allocate]:
+            ResidentLibraries::settled() can Global{Read,Write}
 
         # Counts stay where a double still holds every integer, so sums of rewards count exactly.
         const LargestExactCount: i64 = 9007199254740991
@@ -133,7 +142,7 @@ module Native:
             for hop in 0..<hops |loaded, output, scratch, alternate, size: mutable usize = 0, score: mutable f64 = 1.0, cost: mutable i64 = 0, calls: mutable i64 = 0, choice: mutable i64 = -1, length: mutable i64 = 0, failure: mutable Failure = Failure.None| -> Traversal{cost: cost, calls: calls, choice: choice, length: length, failure: failure}:
                 index: usize = first.usize() if hop == 0 else path[hop].usize()
                 if loaded[index] == null:
-                    loaded[index] <- load(experts[index].library)
+                    loaded[index] <- load(experts[index].library) can Global{Read,Write}
                 if loaded[index] is expert:
                     final: bool = hop + 1 == hops
                     # Two reusable spans suffice at arbitrary depth. Only the
@@ -168,18 +177,18 @@ module Native:
 
     public:
         def run(experts: darray[Expert], confirmed: mutable view[i64], paid: mutable view[f64], episode: Episode, observations: darray[darray[u8]], payload: view[u8], ends: view[i64], feedback: view[f64], output: mutable view[u8], lengths: mutable view[i64], choices: mutable view[i64]) -> Outcome error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-            execute(false, episode.capacity, experts, confirmed, paid, episode, observations, payload, ends, feedback, output, lengths, choices)
+            execute(false, episode.capacity, experts, confirmed, paid, episode, observations, payload, ends, feedback, output, lengths, choices) can Global{Read,Write}
 
         def execute(minimum_cost: bool, intermediate_capacity: i64, experts: darray[Expert], confirmed: mutable view[i64], paid: mutable view[f64], episode: Episode, observations: darray[darray[u8]], payload: view[u8], ends: view[i64], feedback: view[f64], output: mutable view[u8], lengths: mutable view[i64], choices: mutable view[i64]) -> Outcome error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             state: mutable i64[1] = []
             carry: mutable u8[1] = []
-            advance(state[0:0], carry[0:0], minimum_cost, intermediate_capacity, experts, confirmed, paid, episode, observations, payload, ends, feedback, output, lengths, choices)
+            advance(state[0:0], carry[0:0], minimum_cost, intermediate_capacity, experts, confirmed, paid, episode, observations, payload, ends, feedback, output, lengths, choices) can Global{Read,Write}
 
         def advance(state: mutable view[i64], carry: mutable view[u8], minimum_cost: bool, intermediate_capacity: i64, experts: darray[Expert], confirmed: mutable view[i64], paid: mutable view[f64], episode: Episode, observations: darray[darray[u8]], payload: view[u8], ends: view[i64], feedback: view[f64], output: mutable view[u8], lengths: mutable view[i64], choices: mutable view[i64]) -> Outcome error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-            advance_selected(state, carry, minimum_cost, false, ends[0:0], ends[0:0], intermediate_capacity, experts, confirmed, paid, episode, observations, payload, ends, feedback, output, lengths, choices)
+            advance_selected(state, carry, minimum_cost, false, ends[0:0], ends[0:0], intermediate_capacity, experts, confirmed, paid, episode, observations, payload, ends, feedback, output, lengths, choices) can Global{Read,Write}
 
         def advance_witness(state: mutable view[i64], carry: mutable view[u8], given: view[i64], witness: view[i64], intermediate_capacity: i64, experts: darray[Expert], confirmed: mutable view[i64], paid: mutable view[f64], episode: Episode, observations: darray[darray[u8]], payload: view[u8], ends: view[i64], feedback: view[f64], output: mutable view[u8], lengths: mutable view[i64], choices: mutable view[i64]) -> Outcome error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-            advance_selected(state, carry, false, true, given, witness, intermediate_capacity, experts, confirmed, paid, episode, observations, payload, ends, feedback, output, lengths, choices)
+            advance_selected(state, carry, false, true, given, witness, intermediate_capacity, experts, confirmed, paid, episode, observations, payload, ends, feedback, output, lengths, choices) can Global{Read,Write}
 
     private:
         # Empty buffers denote an independent batch. A stream keeps its cumulative
@@ -258,7 +267,7 @@ module Native:
                                     else:
                                         select_expert(experts, counts[0:counts.count], rewards[0:rewards.count], episode, remaining - spent)
                                 continue if first < 0
-                                traverse(carry[0:retained], experts, loaded[0:loaded.count], counts[0:counts.count], rewards[0:rewards.count], route.indices[0:route.indices.count], first, episode.confidence, observation, previous, previous_length, offset, episode.capacity.usize(), output, scratch[0:scratch.count], alternate[0:alternate.count])
+                                traverse(carry[0:retained], experts, loaded[0:loaded.count], counts[0:counts.count], rewards[0:rewards.count], route.indices[0:route.indices.count], first, episode.confidence, observation, previous, previous_length, offset, episode.capacity.usize(), output, scratch[0:scratch.count], alternate[0:alternate.count]) can Global{Read,Write}
                             failed <- result.failure
                             break if failed != Failure.None
                             spent += result.cost
@@ -272,9 +281,7 @@ module Native:
                                 if feedback[position] >= 0.0:
                                     counts[result.choice] <- counts[result.choice] + 1
                                     rewards[result.choice] <- rewards[result.choice] + feedback[position]
-                    for entry in loaded |ok: mutable bool = true| -> (spent, attempts, accepted, last, size, failed, ok):
-                        if entry is expert:
-                            ok <- false if close_library(expert.handle) != 0
+                    (spent, attempts, accepted, last, size, failed, settled() can Global{Read,Write})
                 raise EpisodeError.Unavailable if failed == Failure.Unavailable
                 raise EpisodeError.InvalidResponse if failed == Failure.InvalidResponse
                 raise EpisodeError.ReleaseFailed if not released

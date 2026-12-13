@@ -82,6 +82,11 @@ class NativeChooser:
         self._given, self._taken, self._last = array("d"), array("q"), array("q")
         self._parameters, self._allowances, self._given_up, self._trust = (array("d") for _ in range(4))
         self._groups, self._tally, self._usual = array("q"), array("q", [0, 0]), array("d", [0.0])
+        # The arrays only grow in place, so one record names them for every run.
+        self._exploration = dict(parameters=self._parameters, allowances=self._allowances, given_up=self._given_up,
+                                 trust=self._trust, groups=self._groups, kinds=self._kinds, lasting=self._lasting,
+                                 given=self._given, taken=self._taken, last=self._last, tally=self._tally,
+                                 usual=self._usual)
 
     def __len__(self) -> int:
         return len(self._confirmed)
@@ -205,12 +210,9 @@ class NativeChooser:
                        confidence=confidence, capacity=capacity,
                        situation_capacity=capacity if situation_capacity is None else situation_capacity,
                        sharpness=self.sharpness, width=self.width, offered=-1 if offered is None else offered)
-        exploration = dict(parameters=self._parameters, allowances=self._allowances, given_up=self._given_up,
-                           trust=self._trust, groups=self._groups, kinds=self._kinds, lasting=self._lasting,
-                           given=self._given, taken=self._taken, last=self._last, tally=self._tally,
-                           usual=self._usual)
         outcome = self._run(self._paths, self._columns, self._describer, self._keys, self._owners,
-                            self._confirmed, self._paid, routing, exploration, observations.data, observations.ends,
+                            self._confirmed, self._paid, routing, self._exploration, observations.data,
+                            observations.ends,
                             feedback, workspace._storage, workspace._lengths, workspace._choices)
         return Result(**outcome, choices=workspace._choices, lengths=workspace._lengths, capacity=capacity,
                       storage=workspace._storage)

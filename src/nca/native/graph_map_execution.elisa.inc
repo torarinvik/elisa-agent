@@ -61,7 +61,7 @@ extend Native:
                     else:
                         mapped: SequenceOutcome = |loaded, arena, map_scratch, sequence|
                             stage: MapStage = layout.stages[-1 - code - layout.given_count]
-                            try apply_computed(program[stage.first:stage.limit], stage.checked, calls, loaded, episode.budget - spent - reserved, episode.confidence, payload, ends, map_scratch, sequence, arena[used:used + layout.map_capacity])
+                            try apply_computed(program[stage.first:stage.limit], stage.checked, calls, loaded, episode.budget - spent - reserved, episode.confidence, payload, ends, map_scratch, sequence, arena[used:used + layout.map_capacity]) can Global{Read,Write}
                         spent += mapped.spent
                         attempts += mapped.attempts
                         break if mapped.written == 0
@@ -69,7 +69,7 @@ extend Native:
                         used += mapped.written
                     continue
                 if loaded[code] == null:
-                    loaded[code] <- load(calls[code].library, "nca_step_v1" if calls[code].abi == 1 else "nca_step_v2")
+                    loaded[code] <- load(calls[code].library, "nca_step_v1" if calls[code].abi == 1 else "nca_step_v2") can Global{Read,Write}
                 if loaded[code] is expert:
                     final: bool = position.i64() + 9 == layout.code_end
                     reply: Reply = |frame, arena, output|
@@ -112,7 +112,7 @@ extend Native:
                             row_ends[port] <- end - start
                             stop <- end
                     row_episode: GraphEpisode = GraphEpisode{target: 0, budget: episode.budget - spent, confidence: episode.confidence, capacity: episode.capacity, intermediate_capacity: episode.intermediate_capacity, tape_cells: 0}
-                    try composed_observation(program, calls, layout, loaded, row_episode, payload[start:stop], row_ends[0:row_ends.count], arena, map_scratch, sequence[0:sequence.count], previous[0:previous_length], frame, output, offset)
+                    try composed_observation(program, calls, layout, loaded, row_episode, payload[start:stop], row_ends[0:row_ends.count], arena, map_scratch, sequence[0:sequence.count], previous[0:previous_length], frame, output, offset) can Global{Read,Write}
                 spent += result.cost
                 attempts += result.calls
                 choices[row] <- result.choice
@@ -158,12 +158,12 @@ extend Native:
                         arena.len.i64() - row_bytes - layout.map_occurrences * layout.map_capacity
                     raise EpisodeError.ResourceLimit if layout.price.applications - 1 > remaining / episode.intermediate_capacity
                 loaded: mutable darray[Loaded?] = [null for _ in calls]
-                catch execute_composed(program, calls[0:calls.count], layout, loaded[0:loaded.count], episode, payload, ends, arena, map_scratch, output, lengths, choices):
+                catch execute_composed(program, calls[0:calls.count], layout, loaded[0:loaded.count], episode, payload, ends, arena, map_scratch, output, lengths, choices) can Global{Read,Write}:
                     result:
-                        raise EpisodeError.ReleaseFailed if not release_graph_libraries(loaded[0:loaded.count])
+                        raise EpisodeError.ReleaseFailed if not (settled() can Global{Read,Write})
                         result
                     error failure:
-                        _ = release_graph_libraries(loaded[0:loaded.count])
+                        _ = settled() can Global{Read,Write}
                         raise failure
             counters[0] <- outcome.spent
             counters[1] <- outcome.attempts

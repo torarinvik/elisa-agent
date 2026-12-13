@@ -132,12 +132,12 @@ extend Native:
                 try emit_empty_sequence(output)
                 return SequenceOutcome{spent: 0, attempts: 0, written: 8}
             loaded: mutable darray[Loaded?] = [null for _ in calls]
-            catch run_inner_branches(computed, checked, calls[0:calls.count], loaded[0:loaded.count], layout, capacity, confidence, payload, scratch, output):
+            catch run_inner_branches(computed, checked, calls[0:calls.count], loaded[0:loaded.count], layout, capacity, confidence, payload, scratch, output) can Global{Read,Write}:
                 outcome:
-                    raise EpisodeError.ReleaseFailed if not release_graph_libraries(loaded[0:loaded.count])
+                    raise EpisodeError.ReleaseFailed if not (settled() can Global{Read,Write})
                     outcome
                 error failure:
-                    _ = release_graph_libraries(loaded[0:loaded.count])
+                    _ = settled() can Global{Read,Write}
                     raise failure
 
         def run_nested_map(program: view[i64], paths: view[u8], columns: view[i64], confidence: f64, payload: view[u8], scratch: mutable view[u8], output: mutable view[u8]) -> SequenceOutcome error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
@@ -146,7 +146,7 @@ extend Native:
             calls: darray[GraphCall] = try packed_calls(paths, columns)
             cost, applications, ports = try tape_statistics(program[5:program.len], calls[0:calls.count], 1, program[2])
             loaded: mutable darray[Loaded?] = []
-            try apply_nested(program[0], program[1:program.len], calls[0:calls.count], loaded[0:0], program[2], cost, applications, ports, confidence, payload, scratch, output)
+            try apply_nested(program[0], program[1:program.len], calls[0:calls.count], loaded[0:0], program[2], cost, applications, ports, confidence, payload, scratch, output) can Global{Read,Write}
 
     private:
         def run_inner_branches(computed: view[i64], checked: CheckedMap, calls: view[GraphCall], loaded: mutable view[Loaded?], layout: PackedSequence::Layout, capacity: i64, confidence: f64, payload: view[u8], scratch: mutable view[u8], output: mutable view[u8]) -> SequenceOutcome error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
@@ -161,7 +161,7 @@ extend Native:
                     cursor, spent, attempts, complete <- |sequence, scratch, output, loaded|
                         result: SequenceOutcome = |sequence, scratch, output, loaded|
                             ends: i64[1] = [limit - first]
-                            try apply_computed(computed, checked, calls, loaded, budget - spent, confidence, payload[first:limit], ends[0:1], scratch, sequence[0:sequence.count], output[cursor + 8:cursor + 8 + capacity])
+                            try apply_computed(computed, checked, calls, loaded, budget - spent, confidence, payload[first:limit], ends[0:1], scratch, sequence[0:sequence.count], output[cursor + 8:cursor + 8 + capacity]) can Global{Read,Write}
                         next: i64 =
                             if result.written > 0:
                                 PackedSequence::write_word(result.written, output, cursor)
@@ -197,7 +197,7 @@ extend Native:
                             raise EpisodeError.ResourceLimit
                     else:
                         return SequenceOutcome{spent: 0, attempts: 0, written: 0}
-                try map_leaves(program[4:program.len], calls, loaded, cost, applications, ports, episode, bytes[0:bytes.count], ends[0:ends.count], scratch)
+                try map_leaves(program[4:program.len], calls, loaded, cost, applications, ports, episode, bytes[0:bytes.count], ends[0:ends.count], scratch) can Global{Read,Write}
             written: i64 =
                 if mapped.outcome.accepted == layout.leaves:
                     PackedSequence::pack_nested(layout.parts[0:layout.parts.count], mapped.bytes[0:mapped.bytes.count], mapped.lengths[0:mapped.lengths.count], program[2], output)

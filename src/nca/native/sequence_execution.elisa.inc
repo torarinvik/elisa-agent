@@ -200,7 +200,7 @@ extend Native:
             calls: darray[GraphCall] = try packed_calls(paths, columns)
             cost, applications, ports = try tape_statistics(program[4:program.len], calls[0:calls.count], 1, program[1])
             loaded: mutable darray[Loaded?] = []
-            try apply_sequence(program, calls[0:calls.count], loaded[0:0], program[1], cost, applications, ports, confidence, payload, scratch, output)
+            try apply_sequence(program, calls[0:calls.count], loaded[0:0], program[1], cost, applications, ports, confidence, payload, scratch, output) can Global{Read,Write}
 
         def prepare_computed_map(experts: darray[PortExpert], givens: darray[PortType], element: PortType, sequence: PortType, source_capacity: i64, episode: GraphEpisode, witness: view[i64]) -> darray[i64] error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
             raise EpisodeError.InvalidContract if source_capacity <= 0
@@ -228,7 +228,7 @@ extend Native:
             calls: darray[GraphCall] = try packed_calls(paths, columns)
             checked: CheckedMap = try check_computed(program, calls[0:calls.count])
             loaded: mutable darray[Loaded?] = []
-            try apply_computed(program, checked, calls[0:calls.count], loaded[0:0], program[2], confidence, payload, ends, scratch, sequence, output)
+            try apply_computed(program, checked, calls[0:calls.count], loaded[0:0], program[2], confidence, payload, ends, scratch, sequence, output) can Global{Read,Write}
 
     private:
         struct TapePrice:
@@ -271,7 +271,7 @@ extend Native:
                     stage: GraphEpisode = GraphEpisode{target: 0, budget: budget, capacity: source[2], intermediate_capacity: source[3], confidence: confidence, tape_cells: 0}
                     try check_observations(stage, given_count, payload, ends, sequence.len, 1, 1)
                     price: TapePrice = checked.source_price
-                    try execute_graph_stage(calls, loaded, source[4:source.len], price.cost, price.applications, price.ports, given_count, false, stage, payload, ends, scratch, sequence, lengths[0:1], choices[0:1])
+                    try execute_graph_stage(calls, loaded, source[4:source.len], price.cost, price.applications, price.ports, given_count, false, stage, payload, ends, scratch, sequence, lengths[0:1], choices[0:1]) can Global{Read,Write}
                 (result, lengths[0])
             if produced.accepted == 0:
                 return SequenceOutcome{spent: produced.spent, attempts: produced.attempts, written: 0}
@@ -279,9 +279,9 @@ extend Native:
                 remaining: i64 = budget - produced.spent
                 price: TapePrice = checked.body_price
                 if body[0] == 1:
-                    try apply_sequence(body, calls, loaded, remaining, price.cost, price.applications, price.ports, confidence, sequence[0:written], scratch, output)
+                    try apply_sequence(body, calls, loaded, remaining, price.cost, price.applications, price.ports, confidence, sequence[0:written], scratch, output) can Global{Read,Write}
                 else:
-                    try apply_nested(body[0], body, calls, loaded, remaining, price.cost, price.applications, price.ports, confidence, sequence[0:written], scratch, output)
+                    try apply_nested(body[0], body, calls, loaded, remaining, price.cost, price.applications, price.ports, confidence, sequence[0:written], scratch, output) can Global{Read,Write}
             SequenceOutcome{spent: produced.spent + mapped.spent, attempts: produced.attempts + mapped.attempts, written: mapped.written}
 
         struct MappedLeaves:
@@ -295,7 +295,7 @@ extend Native:
             lengths: mutable darray[i64] = [0 for _ in ends]
             outcome: Outcome = |elements, lengths, scratch, loaded|
                 choices: mutable darray[i64] = [0 for _ in ends]
-                try execute_graph_stage(calls, loaded, codes, cost, applications, ports, 1, false, episode, payload, ends, scratch, elements[0:elements.count], lengths[0:lengths.count], choices[0:choices.count])
+                try execute_graph_stage(calls, loaded, codes, cost, applications, ports, 1, false, episode, payload, ends, scratch, elements[0:elements.count], lengths[0:lengths.count], choices[0:choices.count]) can Global{Read,Write}
             MappedLeaves{outcome: outcome, bytes: elements, lengths: lengths}
 
         def source_episode(episode: GraphEpisode, target: i64, capacity: i64) -> GraphEpisode:
@@ -320,7 +320,7 @@ extend Native:
                 if batch.ends.count == 0:
                     try emit_empty_sequence(output)
                     return SequenceOutcome{spent: 0, attempts: 0, written: 8}
-                mapped: MappedLeaves = try map_leaves(codes, calls, loaded, cost, applications, ports, episode, batch.bytes[0:batch.bytes.count], batch.ends[0:batch.ends.count], scratch)
+                mapped: MappedLeaves = try map_leaves(codes, calls, loaded, cost, applications, ports, episode, batch.bytes[0:batch.bytes.count], batch.ends[0:batch.ends.count], scratch) can Global{Read,Write}
                 if mapped.outcome.accepted == batch.ends.count.i64():
                     (mapped.outcome, PackedSequence::pack(mapped.bytes[0:mapped.bytes.count], mapped.lengths[0:mapped.lengths.count], episode.capacity, output))
                 else:

@@ -12,6 +12,9 @@ which uses ``elisac-stage1`` from ``PATH`` (or ``--compiler``, or
 ``ELISA_STAGE1``). ``NCA_NATIVE=0`` disables the kernels at run time.
 ``NCA_NATIVE=required`` requires every requested module to be a compiled
 extension. The default (``1``) permits missing kernels for reference runs.
+
+Kernels that run expert libraries keep them open between calls, up to
+``RESIDENT_LIBRARIES`` of them; ``keep_libraries`` changes the limit.
 """
 
 from __future__ import annotations
@@ -28,6 +31,10 @@ import sysconfig
 import tempfile
 from pathlib import Path
 from types import ModuleType
+
+# Expert libraries a kernel keeps open between calls: past it, the least recently used close when a call ends.
+RESIDENT_LIBRARIES = 64
+_KEPT: set[str] = set()
 
 
 def library_path(library: Path) -> bytes:
@@ -55,7 +62,22 @@ def load(name: str, package: str = __name__) -> ModuleType | None:
     if mode == "required" and not isinstance(getattr(module.__spec__, "loader", None),
                                              importlib.machinery.ExtensionFileLoader):
         raise ImportError(f"{qualified} is not a compiled extension")
+    if qualified not in _KEPT and hasattr(module, "keep_libraries"):
+        module.keep_libraries(RESIDENT_LIBRARIES)
+        _KEPT.add(qualified)
     return module
+
+
+def keep_libraries(limit: int, kernel: str = "episodes") -> int:
+    """Keep at most ``limit`` expert libraries open between a kernel's calls, closing the least recently used now,
+    and return how many are open. A library opens on its first use; nought closes each when its call ends. A file
+    replaced at an open library's path is run only once that library has closed."""
+    if type(limit) is not int or limit < 0:
+        raise ValueError("the libraries kept open are a nonnegative count")
+    module = load(kernel)
+    if module is None or not hasattr(module, "keep_libraries"):
+        raise RuntimeError(f"keeping libraries open requires a compiled {kernel} extension that runs them")
+    return module.keep_libraries(limit)
 
 
 def build(compiler: Path, sources: list[Path]) -> None:

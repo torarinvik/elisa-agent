@@ -446,7 +446,8 @@ Keep these disjoint from scratch outputs. Reuse them with the same episode
 configuration, registrations and evidence. Only the last accepted value
 is copied at a boundary. No acceptance leaves the old value intact.
 Validation, invocation or release failures leave all three pieces of
-committed state unchanged. Libraries reopen on demand each batch.
+committed state unchanged. Libraries open on first use and stay open
+between batches (see "Keeping expert libraries open").
 [§20.26](theory/foundations/20-higher-order-experts-and-budgeted-requests.md#2026-continuing-an-episode-across-batches)
 establishes the abstract transition and ledger laws. The executable tests
 compare partitions of a deterministic episode and exercise late failures.
@@ -473,6 +474,24 @@ caller can register the same library and type identifiers directly without
 Python entry points. The full planner and expert certification still require
 the existing runtime.
 
+### Keeping expert libraries open
+
+The episodes kernel keeps the expert and judge libraries it runs open between
+calls (`ResidentLibraries`, `src/nca/native/libraries/resident.elisa.inc`).
+A library opens the first time a call needs it and is found again by its
+path. A call may use any number of libraries; when it ends, the least
+recently used close until at most the limit stay open, so no library closes
+while a call still holds it. A failure to close is reported as a release
+failure of the call that ended. `nca.native` sets the limit to
+`RESIDENT_LIBRARIES` (64) when it loads the kernel, and
+`nca.native.keep_libraries(limit)` changes it, closes those past it at once
+and returns how many are open; with nought, each library closes when the call
+that opened it ends. A file replaced at an open library's path runs only once
+that library has closed. The table is a module global holding paths and
+handles as plain values, so every function that may open or close a library
+carries an explicit `can Global{Read,Write}` grant at its call sites, and
+the entries that use it never release the interpreter lock.
+
 ### Replaying retained cases natively
 
 `retention.native.NativeReplay` replays retained cases through native
@@ -491,10 +510,16 @@ version gets right, as `replay_gate` and `RouteCatalog.replace`
 do together. What the current versions answer is kept between proposals,
 updated only when a replay succeeds, and an accepted proposal can be
 installed. This assumes versions and judges answer each case alike whenever
-asked. `tests/native/test_native_replay.py` compares it with `replay_gate`
-over random routes, judges, confidences, proposals and installs, and
-`tests/native/replay.elisa` replays without CPython. Replay through composed
-plans still runs in Python.
+asked. `replay_encoded` replays a batch of proposals, encoded by `encode` as
+one row of candidate libraries each, in one crossing: each writes its row of
+verdicts and tallies, and with `install` an accepted proposal's candidates
+become current before the next one replays. A failure stops the batch and
+leaves the proposals before it in place; `gate` is a batch of one.
+`tests/native/test_native_replay.py` compares `gate` with `replay_gate`
+over random routes, judges, confidences, proposals and installs, compares
+batches with proposals replayed one at a time, and checks a failure in the
+middle of a batch; `tests/native/replay.elisa` replays a batch without
+CPython. Replay through composed plans still runs in Python.
 
 `retention.native.NativeSampledGate` decides proposals over the same cases by
 sampled admission (§43.7) in Elisa (`sample`,
@@ -509,10 +534,16 @@ otherwise it consumes `m` cases of each such route and counts the decision
 before any is answered, and accepts only if the candidates answer rightly
 every drawn case whose baseline was right. A decision reads only the cases
 it draws. Divisors of the budget share above `2^53` are refused as a
-resource limit. `tests/native/test_native_replay.py` compares it decision by
-decision with `SampledGate` over random routes, judges, confidences,
-tolerances, budgets and later additions, including the drawn records, and
-checks `m` against the Python bound for tolerances and budgets down to
+resource limit. `decide_encoded` decides a batch of encoded proposals in
+order in one crossing, each seeing the draws of those before it, and writes
+a row of verdicts (index, cases, acceptance, calls) and of losses for each;
+`decide` is a batch of one. With `commit=False` the batch is a trial:
+afterwards every case is unused and every decision uncounted again, so its
+verdicts admit nothing. `tests/native/test_native_replay.py` compares
+`decide` decision by decision with `SampledGate` over random routes, judges,
+confidences, tolerances, budgets and later additions, including the drawn
+records, compares batches and trials with decisions taken one at a time,
+and checks `m` against the Python bound for tolerances and budgets down to
 `10^-9` and `10^-12`; `tests/native/sampling.elisa` decides without CPython.
 
 ### Minimum-cost native composition
@@ -1392,57 +1423,44 @@ exceeds the 1% CPU allowance.
 `planning:prepared_graph_execution --kernel episodes --entry run_prepared_graph`
 uses the same observations, experts, buffer sizes and result checks as
 `planning:graph_execution`. It compiles the checked tape once at setup.
-This execution control met the CPU and growth allowances across five
-samples of 1,024 groups. It excludes planning and installation.
+It excludes planning and installation.
 `planning:polymorphic_graph_execution --kernel episodes --entry run_prepared_graph`
 uses the same control with a two-variable join contract. It instantiates
-the contract and checks the packed witness once during setup. Five
-1,024-group samples used 0.784–0.836% CPU outside Elisa and passed
-the growth allowance.
+the contract and checks the packed witness once during setup.
 `planning:sequence_execution --kernel episodes --entry run_sequence_map`
 uses the same native port test expert and profiles a prepared two-expert
 body mapped over 256 elements. It times validation, unpacking, dispatch,
 accounting, packing and the packed byte comparison. It excludes source
-creation, planning and registration. This control met both the CPU
-and memory-growth allowances with reusable native counters.
+creation, planning and registration, and reuses native counters.
 `planning:computed_sequence_execution --kernel episodes --entry run_computed_map`
 adds a source expert to that control and times both stages in the same
 crossing. Set `NCA_BENCH_SEQUENCE_SOURCE` to a shared library built
 from [`tests/native/sequence_source.elisa`](tests/native/sequence_source.elisa)
-alongside `NCA_BENCH_PORT_EXPERT` for the body. Five 1,024-group samples
-met both allowances, with 0.508–0.556% CPU outside Elisa and about
-2.56 MB of steady process peak growth. Planning and installation are
-setup for this control.
+alongside `NCA_BENCH_PORT_EXPERT` for the body. Planning and installation
+are setup for this control.
 `planning:polymorphic_sequence_execution --kernel episodes --entry run_computed_map`
-uses the same control with polymorphic source and body contracts. Five
-1,024-group samples used 0.559–0.591% CPU outside Elisa and passed the
-growth allowance.
+uses the same control with polymorphic source and body contracts.
 `planning:nested_sequence_execution --kernel episodes --entry run_nested_map`
 checks 256 leaves across ragged branches, including empty branches.
 Each leaf invokes two native experts. The timed call scans and
 validates the shape, executes the leaves, rebuilds the frame and
 compares the complete output. Witness preparation and construction
-of the fixed input are setup. Five 1,024-group samples used
-0.813–0.860% CPU outside Elisa and passed the growth allowance.
+of the fixed input are setup.
 `planning:nested_computed_sequence_execution --kernel episodes --entry run_computed_map`
 times a polymorphic source that produces two branches with 93 and 163
 leaves, followed by native validation, execution and repacking. It
 checks both accounting and the complete result in one crossing.
-Five 1,024-group samples used 0.536–0.556% CPU outside Elisa and
-passed the growth allowance.
 `planning:computed_inner_sequence_execution --kernel episodes --entry run_inner_computed_map`
 executes four sources producing 256 leaves in total, with two
 applications per leaf. The control compares exact bytes and accounting
 across one crossing. Planning, preparation and input construction are
-setup. Five 1,024-group samples used 0.539–0.554% CPU outside Elisa and
-met the growth allowance.
+setup.
 `planning:graph_map_execution --kernel episodes --entry run_graph_maps`
 runs 256 observations through a graph in which a computed polymorphic
 map of four items feeds a summary that joins a second input: seven
 applications per observation. The control compares accounting and the
 exact output bytes in one crossing; planning, preparation and input
-construction are setup. Five 1,024-batch samples used 0.47–0.50% CPU
-outside Elisa and met the growth allowance.
+construction are setup.
 `choosing:routed --kernel episodes --entry run_routed` chooses among 32 keyed
 experts for 256 observations of 16 bytes, about 2.5 askings each, paying
 every accepted answer. `choosing:routers` puts the same experts in three
@@ -1450,30 +1468,54 @@ groups behind three routers, about 4.7 askings each. They need
 `NCA_BENCH_DESCRIBER`, `NCA_BENCH_EXPERT`, `NCA_BENCH_HESITANT` and
 `NCA_BENCH_ROUTER` built from the test libraries of those names. The control
 compares accounting, choices and output bytes in one crossing.
-`retained_replay:native --kernel episodes --entry replay` replays proposals
-that each change four of sixteen native routes with 64 retained cases each,
-half of them judged natively, with the current versions' answers known. It
-needs `NCA_BENCH_EXPERT`, `NCA_BENCH_HESITANT` and `NCA_BENCH_JUDGE`, the last
-built from `tests/native/judge.elisa`, and compares verdicts and tallies in
-one crossing. Five 256-batch samples used 0.49–0.51% CPU outside Elisa at
-0.87 ms a batch, about 290,000 replayed cases a second.
-`sampled_gate:native --kernel episodes --entry sample` decides proposals that
-each change two of sixteen native routes, alternately to the versions their
-baselines record and to the others, with pools for 2048 decisions. It needs
-the same libraries and checks each decision's index, case count and verdict.
-Five 256-batch samples used 0.51–0.55% CPU outside Elisa at 0.72 ms a
-decision, 124,000–173,000 cases a second as `m` grows, and met the growth
-allowance. Almost all of that time is opening and closing libraries: every
-call of `replay`, `sample` and `run_routed` opens each library it needs,
-about 280 µs a library, and a decision costs the same with 6 or 232 cases.
-These three controls meet the CPU allowance only while that cost remains;
-once libraries stay open between calls, single decisions per crossing would
-leave Python well above 1%, and they need batching.
+`retained_replay:native --kernel episodes --entry replay` replays 64
+proposals a crossing, each changing four of sixteen native routes with 64
+retained cases each, half of them judged natively, with the current
+versions' answers known. It needs `NCA_BENCH_EXPERT`, `NCA_BENCH_HESITANT`
+and `NCA_BENCH_JUDGE`, the last built from `tests/native/judge.elisa`, and
+compares every verdict and tally row in the same crossing.
+`sampled_gate:native --kernel episodes --entry sample` decides 1,024
+proposals a crossing as a trial, each changing two of sixteen native
+routes, alternately to the versions their baselines record and to the
+others. It needs the same libraries and checks every decision's index, case
+count and verdict.
 `choosing:exploring` lets every group of `choosing:routers` explore, and
 restores the chooser's state before each batch so that batches compare
-alike. Five 256-batch samples used 0.32–0.34% CPU outside Elisa at 1.77 ms a
-batch, 0.24–0.26% at 2.35 ms with routers and 0.23–0.25% at 2.46 ms
-exploring, and met the growth allowance.
+alike.
+
+Every control above that runs expert libraries was measured again on 13
+December 2026, after libraries began to stay open between calls; earlier
+figures were taken while each call reopened them, and most of their native
+time was opening and closing libraries (140–280 µs a library). The same
+batches now take 4 to 15 times less CPU, so the fixed cost of a crossing
+decides the share: about 0.5 µs to call a kernel and borrow its arrays,
+2 µs more where a call passes some 27 arrays, as `run_routed` does, and the
+Python wrappers and result checks of each control. The test experts answer
+in about 18 ns an application. Five 256-batch samples each, CPU outside
+Elisa and time a batch; every control met the growth allowance:
+
+| Control | Outside Elisa | A batch |
+| --- | --- | --- |
+| `sampled_gate:native` | 0.67–0.71% | 1.33 ms |
+| `choosing:exploring` | 0.78–0.83% | 0.56 ms |
+| `choosing:routers` | 0.86–1.01% | 0.49 ms |
+| `retained_replay:native` | 0.99–1.06% | 0.25 ms |
+| `choosing:routed` | 1.15–1.35% | 0.32 ms |
+| `planning:graph_map_execution` | 1.08–1.27% | 0.099 ms |
+| `planning:nested_computed_sequence_execution` | 4.68–4.94% | 0.018 ms |
+| `planning:computed_inner_sequence_execution` | 4.99–5.40% | 0.017 ms |
+| `planning:polymorphic_sequence_execution` | 5.03–5.41% | 0.017 ms |
+| `planning:computed_sequence_execution` | 5.03–5.85% | 0.017 ms |
+| `planning:nested_sequence_execution` | 6.34–7.42% | 0.013 ms |
+| `planning:polymorphic_graph_execution` | 7.06–7.18% | 0.016 ms |
+| `planning:sequence_execution` | 7.21–7.67% | 0.011 ms |
+| `planning:prepared_graph_execution` | 7.30–7.61% | 0.016 ms |
+| `planning:graph_execution` | 12.86–13.36% | 0.017 ms |
+| `planning:witness_execution` | 24.29–28.01% | 0.010 ms |
+
+Only the first two meet the allowance throughout. Each of the others hands
+Elisa a few microseconds of work per crossing, so a sustained form needs
+larger batches or a stream that Elisa drives itself.
 `planning:nested_batch --kernel planning --entry coverage_batch --batches 16`
 checks the same 256 queries grouped by 16, including result comparison.
 For a sustained check use `--samples 3 --batches 1024 --max-growth-bytes 8388608`.

@@ -17,7 +17,7 @@ def feedback_episode() -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCa
         observations: darray[darray[u8]] = [[1], [2], [3], [4], [5]]
         empty: i64[1] = []
         feedback: f64[5] = [0.0, 1.0, 1.0, 1.0, 1.0]
-        catch Native::run([expert, expert], counts[0:2], rewards[0:2], episode, observations, observations[0][0:0], empty[0:0], feedback[0:5], output[0:5], lengths[0:5], choices[0:5]):
+        catch Native::run([expert, expert], counts[0:2], rewards[0:2], episode, observations, observations[0][0:0], empty[0:0], feedback[0:5], output[0:5], lengths[0:5], choices[0:5]) can Global{Read,Write}:
             result:
                 result
             error failure:
@@ -43,7 +43,7 @@ def stream_episode() -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast
             output: mutable u8[1] = []
             lengths: mutable i64[1] = []
             choices: mutable i64[1] = []
-            catch Native::advance(state[0:2], carry[0:1], false, 1, [expert], counts[0:1], rewards[0:1], episode, [], payload[index:index + 1], ends[0:1], feedback[0:1], output[0:1], lengths[0:1], choices[0:1]):
+            catch Native::advance(state[0:2], carry[0:1], false, 1, [expert], counts[0:1], rewards[0:1], episode, [], payload[index:index + 1], ends[0:1], feedback[0:1], output[0:1], lengths[0:1], choices[0:1]) can Global{Read,Write}:
                 result:
                     result.spent
                 error failure:
@@ -90,7 +90,7 @@ def connected_episode() -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerC
     output: mutable u8[2] = []
     lengths: mutable i64[2] = []
     choices: mutable i64[2] = []
-    catch Native::advance_witness(state[0:0], carry[0:0], given[0:1], witness[0:witness.count], 1, [second, first], counts[0:2], rewards[0:2], episode, [], payload[0:2], ends[0:2], feedback[0:2], output[0:2], lengths[0:2], choices[0:2]):
+    catch Native::advance_witness(state[0:0], carry[0:0], given[0:1], witness[0:witness.count], 1, [second, first], counts[0:2], rewards[0:2], episode, [], payload[0:2], ends[0:2], feedback[0:2], output[0:2], lengths[0:2], choices[0:2]) can Global{Read,Write}:
         result:
             0 if result.spent == 3 and result.attempts == 2 and result.accepted == 1 and choices[0] == 0 and choices[1] == -1 else 2
         error failure:
@@ -98,9 +98,9 @@ def connected_episode() -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerC
 
 
 def main() -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-    return 7 if connected_episode() != 0
-    return 6 if stream_episode() != 0
-    return 1 if feedback_episode() != 0
+    return 7 if (connected_episode() can Global{Read,Write}) != 0
+    return 6 if (stream_episode() can Global{Read,Write}) != 0
+    return 1 if (feedback_episode() can Global{Read,Write}) != 0
     counts: mutable i64[3] = []
     rewards: mutable f64[3] = []
     output: mutable u8[3] = []
@@ -114,7 +114,7 @@ def main() -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.P
         payload: u8[3] = [1, 2, 3]
         ends: i64[3] = [1, 2, 3]
         feedback: f64[3] = [-1.0, -1.0, -1.0]
-        catch Native::execute(true, 2, [second, direct, first], counts[0:3], rewards[0:3], episode, [], payload[0:3], ends[0:3], feedback[0:3], output[0:3], lengths[0:3], choices[0:3]):
+        catch Native::execute(true, 2, [second, direct, first], counts[0:3], rewards[0:3], episode, [], payload[0:3], ends[0:3], feedback[0:3], output[0:3], lengths[0:3], choices[0:3]) can Global{Read,Write}:
             result:
                 result
             error failure:

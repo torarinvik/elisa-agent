@@ -41,7 +41,7 @@ def exploring_episode() -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerC
         payload: u8[6] = [7, 0, 9, 7, 200, 9]
         ends: i64[2] = [3, 6]
         feedback: f64[2] = [1.0, 0.0]
-        catch Native::run_routed(paths[0:26], columns[0:12], describer[0:15], no_keys[0:0], no_owners[0:0], confirmed[0:2], paid[0:2], routing, exploration, payload[0:6], ends[0:2], feedback[0:2], output[0:6], lengths[0:2], choices[0:2]):
+        catch Native::run_routed(paths[0:26], columns[0:12], describer[0:15], no_keys[0:0], no_owners[0:0], confirmed[0:2], paid[0:2], routing, exploration, payload[0:6], ends[0:2], feedback[0:2], output[0:6], lengths[0:2], choices[0:2]) can Global{Read,Write}:
             result:
                 result
             error failure:
@@ -58,4 +58,4 @@ def exploring_episode() -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerC
         0 if close(allowances[0], 0.5) and close(given_up[0], 1.0) and close(trust[0], 4.87575) and close(trust[1], 4.92525) and close(usual[0], 0.5) else 6
 
 def main() -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-    exploring_episode()
+    exploring_episode() can Global{Read,Write}

@@ -66,7 +66,7 @@ extend Native:
                     frame.values.push(input_span(ends, -1 - code))
                     continue
                 if loaded[code] == null:
-                    loaded[code] <- load(experts[code].library, "nca_step_v1" if experts[code].abi == 1 else "nca_step_v2")
+                    loaded[code] <- load(experts[code].library, "nca_step_v1" if experts[code].abi == 1 else "nca_step_v2") can Global{Read,Write}
                 if loaded[code] is expert:
                     final: bool = position + 1 == codes.len
                     reply: Reply = |frame, output, scratch|
@@ -117,24 +117,19 @@ extend Native:
 
         def execute_graph(experts: view[GraphCall], codes: view[i64], cost: i64, applications: i64, ports: i64, given_count: i64, remember: bool, episode: GraphEpisode, payload: view[u8], ends: view[i64], scratch: mutable view[u8], output: mutable view[u8], lengths: mutable view[i64], choices: mutable view[i64]) -> Outcome error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             loaded: mutable darray[Loaded?] = [null for _ in experts]
-            catch walk_graph(experts, loaded[0:loaded.count], codes, cost, applications, ports, given_count, remember, episode, payload, ends, scratch, output, lengths, choices):
+            catch walk_graph(experts, loaded[0:loaded.count], codes, cost, applications, ports, given_count, remember, episode, payload, ends, scratch, output, lengths, choices) can Global{Read,Write}:
                 outcome:
-                    raise EpisodeError.ReleaseFailed if not release_graph_libraries(loaded[0:loaded.count])
+                    raise EpisodeError.ReleaseFailed if not (settled() can Global{Read,Write})
                     outcome
                 error failure:
-                    _ = release_graph_libraries(loaded[0:loaded.count])
+                    _ = settled() can Global{Read,Write}
                     raise failure
-
-        def release_graph_libraries(loaded: view[Loaded?]) -> bool:
-            for entry in loaded |released: mutable bool = true| -> released:
-                if entry is expert:
-                    released <- false if close_library(expert.handle) != 0
 
         def execute_graph_stage(experts: view[GraphCall], loaded: mutable view[Loaded?], codes: view[i64], cost: i64, applications: i64, ports: i64, given_count: i64, remember: bool, episode: GraphEpisode, payload: view[u8], ends: view[i64], scratch: mutable view[u8], output: mutable view[u8], lengths: mutable view[i64], choices: mutable view[i64]) -> Outcome error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             if loaded.len == 0:
-                try execute_graph(experts, codes, cost, applications, ports, given_count, remember, episode, payload, ends, scratch, output, lengths, choices)
+                try execute_graph(experts, codes, cost, applications, ports, given_count, remember, episode, payload, ends, scratch, output, lengths, choices) can Global{Read,Write}
             else:
-                try walk_graph(experts, loaded, codes, cost, applications, ports, given_count, remember, episode, payload, ends, scratch, output, lengths, choices)
+                try walk_graph(experts, loaded, codes, cost, applications, ports, given_count, remember, episode, payload, ends, scratch, output, lengths, choices) can Global{Read,Write}
 
         def walk_graph(experts: view[GraphCall], loaded: mutable view[Loaded?], codes: view[i64], cost: i64, applications: i64, ports: i64, given_count: i64, remember: bool, episode: GraphEpisode, payload: view[u8], ends: view[i64], scratch: mutable view[u8], output: mutable view[u8], lengths: mutable view[i64], choices: mutable view[i64]) -> Outcome error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             return Outcome{spent: 0, attempts: 0, accepted: 0} if lengths.len == 0
@@ -161,7 +156,7 @@ extend Native:
                             for index, end in offsets.enumerate() |row_ends, stop: mutable i64 = start| -> stop:
                                 row_ends[index] <- end - start
                                 stop <- end
-                        graph_observation(codes, experts, loaded, episode, payload[start:stop], row_ends[0:row_ends.count], previous[0:previous_length], scratch, frame, output, offset)
+                        graph_observation(codes, experts, loaded, episode, payload[start:stop], row_ends[0:row_ends.count], previous[0:previous_length], scratch, frame, output, offset) can Global{Read,Write}
                     failure <- result.failure
                     break if failure != Failure.None
                     spent += result.cost
@@ -223,7 +218,7 @@ extend Native:
             try check_observations(episode, givens.count.i64(), payload, ends, output.len, lengths.len, choices.len)
             tape: GraphTape::Tape = try GraphTape::compile(witness, givens, experts, episode)
             calls: darray[GraphCall] = [GraphCall{library: expert.library, ports: expert.inputs.count.i64(), cost: expert.cost, abi: expert.abi} for expert in experts]
-            try execute_graph(calls[0:calls.count], tape.codes[0:tape.codes.count], tape.cost, tape.applications, tape.ports, givens.count.i64(), true, episode, payload, ends, scratch, output, lengths, choices)
+            try execute_graph(calls[0:calls.count], tape.codes[0:tape.codes.count], tape.cost, tape.applications, tape.ports, givens.count.i64(), true, episode, payload, ends, scratch, output, lengths, choices) can Global{Read,Write}
 
         # The caller installs these words once, retaining the same catalog
         # order when it supplies the packed call descriptors to execution.
@@ -246,7 +241,7 @@ extend Native:
                 codes: view[i64] = program[4:program.len]
                 experts: darray[GraphCall] = try packed_calls(paths, columns)
                 cost, applications, ports = try tape_statistics(codes, experts[0:experts.count], given_count, episode.budget)
-                try execute_graph(experts[0:experts.count], codes, cost, applications, ports, given_count, true, episode, payload, ends, scratch, output, lengths, choices)
+                try execute_graph(experts[0:experts.count], codes, cost, applications, ports, given_count, true, episode, payload, ends, scratch, output, lengths, choices) can Global{Read,Write}
             counters[0] <- outcome.spent
             counters[1] <- outcome.attempts
             counters[2] <- outcome.accepted
