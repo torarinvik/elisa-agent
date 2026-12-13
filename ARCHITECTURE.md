@@ -1567,16 +1567,19 @@ Python bisection; the bound's soundness rests on IEEE rounding of single
 operations, not on a Lean proof.
 
 `learning.testing:acquiring` is a whole decision: four training cases, a
-fit, the plan and a native test of 16,384 fresh cases. A decision's share of
-the confidence is one exact Elisa division (`stats.audit_share`, the largest
-binary64 no greater than the quotient, by a fused remainder), and the plan
-is searched once per decision. It took 1.86 s before these changes and takes
-about 0.31 ms now. `episode_cpu.py` times the entries of several kernels
-when the others are named with `--with`; run with
-`--kernel episodes --entry loss_test --with stats:audit_share:1 --with stats:certified_cutoff:1`
-it reports 0.96–1.06% outside Elisa (five samples of 256 decisions): at the
-limit, not under it. What remains is the acquirer's per-decision Python
-loop, about 3 µs; a native acquisition loop is the way below.
+fit, the plan and a native test of 16,384 fresh cases. A decision's level
+and its test's cutoff are planned in one Elisa call (`stats.decision_cutoff`:
+the confidence shared among the decisions and the stages by exact divisions,
+`audit_share`, the largest binary64 no greater than each quotient by a fused
+remainder, then the cutoff's bisection); `tests/native/test_stats.py` checks
+it against the same steps taken one at a time. A decision took 1.86 s before
+these changes and takes 0.3–0.4 ms now. `episode_cpu.py` times the entries
+of several kernels when the others are named with `--with`; run with
+`--kernel episodes --entry loss_test --with stats:decision_cutoff:1` it
+reports 0.80–0.95% outside Elisa (five samples of 256 decisions) on a
+quiet machine, and 0.98–1.83% in two runs while another session's compiler
+checks held the machine at a load of eight. The acquirer's loop over stages and candidates is still Python, about 3 µs a
+decision.
 
 Libraries stay open between calls; while each call reopened them, most of
 the native time was opening and closing libraries (140–280 µs a library).

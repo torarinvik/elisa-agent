@@ -550,3 +550,23 @@ def test_native_family_share_is_the_exact_rounded_down_quotient() -> None:
     for total, count in pairs:
         level = share(total, count)
         assert Fraction(level) * count <= Fraction(total) < Fraction(math.nextafter(level, 1.0)) * count
+
+
+def test_a_planned_decision_is_its_steps_taken_one_at_a_time() -> None:
+    import random
+    from nca import stats
+    from nca.retention.sampled import decision_level
+
+    if getattr(stats._NATIVE, "decision_cutoff", None) is None:
+        pytest.skip("the statistics kernel is not built")
+    draw = random.Random(11)
+    for _ in range(400):
+        confidence, tolerance = draw.uniform(1e-6, 0.5), draw.uniform(1e-3, 0.3)
+        index, stages, cases = draw.randrange(0, 5000), draw.randint(1, 4), draw.choice([1, 30, 500, 16384])
+        planned = stats.decision_plan(confidence, index, stages, cases, tolerance)
+        level = stats.family_audit_alpha(decision_level(confidence, index), stages)
+        assert planned == (level, stats.certified_cutoff(cases, level, tolerance))
+    # Outside what the kernel settles exactly, the caller is told to take the steps itself.
+    for arguments in ((0.05, 2**26, 1, 100, 0.01), (0.05, 0, 1, None, 0.01), (1e-300, 0, 1, 100, 0.01),
+                      (0.05, 0, 1, 100, 1.0)):
+        assert stats.decision_plan(*arguments) is None

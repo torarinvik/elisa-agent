@@ -4,6 +4,7 @@ count tests against predicted probabilities."""
 from __future__ import annotations
 
 import math
+from array import array
 from decimal import ROUND_CEILING, Context, Decimal, localcontext
 from numbers import Integral
 from typing import Sequence
@@ -38,6 +39,25 @@ def family_audit_alpha(total: float, audits: int) -> float:
     if level <= 0:
         raise ValueError("audit confidence allocation underflow")
     return level
+
+
+def decision_plan(confidence: float, index: int, stages: int, cases: int | None,
+                  tolerance: float) -> tuple[float, int] | None:
+    """Decision ``index``'s level, its share of ``confidence`` among ``(index + 1)(index + 2)`` shared among
+    ``stages``, and the cutoff ``certified_cutoff`` gives a fixed test of ``cases`` at that level, in one Elisa call.
+
+    ``None`` where the kernel is absent or an argument lies outside what it settles exactly; the caller then
+    takes the same steps one at a time, which also name what is wrong with an argument.
+    """
+    native = getattr(_NATIVE, "decision_cutoff", None)
+    if (native is None or type(cases) is not int or cases < 1 or cases >= 2**63 or type(index) is not int
+            or not 0 <= index < 2**26 or type(stages) is not int or not 1 <= stages <= 2**53
+            or type(confidence) is not float or not 1e-280 <= confidence < 1
+            or type(tolerance) is not float or not 0 < tolerance < 1):
+        return None
+    level = array("d", [0.0])
+    cutoff = native(confidence, (index + 1) * (index + 2), stages, cases, tolerance, level)
+    return None if cutoff == -2 else (level[0], int(cutoff))
 
 
 def wilson(successes: int, n: int, z: float = Z95) -> tuple[float, float]:

@@ -259,8 +259,22 @@ def audit_share(total: f64, audits: i64) -> f64:
     level: f64 = total / audits.f64()
     nextafter(level, 0.0) if fma(level, audits.f64(), -total) > 0.0 else level
 
+# A decision's test planned in one call: its share of `confidence` among `decisions`, shared again
+# among `stages`, is written to `level`, and the most errors among `cases` that still certify at
+# that level and `tolerance` is returned, -1 if not even none does. -2 where a share is too near
+# underflow for the fused remainder, which the caller's exact arithmetic then settles.
+def decision_cutoff(confidence: f64, decisions: i64, stages: i64, cases: i64, tolerance: f64, level: mutable view[f64]) -> i64 can[Abort.Panic]:
+    requires level.len == 1 and cases >= 1
+    requires decisions >= 1 and decisions <= 9007199254740992 and stages >= 1 and stages <= 9007199254740992
+    requires confidence >= 1.0e-280 and confidence < 1.0 and tolerance > 0.0 and tolerance < 1.0
+    level[0] <-
+        share: f64 = audit_share(confidence, decisions)
+        audit_share(share, stages) if share >= 1.0e-280 else 0.0
+    certified_cutoff(cases, level[0], tolerance) if level[0] > 0.0 else -2
+
 export pymodule stats:
     fn audit_share
+    fn decision_cutoff
     fn negative_log_upper
     fn nonnegative_add_upper
     fn poisson_binomial_pmf
