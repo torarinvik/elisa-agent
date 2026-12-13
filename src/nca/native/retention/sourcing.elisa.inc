@@ -7,7 +7,8 @@
 # recorded cases are (input i ending at `input_ends[i]`, label i at `label_ends[i]`). Case i
 # depends only on the settings and i, so a stream is reproducible and holds no state between
 # calls. It returns 0, -1 where it cannot make the cases, or more than the smaller of the two
-# byte buffers where it needs buffers of that many bytes; it is then called again with them.
+# byte buffers where it needs buffers of that many bytes; it is then called once more with them,
+# and a second request for more room makes the source unavailable (Lean `Sourcing`).
 
 # Cases a source made, packed and owned.
 struct SourcedCases:
@@ -34,7 +35,10 @@ extend Native:
         # The source's cases in buffers of `room` bytes each, grown while it needs more; none where
         # it cannot make them.
         def filled(source: Loaded, settings: view[u8], first: i64, count: i64, room: i64) -> SourcedCases? can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-            while true |room: mutable i64 = room, made: mutable SourcedCases = SourcedCases{inputs: [], input_ends: [], labels: [], label_ends: []}, status: mutable i64 = -1| -> (made if status == 0 else null):
+            # A source sizes its cases from its settings and their indices alone, so after it names
+            # the room it needs, a second call with that room makes them; a source that asks again
+            # breaks the contract and is unavailable rather than called without end.
+            for _ in 0..<2 |room: mutable i64 = room, made: mutable SourcedCases = SourcedCases{inputs: [], input_ends: [], labels: [], label_ends: []}, status: mutable i64 = -1| -> (made if status == 0 else null):
                 made <- SourcedCases{inputs: [0.u8() for _ in 0..<room], input_ends: [0 for _ in 0..<count], labels: [0.u8() for _ in 0..<room], label_ends: [0 for _ in 0..<count]}
                 status <- called(source, settings, first, count, made)
                 break if status <= 0 or status <= room

@@ -187,6 +187,13 @@ def test_a_source_that_makes_no_cases_is_unavailable(libraries: dict[str, Path])
     acquirer = NativeAcquirer(libraries["learner"], train=2, tolerance=0.1, confidence=0.1, validation_cases=200,
                               capacity=2)
     with pytest.raises(RuntimeError):
+        acquirer(CaseSource(libraries["source"], b""))
+
+
+def test_a_source_that_always_asks_for_more_room_is_unavailable(libraries: dict[str, Path]) -> None:
+    acquirer = NativeAcquirer(libraries["learner"], train=2, tolerance=0.1, confidence=0.1, validation_cases=200,
+                              capacity=2)
+    with pytest.raises(RuntimeError):
         acquirer(CaseSource(libraries["source"], b"\x01\x02"))
 
 

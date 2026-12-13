@@ -1775,7 +1775,10 @@ A stream may be made natively instead of packed in Python: `CaseSource`
 names a source library exporting `nca_cases_v1`
 (`src/nca/native/retention/sourcing.elisa.inc`), which writes cases
 `first ..< first + count` of the stream its settings name, each depending
-only on the settings and its index. `acquire_sourced` makes the training
+only on the settings and its index. A source that names the room it needs is
+called once more with it and is unavailable if it asks again
+(`sourceCalls_length`, `sourceFill_made`, `sourceFill_honest`, which model the
+loop in `filled`). `acquire_sourced` makes the training
 cases and every case the plan's test may draw, then decides as
 `acquire_fitted` does on them, so no case passes through Python, and
 `NativeAcquirer.first_decisions` takes the first decision of many streams of
@@ -2415,7 +2418,7 @@ correctness of interactions between mechanisms.
 | [20.16](theory/foundations/20-higher-order-experts-and-budgeted-requests.md) | `contradictory_pairs_errors`, `contradiction_screen_risk` | `Reliability/Screening` |
 | [20.20](theory/foundations/20-higher-order-experts-and-budgeted-requests.md) | `unmatched_append`, `unmatched_remove`, `maximal_pairs_half` | `Reliability/Screening` |
 | [20.21](theory/foundations/20-higher-order-experts-and-budgeted-requests.md) | `batchedTest_admits`, `batchedTest_reads`, `batchedTest_excess` | `Reliability/BatchedTest` |
-| [20.22](theory/foundations/20-higher-order-experts-and-budgeted-requests.md) | `lossTest_admits`, `lossTest_reads`, `tolerant_test_miss` | `Reliability/TolerantTest` |
+| [20.22](theory/foundations/20-higher-order-experts-and-budgeted-requests.md) | `lossTest_admits`, `lossTest_reads`, `tolerant_test_miss`, `sourceCalls_length`, `sourceFill_made`, `sourceFill_honest` | `Reliability/TolerantTest` |
 | [20.17](theory/foundations/20-higher-order-experts-and-budgeted-requests.md) | `durable_refusal_risk` | `Reliability/Screening` |
 | [20.18](theory/foundations/20-higher-order-experts-and-budgeted-requests.md) | `staged_acquisition_sound` | `Reliability/SampledGate` |
 | [20.19](theory/foundations/20-higher-order-experts-and-budgeted-requests.md) | `acquisition_order_valid`, `acquisition_swap_difference`, `acquisition_swap` | `Planning/Acquisition` |
