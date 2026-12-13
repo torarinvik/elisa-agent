@@ -438,11 +438,7 @@ extend Native:
                 raise EpisodeError.InvalidContract if not finite(value)
             try check_evidence(confirmed, paid, experts.count, feedback)
             try check_exploration(exploration, experts.count)
-            raise EpisodeError.InvalidObservation if ends.len == 0 and payload.len != 0
-            raise EpisodeError.InvalidObservation if ends.len > 0 and ends[ends.len - 1] != payload.len.i64()
-            for stop in ends |start: mutable i64 = 0|:
-                raise EpisodeError.InvalidObservation if stop <= start or stop.usize() > payload.len
-                start <- stop
+            try check_packed(payload, ends)
             raise EpisodeError.InvalidObservation if feedback.len != ends.len or lengths != ends.len or choices != ends.len
             raise EpisodeError.InvalidObservation if ends.len > output / routing.capacity.usize()
 

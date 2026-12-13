@@ -3,6 +3,9 @@
 Each synthetic task has one opaque key/value fact. A supplied dictionary update
 is the learner fixture; this measures the retained gate, not learned abstraction
 or generalization. Run: python benchmarks/retained_replay.py.
+
+``native`` is a workload for ``episode_cpu.py``: proposals replayed in Elisa
+through native route versions (``NativeReplay``).
 """
 
 from __future__ import annotations
@@ -10,9 +13,11 @@ from __future__ import annotations
 import argparse
 import cProfile
 import json
+import os
 import random
 import statistics
 import tempfile
+from collections.abc import Callable
 from pathlib import Path
 from time import perf_counter
 
@@ -21,6 +26,7 @@ from nca.evidence import benchmark, evaluation
 from nca.memory import MemoryRecord, MemoryStore
 from nca.objects import Attestation, digest
 from nca.retention import replay_gate
+from nca.retention.native import NativeReplay
 
 
 def measure(tasks: int, seed: int) -> dict[str, float | int]:
@@ -116,6 +122,44 @@ def measure(tasks: int, seed: int) -> dict[str, float | int]:
         "retained_accuracy": 1.0,
         "ungated_accuracy": sum(ungated.get(key) == label for key, label in facts) / tasks,
     }
+
+
+def native() -> Callable[[], int]:
+    """Replay proposals that each change four of sixteen native routes, 64 retained cases a route, with the
+    current versions' answers already known; half the routes are judged by a native judge."""
+    routes, per_route, changed = 16, 64, 4
+    generator = random.Random(0)
+    replay = NativeReplay(capacity=4, max_cases=routes * per_route)
+    versions = [replay.library(Path(os.environ[name])) for name in ("NCA_BENCH_EXPERT", "NCA_BENCH_HESITANT")]
+    judge = replay.library(Path(os.environ["NCA_BENCH_JUDGE"]))
+    for route in range(routes):
+        replay.route(versions[route % 2], judge=judge if route % 4 < 2 else None)
+        for _ in range(per_route):
+            input = bytes(generator.randrange(256) for _ in range(generator.choice((2, 3))))
+            label = generator.choice((input[:1], bytes([input[0] ^ 255]), bytes([generator.randrange(256)])))
+            replay.retain(route, input, label, passed=generator.random() < 0.5)
+    proposals = [{route: versions[1 - route % 2] for route in range(first, first + changed)}
+                 for first in range(0, routes, changed)]
+    # The first replay of each proposal learns the current versions' answers.
+    for proposal in proposals:
+        replay.gate(proposal, max_losses=per_route)
+    expected = [(replay.gate(proposal, max_losses=per_route), [replay.tally(route) for route in proposal])
+                for proposal in proposals]
+    if not any(verdict.accepted for verdict, _ in expected) or any(verdict.cases != changed * per_route
+                                                                   for verdict, _ in expected):
+        raise RuntimeError("the replay workload should replay every case of the changed routes")
+    batch = 0
+
+    def run() -> int:
+        nonlocal batch
+        proposal = proposals[batch % len(proposals)]
+        verdict = replay.gate(proposal, max_losses=per_route)
+        if (verdict, [replay.tally(route) for route in proposal]) != expected[batch % len(proposals)]:
+            raise RuntimeError("unexpected result from native replay")
+        batch += 1
+        return verdict.cases
+
+    return run
 
 
 def main() -> None:

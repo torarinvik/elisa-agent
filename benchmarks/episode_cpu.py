@@ -149,12 +149,13 @@ def main() -> int:
         parser.error("expected a nonnegative memory growth limit")
     if args.entry and args.kernel in ("forecasting", "horizon"):
         parser.error("the selected kernel has one timed entry")
-    if any((entry in episode_entries) != (args.kernel == "episodes")
-           or (entry in causal_entries) != (args.kernel == "causal")
-           or (entry in branching_entries) != (args.kernel == "branching")
-           or (entry in ("replay", "lessons")) != (args.kernel == "residency")
-           or (entry == "simulate") != (args.kernel == "adaptive")
-           or (entry in ("write", "write_encoded", "advance_encoded", "read_into", "read_cached_into", "read_working_into")) != (args.kernel == "page_journal")
+    # The entries of each kernel that names its own; the planning kernel has those no other names.
+    owned = {"episodes": (*episode_entries, "replay"), "causal": causal_entries, "branching": branching_entries,
+             "residency": ("replay", "lessons"), "adaptive": ("simulate",),
+             "page_journal": ("write", "write_encoded", "advance_encoded", "read_into", "read_cached_into",
+                              "read_working_into")}
+    claimed = {entry for names in owned.values() for entry in names}
+    if any(entry not in owned[args.kernel] if args.kernel in owned else entry in claimed
            for entry in args.entry or ()):
         parser.error("entry does not belong to the selected kernel")
     entries = args.entry or [{"planning": "solve", "episodes": "run", "causal": "infer", "forecasting": "score", "branching": "decide", "horizon": "run", "adaptive": "run", "residency": "replay", "page_journal": "write"}[args.kernel]]

@@ -473,6 +473,29 @@ caller can register the same library and type identifiers directly without
 Python entry points. The full planner and expert certification still require
 the existing runtime.
 
+### Replaying retained cases natively
+
+`retention.native.NativeReplay` replays retained cases through native
+versions of routes in Elisa (`replay` in the episodes kernel,
+`src/nca/native/retention/replay.elisa.inc`). A route is one native expert
+and may name a native judge, a library exporting
+`nca_judge_v1(output: view[u8], label: view[u8]) -> i64` that returns 1 for
+right and 0 for wrong; without one, an answer is right when its bytes equal
+the label. A case is a nonempty input and label with its trusted baseline
+bit, retained directly or from evaluation attestations validated by
+`retention.baselines`. `gate` replays every case of the routes a proposal
+changes through the candidate and the current version, asked with no
+previous output, and accepts the proposal when no changed route loses more
+than `max_losses` cases its baseline got right, nor of those its current
+version gets right, as `replay_gate` and `RouteCatalog.replace`
+do together. What the current versions answer is kept between proposals,
+updated only when a replay succeeds, and an accepted proposal can be
+installed. This assumes versions and judges answer each case alike whenever
+asked. `tests/native/test_native_replay.py` compares it with `replay_gate`
+over random routes, judges, confidences, proposals and installs, and
+`tests/native/replay.elisa` replays without CPython. Sampled admission
+(§43.7) and replay through composed plans still run in Python.
+
 ### Minimum-cost native composition
 
 `Session.plan(input_type, output_type, budget=...)` returns the lowest-cost
@@ -1408,6 +1431,13 @@ groups behind three routers, about 4.7 askings each. They need
 `NCA_BENCH_DESCRIBER`, `NCA_BENCH_EXPERT`, `NCA_BENCH_HESITANT` and
 `NCA_BENCH_ROUTER` built from the test libraries of those names. The control
 compares accounting, choices and output bytes in one crossing.
+`retained_replay:native --kernel episodes --entry replay` replays proposals
+that each change four of sixteen native routes with 64 retained cases each,
+half of them judged natively, with the current versions' answers known. It
+needs `NCA_BENCH_EXPERT`, `NCA_BENCH_HESITANT` and `NCA_BENCH_JUDGE`, the last
+built from `tests/native/judge.elisa`, and compares verdicts and tallies in
+one crossing. Five 256-batch samples used 0.49–0.51% CPU outside Elisa at
+0.87 ms a batch, about 290,000 replayed cases a second.
 `choosing:exploring` lets every group of `choosing:routers` explore, and
 restores the chooser's state before each batch so that batches compare
 alike. Five 256-batch samples used 0.32–0.34% CPU outside Elisa at 1.77 ms a

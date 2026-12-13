@@ -30,6 +30,14 @@ from pathlib import Path
 from types import ModuleType
 
 
+def library_path(library: Path) -> bytes:
+    """The absolute file-system path of a native library, ended by a NUL, as kernels that open libraries read it."""
+    path = os.fsencode(Path(library).resolve())
+    if b"\0" in path:
+        raise ValueError("native library paths must not contain NUL")
+    return path + b"\0"
+
+
 def load(name: str, package: str = __name__) -> ModuleType | None:
     """Load a kernel, preserving failures inside installed modules in every enabled mode."""
     mode = os.environ.get("NCA_NATIVE", "1")

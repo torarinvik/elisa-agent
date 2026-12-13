@@ -67,6 +67,13 @@ module Native:
                 raise EpisodeError.InvalidContract if count < 0 or count > LargestExactCount - feedback.len.i64()
                 raise EpisodeError.InvalidContract if not (paid[index] >= 0.0 and paid[index] <= count.f64())
 
+        # Packed values end where `ends` says, each after the one before and none empty.
+        def check_packed(payload: view[u8], ends: view[i64]) -> void error[EpisodeError] can[Abort.Panic]:
+            raise EpisodeError.InvalidObservation if (ends[ends.len - 1] if ends.len > 0 else 0) != payload.len.i64()
+            for stop in ends |start: mutable i64 = 0|:
+                raise EpisodeError.InvalidObservation if stop <= start or stop.usize() > payload.len
+                start <- stop
+
         def reliability(confirmed: i64, paid: f64) -> f64:
             (paid + 1.0) / (confirmed.f64() + 1.0)
 

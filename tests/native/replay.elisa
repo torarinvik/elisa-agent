@@ -1,0 +1,43 @@
+include "../../src/nca/native/experts.elisa.inc"
+include "../../src/nca/native/retention/replay.elisa.inc"
+
+# The proposal to replace a route's echoing expert by the hesitant one, replayed on two
+# retained cases; a failed replay counts -1 cases.
+def replay_once(known: mutable view[u8], outcomes: mutable view[u8], tallies: mutable view[i64]) -> Verdict can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+    # "./expert.so" and "./hesitant.so", each ended by a nought.
+    paths: u8[26] = [46, 47, 101, 120, 112, 101, 114, 116, 46, 115, 111, 0, 46, 47, 104, 101, 115, 105, 116, 97, 110, 116, 46, 115, 111, 0]
+    library_ends: i64[2] = [12, 26]
+    # The route's current version, the echoing expert, judged by equal bytes.
+    routes: i64[2] = [0, -1]
+    candidates: i64[1] = [1]
+    owners: i64[2] = [0, 0]
+    inputs: u8[4] = [5, 9, 6, 9]
+    input_ends: i64[2] = [2, 4]
+    labels: u8[2] = [5, 7]
+    label_ends: i64[2] = [1, 2]
+    baseline: u8[2] = [1, 0]
+    replaying: Replaying = Replaying{capacity: 3, confidence: 0.0, max_losses: 0, install: true}
+    catch Native::replay(paths[0:26], library_ends[0:2], routes[0:2], candidates[0:1], owners[0:2], inputs[0:4], input_ends[0:2], labels[0:2], label_ends[0:2], baseline[0:2], replaying, known, outcomes, tallies):
+        result:
+            result
+        error failure:
+            Verdict{accepted: false, cases: -1, calls: -1}
+
+# The proposal is replayed without CPython, then again with the current answers known.
+def replayed_proposal() -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+    known: mutable u8[2] = []
+    outcomes: mutable u8[2] = []
+    tallies: mutable i64[4] = []
+    first: Verdict = replay_once(known[0:2], outcomes[0:2], tallies[0:4])
+    second: Verdict = replay_once(known[0:2], outcomes[0:2], tallies[0:4])
+    if first.cases < 0 or second.cases < 0:
+        1
+    elif first.accepted or first.cases != 2 or first.calls != 4 or second.calls != 2:
+        3
+    elif tallies[0] != 1 or tallies[1] != 0 or tallies[2] != 1 or tallies[3] != 0:
+        4
+    else:
+        0 if outcomes[0] == 0 and outcomes[1] == 0 and known[0] == 2 and known[1] == 1 else 5
+
+def main() -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+    replayed_proposal()

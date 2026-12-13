@@ -1,6 +1,7 @@
 include "./experts.elisa.inc"
 include "./choosing/exploring.elisa.inc"
 include "./choosing/routing.elisa.inc"
+include "./retention/replay.elisa.inc"
 
 def run(state: mutable view[i64], carry: mutable view[u8], minimum_cost: bool, intermediate_capacity: i64, experts: darray[Expert], confirmed: mutable view[i64], paid: mutable view[f64], episode: Episode, observations: darray[darray[u8]], payload: view[u8], ends: view[i64], feedback: view[f64], output: mutable view[u8], lengths: mutable view[i64], choices: mutable view[i64]) -> Outcome error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
     Native::advance(state, carry, minimum_cost, intermediate_capacity, experts, confirmed, paid, episode, observations, payload, ends, feedback, output, lengths, choices)
@@ -82,8 +83,12 @@ def prepare_graph_maps(contracts: GraphContracts, givens: darray[PortType], sequ
 def run_graph_maps(program: view[i64], paths: view[u8], columns: view[i64], confidence: f64, payload: view[u8], ends: view[i64], arena: mutable view[u8], map_scratch: mutable view[u8], output: mutable view[u8], lengths: mutable view[i64], choices: mutable view[i64], counters: mutable view[i64]) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
     try Native::run_graph_maps(program, paths, columns, confidence, payload, ends, arena, map_scratch, output, lengths, choices, counters)
 
+def replay(paths: view[u8], library_ends: view[i64], routes: view[i64], candidates: view[i64], owners: view[i64], inputs: view[u8], input_ends: view[i64], labels: view[u8], label_ends: view[i64], baseline: view[u8], replaying: Replaying, known: mutable view[u8], outcomes: mutable view[u8], tallies: mutable view[i64]) -> Verdict error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+    Native::replay(paths, library_ends, routes, candidates, owners, inputs, input_ends, labels, label_ends, baseline, replaying, known, outcomes, tallies)
+
 export pymodule episodes:
     fn run_routed
+    fn replay
     fn prepare_graph_maps
     fn run_graph_maps
     fn run

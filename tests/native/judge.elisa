@@ -1,0 +1,6 @@
+# Judge an answer right when its first byte is the label's.
+def first_byte_agrees(output: view[u8], label: view[u8]) -> i64 can[Abort.Panic]:
+    return -1 if output.len < 1 or label.len < 1
+    1 if output[0] == label[0] else 0
+
+export fn nca_judge_v1(output: view[u8], label: view[u8]) -> i64 = first_byte_agrees

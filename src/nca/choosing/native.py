@@ -8,7 +8,6 @@ explored by each observation's feedback, publishing records and exploring state 
 from __future__ import annotations
 
 import math
-import os
 from array import array
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
@@ -70,7 +69,7 @@ class NativeChooser:
         if module is None or not hasattr(module, "run_routed"):
             raise RuntimeError("native choosing requires a compiled episodes extension with run_routed")
         self._run = module.run_routed
-        self._describer = _library_path(describer) + b"\0"
+        self._describer = native.library_path(describer)
         self.width, self.sharpness, self.signals = width, sharpness, tuple(signals)
         self._types: dict[str, int] = {}
         self._paths = bytearray()
@@ -100,7 +99,7 @@ class NativeChooser:
         row = array("d", [next(given, math.nan) if signal == "given" else 0.0 for signal in self.signals])
         if next(given, None) is not None or not all(math.isfinite(value) for value in row):
             raise ValueError("an expert needs one finite value for each given signal")
-        self._paths += _library_path(expert.library) + b"\0"
+        self._paths += native.library_path(expert.library)
         self._columns.extend((len(self._paths), self._type(expert.input_type), self._type(expert.output_type),
                               expert.cost, group, -1 if leads_to is None else leads_to))
         self._confirmed.append(0)
@@ -220,10 +219,3 @@ class NativeChooser:
         if not name:
             raise ValueError("a native expert needs input and output types")
         return self._types.setdefault(name, len(self._types))
-
-
-def _library_path(library: Path) -> bytes:
-    path = os.fsencode(Path(library).resolve())
-    if b"\0" in path:
-        raise ValueError("native library paths must not contain NUL")
-    return path
