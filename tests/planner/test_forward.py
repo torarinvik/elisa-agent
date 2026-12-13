@@ -167,8 +167,11 @@ def test_source_only_needs_map_scope_below_requested_depth(layers: int) -> None:
     risks = {m.manifest.ref: .125 for m in modules}
     assert first.frontiers([3], goals[1], risks, fuel=depth + 1).result(0) == _reference_pareto(
         modules, root, goals[1], 3, risks, depth + 1, required=required)
-    with pytest.raises(UnsupportedContract, match="map source"):
-        GroundPlanner(modules, root, goals=goals, specialization_fuel=depth + 2)
+    # Past the probe's depth, forward grounding supplies every map scope.
+    deeper = GroundPlanner(modules, root, goals=goals, specialization_fuel=depth + 2)
+    for goal in goals:
+        assert deeper.shallow(goal, fuel=depth + 2) == _shallow(index, index.size, root, goal,
+                                                                depth + 2, frozenset())
     assert plan(modules, root, goals[1], depth + 2, required) == mapped
 
 
@@ -187,8 +190,9 @@ def test_first_map_miss_preserves_the_requested_depth() -> None:
         simplefilter("error", RuntimeWarning)
         assert plan(modules, root, "target", 4) == deeper
     for inputs in [("box[seq[a]]", "box[seq[b]]"), ("box[seq[seq[a]]]",)]:
-        with pytest.raises(UnsupportedContract, match="map source"):
-            GroundPlanner(modules, inputs, goals=("target", inputs[0]), specialization_fuel=3)
+        grounded = GroundPlanner(modules, inputs, goals=("target", inputs[0]), specialization_fuel=3)
+        for goal in ("target", inputs[0]):
+            assert grounded.shallow(goal, fuel=3) == _shallow(index, 3, inputs, goal, 3)
         missing = GroundPlanner(modules, inputs, goals=("unavailable",), specialization_fuel=5)
         assert missing.stable("unavailable", fuel=5) is None
         assert missing.solve([1], fuel=5).result(0, "unavailable") is None
@@ -205,8 +209,8 @@ def test_query_and_unreachable_sequence_output_do_not_create_sources() -> None:
     assert planner.stable("a", fuel=8) == (1, 2, Apply(modules[0], (Given("box[a]"),), binding=(("x", "a"),)))
     assert planner.shallow("seq[a]", fuel=8) is None
     assert planner.shallow("goal", fuel=8) is None
-    with pytest.raises(UnsupportedContract, match="map source"):
-        GroundPlanner(modules, ("absent",), goals=("goal",), specialization_fuel=8)
+    absent = GroundPlanner(modules, ("absent",), goals=("goal",), specialization_fuel=8)
+    assert absent.shallow("goal", fuel=8) == _shallow(ProducerIndex(modules), 3, ("absent",), "goal", 8)
 
 
 def test_scoped_reach_handles_independent_bodies_and_stationary_layers() -> None:
@@ -265,8 +269,9 @@ def test_first_given_priority_certifies_hits_only() -> None:
     assert expected is not None
     probe = GroundPlanner(modules, root, goals=(goal,), specialization_fuel=4, _probe=True)
     assert probe._priority_probe and probe.shallow(goal, fuel=4) == expected
-    with pytest.raises(UnsupportedContract):
-        GroundPlanner(modules, root, goals=(goal,), specialization_fuel=4)
+    # Without the probe, forward grounding supplies the map scopes.
+    grounded = GroundPlanner(modules, root, goals=(goal,), specialization_fuel=4)
+    assert grounded.shallow(goal, fuel=4) == expected
 
     # Declared outputs follow givens. Keep registration order when
     # several of their bodies succeed at the same depth.

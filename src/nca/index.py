@@ -15,7 +15,7 @@ from collections.abc import Collection, Iterator, Sequence
 from typing import TYPE_CHECKING
 
 from nca.abi import (Binding, Contract, Module, ScopedName, Term, TypeId, Var, elem_type, format_type,
-                     match_type, parse_type, substitute, type_variables, unify)
+                     match_type, parse_type, substitute, type_variables, variables_of, unify)
 
 if TYPE_CHECKING:
     from nca.planner import Memo, Plan
@@ -82,7 +82,7 @@ class ProducerIndex:
         else:
             self.heads.setdefault(head, []).append(position)
         needs = frozenset(i for i in contract.inputs
-                          if elem_type(i) is None and not type_variables(parse_type(i)))
+                          if elem_type(i) is None and not variables_of(i))
         self.needs.append(needs)
         self.modules.append(module)
         if contract.polymorphic:

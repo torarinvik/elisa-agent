@@ -12,7 +12,7 @@ from types import ModuleType
 from typing import TYPE_CHECKING
 
 from nca import native
-from nca.abi import Module, TypeId, elem_type, parse_type, type_variables
+from nca.abi import Module, TypeId, elem_type, variables_of
 from nca.planner.positions import PositionGraph
 from nca.planner.specialize import (
     DEFAULT_SPECIALIZATION_BYTES,
@@ -20,6 +20,8 @@ from nca.planner.specialize import (
     Instance,
     JoinedGraph,
     UnsupportedContract as UnsupportedContract,
+    ground_scopes,
+    scoped_fallback,
     specialize,
     supported_instances,
 )
@@ -39,9 +41,8 @@ def _nonnegative(value: float) -> bool:
     return isinstance(value, (int, float)) and 0 <= value <= sys.float_info.max
 
 
-def supported(modules: Sequence[Module], expected: bool, available: Sequence[TypeId],
-              goals: Sequence[TypeId]) -> bool:
-    """Require native specialization and complete, nonnegative prices."""
+def priced(modules: Sequence[Module], expected: bool) -> bool:
+    """Whether every module has a nonnegative cost and one nonnegative charge per slot."""
     for module in modules:
         m = module.manifest
         calls = m.expected_calls if expected and m.expected_calls is not None else m.calls
@@ -49,6 +50,18 @@ def supported(modules: Sequence[Module], expected: bool, available: Sequence[Typ
                 or len(calls) != len(m.contract.slots)
                 or any(not _nonnegative(c.fixed) or not _nonnegative(c.per_element) for c in calls)):
             return False
+    return True
+
+
+def supported(modules: Sequence[Module], expected: bool, available: Sequence[TypeId],
+              goals: Sequence[TypeId]) -> bool:
+    """Require native specialization and complete, nonnegative prices."""
+    return priced(modules, expected) and grounded(modules, available, goals)
+
+
+def grounded(modules: Sequence[Module], available: Sequence[TypeId],
+             goals: Sequence[TypeId]) -> bool:
+    """Require native specialization. Prices are needed only by priced queries."""
     return (not any(m.manifest.contract.variables for m in modules)
             or supported_instances(modules, available, goals))
 
@@ -81,10 +94,11 @@ class GroundPlanner:
                  max_specialization_bytes: int = DEFAULT_SPECIALIZATION_BYTES,
                  _probe: bool = False,
                  _prepared: list[Instance] | JoinedGraph | FirstMap | None = None) -> None:
-        if not supported(modules, expected, available, goals):
+        if not grounded(modules, available, goals):
             raise UnsupportedContract(
-                "expected ground, output-determined or finite single-scope contracts "
-                "with complete nonnegative costs")
+                "expected ground, output-determined or finite single-scope contracts")
+        # Without complete prices the graph still answers depth and prefix queries.
+        self._priced = priced(modules, expected)
         kernel = native.load("planning")
         if kernel is None:
             raise RuntimeError("ground planning requires the native planning extension")
@@ -109,11 +123,16 @@ class GroundPlanner:
         if any(m.manifest.contract.variables for m in modules):
             if specialization_fuel is None or not goals:
                 raise ValueError("provide ground goals and specialization_fuel for generic contracts")
-            if any(type_variables(parse_type(t)) for t in (*root, *goals)):
+            if any(variables_of(t) for t in (*root, *goals)):
                 raise ValueError("expected ground goals and inputs")
             self._depth_limit = specialization_fuel
             instances = _prepared if _prepared is not None else specialize(
                 kernel, modules, root, goals, specialization_fuel, max_specialization_bytes)
+            if (isinstance(instances, FirstMap) and instances.depth < specialization_fuel
+                    and not _probe and scoped_fallback(modules)):
+                # Forward grounding reaches every map scope the depth allows.
+                instances = ground_scopes(kernel, modules, root, specialization_fuel,
+                                          max_specialization_bytes)
             if isinstance(instances, FirstMap):
                 self._depth_limit = instances.depth
                 if instances.depth < specialization_fuel and not _probe:
@@ -245,7 +264,7 @@ class GroundPlanner:
             for inputs, target in contract.slots:
                 types.update(dict.fromkeys((*inputs, target)))
         for name in tuple(types):
-            if type_variables(parse_type(name)):
+            if variables_of(name):
                 raise ValueError("expected ground types")
             while (element := elem_type(name)) is not None:
                 types[element] = None
@@ -280,6 +299,12 @@ class GroundPlanner:
         self._given = bytearray(self._width)
         sources = array("q")
         limits = array("q")
+        # The reference tries the elements of the givens, then those of the ground
+        # sequences that modules declare, in module order, then those of polymorphic
+        # producers (THEORY §2.2).
+        declared = sorted((item for item in instances if not item.module.manifest.contract.polymorphic),
+                          key=lambda item: item.generation)
+        source_order = (*(item.contract.output for item in declared), *outputs)
         for scope, position in scope_ids.items():
             for name in scope:
                 self._given[position * width + ids[name]] = 1
@@ -289,7 +314,7 @@ class GroundPlanner:
                     sources.extend(sequence_ids[name] for name in map_sources)
             elif sequence_ids:
                 # Preserve the reference order of distinct sequence sources.
-                sources.extend(sequence_ids[t] for t in dict.fromkeys((*scope, *outputs))
+                sources.extend(sequence_ids[t] for t in dict.fromkeys((*scope, *source_order))
                                if t in sequence_ids)
             limits.append(len(sources))
 
@@ -312,12 +337,13 @@ class GroundPlanner:
             m = item.module.manifest
             contract = item.contract
             self._outputs[index] = ids[contract.output]
-            self._prices[index] = m.cost
+            self._prices[index] = m.cost if self._priced else 0.
             calls = m.expected_calls if expected and m.expected_calls is not None else m.calls
-            for (inputs, target), call in zip(contract.slots, calls, strict=True):
+            for slot, (inputs, target) in enumerate(contract.slots):
                 self._inputs[port] = scope_ids[inputs] * width + ids[target]
-                self._fixed[port] = call.fixed
-                self._rates[port] = call.per_element
+                if self._priced:
+                    self._fixed[port] = calls[slot].fixed
+                    self._rates[port] = calls[slot].per_element
                 port += 1
             self._splits[index] = port
             for arg in contract.inputs:
@@ -337,6 +363,11 @@ class GroundPlanner:
                        and all(args != root for item in instances
                                for args, _ in item.contract.slots))
         self._optional = array("q", (self._targets[t] for t in root)) if independent else None
+
+    def _check_priced(self) -> None:
+        if not self._priced:
+            raise UnsupportedContract("priced queries need a nonnegative cost and one "
+                                      "nonnegative charge per slot for every module")
 
     def _check_depth(self, fuel: int) -> None:
         if fuel < 0:
@@ -522,6 +553,7 @@ class GroundPlanner:
         A missing plan costs -1. Requires distinct nonempty inputs, no maps
         or position requirements and no slot sharing the root scope.
         """
+        self._check_priced()
         self._check_depth(fuel)
         if not self._optional:
             raise ValueError("expected independent, distinct optional inputs")
@@ -561,6 +593,7 @@ class GroundPlanner:
         Supply flat row-major rates. Use -1 for an unknown bound. The
         workspace retains only the prices and is reusable via refresh.
         """
+        self._check_priced()
         self._check_depth(fuel)
         return RiskPrices(self, lengths, goal, rates, fuel, max_error, max_workspace_bytes)
 
@@ -569,11 +602,13 @@ class GroundPlanner:
                   fuel: int = 8, max_error: float = float("inf"),
                   max_workspace_bytes: int = DEFAULT_FRONTIER_BYTES) -> Frontiers:
         """Snapshot additive error rates and solve a batch of cost/risk queries."""
+        self._check_priced()
         self._check_depth(fuel)
         return Frontiers(self, lengths, goal, errors, fuel, max_error, max_workspace_bytes)
 
     def solve(self, lengths: Sequence[int], *, fuel: int = 8, retain_plans: bool = True) -> Plans:
         """Compute all goals in one call. Set retain_plans=False for costs only."""
+        self._check_priced()
         self._check_depth(fuel)
         costs = array("d", [0.]) * (self._width * len(lengths))
         choices = array("q", [0]) * (len(costs) * fuel) if retain_plans else array("q")

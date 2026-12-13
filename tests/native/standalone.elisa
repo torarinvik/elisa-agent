@@ -1,5 +1,6 @@
 include "../../src/nca/native/experts.elisa.inc"
 include "../../src/nca/native/pareto.elisa.inc"
+include "../../src/nca/native/planning_parts/word_table.elisa.inc"
 include "../../src/nca/native/specialize.elisa.inc"
 include "../../src/nca/native/witness.elisa.inc"
 include "../../src/nca/native/shallow.elisa.inc"

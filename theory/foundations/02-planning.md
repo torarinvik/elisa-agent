@@ -650,4 +650,58 @@ first declaration reverses their order at every layer. The fixed-set
 rank argument of Theorem 2.17 requires ranks determined by membership
 alone.
 
+## 2.19 Scoped forward grounding
+
+Let every variable of every declaration, the types of its callable slots
+included, occur in one of its inputs. A scope is a context Γ of givens
+together with a fuel f. The root scope is the request's givens at the
+requested fuel F. An instance in scope (Γ, f) whose slot asks for t from
+the givens Δ opens the scope (Δ, f − 1). A sequence seq(a) derived in
+(Γ, f) opens the element scope ([a], f − 1), where a map body over it is
+planned. Contexts are compared as tuples, so equal tuples share one scope.
+Breadth-first discovery meets each scope first at its greatest fuel, and
+a scope met again at a smaller fuel adds nothing.
+
+Each scope is grounded forward as in §2.18: the layers start from its
+givens and add the outputs of all instances enabled by the preceding
+layer. A map result is the extra rule of the scoped closure in §2.18:
+seq(e) belongs to Γ when seq(a) does and e belongs to [a]. Since a map
+result can enable further instances in Γ, and those can open further
+scopes, the scopes are grounded in rounds. Round r grounds every scope
+with the map results found before round r as additional givens. A result
+whose derivation nests k maps is found by round k. Nesting is bounded by
+the fuel, so F + 1 rounds find every result a derivation within F can
+use. Adding a result as a given of every depth over-approximates the
+layers, which only enlarges the retained set.
+
+**Theorem 2.19 (scoped forward retention).** Let a pool assign to each
+context and depth below the fuel bound a set of types. Suppose it
+contains the givens, the output of every instance whose inputs it
+contains at the preceding depth, and seq(e) whenever it contains seq(a)
+in the context and e in [a] at the same depth. Suppose every instance it
+so enables is retained, and every map candidate a whose sequence it
+contains remains a candidate of the retained library. Then every
+derivation within the bound has its result in the pool and remains a
+derivation over the retained library.
+
+Induct on the derivation. Givens are in the pool. An application's
+inputs are in the pool at the preceding depth by the induction
+hypothesis, so the instance is enabled, retained, and its output enters
+the pool. For a map, the hypotheses place the source in the context's
+pool and the body's result in the element scope's pool at the same
+depth. The lift rule adds the map's result, and the candidate premise
+keeps the element a candidate (`NCA.Derivable.forwardScoped`).
+
+The theorem concerns the derivations of the model in §2.1, which has no
+callable slots. A slot's plan is a derivation in its own scope at one
+less fuel, just like a map's body. The same induction step applies to it,
+using the slot scope's pool in place of the element scope's. The
+candidate premise holds when a sequence that only a map produces is not
+a candidate of a declaration left out of the retained set. Differential
+tests compare the retained library against the reference search on that
+point. The theorem says nothing about tie order or prices. A planner that
+orders the retained instances as the reference orders declarations keeps
+its choices. A pool that exceeds the memory allowed is reported as a
+resource limit, not as a missing route.
+
 [Theory index](../../THEORY.md)

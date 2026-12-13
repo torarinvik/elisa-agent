@@ -33,9 +33,9 @@ from typing import Sequence, Union
 
 from nca import native
 from nca.abi import (App, Binding, Contract, Module, ScopedName, Term, TypeId, Var, VarName, elem_type, format_type,
-                     parse_type, resolve, seq_type, type_variables, unify)
+                     parse_type, resolve, seq_type, type_variables, variables_of, unify)
 from nca.index import ProducerIndex, rename_apart
-from nca.planner.ground import DEFAULT_FRONTIER_BYTES, GroundPlanner, UnsupportedContract, supported
+from nca.planner.ground import DEFAULT_FRONTIER_BYTES, GroundPlanner, UnsupportedContract, grounded
 from nca.planner.specialize import (
     DEFAULT_SPECIALIZATION_BYTES,
     CoverageBatch as CoverageBatch,
@@ -148,7 +148,7 @@ def _search(index: ProducerIndex, limit: int, available: Sequence[TypeId], goal:
                 continue
             contract = module.manifest.contract.instance(binding)
             needs = frozenset(i for i in contract.inputs
-                              if elem_type(i) is None and not type_variables(parse_type(i)))
+                              if elem_type(i) is None and not variables_of(i))
             if not index.satisfiable(available, needs, limit):
                 continue
         else:
@@ -429,13 +429,13 @@ def _ground_slots_possible(index: ProducerIndex, limit: int, module: Module,
 @lru_cache(maxsize=65536)
 def _ground_slot_goals(contract: Contract) -> tuple[tuple[tuple[TypeId, ...], TypeId, frozenset[int]], ...]:
     return tuple((inputs, output, required) for inputs, output, required in slot_goals(contract)
-                 if not any(type_variables(parse_type(t)) for t in (*inputs, output)))
+                 if not any(variables_of(t) for t in (*inputs, output)))
 
 
 @lru_cache(maxsize=65536)
 def _slot_variables(contract: Contract) -> frozenset[str]:
     return frozenset(v for inputs, output in contract.slots for t in (*inputs, output)
-                     for v in type_variables(parse_type(t)) if isinstance(v, str))
+                     for v in variables_of(t) if isinstance(v, str))
 
 
 def _resolved_slots_possible(index: ProducerIndex, limit: int, module: Module,
@@ -489,7 +489,7 @@ def _request_kernel(available: Sequence[TypeId], goal: TypeId) -> ModuleType:
     kernel = native.load("planning")
     if kernel is None:
         raise UnsupportedContract("missing planning extension")
-    if any(type_variables(parse_type(t)) for t in (*available, goal)):
+    if any(variables_of(t) for t in (*available, goal)):
         raise UnsupportedContract("open request types")
     return kernel
 
@@ -500,7 +500,7 @@ def _native_shallow(modules: Sequence[Module], available: Sequence[TypeId], goal
     try:
         prepared = None
         if (not required and any(m.manifest.contract.variables for m in modules)
-                and supported(modules, False, available, (goal,))):
+                and grounded(modules, available, (goal,))):
             prepared = _specialize(kernel, modules, available, (goal,), fuel, DEFAULT_SPECIALIZATION_BYTES)
             if isinstance(prepared, FirstMap):
                 try:

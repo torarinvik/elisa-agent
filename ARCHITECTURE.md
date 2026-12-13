@@ -1006,6 +1006,32 @@ Only consume the output on success.
 prove the closure and retention arguments in §2.18. They do not verify
 the packed representation, caching or the backward enumerator.
 
+[Specialize::ground](src/nca/native/planning_parts/grounding.elisa.inc)
+grounds input-determined declarations scope by scope (§2.19): the root
+scope, every tuple of slot inputs and every element scope a derived
+sequence opens, in rounds that feed map results back as givens. Distinct
+scopes and instances are interned in a
+[WordTable](src/nca/native/planning_parts/word_table.elisa.inc), so the
+output lists each instance once, in first-seen order.
+[ground_scopes](src/nca/planner/specialize.py) only packs the library and
+decodes that list. `GroundPlanner` uses it for free contracts with slots,
+for free contracts that meet sequences, and wherever the map-source probe
+of §2.18 stops short of the requested depth. A library without complete
+prices still answers `shallow` and `stable` natively; `solve`, `frontiers`
+and the risk and scoped prices refuse it with `UnsupportedContract`.
+[Derivable.forwardScoped](lean/NCA/Planning/MinCost.lean) proves the
+retention argument for givens, applications and maps; slots, the round
+schedule and the candidate premise rest on the argument in §2.19 and on
+`tests/planner/test_slot_grounding.py`, which compares the native plans
+with the reference searches.
+Run `python benchmarks/episode_cpu.py grounding.scopes:installation
+--kernel planning --entry ground --entry populate --entry generations
+--entry positional --entry shallow` to time one installation and query
+per request over changing givens. On 13 December 2026 it took 3.2 ms a
+request, with 9.4% of the process CPU outside Elisa: the workload fails
+the 1% budget. Decoding the grounded instances and packing the installed
+graph still run in Python for each request.
+
 [Specialize::expand](src/nca/native/specialize.elisa.inc) takes prefix terms.
 A nonnegative token indexes a constructor and its arity. Negative tokens
 −1, −2, … denote local variables in first occurrence order. Each rule
@@ -2078,6 +2104,7 @@ correctness of interactions between mechanisms.
 | [2.12](theory/foundations/02-planning.md) | `mdl_extension_sound` (conditional compression, prior route typing and local Kraft bound) | `Planning/RouteSearch` |
 | [2.13](theory/foundations/02-planning.md#213-proposal-only-libraries-and-retained-certificates) | `acquisition_sound`, `occam_adaptive_fresh` (existing fresh-case guarantees; trusted history/route identity required, checkpoint transport not formally proved) | `Reliability/SampledGate`, `Reliability/Occam` |
 | [2.14](theory/foundations/02-planning.md) | `Derivable.specialize` | `MinCost` |
+| [2.19](theory/foundations/02-planning.md#219-scoped-forward-grounding) | `Derivable.forwardScoped` (slots and rounds not in Lean) | `MinCost` |
 | [3.1](theory/foundations/03-routing-stability.md) | `plan_not_stable` | `Routing` |
 | [3.2](theory/foundations/03-routing-stability.md) | `planStable_sound` | `Routing` |
 | [3.2](theory/foundations/03-routing-stability.md) | `planStable_complete` | `Routing` |

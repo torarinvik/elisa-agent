@@ -169,6 +169,12 @@ Binding = tuple[tuple[str, TypeId], ...]
 
 
 @functools.lru_cache(maxsize=65536)
+def variables_of(type_id: TypeId) -> frozenset[VarName]:
+    """The variables occurring in the type ``type_id``; empty when it is ground."""
+    return type_variables(parse_type(type_id))
+
+
+@functools.lru_cache(maxsize=65536)
 def seq_type(element: TypeId) -> TypeId:
     """The type of finite sequences of ``element``."""
     return format_type(App("seq", (parse_type(element),)))

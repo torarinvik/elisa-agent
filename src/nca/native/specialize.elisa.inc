@@ -49,7 +49,7 @@ struct InstalledGraph:
 module Specialize:
     private:
         def equal(left: view[i64], right: view[i64]) -> bool can[Abort.Panic]:
-            left.len == right.len and (all index in 0..<left.len where left[index] == right[index])
+            WordTables::equal(left, right)
 
         # A single open slot is replaced by the children of each constructor.
         def end_of(tokens: view[i64], arities: view[i64], start: i64) -> i64 error[PlanningError] can[Abort.Panic]:

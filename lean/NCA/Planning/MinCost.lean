@@ -409,6 +409,36 @@ theorem Derivable.scopedReach {lib : List (Contract Ty)}
   | map _ _ _ body source => exact lift _ _ _ _ source body
 
 omit [DecidableEq Ty] in
+/-- Forward grounding scope by scope (§2.19). A pool for every context,
+closed below the fuel bound under givens, enabled instances and map results
+in the element's own scope, that keeps every instance it enables preserves
+every derivation within the bound, maps included, as long as each map
+candidate of a reachable source remains a candidate of the kept library. -/
+theorem Derivable.forwardScoped {lib kept : List (Contract Ty)}
+    {fuel : Nat} (pool : List Ty → Nat → Ty → Prop)
+    (givenIn : ∀ ctx d x, x ∈ ctx → pool ctx (d + 1) x)
+    (extend : ∀ ctx d, d < fuel → ∀ c ∈ lib, (∀ x ∈ c.inputs, pool ctx d x) →
+      pool ctx (d + 1) c.output ∧ c ∈ kept)
+    (lift : ∀ ctx d a e, d < fuel → pool ctx d (seq a) → pool [a] d e →
+      pool ctx (d + 1) (seq e))
+    (candidates : ∀ ctx d a, a ∈ elemCandidates lib ctx → pool ctx d (seq a) →
+      a ∈ elemCandidates kept ctx)
+    {avail : List Ty} {n : Nat} {t : Ty}
+    (h : Derivable lib avail n t) (bound : n ≤ fuel) :
+    pool avail n t ∧ Derivable kept avail n t := by
+  induction h with
+  | given ht => exact ⟨givenIn _ _ _ ht, .given ht⟩
+  | @apply avail d c hc _ ih =>
+    have inputs := fun x hx => ih x hx (Nat.le_of_succ_le bound)
+    obtain ⟨out, member⟩ := extend avail d bound c hc fun x hx => (inputs x hx).1
+    exact ⟨out, .apply member fun x hx => (inputs x hx).2⟩
+  | @map avail d a e ha _ _ body source =>
+    have inner := body (Nat.le_of_succ_le bound)
+    have outer := source (Nat.le_of_succ_le bound)
+    exact ⟨lift avail d a e bound outer.1 inner.1,
+      .map (candidates avail d a ha outer.1) inner.2 outer.2⟩
+
+omit [DecidableEq Ty] in
 /-- A sole viable map source can be tested without reproducing the
 candidate order. The actual source must be enumerable and its successful
 answer must agree with the full body and source searches. -/

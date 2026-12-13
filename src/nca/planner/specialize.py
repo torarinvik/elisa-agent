@@ -11,7 +11,7 @@ from types import ModuleType
 
 from nca.abi import (
     App, Binding, Contract, Module, Term, TypeId, Var, canonical_type, elem_type, parse_type, seq_type,
-    type_variables,
+    type_variables, variables_of,
 )
 
 from nca.planner.terms import Apply, Given, Map, Plan
@@ -59,20 +59,53 @@ def _check_sources(contracts: Sequence[Contract], available: Sequence[TypeId],
                     for t in (*available, *goals, *(t for c in contracts for t in _types(c)))))
 
 
+def _input_determined(contracts: Sequence[Contract]) -> bool:
+    """Every type variable of every contract, its slots' included, occurs in its inputs, so
+    deriving forward from a scope's givens grounds it (THEORY §2.19)."""
+    return all(c.variables <= frozenset().union(*(variables_of(t) for t in c.inputs))
+               for c in contracts)
+
+
+def _free_join(contracts: Sequence[Contract], available: Sequence[TypeId]) -> bool:
+    """Free contracts with ground outputs and no sequence to map over: one joined scope."""
+    return (not any(c.polymorphic for c in contracts)
+            and not any(elem_type(c.output) is not None for c in contracts)
+            and all(elem_type(t) is None for t in available))
+
+
+def _scoped_grounding(contracts: Sequence[Contract], available: Sequence[TypeId],
+                      goals: Sequence[TypeId]) -> bool:
+    """Input-determined contracts that output-directed specialization and the joined scope
+    cannot ground, because a contract with slots is free or a map needs sources, or because
+    free contracts meet sequences. Grounded forward scope by scope in Elisa, map bodies'
+    scopes included."""
+    if not _input_determined(contracts):
+        return False
+    free = any(c.free for c in contracts)
+    if any(c.slots for c in contracts):
+        return free or _check_sources(contracts, available, goals)
+    return (free and not any(c.polymorphic for c in contracts)
+            and not _free_join(contracts, available))
+
+
+def scoped_fallback(modules: Sequence[Module]) -> bool:
+    """Can forward grounding replace a map-source probe that stopped short of the depth?"""
+    return _input_determined([m.manifest.contract for m in modules])
+
+
 def supported_instances(modules: Sequence[Module], available: Sequence[TypeId],
                         goals: Sequence[TypeId]) -> bool:
     """Check installation prerequisites. Forward closure checks reachable map sources."""
     contracts = [m.manifest.contract for m in modules]
     if not any(c.free for c in contracts) and not _check_sources(contracts, available, goals):
         return True
-    if any(c.slots for c in contracts) or not all(
-            canonical_type(t) == t for t in (*available, *goals)):
+    if not all(canonical_type(t) == t for t in (*available, *goals)):
         return False
+    if any(c.slots for c in contracts):
+        return _scoped_grounding(contracts, available, goals)
     if any(c.polymorphic for c in contracts):
-        return all(c.variables <= frozenset().union(
-            *(type_variables(parse_type(t)) for t in c.inputs)) for c in contracts)
-    return (not any(elem_type(c.output) is not None for c in contracts)
-            and all(elem_type(t) is None for t in available))
+        return _input_determined(contracts)
+    return _free_join(contracts, available) or _scoped_grounding(contracts, available, goals)
 
 
 class _Program:
@@ -170,9 +203,11 @@ def specialize(kernel: ModuleType, modules: Sequence[Module],
     """Enumerate ground instances in Elisa, then unpack in registration order."""
     if not goals or fuel < 0 or not 0 <= budget <= sys.maxsize:
         raise ValueError("specialization requires goals, nonnegative fuel and a valid budget")
+    contracts = [m.manifest.contract for m in modules]
+    if not _sources and _scoped_grounding(contracts, available, goals):
+        return ground_scopes(kernel, modules, available, fuel, budget)
     program = _Program()
     seeds = array("q")
-    contracts = [m.manifest.contract for m in modules]
     free = any(c.free for c in contracts)
     join = free or (not _sources and _check_sources(contracts, available, goals))
     forward = join and any(c.polymorphic for c in contracts)
@@ -234,6 +269,8 @@ def specialize(kernel: ModuleType, modules: Sequence[Module],
                 used = kernel.specialize(arities, program.tokens, program.ends, seeds, fuel,
                                          pool, records)
         except kernel.PlanningError as error:
+            if error.code == 5 and scoped_fallback(modules):
+                return ground_scopes(kernel, modules, available, fuel, budget)
             if error.code == 5:
                 raise UnsupportedContract("reachable map source needs scopes beyond output-determined "
                                           "specialization") from error
@@ -280,6 +317,68 @@ def specialize(kernel: ModuleType, modules: Sequence[Module],
         contract = Contract(arguments, output, slots, original.relevant) if binding else original
         grouped[index].append(Instance(module, contract, index + 1, binding))
     return [item for group in grouped for item in group]
+
+
+# Words per buffer the largest grounding so far needed. Later groundings start there, so a
+# sustained workload grounds once per request rather than once per doubling.
+_ground_words = 256
+
+
+def ground_scopes(kernel: ModuleType, modules: Sequence[Module], available: Sequence[TypeId],
+                  fuel: int, budget: int) -> list[Instance]:
+    """The ground instances of input-determined contracts in the root scope and in every
+    scope their slots and map bodies open, derived in Elisa (THEORY §2.19), in registration
+    order and each once."""
+    program = _Program()
+    slot_program, slot_ends, rule_slots = array("q"), array("q"), array("q")
+    for module in modules:
+        contract = module.manifest.contract
+        program.register((contract.output, *contract.inputs), forward=True)
+        numbers = {name: -1 - index for index, name in enumerate(program.names[-1])}
+        for inputs, _ in contract.slots:
+            for slot_input in inputs:
+                program.encode(slot_program, parse_type(slot_input), numbers)
+            slot_ends.append(len(slot_program))
+        if len(numbers) != len(program.names[-1]):
+            raise UnsupportedContract("slot variables must occur in the inputs")
+        rule_slots.append(len(slot_ends))
+    seeds = array("q")
+    for given in available:
+        program.encode(seeds, parse_type(given), {})
+    catalog = tuple(program.constructors)
+    arities = array("q", (arity for _, arity in catalog))
+    sequence = program.constructors.get(("seq", 1), -1)
+    maximum = budget // 24
+    global _ground_words
+    capacity = min(maximum, max(_ground_words, 8 * (len(program.tokens) + len(seeds))))
+    while True:
+        pool, records, output = (array("q", [0]) * capacity for _ in range(3))
+        try:
+            written = kernel.ground(arities, program.tokens, program.ends, slot_program, slot_ends,
+                                    rule_slots, sequence, seeds, fuel, pool, records, output)
+        except kernel.PlanningError as error:
+            if error.code != 4:
+                raise
+            if capacity >= maximum:
+                raise MemoryError("slot scopes exceed max_specialization_bytes") from error
+            capacity = min(maximum, 2 * capacity)
+        else:
+            _ground_words = max(_ground_words, capacity)
+            break
+    found: list[Instance] = []
+    cursor = 0
+    while cursor < written:
+        stop = cursor + 1 + output[cursor]
+        index, position = output[cursor + 1], cursor + 2
+        bound = []
+        for name in program.names[index]:
+            end = position + 1 + output[position]
+            bound.append((name, _decode(catalog, output, position + 1, end)))
+            position = end
+        module, binding = modules[index], tuple(sorted(bound))
+        found.append(Instance(module, module.manifest.contract.instance(binding), index + 1, binding))
+        cursor = stop
+    return sorted(found, key=lambda item: item.generation)
 
 
 def map_witness(kernel: ModuleType, modules: Sequence[Module], available: Sequence[TypeId],
@@ -381,7 +480,7 @@ class CoverageBatch:
         for module in modules:
             contract = module.manifest.contract
             if contract.slots or not contract.variables <= frozenset().union(
-                    *(type_variables(parse_type(t)) for t in contract.inputs)):
+                    *(variables_of(t) for t in contract.inputs)):
                 raise UnsupportedContract("coverage requires input-determined rules without slots")
             program.register(_types(contract), forward=True)
         head = program.constructors.setdefault(("seq", 1), len(program.constructors))
@@ -413,7 +512,7 @@ def _map_program(modules: Sequence[Module]) -> _Program:
     for module in modules:
         contract = module.manifest.contract
         if contract.slots or contract.free or not contract.variables <= frozenset().union(
-                *(type_variables(parse_type(t)) for t in contract.inputs)):
+                *(variables_of(t) for t in contract.inputs)):
             raise UnsupportedContract("map batches require input- and output-determined rules without slots")
         program.register(_types(contract))
     program.register((seq_type("?element"), "?element"))

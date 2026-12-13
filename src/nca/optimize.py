@@ -43,7 +43,7 @@ from dataclasses import dataclass
 from itertools import product
 
 from nca import native
-from nca.abi import Binding, Manifest, Module, TypeId, elem_type, parse_type, seq_type, type_variables
+from nca.abi import Binding, Manifest, Module, TypeId, elem_type, seq_type, variables_of
 from nca.index import ProducerIndex
 from nca.planner import (Apply, Given, Map, Plan, _ground_slots_possible, assignments,
                          free_bindings, map_candidates, slot_goals)
@@ -89,16 +89,17 @@ def _prepare(modules: Sequence[Module], available: Sequence[TypeId], goal: TypeI
              length: int, fuel: int, expected: bool, required: frozenset[int],
              max_expansion_bytes: int, max_specialization_bytes: int) -> GroundPlanner | None:
     if (type(length) is not int or not 0 <= length < 2**63
-            or any(type_variables(parse_type(t)) for t in (*available, goal))
+            or any(variables_of(t) for t in (*available, goal))
             or native.load("planning") is None):
         return None
     try:
-        return GroundPlanner(modules, available, goals=(goal,), expected=expected,
-                             required=required, max_expansion_bytes=max_expansion_bytes,
-                             specialization_fuel=fuel,
-                             max_specialization_bytes=max_specialization_bytes)
+        planner = GroundPlanner(modules, available, goals=(goal,), expected=expected,
+                                required=required, max_expansion_bytes=max_expansion_bytes,
+                                specialization_fuel=fuel,
+                                max_specialization_bytes=max_specialization_bytes)
     except UnsupportedContract:
         return None
+    return planner if planner._priced else None
 
 
 def plan_min(modules: Sequence[Module], available: Sequence[TypeId], goal: TypeId,

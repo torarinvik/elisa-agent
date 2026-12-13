@@ -20,6 +20,7 @@ from nca.abi.types import (
     format_type as format_type,
     canonical_type as canonical_type,
     type_variables as type_variables,
+    variables_of as variables_of,
     substitute as substitute,
     match_type as match_type,
     resolve as resolve,
@@ -72,7 +73,7 @@ class Contract:
     @functools.cached_property
     def variables(self) -> frozenset[str]:
         """Every type variable of the contract."""
-        return frozenset().union(*(type_variables(parse_type(t)) for t in (
+        return frozenset().union(*(variables_of(t) for t in (
             *self.inputs, self.output,
             *(t for inputs, output in self.slots for t in (*inputs, output)))))
 
@@ -80,12 +81,12 @@ class Contract:
     def free(self) -> frozenset[str]:
         """Variables that do not occur in the output (THEORY §2.2): the goal
         does not determine them, the plans for the inputs do."""
-        return self.variables - type_variables(parse_type(self.output))
+        return self.variables - variables_of(self.output)
 
     @functools.cached_property
     def polymorphic(self) -> bool:
         """Whether the contract has type variables (THEORY §1.2)."""
-        return bool(type_variables(parse_type(self.output)))
+        return bool(variables_of(self.output))
 
     @functools.lru_cache(maxsize=8192)
     def instance(self, binding: Binding) -> Contract:

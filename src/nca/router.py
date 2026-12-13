@@ -22,7 +22,7 @@ from types import MappingProxyType
 from fractions import Fraction
 from typing import TYPE_CHECKING, Sequence
 
-from nca.abi import Module, TypeId, canonical_type, parse_type, seq_type, type_variables
+from nca.abi import Module, TypeId, canonical_type, seq_type, variables_of
 from nca.effects import effect_scope
 from nca.planner import Apply, Given, Plan, output_type, plan_stable, slot_goals, uses
 
@@ -65,7 +65,7 @@ def _instantiates(node: Apply) -> bool:
         return False
     try:
         return all(
-            canonical_type(t) == t and not type_variables(parse_type(t)) for _, t in node.binding
+            canonical_type(t) == t and not variables_of(t) for _, t in node.binding
         )
     except ValueError:
         return False

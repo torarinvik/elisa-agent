@@ -1,5 +1,7 @@
 include "./pareto.elisa.inc"
+include "./planning_parts/word_table.elisa.inc"
 include "./specialize.elisa.inc"
+include "./planning_parts/grounding.elisa.inc"
 include "./witness.elisa.inc"
 include "./shallow.elisa.inc"
 include "./map_witness.elisa.inc"
@@ -27,6 +29,9 @@ def specialize(arities: view[i64], program: view[i64], ends: view[i64], goals: v
 
 def join(arities: view[i64], program: view[i64], ends: view[i64], available: view[i64], pool: mutable view[i64], records: mutable view[i64]) -> Specialization error[PlanningError] can[Memory.Allocate, Abort.Panic]:
     Specialize::join(arities, program, ends, available, pool, records)
+
+def ground(arities: view[i64], program: view[i64], ends: view[i64], slot_program: view[i64], slot_ends: view[i64], rule_slots: view[i64], sequence: i64, available: view[i64], fuel: i64, pool: mutable view[i64], records: mutable view[i64], output: mutable view[i64]) -> i64 error[PlanningError] can[Memory.Allocate, Abort.Panic]:
+    Specialize::ground(arities, program, ends, slot_program, slot_ends, rule_slots, sequence, available, fuel, pool, records, output)
 
 def scoped(base: view[u8], optional: view[i64], masks: view[u8], outputs: view[i64], splits: view[i64], ends: view[i64], inputs: view[i64], prices: view[f64], fixed: view[f64], rates: view[f64], lengths: view[i64], fuel: i64, compensated: bool, target: i64, result: mutable view[f64]) -> i64 error[PlanningError] can[Memory.Allocate, Abort.Panic]:
     Planning::scoped(base, optional, masks, outputs, splits, ends, inputs, prices, fixed, rates, lengths, fuel, compensated, target, result)
@@ -166,6 +171,7 @@ export pymodule planning:
     fn pareto
     fn specialize
     fn join
+    fn ground
     fn scoped
     fn install
     fn precedence
