@@ -8,6 +8,7 @@ include "./retention/testing.elisa.inc"
 include "./asking/trust.elisa.inc"
 include "./learning/affine.elisa.inc"
 include "./learning/partitions.elisa.inc"
+include "./learning/version_space.elisa.inc"
 
 # The experts of `run`, `run_witness` and `plan` come packed as PackedExperts::unpacked reads them,
 # and `run` and `run_witness` leave a batch's counters as Outcomes::written does.
@@ -144,6 +145,15 @@ def apply_affine(weights: view[f64], count: i64, width: i64, inputs: view[f64], 
     raise EpisodeError.InvalidContract if count < 0 or width < 0
     try AffineMaps::apply(weights, count.usize(), width.usize(), inputs, outputs)
 
+def version_fit(hypotheses: Hypotheses, cases: LabelledCases, kept: mutable view[u8], counters: mutable view[i64]) -> i64 error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+    Native::version_fit(hypotheses, cases, kept, counters) can Global{Read,Write}
+
+def version_predict(hypotheses: Hypotheses, kept: view[u8], inputs: view[u8], input_ends: view[i64], outputs: mutable view[u8], lengths: mutable view[i64], counters: mutable view[i64]) -> i64 error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+    Native::version_predict(hypotheses, kept, inputs, input_ends, outputs, lengths, counters) can Global{Read,Write}
+
+def version_question(hypotheses: Hypotheses, kept: view[u8], inputs: view[u8], input_ends: view[i64], counters: mutable view[i64]) -> i64 error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+    Native::version_question(hypotheses, kept, inputs, input_ends, counters) can Global{Read,Write}
+
 # The best cut of ordered, labelled measurements (Partitions): writes its position, the commonest
 # label below and above it and the observations those account for; position nought where none cuts.
 def fit_split(values: view[f64], labels: view[i64], classes: i64, purity: bool, split: mutable view[i64]) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
@@ -167,6 +177,9 @@ export pymodule episodes:
     fn keep_libraries
     fn fit_trust
     fn least_squares
+    fn version_fit
+    fn version_predict
+    fn version_question
     fn fit_split
     fn fit_regions
     fn fit_affine
