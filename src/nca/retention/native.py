@@ -44,6 +44,40 @@ class ReplayVerdict:
     calls: int
 
 
+@dataclass(frozen=True)
+class Recorded:
+    """What routes' current versions answered on chosen retained cases: the cases, and their answers packed in
+    order, ``ends[position]`` the end of the answer to ``cases[position]``. An unanswered case has no bytes, and
+    ``answers`` keeps unused room behind the last answer."""
+
+    cases: array[int]
+    answers: bytearray
+    ends: array[int]
+    answered: int
+
+    def __len__(self) -> int:
+        return len(self.cases)
+
+    def answer(self, position: int) -> bytes:
+        """The answer to the case at a position, empty if it had none."""
+        return bytes(self.answers[self.ends[position - 1] if position else 0:self.ends[position]])
+
+
+@dataclass(frozen=True)
+class NativeConsolidation:
+    """A consolidation's verdict, the candidate's library, the examples its fitter was given and the libraries
+    left without a route to serve."""
+
+    verdict: ReplayVerdict | SampledVerdict
+    candidate: int
+    examples: int
+    retired: tuple[int, ...]
+
+    @property
+    def accepted(self) -> bool:
+        return self.verdict.accepted
+
+
 class NativeReplay:
     """Retained cases of native routes, replayed in Elisa for each proposal.
 
@@ -59,9 +93,10 @@ class NativeReplay:
         module = native.load("episodes")
         if module is None or not hasattr(module, "replay"):
             raise RuntimeError("native replay requires a compiled episodes extension with replay")
-        self._replay = module.replay
+        self._replay, self._record = module.replay, getattr(module, "record_answers", None)
         self.capacity, self.max_cases, self.confidence = capacity, max_cases, confidence
         self._paths, self._library_ends = bytearray(), array("q")
+        self._recorded: Recorded | None = None
         self._libraries: dict[bytes, int] = {}
         self._routes, self._tallies = array("q"), array("q")
         self._owners, self._input_ends, self._label_ends = array("q"), array("q"), array("q")
@@ -162,6 +197,71 @@ class NativeReplay:
                                   install=install),
                              self._known, self._outcomes, tallies, verdicts)
         return batch["cases"]
+
+    def record(self, cases: Sequence[int], *, room: int | None = None, route: int | None = None,
+               into: Recorded | None = None) -> Recorded:
+        """Ask each chosen case of its route's current version, in one crossing, and keep the answers (§43.10).
+
+        ``room`` bounds the answers' bytes; it must leave a whole answer's capacity before every case, which the
+        default, a capacity for each case, always does. With ``route``, every case must be that route's. ``into``
+        gives an earlier recording of as many cases whose buffers this one overwrites instead of making new ones.
+        """
+        if self._record is None:
+            raise RuntimeError("recording answers requires a compiled episodes extension with record_answers")
+        chosen = cases if isinstance(cases, array) and cases.typecode == "q" else array("q", cases)
+        room = self.capacity * len(chosen) if room is None else room
+        if type(room) is not int or room < 0:
+            raise ValueError("the room for answers is a nonnegative number of bytes")
+        if into is not None and len(into.answers) == room and len(into.ends) == len(chosen):
+            answers, ends = into.answers, into.ends
+        else:
+            answers, ends = bytearray(room), array("q", bytes(8 * len(chosen)))
+        recording = self._record(self._paths, self._library_ends, self._routes, self._owners, self._retained,
+                                 chosen, -1 if route is None else route, self.capacity, self.confidence, answers, ends)
+        return Recorded(chosen, answers, ends, recording["answered"])
+
+    def install(self, route: int, version: int) -> int:
+        """Make a registered library a route's current version, forgetting what was known of the old one's
+        answers, and return the library it replaces."""
+        if not 0 <= route < len(self) or not self._is_library(version):
+            raise IndexError("no route or no library has this index")
+        replaced = self._routes[2 * route]
+        self._routes[2 * route] = version
+        for case, owner in enumerate(self._owners):
+            if owner == route:
+                self._known[case] = _UNKNOWN
+        return replaced
+
+    def consolidate(self, route: int, distill: Callable[[Recorded], Path | int], cases: Sequence[int], *,
+                    max_losses: int = 0, sampler: NativeSampledGate | None = None) -> NativeConsolidation:
+        """Fit a compact version to a route's own recorded behaviour and install it only if the gate admits it.
+
+        ``distill`` is given what the current version answers on ``cases`` and returns the candidate's library,
+        by path or by the index it is registered under; it sees no label, and the recording it is given is
+        overwritten by this route's next consolidation. Without ``sampler`` every retained case of the route is replayed; with one, the
+        decision draws fresh cases, and ``cases`` must already have been drawn (Theorem 43.1). Elisa refuses
+        cases that are not the route's.
+        """
+        if not 0 <= route < len(self):
+            raise IndexError("no route has this index")
+        chosen = cases if isinstance(cases, array) and cases.typecode == "q" else array("q", cases)
+        if sampler is not None and not sampler.unused(route).isdisjoint(chosen):
+            raise ValueError("consolidation must not train on cases the gate has not drawn")
+        recorded = self._recorded = self.record(chosen, route=route, into=self._recorded)
+        fitted, replaced = distill(recorded), self._routes[2 * route]
+        candidate = self.library(fitted) if isinstance(fitted, Path) else fitted
+        if not self._is_library(candidate):
+            raise IndexError("the fitter named no registered library")
+        verdict: ReplayVerdict | SampledVerdict
+        if sampler is None:
+            verdict = self.gate({route: candidate}, max_losses=max_losses, install=True)
+        else:
+            verdict = sampler.decide({route: candidate})
+            if verdict.accepted:
+                self.install(route, candidate)
+        # A library still serves if any route names it as its version or its judge.
+        retired = (replaced,) if verdict.accepted and replaced not in self._routes else ()
+        return NativeConsolidation(verdict, candidate, len(recorded), retired)
 
     def tally(self, route: int) -> tuple[int, int, int, int]:
         """A route's losses and wins against its retained baseline, then against its current version, in the last

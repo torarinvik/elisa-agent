@@ -521,6 +521,27 @@ batches with proposals replayed one at a time, and checks a failure in the
 middle of a batch; `tests/native/replay.elisa` replays a batch without
 CPython. Replay through composed plans still runs in Python.
 
+`NativeReplay.consolidate` is the native form of `retention.consolidation`
+(§43.10) for such routes. `record` asks each chosen case of its route's
+current version in one Elisa call (`record_answers`,
+`src/nca/native/retention/recording.elisa.inc`) and packs the answers; nothing
+is judged and no label is read. The caller's fitter is given that recording
+and names the candidate's library, and the candidate is installed only if
+the replay gate admits it, or, with a `NativeSampledGate`, only if a sampled
+decision does and the training cases were already drawn. Elisa refuses a
+training case that is not the route's. The fitter is the caller's and runs
+between the two calls; the check that training cases were drawn, and the
+forgetting of known answers after a sampled install, are still Python loops
+over the route's cases. `tests/native/test_native_consolidation.py` compares
+recordings with Python twins of the test experts; there is no differential
+test against the Python `consolidate`, whose routes are plans of Python
+modules. `learning.consolidation:consolidating` records, fits and installs
+over 16,384 retained cases a run:
+`python benchmarks/episode_cpu.py learning.consolidation:consolidating --entry record_answers --entry replay`
+reports 1.46–1.57% outside Elisa at 0.30–0.34 ms a consolidation (five
+samples of 256), with test experts that answer in about 10 ns. That is above
+the limit: two crossings and the fitter's call cost about 4.6 µs.
+
 `retention.native.NativeSampledGate` decides proposals over the same cases by
 sampled admission (§43.7) in Elisa (`sample`,
 `src/nca/native/retention/sampling.elisa.inc`). Each route's pool holds its

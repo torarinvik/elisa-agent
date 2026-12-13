@@ -2,6 +2,7 @@ include "./experts.elisa.inc"
 include "./choosing/exploring.elisa.inc"
 include "./choosing/routing.elisa.inc"
 include "./retention/replay.elisa.inc"
+include "./retention/recording.elisa.inc"
 include "./retention/sampling.elisa.inc"
 include "./retention/testing.elisa.inc"
 include "./asking/trust.elisa.inc"
@@ -96,6 +97,9 @@ def run_graph_maps(program: view[i64], paths: view[u8], columns: view[i64], conf
 def replay(paths: view[u8], library_ends: view[i64], routes: mutable view[i64], candidates: view[i64], owners: view[i64], retained: RetainedCases, replaying: Replaying, known: mutable view[u8], outcomes: mutable view[u8], tallies: mutable view[i64], verdicts: mutable view[i64]) -> ReplayBatch error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
     Native::replay(paths, library_ends, routes, candidates, owners, retained, replaying, known, outcomes, tallies, verdicts) can Global{Read,Write}
 
+def record_answers(paths: view[u8], library_ends: view[i64], routes: view[i64], owners: view[i64], retained: RetainedCases, cases: view[i64], route: i64, capacity: i64, confidence: f64, answers: mutable view[u8], answer_ends: mutable view[i64]) -> Recording error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+    Native::record_answers(paths, library_ends, routes, owners, retained, cases, route, capacity, confidence, answers, answer_ends) can Global{Read,Write}
+
 def sample(paths: view[u8], library_ends: view[i64], routes: view[i64], candidates: view[i64], retained: RetainedCases, pools: Pools, sampling: Sampling, positions: mutable view[i64], losses: mutable view[i64], outcomes: mutable view[u8], verdicts: mutable view[i64]) -> SampledBatch error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
     Native::sample(paths, library_ends, routes, candidates, retained, pools, sampling, positions, losses, outcomes, verdicts) can Global{Read,Write}
 
@@ -147,6 +151,7 @@ export pymodule episodes:
     fn apply_affine
     fn run_routed
     fn replay
+    fn record_answers
     fn sample
     fn loss_test
     fn score
