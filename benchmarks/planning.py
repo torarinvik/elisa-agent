@@ -645,15 +645,15 @@ def indexed_source_batch() -> Callable[[], int]:
     return run
 
 
-def witness_execution() -> tuple[Callable[[], int], Callable[[], None]]:
-    """Run a planner-selected chain with the native test expert."""
+def witness_execution(scale: int = 1) -> tuple[Callable[[], int], Callable[[], None]]:
+    """Run a planner-selected chain over 256 observations a scale with the native test expert."""
     import os
     from pathlib import Path
 
     from nca.episodes import Expert, Packed, PlannedSession, Workspace
 
     library = Path(os.environ["NCA_BENCH_EXPERT"])
-    steps = 256
+    steps = 256 * scale
     modules = [
         Declaration(Manifest("first", "1", Contract(("source",), "middle"))),
         Declaration(Manifest("second", "1", Contract(("middle",), "target"))),
@@ -688,22 +688,22 @@ def witness_execution() -> tuple[Callable[[], int], Callable[[], None]]:
     return run, check
 
 
-def graph_execution() -> tuple[Callable[[], int], Callable[[], None]]:
-    """Execute a packed fork and join with the native multiport test expert."""
-    return _graph_execution(prepared=False)
+def graph_execution(scale: int = 1) -> tuple[Callable[[], int], Callable[[], None]]:
+    """Execute a packed fork and join over 256 observations a scale with the native multiport test expert."""
+    return _graph_execution(prepared=False, scale=scale)
 
 
-def prepared_graph_execution() -> tuple[Callable[[], int], Callable[[], None]]:
+def prepared_graph_execution(scale: int = 1) -> tuple[Callable[[], int], Callable[[], None]]:
     """Execute the same observations using a compiled graph and reused storage."""
-    return _graph_execution(prepared=True)
+    return _graph_execution(prepared=True, scale=scale)
 
 
-def polymorphic_graph_execution() -> tuple[Callable[[], int], Callable[[], None]]:
+def polymorphic_graph_execution(scale: int = 1) -> tuple[Callable[[], int], Callable[[], None]]:
     """Exercise the same prepared join using a polymorphic declaration."""
-    return _graph_execution(prepared=True, polymorphic=True)
+    return _graph_execution(prepared=True, polymorphic=True, scale=scale)
 
 
-def _graph_execution(*, prepared: bool, polymorphic: bool = False) -> tuple[Callable[[], int], Callable[[], None]]:
+def _graph_execution(*, prepared: bool, polymorphic: bool = False, scale: int = 1) -> tuple[Callable[[], int], Callable[[], None]]:
     import os
     from pathlib import Path
 
@@ -711,7 +711,7 @@ def _graph_execution(*, prepared: bool, polymorphic: bool = False) -> tuple[Call
 
     library = Path(os.environ["NCA_BENCH_PORT_EXPERT"])
     expert = PortExpert(library)
-    steps = 256
+    steps = 256 * scale
     if polymorphic:
         target = "joined[middle-a,middle-b]"
         join = Contract(("?left", "?right"), "joined[?left,?right]")
@@ -760,8 +760,8 @@ def _graph_execution(*, prepared: bool, polymorphic: bool = False) -> tuple[Call
     return run, check
 
 
-def sequence_execution() -> tuple[Callable[[], int], Callable[[], None]]:
-    """Run a ground map body over a framed sequence with the native test expert."""
+def sequence_execution(scale: int = 1) -> tuple[Callable[[], int], Callable[[], None]]:
+    """Run a ground map body over a framed sequence of 256 items a scale with the native test expert."""
     import os
     from pathlib import Path
 
@@ -769,7 +769,7 @@ def sequence_execution() -> tuple[Callable[[], int], Callable[[], None]]:
 
     library = Path(os.environ["NCA_BENCH_PORT_EXPERT"])
     expert = PortExpert(library)
-    length = 256
+    length = 256 * scale
     session = GraphSession([
         (Declaration(Manifest("first", "1", Contract(("source",), "middle"))), expert),
         (Declaration(Manifest("second", "1", Contract(("middle",), "target"))), expert),
@@ -778,7 +778,7 @@ def sequence_execution() -> tuple[Callable[[], int], Callable[[], None]]:
     planner.run(array("q", [planner.type_handle("seq[source]")]),
                 array("q", [1, planner.type_handle("seq[target]"), 4]))
     size = (1).to_bytes(8, "little")
-    source = length.to_bytes(8, "little") + b"".join(size + bytes([i]) for i in range(length))
+    source = length.to_bytes(8, "little") + b"".join(size + bytes([i % 256]) for i in range(length))
     prepared = session.prepare_sequence_map(
         0, input_element="source", output_element="target", element_capacity=1,
         budget=2 * length, confidence=1., scratch=bytearray(2), storage=bytearray(len(source)))
@@ -798,8 +798,8 @@ def sequence_execution() -> tuple[Callable[[], int], Callable[[], None]]:
     return run, check
 
 
-def nested_sequence_execution() -> tuple[Callable[[], int], Callable[[], None]]:
-    """Map a two-expert graph over the leaves of a ragged supplied sequence."""
+def nested_sequence_execution(scale: int = 1) -> tuple[Callable[[], int], Callable[[], None]]:
+    """Map a two-expert graph over the 256 leaves a scale of a ragged supplied sequence."""
     import os
     from pathlib import Path
 
@@ -820,14 +820,14 @@ def nested_sequence_execution() -> tuple[Callable[[], int], Callable[[], None]]:
             len(item).to_bytes(8, "little") + item for item in items)
 
     groups: list[bytes] = []
-    for start in range(0, 256, 32):
+    for start in range(0, 256 * scale, 32):
         groups.extend((
             frame([]),
-            frame([bytes([item]) for item in range(start, start + 11)]),
-            frame([bytes([item]) for item in range(start + 11, start + 32)]),
+            frame([bytes([item % 256]) for item in range(start, start + 11)]),
+            frame([bytes([item % 256]) for item in range(start + 11, start + 32)]),
         ))
     payload = frame(groups)
-    steps = 256
+    steps = 256 * scale
     price = 2 * steps
     prepared = session.prepare_nested_map(
         0, output_type=target, leaf_capacity=1, budget=price, confidence=1.,
@@ -848,23 +848,23 @@ def nested_sequence_execution() -> tuple[Callable[[], int], Callable[[], None]]:
     return run, check
 
 
-def computed_sequence_execution() -> tuple[Callable[[], int], Callable[[], None]]:
-    """Produce and map a sequence in one native call through the test experts."""
-    return _computed_sequence_execution(polymorphic=False)
+def computed_sequence_execution(scale: int = 1) -> tuple[Callable[[], int], Callable[[], None]]:
+    """Produce and map a sequence of 256 items a scale in one native call through the test experts."""
+    return _computed_sequence_execution(polymorphic=False, scale=scale)
 
 
-def polymorphic_sequence_execution() -> tuple[Callable[[], int], Callable[[], None]]:
+def polymorphic_sequence_execution(scale: int = 1) -> tuple[Callable[[], int], Callable[[], None]]:
     """Run the same compute and map workload with polymorphic source and body."""
-    return _computed_sequence_execution(polymorphic=True)
+    return _computed_sequence_execution(polymorphic=True, scale=scale)
 
 
-def nested_computed_sequence_execution() -> tuple[Callable[[], int], Callable[[], None]]:
+def nested_computed_sequence_execution(scale: int = 1) -> tuple[Callable[[], int], Callable[[], None]]:
     """Compute two branches of unequal size and map both in one call."""
-    return _computed_sequence_execution(polymorphic=True, nested=True)
+    return _computed_sequence_execution(polymorphic=True, nested=True, scale=scale)
 
 
-def computed_inner_sequence_execution() -> tuple[Callable[[], int], Callable[[], None]]:
-    """Run four distinct source calls and a two-expert body for each leaf."""
+def computed_inner_sequence_execution(scale: int = 1) -> tuple[Callable[[], int], Callable[[], None]]:
+    """Run four distinct source calls a scale and a two-expert body for each of their 256 leaves."""
     import os
     from pathlib import Path
 
@@ -887,10 +887,10 @@ def computed_inner_sequence_execution() -> tuple[Callable[[], int], Callable[[],
             len(item).to_bytes(8, "little") + item for item in items)
 
     boundaries = (0, 32, 96, 168, 256)
-    groups = [bytes(range(first, last)) for first, last in pairwise(boundaries)]
+    groups = [bytes(range(first, last)) for first, last in pairwise(boundaries)] * scale
     payload = frame(groups)
     expected = frame([frame([bytes([byte]) for byte in group]) for group in groups])
-    leaves = boundaries[-1]
+    leaves = boundaries[-1] * scale
     price = len(groups) + 2 * leaves
     capacity = 8 + 9 * max(map(len, groups))
     storage = bytearray(8 + len(groups) * (8 + capacity))
@@ -914,8 +914,8 @@ def computed_inner_sequence_execution() -> tuple[Callable[[], int], Callable[[],
     return run, check
 
 
-def graph_map_execution() -> tuple[Callable[[], int], Callable[[], None]]:
-    """Feed a computed polymorphic map into an application of a join for 256 observations."""
+def graph_map_execution(scale: int = 1) -> tuple[Callable[[], int], Callable[[], None]]:
+    """Feed a computed polymorphic map into an application of a join for 256 observations a scale."""
     import os
     from pathlib import Path
 
@@ -933,7 +933,7 @@ def graph_map_execution() -> tuple[Callable[[], int], Callable[[], None]]:
     planner = session.planner
     planner.run(array("q", [planner.type_handle(kind) for kind in inputs]),
                 array("q", [2, planner.type_handle(target), 5]))
-    steps, items = 256, 4
+    steps, items = 256 * scale, 4
     # The test source lowers its confidence for items that start with 254 or 255.
     rows = [(bytes((step + item) % 254 for item in range(items)), bytes([step % 256])) for step in range(steps)]
     data = b"".join(box + side for box, side in rows)
@@ -963,7 +963,8 @@ def graph_map_execution() -> tuple[Callable[[], int], Callable[[], None]]:
     return run, check
 
 
-def _computed_sequence_execution(*, polymorphic: bool, nested: bool = False) -> tuple[Callable[[], int], Callable[[], None]]:
+
+def _computed_sequence_execution(*, polymorphic: bool, nested: bool = False, scale: int = 1) -> tuple[Callable[[], int], Callable[[], None]]:
     import os
     from pathlib import Path
 
@@ -971,7 +972,7 @@ def _computed_sequence_execution(*, polymorphic: bool, nested: bool = False) -> 
 
     collect = PortExpert(Path(os.environ["NCA_BENCH_SEQUENCE_SOURCE"]))
     transform = PortExpert(Path(os.environ["NCA_BENCH_PORT_EXPERT"]))
-    length = 256
+    length = 256 * scale
     middle = "marked[source]" if polymorphic else "middle"
     givens: tuple[str, ...]
     if nested:
@@ -998,7 +999,7 @@ def _computed_sequence_execution(*, polymorphic: bool, nested: bool = False) -> 
     planner.run(array("q", [planner.type_handle(kind) for kind in givens]),
                 array("q", [len(givens), planner.type_handle(goal), 5 if nested else 4]))
     size = (1).to_bytes(8, "little")
-    data = bytes(range(length))
+    data = bytes(value % 256 for value in range(length))
 
     def frame(items: bytes) -> bytes:
         return len(items).to_bytes(8, "little") + b"".join(size + bytes([value]) for value in items)

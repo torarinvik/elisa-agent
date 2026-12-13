@@ -1525,8 +1525,36 @@ CPU a batch; every control met the growth allowance:
 | `planning:witness_execution` | 22.08–22.47% | 0.010 ms | <0.5 µs |
 
 The first five meet the allowance. Each planning control hands Elisa 10 to
-90 µs of work per crossing against 0.5 to 2 µs of Python, so a sustained
-form needs larger batches or a stream that Elisa drives itself.
+90 µs of work per crossing against 0.5 to 2 µs of Python and binding, and the
+binding and the gate's clock alone cost about 0.35 µs a crossing, so a
+crossing needs some 35 µs of native work before any Python runs.
+`execution.streams` (in `benchmarks/execution/streams.py`) runs each planning
+control with sixteen times the work per crossing, 4,096 observations, items
+or leaves, as a sustained caller of the same operation would batch them.
+Run it with the same entries and libraries, for example
+`execution.streams:sequence_execution --kernel episodes --entry run_sequence_map`.
+Five 256-batch samples each on 13 December 2026:
+
+| Sustained control | Outside Elisa | A batch |
+| --- | --- | --- |
+| `graph_map_execution` | 0.08% | 1.41 ms |
+| `computed_inner_sequence_execution` | 0.27–0.30% | 0.24 ms |
+| `nested_computed_sequence_execution` | 0.32–0.34% | 0.24 ms |
+| `polymorphic_sequence_execution` | 0.32–0.35% | 0.23 ms |
+| `computed_sequence_execution` | 0.34–0.36% | 0.23 ms |
+| `nested_sequence_execution` | 0.43–0.45% | 0.17 ms |
+| `sequence_execution` | 0.46–0.49% | 0.15 ms |
+| `prepared_graph_execution` | 0.47–0.51% | 0.20 ms |
+| `polymorphic_graph_execution` | 0.49–0.52% | 0.20 ms |
+| `graph_execution` | 0.99–1.08% | 0.20 ms |
+| `witness_execution` | 2.09–2.29% | 0.090 ms |
+
+Every prepared form meets the allowance. `GraphSession.run` plans its tape
+on each call, and `PlannedSession.run` passes its experts as records holding
+library paths and type names, which the binding converts into fresh arrays on
+each call (about 1.1 µs, with 0.9 µs of Python). Their sustained form is a
+prepared graph; packing the first episode kernel's experts as the chooser's
+are packed is still to do.
 
 `learning.trust:fitting --kernel episodes --entry fit_trust` refits trust
 (§76.17) over 1,024 kept names from six sources over four answers, from where
