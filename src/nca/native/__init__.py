@@ -27,6 +27,7 @@ import importlib
 import importlib.machinery
 import importlib.util
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -137,6 +138,20 @@ def build_expert(compiler: Path, source: Path, runtime: Path, output: Path) -> N
         library.replace(output)
 
 
+_KERNEL = re.compile(r"^export pymodule \w+:", re.MULTILINE)
+_EXPERT = re.compile(r"^export fn nca_step_v[12]\(", re.MULTILINE)
+
+
+def role(source: Path) -> str | None:
+    """What a package's Elisa source builds: ``"kernel"`` for a Python extension (it exports a pymodule),
+    ``"expert"`` for a standalone expert library (it exports ``nca_step_v1`` or ``nca_step_v2``), and
+    ``None`` for a part that other sources include."""
+    text = source.read_text(encoding="utf-8")
+    if _KERNEL.search(text):
+        return "kernel"
+    return "expert" if _EXPERT.search(text) else None
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Build the native kernels.")
     parser.add_argument("--compiler", type=Path,
@@ -145,7 +160,8 @@ def main() -> None:
     parser.add_argument("names", nargs="*",
                         help="kernels to build, by name or package path (default: all)")
     parser.add_argument("--package", action="append", dest="packages",
-                        help="installed package whose kernels to build (repeatable; default: nca.native)")
+                        help="installed package whose kernels and standalone experts to build, each expert "
+                             "beside its source (repeatable; default: nca.native)")
     parser.add_argument("--expert", type=Path, help="standalone expert source")
     parser.add_argument("--runtime", type=Path, default=os.environ.get("ELISA_RUNTIME_OBJ"),
                         help="matching Elisa runtime object for standalone experts")
@@ -173,8 +189,9 @@ def main() -> None:
         for location in spec.submodule_search_locations:
             root = Path(location)
             for source in root.rglob("*.elisa"):
-                relative = ".".join(source.relative_to(root).with_suffix("").parts)
-                sources[source] = f"{name}.{relative}"
+                if role(source) is not None:
+                    relative = ".".join(source.relative_to(root).with_suffix("").parts)
+                    sources[source] = f"{name}.{relative}"
     if args.names:
         requested = set(args.names)
         selected = []
@@ -188,4 +205,9 @@ def main() -> None:
             parser.error(f"unknown kernels: {', '.join(sorted(missing))}")
     else:
         selected = list(sources)
-    build(args.compiler, sorted(selected), args.learn)
+    experts = sorted(source for source in selected if role(source) == "expert")
+    if experts and args.runtime is None:
+        parser.error("building standalone experts needs --runtime or ELISA_RUNTIME_OBJ")
+    build(args.compiler, sorted(source for source in selected if role(source) == "kernel"), args.learn)
+    for source in experts:
+        build_expert(args.compiler, source, args.runtime, source.with_suffix(".so"))

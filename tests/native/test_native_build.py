@@ -14,8 +14,8 @@ def test_builder_finds_kernels_in_an_independently_installed_package(
     package.mkdir()
     (package / "__init__.py").write_text('"""Hypothetical plugin."""\n')
     first, second = package / "first.elisa", package / "second.elisa"
-    first.write_text("// kernel fixture\n")
-    second.write_text("// kernel fixture\n")
+    first.write_text("# kernel fixture\nexport pymodule first:\n    fn run\n")
+    second.write_text("# kernel fixture\nexport pymodule second:\n    fn run\n")
     monkeypatch.syspath_prepend(str(tmp_path))
     monkeypatch.setattr(sys, "argv", ["native", "--compiler", "/compiler", "--package",
                                       "hypothetical_kernels", "first"])
@@ -31,6 +31,40 @@ def test_builder_finds_kernels_in_an_independently_installed_package(
     with pytest.raises(SystemExit):
         native.main()
     assert len(calls) == 1
+
+
+def test_builder_builds_kernels_and_experts_and_skips_included_parts(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    package = tmp_path / "hypothetical_parts"
+    (package / "experts").mkdir(parents=True)
+    (package / "__init__.py").write_text('"""Hypothetical plugin."""\n')
+    kernel, part = package / "kernel.elisa", package / "part.elisa"
+    expert, second = package / "experts" / "answer.elisa", package / "experts" / "join.elisa"
+    kernel.write_text('include "./part.elisa"\n\nexport pymodule kernel:\n    fn run\n')
+    part.write_text("# only included\ndef run() -> i64:\n    0\n")
+    expert.write_text("export fn nca_step_v1(input: view[u8], previous: view[u8], output: mutable view[u8], "
+                      "confidence: mutable f64&) -> i64 = answer\n")
+    second.write_text("export fn nca_step_v2(storage: view[u8], starts: view[i64], stops: view[i64], "
+                      "previous: view[u8], output: mutable view[u8], confidence: mutable f64&) -> i64 = join\n")
+    assert [native.role(path) for path in (kernel, part, expert, second)] == ["kernel", None, "expert", "expert"]
+    monkeypatch.syspath_prepend(str(tmp_path))
+    kernels: list[list[Path]] = []
+    experts: list[tuple[Path, Path, Path]] = []
+    monkeypatch.setattr(native, "build", lambda compiler, sources, learn=None: kernels.append(sources))
+    monkeypatch.setattr(native, "build_expert",
+                        lambda compiler, source, runtime, output: experts.append((source, runtime, output)))
+    monkeypatch.setattr(sys, "argv", ["native", "--compiler", "/compiler", "--runtime", "/runtime.o",
+                                      "--package", "hypothetical_parts"])
+    native.main()
+    assert kernels == [[kernel]]
+    assert experts == [(expert, Path("/runtime.o"), expert.with_suffix(".so")),
+                       (second, Path("/runtime.o"), second.with_suffix(".so"))]
+    monkeypatch.delenv("ELISA_RUNTIME_OBJ", raising=False)
+    monkeypatch.setattr(sys, "argv", ["native", "--compiler", "/compiler", "--package", "hypothetical_parts",
+                                      "answer"])
+    with pytest.raises(SystemExit):
+        native.main()
+    assert len(experts) == 2
 
 
 def test_builder_rejects_a_missing_package(monkeypatch: pytest.MonkeyPatch) -> None:

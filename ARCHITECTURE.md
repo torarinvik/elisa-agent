@@ -343,6 +343,18 @@ many bytes. Lengths are positive and all words fit in signed 64-bit
 integers. An empty sequence has only the count word. A nested sequence
 can be carried in an element span.
 
+A package declares native implementations of its own modules with
+[`nca.registration.implements`](src/nca/registration.py), a mapping from
+module reference (`id@version`) to `PortExpert`, attached to its installer.
+`nca.registration.ports` finds them by package without importing the
+libraries or checking that they exist, so a graph session can pair each
+planning module with its library. `python -m nca.native --package NAME`
+builds every source of a package that exports a pymodule as a Python
+extension and every source that exports `nca_step_v1` or `nca_step_v2`
+as a standalone library beside it; sources exporting neither are parts
+that others include. `tests/native/test_native_build.py` and
+`tests/native/test_episodes.py` cover both.
+
 `GraphSession.prepare_computed_map` splits a root map witness with an
 ordinary source graph into two typed tapes. The source sees the original
 input ports and writes the sequence into caller-provided storage. The

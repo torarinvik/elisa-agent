@@ -205,6 +205,35 @@ def test_discover_native_manifests(monkeypatch: pytest.MonkeyPatch, tmp_path: Pa
         discover(allow=frozenset({"write"}))
 
 
+
+def test_discover_native_ports(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from importlib import metadata
+
+    from nca.registration import implements, ports
+
+    port = PortExpert(tmp_path / "unloaded.so", cost=3, abi=1)
+    with pytest.raises(TypeError):
+        implements({"": port})
+    with pytest.raises(TypeError):
+        implements({"example.reverse": tmp_path / "unloaded.so"})  # type: ignore[dict-item]
+
+    @implements({"example.reverse": port})
+    def provider() -> None:
+        raise AssertionError("discovery must not install the package")
+
+    with pytest.raises(ValueError, match="already"):
+        implements({"example.other": port})(provider)
+    entries = [metadata.EntryPoint(name="first", value="example:provider", group="nca.packages")]
+    monkeypatch.setattr(metadata, "entry_points", lambda group: entries if group == "nca.packages" else [])
+    monkeypatch.setattr(metadata.EntryPoint, "load", lambda self: provider)
+    with pytest.raises(LookupError):
+        ports("absent")
+    assert ports("first") == ports() == {"example.reverse": port}
+    entries.append(metadata.EntryPoint(name="second", value="test:provider", group="nca.packages"))
+    with pytest.raises(ValueError, match="two native ports"):
+        ports()
+
+
 class Declaration:
     def __init__(self, name: str, source: str | tuple[str, ...], target: str) -> None:
         inputs = (source,) if isinstance(source, str) else source
