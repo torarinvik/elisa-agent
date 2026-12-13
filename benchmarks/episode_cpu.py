@@ -206,6 +206,9 @@ def measure(run: Callable[[], int], check: Callable[[], None] | None, clock: Any
 WORKLOADS: tuple[tuple[str, str, str, tuple[str, ...], tuple[str, ...]], ...] = (
     ("planning", "planning:batched", "planning", (), ()),
     ("planning with slots", "grounding.scopes:batched", "planning", ("--entry", "scoped_shallow"), ()),
+    ("planning and running with slots", "execution.slots:planned", "planning",
+     ("--entry", "scoped_shallow", "--entry", "scoped_slotted", "--with", "episodes:run_slotted_programs:1"),
+     ("PORT_EXPERT", "SLOT_EXPERT")),
     ("working memory, steps", "page_journal:working_steps", "page_journal", ("--entry", "advance_encoded"), ()),
     ("working memory, reads", "page_journal:working_points", "page_journal", ("--entry", "read_working_into"), ()),
     ("residency", "residency:encoded", "residency", (), ()),
@@ -276,13 +279,13 @@ def main() -> int:
     parser.add_argument("--kernel", choices=("episodes", "planning", "causal", "forecasting", "branching", "horizon", "adaptive", "residency", "page_journal"), default="episodes")
     causal_entries = ("infer_into", "learn_structures", "observe_structures", "structure_telling",
                       "enumerate_structures", "compile_structures")
-    episode_entries = ("run", "run_witness", "run_graph", "run_prepared_graph", "run_slotted_graph",
+    episode_entries = ("run", "run_witness", "run_graph", "run_prepared_graph", "run_slotted_graph", "run_slotted_programs",
                        "run_sequence_map", "run_computed_map", "run_nested_map", "run_inner_computed_map",
                        "run_graph_maps", "run_routed", "fit_trust", "least_squares", "fit_affine", "apply_affine", "fit_split", "fit_regions", "version_fit", "version_predict", "version_question", "behaviour_classes", "version_narrow")
     branching_entries = ("plan", "stochastic_decide", "stochastic_plan")
     parser.add_argument("--entry", choices=(*episode_entries, *causal_entries, *branching_entries, "replay", "record_answers", "consolidate_selected", "sample", "loss_test", "score", "lessons", "simulate", "inverse", "inverse_paths", "infer_goals", "infer_goals_into", "meaningful_choice", "solve", "pareto", "join", "install", "scoped",
                                             "ordered_solve", "ordered_pareto", "populate", "write", "write_encoded", "advance_encoded", "read_into", "read_cached_into", "read_working_into",
-                                            "forward", "specialize", "ground", "install_scoped", "scoped_shallow", "generations", "positional", "map_witness", "map_batch", "map_indexed_batch", "coverage", "coverage_batch", "witnesses", "ordered_witnesses", "stable", "shallow", "prefixes", "depths", "extract", "risk_prices", "route_bounds"),
+                                            "forward", "specialize", "ground", "install_scoped", "scoped_shallow", "scoped_slotted", "generations", "positional", "map_witness", "map_batch", "map_indexed_batch", "coverage", "coverage_batch", "witnesses", "ordered_witnesses", "stable", "shallow", "prefixes", "depths", "extract", "risk_prices", "route_bounds"),
                         action="append", help="native operation (repeat for multiple operations)")
     parser.add_argument("--with", dest="others", action="append", default=[], metavar="KERNEL:ENTRY:CALLS",
                         help="also time this entry of another kernel, called this often per batch (repeat)")

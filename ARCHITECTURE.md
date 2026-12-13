@@ -372,6 +372,23 @@ included, and checks refused programs. `execution.slots:choosing`
 reports 0.19–0.43% outside Elisa at 0.65–0.70 ms for 4,096 observations
 and 10,240 applications.
 
+Planned batches reach the runtime without decoding a plan.
+[ScopedBatch::slotted](src/nca/native/planning_parts/slotted_programs.elisa.inc)
+compiles every encoded plan of a batch into a program in one call: given
+nodes become argument codes, an application its arguments' codes and its
+call, and each slot a later body over the slot's input patterns grounded
+under the application's binding. A map, or a module without a call, gives
+the request the status `unsupported`. `SlotCalls` builds the call columns of
+a library and its implementations once, `SlotObservations` packs a batch of
+observations for each request once, and `SlotPrograms.run_all` runs every
+program in one call of `run_slotted_programs`, which checks every program
+and its observations before any expert runs, gives each program its own
+budget, and loads each expert once for the batch.
+`tests/runtime/test_native_slots.py` compares the compiled programs with
+`SlotRoute` on the decoded plans, generic slots grounded under their
+bindings and budgets that run out included, and the batch call with the
+programs run one by one.
+
 `GraphSession.prepare_computed_map` splits a root map witness with an
 ordinary source graph into two typed tapes. The source sees the original
 input ports and writes the sequence into caller-provided storage. The
@@ -1061,6 +1078,9 @@ planning --entry scoped_shallow` to time batches of 64 requests over
 changing givens with every plan read back. On 13 December 2026 a request
 took 2.6 ms and 0.05–0.07% of the process CPU was outside Elisa;
 `grounding.scopes:installation` times the single-request planner.
+`ScopedRequests` packs requests once for batches planned again.
+`execution.slots:planned` plans 64 requests, compiles their plans and runs
+each program on 256 observations, every batch anew: three calls a batch.
 
 [Specialize::expand](src/nca/native/specialize.elisa.inc) takes prefix terms.
 A nonnegative token indexes a constructor and its arity. Negative tokens
@@ -1475,6 +1495,7 @@ a quiet machine for the rows marked so):
 | --- | --- | --- | --- |
 | planning | `planning:batched` | 0.20–0.36% | 0.49 ms |
 | planning with slots | `grounding.scopes:batched` | 0.05–0.07% | 169 ms |
+| planning and running with slots | `execution.slots:planned` | 0.54–0.60% | 3.5 ms |
 | working memory, steps | `page_journal:working_steps` (quiet) | 0.37–0.52% | 3.9 ms |
 | working memory, reads | `page_journal:working_points` (quiet) | 0.33–0.51% | 2.6 ms |
 | residency | `residency:encoded` | 0.09–0.14% | 2.9 ms |

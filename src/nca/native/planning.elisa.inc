@@ -7,6 +7,8 @@ error PlanningError:
     InvalidCost
     ResourceLimit
     RequiresScope
+    # The plan uses what its target cannot run.
+    Unsupported
 
 module Planning:
     public:

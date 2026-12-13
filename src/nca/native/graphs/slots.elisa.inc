@@ -40,12 +40,14 @@ extend Native:
             confidence: f64
             choice: i64
 
+        # A batch's run: its calls, the experts loaded so far and its limits, then the program
+        # being run, with its checked bodies, its codes and what it has spent.
         struct SlotState:
             calls: darray[SlottedCall]
-            bodies: darray[Body]
-            codes: darray[i64]
             loaded: mutable darray[Loaded?]
             episode: GraphEpisode
+            bodies: mutable darray[Body]
+            codes: mutable darray[i64]
             ports: i64
             sites: mutable darray[Site]
             spent: mutable i64
@@ -242,25 +244,91 @@ extend Native:
                     for position, byte in output[offset.usize():(offset + answer.length).usize()].enumerate() |previous|:
                         previous[position] <- byte
 
+        # A batch's state before its first program: its calls, nothing loaded, its limits.
+        def batch_state(calls: darray[SlottedCall], episode: GraphEpisode) -> SlotState can[Memory.Allocate, Abort.Panic]:
+            ports: i64 = (largest if call.ports < largest else call.ports for call in calls with largest: i64 = 0)
+            loaded: darray[Loaded?] = [null for _ in calls]
+            SlotState{calls: calls, loaded: loaded, episode: episode, bodies: [], codes: [], ports: ports, sites: [], spent: 0, attempts: 0, failure: Failure.None, exhausted: false}
+
+        # Runs `program`, checked into `bodies`, on its observations, from a fresh budget, and
+        # gives its outcome; a failure that stops it stays in the state. The experts it loads
+        # stay loaded for the batch's later programs.
+        def run_checked(state: mutable SlotState&, program: view[i64], bodies: darray[Body], payload: view[u8], ends: view[i64], output: mutable view[u8], lengths: mutable view[i64], choices: mutable view[i64]) -> Outcome can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            codes: darray[i64] = [code for code in program[(SlottedHeader + 2 * bodies.count.i64()).usize():program.len]]
+            state.codes <- codes
+            state.bodies <- bodies
+            state.spent <- 0
+            state.attempts <- 0
+            state.exhausted <- false
+            accepted: i64 = walk_slotted(state, program[0], payload, ends, output, lengths, choices) can Global{Read,Write}
+            Outcome{spent: state.spent, attempts: state.attempts, accepted: accepted}
+
+        # Where entry `index` of a batch's `ends` begins and ends, checked against `size`.
+        def batch_span(ends: view[i64], index: i64, size: i64) -> (first: i64, stop: i64) error[EpisodeError] can[Abort.Panic]:
+            first: i64 = ends[index - 1] if index > 0 else 0
+            raise EpisodeError.InvalidContract if first < 0 or ends[index] < first or ends[index] > size
+            (first: first, stop: ends[index])
+
+        # Raises the error a batch's failure stands for, once its experts are released.
+        def settled_after(failure: Failure) -> void error[EpisodeError] can[Abort.Panic, Unsafe.PointerCast]:
+            raise EpisodeError.ReleaseFailed if not (settled() can Global{Read,Write})
+            raise EpisodeError.Unavailable if failure == Failure.Unavailable
+            raise EpisodeError.InvalidResponse if failure != Failure.None
+
     public:
         # Runs a slotted route on each observation, one span for each given, the answers at
         # multiples of the capacity in `output`. The budget covers the whole batch; once an
         # application cannot be paid, the batch stops.
         def run_slotted_graph(program: view[i64], paths: view[u8], columns: view[i64], confidence: f64, payload: view[u8], ends: view[i64], output: mutable view[u8], lengths: mutable view[i64], choices: mutable view[i64], counters: mutable view[i64]) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             raise EpisodeError.InvalidContract if program.len.i64() < SlottedHeader or counters.len != 3 or program[0] < 0 or program[1] < 0
-            episode: GraphEpisode = GraphEpisode{target: 0, budget: program[1], capacity: program[2], intermediate_capacity: program[3], confidence: confidence, tape_cells: 0}
-            try check_observations(episode, program[0], payload, ends, output.len, lengths.len, choices.len)
-            calls: darray[SlottedCall] = try slotted_calls(paths, columns)
-            bodies: darray[Body] = try slotted_bodies(program, calls)
             outcome, failure =
                 state: mutable SlotState =
-                    ports: i64 = (largest if call.ports < largest else call.ports for call in calls with largest: i64 = 0)
-                    codes: darray[i64] = [code for code in program[(SlottedHeader + 2 * bodies.count.i64()).usize():program.len]]
-                    loaded: darray[Loaded?] = [null for _ in calls]
-                    SlotState{calls: calls, bodies: bodies, codes: codes, loaded: loaded, episode: episode, ports: ports, sites: [], spent: 0, attempts: 0, failure: Failure.None, exhausted: false}
-                accepted: i64 = walk_slotted(&state, program[0], payload, ends, output, lengths, choices) can Global{Read,Write}
-                (Outcome{spent: state.spent, attempts: state.attempts, accepted: accepted}, state.failure)
-            raise EpisodeError.ReleaseFailed if not (settled() can Global{Read,Write})
-            raise EpisodeError.Unavailable if failure == Failure.Unavailable
-            raise EpisodeError.InvalidResponse if failure != Failure.None
+                    episode: GraphEpisode = GraphEpisode{target: 0, budget: program[1], capacity: program[2], intermediate_capacity: program[3], confidence: confidence, tape_cells: 0}
+                    try check_observations(episode, program[0], payload, ends, output.len, lengths.len, choices.len)
+                    calls: darray[SlottedCall] = try slotted_calls(paths, columns)
+                    batch_state(calls, episode)
+                bodies: darray[Body] = try slotted_bodies(program, state.calls)
+                ((run_checked(&state, program, bodies, payload, ends, output, lengths, choices) can Global{Read,Write}), state.failure)
+            try settled_after(failure) can Global{Read,Write}
             Outcomes::written(outcome, counters)
+
+        # Runs each program of a batch as run_slotted_graph does, with one budget, answer
+        # capacity and intermediate capacity (`limits`) for each and the experts loaded once.
+        # Program p's words end at `program_ends[p]`; its observations are its own payload,
+        # ending at `payload_ends[p]`, and its spans, ending at `observation_ends[p]` and counted
+        # from that payload's first byte; its rows end at `row_ends[p]`; and its spent, attempts
+        # and accepted are `counters[3p:3p + 3]`. A program without words stands for a request
+        # without a plan: its rows answer nothing. Every program and its observations are
+        # checked before any expert runs; a failure stops the batch.
+        def run_slotted_programs(programs: view[i64], program_ends: view[i64], paths: view[u8], columns: view[i64], limits: view[i64], confidence: f64, payload: view[u8], payload_ends: view[i64], ends: view[i64], observation_ends: view[i64], row_ends: view[i64], output: mutable view[u8], lengths: mutable view[i64], choices: mutable view[i64], counters: mutable view[i64]) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            checked, state =
+                count: i64 = program_ends.len.i64()
+                raise EpisodeError.InvalidContract if limits.len != 3 or limits[0] < 0 or limits[1] <= 0 or limits[2] <= 0 or payload_ends.len.i64() != count or observation_ends.len.i64() != count or row_ends.len.i64() != count or counters.len.i64() != 3 * count
+                raise EpisodeError.InvalidObservation if lengths.len != choices.len or lengths.len > output.len / limits[1].usize() or (row_ends[count - 1] if count > 0 else 0) != lengths.len.i64()
+                state: mutable SlotState =
+                    calls: darray[SlottedCall] = try slotted_calls(paths, columns)
+                    batch_state(calls, GraphEpisode{target: 0, budget: limits[0], capacity: limits[1], intermediate_capacity: limits[2], confidence: confidence, tape_cells: 0})
+                # Every program and its observations, checked before any expert runs.
+                for index in 0..<count |state, checked: mutable darray[darray[Body]] = []| -> (checked, state):
+                    words, observed, spans, rows = (try batch_span(program_ends, index, programs.len.i64()), try batch_span(payload_ends, index, payload.len.i64()), try batch_span(observation_ends, index, ends.len.i64()), try batch_span(row_ends, index, lengths.len.i64()))
+                    program: view[i64] = programs[words.first.usize():words.stop.usize()]
+                    if program.len == 0:
+                        checked.push([])
+                        continue
+                    raise EpisodeError.InvalidContract if program.len.i64() < SlottedHeader or program[0] < 0
+                    try check_observations(state.episode, program[0], payload[observed.first.usize():observed.stop.usize()], ends[spans.first.usize():spans.stop.usize()], (rows.stop - rows.first).usize() * limits[1].usize(), (rows.stop - rows.first).usize(), (rows.stop - rows.first).usize())
+                    checked.push(try slotted_bodies(program, state.calls))
+            for index, bodies in checked.enumerate() |state, output, lengths, choices, counters|:
+                continue if state.failure != Failure.None
+                outcome: Outcome = |state, output, lengths, choices|
+                    capacity: usize = state.episode.capacity.usize()
+                    words, observed, spans, rows = (try batch_span(program_ends, index.i64(), programs.len.i64()), try batch_span(payload_ends, index.i64(), payload.len.i64()), try batch_span(observation_ends, index.i64(), ends.len.i64()), try batch_span(row_ends, index.i64(), lengths.len.i64()))
+                    if bodies.count == 0:
+                        for row in rows.first..<rows.stop |lengths, choices|:
+                            lengths[row] <- 0
+                            choices[row] <- -1
+                        Outcome{spent: 0, attempts: 0, accepted: 0}
+                    else:
+                        run_checked(&state, programs[words.first.usize():words.stop.usize()], bodies, payload[observed.first.usize():observed.stop.usize()], ends[spans.first.usize():spans.stop.usize()], output[rows.first.usize() * capacity:rows.stop.usize() * capacity], lengths[rows.first.usize():rows.stop.usize()], choices[rows.first.usize():rows.stop.usize()]) can Global{Read,Write}
+                Outcomes::written(outcome, counters[(3 * index).usize():(3 * index + 3).usize()])
+            try settled_after(state.failure) can Global{Read,Write}

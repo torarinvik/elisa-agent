@@ -118,11 +118,15 @@ extend Specialize:
 
         # The spans of an instance's binding words in `grounded`, as start and stop pairs.
         def binding_spans(grounded: view[i64], start: i64) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
-            stop: i64 = start + 1 + grounded[start]
-            while cursor < stop |cursor: mutable i64 = start + 2, spans: mutable darray[i64] = []| -> spans:
+            spans_between(grounded, start + 2, start + 1 + grounded[start])
+
+        # The spans, as start and stop pairs, of the word groups in `words[first:stop]`, each
+        # its word count and then its words.
+        def spans_between(words: view[i64], first: i64, stop: i64) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
+            while cursor < stop |cursor: mutable i64 = first, spans: mutable darray[i64] = []| -> spans:
                 spans.push(cursor + 1)
-                spans.push(cursor + 1 + grounded[cursor])
-                cursor <- cursor + 1 + grounded[cursor]
+                spans.push(cursor + 1 + words[cursor])
+                cursor <- cursor + 1 + words[cursor]
 
 
         # `values[ends[index - 1]:ends[index]]`, the first span starting at zero.

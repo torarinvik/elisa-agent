@@ -22,8 +22,9 @@ from nca.planner.terms import Apply, Given, Map, Plan
 
 # The kernel's request statuses after 0 (answered): its PlanningError variants, in order.
 _FAILURES = ("invalid graph", "invalid workspace", "invalid cost", "resource limit",
-             "requires scope")
+             "requires scope", "unsupported")
 _RESOURCE_LIMIT = 4
+_UNSUPPORTED = 6
 
 
 class ScopedPlans(Sequence[Plan | None]):
@@ -32,11 +33,40 @@ class ScopedPlans(Sequence[Plan | None]):
     Reading a request whose search ran out of its budgets raises `MemoryError`, as
     `GroundPlanner.shallow` does; any other failure raises `ValueError`."""
 
-    def __init__(self, library: _Library, words: array[int], ends: array[int],
-                 statuses: array[int]) -> None:
-        self._library = library
+    def __init__(self, kernel: ModuleType, library: _Library, givens: array[int], given_ends: array[int],
+                 words: array[int], ends: array[int], statuses: array[int]) -> None:
+        self._kernel, self._library = kernel, library
+        self._givens, self._given_ends = givens, given_ends
         self._words, self._ends, self.statuses = words, ends, statuses
         self._types: dict[tuple[int, int], TypeId] = {}
+
+    @property
+    def modules(self) -> tuple[Module, ...]:
+        """The library the requests were planned over; a plan's rule indexes it."""
+        return self._library.modules
+
+    def slotted(self, calls: Sequence[int]) -> tuple[array[int], array[int], array[int]]:
+        """Each plan compiled in Elisa into a program of the slotted runner (THEORY §20.27).
+
+        `calls[rule]` is the runner's call for each module, or -1 for one it cannot call.
+        Gives the programs' words, where each one ends, and each request's status: a
+        request without a plan has no words and keeps its status, and a plan with a map or
+        a module without a call has the status `unsupported`."""
+        if len(calls) != len(self._library.modules):
+            raise ValueError("calls must name one call or -1 for each module")
+        library, count = self._library, len(self.statuses)
+        programs = array("q", [0]) * max(64, 2 * len(self._words))
+        ends, statuses = array("q", [0]) * count, array("q", [0]) * count
+        rules = array("q", calls)
+        first = 0
+        while first < count:
+            first = self._kernel.scoped_slotted(
+                library.arities, *library.slots, rules, self._givens, self._given_ends,
+                self._words, self._ends, self.statuses, first, programs, ends, statuses)
+            if first < count:
+                programs.extend(array("q", [0]) * len(programs))
+        del programs[ends[count - 1] if count else 0:]
+        return programs, ends, statuses
 
     def __len__(self) -> int:
         return len(self.statuses)
@@ -102,14 +132,31 @@ class ScopedPlans(Sequence[Plan | None]):
         return built[words[stop - 1]]
 
 
+class ScopedRequests:
+    """`(available, goal)` requests packed once for a library, to plan again without packing."""
+
+    def __init__(self, modules: Sequence[Module], requests: Sequence[tuple[Sequence[TypeId], TypeId]]) -> None:
+        library = self._library = _library(modules)
+        self.givens, self.given_ends, self.goals, self.goal_ends = array("q"), array("q"), array("q"), array("q")
+        for available, goal in requests:
+            self.givens.extend(library.words(available))
+            self.given_ends.append(len(self.givens))
+            self.goals.extend(library.words((goal,)))
+            self.goal_ends.append(len(self.goals))
+
+    def __len__(self) -> int:
+        return len(self.given_ends)
+
+
 def scoped_shallow(kernel: ModuleType, modules: Sequence[Module],
-                   requests: Sequence[tuple[Sequence[TypeId], TypeId]], *, fuel: int,
+                   requests: Sequence[tuple[Sequence[TypeId], TypeId]] | ScopedRequests, *, fuel: int,
                    specialization_fuel: int,
                    max_specialization_bytes: int = DEFAULT_SPECIALIZATION_BYTES,
                    max_expansion_bytes: int = DEFAULT_EXPANSION_BYTES,
                    max_workspace_bytes: int = DEFAULT_FRONTIER_BYTES) -> ScopedPlans:
     """The first declaration-order witness of each `(available, goal)` request at the first
-    feasible depth up to `fuel`, with scopes grounded to `specialization_fuel`.
+    feasible depth up to `fuel`, with scopes grounded to `specialization_fuel`. Requests
+    planned again and again can be packed once as `ScopedRequests`.
 
     Each request has the budgets `GroundPlanner` gives one: the grounding words share
     `max_specialization_bytes` (three arrays of eight-byte words) and each graph column holds
@@ -120,14 +167,14 @@ def scoped_shallow(kernel: ModuleType, modules: Sequence[Module],
     if fuel > specialization_fuel:
         # Scopes grounded to a depth hold every witness up to that depth and no deeper.
         raise ValueError("fuel exceeds specialization_fuel")
-    library = _library(modules)
+    if not isinstance(requests, ScopedRequests):
+        requests = ScopedRequests(modules, requests)
+    # Packed requests plan with the library they were packed for: their type words are its own.
+    library = requests._library
+    if len(library.modules) != len(modules) or any(a is not b for a, b in zip(library.modules, modules)):
+        raise ValueError("the requests were packed for another library")
     program = library.program
-    givens, given_ends, goals, goal_ends = array("q"), array("q"), array("q"), array("q")
-    for available, goal in requests:
-        givens.extend(library.words(available))
-        given_ends.append(len(givens))
-        goals.extend(library.words((goal,)))
-        goal_ends.append(len(goals))
+    givens, given_ends, goals, goal_ends = requests.givens, requests.given_ends, requests.goals, requests.goal_ends
     arities, sequence = library.arities, library.sequence
     count = len(requests)
     ends, statuses = array("q", [0]) * count, array("q", [0]) * count
@@ -142,4 +189,4 @@ def scoped_shallow(kernel: ModuleType, modules: Sequence[Module],
         if first < count:
             words.extend(array("q", [0]) * len(words))
     del words[ends[count - 1] if count else 0:]
-    return ScopedPlans(library, words, ends, statuses)
+    return ScopedPlans(kernel, library, givens, given_ends, words, ends, statuses)

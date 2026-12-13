@@ -3,16 +3,18 @@
 import os
 import random
 from array import array
+from collections.abc import Sequence
 from itertools import accumulate
 from pathlib import Path
 
 import pytest
 
 from nca import native
-from nca.abi import Contract, Manifest
+from nca.abi import Calls, Contract, Manifest
 from nca.episodes import Packed, PortExpert
 from nca.planner import Apply, Given, Map, Plan
-from nca.runtime.slots import SlotRoute
+from nca.planner.scoped_batch import ScopedPlans, scoped_shallow
+from nca.runtime.slots import SlotPrograms, SlotRoute
 
 SOURCES = Path(__file__).parents[1] / "native"
 pytestmark = pytest.mark.skipif(os.getenv("NCA_NATIVE") == "0", reason="native execution disabled")
@@ -22,7 +24,7 @@ class Declaration:
     """A planning module that only declares a contract."""
 
     def __init__(self, name: str, contract: Contract) -> None:
-        self.manifest = Manifest(f"test.{name}", "1", contract)
+        self.manifest = Manifest(f"test.{name}", "1", contract, calls=tuple(Calls(2., 1.) for _ in contract.slots))
 
 
 FLIP = Declaration("flip", Contract(("x",), "x"))
@@ -142,3 +144,102 @@ def test_routes_are_refused_before_they_run(implementations: dict[str, PortExper
     with pytest.raises(RuntimeError) as refused:
         route.run(packed([b"\x02"]), steps=1, capacity=4, budget=10, confidence=0.)
     assert getattr(refused.value, "code") == 1
+
+
+# A library to plan over: steps between plain types that flip a byte, a generic chooser whose
+# slots run from the bound type to `c`, and a step nothing implements.
+STEPS = (Declaration("ab", Contract(("a",), "b")), Declaration("bc", Contract(("b",), "c")))
+CHOOSER = Declaration("pick", Contract(("?x",), "box[?x]", ((("?x",), "c"), (("?x",), "c"))))
+UNIMPLEMENTED = Declaration("cd", Contract(("c",), "d"))
+REQUESTS = ((("a",), "box[a]"), (("b",), "box[b]"), (("a",), "c"), (("a",), "a"), (("c",), "a"),
+            (("c",), "d"), (("b", "a"), "box[a]"))
+
+
+def planned(implementations: dict[str, PortExpert],
+            requests: Sequence[tuple[tuple[str, ...], str]]) -> tuple[ScopedPlans, dict[str, PortExpert]]:
+    """The library's plans for `requests`, and its implementations by the test experts."""
+    kernel = native.load("planning")
+    if kernel is None:
+        pytest.skip("native planner disabled")
+    by_ref = {STEPS[0].manifest.ref: implementations[FLIP.manifest.ref],
+              STEPS[1].manifest.ref: implementations[FLIP.manifest.ref],
+              CHOOSER.manifest.ref: implementations[CHOOSE.manifest.ref]}
+    return scoped_shallow(kernel, [CHOOSER, *STEPS, UNIMPLEMENTED], requests, fuel=4, specialization_fuel=4), by_ref
+
+
+def observed(generator: random.Random, available: Sequence[str], steps: int) -> Packed:
+    """`steps` random observations, one nonempty span for each of `available`."""
+    columns = [[bytes(generator.randrange(256) for _ in range(generator.randint(1, 3))) for _ in range(steps)]
+               for _ in available]
+    return packed([value for row in zip(*columns, strict=True) for value in row])
+
+
+def test_planned_batches_compile_in_elisa_and_run_as_their_decoded_plans(
+        implementations: dict[str, PortExpert]) -> None:
+    plans, by_ref = planned(implementations, REQUESTS)
+    programs = SlotPrograms(plans, by_ref)
+    assert programs.references == (CHOOSER.manifest.ref, *(step.manifest.ref for step in STEPS))
+    generator = random.Random(7)
+    ran = 0
+    for index, (available, _) in enumerate(REQUESTS):
+        plan = plans[index]
+        if plan is None:
+            assert programs.program(index) is None
+            continue
+        if any(isinstance(node, Apply) and node.module is UNIMPLEMENTED for node in _nodes(plan)):
+            with pytest.raises(LookupError):
+                programs.program(index)
+            continue
+        observations = observed(generator, available, 12)
+        for budget in (10**9, 9):
+            route = SlotRoute(plan, by_ref, available)
+            expected = route.run(observations, steps=12, capacity=8, budget=budget, confidence=0.)
+            result = programs.run(index, observations, steps=12, capacity=8, budget=budget, confidence=0.)
+            assert result is not None
+            assert [result.value(row) for row in range(12)] == [expected.value(row) for row in range(12)]
+            assert (result.spent, result.attempts, result.accepted) == (expected.spent, expected.attempts,
+                                                                        expected.accepted)
+            assert [programs.references[c] if c >= 0 else None for c in result.choices[:12]] == \
+                [route.references[c] if c >= 0 else None for c in expected.choices[:12]]
+        ran += 1
+    assert ran == 5 and list(programs.statuses).count(6) == 1
+
+
+def test_a_planned_batch_runs_in_one_call_as_its_programs_do_alone(
+        implementations: dict[str, PortExpert]) -> None:
+    requests = [request for request in REQUESTS if request[1] != "d"]
+    plans, by_ref = planned(implementations, requests)
+    programs = SlotPrograms(plans, by_ref)
+    generator = random.Random(11)
+    observations = [observed(generator, available, 12) for available, _ in requests]
+    for budget in (10**9, 9):
+        batch = programs.run_all(observations, steps=12, capacity=8, budget=budget, confidence=0.)
+        assert len(batch) == len(requests)
+        for index in range(len(requests)):
+            alone = programs.run(index, observations[index], steps=12, capacity=8, budget=budget, confidence=0.)
+            together = batch[index]
+            if alone is None:
+                assert together is None and plans[index] is None
+                continue
+            assert together is not None
+            assert [together.value(row) for row in range(12)] == [alone.value(row) for row in range(12)]
+            assert (together.spent, together.attempts, together.accepted, list(together.choices)) == \
+                (alone.spent, alone.attempts, alone.accepted, list(alone.choices))
+    with pytest.raises(ValueError):
+        programs.run_all(observations[:-1], steps=12, capacity=8, budget=10, confidence=0.)
+    with pytest.raises(RuntimeError):
+        programs.run_all(observations, steps=13, capacity=8, budget=10, confidence=0.)
+    unsupported, _ = planned(implementations, REQUESTS)
+    with pytest.raises(LookupError):
+        SlotPrograms(unsupported, by_ref).run_all([packed([b"\x01"])] * len(REQUESTS), steps=1, capacity=8,
+                                                  budget=10, confidence=0.)
+
+
+def _nodes(plan: Plan) -> list[Plan]:
+    nodes, pending = [], [plan]
+    while pending:
+        node = pending.pop()
+        nodes.append(node)
+        if isinstance(node, Apply):
+            pending.extend((*node.args, *node.slots))
+    return nodes

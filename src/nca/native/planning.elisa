@@ -4,6 +4,7 @@ include "./specialize.elisa.inc"
 include "./planning_parts/grounding.elisa.inc"
 include "./planning_parts/scoped_install.elisa.inc"
 include "./planning_parts/scoped_batch.elisa.inc"
+include "./planning_parts/slotted_programs.elisa.inc"
 include "./witness.elisa.inc"
 include "./shallow.elisa.inc"
 include "./map_witness.elisa.inc"
@@ -40,6 +41,9 @@ def install_scoped(arities: view[i64], program: view[i64], ends: view[i64], slot
 
 def scoped_shallow(arities: view[i64], program: view[i64], ends: view[i64], slot_inputs: view[i64], slot_input_ends: view[i64], slot_targets: view[i64], slot_target_ends: view[i64], rule_slots: view[i64], sequence: i64, costs: view[f64], fixed_charges: view[f64], rate_charges: view[f64], givens: view[i64], given_ends: view[i64], goals: view[i64], goal_ends: view[i64], words: i64, cells: i64, positions: i64, decisions: i64, grounding: i64, depth: i64, first: i64, plans: mutable view[i64], plan_ends: mutable view[i64], statuses: mutable view[i64]) -> i64 error[PlanningError] can[Memory.Allocate, Abort.Panic]:
     ScopedBatch::shallow(ScopedLibrary{arities: arities, program: program, ends: ends, slots: SlotPatterns{inputs: slot_inputs, input_ends: slot_input_ends, targets: slot_targets, target_ends: slot_target_ends, rule_slots: rule_slots}, sequence: sequence, charges: RuleCharges{costs: costs, fixed: fixed_charges, rates: rate_charges}}, ScopedRequests{givens: givens, given_ends: given_ends, goals: goals, goal_ends: goal_ends}, BatchLimits{words: words, cells: cells, positions: positions, decisions: decisions, grounding: grounding, depth: depth}, first, PlanColumns{words: plans, ends: plan_ends, statuses: statuses})
+
+def scoped_slotted(arities: view[i64], slot_inputs: view[i64], slot_input_ends: view[i64], slot_targets: view[i64], slot_target_ends: view[i64], rule_slots: view[i64], calls: view[i64], givens: view[i64], given_ends: view[i64], plans: view[i64], plan_ends: view[i64], plan_statuses: view[i64], first: i64, programs: mutable view[i64], program_ends: mutable view[i64], statuses: mutable view[i64]) -> i64 error[PlanningError] can[Memory.Allocate, Abort.Panic]:
+    ScopedBatch::slotted(SlottedLibrary{arities: arities, slots: SlotPatterns{inputs: slot_inputs, input_ends: slot_input_ends, targets: slot_targets, target_ends: slot_target_ends, rule_slots: rule_slots}, calls: calls}, ScopedRequests{givens: givens, given_ends: given_ends, goals: given_ends[0:0], goal_ends: given_ends}, WrittenPlans{words: plans, ends: plan_ends, statuses: plan_statuses}, first, PlanColumns{words: programs, ends: program_ends, statuses: statuses})
 
 def scoped(base: view[u8], optional: view[i64], masks: view[u8], outputs: view[i64], splits: view[i64], ends: view[i64], inputs: view[i64], prices: view[f64], fixed: view[f64], rates: view[f64], lengths: view[i64], fuel: i64, compensated: bool, target: i64, result: mutable view[f64]) -> i64 error[PlanningError] can[Memory.Allocate, Abort.Panic]:
     Planning::scoped(base, optional, masks, outputs, splits, ends, inputs, prices, fixed, rates, lengths, fuel, compensated, target, result)
@@ -182,6 +186,7 @@ export pymodule planning:
     fn ground
     fn install_scoped
     fn scoped_shallow
+    fn scoped_slotted
     fn scoped
     fn install
     fn precedence

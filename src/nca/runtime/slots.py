@@ -4,19 +4,68 @@ A ground plan is compiled once into bodies: the route itself, then one body for 
 slot filling, each later than the body that names it. The episodes kernel runs a whole
 batch in one call. An expert of ABI version 3 calls its slots back into the kernel,
 which runs the filling's body and charges every application to the batch's budget.
+
+`SlotRoute` compiles one decoded plan in Python. `SlotPrograms` has Elisa compile every
+plan of a planned batch at once, so planning feeds execution without decoding a plan.
 """
 
 from __future__ import annotations
 
 from array import array
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
+from typing import overload
 
 from nca import native
-from nca.abi import TypeId
+from nca.abi import Manifest, Module, TypeId
 from nca.episodes import Packed, PortExpert, Result, Workspace
 from nca.planner import Apply, Given, Plan
+from nca.planner.scoped_batch import _FAILURES, _RESOURCE_LIMIT, _UNSUPPORTED, ScopedPlans
 
 _HEADER = 5
+
+
+def _runner(name: str = "run_slotted_graph") -> Callable[..., None]:
+    run = getattr(native.load("episodes"), name, None)
+    if run is None:
+        raise RuntimeError(f"slotted routes require an episodes extension with {name}")
+    return run
+
+
+def _counts(*values: int) -> None:
+    for value in values:
+        if type(value) is not int or not 0 <= value < 2**63:
+            raise ValueError("steps, capacities and budget are signed 64-bit counts")
+
+
+def _column(manifest: Manifest, implementation: PortExpert) -> tuple[bytes, int, int, int, int]:
+    """The library path, ports, slots, cost and ABI the runner calls `implementation` with."""
+    slots = len(manifest.contract.slots)
+    if slots and implementation.abi != 3:
+        raise ValueError(f"{manifest.ref} has slots, which need an ABI 3 implementation")
+    if implementation.abi not in (1, 2, 3) or (implementation.abi == 1 and len(manifest.contract.inputs) != 1):
+        raise ValueError(f"{manifest.ref} needs ABI 2 or 3, or ABI 1 with one input")
+    if type(implementation.cost) is not int or not 0 < implementation.cost < 2**63:
+        raise ValueError("native costs must be positive signed 64-bit integers")
+    return (native.library_path(implementation.library), len(manifest.contract.inputs), slots,
+            implementation.cost, implementation.abi)
+
+
+def _run(run: Callable[..., None], program: array[int], paths: bytes, columns: array[int],
+         observations: Packed, steps: int, capacity: int, budget: int, confidence: float,
+         intermediate_capacity: int | None, workspace: Workspace | None) -> Result:
+    """Runs one batch of `program` and gives its answers and counters."""
+    intermediate = capacity if intermediate_capacity is None else intermediate_capacity
+    _counts(steps, capacity, budget, intermediate)
+    if workspace is None:
+        workspace = Workspace(steps, capacity)
+    workspace._check(steps, capacity)
+    program[1], program[2], program[3] = budget, capacity, intermediate
+    counters = array("q", (0, 0, 0))
+    run(program, paths, columns, confidence, observations.data, observations.ends,
+        workspace._storage, workspace._lengths, workspace._choices, counters)
+    spent, attempts, accepted = counters
+    return Result(spent, attempts, accepted, workspace._choices, workspace._lengths, capacity,
+                  workspace._storage)
 
 
 class SlotRoute:
@@ -29,11 +78,7 @@ class SlotRoute:
 
     def __init__(self, plan: Plan, implementations: Mapping[str, PortExpert],
                  inputs: Sequence[TypeId]) -> None:
-        kernel = native.load("episodes")
-        run = getattr(kernel, "run_slotted_graph", None)
-        if run is None:
-            raise RuntimeError("slotted routes require an episodes extension with run_slotted_graph")
-        self._run = run
+        self._run = _runner()
         self._calls: dict[str, int] = {}
         self._paths = bytearray()
         self._columns = array("q")
@@ -49,7 +94,6 @@ class SlotRoute:
             program.extend(codes)
         self._program = program
         self._paths_bytes = bytes(self._paths)
-        self._counters = array("q", (0, 0, 0))
 
     @property
     def references(self) -> tuple[str, ...]:
@@ -67,16 +111,9 @@ class SlotRoute:
             implementation = self._implementations.get(manifest.ref)
             if implementation is None:
                 raise LookupError(f"no native implementation of {manifest.ref}")
-            slots = len(manifest.contract.slots)
-            if slots and implementation.abi != 3:
-                raise ValueError(f"{manifest.ref} has slots, which need an ABI 3 implementation")
-            if implementation.abi not in (1, 2, 3) or (implementation.abi == 1 and len(manifest.contract.inputs) != 1):
-                raise ValueError(f"{manifest.ref} needs ABI 2 or 3, or ABI 1 with one input")
-            if type(implementation.cost) is not int or not 0 < implementation.cost < 2**63:
-                raise ValueError("native costs must be positive signed 64-bit integers")
-            self._paths.extend(native.library_path(implementation.library))
-            self._columns.extend((len(self._paths), len(manifest.contract.inputs), slots,
-                                  implementation.cost, implementation.abi))
+            path, *column = _column(manifest, implementation)
+            self._paths.extend(path)
+            self._columns.extend((len(self._paths), *column))
             self._calls[manifest.ref] = len(self._calls)
         return self._calls[manifest.ref]
 
@@ -109,17 +146,156 @@ class SlotRoute:
     def run(self, observations: Packed, *, steps: int, capacity: int, budget: int, confidence: float,
             intermediate_capacity: int | None = None, workspace: Workspace | None = None) -> Result:
         """Run one batch of ``steps`` observations and return its answers and counters."""
+        return _run(self._run, self._program, self._paths_bytes, self._columns, observations, steps,
+                    capacity, budget, confidence, intermediate_capacity, workspace)
+
+
+class SlotCalls:
+    """The runner's calls for a library: each implemented module's expert, built once.
+
+    ``implementations`` maps module references to native experts, as for `SlotRoute`.
+    Every implemented module has one call, indexed as ``references`` is; a result names
+    its choices by those indices. `calls[rule]` is module `rule`'s call, or -1."""
+
+    def __init__(self, modules: Sequence[Module], implementations: Mapping[str, PortExpert]) -> None:
+        paths, columns, calls, references = bytearray(), array("q"), array("q"), {}
+        for module in modules:
+            manifest = module.manifest
+            implementation = implementations.get(manifest.ref)
+            if implementation is not None and manifest.ref not in references:
+                path, *column = _column(manifest, implementation)
+                paths.extend(path)
+                columns.extend((len(paths), *column))
+                references[manifest.ref] = len(references)
+            calls.append(references.get(manifest.ref, -1))
+        self.modules = tuple(modules)
+        self.paths, self.columns, self.calls = bytes(paths), columns, calls
+        self.references: tuple[str, ...] = tuple(references)
+
+
+class SlotObservations:
+    """One batch of observations for each request of a planned batch, packed once: request
+    i's are ``observations[i]``, as `SlotRoute.run` takes them."""
+
+    def __init__(self, observations: Sequence[Packed]) -> None:
+        payload, self.payload_ends = bytearray(), array("q")
+        self.ends, self.observation_ends = array("q"), array("q")
+        for packed in observations:
+            payload += packed.data
+            self.payload_ends.append(len(payload))
+            self.ends.extend(packed.ends)
+            self.observation_ends.append(len(self.ends))
+        self.payload = bytes(payload)
+
+    def __len__(self) -> int:
+        return len(self.payload_ends)
+
+
+class SlotPrograms:
+    """The plans of a planned batch, compiled in Elisa for the native slotted runtime.
+
+    ``calls`` gives the experts that run the plans' modules: `SlotCalls` built once for the
+    plans' library, or a mapping from module references to native experts. A request whose
+    plan uses a map or a module without an implementation cannot run here.
+    """
+
+    def __init__(self, plans: ScopedPlans, calls: SlotCalls | Mapping[str, PortExpert]) -> None:
+        self._run, self._run_all = _runner(), _runner("run_slotted_programs")
+        if not isinstance(calls, SlotCalls):
+            calls = SlotCalls(plans.modules, calls)
+        elif len(calls.modules) != len(plans.modules) or any(a is not b for a, b in zip(calls.modules, plans.modules)):
+            raise ValueError("the calls were built for another library")
+        self._paths, self._columns, self.references = calls.paths, calls.columns, calls.references
+        self._words, self._ends, self.statuses = plans.slotted(calls.calls)
+
+    def __len__(self) -> int:
+        return len(self.statuses)
+
+    def _span(self, index: int) -> tuple[int, int]:
+        """Where request `index`'s program lies among the words, empty when it has no plan.
+
+        Raises `LookupError` when the plan cannot run here, `MemoryError` when its search
+        ran out of its budgets and `ValueError` for any other failure."""
+        status = self.statuses[index]
+        if status == _UNSUPPORTED:
+            raise LookupError(f"request {index}'s plan has a map or a module without a native implementation")
+        if status == _RESOURCE_LIMIT:
+            raise MemoryError(f"request {index} exceeds its grounding, expansion or decision budget")
+        if status:
+            raise ValueError(f"request {index}: {_FAILURES[status - 1]}")
+        return self._ends[index - 1] if index else 0, self._ends[index]
+
+    def program(self, index: int) -> array[int] | None:
+        """Request `index`'s program, or None when it has no plan; failures raise as `run_all`'s do."""
+        start, stop = self._span(index + len(self) if index < 0 else index)
+        return self._words[start:stop] if stop > start else None
+
+    def run(self, index: int, observations: Packed, *, steps: int, capacity: int, budget: int,
+            confidence: float, intermediate_capacity: int | None = None,
+            workspace: Workspace | None = None) -> Result | None:
+        """Run one batch of ``steps`` observations through request `index`'s program, as
+        `SlotRoute.run` does, or give None when the request has no plan."""
+        program = self.program(index)
+        if program is None:
+            return None
+        return _run(self._run, program, self._paths, self._columns, observations, steps, capacity,
+                    budget, confidence, intermediate_capacity, workspace)
+
+    def run_all(self, observations: SlotObservations | Sequence[Packed], *, steps: int, capacity: int,
+                budget: int, confidence: float, intermediate_capacity: int | None = None) -> SlotBatch:
+        """Run every request's program in one Elisa call, request i on its ``steps``
+        observations, each from its own ``budget``; the experts load once for the batch.
+        Observations used again are best packed once as `SlotObservations`. A request
+        without a plan runs nothing. Raises as `program` does for a request whose plan
+        failed, before anything runs."""
+        if not isinstance(observations, SlotObservations):
+            observations = SlotObservations(observations)
+        if len(observations) != len(self):
+            raise ValueError("give one batch of observations to each request")
         intermediate = capacity if intermediate_capacity is None else intermediate_capacity
-        for value in (steps, capacity, budget, intermediate):
-            if type(value) is not int or not 0 <= value < 2**63:
-                raise ValueError("steps, capacities and budget are signed 64-bit counts")
-        if workspace is None:
-            workspace = Workspace(steps, capacity)
-        workspace._check(steps, capacity)
-        program = self._program
-        program[1], program[2], program[3] = budget, capacity, intermediate
-        self._run(program, self._paths_bytes, self._columns, confidence, observations.data, observations.ends,
-                  workspace._storage, workspace._lengths, workspace._choices, self._counters)
-        spent, attempts, accepted = self._counters
-        return Result(spent, attempts, accepted, workspace._choices, workspace._lengths, capacity,
-                      workspace._storage)
+        _counts(steps, capacity, budget, intermediate)
+        if self.statuses.count(0) != len(self.statuses):
+            for index in range(len(self)):
+                self._span(index)
+        count = len(self)
+        rows = array("q", range(steps, steps * count + 1, steps)) if steps else array("q", [0]) * count
+        workspace = Workspace(steps * count, capacity)
+        counters = array("q", [0]) * (3 * count)
+        self._run_all(self._words, self._ends, self._paths, self._columns, array("q", (budget, capacity, intermediate)),
+                      confidence, observations.payload, observations.payload_ends, observations.ends,
+                      observations.observation_ends, rows, workspace._storage, workspace._lengths,
+                      workspace._choices, counters)
+        return SlotBatch(self._ends, steps, capacity, workspace, counters)
+
+
+class SlotBatch(Sequence[Result | None]):
+    """The results of one `SlotPrograms.run_all` call, each built when it is read: request
+    i's result, or None when it had no plan."""
+
+    def __init__(self, program_ends: array[int], steps: int, capacity: int, workspace: Workspace,
+                 counters: array[int]) -> None:
+        self._program_ends, self._steps, self._capacity = program_ends, steps, capacity
+        self._workspace, self._counters = workspace, counters
+
+    def __len__(self) -> int:
+        return len(self._program_ends)
+
+    @overload
+    def __getitem__(self, index: int) -> Result | None: ...
+
+    @overload
+    def __getitem__(self, index: slice) -> Sequence[Result | None]: ...
+
+    def __getitem__(self, index: int | slice) -> Result | None | Sequence[Result | None]:
+        if isinstance(index, slice):
+            return [self[item] for item in range(*index.indices(len(self)))]
+        if index < 0:
+            index += len(self)
+        ends = self._program_ends
+        if ends[index] == (ends[index - 1] if index else 0):
+            return None
+        first, stop = index * self._steps, (index + 1) * self._steps
+        workspace, counters = self._workspace, self._counters
+        return Result(counters[3 * index], counters[3 * index + 1], counters[3 * index + 2],
+                      workspace._choices[first:stop], workspace._lengths[first:stop], self._capacity,
+                      workspace._storage[first * self._capacity:stop * self._capacity])
