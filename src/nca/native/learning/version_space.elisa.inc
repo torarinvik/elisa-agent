@@ -183,3 +183,95 @@ extend Native:
             row: i64[2] = [asked, smallest]
             counted(counters, row[0:2])
             VersionSpaces::Refused if refused else chosen
+
+# A table of hypotheses' behaviours on a shared pool of cases (§50.10). Hypotheses that answer
+# every pool case alike, abstentions included, form one class, stood for by the earliest of
+# them. A goal then narrows the classes by its own labelled cases, read in turn until at most
+# one class agrees with all that were read; what is left is only proposed, never admitted here.
+extend Native:
+    private:
+        # One labelled case put to the hypotheses still staying: how many stay after it and
+        # whether their answers kept their contract.
+        struct Narrowed:
+            staying: darray[u8]
+            remaining: i64
+            sound: bool
+
+        def narrowed(libraries: Libraries&, staying: mutable darray[u8], input: view[u8], label: view[u8], answer: mutable view[u8], confidence: f64) -> Narrowed can[Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            remaining, sound =
+                for index in 0..<staying.count |staying, answer, remaining: mutable i64 = 0, sound: mutable bool = true| -> (remaining, sound):
+                    continue if staying[index] == 0
+                    if libraries.steps[index] is expert:
+                        staying[index], remaining, sound <-
+                            length: i64 = answer_length(expert, input, answer, confidence)
+                            if length > 0 and same_bytes(answer[0:length.usize()], label):
+                                (1, remaining + 1, sound)
+                            else:
+                                (0, remaining, sound and length >= 0)
+            Narrowed{staying: staying, remaining: remaining, sound: sound}
+
+        # Whether two slots of the behaviour arena hold the same answers to every pool case.
+        def same_behaviour(arena: darray[u8]&, lengths: darray[i64]&, left: usize, right: usize, pool: usize, capacity: usize) -> bool can[Abort.Panic]:
+            for item in 0..<pool |same: mutable bool = true| -> same:
+                same <- lengths[left * pool + item] == lengths[right * pool + item] and same_bytes(arena[(left * pool + item) * capacity:(left * pool + item) * capacity + lengths[left * pool + item].usize()], arena[(right * pool + item) * capacity:(right * pool + item) * capacity + lengths[left * pool + item].usize()])
+                break if not same
+
+        # The earliest slot before `slot` with the same behaviour, or `slot` itself.
+        def earliest_alike(arena: darray[u8]&, lengths: darray[i64]&, slot: usize, pool: usize, capacity: usize) -> usize can[Abort.Panic]:
+            for earlier in 0..<slot |found: mutable usize = slot| -> found:
+                found <- earlier if same_behaviour(arena, lengths, earlier, slot, pool, capacity) else found
+                break if found < slot
+
+    public:
+        # Write for each kept hypothesis the earliest kept hypothesis that answers every pool case
+        # as it does, itself where it is the first of its class, and -1 for those not kept. Returns
+        # the classes found; `counters` receives the hypothesis calls made and that number.
+        # ResourceLimit where the answers of every hypothesis to the pool exceed 2^31 bytes.
+        def behaviour_classes(hypotheses: Hypotheses, kept: view[u8], inputs: view[u8], input_ends: view[i64], classes: mutable view[i64], counters: mutable view[i64]) -> i64 error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            try check_hypotheses(hypotheses, kept, counters.len)
+            try check_packed(inputs, input_ends)
+            raise EpisodeError.InvalidContract if classes.len != kept.len or input_ends.len == 0
+            raise EpisodeError.ResourceLimit if kept.len > 2147483648 / hypotheses.capacity.usize() / input_ends.len
+            found, asked, sound =
+                libraries: Libraries = try kept_libraries(try library_names(hypotheses.paths, hypotheses.ends), kept) can Global{Read,Write}
+                for index in 0..<kept.len |classes, arena: mutable darray[u8] = [0 for _ in 0..<kept.len * input_ends.len * hypotheses.capacity.usize()], lengths: mutable darray[i64] = [0 for _ in 0..<kept.len * input_ends.len], owners: mutable darray[i64] = [0 for _ in kept], found: mutable usize = 0, asked: mutable i64 = 0, sound: mutable bool = true| -> (found, asked, sound):
+                    classes[index] <- -1
+                    continue if kept[index] == 0
+                    if libraries.steps[index] is expert:
+                        for item in 0..<input_ends.len |arena, lengths, sound|:
+                            length: i64 = answer_length(expert, packed_piece(inputs, input_ends, item), arena[(found * input_ends.len + item) * hypotheses.capacity.usize():(found * input_ends.len + item + 1) * hypotheses.capacity.usize()], hypotheses.confidence)
+                            lengths[found * input_ends.len + item] <- length if length > 0 else 0
+                            sound <- sound and length >= 0
+                        owners[found] <- index.i64()
+                        classes[index] <- owners[earliest_alike(arena, lengths, found, input_ends.len, hypotheses.capacity.usize())]
+                        found, asked <- (found + 1 if classes[index] == index.i64() else found, asked + input_ends.len.i64())
+                    break if not sound
+            try concluded(sound) can Global{Read,Write}
+            row: i64[2] = [asked, found.i64()]
+            counted(counters, row[0:2])
+            row[1]
+
+        # Read the labelled cases in turn, dropping the kept hypotheses that do not answer a case
+        # with its label, until at most one stays and a case was read. Returns the first that
+        # stays, or -1; `kept` then marks those that stay, and `counters` receives the hypothesis
+        # calls made and the cases read. `kept` changes only when the whole narrowing succeeds.
+        def version_narrow(hypotheses: Hypotheses, cases: LabelledCases, kept: mutable view[u8], counters: mutable view[i64]) -> i64 error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            try check_hypotheses(hypotheses, kept, counters.len)
+            try check_packed(cases.inputs, cases.input_ends)
+            try check_packed(cases.labels, cases.label_ends)
+            raise EpisodeError.InvalidObservation if cases.label_ends.len != cases.input_ends.len
+            staying, asked, read, sound =
+                libraries: Libraries = try kept_libraries(try library_names(hypotheses.paths, hypotheses.ends), kept) can Global{Read,Write}
+                for case in 0..<cases.input_ends.len |answer: mutable darray[u8] = [0 for _ in 0..<hypotheses.capacity], staying: mutable darray[u8] = [mark for mark in kept], remaining: mutable i64 = (count + mark.i64() for mark in kept with count: i64 = 0), asked: mutable i64 = 0, read: mutable i64 = 0, sound: mutable bool = true| -> (staying, asked, read, sound):
+                    break if (remaining <= 1 and read > 0) or not sound
+                    asked, read <- (asked + remaining, read + 1)
+                    step: Narrowed = narrowed(libraries, staying, packed_piece(cases.inputs, cases.input_ends, case), packed_piece(cases.labels, cases.label_ends, case), answer[0:answer.count], hypotheses.confidence)
+                    staying, remaining, sound <- (step.staying, step.remaining, step.sound)
+            try concluded(sound) can Global{Read,Write}
+            for index in 0..<kept.len |kept|:
+                kept[index] <- staying[index]
+            row: i64[2] = [asked, read]
+            counted(counters, row[0:2])
+            for index in 0..<staying.count |first: mutable i64 = -1| -> first:
+                first <- index.i64() if staying[index] == 1 else first
+                break if first >= 0

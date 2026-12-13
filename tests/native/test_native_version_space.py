@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 from test_native_replay import KINDS, libraries
 
+from nca.learning.behaviour_table import BehaviourTable
 from nca.learning.version_space import NativeVersionSpace, VersionSpace
 from nca.retention.testing import LabelledCases
 from nca.runtime import UnresolvedRequest
@@ -120,3 +121,37 @@ def test_refining_keeps_the_space_when_nothing_would_stay(libraries: dict[str, P
     with pytest.raises(ValueError):
         space.refine(LabelledCases([(b"\x01\xff", b"\x09")]))
     assert space.kept == (0,) and space.predict(b"\x05\x01") == b"\x05"
+
+
+@pytest.mark.parametrize("seed", range(100))
+def test_classes_and_narrowing_follow_the_behaviour_table(libraries: dict[str, Path], seed: int) -> None:
+    generator = random.Random(1000 + seed)
+    kinds = family(libraries, generator)
+    pool = [case(generator) for _ in range(generator.randint(1, 4))]
+    abstained = object()
+
+    def run(index: int, input: bytes) -> object:
+        try:
+            return twin(kinds[index])(input)
+        except UnresolvedRequest:
+            return abstained
+
+    table: BehaviourTable[int] = BehaviourTable(pool, key=lambda output: output if isinstance(output, bytes) else None)
+    for index in range(len(kinds)):
+        table.add(index, [run(index, input) for input in pool])
+    native = NativeVersionSpace([libraries[kind] for kind in kinds], None, capacity=3, confidence=CONFIDENCE,
+                                max_candidates=len(kinds))
+    classes = native.keep_classes(pool)
+    assert native.kept == tuple(table.hypotheses)
+    assert all(classes[classes[index]] == classes[index] for index in range(len(kinds)))
+    truth = twin(generator.choice(KINDS))
+    goal = []
+    for _ in range(generator.randint(0, 5)):
+        input = case(generator)
+        try:
+            goal.append((input, truth(input)))
+        except UnresolvedRequest:
+            goal.append((input, b"?"))
+    expected = table.narrow(goal, run)
+    assert native.narrow(LabelledCases(goal)) == expected
+    assert native.kept == tuple(table.hypotheses)

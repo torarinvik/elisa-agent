@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Generic, TypeVar
 
 from nca import native
+from nca.learning.behaviour_table import Narrowing
 from nca.retention.testing import LabelledCases
 from nca.runtime import UnresolvedRequest
 
@@ -105,13 +106,14 @@ class NativeVersionSpace:
     exactly its label, and an abstention agrees with nothing. ``capacity`` bounds an answer's bytes and
     ``confidence`` is the least chance an answer needs to stand. The assumptions of ``VersionSpace`` apply:
     correct observations, a true hypothesis in the family, and hypotheses that answer a case alike whenever asked.
+    Without observations every hypothesis is kept, as a behaviour table starts.
     """
 
-    def __init__(self, hypotheses: Sequence[Path], observations: LabelledCases, *, capacity: int,
+    def __init__(self, hypotheses: Sequence[Path], observations: LabelledCases | None, *, capacity: int,
                  confidence: float = 0.0, max_candidates: int) -> None:
         if type(max_candidates) is not int or max_candidates < 1:
             raise ValueError("candidate limit must be positive")
-        if not hypotheses or len(hypotheses) > max_candidates or not len(observations):
+        if not hypotheses or len(hypotheses) > max_candidates or (observations is not None and not len(observations)):
             raise ValueError("a complete bounded family and nonempty observations are required")
         if type(capacity) is not int or capacity < 1 or not 0.0 <= confidence <= 1.0:
             raise ValueError("expected a positive capacity and a confidence in [0, 1]")
@@ -122,7 +124,8 @@ class NativeVersionSpace:
         self._kept = bytearray(b"\x01" * len(paths))
         self.fit_evaluations = self.prediction_evaluations = 0
         self._counters = array("q", [0, 0])
-        self._fit(observations)
+        if observations is not None:
+            self._fit(observations)
 
     def _module(self) -> object:
         module = native.load("episodes")
@@ -183,3 +186,34 @@ class NativeVersionSpace:
         if chosen == _REFUSED:
             raise UnresolvedRequest("a kept hypothesis gives no answer to a candidate question")
         return None if chosen == _NO_QUESTION else int(chosen)
+
+    def keep_classes(self, pool: Sequence[bytes]) -> tuple[int, ...]:
+        """Keep one hypothesis of each behaviour class on ``pool``, the earliest, in one Elisa call (§50.10).
+
+        Hypotheses answering every pool case alike, abstentions included, form one class. Returns, for each
+        hypothesis of the family, the place of its class's earliest member, and -1 for one no longer kept.
+        """
+        if not pool:
+            raise ValueError("behaviour classes need a nonempty pool")
+        classes = array("q", bytes(8 * len(self._kept)))
+        self.classes_into(b"".join(pool), array("q", accumulate(map(len, pool))), classes)
+        return tuple(classes)
+
+    def classes_into(self, inputs: bytes | bytearray, ends: array[int], classes: array[int]) -> int:
+        """``keep_classes`` on a packed pool, case ``index`` ending at ``ends[index]``, writing each
+        hypothesis's class into ``classes``; returns the classes found."""
+        found = self._module().behaviour_classes(self._family, self._kept, inputs, ends,  # type: ignore[attr-defined]
+                                                 classes, self._counters)
+        self.prediction_evaluations += self._counters[0]
+        self._kept = bytearray(int(member == index) for index, member in enumerate(classes))
+        return int(found)
+
+    def narrow(self, cases: LabelledCases) -> Narrowing[int]:
+        """Read a goal's labelled cases in turn until at most one kept hypothesis agrees, in one Elisa call.
+
+        The space itself is unchanged: narrowing only proposes the earliest hypothesis left, by its place in
+        the family, which must still pass fresh cases before admission (Theorem 50.10).
+        """
+        staying = bytearray(self._kept)
+        first = self._module().version_narrow(self._family, cases._record, staying, self._counters)  # type: ignore[attr-defined]
+        return Narrowing(None if first < 0 else int(first), int(self._counters[1]), int(self._counters[0]))
