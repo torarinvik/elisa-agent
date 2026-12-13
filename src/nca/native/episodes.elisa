@@ -1,4 +1,5 @@
 include "./experts.elisa.inc"
+include "./graphs/slots.elisa.inc"
 include "./choosing/exploring.elisa.inc"
 include "./choosing/routing.elisa.inc"
 include "./retention/replay.elisa.inc"
@@ -33,6 +34,9 @@ def prepare_typed_graph(contracts: GraphContracts, givens: darray[PortType], epi
 
 def run_prepared_graph(program: view[i64], paths: view[u8], columns: view[i64], confidence: f64, payload: view[u8], ends: view[i64], scratch: mutable view[u8], output: mutable view[u8], lengths: mutable view[i64], choices: mutable view[i64], counters: mutable view[i64]) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
     try Native::run_prepared_graph(program, paths, columns, confidence, payload, ends, scratch, output, lengths, choices, counters) can Global{Read,Write}
+
+def run_slotted_graph(program: view[i64], paths: view[u8], columns: view[i64], confidence: f64, payload: view[u8], ends: view[i64], output: mutable view[u8], lengths: mutable view[i64], choices: mutable view[i64], counters: mutable view[i64]) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+    try Native::run_slotted_graph(program, paths, columns, confidence, payload, ends, output, lengths, choices, counters) can Global{Read,Write}
 
 def prepare_sequence_map(experts: darray[PortExpert], element: PortType, source: view[i64], episode: GraphEpisode, witness: view[i64]) -> darray[i64] error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
     Native::prepare_sequence_map(experts, element, source, episode, witness)
@@ -210,6 +214,7 @@ export pymodule episodes:
     fn prepare_graph
     fn prepare_typed_graph
     fn run_prepared_graph
+    fn run_slotted_graph
     fn prepare_sequence_map
     fn prepare_typed_sequence_map
     fn run_sequence_map

@@ -104,13 +104,14 @@ def test_build_searches_elisa_learn_sources_for_shared_algorithms(
     monkeypatch.setattr(native.subprocess, "run", run)
     monkeypatch.delenv(native.LEARN_SOURCES, raising=False)
     native.build(tmp_path / "compiler", [tmp_path / "kernel.elisa"], learn)
-    assert calls[0][calls[0].index("-I") + 1] == str(learn.resolve())
+    flags = calls[0]
+    assert [flags[i + 1] for i, flag in enumerate(flags) if flag == "-I"] == [str(native.ABI), str(learn.resolve())]
     monkeypatch.setenv(native.LEARN_SOURCES, str(learn))
     assert native.compile_flags()[-2:] == ("-I", str(learn.resolve()))
     with pytest.raises(ValueError, match="source folder"):
         native.compile_flags(tmp_path)
     monkeypatch.delenv(native.LEARN_SOURCES)
-    assert "-I" not in native.compile_flags()
+    assert native.compile_flags()[-2:] == ("-I", str(native.ABI))
 
 
 def test_native_integer_record_selection_matches_exhaustive_reference() -> None:

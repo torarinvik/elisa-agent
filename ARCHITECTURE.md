@@ -350,10 +350,27 @@ module reference (`id@version`) to `PortExpert`, attached to its installer.
 libraries or checking that they exist, so a graph session can pair each
 planning module with its library. `python -m nca.native --package NAME`
 builds every source of a package that exports a pymodule as a Python
-extension and every source that exports `nca_step_v1` or `nca_step_v2`
-as a standalone library beside it; sources exporting neither are parts
-that others include. `tests/native/test_native_build.py` and
+extension and every source that exports `nca_step_v1`, `nca_step_v2` or
+`nca_step_v3` as a standalone library beside it; sources exporting none
+are parts that others include. `tests/native/test_native_build.py` and
 `tests/native/test_episodes.py` cover both.
+
+An expert whose contract has slots (§20.2) implements ABI version 3:
+version 2 with a `SlotCalls` table, declared with `Slots::call` in
+[`native/abi/expert_abi.elisa`](src/nca/native/abi/expert_abi.elisa),
+which every kernel and expert build finds through `-I`.
+[`nca.runtime.slots.SlotRoute`](src/nca/runtime/slots.py) compiles a
+ground plan, maps excepted, once into bodies as §20.27 lays them out, and
+`run_slotted_graph` ([`native/graphs/slots.elisa.inc`](src/nca/native/graphs/slots.elisa.inc))
+runs a batch in one call. A slot call runs its filling's body in Elisa,
+charging each application before its expert runs; a call the runtime
+refuses, or a budget run out, stops the batch, and the expert should
+then abstain. Proposition 20.27 is proved of the ledger model, not of
+the kernel: `tests/runtime/test_native_slots.py` compares the kernel
+with a reference evaluation on 40 random plans, budgets that run out
+included, and checks refused programs. `execution.slots:choosing`
+reports 0.19–0.43% outside Elisa at 0.65–0.70 ms for 4,096 observations
+and 10,240 applications.
 
 `GraphSession.prepare_computed_map` splits a root map witness with an
 ordinary source graph into two typed tapes. The source sees the original
@@ -2204,6 +2221,7 @@ correctness of interactions between mechanisms.
 | [20.24](theory/foundations/20-higher-order-experts-and-budgeted-requests.md) | `Episode.episode_bounds`, `Episode.exact_charge` | `Execution/Episode` |
 | [20.25](theory/foundations/20-higher-order-experts-and-budgeted-requests.md) | `Episode.Chain.typed`, `Episode.Certificate.optimal`, `Episode.prefix_spending` | `Execution/Episode` |
 | [20.26](theory/foundations/20-higher-order-experts-and-budgeted-requests.md) | `Episode.stream_append`, `Episode.stream_spending` | `Execution/Episode` |
+| [20.27](theory/foundations/20-higher-order-experts-and-budgeted-requests.md) | `Episode.invocations_within_budget`, `Episode.slot_nesting_depth` | `Execution/Episode` |
 | [20.8](theory/foundations/20-higher-order-experts-and-budgeted-requests.md) | `choice_cost_le` | `Slots` |
 | [20.9](theory/foundations/20-higher-order-experts-and-budgeted-requests.md) | `PTyped.erase`, `WellTyped.positional` | `Relevance` |
 | [20.10](theory/foundations/20-higher-order-experts-and-budgeted-requests.md) | `PPlan.uses_apply`, `PPlan.given_not_relevant`, `PTyped.uses_lt` | `Relevance` |

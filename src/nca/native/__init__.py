@@ -42,6 +42,10 @@ _KEPT: set[str] = set()
 LEARN_SOURCES = "ELISA_LEARN_SOURCES"
 
 
+ABI = Path(__file__).with_name("abi")
+"""The folder of `expert_abi.elisa`, which experts and kernels include for the slot calls of ABI version 3."""
+
+
 def compile_flags(learn: Path | None = None) -> tuple[str, ...]:
     """Flags every core kernel and native test program is compiled with.
 
@@ -51,7 +55,7 @@ def compile_flags(learn: Path | None = None) -> tuple[str, ...]:
     folder = learn or os.environ.get(LEARN_SOURCES)
     if folder and not Path(folder, "estimation").is_dir():
         raise ValueError(f"{folder} is not Elisa Learn's source folder")
-    return ("-Wnever-leak=strict", "-fstrict-fp", *(("-I", str(Path(folder).resolve())) if folder else ()))
+    return ("-Wnever-leak=strict", "-fstrict-fp", "-I", str(ABI), *(("-I", str(Path(folder).resolve())) if folder else ()))
 
 
 def library_path(library: Path) -> bytes:
@@ -139,12 +143,12 @@ def build_expert(compiler: Path, source: Path, runtime: Path, output: Path) -> N
 
 
 _KERNEL = re.compile(r"^export pymodule \w+:", re.MULTILINE)
-_EXPERT = re.compile(r"^export fn nca_step_v[12]\(", re.MULTILINE)
+_EXPERT = re.compile(r"^export fn nca_step_v[123]\(", re.MULTILINE)
 
 
 def role(source: Path) -> str | None:
     """What a package's Elisa source builds: ``"kernel"`` for a Python extension (it exports a pymodule),
-    ``"expert"`` for a standalone expert library (it exports ``nca_step_v1`` or ``nca_step_v2``), and
+    ``"expert"`` for a standalone expert library (it exports ``nca_step_v1``, ``nca_step_v2`` or ``nca_step_v3``), and
     ``None`` for a part that other sources include."""
     text = source.read_text(encoding="utf-8")
     if _KERNEL.search(text):

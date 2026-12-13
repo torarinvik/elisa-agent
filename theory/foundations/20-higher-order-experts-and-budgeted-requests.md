@@ -781,3 +781,35 @@ same registrations, options and initial evidence, deterministic steps
 without hidden state across loads, no intervening updates, and successful
 validation and execution for both partitions. A failed batch contributes
 no committed state. Earlier successful batches remain committed.
+
+### 20.27 Slot calls in native execution
+
+A slotted route is a list of bodies $B_0, \dots, B_m$. Each body is a
+postfix tape whose givens are its own inputs. $B_0$ reads the route's
+inputs. Every other body fills one slot and reads exactly that slot's
+inputs (§20.2). An application of an expert with $k$ slots names $k$
+bodies, each later in the list than the body the application belongs to.
+When the expert calls its slot $i$ on some arguments, the runtime runs the
+named body on them and returns that body's answer and its confidence, as the
+reference runtime's filling does. A body abstains when an application in it
+abstains or its confidence falls below the episode's threshold.
+
+Each application is one event of §20.24, wherever it occurs, and is
+charged before its expert runs. If its price is not affordable, the batch
+stops: the observation in progress gives no answer and no later observation
+starts. Prices already paid stay paid.
+
+**Proposition 20.27.** *A batch invokes experts at most $B$ times, however
+often they call their slots, and a chain of nested slot calls passes through
+at most $m + 1$ bodies. A batch therefore ends whenever every expert's own
+computation between two of its slot calls ends.*
+
+*Proof.* Every price is at least one, so the prefix invariant of §20.24
+gives $A \le S \le B$ (`NCA.Episode.invocations_within_budget`). A call made
+from body $j$ runs a body with a larger index. The bodies on a nested chain
+therefore have strictly increasing indices in $0, \dots, m$, and there are
+at most $m + 1$ of them (`NCA.Episode.slot_nesting_depth`). ∎
+
+The proposition bounds work by declared prices. It says nothing of the time
+an expert spends between calls, and it does not prove the byte framing,
+the tape checks or the experts themselves.

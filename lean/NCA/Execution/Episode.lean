@@ -325,4 +325,32 @@ theorem stream_spending (budget : Nat) (s : Ledger) (trace : List (Option Event)
       simp only [charge, eq, Nat.sub_sub]
       split <;> simp [eq, Nat.add_assoc]
 
+/-- Every price is positive, so a batch invokes experts at most as often as its
+budget allows, however often they call their slots (§20.27). -/
+theorem invocations_within_budget (budget : Nat) (trace : List (Option Event)) :
+    (stateRun (charge budget) empty trace).attempts ≤ budget :=
+  let valid := episode_bounds budget trace
+  valid.2.2.1.trans valid.2.2.2
+
+/-- An increasing chain of indices between `low` and `m` has at most
+`m + 1 - low` members. -/
+theorem increasing_chain_length {m : Nat} : (chain : List Nat) → (low : Nat) →
+    chain.Pairwise (· < ·) → (∀ i ∈ chain, low ≤ i ∧ i ≤ m) → chain.length ≤ m + 1 - low
+  | [], _, _, _ => Nat.zero_le _
+  | first :: rest, low, increasing, bounded => by
+    have head := bounded first (List.mem_cons_self ..)
+    have tail := increasing_chain_length rest (first + 1) (List.pairwise_cons.mp increasing).2
+      (fun i member => ⟨(List.pairwise_cons.mp increasing).1 i member,
+        (bounded i (List.mem_cons_of_mem _ member)).2⟩)
+    simp only [List.length_cons]
+    omega
+
+/-- A slot body names only later bodies as fillings, so the bodies on a chain of
+nested slot calls have strictly increasing indices. With bodies `0, …, m` such a
+chain is at most `m + 1` long (§20.27). -/
+theorem slot_nesting_depth {m : Nat} (chain : List Nat)
+    (increasing : chain.Pairwise (· < ·)) (bounded : ∀ i ∈ chain, i ≤ m) :
+    chain.length ≤ m + 1 :=
+  increasing_chain_length chain 0 increasing (fun i member => ⟨Nat.zero_le i, bounded i member⟩)
+
 end NCA.Episode
