@@ -66,9 +66,10 @@ extend Native:
             calls: i64
             valid: bool
 
-        # A library's path is not empty and ends in its only zero byte's place.
-        def check_path(path: view[u8]) -> void error[EpisodeError] can[Abort.Panic]:
+        # A library's path as the loader reads it: not empty, and ended by a zero byte.
+        def library_path(path: view[u8]) -> cstr error[EpisodeError] can[Abort.Panic, Unsafe.PointerCast]:
             raise EpisodeError.InvalidContract if path.len < 2 or path[path.len - 1] != 0 or path[0] == 0
+            (&path[0]).cast[cstr] can Unsafe.PointerCast
 
         def check_examining(examining: Examining, cases: LabelledCases) -> void error[EpisodeError] can[Abort.Panic]:
             raise EpisodeError.InvalidContract if examining.capacity <= 0 or not (examining.confidence >= 0.0 and examining.confidence <= 1.0)
@@ -77,15 +78,9 @@ extend Native:
             raise EpisodeError.InvalidObservation if cases.label_ends.len != cases.input_ends.len
 
         def opened(examining: Examining) -> Asked error[EpisodeError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
-            try check_path(examining.expert)
-            judge: Loaded? =
-                if examining.judge.len > 0:
-                    try check_path(examining.judge)
-                    load(((&examining.judge[0]).cast[cstr] can Unsafe.PointerCast), "nca_judge_v1") can Global{Read,Write}
-                else:
-                    null
+            judge: Loaded? = (load(try library_path(examining.judge), "nca_judge_v1") can Global{Read,Write}) if examining.judge.len > 0 else null
             raise EpisodeError.Unavailable if examining.judge.len > 0 and judge == null
-            if (load(((&examining.expert[0]).cast[cstr] can Unsafe.PointerCast)) can Global{Read,Write}) is step:
+            if (load(try library_path(examining.expert)) can Global{Read,Write}) is step:
                 Asked{expert: step, judge: judge}
             else:
                 raise EpisodeError.Unavailable
