@@ -527,14 +527,17 @@ class NativeWitnessLibrary:
         self._scope, self._goal = array("q", map(type_id, contract.inputs)), type_id(contract.output)
 
     def search(self, values: bytes, value_ends: array, target_ends: array, *, depth: int,
-               expansions: int) -> tuple[array, array]:
+               expansions: int, room: int | None = None) -> tuple[array, array]:
         """Every target's route, packed: entries and where each target's ends (empty: none found).
 
         Each example is its input values and then its answer, one value ending at each of
-        ``value_ends``; target t's examples end at example ``target_ends[t]``.
+        ``value_ends``; target t's examples end at example ``target_ends[t]``. ``room`` is the
+        route entries first offered (16 a target unless given); more is offered when needed.
         """
+        if room is not None and room < 0:
+            raise ValueError("room must be non-negative")
         route_ends = array("q", bytes(8 * len(target_ends)))
-        room = 16 * len(target_ends)
+        room = 16 * len(target_ends) if room is None else room
         while True:
             routes = array("q", bytes(8 * room))
             written = self._kernel.search_witnesses(
