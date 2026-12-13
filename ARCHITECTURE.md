@@ -1035,14 +1035,24 @@ schedule and the candidate premise rest on the argument in §2.19 and on
 `tests/planner/test_slot_grounding.py`, which compares the native plans
 with the reference searches. The installed columns matched the Python
 packing they replaced on every request of the gate below at fuel 0 to 4.
-Run `python benchmarks/episode_cpu.py grounding.scopes:installation
---kernel planning --entry install_scoped --entry generations
---entry positional --entry shallow` to time one installation and query
-per request over changing givens. On 13 December 2026 it took 3.4 ms a
-request, with 3.8–6.7% of the process CPU outside Elisa (9.3–10.8% before
-the installation moved to Elisa): the workload still fails the 1% budget.
-Of the request, the native position graph takes 2.8 ms; Python's share is
-the per-request planner and its buffers.
+[ScopedBatch::shallow](src/nca/native/planning_parts/scoped_batch.elisa.inc)
+answers many shallow requests over one library in one call: for each it
+installs the scoped graph, expands input positions where a scope supplies a
+type an instance takes twice, runs `Shallow::plan` and writes the witness as
+an encoded plan of givens, maps and applications with their grounded
+bindings. Its buffers grow up to the request budgets and are reused from
+request to request; a request that exhausts one gets a status of its own
+and the rest are still answered.
+[scoped_shallow](src/nca/planner/scoped_batch.py) packs the requests once
+and returns `ScopedPlans`, which builds a plan's terms when it is read and
+raises `MemoryError` for an exhausted request, as `GroundPlanner.shallow`
+does. `tests/planner/test_slot_grounding.py` compares every plan of a batch
+with the reference search.
+Run `python benchmarks/episode_cpu.py grounding.scopes:batched --kernel
+planning --entry scoped_shallow` to time batches of 64 requests over
+changing givens with every plan read back. On 13 December 2026 a request
+took 2.6 ms and 0.05–0.07% of the process CPU was outside Elisa;
+`grounding.scopes:installation` times the single-request planner.
 
 [Specialize::expand](src/nca/native/specialize.elisa.inc) takes prefix terms.
 A nonnegative token indexes a constructor and its arity. Negative tokens
@@ -1456,7 +1466,7 @@ a quiet machine for the rows marked so):
 | Workload | Control | Outside Elisa | A batch |
 | --- | --- | --- | --- |
 | planning | `planning:batched` | 0.20–0.36% | 0.49 ms |
-| planning with slots | `grounding.scopes:installation` | 3.8–6.7% | 3.4 ms |
+| planning with slots | `grounding.scopes:batched` | 0.05–0.07% | 169 ms |
 | working memory, steps | `page_journal:working_steps` (quiet) | 0.37–0.52% | 3.9 ms |
 | working memory, reads | `page_journal:working_points` (quiet) | 0.33–0.51% | 2.6 ms |
 | residency | `residency:encoded` | 0.09–0.14% | 2.9 ms |

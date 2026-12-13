@@ -363,7 +363,12 @@ extend Specialize:
         # The given bitmap: each scope's types, and which types some scope supplies.
         def marked_givens(catalog: ScopeCatalog&, given: mutable view[u8]) -> (given: view[u8], supplied: darray[bool]) can[Memory.Allocate, Abort.Panic]:
             types: i64 = WordTables::count(&catalog.types)
-            for scope in 0..<WordTables::count(&catalog.scopes) |given, supplied: mutable darray[bool] = [false for _ in 0..<types]| -> (given, supplied):
+            scopes: i64 = WordTables::count(&catalog.scopes)
+            # The bitmap may still hold an earlier request's marks.
+            given <-
+                for place in 0..<types * scopes |given| -> given:
+                    given[place] <- 0
+            for scope in 0..<scopes |given, supplied: mutable darray[bool] = [false for _ in 0..<types]| -> (given, supplied):
                 for member in members_of(catalog, scope) |given, supplied|:
                     given[scope * types + member] <- 1
                     supplied[member] <- true

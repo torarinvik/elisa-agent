@@ -1,7 +1,9 @@
 """Install a library with callable slots and maps on changing givens, then plan.
 
 Each request grounds the generic declarations scope by scope in Elisa (THEORY
-§2.19), installs the scoped graph and answers one shallow query. Setup checks
+§2.19), installs the scoped graph and answers one shallow query: one request a
+call through `GroundPlanner` (`installation`), or a batch of them in one native
+call whose plans are all read back (`batched`, the sustained form). Setup checks
 every request against the independent reference search.
 """
 
@@ -11,10 +13,12 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from itertools import cycle
 
+from nca import native
 from nca.abi import Calls, Contract, Manifest, Module
 from nca.index import ProducerIndex
 from nca.optimize import GroundPlanner
 from nca.planner import Plan, _shallow
+from nca.planner.scoped_batch import scoped_shallow
 
 
 @dataclass
@@ -45,6 +49,7 @@ def library() -> list[Module]:
 
 REQUESTS = ((("a", "b"), "d"), (("a",), "b"), (("seq[b]", "b"), "c"), (("a", "seq[b]"), "box[c]"))
 FUEL = 3
+BATCH = 64
 
 
 def installation() -> Callable[[], int]:
@@ -64,5 +69,26 @@ def installation() -> Callable[[], int]:
     def run() -> int:
         answer(*next(requests))
         return 1
+
+    return run
+
+
+def batched() -> Callable[[], int]:
+    """Answer a batch of requests over changing givens in one call and read every plan."""
+    modules = library()
+    index = ProducerIndex(modules)
+    kernel = native.load("planning")
+    if kernel is None:
+        raise RuntimeError("the native planning kernel is not available")
+    requests = [REQUESTS[item % len(REQUESTS)] for item in range(BATCH)]
+    expected = [_shallow(index, len(modules), available, goal, FUEL, frozenset())
+                for available, goal in requests]
+    if list(scoped_shallow(kernel, modules, requests, fuel=FUEL, specialization_fuel=FUEL)) != expected:
+        raise RuntimeError("the scoped batch disagrees with the reference search")
+
+    def run() -> int:
+        # Reading builds every plan's terms, so their decoding is timed too.
+        return len(list(scoped_shallow(kernel, modules, requests, fuel=FUEL,
+                                       specialization_fuel=FUEL)))
 
     return run

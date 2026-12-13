@@ -15,6 +15,7 @@ from nca.optimize import GroundPlanner, _reference_min, _reference_pareto
 from nca.planner.ground import UnsupportedContract
 from nca.planner import _shallow, plan
 from nca.planner import ground
+from nca.planner.scoped_batch import scoped_shallow
 from nca.router import infer
 
 pytestmark = pytest.mark.skipif(native.load("planning") is None, reason="native planner disabled")
@@ -105,6 +106,35 @@ def test_slot_plans_stay_native_and_match_python_search(monkeypatch: pytest.Monk
                 assert found == _shallow(ProducerIndex(modules), len(modules), available, goal,
                                          fuel, frozenset())
     assert calls
+
+
+def test_a_batch_answers_every_request_as_the_reference_search() -> None:
+    # One call answers each request in turn, reusing its buffers, so a mark or a column left
+    # by one request must never reach the next.
+    rng = Random(1215)
+    kernel = native.load("planning")
+    for _ in range(16):
+        modules = library(rng)
+        requests = [(tuple(rng.sample(("a", "b", "seq[b]"), rng.randint(1, 2))), goal)
+                    for goal in GOALS for _ in range(2)]
+        rng.shuffle(requests)
+        index = ProducerIndex(modules)
+        for fuel in (2, 3):
+            plans = scoped_shallow(kernel, modules, requests, fuel=fuel, specialization_fuel=3)
+            assert len(plans) == len(requests)
+            for found, (available, goal) in zip(plans, requests, strict=True):
+                assert found == _shallow(index, len(modules), available, goal, fuel, frozenset())
+
+
+def test_a_batch_reports_the_request_that_exhausts_its_budget() -> None:
+    modules = [Declaration(Manifest("wrap", "1", GENERIC[2], 0., (Calls(1., .5),))),
+               Declaration(Manifest("pair", "1", GROUND[3]))]
+    plans = scoped_shallow(native.load("planning"), modules, [(("a",), "box[a]"), (("a",), "pair[a,a]")],
+                           fuel=3, specialization_fuel=3, max_specialization_bytes=24)
+    with pytest.raises(MemoryError):
+        plans[0]
+    with pytest.raises(ValueError, match="specialization_fuel"):
+        scoped_shallow(native.load("planning"), modules, [], fuel=4, specialization_fuel=3)
 
 
 def test_scoped_grounding_reports_an_exhausted_budget() -> None:
