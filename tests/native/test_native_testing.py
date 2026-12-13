@@ -1,0 +1,79 @@
+"""Native loss tests and scoring decide as the Python reference does (§20.22)."""
+
+import os
+import random
+from pathlib import Path
+
+import pytest
+from test_native_replay import KINDS, libraries, right
+
+from nca.retention.certification import loss_test
+from nca.retention.testing import Examiner, LabelledCases
+
+pytestmark = pytest.mark.skipif(os.getenv("NCA_NATIVE") == "0", reason="native execution disabled")
+__all__ = ["libraries"]
+Case = tuple[bytes, bytes]
+
+
+def drawn_cases(generator: random.Random, count: int, accuracy: float) -> list[Case]:
+    """Cases the echoing expert answers rightly with the given chance, and the hesitant one sometimes abstains on."""
+    cases = []
+    for _ in range(count):
+        input = bytes([generator.randrange(256), generator.choice([0, 90, 255])])
+        kept = generator.random() < accuracy
+        cases.append((input, bytes([input[0] if kept else input[0] ^ generator.choice([1, 255])])))
+    return cases
+
+
+@pytest.mark.parametrize("seed", range(24))
+def test_loss_test_matches_the_python_reference(libraries: dict[str, Path], seed: int) -> None:
+    generator = random.Random(seed)
+    kind, judged = generator.choice(KINDS), generator.random() < 0.5
+    confidence = generator.choice([0.0, 0.3, 0.7])
+    examiner = Examiner(libraries[kind], capacity=3, confidence=confidence,
+                        judge=libraries["judge"] if judged else None)
+    for _ in range(12):
+        needed = generator.randint(1, 40)
+        pool = drawn_cases(generator, generator.randint(0, 60), generator.choice([1.0, 0.97, 0.8]))
+        max_errors = generator.randrange(min(needed, 4))
+        batch_limit = generator.choice([None, 1, 3, 8])
+        retain = generator.randrange(12)
+        served = 0
+
+        def sample(count: int) -> list[Case] | None:
+            nonlocal served
+            held = pool[served:served + count]
+            served += len(held)
+            return held or None
+
+        expected = loss_test(sample, lambda case: right(kind, judged, case, confidence), cases=needed,
+                             max_errors=max_errors, batch_limit=batch_limit, retain=retain)
+        actual = examiner.test(LabelledCases(pool), cases=needed, max_errors=max_errors, batch_limit=batch_limit)
+        assert (actual.passed, actual.drawn, actual.errors) == (expected.passed, expected.drawn, expected.errors)
+        assert tuple(pool[:min(retain, actual.whole)]) == expected.retained
+
+
+def test_scoring_counts_every_case_and_tests_refuse_broken_terms(libraries: dict[str, Path]) -> None:
+    generator = random.Random(7)
+    pool = drawn_cases(generator, 200, 0.8)
+    for kind in KINDS:
+        examiner = Examiner(libraries[kind], capacity=3, confidence=0.3, judge=libraries["judge"])
+        scored = examiner.score(LabelledCases(pool))
+        abstains = [kind == "hesitant" and case[0][1] / 255.0 < 0.3 for case in pool]
+        rights = [right(kind, True, case, 0.3) for case in pool]
+        assert list(scored.outcomes) == [2 if quiet else int(correct)
+                                         for quiet, correct in zip(abstains, rights, strict=True)]
+        assert (scored.right, scored.abstained) == (sum(rights), sum(abstains))
+        assert scored.right + scored.wrong + scored.abstained == len(pool)
+        assert scored.calls == 2 * len(pool) - scored.abstained
+    examiner = Examiner(libraries["expert"], capacity=3)
+    assert examiner.test(LabelledCases([]), cases=1) == (None, 0, 0, 0, 0)
+    with pytest.raises(ValueError):
+        examiner.test(LabelledCases(pool), cases=3, max_errors=3)
+    with pytest.raises(ValueError):
+        LabelledCases([(b"", b"x")])
+    with pytest.raises(RuntimeError):
+        Examiner(libraries["judge"], capacity=3).score(LabelledCases(pool))
+    # The echoing expert refuses an input longer than its answer may be: a broken contract, not an error counted.
+    with pytest.raises(RuntimeError):
+        Examiner(libraries["expert"], capacity=1).test(LabelledCases([(b"abc", b"a")]), cases=1)

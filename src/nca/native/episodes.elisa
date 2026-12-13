@@ -3,6 +3,7 @@ include "./choosing/exploring.elisa.inc"
 include "./choosing/routing.elisa.inc"
 include "./retention/replay.elisa.inc"
 include "./retention/sampling.elisa.inc"
+include "./retention/testing.elisa.inc"
 include "./asking/trust.elisa.inc"
 include "./learning/affine.elisa.inc"
 
@@ -98,6 +99,13 @@ def replay(paths: view[u8], library_ends: view[i64], routes: mutable view[i64], 
 def sample(paths: view[u8], library_ends: view[i64], routes: view[i64], candidates: view[i64], retained: RetainedCases, pools: Pools, sampling: Sampling, positions: mutable view[i64], losses: mutable view[i64], outcomes: mutable view[u8], verdicts: mutable view[i64]) -> SampledBatch error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
     Native::sample(paths, library_ends, routes, candidates, retained, pools, sampling, positions, losses, outcomes, verdicts) can Global{Read,Write}
 
+# A fresh loss test of one frozen expert and its score on labelled cases (§20.22); see Native::loss_test.
+def loss_test(examining: Examining, test: LossTest, cases: LabelledCases, counters: mutable view[i64]) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+    try Native::loss_test(examining, test, cases, counters) can Global{Read,Write}
+
+def score(examining: Examining, cases: LabelledCases, outcomes: mutable view[u8], counters: mutable view[i64]) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+    try Native::score(examining, cases, outcomes, counters) can Global{Read,Write}
+
 # Keep at most `limit` expert libraries open between calls, closing the least recently used now,
 # and give how many are open.
 def keep_libraries(limit: i64) -> i64 error[EpisodeError] can[Abort.Panic, Memory.Allocate]:
@@ -140,6 +148,8 @@ export pymodule episodes:
     fn run_routed
     fn replay
     fn sample
+    fn loss_test
+    fn score
     fn prepare_graph_maps
     fn run_graph_maps
     fn run

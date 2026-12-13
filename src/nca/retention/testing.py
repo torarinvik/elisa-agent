@@ -1,0 +1,109 @@
+"""Fresh loss tests and scoring of one frozen native expert, decided in Elisa (§20.22).
+
+``Examiner`` is the native form of ``certification.loss_test`` and of scoring a
+frozen expert on labelled cases. A whole test or a whole scoring is one call:
+Elisa asks the expert, judges each answer by the judge's ``nca_judge_v1`` or,
+without one, by equal bytes, and stops a test where the Python reference would.
+The caller supplies fresh cases already packed, in the order they are drawn;
+a test reads them from the first and reports how many it drew. Cases it did
+not draw stay fresh. An answer less sure than ``confidence`` is an error.
+"""
+from __future__ import annotations
+
+from array import array
+from collections.abc import Iterable
+from itertools import accumulate
+from pathlib import Path
+from typing import NamedTuple
+
+from nca import native
+
+_ADMITTED, _INCONCLUSIVE = 1, -1
+
+
+class LabelledCases:
+    """Inputs and labels packed once, for any number of tests and scorings. None may be empty."""
+
+    def __init__(self, cases: Iterable[tuple[bytes, bytes]]) -> None:
+        pairs = list(cases)
+        if any(not input or not label for input, label in pairs):
+            raise ValueError("a case needs an input and a label")
+        self._count = len(pairs)
+        self._record = dict(inputs=b"".join(input for input, _ in pairs),
+                            input_ends=array("q", accumulate(len(input) for input, _ in pairs)),
+                            labels=b"".join(label for _, label in pairs),
+                            label_ends=array("q", accumulate(len(label) for _, label in pairs)))
+
+    def __len__(self) -> int:
+        return self._count
+
+
+class Tested(NamedTuple):
+    """A loss test's outcome. Its buffers belong to nobody: every field is a number."""
+
+    passed: bool | None
+    """True on admission, False beyond the error cutoff, None when the fresh cases ran out."""
+    drawn: int
+    """The cases charged, whole batches and a last short one alike."""
+    whole: int
+    """The drawn cases in whole batches: the first of them are what a later fit may retain."""
+    errors: int
+    calls: int
+    """The expert and judge calls made."""
+
+
+class Scored(NamedTuple):
+    """A scoring's counts, and each case's outcome: 0 wrong, 1 right, 2 abstained."""
+
+    right: int
+    wrong: int
+    abstained: int
+    calls: int
+    outcomes: bytearray
+
+
+class Examiner:
+    """One frozen native expert, asked and judged in Elisa.
+
+    A test's verdict controls error only as its caller's plan does: fix
+    ``cases`` and ``max_errors`` before any case is drawn
+    (``certification.validation_plan``), and never show the expert's fitter a
+    case before the test that reads it is over.
+    """
+
+    def __init__(self, expert: Path, *, capacity: int, confidence: float = 0.0, judge: Path | None = None) -> None:
+        if type(capacity) is not int or capacity < 1 or not 0.0 <= confidence <= 1.0:
+            raise ValueError("expected a positive capacity and a confidence in [0, 1]")
+        module = native.load("episodes")
+        if module is None or not hasattr(module, "loss_test"):
+            raise RuntimeError("native loss tests require a compiled episodes extension with loss_test")
+        self._loss_test, self._score = module.loss_test, module.score
+        self._examining = dict(expert=native.library_path(expert),
+                               judge=b"" if judge is None else native.library_path(judge),
+                               capacity=capacity, confidence=confidence)
+        self._tested, self._scored = array("q", bytes(40)), array("q", bytes(32))
+        self._test: tuple[tuple[int, int, int | None], dict[str, int]] | None = None
+
+    def test(self, fresh: LabelledCases, *, cases: int, max_errors: int = 0,
+             batch_limit: int | None = None) -> Tested:
+        """Test on fresh cases in doubling batches, rejecting as soon as errors exceed the cutoff."""
+        terms = (cases, max_errors, batch_limit)
+        if self._test is None or self._test[0] != terms:
+            if type(cases) is not int or cases < 1 or type(max_errors) is not int or not 0 <= max_errors < cases:
+                raise ValueError("test cases must be positive and the error cutoff below them")
+            if batch_limit is not None and (type(batch_limit) is not int or batch_limit < 1):
+                raise ValueError("certification batch limit must be a positive integer or None")
+            self._test = terms, dict(cases=cases, max_errors=max_errors, batch_limit=batch_limit or 0)
+        counters = self._tested
+        self._loss_test(self._examining, self._test[1], fresh._record, counters)
+        verdict, drawn, whole, errors, calls = counters
+        return Tested(None if verdict == _INCONCLUSIVE else verdict == _ADMITTED, drawn, whole, errors, calls)
+
+    def score(self, labelled: LabelledCases, outcomes: bytearray | None = None) -> Scored:
+        """Ask every case and count the right, wrong and abstained answers, reusing ``outcomes`` if given."""
+        if outcomes is None:
+            outcomes = bytearray(len(labelled))
+        counters = self._scored
+        self._score(self._examining, labelled._record, outcomes, counters)
+        right, wrong, abstained, calls = counters
+        return Scored(right, wrong, abstained, calls, outcomes)

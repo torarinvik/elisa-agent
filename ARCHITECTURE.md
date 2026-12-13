@@ -1491,6 +1491,32 @@ count and verdict.
 `choosing:exploring` lets every group of `choosing:routers` explore, and
 restores the chooser's state before each batch so that batches compare
 alike.
+`learning.testing:certifying --kernel episodes --entry loss_test` and
+`learning.testing:evaluating --kernel episodes --entry score` certify and
+score one frozen native expert on packed labelled cases
+([Native::loss_test, Native::score](src/nca/native/retention/testing.elisa.inc),
+`nca.retention.testing.Examiner`). A loss test is the native form of
+`certification.loss_test` (§20.22): it reads fresh cases in doubling batches
+and stops where that reference does, which
+`tests/native/test_native_testing.py` checks on drawn pools, cutoffs, batch
+limits and retained prefixes. It decides a count rule; the cutoff's
+statistical meaning stays with `validation_plan`, and Lean's
+`lossTest_admits` and `lossTest_reads` are about the model, not this code.
+On 13 December 2026, five 256-batch samples each:
+
+| Control | Cases a call | Outside Elisa | A call |
+|---|---|---|---|
+| `sustained_evaluating` | 16,384 | 0.41–0.46% | 0.17 ms |
+| `sustained_certifying` | 16,384 | 0.46–0.49% | 0.17 ms |
+| `evaluating` | 4,096 | 1.34–1.55% | 0.044 ms |
+| `certifying` | 4,096 | 1.51–1.61% | 0.044 ms |
+
+A call costs about 0.7 µs outside Elisa whatever its size, so it meets the
+allowance from about 70 µs of native work: 6,500 cases of the test expert
+and judge, which answer in about 10 ns together, or fewer of any slower
+expert. `CertifiedAcquirer` still samples and tests through Python
+callables; an acquirer over packed case streams that calls this is not
+written.
 
 Libraries stay open between calls; while each call reopened them, most of
 the native time was opening and closing libraries (140–280 µs a library).

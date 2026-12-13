@@ -1,0 +1,181 @@
+# Fresh loss tests and scoring of one frozen expert on packed labelled cases (§20.22).
+#
+# A loss test reads a caller's fresh cases in order, in batches that double from one, and stops
+# at the first batch that is short or that takes the errors past the cutoff. It admits exactly
+# when a test of all its cases would and never reads a case that test would not
+# (`NCA.earlyTest_admits`, `NCA.earlyTest_reads`). A whole batch is charged once it is drawn,
+# so a rejection wastes less than the batch that decided it. An abstention, an empty answer or
+# one less sure than the confidence asked for, is an error. Scoring answers every case and stops
+# at nothing: it measures, and certifies only what its caller's statistics make of the counts.
+
+# Labelled cases: packed inputs and the label of each.
+struct LabelledCases:
+    inputs: view[u8]
+    input_ends: view[i64]
+    labels: view[u8]
+    label_ends: view[i64]
+
+# How a frozen expert is asked and its answers judged.
+struct Examining:
+    # The expert's library, and a judge's or none for equal bytes; each path ends in a zero byte.
+    expert: view[u8]
+    judge: view[u8]
+    # The most bytes of one answer.
+    capacity: i64
+    # The least chance an answer needs to stand.
+    confidence: f64
+
+# A test fixed before its first case is drawn.
+struct LossTest:
+    # The cases an admission answers.
+    cases: i64
+    # The most errors an admission allows.
+    max_errors: i64
+    # The most cases of one batch, or 0 for no cap.
+    batch_limit: i64
+
+module Testing:
+    public:
+        # A test's verdict, the cases it drew, those in whole batches, its errors and its calls.
+        const TestCounters: usize = 5
+        # The right, wrong and abstained answers of a scoring, and its calls.
+        const ScoreCounters: usize = 4
+
+        const Admitted: i64 = 1
+        const Rejected: i64 = 0
+        # The fresh cases ran out before the test could decide.
+        const Inconclusive: i64 = -1
+
+        # A case's outcome as scoring writes it.
+        const Wrong: u8 = 0
+        const Right: u8 = 1
+        const Abstained: u8 = 2
+
+extend Native:
+    private:
+        # A frozen expert and its judge, opened for one call.
+        struct Asked:
+            expert: Loaded
+            judge: Loaded?
+
+        # Answers judged so far: their kinds, the calls made and whether one broke its contract.
+        struct Answers:
+            right: i64
+            wrong: i64
+            abstained: i64
+            calls: i64
+            valid: bool
+
+        # A library's path is not empty and ends in its only zero byte's place.
+        def check_path(path: view[u8]) -> void error[EpisodeError] can[Abort.Panic]:
+            raise EpisodeError.InvalidContract if path.len < 2 or path[path.len - 1] != 0 or path[0] == 0
+
+        def check_examining(examining: Examining, cases: LabelledCases) -> void error[EpisodeError] can[Abort.Panic]:
+            raise EpisodeError.InvalidContract if examining.capacity <= 0 or not (examining.confidence >= 0.0 and examining.confidence <= 1.0)
+            try check_packed(cases.inputs, cases.input_ends)
+            try check_packed(cases.labels, cases.label_ends)
+            raise EpisodeError.InvalidObservation if cases.label_ends.len != cases.input_ends.len
+
+        def opened(examining: Examining) -> Asked error[EpisodeError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            try check_path(examining.expert)
+            judge: Loaded? =
+                if examining.judge.len > 0:
+                    try check_path(examining.judge)
+                    load(((&examining.judge[0]).cast[cstr] can Unsafe.PointerCast), "nca_judge_v1") can Global{Read,Write}
+                else:
+                    null
+            raise EpisodeError.Unavailable if examining.judge.len > 0 and judge == null
+            if (load(((&examining.expert[0]).cast[cstr] can Unsafe.PointerCast)) can Global{Read,Write}) is step:
+                Asked{expert: step, judge: judge}
+            else:
+                raise EpisodeError.Unavailable
+
+        def packed_piece(payload: view[u8], ends: view[i64], index: usize) -> view[u8] can[Abort.Panic]:
+            requires index < ends.len
+            payload[(ends[index - 1].usize() if index > 0 else 0):ends[index].usize()]
+
+        # The answers with case `index` asked and judged, its outcome written where there is room.
+        def with_case(answers: Answers, asked: Asked, examining: Examining, cases: LabelledCases, index: usize, answer: mutable view[u8], outcomes: mutable view[u8]) -> Answers can[Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            requires index < cases.input_ends.len
+            reply: Reply = invoke(asked.expert, cases.inputs[0:0], packed_piece(cases.inputs, cases.input_ends, index), answer, 0, answer.len, 0, 0)
+            if reply.length < 0 or reply.length.usize() > answer.len:
+                Answers{right: answers.right, wrong: answers.wrong, abstained: answers.abstained, calls: answers.calls + 1, valid: false}
+            elif reply.length == 0 or not (reply.confidence >= examining.confidence):
+                if index < outcomes.len:
+                    outcomes[index] <- Testing::Abstained
+                Answers{right: answers.right, wrong: answers.wrong, abstained: answers.abstained + 1, calls: answers.calls + 1, valid: answers.valid}
+            else:
+                judgement: Judged = judged(asked.judge, answer[0:reply.length.usize()], packed_piece(cases.labels, cases.label_ends, index))
+                if index < outcomes.len and judgement.verdict >= 0:
+                    outcomes[index] <- Testing::Right if judgement.verdict == 1 else Testing::Wrong
+                Answers{right: answers.right + (1 if judgement.verdict == 1 else 0), wrong: answers.wrong + (1 if judgement.verdict == 0 else 0), abstained: answers.abstained, calls: answers.calls + 1 + judgement.calls, valid: answers.valid and judgement.verdict >= 0}
+
+        def errors(answers: Answers) -> i64:
+            answers.wrong + answers.abstained
+
+        # The cases of the batch after one of `previous` cases, 0 before the first, with `tested` done.
+        def batch_size(test: LossTest, previous: i64, tested: i64) -> i64:
+            requires tested < test.cases
+            wanted: i64 =
+                doubled: i64 = 2 * previous if previous > 0 else 1
+                doubled if doubled < test.cases - tested else test.cases - tested
+            test.batch_limit if test.batch_limit > 0 and test.batch_limit < wanted else wanted
+
+        # End a call that asked an expert: its libraries settled and its answers within their contracts.
+        def concluded(valid: bool) -> void error[EpisodeError] can[Abort.Panic, Memory.Allocate]:
+            closed: bool = settled() can Global{Read,Write}
+            raise EpisodeError.InvalidResponse if not valid
+            raise EpisodeError.ReleaseFailed if not closed
+
+        def counted(counters: mutable view[i64], row: view[i64]) -> void can[Abort.Panic]:
+            requires counters.len == row.len
+            for column, value in row.enumerate() |counters|:
+                counters[column] <- value
+
+    public:
+        # Test the expert on fresh cases, read in order from the first, and leave in `counters` the
+        # verdict, the cases drawn, those of them in whole batches, the errors found and the expert
+        # and judge calls made. InvalidResponse when an answer or a judgement breaks its contract.
+        def loss_test(examining: Examining, test: LossTest, cases: LabelledCases, counters: mutable view[i64]) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            raise EpisodeError.InvalidContract if counters.len != Testing::TestCounters or test.cases < 1 or test.batch_limit < 0 or test.max_errors < 0 or test.max_errors >= test.cases
+            try check_examining(examining, cases)
+            asked: Asked = try opened(examining) can Global{Read,Write}
+            row: i64[5] =
+                verdict, drawn, whole, answers =
+                    answer: mutable darray[u8] = [0 for _ in 0..<examining.capacity]
+                    unscored: mutable darray[u8] = []
+                    available: i64 = cases.input_ends.len.i64()
+                    while true |answer, unscored, previous: mutable i64 = 0, drawn: mutable i64 = 0, whole: mutable i64 = 0, verdict: mutable i64 = Testing::Admitted, answers: mutable Answers = Answers{right: 0, wrong: 0, abstained: 0, calls: 0, valid: true}| -> (verdict, drawn, whole, answers):
+                        break if whole >= test.cases
+                        previous <- batch_size(test, previous, whole)
+                        if previous > available - drawn:
+                            verdict, drawn <- (Testing::Inconclusive, available)
+                            break
+                        drawn <- drawn + previous
+                        answers <-
+                            for index in whole..<drawn |answer, unscored, tally: mutable Answers = answers| -> tally:
+                                tally <- with_case(tally, asked, examining, cases, index.usize(), answer[0:answer.count], unscored[0:0])
+                                break if not tally.valid or errors(tally) > test.max_errors
+                        whole <- drawn
+                        if not answers.valid or errors(answers) > test.max_errors:
+                            verdict <- Testing::Rejected
+                            break
+                try concluded(answers.valid) can Global{Read,Write}
+                [verdict, drawn, whole, errors(answers), answers.calls]
+            counted(counters, row[0:5])
+
+        # Ask the expert every case, write each outcome and leave in `counters` the right, wrong and
+        # abstained answers and the expert and judge calls made.
+        def score(examining: Examining, cases: LabelledCases, outcomes: mutable view[u8], counters: mutable view[i64]) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            raise EpisodeError.InvalidContract if counters.len != Testing::ScoreCounters or outcomes.len != cases.input_ends.len
+            try check_examining(examining, cases)
+            asked: Asked = try opened(examining) can Global{Read,Write}
+            row: i64[4] =
+                answers: Answers =
+                    answer: mutable darray[u8] = [0 for _ in 0..<examining.capacity]
+                    for index in 0..<outcomes.len |answer, outcomes, tally: mutable Answers = Answers{right: 0, wrong: 0, abstained: 0, calls: 0, valid: true}| -> tally:
+                        tally <- with_case(tally, asked, examining, cases, index, answer[0:answer.count], outcomes)
+                        break if not tally.valid
+                try concluded(answers.valid) can Global{Read,Write}
+                [answers.right, answers.wrong, answers.abstained, answers.calls]
+            counted(counters, row[0:4])
