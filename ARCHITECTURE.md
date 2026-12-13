@@ -1033,8 +1033,13 @@ of §2.18 stops short of the requested depth. A library without complete
 prices still answers `shallow` and `stable` natively; `solve`, `frontiers`
 and the risk and scoped prices refuse it with `UnsupportedContract`.
 [Derivable.forwardScoped](lean/NCA/Planning/MinCost.lean) proves the
-retention argument for givens, applications and maps; slots, the round
-schedule and the candidate premise rest on the argument in §2.19 and on
+retention argument for givens, applications and maps;
+[SlotDerivable.forwardScoped](lean/NCA/Planning/Scoped/Slots.lean) proves
+it for a model with callable slots, which derives what the slotless one
+does when no contract has slots, and `SlotDerivable.rounds` and
+`RoundDerivable.sound` prove the round schedule complete within the fuel
+and sound. These concern the model: that the kernel grounds such a pool
+and such rounds, and the candidate premise, rest on
 `tests/planner/test_slot_grounding.py`, which compares the native plans
 with the reference searches. The installed columns matched the Python
 packing they replaced on every request of the gate below at fuel 0 to 4.
@@ -2167,7 +2172,7 @@ correctness of interactions between mechanisms.
 | [2.12](theory/foundations/02-planning.md) | `mdl_extension_sound` (conditional compression, prior route typing and local Kraft bound) | `Planning/RouteSearch` |
 | [2.13](theory/foundations/02-planning.md#213-proposal-only-libraries-and-retained-certificates) | `acquisition_sound`, `occam_adaptive_fresh` (existing fresh-case guarantees; trusted history/route identity required, checkpoint transport not formally proved) | `Reliability/SampledGate`, `Reliability/Occam` |
 | [2.14](theory/foundations/02-planning.md) | `Derivable.specialize` | `MinCost` |
-| [2.19](theory/foundations/02-planning.md#219-scoped-forward-grounding) | `Derivable.forwardScoped` (slots and rounds not in Lean) | `MinCost` |
+| [2.19](theory/foundations/02-planning.md#219-scoped-forward-grounding) | `Derivable.forwardScoped`; `SlotDerivable.forwardScoped`, `SlotDerivable.iff_derivable`, `SlotDerivable.rounds`, `RoundDerivable.sound` | `MinCost`, `Scoped.Slots` |
 | [3.1](theory/foundations/03-routing-stability.md) | `plan_not_stable` | `Routing` |
 | [3.2](theory/foundations/03-routing-stability.md) | `planStable_sound` | `Routing` |
 | [3.2](theory/foundations/03-routing-stability.md) | `planStable_complete` | `Routing` |

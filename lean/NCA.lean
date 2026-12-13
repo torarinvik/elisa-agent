@@ -9,6 +9,7 @@ import NCA.Execution.Demand
 import NCA.Planning.Cost
 import NCA.Planning.Loading
 import NCA.Planning.MinCost
+import NCA.Planning.Scoped.Slots
 import NCA.Planning.Pruning
 import NCA.Execution.Request
 import NCA.Execution.Episode

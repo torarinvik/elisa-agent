@@ -692,16 +692,44 @@ pool and the body's result in the element scope's pool at the same
 depth. The lift rule adds the map's result, and the candidate premise
 keeps the element a candidate (`NCA.Derivable.forwardScoped`).
 
-The theorem concerns the derivations of the model in §2.1, which has no
-callable slots. A slot's plan is a derivation in its own scope at one
-less fuel, just like a map's body. The same induction step applies to it,
-using the slot scope's pool in place of the element scope's. The
-candidate premise holds when a sequence that only a map produces is not
-a candidate of a declaration left out of the retained set. Differential
-tests compare the retained library against the reference search on that
-point. The theorem says nothing about tie order or prices. A planner that
-orders the retained instances as the reference orders declarations keeps
-its choices. A pool that exceeds the memory allowed is reported as a
-resource limit, not as a missing route.
+The theorem holds with callable slots too. Extend the model of §2.1: a
+contract may declare slots, each a list of givens Δ and an output t, and
+an application at depth n + 1 needs, besides its inputs, a derivation of
+each t from its Δ at depth n, just as a map needs its body. Add to the
+pool's hypotheses that an instance is enabled only when the pool holds
+each slot's output in the slot's own givens at the preceding depth. The
+induction step for an application then uses the slot scopes' pools as the
+map step uses the element scope's (`NCA.SlotDerivable.forwardScoped`). A
+library whose contracts have no slots derives exactly what the model of
+§2.1 derives (`NCA.SlotDerivable.iff_derivable`).
+
+**Proposition 2.19a (rounds).** Let round r derive without maps, taking as
+extra givens of each context the map results of round r − 1: seq(e) in Γ
+whenever round r − 1 derived a candidate's sequence seq(a) in Γ and e in
+[a]. Every derivation within depth n is found by round n, so rounds 0 to F
+find every result a derivation within the fuel F can use; and every
+result of every round is a derivation at some depth.
+
+A map at depth n + 1 has its source and body within depth n, so by
+induction round n derived both and round n + 1 knows the map's result;
+applications and slots need only the rounds' monotonicity, since a later
+round knows every result an earlier one knew
+(`NCA.SlotDerivable.rounds`). Conversely, an extra given of round r + 1
+comes from a source and a body of round r, which by induction are
+derivations, at depths that a common greater depth covers
+(`NCA.RoundDerivable.sound`). The extra givens hold at every depth, which
+only enlarges the retained set.
+
+The candidate premise holds when a sequence that only a map produces is
+not a candidate of a declaration left out of the retained set.
+Differential tests compare the retained library against the reference
+search on that point. The theorems say nothing about tie order or
+prices. A planner that orders the retained instances as the reference
+orders declarations keeps its choices. A pool that exceeds the memory
+allowed is reported as a resource limit, not as a missing route. That
+the native grounding computes such a pool, and the rounds as defined
+here, rests on `tests/planner/test_slot_grounding.py`, which compares its
+plans with the reference searches; the proofs concern the model, not the
+kernel.
 
 [Theory index](../../THEORY.md)
