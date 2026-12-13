@@ -1549,12 +1549,32 @@ Five 256-batch samples each on 13 December 2026:
 | `graph_execution` | 0.99–1.08% | 0.20 ms |
 | `witness_execution` | 2.09–2.29% | 0.090 ms |
 
-Every prepared form meets the allowance. `GraphSession.run` plans its tape
-on each call, and `PlannedSession.run` passes its experts as records holding
-library paths and type names, which the binding converts into fresh arrays on
-each call (about 1.1 µs, with 0.9 µs of Python). Their sustained form is a
-prepared graph; packing the first episode kernel's experts as the chooser's
-are packed is still to do.
+Every prepared graph and sequence form meets the allowance. `GraphSession.run`
+plans its tape on each call. The first episode kernel now takes its experts
+packed, as the chooser's are: library paths laid end to end and four columns
+an expert, with types as handles instead of names
+([PackedExperts](src/nca/native/experts.elisa.inc)). `run` and `run_witness`
+leave a batch's counters in a reused array, and `PlannedSession.prepare`
+returns a `PreparedChain` that snapshots one witness and its terms.
+Remeasured after that, with the binding's shared-memory check in place:
+
+| Control | Outside Elisa | A batch |
+|---|---|---|
+| `prepared_witness_execution` | 0.92–1.04% | 0.089 ms |
+| `witness_execution` | 1.48–1.58% | 0.090 ms |
+
+The prepared chain sits at the allowance, not clearly under it: its batch
+is 89 µs of native work, and what remains outside is about 0.9 µs of binding,
+clock and one call. The chain's experts answer in about 10 ns, so this is
+the least work a chain of this length can hand over.
+
+Each generated wrapper refuses a call in which memory one argument writes
+is also another argument's, whether they are the same object or two views
+of one buffer, and whether they are arguments or fields of record arguments.
+Elisa's own callers are held to this by call-argument exclusivity; the
+wrappers extend it to Python callers. The per-call identity checks the
+prepared forms made in Python are removed in its favour;
+`test_batches_sharing_memory_with_outputs_or_scratch_are_refused` covers it.
 
 `learning.trust:fitting --kernel episodes --entry fit_trust` refits trust
 (§76.17) over 1,024 kept names from six sources over four answers, from where

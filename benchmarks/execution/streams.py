@@ -25,6 +25,11 @@ def witness_execution() -> Checked:
     return planning.witness_execution(SCALE)
 
 
+def prepared_witness_execution() -> Checked:
+    """The same chain from a prepared snapshot of its witness and terms (``run_witness``)."""
+    return planning.witness_execution(SCALE, prepared=True)
+
+
 def graph_execution() -> Checked:
     """A fork and join over 4,096 observations, planned each call (``run_graph``)."""
     return planning.graph_execution(SCALE)

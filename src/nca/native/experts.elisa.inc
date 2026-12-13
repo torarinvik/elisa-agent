@@ -18,15 +18,17 @@ error EpisodeError:
     UnsupportedWitness
     ResourceLimit
 
+# Types are handles the caller gives: equal handles name the same type, and a handle is
+# never negative.
 struct Expert:
     library: cstr
-    input_type: sview
-    output_type: sview
+    input_type: i64
+    output_type: i64
     cost: i64
 
 struct Episode:
-    input_type: sview
-    output_type: sview
+    input_type: i64
+    output_type: i64
     budget: i64
     confidence: f64
     capacity: i64
@@ -36,7 +38,38 @@ struct Outcome:
     attempts: i64
     accepted: i64
 
+module Outcomes:
+    public:
+        const Counters: usize = 3
+
+        # A batch leaves its counters in Outcome's order for a caller that reuses one buffer.
+        def written(outcome: Outcome, counters: mutable view[i64]) -> void can[Abort.Panic]:
+            requires counters.len == Counters
+            counters[0] <- outcome.spent
+            counters[1] <- outcome.attempts
+            counters[2] <- outcome.accepted
+
 include "./routes.elisa.inc"
+
+module PackedExperts:
+    public:
+        const Columns: usize = 4
+
+        # Libraries are NUL-terminated paths laid end to end. Each expert has four columns: the
+        # end of its path, its input and output types and its cost. The experts borrow their
+        # paths from `paths`.
+        def unpacked(paths: view[u8], columns: view[i64]) -> darray[Expert] error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            raise EpisodeError.InvalidContract if columns.len % Columns != 0
+            for row in 0..<(columns.len / Columns) |first: mutable i64 = 0, experts: mutable darray[Expert] = []| -> experts:
+                first <- |experts|
+                    row_columns: view[i64] = columns[Columns * row:Columns * (row + 1)]
+                    limit: i64 = row_columns[0]
+                    raise EpisodeError.InvalidContract if limit <= first or limit.usize() > paths.len or paths[limit - 1] != 0 or paths[first] == 0
+                    expert: Expert =
+                        library: cstr = (&paths[first]).cast[cstr] can Unsafe.PointerCast
+                        Expert{library: library, input_type: row_columns[1], output_type: row_columns[2], cost: row_columns[3]}
+                    experts.push(expert)
+                    limit
 
 module Native:
     private:

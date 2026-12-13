@@ -165,6 +165,4 @@ extend Native:
                     error failure:
                         _ = settled() can Global{Read,Write}
                         raise failure
-            counters[0] <- outcome.spent
-            counters[1] <- outcome.attempts
-            counters[2] <- outcome.accepted
+            Outcomes::written(outcome, counters)

@@ -645,8 +645,11 @@ def indexed_source_batch() -> Callable[[], int]:
     return run
 
 
-def witness_execution(scale: int = 1) -> tuple[Callable[[], int], Callable[[], None]]:
-    """Run a planner-selected chain over 256 observations a scale with the native test expert."""
+def witness_execution(scale: int = 1, prepared: bool = False) -> tuple[Callable[[], int], Callable[[], None]]:
+    """Run a planner-selected chain over 256 observations a scale with the native test expert.
+
+    A prepared run snapshots the witness and its terms once instead of reading them each call.
+    """
     import os
     from pathlib import Path
 
@@ -672,11 +675,16 @@ def witness_execution(scale: int = 1) -> tuple[Callable[[], int], Callable[[], N
     expected = bytes([1, 0]) * (steps // 2)
 
     latest: list[Any] = [None]
+    chain = session.prepare(0, steps=steps, input_type="source", output_type="target", capacity=1,
+                            budget=2 * steps, confidence=1., workspace=workspace)
 
     def run() -> int:
-        latest[0] = session.run(0, observations, input_type="source", output_type="target",
-                             capacity=1, budget=2 * steps, confidence=1.,
-                             feedback=feedback, workspace=workspace)
+        if prepared:
+            latest[0] = chain.run(observations, feedback)
+        else:
+            latest[0] = session.run(0, observations, input_type="source", output_type="target",
+                                    capacity=1, budget=2 * steps, confidence=1.,
+                                    feedback=feedback, workspace=workspace)
         return steps
 
     def check() -> None:

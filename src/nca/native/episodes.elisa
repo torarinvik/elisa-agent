@@ -6,11 +6,17 @@ include "./retention/sampling.elisa.inc"
 include "./asking/trust.elisa.inc"
 include "./learning/affine.elisa.inc"
 
-def run(state: mutable view[i64], carry: mutable view[u8], minimum_cost: bool, intermediate_capacity: i64, experts: darray[Expert], confirmed: mutable view[i64], paid: mutable view[f64], episode: Episode, observations: darray[darray[u8]], payload: view[u8], ends: view[i64], feedback: view[f64], output: mutable view[u8], lengths: mutable view[i64], choices: mutable view[i64]) -> Outcome error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-    Native::advance(state, carry, minimum_cost, intermediate_capacity, experts, confirmed, paid, episode, observations, payload, ends, feedback, output, lengths, choices) can Global{Read,Write}
+# The experts of `run`, `run_witness` and `plan` come packed as PackedExperts::unpacked reads them,
+# and `run` and `run_witness` leave a batch's counters as Outcomes::written does.
+def run(state: mutable view[i64], carry: mutable view[u8], minimum_cost: bool, intermediate_capacity: i64, paths: view[u8], columns: view[i64], confirmed: mutable view[i64], paid: mutable view[f64], episode: Episode, observations: darray[darray[u8]], payload: view[u8], ends: view[i64], feedback: view[f64], output: mutable view[u8], lengths: mutable view[i64], choices: mutable view[i64], counters: mutable view[i64]) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+    raise EpisodeError.InvalidContract if counters.len != Outcomes::Counters
+    outcome: Outcome = try Native::advance(state, carry, minimum_cost, intermediate_capacity, try PackedExperts::unpacked(paths, columns), confirmed, paid, episode, observations, payload, ends, feedback, output, lengths, choices) can Global{Read,Write}
+    Outcomes::written(outcome, counters)
 
-def run_witness(state: mutable view[i64], carry: mutable view[u8], given: view[i64], witness: view[i64], intermediate_capacity: i64, experts: darray[Expert], confirmed: mutable view[i64], paid: mutable view[f64], episode: Episode, observations: darray[darray[u8]], payload: view[u8], ends: view[i64], feedback: view[f64], output: mutable view[u8], lengths: mutable view[i64], choices: mutable view[i64]) -> Outcome error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-    Native::advance_witness(state, carry, given, witness, intermediate_capacity, experts, confirmed, paid, episode, observations, payload, ends, feedback, output, lengths, choices) can Global{Read,Write}
+def run_witness(state: mutable view[i64], carry: mutable view[u8], given: view[i64], witness: view[i64], intermediate_capacity: i64, paths: view[u8], columns: view[i64], confirmed: mutable view[i64], paid: mutable view[f64], episode: Episode, observations: darray[darray[u8]], payload: view[u8], ends: view[i64], feedback: view[f64], output: mutable view[u8], lengths: mutable view[i64], choices: mutable view[i64], counters: mutable view[i64]) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+    raise EpisodeError.InvalidContract if counters.len != Outcomes::Counters
+    outcome: Outcome = try Native::advance_witness(state, carry, given, witness, intermediate_capacity, try PackedExperts::unpacked(paths, columns), confirmed, paid, episode, observations, payload, ends, feedback, output, lengths, choices) can Global{Read,Write}
+    Outcomes::written(outcome, counters)
 
 def run_graph(experts: darray[PortExpert], givens: darray[PortType], episode: GraphEpisode, witness: view[i64], payload: view[u8], ends: view[i64], scratch: mutable view[u8], output: mutable view[u8], lengths: mutable view[i64], choices: mutable view[i64]) -> Outcome error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
     Native::run_graph(experts, givens, episode, witness, payload, ends, scratch, output, lengths, choices) can Global{Read,Write}
@@ -74,8 +80,8 @@ def run_inner_computed_map(program: view[i64], paths: view[u8], columns: view[i6
     counters[1] <- result.attempts
     counters[2] <- result.written
 
-def plan(experts: darray[Expert], source: sview, target: sview, budget: i64) -> Route error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
-    Routes::minimum(experts, source, target, budget)
+def plan(paths: view[u8], columns: view[i64], source: i64, target: i64, budget: i64) -> Route error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+    Routes::minimum(try PackedExperts::unpacked(paths, columns), source, target, budget)
 
 def run_routed(paths: view[u8], columns: view[i64], describer: view[u8], keys: view[f64], owners: view[i64], confirmed: mutable view[i64], paid: mutable view[f64], routing: Routing, exploration: Exploration, payload: view[u8], ends: view[i64], feedback: view[f64], output: mutable view[u8], lengths: mutable view[i64], choices: mutable view[i64]) -> Outcome error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
     Native::run_routed(paths, columns, describer, keys, owners, confirmed, paid, routing, exploration, payload, ends, feedback, output, lengths, choices) can Global{Read,Write}

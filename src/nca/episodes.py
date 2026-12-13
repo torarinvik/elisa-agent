@@ -6,7 +6,7 @@ import os
 from array import array
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Callable, Iterable, Sequence, TypeVar
+from typing import TYPE_CHECKING, Callable, Iterable, NamedTuple, Sequence, TypeVar
 
 from nca import native
 from nca.abi import Module, TypeId, seq_type
@@ -99,9 +99,12 @@ class Packed:
     ends: array[int]
 
 
-@dataclass(frozen=True, slots=True)
-class Result:
-    """Packed outputs. A choice of -1 means no invocation, a length of zero no acceptance."""
+class Result(NamedTuple):
+    """Packed outputs. A choice of -1 means no invocation, a length of zero no acceptance.
+
+    A named tuple rather than a frozen dataclass: it is built once a batch, and a frozen
+    dataclass costs more than twice as much to build.
+    """
 
     spent: int
     attempts: int
@@ -132,6 +135,10 @@ class Workspace:
         self._lengths = array("q", [0]) * steps
         self._choices = array("q", [0]) * steps
 
+    def _check(self, steps: int, capacity: int) -> None:
+        if len(self._lengths) != steps or len(self._storage) < steps * capacity:
+            raise ValueError("workspace does not fit this batch")
+
 
 class Session:
     """Preserve native evidence buffers between independent episodes in registration order."""
@@ -145,17 +152,49 @@ class Session:
         self._empty_state = array("q")
         self._empty_carry = bytearray()
         self._plan = module.plan
-        self._experts = tuple(
-            dict(library=os.fspath(item.library.resolve()), input_type=item.input_type,
-                 output_type=item.output_type, cost=item.cost)
-            for item in experts
-        )
+        # Experts are packed as the kernel reads them: NUL-terminated paths laid end to end, and
+        # for each expert the end of its path, its input and output type handles and its cost.
+        self._types: dict[str, int] = {}
+        self._paths = bytearray()
+        self._columns = array("q")
+        for item in experts:
+            self._paths += native.library_path(item.library)
+            self._columns.extend((len(self._paths), self._type(item.input_type), self._type(item.output_type),
+                                  item.cost))
         self._confirmed = array("q", [0]) * len(experts)
         self._paid = array("d", [0.0]) * len(experts)
+        # The kernel leaves each batch's spend, attempts and acceptances here.
+        self._counters = array("q", [0, 0, 0])
+        # The episode record of the latest batch, reused while its terms stay the same.
+        self._episode: tuple[tuple[object, ...], dict[str, object]] | None = None
+
+    def _type(self, name: str) -> int:
+        return self._types.setdefault(name, len(self._types)) if name else -1
+
+    def _handles(self, input_type: str, output_type: str) -> tuple[int, int]:
+        """Handles for the types asked for. A type no expert has gets a handle past them all, the same
+        for the same name; the kernel refuses an empty name, given -1."""
+        known = self._types
+        source = known.get(input_type, len(known)) if input_type else -1
+        target = known.get(output_type, len(known) + (output_type != input_type)) if output_type else -1
+        return source, target
+
+    def _record(self, input_type: str, output_type: str, capacity: int, budget: int,
+                confidence: float) -> dict[str, object]:
+        terms = (input_type, output_type, capacity, budget, confidence)
+        if self._episode is None or self._episode[0] != terms:
+            self._episode = terms, self._new_record(*terms)
+        return self._episode[1]
+
+    def _new_record(self, input_type: str, output_type: str, capacity: int, budget: int,
+                    confidence: float) -> dict[str, object]:
+        source, target = self._handles(input_type, output_type)
+        return dict(input_type=source, output_type=target, capacity=capacity, budget=budget,
+                    confidence=confidence)
 
     def plan(self, input_type: str, output_type: str, *, budget: int) -> Route | None:
         """Find a minimum-cost typed chain without opening any expert libraries."""
-        result = self._plan(self._experts, input_type, output_type, budget)
+        result = self._plan(self._paths, self._columns, *self._handles(input_type, output_type), budget)
         if result["cost"] < 0:
             return None
         return Route(result["cost"], tuple(result["indices"]))
@@ -201,24 +240,23 @@ class Session:
             count = len(messages)
         if workspace is None:
             workspace = Workspace(count, capacity)
+        workspace._check(count, capacity)
         storage, lengths, choices = workspace._storage, workspace._lengths, workspace._choices
-        if len(lengths) != count or len(storage) < count * capacity:
-            raise ValueError("workspace does not fit this batch")
-        options = dict(input_type=input_type, output_type=output_type, capacity=capacity,
-                       budget=budget, confidence=confidence)
+        options = self._record(input_type, output_type, capacity, budget, confidence)
         intermediate = capacity if intermediate_capacity is None else intermediate_capacity
+        counters = self._counters
         if witness is None:
-            outcome = self._run(state, carry, minimum_cost, intermediate, self._experts,
-                                self._confirmed, self._paid, options, messages, data, ends,
-                                feedback, storage, lengths, choices)
+            self._run(state, carry, minimum_cost, intermediate, self._paths, self._columns, self._confirmed,
+                      self._paid, options, messages, data, ends, feedback, storage, lengths, choices, counters)
         else:
             if self._run_witness is None:
                 raise RuntimeError("Packed witnesses require an episodes extension with run_witness")
             given, row = witness
-            outcome = self._run_witness(state, carry, given, row, intermediate, self._experts,
-                                        self._confirmed, self._paid, options, messages, data, ends,
-                                        feedback, storage, lengths, choices)
-        return Result(**outcome, choices=choices, lengths=lengths, capacity=capacity, storage=storage)
+            self._run_witness(state, carry, given, row, intermediate, self._paths, self._columns,
+                              self._confirmed, self._paid, options, messages, data, ends, feedback,
+                              storage, lengths, choices, counters)
+        spent, attempts, accepted = counters
+        return Result(spent, attempts, accepted, choices, lengths, capacity, storage)
 
 
 class PlannedSession:
@@ -256,15 +294,62 @@ class PlannedSession:
         A missing witness makes no calls. A given-only witness forwards
         the observation with no expert and requires missing feedback.
         """
-        session = self._session
-        witness = (self.planner.type_tokens(input_type), self.planner.witness(row))
+        session, planner = self._session, self._planner
+        witness = (planner.type_tokens(input_type), planner.witness(row))
         return session._batch(session._empty_state, session._empty_carry, observations, input_type,
                               output_type, capacity, budget, confidence, feedback, workspace,
                               False, intermediate_capacity, witness)
 
+    def prepare(self, row: int, *, steps: int, input_type: str, output_type: str, capacity: int,
+                budget: int, confidence: float, workspace: Workspace | None = None,
+                intermediate_capacity: int | None = None) -> PreparedChain:
+        """Snapshot one witness of the latest planner batch and its terms for repeated batches."""
+        session = self._session
+        if session._run_witness is None:
+            raise RuntimeError("Packed witnesses require an episodes extension with run_witness")
+        if steps < 0 or capacity <= 0:
+            raise ValueError("expected nonnegative steps and positive capacity")
+        if workspace is None:
+            workspace = Workspace(steps, capacity)
+        workspace._check(steps, capacity)
+        planner = self._planner
+        return PreparedChain(session, array("q", planner.type_tokens(input_type)), array("q", planner.witness(row)),
+                             session._new_record(input_type, output_type, capacity, budget, confidence), capacity,
+                             capacity if intermediate_capacity is None else intermediate_capacity, workspace)
+
     def evidence(self, index: int) -> tuple[int, float]:
         """Read reward evidence for the expert at this catalog index."""
         return self._session.evidence(index)
+
+
+class PreparedChain:
+    """One planned witness with fixed terms and reusable buffers, for independent batches.
+
+    Later planning does not change it, and it shares expert evidence with its session. Results
+    describe the latest batch and share the workspace's buffers.
+    """
+
+    def __init__(self, session: Session, given: array[int], witness: array[int], episode: dict[str, object],
+                 capacity: int, intermediate: int, workspace: Workspace) -> None:
+        self._session = session
+        self._given = given
+        self._witness = witness
+        self._episode = episode
+        self._capacity = capacity
+        self._intermediate = intermediate
+        self._workspace = workspace
+
+    def run(self, observations: Packed, feedback: Sequence[float]) -> Result:
+        """Run one packed batch with -1 for missing feedback and [0, 1] for observed rewards."""
+        session, workspace = self._session, self._workspace
+        counters = session._counters
+        session._run_witness(session._empty_state, session._empty_carry, self._given, self._witness,
+                             self._intermediate, session._paths, session._columns, session._confirmed,
+                             session._paid, self._episode, (), observations.data, observations.ends, feedback,
+                             workspace._storage, workspace._lengths, workspace._choices, counters)
+        spent, attempts, accepted = counters
+        return Result(spent, attempts, accepted, workspace._choices, workspace._lengths, self._capacity,
+                      workspace._storage)
 
 
 @dataclass(frozen=True, slots=True)
@@ -390,8 +475,7 @@ class GraphSession:
             raise ValueError("expected nonnegative steps and positive capacity")
         if workspace is None:
             workspace = Workspace(steps, capacity)
-        if len(workspace._lengths) != steps or len(workspace._storage) < steps * capacity:
-            raise ValueError("workspace does not fit this batch")
+        workspace._check(steps, capacity)
         if scratch is workspace._storage:
             raise ValueError("graph scratch and output buffers must be disjoint")
         intermediate = capacity if intermediate_capacity is None else intermediate_capacity
@@ -529,9 +613,8 @@ class GraphSession:
             raise ValueError("expected nonnegative steps and positive capacity")
         if workspace is None:
             workspace = Workspace(steps, capacity)
+        workspace._check(steps, capacity)
         storage = workspace._storage
-        if len(workspace._lengths) != steps or len(storage) < steps * capacity:
-            raise ValueError("workspace does not fit this batch")
         if scratch is storage or map_scratch is storage or scratch is map_scratch:
             raise ValueError("graph arena, map scratch and output buffers must be disjoint")
         intermediate = capacity if intermediate_capacity is None else intermediate_capacity
@@ -586,11 +669,8 @@ class GraphSession:
             raise ValueError("expected nonnegative steps and positive capacity")
         if workspace is None:
             workspace = Workspace(steps, capacity)
+        workspace._check(steps, capacity)
         storage, lengths, choices = workspace._storage, workspace._lengths, workspace._choices
-        if len(lengths) != steps or len(storage) < steps * capacity:
-            raise ValueError("workspace does not fit this batch")
-        if scratch is observations.data or scratch is storage or storage is observations.data:
-            raise ValueError("graph input, scratch and output buffers must be disjoint")
         if self._contracts is not None:
             return self.prepare(row, steps=steps, output_type=output_type, capacity=capacity,
                                 budget=budget, confidence=confidence, scratch=scratch,
@@ -639,8 +719,6 @@ class PreparedGraph:
         """Overwrite reusable output buffers with one new packed batch."""
         self._ready = False
         workspace, data, scratch, mapping = self._workspace, observations.data, self._scratch, self._map_scratch
-        if data is workspace._storage or data is scratch or (mapping is not None and data is mapping):
-            raise ValueError("graph input, scratch and output buffers must be disjoint")
         if mapping is None:
             self._execute(self._program, self._paths, self._columns, self._confidence, data, observations.ends,
                           scratch, workspace._storage, workspace._lengths, workspace._choices, self._counters)
@@ -695,9 +773,6 @@ class PreparedSequenceMap:
 
     def run(self, payload: bytes | bytearray | memoryview) -> SequenceResult:
         """Execute one framed sequence. The next run invalidates its output view."""
-        owner = payload.obj if isinstance(payload, memoryview) else payload
-        if owner is self._scratch or owner is self._storage:
-            raise ValueError("sequence input, scratch and output buffers must be disjoint")
         counters = self._counters
         self._execute(self._program, self._paths, self._columns, self._confidence,
                       payload, self._scratch, self._storage, counters)
@@ -725,8 +800,6 @@ class PreparedComputedMap:
     def run(self, observation: Packed) -> SequenceResult:
         """Evaluate the source and map. The next run invalidates the output view."""
         payload = observation.data
-        if payload is self._scratch or payload is self._sequence or payload is self._storage:
-            raise ValueError("computed map input and output buffers must be disjoint")
         counters = self._counters
         self._execute(self._program, self._paths, self._columns, self._confidence,
                       payload, observation.ends, self._scratch, self._sequence, self._storage, counters)

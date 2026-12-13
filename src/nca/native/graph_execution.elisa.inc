@@ -242,8 +242,6 @@ extend Native:
                 experts: darray[GraphCall] = try packed_calls(paths, columns)
                 cost, applications, ports = try tape_statistics(codes, experts[0:experts.count], given_count, episode.budget)
                 try execute_graph(experts[0:experts.count], codes, cost, applications, ports, given_count, true, episode, payload, ends, scratch, output, lengths, choices) can Global{Read,Write}
-            counters[0] <- outcome.spent
-            counters[1] <- outcome.attempts
-            counters[2] <- outcome.accepted
+            Outcomes::written(outcome, counters)
 
 include "./sequence_execution.elisa.inc"

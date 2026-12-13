@@ -277,33 +277,68 @@ def test_planned_episode_executes_packed_catalog_rows(library: Path, monkeypatch
 def test_packed_route_rejects_invalid_edges_before_loading(row: list[int], code: int) -> None:
     kernel = native.load("episodes")
     assert kernel is not None
-    experts = [dict(library="/not-present/native-expert.so", input_type="a", output_type="b", cost=1)]
-    options = dict(input_type="a", output_type="b", capacity=1, budget=2, confidence=1.)
+    paths = b"/not-present/native-expert.so\0"
+    columns = array("q", [len(paths), 0, 1, 1])
+    options = dict(input_type=0, output_type=1, capacity=1, budget=2, confidence=1.)
     counts, rewards = array("q", [0]), array("d", [0.])
     with pytest.raises(kernel.EpisodeError) as failed:
         kernel.run_witness(array("q"), bytearray(), array("q", [0]), array("q", row),
-                           1, experts, counts, rewards, options, [b"a"], b"", array("q"), [1.],
-                           bytearray(1), array("q", [0]), array("q", [-1]))
+                           1, paths, columns, counts, rewards, options, [b"a"], b"", array("q"), [1.],
+                           bytearray(1), array("q", [0]), array("q", [-1]), array("q", [0, 0, 0]))
     assert failed.value.code == code
     assert counts[0] == 0 and rewards[0] == 0.
+
+
+@pytest.mark.skipif(os.getenv("NCA_NATIVE") == "0", reason="native execution disabled")
+def test_prepared_chains_match_planned_runs_and_outlive_replanning(library: Path) -> None:
+    entries = [
+        (Declaration("direct", "a", "c"), Expert(library, "a", "c", 4)),
+        (Declaration("first", "a", "b"), Expert(library, "a", "b")),
+        (Declaration("second", "b", "d"), Expert(library, "b", "d")),
+        (Declaration("cheaper", "b", "c"), Expert(library, "b", "c")),
+    ]
+    session = PlannedSession(entries, ["a", "b", "c", "d"])
+    handle = session.planner.type_handle
+    session.planner.run(array("q", [handle("a")] * 3),
+                        array("q", [1, handle("c"), 3, 2, handle("d"), 3, 3, handle("a"), 1]))
+    packed, missing = Packed(b"xy", array("q", [1, 2])), (-1., -1.)
+    rows = [(0, "c", 4), (1, "d", 4), (2, "a", 0)]
+    chains = [session.prepare(row, steps=2, input_type="a", output_type=target, capacity=1, budget=budget,
+                              confidence=1.) for row, target, budget in rows]
+    for chain, (row, target, budget) in zip(chains, rows, strict=True):
+        expected = session.run(row, packed, input_type="a", output_type=target, capacity=1, budget=budget,
+                               confidence=1., feedback=missing)
+        actual = chain.run(packed, missing)
+        assert actual[:3] == expected[:3] and list(actual.choices) == list(expected.choices)
+        assert list(actual.lengths) == list(expected.lengths) and actual.storage == expected.storage
+    # Replanning replaces the planner's witnesses, not the prepared ones.
+    session.planner.run(array("q", [handle("a")]), array("q", [1, handle("b"), 1]))
+    assert chains[1].run(packed, missing)[:3] == (4, 4, 2)
+    chains[0].run(packed, (1., -1.))
+    assert session.evidence(0) == (1, 1.)
+    with pytest.raises(ValueError, match="does not fit"):
+        session.prepare(0, steps=3, input_type="a", output_type="c", capacity=1, budget=4, confidence=1.,
+                        workspace=Workspace(2, 1))
 
 
 @pytest.mark.skipif(os.getenv("NCA_NATIVE") == "0", reason="native execution disabled")
 def test_witness_stream_carries_given_into_paid_invocation(library: Path) -> None:
     kernel = native.load("episodes")
     assert kernel is not None
-    entries = [dict(library=str(library), input_type="a", output_type="a", cost=1)]
-    episode = dict(input_type="a", output_type="a", capacity=1, budget=1, confidence=1.)
+    paths = native.library_path(library)
+    columns = array("q", [len(paths), 0, 0, 1])
+    episode = dict(input_type=0, output_type=0, capacity=1, budget=1, confidence=1.)
     state, carry = array("q", [0, 0]), bytearray(1)
     counts, rewards = array("q", [0]), array("d", [0.])
     given = array("q", [0])
     storage, lengths, choices = bytearray(1), array("q", [0]), array("q", [-1])
 
     def execute(row: list[int], message: bytes, feedback: float) -> tuple[int, int, int]:
-        result = kernel.run_witness(state, carry, given, array("q", row), 1, entries, counts, rewards,
-                                    episode, [message], b"", array("q"), [feedback],
-                                    storage, lengths, choices)
-        return result["spent"], result["attempts"], result["accepted"]
+        counters = array("q", [0, 0, 0])
+        kernel.run_witness(state, carry, given, array("q", row), 1, paths, columns, counts, rewards,
+                           episode, [message], b"", array("q"), [feedback], storage, lengths, choices, counters)
+        spent, attempts, accepted = counters
+        return spent, attempts, accepted
 
     assert execute([-1, 0, 1, 0], b"x", -1.) == (0, 0, 1)
     assert state.tolist() == [0, 1] and carry == b"x"
@@ -509,6 +544,32 @@ def test_prepared_graph_reuses_tape_and_checks_changing_batches(port_library: Pa
         prepared.result()
     ends[1] = 2
     assert prepared.run(payload).accepted == 2
+
+
+@pytest.mark.skipif(os.getenv("NCA_NATIVE") == "0", reason="native execution disabled")
+def test_batches_sharing_memory_with_outputs_or_scratch_are_refused(port_library: Path) -> None:
+    entries = [
+        (Declaration("left", "a", "m"), PortExpert(port_library, cost=2)),
+        (Declaration("right", "b", "n"), PortExpert(port_library)),
+        (Declaration("join", ("m", "n"), "target"), PortExpert(port_library, cost=3)),
+    ]
+    session = GraphSession(entries, ["b", "a"], ["target"])
+    handle = session.planner.type_handle
+    session.planner.run(array("q", [handle("b"), handle("a")]), array("q", [2, handle("target"), 3]))
+    scratch = bytearray(4)
+    prepared = session.prepare(0, steps=2, output_type="target", capacity=2, budget=12,
+                               confidence=1., intermediate_capacity=1, scratch=scratch)
+    ends = array("q", [1, 2, 3, 4])
+    payload = Packed(bytearray(b"BAyg"), ends)
+    result = prepared.run(payload)
+    expected = bytes(result.storage)
+    # The same buffer, a view of part of it, and the scratch are all caught where Elisa is called.
+    for shared in (result.storage, memoryview(result.storage)[0:4], memoryview(scratch)):
+        with pytest.raises(ValueError, match="shares memory"):
+            prepared.run(Packed(shared, ends))
+    assert bytes(prepared.run(payload).storage) == expected
+    result.storage.append(0)  # Refused calls released the buffers they borrowed.
+    result.storage.pop()
 
 
 @pytest.mark.skipif(os.getenv("NCA_NATIVE") == "0", reason="native execution disabled")

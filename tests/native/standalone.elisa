@@ -12,8 +12,8 @@ def feedback_episode() -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCa
     lengths: mutable i64[5] = []
     choices: mutable i64[5] = []
     outcome: Outcome =
-        expert: Expert = Expert{library: "./expert.so", input_type: "source", output_type: "sink", cost: 1}
-        episode: Episode = Episode{input_type: "source", output_type: "sink", budget: 4, confidence: 0.4, capacity: 1}
+        expert: Expert = Expert{library: "./expert.so", input_type: 0, output_type: 1, cost: 1}
+        episode: Episode = Episode{input_type: 0, output_type: 1, budget: 4, confidence: 0.4, capacity: 1}
         observations: darray[darray[u8]] = [[1], [2], [3], [4], [5]]
         empty: i64[1] = []
         feedback: f64[5] = [0.0, 1.0, 1.0, 1.0, 1.0]
@@ -33,8 +33,8 @@ def feedback_episode() -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCa
 
 
 def stream_episode() -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-    expert: Expert = Expert{library: "./expert.so", input_type: "source", output_type: "sink", cost: 1}
-    episode: Episode = Episode{input_type: "source", output_type: "sink", budget: 2, confidence: 0.0, capacity: 1}
+    expert: Expert = Expert{library: "./expert.so", input_type: 0, output_type: 1, cost: 1}
+    episode: Episode = Episode{input_type: 0, output_type: 1, budget: 2, confidence: 0.0, capacity: 1}
     ends: i64[1] = [1]
     feedback: f64[1] = [1.0]
     payload: u8[3] = [1, 2, 4]
@@ -76,9 +76,9 @@ def connected_episode() -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerC
                 [word for word in result_words[1:used]]
             error failure:
                 return 1
-    second: Expert = Expert{library: "./expert.so", input_type: "b", output_type: "c", cost: 2}
-    first: Expert = Expert{library: "./expert.so", input_type: "a", output_type: "b", cost: 1}
-    episode: Episode = Episode{input_type: "a", output_type: "c", budget: 3, confidence: 1.0, capacity: 1}
+    second: Expert = Expert{library: "./expert.so", input_type: 1, output_type: 2, cost: 2}
+    first: Expert = Expert{library: "./expert.so", input_type: 0, output_type: 1, cost: 1}
+    episode: Episode = Episode{input_type: 0, output_type: 2, budget: 3, confidence: 1.0, capacity: 1}
     given: i64[1] = [0]
     payload: u8[2] = [1, 2]
     ends: i64[2] = [1, 2]
@@ -107,10 +107,10 @@ def main() -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.P
     lengths: mutable i64[3] = []
     choices: mutable i64[3] = []
     outcome: Outcome =
-        first: Expert = Expert{library: "./expert.so", input_type: "a", output_type: "b", cost: 1}
-        second: Expert = Expert{library: "./expert.so", input_type: "b", output_type: "c", cost: 2}
-        direct: Expert = Expert{library: "./missing.so", input_type: "a", output_type: "c", cost: 4}
-        episode: Episode = Episode{input_type: "a", output_type: "c", budget: 7, confidence: 1.0, capacity: 1}
+        first: Expert = Expert{library: "./expert.so", input_type: 0, output_type: 1, cost: 1}
+        second: Expert = Expert{library: "./expert.so", input_type: 1, output_type: 2, cost: 2}
+        direct: Expert = Expert{library: "./missing.so", input_type: 0, output_type: 2, cost: 4}
+        episode: Episode = Episode{input_type: 0, output_type: 2, budget: 7, confidence: 1.0, capacity: 1}
         payload: u8[3] = [1, 2, 3]
         ends: i64[3] = [1, 2, 3]
         feedback: f64[3] = [-1.0, -1.0, -1.0]
