@@ -246,34 +246,45 @@ extend Native:
             [(0 if index == arguments.count else 1 + (total + arguments[earlier].count.i64() for earlier in 0..<(index if firsts else index + 1) with total: i64 = 0)) for index in 0..<(arguments.count + 1)]
 
     public:
-        # The route `search_witness` found, written to `route`: its length, -1 where none was
-        # found, or -2 minus the entries it needs where `route` is too small. Experts are
-        # zero-ended library paths, one ending at each of `path_ends`; rule r's columns, up to
-        # `rule_ends[r]`, are its expert, output type, phase and input types. Each example's
-        # values, one ending at each of `value_ends`, are its scope values and then its answer.
-        def search_witness(paths: view[u8], path_ends: view[i64], rule_columns: view[i64], rule_ends: view[i64], scope: view[i64], goal: i64, values: view[u8], value_ends: view[i64], depth: i64, expansions: i64, route: mutable view[i64]) -> i64 error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-            raise EpisodeError.InvalidContract if depth < 1 or expansions < 1 or scope.len == 0 or value_ends.len == 0 or value_ends.len % (scope.len + 1) != 0
+        # The routes of many searches sharing experts, rules and a contract, written one after
+        # another to `routes`, route t ending at `route_ends[t]` and empty where none was found.
+        # Returns the entries written, or -2 minus the entries needed where `routes` is too small.
+        # Experts are zero-ended library paths, one ending at each of `path_ends`; rule r's
+        # columns, up to `rule_ends[r]`, are its expert, output type, phase and input types. Each
+        # example's values, one ending at each of `value_ends`, are its scope values and then its
+        # answer; search t's examples end at example `target_ends[t]`.
+        def search_witnesses(paths: view[u8], path_ends: view[i64], rule_columns: view[i64], rule_ends: view[i64], scope: view[i64], goal: i64, values: view[u8], value_ends: view[i64], target_ends: view[i64], depth: i64, expansions: i64, routes: mutable view[i64], route_ends: mutable view[i64]) -> i64 error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            raise EpisodeError.InvalidContract if depth < 1 or expansions < 1 or scope.len == 0 or value_ends.len % (scope.len + 1) != 0 or route_ends.len != target_ends.len
+            raise EpisodeError.InvalidContract if not all index in 0..<target_ends.len where target_ends[index] > (target_ends[index - 1] if index > 0 else 0) and target_ends[index].usize() * (scope.len + 1) <= value_ends.len
             try check_packed(values, value_ends)
-            found: darray[i64] =
-                context: SearchContext = try search_context(paths, path_ends, rule_columns, rule_ends, scope, values, value_ends) can Global{Read,Write}
-                answers: darray[darray[u8]] = [value_at(values, value_ends, example * (scope.len + 1) + scope.len) for example in 0..<(value_ends.len / (scope.len + 1))]
-                solve(context, Solved{state: SearchState{memo: [], active: [], remaining: expansions}, route: [], stopped: false}, Goal{output: goal, answers: answers}, depth).route
+            found: darray[darray[i64]] =
+                library: SearchContext = try search_library(paths, path_ends, rule_columns, rule_ends, scope) can Global{Read,Write}
+                [searched_target(library, values, value_ends, (target_ends[target - 1] if target > 0 else 0).usize(), target_ends[target].usize(), goal, depth, expansions) for target in 0..<target_ends.len]
             raise EpisodeError.ReleaseFailed if not (settled() can Global{Read,Write})
-            return -1 if found.count == 0
-            return -2 - found.count.i64() if found.count > route.len
-            for index, entry in found.enumerate() |route|:
-                route[index] <- entry
-            found.count.i64()
+            # Entries past the room are counted, not written, so a short `routes` learns its need.
+            for target, route in found.enumerate() |routes, route_ends, written: mutable i64 = 0| -> (written if written.usize() <= routes.len else -2 - written):
+                for entry in route |routes, written|:
+                    if written.usize() < routes.len:
+                        routes[written.usize()] <- entry
+                    written <- written + 1
+                route_ends[target] <- written
 
     private:
         def value_at(values: view[u8], ends: view[i64], index: usize) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
             [byte for byte in values[(ends[index - 1] if index > 0 else 0).usize():ends[index].usize()]]
 
-        def search_context(paths: view[u8], path_ends: view[i64], rule_columns: view[i64], rule_ends: view[i64], scope: view[i64], values: view[u8], value_ends: view[i64]) -> SearchContext error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+        # The experts and rules every search shares, with no examples yet.
+        def search_library(paths: view[u8], path_ends: view[i64], rule_columns: view[i64], rule_ends: view[i64], scope: view[i64]) -> SearchContext error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             experts: darray[SearchExpert] = [(try search_expert(paths, path_ends, index) can Global{Read,Write}) for index in 0..<path_ends.len]
             rules: darray[SearchRule] = [try search_rule(rule_columns, rule_ends, index, experts) for index in 0..<rule_ends.len]
-            width: usize = scope.len + 1
-            SearchContext{experts: experts, rules: rules, scope: [kind for kind in scope], inputs: [[value_at(values, value_ends, example * width + position) for position in 0..<scope.len] for example in 0..<(value_ends.len / width)]}
+            SearchContext{experts: experts, rules: rules, scope: [kind for kind in scope], inputs: []}
+
+        # One search's route over examples `first` up to `last`, empty where none was found; its
+        # memo and expansions are its own.
+        def searched_target(library: SearchContext&, values: view[u8], value_ends: view[i64], first: usize, last: usize, goal: i64, depth: i64, expansions: i64) -> darray[i64] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            width: usize = library.scope.count + 1
+            context: SearchContext = SearchContext{experts: [expert for expert in library.experts], rules: [rule for rule in library.rules], scope: [kind for kind in library.scope], inputs: [[value_at(values, value_ends, example * width + position) for position in 0..<library.scope.count] for example in first..<last]}
+            solve(context, Solved{state: SearchState{memo: [], active: [], remaining: expansions}, route: [], stopped: false}, Goal{output: goal, answers: [value_at(values, value_ends, example * width + library.scope.count) for example in first..<last]}, depth).route
 
         # Expert `index`: its step, and its witness where it exports one.
         def search_expert(paths: view[u8], path_ends: view[i64], index: usize) -> SearchExpert error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:

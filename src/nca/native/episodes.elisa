@@ -16,9 +16,9 @@ include "./learning/partitions.elisa.inc"
 include "./learning/version_space.elisa.inc"
 include "./learning/witness_search.elisa.inc"
 
-# One witness search over ground rules without slots (Native::search_witness).
-def search_witness(paths: view[u8], path_ends: view[i64], rule_columns: view[i64], rule_ends: view[i64], scope: view[i64], goal: i64, values: view[u8], value_ends: view[i64], depth: i64, expansions: i64, route: mutable view[i64]) -> i64 error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-    try Native::search_witness(paths, path_ends, rule_columns, rule_ends, scope, goal, values, value_ends, depth, expansions, route) can Global{Read,Write}
+# Many witness searches over ground rules without slots (Native::search_witnesses).
+def search_witnesses(paths: view[u8], path_ends: view[i64], rule_columns: view[i64], rule_ends: view[i64], scope: view[i64], goal: i64, values: view[u8], value_ends: view[i64], target_ends: view[i64], depth: i64, expansions: i64, routes: mutable view[i64], route_ends: mutable view[i64]) -> i64 error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+    try Native::search_witnesses(paths, path_ends, rule_columns, rule_ends, scope, goal, values, value_ends, target_ends, depth, expansions, routes, route_ends) can Global{Read,Write}
 
 # The experts of `run`, `run_witness` and `plan` come packed as PackedExperts::unpacked reads them,
 # and `run` and `run_witness` leave a batch's counters as Outcomes::written does.
@@ -260,4 +260,4 @@ export pymodule episodes:
     fn prepare_inner_computed_map
     fn run_inner_computed_map
     fn plan
-    fn search_witness
+    fn search_witnesses
