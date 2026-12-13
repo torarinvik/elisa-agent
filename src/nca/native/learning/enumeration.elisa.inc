@@ -14,6 +14,15 @@ route is written in preorder: `-1 - p` for scope input p, or an expert's index, 
 index of each of its variables, then the routes of its inputs.
 """
 extend Native:
+    public:
+        # The patterns, constructor arities and type universe as a caller packs them.
+        struct EnumerationTables:
+            columns: view[i64]
+            ends: view[i64]
+            arities: view[i64]
+            universe: view[i64]
+            universe_ends: view[i64]
+
     private:
         # An expert's typed pattern and the search cost of applying it.
         struct EnumeratedPattern:
@@ -256,13 +265,13 @@ extend Native:
         # `universe[universe_ends[t - 1]:universe_ends[t]]`. Each example's values are its scope
         # values and then its label. `counters[5 t:5 t + 5]` receive search t's work, candidates,
         # evaluations, kept routes and whether its work ran out.
-        def enumerate_routes(paths: view[u8], path_ends: view[i64], pattern_columns: view[i64], pattern_ends: view[i64], arities: view[i64], universe: view[i64], universe_ends: view[i64], scope: view[i64], target: i64, values: view[u8], value_ends: view[i64], target_ends: view[i64], largest: i64, work: i64, value_room: i64, routes: mutable view[i64], route_ends: mutable view[i64], counters: mutable view[i64]) -> i64 error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-            raise EpisodeError.InvalidContract if largest < 1 or work < 1 or value_room < 1 or universe_ends.len == 0 or value_ends.len % (scope.len + 1) != 0 or route_ends.len != target_ends.len or counters.len != 5 * target_ends.len
-            raise EpisodeError.InvalidContract if target < 0 or target.usize() >= universe_ends.len or any kind in scope where kind < 0 or kind.usize() >= universe_ends.len
+        def enumerate_routes(paths: view[u8], path_ends: view[i64], tables: EnumerationTables, scope: view[i64], target: i64, values: view[u8], value_ends: view[i64], target_ends: view[i64], largest: i64, work: i64, value_room: i64, routes: mutable view[i64], route_ends: mutable view[i64], counters: mutable view[i64]) -> i64 error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            raise EpisodeError.InvalidContract if largest < 1 or work < 1 or value_room < 1 or tables.universe_ends.len == 0 or value_ends.len % (scope.len + 1) != 0 or route_ends.len != target_ends.len or counters.len != 5 * target_ends.len
+            raise EpisodeError.InvalidContract if target < 0 or target.usize() >= tables.universe_ends.len or any kind in scope where kind < 0 or kind.usize() >= tables.universe_ends.len
             raise EpisodeError.InvalidContract if not all index in 0..<target_ends.len where target_ends[index] > (target_ends[index - 1] if index > 0 else 0) and target_ends[index].usize() * (scope.len + 1) <= value_ends.len
             try check_packed(values, value_ends)
             searched: darray[EnumerationState] =
-                library: EnumerationSpace = try enumeration_space(paths, path_ends, pattern_columns, pattern_ends, arities, universe, universe_ends, scope, target, value_room) can Global{Read,Write}
+                library: EnumerationSpace = try enumeration_space(paths, path_ends, tables, scope, target, value_room) can Global{Read,Write}
                 [enumerated_target(library, values, value_ends, (target_ends[index - 1] if index > 0 else 0).usize(), target_ends[index].usize(), largest, work) for index in 0..<target_ends.len]
             raise EpisodeError.ReleaseFailed if not (settled() can Global{Read,Write})
             # Entries past the room are counted, not written, so a short `routes` learns its need.
@@ -287,7 +296,12 @@ extend Native:
             enumerated(space, EnumerationState{kept: [], classes: [[] for _ in space.universe], layers: [[[] for _ in space.universe] for _ in 0..<(largest + 1)], work: 0, limit: work, candidates: 0, evaluations: 0, exhausted: false, found: []}, largest)
 
         # Experts, patterns and the universe, with no examples yet.
-        def enumeration_space(paths: view[u8], path_ends: view[i64], pattern_columns: view[i64], pattern_ends: view[i64], arities: view[i64], universe: view[i64], universe_ends: view[i64], scope: view[i64], target: i64, value_room: i64) -> EnumerationSpace error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
-            experts: darray[SearchExpert] = [(try search_expert(paths, path_ends, index) can Global{Read,Write}) for index in 0..<path_ends.len]
-            raise EpisodeError.InvalidContract if universe_ends[universe_ends.len - 1].usize() != universe.len or any token in universe where token < 0 or token.usize() >= arities.len
-            EnumerationSpace{experts: experts, patterns: [try enumerated_pattern(pattern_columns, (pattern_ends[index - 1] if index > 0 else 0).usize(), experts.count.i64()) for index in 0..<pattern_ends.len], arities: [arity for arity in arities], universe: [[token for token in universe[(universe_ends[kind - 1] if kind > 0 else 0).usize():universe_ends[kind].usize()]] for kind in 0..<universe_ends.len], scope: [kind for kind in scope], target: target, inputs: [], labels: [], value_room: value_room}
+        def enumeration_space(paths: view[u8], path_ends: view[i64], tables: EnumerationTables, scope: view[i64], target: i64, value_room: i64) -> EnumerationSpace error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            library: EnumerationSpace = try enumeration_library([(try search_expert(paths, path_ends, index) can Global{Read,Write}) for index in 0..<path_ends.len], tables, value_room)
+            EnumerationSpace{experts: library.experts, patterns: library.patterns, arities: library.arities, universe: library.universe, scope: [kind for kind in scope], target: target, inputs: [], labels: [], value_room: value_room}
+
+        # The experts, and the patterns and universe the tables pack, with no scope or examples;
+        # empty tables give no patterns. An answer longer than `value_room` bytes is a failure.
+        def enumeration_library(experts: darray[SearchExpert], tables: EnumerationTables, value_room: i64) -> EnumerationSpace error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
+            raise EpisodeError.InvalidContract if (tables.universe_ends[tables.universe_ends.len - 1] if tables.universe_ends.len > 0 else 0).usize() != tables.universe.len or any token in tables.universe where token < 0 or token.usize() >= tables.arities.len
+            EnumerationSpace{experts: experts, patterns: [try enumerated_pattern(tables.columns, (tables.ends[index - 1] if index > 0 else 0).usize(), experts.count.i64()) for index in 0..<tables.ends.len], arities: [arity for arity in tables.arities], universe: [[token for token in tables.universe[(tables.universe_ends[kind - 1] if kind > 0 else 0).usize():tables.universe_ends[kind].usize()]] for kind in 0..<tables.universe_ends.len], scope: [], target: -1, inputs: [], labels: [], value_room: value_room}

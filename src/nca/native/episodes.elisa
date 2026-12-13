@@ -17,13 +17,16 @@ include "./learning/version_space.elisa.inc"
 include "./learning/witness_search.elisa.inc"
 include "./learning/enumeration.elisa.inc"
 
-# Many witness searches over ground rules without slots (Native::search_witnesses).
-def search_witnesses(paths: view[u8], path_ends: view[i64], rule_columns: view[i64], rule_ends: view[i64], scope: view[i64], goal: i64, values: view[u8], value_ends: view[i64], target_ends: view[i64], depth: i64, expansions: i64, routes: mutable view[i64], route_ends: mutable view[i64]) -> i64 error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-    try Native::search_witnesses(paths, path_ends, rule_columns, rule_ends, scope, goal, values, value_ends, target_ends, depth, expansions, routes, route_ends) can Global{Read,Write}
+# Many witness searches over ground rules without slots, each goal without a rule's route
+# falling back on a bottom-up enumeration (Native::search_witnesses).
+def search_witnesses(paths: view[u8], path_ends: view[i64], rule_columns: view[i64], rule_ends: view[i64], pattern_columns: view[i64], pattern_ends: view[i64], arities: view[i64], universe: view[i64], universe_ends: view[i64], fallback_size: i64, fallback_work: i64, value_room: i64, scope: view[i64], goal: i64, values: view[u8], value_ends: view[i64], target_ends: view[i64], depth: i64, expansions: i64, routes: mutable view[i64], route_ends: mutable view[i64]) -> i64 error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+    tables: Native::EnumerationTables = Native::EnumerationTables{columns: pattern_columns, ends: pattern_ends, arities: arities, universe: universe, universe_ends: universe_ends}
+    try Native::search_witnesses(paths, path_ends, rule_columns, rule_ends, tables, fallback_size, fallback_work, value_room, scope, goal, values, value_ends, target_ends, depth, expansions, routes, route_ends) can Global{Read,Write}
 
 # Many bottom-up enumerations of routes over experts without slots (Native::enumerate_routes).
 def enumerate_routes(paths: view[u8], path_ends: view[i64], pattern_columns: view[i64], pattern_ends: view[i64], arities: view[i64], universe: view[i64], universe_ends: view[i64], scope: view[i64], target: i64, values: view[u8], value_ends: view[i64], target_ends: view[i64], largest: i64, work: i64, value_room: i64, routes: mutable view[i64], route_ends: mutable view[i64], counters: mutable view[i64]) -> i64 error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-    try Native::enumerate_routes(paths, path_ends, pattern_columns, pattern_ends, arities, universe, universe_ends, scope, target, values, value_ends, target_ends, largest, work, value_room, routes, route_ends, counters) can Global{Read,Write}
+    tables: Native::EnumerationTables = Native::EnumerationTables{columns: pattern_columns, ends: pattern_ends, arities: arities, universe: universe, universe_ends: universe_ends}
+    try Native::enumerate_routes(paths, path_ends, tables, scope, target, values, value_ends, target_ends, largest, work, value_room, routes, route_ends, counters) can Global{Read,Write}
 
 # The experts of `run`, `run_witness` and `plan` come packed as PackedExperts::unpacked reads them,
 # and `run` and `run_witness` leave a batch's counters as Outcomes::written does.

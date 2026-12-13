@@ -4,16 +4,13 @@ Witnesses are supplied by expert packages. Their suggestions are not
 certificates: callers must validate candidate routes on independent cases.
 """
 
-from array import array
 from collections.abc import Callable, Generator, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
-from itertools import accumulate, chain, product
+from itertools import chain, product
 from math import isfinite
-from pathlib import Path
 from typing import Any
 
-from nca import native
-from nca.abi import (Binding, Contract, Manifest, Message, Module, Term, TypeId, canonical_type,
+from nca.abi import (Contract, Manifest, Message, Module, Term, TypeId, canonical_type,
                      format_type, match_type, parse_type, type_variables)
 from nca.objects import loaders
 from nca.planner import Apply, Given, Plan, uses
@@ -462,125 +459,3 @@ def propose(modules: Sequence[Module], target: Specification, *, types: Sequence
         return None
 
     return solve(target, depth)
-
-
-_CONSTANT, _APPLIED, _DECOMPOSED = 0, 1, 2
-
-
-def _ground_rules(modules: Sequence[Module], universe: tuple[TypeId, ...]) -> list[tuple[int, TypeId, int, Contract, Binding]]:
-    """Every ground rule `propose` may try, grouped by output type and phase in its order."""
-    rules = []
-    for goal in universe:
-        for index, module in enumerate(modules):
-            pattern = module.manifest.contract
-            binding = pattern.producing(goal)
-            if not pattern.inputs and not pattern.slots and binding is not None and \
-                    frozenset(name for name, _ in binding) == pattern.variables:
-                rules.append((index, goal, _CONSTANT, pattern.instance(binding), binding))
-        for phase in (_APPLIED, _DECOMPOSED):
-            for index, module in enumerate(modules):
-                pattern = module.manifest.contract
-                if (phase == _APPLIED and (not pattern.inputs or pattern.slots)) or \
-                        (phase == _DECOMPOSED and module.manifest.witness is None):
-                    continue
-                matched = pattern.producing(goal)
-                if matched is None or any(value not in universe for _, value in matched):
-                    continue
-                free = tuple(sorted(pattern.variables - dict(matched).keys()))
-                for values in product(universe, repeat=len(free)):
-                    binding = tuple(sorted((*matched, *zip(free, values, strict=True))))
-                    rules.append((index, goal, phase, pattern.instance(binding), binding))
-    return rules
-
-
-class NativeWitnessLibrary:
-    """Experts without slots that run natively, with their rules set up once for many searches.
-
-    ``libraries[i]`` is module ``i``'s native library: its ``nca_step_v2`` or ``nca_step_v1`` runs
-    it and its ``nca_witness_v1`` or ``nca_witness_next_v1`` decomposes goals. Each search is
-    ``propose``'s without hints, queries or a fallback, with its own memo and expansions, and with
-    no execution budget beyond one step a rule.
-    """
-
-    def __init__(self, modules: Sequence[Module], libraries: Sequence[Path], contract: Contract, *,
-                 types: Sequence[TypeId]) -> None:
-        self._kernel = native.load("episodes")
-        if self._kernel is None:
-            raise RuntimeError("missing episodes extension")
-        if len(libraries) != len(modules) or contract.slots:
-            raise ValueError("one library per module and a contract without slots are required")
-        if any(module.manifest.contract.slots or module.manifest.effects != frozenset() for module in modules):
-            raise ValueError("native witness search takes pure experts without slots")
-        self.modules, self.contract = tuple(modules), contract
-        self._rules = _ground_rules(modules, tuple(dict.fromkeys(types)))
-        ids: dict[TypeId, int] = {}
-        def type_id(typ: TypeId) -> int:
-            return ids.setdefault(typ, len(ids))
-        paths = [native.library_path(library) for library in libraries]
-        self._paths, self._path_ends = b"".join(paths), array("q", accumulate(map(len, paths)))
-        columns: list[int] = []
-        record_ends: list[int] = []
-        for index, goal, phase, instance, _ in self._rules:
-            columns += [index, type_id(goal), phase, *map(type_id, instance.inputs)]
-            record_ends.append(len(columns))
-        self._columns, self._record_ends = array("q", columns), array("q", record_ends)
-        self._scope, self._goal = array("q", map(type_id, contract.inputs)), type_id(contract.output)
-
-    def search(self, values: bytes, value_ends: array, target_ends: array, *, depth: int,
-               expansions: int, room: int | None = None) -> tuple[array, array]:
-        """Every target's route, packed: entries and where each target's ends (empty: none found).
-
-        Each example is its input values and then its answer, one value ending at each of
-        ``value_ends``; target t's examples end at example ``target_ends[t]``. ``room`` is the
-        route entries first offered (16 a target unless given); more is offered when needed.
-        """
-        if room is not None and room < 0:
-            raise ValueError("room must be non-negative")
-        route_ends = array("q", bytes(8 * len(target_ends)))
-        room = 16 * len(target_ends) if room is None else room
-        while True:
-            routes = array("q", bytes(8 * room))
-            written = self._kernel.search_witnesses(
-                self._paths, self._path_ends, self._columns, self._record_ends, self._scope, self._goal,
-                values, value_ends, target_ends, depth, expansions, routes, route_ends)
-            if written >= 0:
-                return routes[:written], route_ends
-            room = -2 - written
-
-    def plan(self, route: Sequence[int]) -> Plan:
-        """The plan a packed route stands for."""
-        entries = iter(route)
-        def decoded() -> Plan:
-            entry = next(entries)
-            if entry < 0:
-                return Given(self.contract.inputs[-1 - entry], -1 - entry)
-            index, _, _, instance, binding = self._rules[entry]
-            return Apply(self.modules[index], tuple(decoded() for _ in instance.inputs), binding=binding)
-        return decoded()
-
-
-def propose_native(modules: Sequence[Module], libraries: Sequence[Path], target: Specification, *,
-                   types: Sequence[TypeId], depth: int, expansions: int,
-                   encode: Callable[[TypeId, Any], bytes]) -> Plan | None:
-    """`propose` in one native call; ``encode`` gives a value's bytes as the libraries read them."""
-    return propose_many_native(modules, libraries, [target], types=types, depth=depth,
-                               expansions=expansions, encode=encode)[0]
-
-
-def propose_many_native(modules: Sequence[Module], libraries: Sequence[Path], targets: Sequence[Specification], *,
-                        types: Sequence[TypeId], depth: int, expansions: int,
-                        encode: Callable[[TypeId, Any], bytes]) -> list[Plan | None]:
-    """`propose` for targets sharing one contract, in one native call (see `NativeWitnessLibrary`)."""
-    if not targets or any(target.contract != targets[0].contract or target.required or not target.examples
-                          for target in targets):
-        raise ValueError("targets need one contract, examples and no required inputs")
-    library = NativeWitnessLibrary(modules, libraries, targets[0].contract, types=types)
-    ports = (*library.contract.inputs, library.contract.output)
-    pieces = [encode(typ, value) for target in targets for example in target.examples
-              for typ, value in zip(ports, (*example.inputs, example.output), strict=True)]
-    routes, route_ends = library.search(b"".join(pieces), array("q", accumulate(map(len, pieces))),
-                                        array("q", accumulate(len(target.examples) for target in targets)),
-                                        depth=depth, expansions=expansions)
-    starts = (0, *route_ends[:-1])
-    return [library.plan(routes[start:end]) if end > start else None
-            for start, end in zip(starts, route_ends, strict=True)]

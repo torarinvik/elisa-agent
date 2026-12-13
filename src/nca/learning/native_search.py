@@ -1,0 +1,245 @@
+"""Native composition search: witness search and bottom-up enumeration in Elisa.
+
+Both run over experts without slots whose native libraries step them, on examples packed
+as the bytes those libraries read; two values agree when their bytes are equal. Types are
+indices into a caller's type universe, and a route names an expert, its binding in that
+universe and then its inputs' routes, as the kernels write it. A library object sets up
+experts, rules and patterns once and searches many targets in one call.
+"""
+
+from array import array
+from collections.abc import Callable, Iterator, Sequence
+from itertools import accumulate, product
+from pathlib import Path
+from typing import Any
+
+from nca import native
+from nca.abi import Binding, Contract, Module, Term, TypeId, Var, parse_type
+from nca.learning.witness import Specification
+from nca.planner import Apply, Given, Plan
+
+_CONSTANT, _APPLIED, _DECOMPOSED = 0, 1, 2
+
+
+def _tokens(term: Term, constructors: dict[tuple[str, int], int], variables: Sequence[str]) -> list[int]:
+    """A type term in prefix form: constructor identifiers, and ``-1 - k`` for variable k."""
+    if isinstance(term, Var):
+        return [-1 - variables.index(term.name)]
+    code = constructors.setdefault((term.name, len(term.args)), len(constructors))
+    return [code, *(token for argument in term.args for token in _tokens(argument, constructors, variables))]
+
+
+def _packed(parts: Sequence[bytes]) -> tuple[bytes, array]:
+    return b"".join(parts), array("q", accumulate(map(len, parts)))
+
+
+class _Experts:
+    """Experts without slots, their libraries, a type universe and their patterns over it."""
+
+    def __init__(self, modules: Sequence[Module], libraries: Sequence[Path], types: Sequence[TypeId],
+                 costs: Sequence[int]) -> None:
+        self.kernel = native.load("episodes")
+        if self.kernel is None:
+            raise RuntimeError("missing episodes extension")
+        if len(libraries) != len(modules):
+            raise ValueError("one library per module is required")
+        if any(module.manifest.contract.slots or module.manifest.effects != frozenset() for module in modules):
+            raise ValueError("native search takes pure experts without slots")
+        if any(type(cost) is not int or cost < 1 for cost in costs):
+            raise ValueError("expert search costs must be positive integers")
+        self.modules, self.costs = tuple(modules), tuple(costs)
+        self.universe = tuple(dict.fromkeys(types))
+        self.names = [tuple(sorted(module.manifest.contract.variables)) for module in modules]
+        constructors: dict[tuple[str, int], int] = {}
+        kinds = [_tokens(parse_type(typ), constructors, ()) for typ in self.universe]
+        columns: list[int] = []
+        pattern_ends: list[int] = []
+        for index, (module, cost) in enumerate(zip(modules, costs, strict=True)):
+            pattern = module.manifest.contract
+            columns += [index, cost, len(self.names[index]), len(pattern.inputs)]
+            for typ in (*pattern.inputs, pattern.output):
+                term = _tokens(parse_type(typ), constructors, self.names[index])
+                columns += [len(term), *term]
+            pattern_ends.append(len(columns))
+        paths = [native.library_path(library) for library in libraries]
+        self.paths = _packed(paths)
+        self.tables = (array("q", columns), array("q", pattern_ends),
+                       array("q", (arity for (_, arity), _ in sorted(constructors.items(), key=lambda item: item[1]))),
+                       array("q", (token for kind in kinds for token in kind)), array("q", accumulate(map(len, kinds))))
+
+    def index(self, typ: TypeId) -> int:
+        if typ not in self.universe:
+            raise ValueError(f"type {typ!r} is not in the universe")
+        return self.universe.index(typ)
+
+    def plan(self, route: Sequence[int], inputs: Sequence[TypeId]) -> Plan:
+        """The plan a route written by the kernels stands for, over a scope of ``inputs``."""
+        entries = iter(route)
+        def decoded() -> Plan:
+            entry = next(entries)
+            if entry < 0:
+                return Given(inputs[-1 - entry], -1 - entry)
+            binding = tuple((name, self.universe[next(entries)]) for name in self.names[entry])
+            instance = self.modules[entry].manifest.contract.instance(binding)
+            return Apply(self.modules[entry], tuple(decoded() for _ in instance.inputs), binding=binding)
+        return decoded()
+
+
+def _searched(call: Callable[[array, array], int], targets: int, room: int | None) -> tuple[array, array]:
+    """Routes and their ends from a kernel call, offering more room while it asks for it."""
+    route_ends = array("q", bytes(8 * targets))
+    room = 16 * targets if room is None else room
+    if room < 0:
+        raise ValueError("room must be non-negative")
+    while True:
+        routes = array("q", bytes(8 * room))
+        written = call(routes, route_ends)
+        if written >= 0:
+            return routes[:written], route_ends
+        room = -2 - written
+
+
+class NativeEnumeration:
+    """Bottom-up enumeration as `fit` in nca-structural-experts runs it, in Elisa.
+
+    An answer longer than ``value_room`` bytes is a failure. There is no execution budget
+    beyond one step per application, no codebook, no required positions and no trace; work,
+    candidates, evaluations and kept routes are counted as `fit` counts them.
+    """
+
+    def __init__(self, modules: Sequence[Module], libraries: Sequence[Path], contract: Contract, *,
+                 types: Sequence[TypeId], expert_cost: Callable[[Module], int] | None = None) -> None:
+        if contract.slots or contract.variables:
+            raise ValueError("a ground slot-free contract is required")
+        self.experts = _Experts(modules, libraries, types,
+                                [1 if expert_cost is None else expert_cost(module) for module in modules])
+        self.contract = contract
+        self._scope = array("q", map(self.experts.index, contract.inputs))
+        self._target = self.experts.index(contract.output)
+
+    def search(self, values: bytes, value_ends: array, target_ends: array, *, max_size: int, max_work: int,
+               value_room: int, room: int | None = None) -> tuple[array, array, array]:
+        """Every target's search, packed: route entries, where each target's route ends (empty
+        where none was found or its work ran out) and five counters a target: work,
+        candidates, evaluations, kept routes and whether the work ran out.
+
+        Each example is its input values and then its label, one value ending at each of
+        ``value_ends``; target t's examples end at example ``target_ends[t]``. ``room`` is the
+        route entries first offered (16 a target unless given).
+        """
+        if any(type(n) is not int or n < 1 for n in (max_size, max_work, value_room)):
+            raise ValueError("budgets must be positive integers")
+        counters = array("q", bytes(40 * len(target_ends)))
+        routes, route_ends = _searched(lambda routes, ends: self.experts.kernel.enumerate_routes(
+            *self.experts.paths, *self.experts.tables, self._scope, self._target, values, value_ends, target_ends,
+            max_size, max_work, value_room, routes, ends, counters), len(target_ends), room)
+        return routes, route_ends, counters
+
+    def plan(self, route: Sequence[int]) -> Plan:
+        return self.experts.plan(route, self.contract.inputs)
+
+
+def _ground_rules(modules: Sequence[Module], universe: tuple[TypeId, ...]) -> list[tuple[int, TypeId, int, Contract, Binding]]:
+    """Every ground rule `propose` may try, grouped by output type and phase in its order."""
+    rules = []
+    for goal in universe:
+        for index, module in enumerate(modules):
+            pattern = module.manifest.contract
+            binding = pattern.producing(goal)
+            if not pattern.inputs and not pattern.slots and binding is not None and \
+                    frozenset(name for name, _ in binding) == pattern.variables:
+                rules.append((index, goal, _CONSTANT, pattern.instance(binding), binding))
+        for phase in (_APPLIED, _DECOMPOSED):
+            for index, module in enumerate(modules):
+                pattern = module.manifest.contract
+                if (phase == _APPLIED and (not pattern.inputs or pattern.slots)) or \
+                        (phase == _DECOMPOSED and module.manifest.witness is None):
+                    continue
+                matched = pattern.producing(goal)
+                if matched is None or any(value not in universe for _, value in matched):
+                    continue
+                free = tuple(sorted(pattern.variables - dict(matched).keys()))
+                for values in product(universe, repeat=len(free)):
+                    binding = tuple(sorted((*matched, *zip(free, values, strict=True))))
+                    rules.append((index, goal, phase, pattern.instance(binding), binding))
+    return rules
+
+
+class NativeWitnessLibrary:
+    """`propose`'s search, without hints or queries, in Elisa, set up once for many targets.
+
+    ``libraries[i]`` steps module ``i`` through its ``nca_step_v2`` or ``nca_step_v1``; its
+    ``nca_witness_v1`` or ``nca_witness_next_v1`` decomposes goals. Each search has its own memo
+    and expansions and no execution budget beyond one step a rule. With ``fallback_size``, a goal
+    no rule solves, without the expansions running out, falls back on `NativeEnumeration`'s
+    search up to that size, spending at most ``fallback_work``, as `propose` does with a
+    `fit` fallback that gives up when its work runs out.
+    """
+
+    def __init__(self, modules: Sequence[Module], libraries: Sequence[Path], contract: Contract, *,
+                 types: Sequence[TypeId], fallback_size: int = 0, fallback_work: int = 1,
+                 value_room: int = 1 << 16) -> None:
+        if contract.slots:
+            raise ValueError("a contract without slots is required")
+        if any(type(n) is not int or n < 0 for n in (fallback_size, fallback_work, value_room)) or \
+                (fallback_size and (fallback_work < 1 or value_room < 1)):
+            raise ValueError("fallback limits must be non-negative integers, positive when used")
+        self.experts = _Experts(modules, libraries, types, [1] * len(modules))
+        self.contract = contract
+        universe = self.experts.universe
+        extra: dict[TypeId, int] = {}
+        def type_id(typ: TypeId) -> int:
+            return universe.index(typ) if typ in universe else extra.setdefault(typ, len(universe) + len(extra))
+        columns: list[int] = []
+        record_ends: list[int] = []
+        for index, goal, phase, instance, binding in _ground_rules(modules, universe):
+            if any(value not in universe for _, value in binding):
+                raise ValueError(f"rule of {modules[index].manifest.ref} binds a type outside the universe")
+            columns += [index, type_id(goal), phase, len(binding), *(universe.index(value) for _, value in binding),
+                        *map(type_id, instance.inputs)]
+            record_ends.append(len(columns))
+        self._fixed = (*self.experts.paths, array("q", columns), array("q", record_ends), *self.experts.tables,
+                       fallback_size, fallback_work, value_room, array("q", map(self.experts.index, contract.inputs)),
+                       self.experts.index(contract.output))
+
+    def search(self, values: bytes, value_ends: array, target_ends: array, *, depth: int,
+               expansions: int, room: int | None = None) -> tuple[array, array]:
+        """Every target's route, packed: entries and where each target's ends (empty: none found).
+
+        Each example is its input values and then its answer, one value ending at each of
+        ``value_ends``; target t's examples end at example ``target_ends[t]``. ``room`` is the
+        route entries first offered (16 a target unless given).
+        """
+        return _searched(lambda routes, ends: self.experts.kernel.search_witnesses(
+            *self._fixed, values, value_ends, target_ends, depth, expansions, routes, ends), len(target_ends), room)
+
+    def plan(self, route: Sequence[int]) -> Plan:
+        return self.experts.plan(route, self.contract.inputs)
+
+
+def propose_native(modules: Sequence[Module], libraries: Sequence[Path], target: Specification, *,
+                   types: Sequence[TypeId], depth: int, expansions: int,
+                   encode: Callable[[TypeId, Any], bytes], fallback_size: int = 0, fallback_work: int = 1) -> Plan | None:
+    """`propose` in one native call; ``encode`` gives a value's bytes as the libraries read them."""
+    return propose_many_native(modules, libraries, [target], types=types, depth=depth, expansions=expansions,
+                               encode=encode, fallback_size=fallback_size, fallback_work=fallback_work)[0]
+
+
+def propose_many_native(modules: Sequence[Module], libraries: Sequence[Path], targets: Sequence[Specification], *,
+                        types: Sequence[TypeId], depth: int, expansions: int,
+                        encode: Callable[[TypeId, Any], bytes], fallback_size: int = 0,
+                        fallback_work: int = 1) -> list[Plan | None]:
+    """`propose` for targets sharing one contract, in one native call (see `NativeWitnessLibrary`)."""
+    if not targets or any(target.contract != targets[0].contract or target.required or not target.examples
+                          for target in targets):
+        raise ValueError("targets need one contract, examples and no required inputs")
+    library = NativeWitnessLibrary(modules, libraries, targets[0].contract, types=types,
+                                   fallback_size=fallback_size, fallback_work=fallback_work)
+    ports = (*library.contract.inputs, library.contract.output)
+    values, value_ends = _packed([encode(typ, value) for target in targets for example in target.examples
+                                  for typ, value in zip(ports, (*example.inputs, example.output), strict=True)])
+    routes, route_ends = library.search(values, value_ends, array("q", accumulate(len(t.examples) for t in targets)),
+                                        depth=depth, expansions=expansions)
+    starts: Iterator[int] = iter((0, *route_ends[:-1]))
+    return [library.plan(routes[start:end]) if end > start else None
+            for start, end in zip(starts, route_ends, strict=True)]

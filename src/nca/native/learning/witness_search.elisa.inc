@@ -6,13 +6,16 @@ inputs keep their parent's scope. For a goal the search tries, in order, an
 input already holding every answer, a rule without inputs, one rule applied to inputs, and then
 each rule's example decompositions: an expert's `nca_witness_v1` gives one, `nca_witness_next_v1`
 gives them one per call. Each decomposition's goals are solved with one less fuel, and the
-application is kept where the expert's `nca_step_v2` reproduces every answer from them.
+application is kept where the expert's `nca_step_v2` reproduces every answer from them. A goal
+whose rules give no route, without the expansions running out, is handed to the bottom-up
+enumeration (enumeration.elisa.inc) where the caller gives it one.
 Successes are remembered by goal and fuel, a goal already being solved is not entered again,
 and every goal, rule, argument choice and decomposition spends one expansion; running out
 abandons the goal, as Python's `spend` does. Values are opaque bytes the caller encoded.
 
-A route is written in preorder: `-1 - p` for its goal's scope input p, and a rule's index followed by the
-routes of its inputs.
+A route is written in preorder: `-1 - p` for its goal's scope input p, or an expert's index,
+the universe index of each of its variables in sorted name order, then the routes of its
+inputs; the enumeration writes its routes the same way.
 """
 extend Native:
     private:
@@ -21,10 +24,13 @@ extend Native:
         const AppliedPhase: i64 = 1
         const DecomposedPhase: i64 = 2
 
+        # A ground rule: its expert, output type and phase, the route entries naming it (the
+        # expert and its binding) and its input types.
         struct SearchRule:
             expert: i64
             output: i64
             phase: i64
+            head: darray[i64]
             inputs: darray[i64]
 
         # An expert's step and whether it takes ordered ports (version 2) or one message (version
@@ -35,9 +41,15 @@ extend Native:
             witness: Loaded?
             resumable: bool
 
+        # The experts and rules, and the enumeration a goal without a rule's route falls back on:
+        # experts, patterns and universe with no examples, the largest size and the work it may
+        # spend on each goal, none where `fallback_size` is 0.
         struct SearchContext:
             experts: darray[SearchExpert]
             rules: darray[SearchRule]
+            fallback: EnumerationSpace
+            fallback_size: i64
+            fallback_work: i64
 
         # A goal: its scope's input types, each example's values for them in scope order, its
         # output type and every example's answer.
@@ -108,12 +120,22 @@ extend Native:
         def searched(context: SearchContext&, entering: Solved, goal: Goal, fuel: i64) -> Solved can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             if given_input(goal) is given:
                 return Solved{state: entering.state, route: [-1 - given], stopped: false}
-            applied: Solved =
-                constant: Solved = phase(context, entering, goal, fuel, ConstantPhase)
-                return constant if constant.route.count > 0 or constant.stopped
-                phase(context, constant, goal, fuel, AppliedPhase)
-            return applied if applied.route.count > 0 or applied.stopped
-            phase(context, applied, goal, fuel, DecomposedPhase)
+            decomposed: Solved =
+                applied: Solved =
+                    constant: Solved = phase(context, entering, goal, fuel, ConstantPhase)
+                    return constant if constant.route.count > 0 or constant.stopped
+                    phase(context, constant, goal, fuel, AppliedPhase)
+                return applied if applied.route.count > 0 or applied.stopped
+                phase(context, applied, goal, fuel, DecomposedPhase)
+            return decomposed if decomposed.route.count > 0 or decomposed.stopped or context.fallback_size == 0
+            Solved{state: decomposed.state, route: fallen_back(context, goal), stopped: false}
+
+        # The enumeration's route for the goal, empty where it finds none or its work runs out.
+        def fallen_back(context: SearchContext&, goal: Goal&) -> darray[i64] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            searched: EnumerationState =
+                space: EnumerationSpace = EnumerationSpace{experts: [expert for expert in context.fallback.experts], patterns: [pattern for pattern in context.fallback.patterns], arities: [arity for arity in context.fallback.arities], universe: [kind for kind in context.fallback.universe], scope: [kind for kind in goal.scope], target: goal.output, inputs: [[value for value in example] for example in goal.inputs], labels: [answer for answer in goal.answers], value_room: context.fallback.value_room}
+                enumerated(space, EnumerationState{kept: [], classes: [[] for _ in space.universe], layers: [[[] for _ in space.universe] for _ in 0..<(context.fallback_size + 1)], work: 0, limit: context.fallback_work, candidates: 0, evaluations: 0, exhausted: false, found: []}, context.fallback_size)
+            [] if searched.exhausted else searched.found
 
         # Every rule of `kind` producing the goal's type, in order, until one gives a route or the
         # expansions run out.
@@ -126,7 +148,7 @@ extend Native:
                 break if solved.route.count > 0 or solved.stopped
 
         def tried(context: SearchContext&, solved: Solved, index: i64, rule: SearchRule&, goal: Goal&, fuel: i64) -> Solved can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-            return Solved{state: solved.state, route: ([index] if reproduces(context, rule, unargued(goal), goal) else []), stopped: false} if rule.phase == ConstantPhase
+            return Solved{state: solved.state, route: ([entry for entry in rule.head] if reproduces(context, rule, unargued(goal), goal) else []), stopped: false} if rule.phase == ConstantPhase
             return applications(context, solved, index, rule, goal) if rule.phase == AppliedPhase
             split(context, spent(solved), index, rule, goal, fuel)
 
@@ -152,10 +174,10 @@ extend Native:
             [candidates[input][((choice / (stride * options.count.i64() for options in candidates[input + 1:candidates.count] with stride: i64 = 1)) % candidates[input].count.i64()).usize()] for input in 0..<candidates.count]
 
         def applied(context: SearchContext&, rule: SearchRule&, index: i64, positions: darray[i64], goal: Goal&) -> darray[i64] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-            applied_route(index, positions) if reproduces(context, rule, inputs_at(goal, positions), goal) else []
+            applied_route(rule.head, positions) if reproduces(context, rule, inputs_at(goal, positions), goal) else []
 
-        def applied_route(index: i64, positions: darray[i64]&) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
-            [(index if entry == 0 else -1 - positions[entry - 1]) for entry in 0..<(positions.count + 1)]
+        def applied_route(head: darray[i64]&, positions: darray[i64]&) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
+            [(head[entry] if entry < head.count else -1 - positions[entry - head.count]) for entry in 0..<(head.count + positions.count)]
 
         def inputs_at(goal: Goal&, positions: darray[i64]&) -> darray[darray[darray[u8]]] can[Memory.Allocate, Abort.Panic]:
             [[goal.inputs[example][position.usize()] for position in positions] for example in 0..<goal.inputs.count]
@@ -175,7 +197,7 @@ extend Native:
                 break if solved.route.count > 0
 
         def children_solved(context: SearchContext&, entering: Solved, index: i64, rule: SearchRule&, goal: Goal&, answers: darray[darray[darray[u8]]]&, fuel: i64) -> Solved can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-            for input in 0..<rule.inputs.count |solved: mutable Solved = Solved{state: entering.state, route: [], stopped: false}, routes: mutable darray[i64] = [index], complete: mutable bool = true| -> Solved{state: solved.state, route: (routes if complete and reproduces(context, rule, by_example(answers, goal), goal) else []), stopped: false}:
+            for input in 0..<rule.inputs.count |solved: mutable Solved = Solved{state: entering.state, route: [], stopped: false}, routes: mutable darray[i64] = [entry for entry in rule.head], complete: mutable bool = true| -> Solved{state: solved.state, route: (routes if complete and reproduces(context, rule, by_example(answers, goal), goal) else []), stopped: false}:
                 solved <- solve(context, solved, Goal{scope: goal.scope, inputs: goal.inputs, output: rule.inputs[input], answers: answers[input]}, fuel - 1)
                 complete <- solved.route.count > 0
                 break if not complete
@@ -251,15 +273,19 @@ extend Native:
         # another to `routes`, route t ending at `route_ends[t]` and empty where none was found.
         # Returns the entries written, or -2 minus the entries needed where `routes` is too small.
         # Experts are zero-ended library paths, one ending at each of `path_ends`; rule r's
-        # columns, up to `rule_ends[r]`, are its expert, output type, phase and input types. Each
+        # columns, up to `rule_ends[r]`, are its expert, output type, phase, variable count, the
+        # universe index of each variable, then its input types. Types are universe indices. Each
         # example's values, one ending at each of `value_ends`, are its scope values and then its
-        # answer; search t's examples end at example `target_ends[t]`.
-        def search_witnesses(paths: view[u8], path_ends: view[i64], rule_columns: view[i64], rule_ends: view[i64], scope: view[i64], goal: i64, values: view[u8], value_ends: view[i64], target_ends: view[i64], depth: i64, expansions: i64, routes: mutable view[i64], route_ends: mutable view[i64]) -> i64 error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-            raise EpisodeError.InvalidContract if depth < 1 or expansions < 1 or scope.len == 0 or value_ends.len % (scope.len + 1) != 0 or route_ends.len != target_ends.len
+        # answer; search t's examples end at example `target_ends[t]`. A goal without a rule's
+        # route falls back on the enumeration over `patterns` (as `enumerate_routes` reads them)
+        # up to `fallback_size`, spending at most `fallback_work` and failing an answer longer than
+        # `value_room` bytes; a `fallback_size` of 0 has none.
+        def search_witnesses(paths: view[u8], path_ends: view[i64], rule_columns: view[i64], rule_ends: view[i64], patterns: EnumerationTables, fallback_size: i64, fallback_work: i64, value_room: i64, scope: view[i64], goal: i64, values: view[u8], value_ends: view[i64], target_ends: view[i64], depth: i64, expansions: i64, routes: mutable view[i64], route_ends: mutable view[i64]) -> i64 error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            raise EpisodeError.InvalidContract if depth < 1 or expansions < 1 or scope.len == 0 or value_ends.len % (scope.len + 1) != 0 or route_ends.len != target_ends.len or fallback_size < 0 or (fallback_size > 0 and (fallback_work < 1 or value_room < 1))
             raise EpisodeError.InvalidContract if not all index in 0..<target_ends.len where target_ends[index] > (target_ends[index - 1] if index > 0 else 0) and target_ends[index].usize() * (scope.len + 1) <= value_ends.len
             try check_packed(values, value_ends)
             found: darray[darray[i64]] =
-                library: SearchContext = try search_library(paths, path_ends, rule_columns, rule_ends) can Global{Read,Write}
+                library: SearchContext = try search_library(paths, path_ends, rule_columns, rule_ends, patterns, fallback_size, fallback_work, value_room) can Global{Read,Write}
                 [searched_target(library, scope, values, value_ends, (target_ends[target - 1] if target > 0 else 0).usize(), target_ends[target].usize(), goal, depth, expansions) for target in 0..<target_ends.len]
             raise EpisodeError.ReleaseFailed if not (settled() can Global{Read,Write})
             # Entries past the room are counted, not written, so a short `routes` learns its need.
@@ -275,10 +301,11 @@ extend Native:
             [byte for byte in values[(ends[index - 1] if index > 0 else 0).usize():ends[index].usize()]]
 
         # The experts and rules every search shares.
-        def search_library(paths: view[u8], path_ends: view[i64], rule_columns: view[i64], rule_ends: view[i64]) -> SearchContext error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+        def search_library(paths: view[u8], path_ends: view[i64], rule_columns: view[i64], rule_ends: view[i64], patterns: EnumerationTables, fallback_size: i64, fallback_work: i64, value_room: i64) -> SearchContext error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             experts: darray[SearchExpert] = [(try search_expert(paths, path_ends, index) can Global{Read,Write}) for index in 0..<path_ends.len]
             rules: darray[SearchRule] = [try search_rule(rule_columns, rule_ends, index, experts) for index in 0..<rule_ends.len]
-            SearchContext{experts: experts, rules: rules}
+            fallback: EnumerationSpace = try enumeration_library([expert for expert in experts], patterns, value_room)
+            SearchContext{experts: experts, rules: rules, fallback: fallback, fallback_size: fallback_size, fallback_work: fallback_work}
 
         # One search's route over examples `first` up to `last`, empty where none was found; its
         # memo and expansions are its own.
@@ -311,8 +338,8 @@ extend Native:
         def search_rule(columns: view[i64], ends: view[i64], index: usize, experts: darray[SearchExpert]&) -> SearchRule error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
             record: view[i64] =
                 first: i64 = ends[index - 1] if index > 0 else 0
-                raise EpisodeError.InvalidContract if ends[index] < first + 3 or ends[index].usize() > columns.len
+                raise EpisodeError.InvalidContract if ends[index] < first + 4 or ends[index].usize() > columns.len
                 columns[first.usize():ends[index].usize()]
-            raise EpisodeError.InvalidContract if record[0] < 0 or record[0].usize() >= experts.count or record[2] < ConstantPhase or record[2] > DecomposedPhase
+            raise EpisodeError.InvalidContract if record[0] < 0 or record[0].usize() >= experts.count or record[2] < ConstantPhase or record[2] > DecomposedPhase or record[3] < 0 or 4 + record[3].usize() > record.len
             raise EpisodeError.Unavailable if record[2] == DecomposedPhase and experts[record[0]].witness == null
-            SearchRule{expert: record[0], output: record[1], phase: record[2], inputs: [kind for kind in record[3:record.len]]}
+            SearchRule{expert: record[0], output: record[1], phase: record[2], head: [(record[0] if entry == 0 else record[3 + entry]) for entry in 0..<(record[3].usize() + 1)], inputs: [kind for kind in record[(4 + record[3].usize()):record.len]]}
