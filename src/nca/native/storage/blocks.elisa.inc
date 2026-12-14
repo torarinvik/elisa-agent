@@ -5,11 +5,46 @@ Zero offset means that the records follow the triple. A nonzero offset
 always names immutable records before this manifest, never another triple.
 """
 
+struct PageLookup:
+    channel: u64
+    address: u64
+
+struct LookupChain:
+    point: PageLookup
+    earlier: usize
+
+struct LookupIndex:
+    heads: dict[u64, usize]
+    links: darray[LookupChain]
+
+module LookupKeys:
+    private:
+        def hash(channel: u64, address: u64) -> u64:
+            ctx_hash_u64(channel) ^ address
+
+    public:
+        def indexed(points: darray[PageLookup]&) -> LookupIndex can[Memory.Allocate, Abort.Panic, Global.Read, Global.Write]:
+            for point in points |heads: mutable dict[u64, usize] = {}, links: mutable darray[LookupChain] = []| -> LookupIndex{heads: heads, links: links}:
+                key: u64 = hash(point.channel, point.address)
+                links.push(LookupChain{point: point, earlier: get heads[key] else 0})
+                heads <- heads.put(key, links.count) can Global{Read,Write}
+
+        def contains(requested: LookupIndex&, item: PageExtent) -> bool can[Abort.Panic]:
+            return false if requested.links.count == 0
+            if requested.links.count == 1:
+                only: PageLookup = requested.links[0].point
+                return only.channel == item.channel and only.address == item.address
+            while cursor > 0 |cursor: mutable usize = get requested.heads[hash(item.channel, item.address)] else 0| -> false:
+                link: LookupChain = requested.links[cursor - 1]
+                return true if link.point.channel == item.channel and link.point.address == item.address
+                cursor <- link.earlier
+
 struct IndexBlock:
     offset: u64
     checksum: u64
 
 struct DirectoryIndex:
+    total: usize
     entries: darray[PageExtent]
     blocks: darray[IndexBlock]
 
@@ -23,11 +58,11 @@ module DirectoryBlocks:
         const Blocked: u64 = 0x024547415041434e
         const Capacity: usize = 100
 
-        def read(stream: mutable void&, root: StoreRoot, format: u64, budget: usize) -> DirectoryIndex error[RootError] can[Blocking.IO, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+        def read(stream: mutable void&, root: StoreRoot, format: u64, budget: usize, full: bool, requested: LookupIndex&) -> DirectoryIndex error[RootError] can[Blocking.IO, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             requires root.length >= 16 and budget >= 16
             raise RootError.Unsupported if format != Flat and format != Blocked
             raise RootError.Corrupt if format == Flat and (root.length - 16) % 40 != 0
-            while cursor < root.length |cursor: mutable u64 = 16, entries: mutable darray[PageExtent] = [], blocks: mutable darray[IndexBlock] = [], stream| -> DirectoryIndex{entries: entries, blocks: blocks}:
+            while cursor < root.length |cursor: mutable u64 = 16, total: mutable usize = 0, previous: mutable PageExtent? = null, entries: mutable darray[PageExtent] = [], blocks: mutable darray[IndexBlock] = [], stream| -> DirectoryIndex{total: total, entries: entries, blocks: blocks}:
                 count, offset, expected =
                     if format == Blocked:
                         raise RootError.Corrupt if root.length - cursor < 24
@@ -39,7 +74,8 @@ module DirectoryBlocks:
                         (remaining if remaining < Capacity.u64() else Capacity.u64(), 0.u64(), 0.u64())
                 cursor += 24 if format == Blocked
                 raise RootError.Corrupt if count == 0 or count > Capacity.u64()
-                raise RootError.Exhausted if entries.count + count.usize() > (budget - 16) / 40
+                raise RootError.Exhausted if total + count.usize() > (budget - 16) / 40
+                total += count.usize()
                 limit: u64 = root.offset if offset == 0 else offset
                 buffer: u8[4000] =
                     block, data =
@@ -53,14 +89,16 @@ module DirectoryBlocks:
                         raise RootError.Corrupt if count < Capacity.u64() and cursor != root.length
                         buffer: mutable u8[4000] = []
                         try filled(stream, location, buffer[0:size.usize()])
-                        (IndexBlock{offset: location, checksum: StoreRoots::checksum(buffer[0:size.usize()])}, buffer)
+                        (IndexBlock{offset: location, checksum: StoreRoots::checksum(buffer[0:size.usize()]) if full or format == Blocked else 0}, buffer)
                     raise RootError.Corrupt if format == Blocked and block.checksum != expected
-                    blocks.push(block)
+                    blocks.push(block) if full
                     data
-                for index in 0..<count.usize() |entries|:
+                for index in 0..<count.usize() |entries, previous|:
                     item: PageExtent = try extent(buffer[40 * index:40 * index + 40], limit)
-                    raise RootError.Corrupt if entries.count > 0 and not before(entries[entries.count - 1], item.channel, item.address)
-                    entries.push(item)
+                    if previous is prior:
+                        raise RootError.Corrupt if not before(prior, item.channel, item.address)
+                    previous <- item
+                    entries.push(item) if full or LookupKeys::contains(requested, item)
 
         def before(item: PageExtent, channel: u64, address: u64) -> bool:
             item.channel < channel or (item.channel == channel and item.address < address)

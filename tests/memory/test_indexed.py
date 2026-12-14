@@ -144,3 +144,32 @@ def test_invalid_directory_reference(store: IndexedStore, tmp_path: Path, count:
     (tmp_path / "store").write_bytes(descriptor(0, 8192, manifest).ljust(8192, b"\0") + manifest)
     with pytest.raises(ValueError, match="damaged"):
         store.inspect()
+
+
+def test_sparse_reads_keep_full_count_and_resolve_collisions(store: IndexedStore) -> None:
+    # hash(0, 0) == hash(1, splitmix64_finalizer(1)).
+    collision = 0x5692161D100B05E5
+    snapshot = store.create(7, 1, [
+        dict(channel=0, address=0, bytes=b"a"),
+        dict(channel=1, address=collision, bytes=b"b"),
+        dict(channel=2, address=0, bytes=b"c"),
+    ])
+    pairs = array("Q", [1, collision, 0, 0, 1, collision, 3, 0])
+    ends = array("q", [0]) * 4
+    data = bytearray(3)
+    assert store.read_encoded_into(pairs, ends, data) == snapshot
+    assert ends.tolist() == [1, 2, 3, -1]
+    assert data == b"bab"
+    assert store.read_into([], array("q"), bytearray()) == snapshot
+    assert store.inspect() == snapshot
+
+
+def test_filtered_scan_checks_order_across_unrequested_blocks(store: IndexedStore, tmp_path: Path) -> None:
+    records = b"".join(struct.pack("<5Q", 0, min(i, 99), 8192, 0, 0) for i in range(101))
+    manifest = b"NCAPAGE\x01" + bytes(8) + records
+    path = tmp_path / "store"
+    path.write_bytes(descriptor(0, 8192, manifest).ljust(8192, b"\0") + manifest)
+    ends = array("q", [42])
+    with pytest.raises(ValueError, match="damaged"):
+        IndexedStore(path).read_into([dict(channel=0, address=1)], ends, bytearray())
+    assert ends.tolist() == [42]

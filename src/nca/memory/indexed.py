@@ -48,7 +48,9 @@ class IndexedStore:
 
     Each operation opens the file independently. Keep the path stable and
     borrowed buffers unchanged until the call returns. The directory budget
-    limits serialized metadata. The caller separately budgets payload buffers.
+    limits both stored and expanded metadata. Inspection and point reads
+    scan every record but only retain matching entries. Callers separately
+    budget requests, output buffers and staging space for payloads.
     """
 
     def __init__(self, path: str | Path, *, directory_bytes: int = 64 << 20) -> None:

@@ -2985,7 +2985,12 @@ must support version 2 before writers enable sharing.
 
 The runner limits both stored and expanded directories to 64 MiB and individual page
 reads to 1 GiB. These limits exclude transient allocations and runtime
-overhead. Opening and merging still process the entire resident directory.
+overhead. Native point reads and inspection validate every record in
+order, including unrequested blocks. Inspection retains no entries. Point
+reads retain only exact matches and stage requested payloads until all
+checks succeed. Their index workspace scales with request count, while
+scan time still scales with directory size. Receipts count all live pages.
+The runner's reusable snapshot and writer still load the entire directory.
 The file grows monotonically and old blocks are retained.
 This is a storage path for routed batches. The Python store, working
 memory and page journal still use SQLite.

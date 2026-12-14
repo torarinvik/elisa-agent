@@ -1,3 +1,4 @@
+include "std:collections.elisa"
 include "./publication.elisa.inc"
 
 struct PageExtent:
@@ -16,24 +17,49 @@ struct PageDirectory:
     entries: darray[PageExtent]
     blocks: darray[IndexBlock]
 
+struct DirectoryScan:
+    directory: PageDirectory
+    total: usize
+
 struct PageChange:
     channel: u64
     address: u64
     bytes: view[u8]
     expire_before: bool = false
 
-struct PageLookup:
-    channel: u64
-    address: u64
+struct PageReceipt:
+    store: u64
+    generation: u64
+    transaction: u64
+    clock: u64
+    entries: usize
+
+module PageReceipts:
+    public:
+        def counted(directory: PageDirectory&, total_entries: usize) -> PageReceipt:
+            PageReceipt{store: directory.root.store, generation: directory.root.generation, transaction: directory.root.transaction, clock: directory.clock, entries: total_entries}
+
+        def of(directory: PageDirectory&) -> PageReceipt:
+            counted(directory, directory.entries.count)
 
 module IndexedPages:
-    public:
-        # Read and validate metadata once per snapshot. No page bodies are fetched.
-        def opened(path: cstr, budget: usize) -> PageDirectory error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+    private:
+        def scanned(path: cstr, budget: usize, full: bool) -> DirectoryScan error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             stream: mutable heap void& = get fopen(path.cast[u8&], "rb") else raise RootError.Storage
             defer block:
                 _ = fclose(stream)
-            try read_directory(stream, budget)
+            empty: LookupIndex = LookupIndex{heads: {}, links: []}
+            try read_directory(stream, budget, full, &empty)
+
+    public:
+        # Read and validate metadata once per snapshot. No page bodies are fetched.
+        def opened(path: cstr, budget: usize) -> PageDirectory error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+            scan: DirectoryScan = try scanned(path, budget, true)
+            scan.directory
+
+        def inspect(path: cstr, budget: usize) -> PageReceipt error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+            scan: DirectoryScan = try scanned(path, budget, false)
+            PageReceipts::counted(&scan.directory, scan.total)
 
         # Greatest address no higher than the requested bound in a single channel.
         def latest(directory: PageDirectory&, channel: u64, bound: u64) -> PageExtent? can[Abort.Panic]:
@@ -59,12 +85,14 @@ module IndexedPages:
             try fill(stream, item, bytes[0:bytes.count])
             bytes
 
-        def read_into(path: cstr, points: darray[PageLookup]&, ends: mutable view[i64], output: mutable view[u8], budget: usize) -> PageDirectory error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+        def read_into(path: cstr, points: darray[PageLookup]&, ends: mutable view[i64], output: mutable view[u8], budget: usize) -> PageReceipt error[RootError] can[Global.Read, Global.Write, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             raise RootError.Exhausted if points.count > ends.len
             stream: mutable heap void& = get fopen(path.cast[u8&], "rb") else raise RootError.Storage
             defer block:
                 _ = fclose(stream)
-            directory: PageDirectory = try read_directory(stream, budget)
+            requested: LookupIndex = LookupKeys::indexed(points) can Global{Read,Write}
+            scan: DirectoryScan = try read_directory(stream, budget, false, &requested)
+            directory: PageDirectory = scan.directory
             positions, total =
                 for point in points |positions: mutable darray[i64] = [], total: mutable usize = 0| -> (positions, total):
                     if IndexedPages::latest(&directory, point.channel, point.address) is item and item.address == point.address:
@@ -82,10 +110,10 @@ module IndexedPages:
                 ends[index] <- position
             for index, byte in payload.enumerate() |output|:
                 output[index] <- byte
-            directory
+            PageReceipts::counted(&directory, scan.total)
 
     private:
-        def read_directory(stream: mutable void&, budget: usize) -> PageDirectory error[RootError] can[Blocking.IO, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+        def read_directory(stream: mutable void&, budget: usize, full: bool, requested: LookupIndex&) -> DirectoryScan error[RootError] can[Blocking.IO, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             raise RootError.Storage if not PosixFile::lock_shared(stream)
             root: StoreRoot = try StoreRecovery::read_root(stream)
             raise RootError.Storage if fseek(stream, 0, FILEIO_SEEK_END) != 0
@@ -95,8 +123,8 @@ module IndexedPages:
             raise RootError.Exhausted if root.length > budget.u64()
             header: mutable u8[16] = []
             raise RootError.Storage if fseek(stream, root.offset.isize(), FILEIO_SEEK_SET) != 0 or fread((&header[0]).cast[mutable void&], 1, 16, stream) != 16
-            index: DirectoryIndex = try DirectoryBlocks::read(stream, root, StoreRoots::read_word(header[0:16], 0), budget)
-            PageDirectory{root: root, end_offset: end_offset.u64(), clock: StoreRoots::read_word(header[0:16], 8), entries: index.entries, blocks: index.blocks}
+            index: DirectoryIndex = try DirectoryBlocks::read(stream, root, StoreRoots::read_word(header[0:16], 0), budget, full, requested)
+            DirectoryScan{directory: PageDirectory{root: root, end_offset: end_offset.u64(), clock: StoreRoots::read_word(header[0:16], 8), entries: index.entries, blocks: index.blocks}, total: index.total}
 
         # Only fill private staging storage. A short read or bad checksum
         # must leave the caller's output untouched.
