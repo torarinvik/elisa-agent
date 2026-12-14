@@ -85,6 +85,15 @@ def _episodes() -> Any:
 Case = tuple[tuple[Hashable, ...], Hashable, bool]
 
 
+class SelfCodes(dict):
+    """Codes for readings that are already non-negative integers: each reading is its own code."""
+
+    def setdefault(self, reading: Hashable, default: int | None = None) -> int:
+        if type(reading) is not int or reading < 0:
+            raise ValueError(f"a coded learner reads non-negative integers, not {reading!r}")
+        return reading
+
+
 class Inquiry:
     """Judged actions over a view that grows by the probes the judgements call for."""
 
@@ -92,11 +101,14 @@ class Inquiry:
                  keep: float = 0.0, price: float = 1.0, limit: int | None = None,
                  shortlist: int | None = None, turns: Sequence[Sequence[int]] = (), sheds: bool = False,
                  alike: bool = False, steady: bool = False, pairs: bool = False,
-                 coarsest: bool = False, odds: bool = False) -> None:
+                 coarsest: bool = False, odds: bool = False, coded: bool = False) -> None:
         """``read`` gives a probe's value in a situation; the view holds at most ``limit`` probes.
 
         With ``pairs``, where no probe alone lowers the cost two are taken up together if they do: what is bad
         only where two readings meet shows in neither alone. It costs a pass over the judgements for each probe.
+
+        With ``coded``, every reading is a non-negative integer, used as its own code: rows of readings may then be
+        judged as arrays (``judge_rows``) with nothing to translate.
         """
         if len(set(probes)) != len(probes):
             raise ValueError("the probes are distinct")
@@ -121,7 +133,7 @@ class Inquiry:
         self._relevance = ReplayedRelevance(0, largest=largest, keep=keep, odds=odds)
         self._codes: list[list[int]] = []
         self._good: list[bool] = []
-        self._names: dict[Hashable, int] = {}
+        self._names: dict[Hashable, int] = SelfCodes() if coded else {}
 
     def __getstate__(self) -> dict[str, Any]:
         """What is saved: the judgements and the view, from which the learner over the view is made again."""
@@ -193,7 +205,10 @@ class Inquiry:
 
     def judge(self, situation: Any, action: Hashable, good: bool) -> None:
         """Record that ``action`` in ``situation`` is good or bad, and take up probes the judgements now call for."""
-        readings = self._recorded(situation, action, good)
+        self._learned(self._recorded(situation, action, good), action, good)
+
+    def _learned(self, readings: tuple[Hashable, ...], action: Hashable, good: bool) -> None:
+        """What ``judge`` does once the judgement of ``readings`` is kept."""
         turned = len(self.turns) > 1 and self._align()
         turned = (self.alike and len(self.turns) > 1 and self._liken()) or turned
         told = bool(self.same or self.pivot) and self._pivot()
@@ -217,6 +232,10 @@ class Inquiry:
         start = len(self.cases)
         for situation, action, good in judged:
             self._recorded(situation, action, good)
+        self._replayed(start)
+
+    def _replayed(self, start: int) -> None:
+        """Grows the view after each judgement past the first ``start`` natively, then learns over it."""
         held = list(self.view)
         if self.largest >= 1:
             codes, actions, good = self._plain()[:3]
@@ -233,10 +252,33 @@ class Inquiry:
             for (readings, action, good), codes in zip(self.cases[start:], self._codes[start:], strict=True):
                 self._relevance.judge(self._first(readings, codes, action), self.frame(action)[0], good)
 
+    def judge_rows(self, rows: np.ndarray, actions: Sequence[Hashable], good: Sequence[bool]) -> None:
+        """``judge_many`` for a coded learner given each situation as its row of readings, one per probe."""
+        if not isinstance(self._names, SelfCodes):
+            raise ValueError("only a coded learner is given rows of readings")
+        rows = np.asarray(rows)
+        if rows.ndim != 2 or rows.shape != (len(actions), len(self.probes)) or len(good) != len(actions):
+            raise ValueError(f"each situation is a row of {len(self.probes)} readings, one per judged action")
+        if rows.dtype.kind not in "iu" or (rows.size and int(rows.min()) < 0):
+            raise ValueError("a coded learner reads non-negative integers")
+        start, listed = len(self.cases), rows.tolist()
+        if not self._plainly_grown() or self.__dict__.get("_met"):
+            for readings, action, verdict in zip(map(tuple, listed), actions, map(bool, good), strict=True):
+                self._learned(self._kept(readings, action, verdict), action, verdict)
+            return
+        self.studied += len(self.probes) * len(listed)
+        self.cases.extend(zip(map(tuple, listed), actions, map(bool, good), strict=True))
+        self._codes.extend(listed)
+        self._good.extend(map(bool, good))
+        self._replayed(start)
+
     def _recorded(self, situation: Any, action: Hashable, good: bool) -> tuple[Hashable, ...]:
         """Reads every probe in ``situation`` and keeps the judgement; returns the readings."""
+        return self._kept(tuple(self.read(situation, probe) for probe in self.probes), action, good)
+
+    def _kept(self, readings: tuple[Hashable, ...], action: Hashable, good: bool) -> tuple[Hashable, ...]:
+        """Keeps the judgement of ``readings``, one per probe; returns them."""
         self.studied += len(self.probes)
-        readings = tuple(self.read(situation, probe) for probe in self.probes)
         self.cases.append((readings, action, good))
         for (judged, together), met in self.__dict__.get("_met", {}).items():
             if good and judged == action:

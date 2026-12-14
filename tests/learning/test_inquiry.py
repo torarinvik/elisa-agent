@@ -350,3 +350,34 @@ def test_judging_many_at_once_learns_as_judging_each(seed: int) -> None:
     assert many.view == one.view and many.cases == one.cases and many.studied == one.studied
     queries = [(tuple(drawn.randrange(3) for _ in range(probes)), action) for action in range(3) for _ in range(5)]
     assert [many.votes(*query) for query in queries] == [one.votes(*query) for query in queries]
+
+
+@pytest.mark.parametrize(("seed", "turned"), [(seed, seed % 2 == 1) for seed in range(8)])
+def test_a_coded_learner_given_rows_learns_as_one_reading_each(seed: int, turned: bool) -> None:
+    drawn = Random(seed)
+    probes = 6
+    rows = np.array([[drawn.randrange(4) for _ in range(probes)] for _ in range(drawn.randint(5, 70))], dtype=np.int64)
+    actions = [int(row[0]) % 2 for row in rows]
+    good = [bool(row[1] == row[3]) for row in rows]
+    turns = [[1, 0, 2, 3, 4, 5]] if turned else []
+    settings = {"largest": 2, "turns": turns, "alike": turned}
+    reading, coded = (Inquiry(range(probes), lambda situation, probe: situation[probe], **settings),
+                      Inquiry(range(probes), lambda situation, probe: situation[probe], coded=True, **settings))
+    for row, action, verdict in zip(rows.tolist(), actions, good, strict=True):
+        reading.judge(tuple(row), action, verdict)
+    cut = drawn.randrange(len(rows))
+    coded.judge_rows(rows[:cut], actions[:cut], good[:cut])
+    coded.judge_rows(rows[cut:], actions[cut:], good[cut:])
+    assert coded.view == reading.view and coded.cases == reading.cases and coded.frames == reading.frames
+    queries = [(tuple(drawn.randrange(4) for _ in range(probes)), action) for action in range(2) for _ in range(6)]
+    assert [coded.votes(*query) for query in queries] == [reading.votes(*query) for query in queries]
+
+
+def test_a_coded_learner_refuses_readings_that_are_not_codes() -> None:
+    learner = Inquiry(range(2), lambda situation, probe: situation[probe], largest=1, coded=True)
+    with pytest.raises(ValueError, match="non-negative integers"):
+        learner.judge_rows(np.array([[0, -1]]), [0], [True])
+    with pytest.raises(ValueError, match="non-negative integers"):
+        learner.judge(("a", 0), 0, True)
+    with pytest.raises(ValueError, match="only a coded learner"):
+        Inquiry(range(2), lambda situation, probe: situation[probe], largest=1).judge_rows(np.zeros((1, 2)), [0], [True])
