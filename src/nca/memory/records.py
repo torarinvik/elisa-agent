@@ -52,7 +52,11 @@ class MemoryRecord:
 
     @property
     def ref(self) -> Ref:
-        return "sha256:" + hashlib.sha256(self.encode()).hexdigest()
+        return _digest(self.encode())
+
+
+def _digest(encoded: bytes) -> Ref:
+    return "sha256:" + hashlib.sha256(encoded).hexdigest()
 
 
 def _decode(encoded: bytes) -> MemoryRecord:

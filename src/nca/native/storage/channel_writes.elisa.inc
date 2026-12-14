@@ -154,7 +154,7 @@ extend IndexedPages:
         def packed_frame(frame: ChannelFrame&, batches: darray[ChannelBatch]&, clock: u64) -> PackedFrame can[Abort.Panic, Memory.Allocate]:
             headers, catalog =
                 for edit in frame.edits |rows: mutable darray[u64] = [0, 0, 72, 0], data: mutable darray[u8] = channel_header([], frame.catalog, clock)| -> (rows, data):
-                    data <- data.push(1)
+                    data <- data.push(edit.channel.kind)
                     data <- StoreRoots::append_word(data, edit.channel.position).append_word(edit.channel.used).append_word(edit.channel.entries)
                     for byte in batches[edit.source].name |data|:
                         data.push(byte)

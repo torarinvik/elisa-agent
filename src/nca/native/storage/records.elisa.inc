@@ -1,0 +1,184 @@
+struct RecordQuery:
+    name: view[u8]
+    reference: view[u8]
+    after: u64
+    limit: usize
+
+struct RecordRow:
+    position: u64
+    reference: darray[u8]
+    encoded: darray[u8]
+
+struct RecordResult:
+    receipt: PageReceipt
+    used: u64
+    entries: u64
+    position: u64
+    rows: darray[RecordRow]
+
+extend IndexedPages:
+    private:
+        def record_channel(stream: mutable void&, directory: PageDirectory&, catalog: ChannelCatalog, name: view[u8], budget: usize) -> NamedChannel error[RootError] can[Blocking.IO, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            channel: NamedChannel = |stream|
+                empty: u8[1] = []
+                try named_channel(stream, directory, catalog.channels, name, budget, empty[0:0])
+            raise RootError.Conflict if channel.kind == 1
+            raise RootError.Corrupt if channel.used > catalog.used or channel.position > 0x7fffffffffffffff
+            raise RootError.Corrupt if channel.kind == 0 and channel.entries != 0
+            channel
+
+        def record_metadata(stream: mutable void&, item: PageExtent) -> u8[72] error[RootError] can[Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
+            raise RootError.Corrupt if item.length != 72 or item.address == 0
+            bytes: mutable u8[72] = []
+            try fill(stream, item, bytes[0:72])
+            raise RootError.Corrupt if any byte in bytes[8:72] where not ((byte >= 48 and byte <= 57) or (byte >= 97 and byte <= 102))
+            prefix: u8[8] = [0, 115, 104, 97, 50, 53, 54, 58] # flag and sha256:
+            bytes if same_bytes(bytes[0:8], prefix[0:8]) else raise RootError.Corrupt
+
+        def record_rows(stream: mutable void&, directory: PageDirectory&, channel: NamedChannel, query: RecordQuery, payload_bytes: usize) -> darray[RecordRow] error[RootError] can[Blocking.IO, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            return [] if channel.entries == 0 or query.limit == 0
+            metadata: u64 = channel.number * 2
+            first: usize = upper_bound(&directory.entries, metadata, query.after)
+            end: usize = upper_bound(&directory.entries, metadata, 0xffffffffffffffff)
+            lookup: bool = query.reference.len != 0
+            for item in directory.entries[first:end] |stream, rows: mutable darray[RecordRow] = []| -> rows:
+                return rows if not lookup and rows.count == query.limit
+                bytes: u8[72] = try record_metadata(stream, item)
+                if not lookup or same_bytes(bytes[1:72], query.reference):
+                    encoded: darray[u8] = |stream|
+                        if lookup:
+                            raise RootError.Corrupt if rows.count != 0
+                            body: PageExtent = get latest(directory, metadata - 1, item.address) else raise RootError.Corrupt
+                            raise RootError.Corrupt if body.address != item.address
+                            try loaded_extent(stream, body, payload_bytes)
+                        else:
+                            []
+                    rows.push(RecordRow{position: item.address, reference: [byte for byte in bytes[1:72]], encoded: encoded})
+
+    public:
+        def read_records(path: cstr, query: RecordQuery, budget: usize, payload_bytes: usize) -> RecordResult error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+            stream: mutable heap void& = get fopen(path.cast[u8&], "rb") else raise RootError.Storage
+            defer block:
+                _ = fclose(stream)
+            directory: PageDirectory = |stream|
+                empty: LookupIndex = LookupIndex{heads: {}, links: []}
+                scan: DirectoryScan = try read_directory(stream, budget, DirectoryMode.Full, &empty)
+                scan.directory
+            channel: NamedChannel = |stream|
+                catalog: ChannelCatalog = try channel_catalog(stream, &directory)
+                try record_channel(stream, &directory, catalog, query.name, budget)
+            rows: darray[RecordRow] = try record_rows(stream, &directory, channel, query, payload_bytes)
+            RecordResult{receipt: PageReceipts::of(&directory), used: channel.used, entries: channel.entries, position: channel.position, rows: rows}
+
+# Canonical record bodies and their SHA-256 identities are supplied by the
+# trusted codec. The receipt binds its identity and supersession checks to this edit.
+struct RecordChange:
+    name: view[u8]
+    reference: view[u8]
+    encoded: view[u8]
+    remove: u64
+
+extend IndexedPages:
+    private:
+        # The first array in the canonical encoding follows the numeric
+        # confidence and observation time. Its elements are quoted SHA-256
+        # references. Never match arbitrary strings in producer or payload.
+        def check_links(stream: mutable void&, directory: PageDirectory&, channel: NamedChannel, body: view[u8], forbidden: view[u8]) -> void error[RootError] can[Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
+            start: usize =
+                while index < body.len and body[index] != 91 |index: mutable usize = 0| -> index:
+                    index += 1
+            raise RootError.Corrupt if start + 1 >= body.len
+            while offset < body.len |stream, offset: mutable usize = start + 1|:
+                return if body[offset] == 93
+                raise RootError.MissingParent if body.len - offset < 74 or body[offset] != 34 or body[offset + 72] != 34
+                delimiter: usize = |stream|
+                    parent: view[u8] = body[offset + 1:offset + 72]
+                    raise RootError.RetainedParent if same_bytes(parent, forbidden)
+                    raise RootError.MissingParent if forbidden.len == 0 and (try reference_position(stream, directory, channel, parent)) == 0
+                    offset + parent.len + 2
+                return if body[delimiter] == 93
+                raise RootError.Corrupt if body[delimiter] != 44 or delimiter + 1 == body.len
+                offset <- delimiter + 1
+
+        def reference_position(stream: mutable void&, directory: PageDirectory&, channel: NamedChannel, reference: view[u8]) -> u64 error[RootError] can[Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
+            return 0 if channel.entries == 0
+            first, end =
+                metadata: u64 = channel.number * 2
+                (upper_bound(&directory.entries, metadata, 0), upper_bound(&directory.entries, metadata, 0xffffffffffffffff))
+            for item in directory.entries[first:end] |stream, position: mutable u64 = 0| -> position:
+                bytes: u8[72] = try record_metadata(stream, item)
+                if same_bytes(bytes[1:72], reference):
+                    raise RootError.Corrupt if position != 0
+                    position <- item.address
+
+        def check_children(stream: mutable void&, directory: PageDirectory&, channel: NamedChannel, change: RecordChange, budget: usize) -> void error[RootError] can[Blocking.IO, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            requires change.reference.len == 71 and channel.number > 0
+            later: view[PageExtent] =
+                data: u64 = channel.number * 2 - 1
+                directory.entries[upper_bound(&directory.entries, data, change.remove):upper_bound(&directory.entries, data, 0xffffffffffffffff)]
+            scratch: mutable darray[u8] =
+                largest: u64 = (item.length if item.length > size else size for item in later with size: u64 = 0)
+                raise RootError.Exhausted if largest > budget.u64()
+                [0 for _ in 0..<largest.usize()]
+            for item in later |stream, scratch|:
+                try fill(stream, item, scratch[0:item.length.usize()])
+                try check_links(stream, directory, channel, scratch[0:item.length.usize()], change.reference)
+
+        def record_frame(path: cstr, expected: PageReceipt, change: RecordChange, budget: usize, payload_bytes: usize) -> ChannelFrame error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+            stream: mutable heap void& = get fopen(path.cast[u8&], "rb") else raise RootError.Storage
+            defer block:
+                _ = fclose(stream)
+            directory: PageDirectory = |stream|
+                empty: LookupIndex = LookupIndex{heads: {}, links: []}
+                scan: DirectoryScan = try read_directory(stream, budget, DirectoryMode.Full, &empty)
+                scan.directory
+            try check_predecessor(&directory, expected)
+            removed, edits, updated = |stream|
+                catalog: ChannelCatalog = try channel_catalog(stream, &directory)
+                old: NamedChannel = try record_channel(stream, &directory, catalog, change.name, budget)
+                total: usize = catalog.channels + (1 if old.number == 0 else 0)
+                raise RootError.Exhausted if budget < 25 or change.name.len > budget - 25 or change.encoded.len > payload_bytes
+                raise RootError.Conflict if change.reference.len == 0 and (change.remove != 0 or change.encoded.len != 0)
+                raise RootError.Conflict if change.reference.len != 0 and change.reference.len != 71
+                if change.reference.len != 0:
+                    raise RootError.Conflict if (try reference_position(stream, &directory, old, change.reference)) != change.remove
+                    if change.remove == 0:
+                        try check_links(stream, &directory, old, change.encoded, change.reference[0:0])
+                    else:
+                        item: PageExtent = get latest(&directory, 2 * old.number - 1, change.remove) else raise RootError.Corrupt
+                        raise RootError.Corrupt if item.address != change.remove or item.length != change.encoded.len.u64() or item.checksum != StoreRoots::checksum(change.encoded)
+                removed, channel, used = |stream|
+                    number: u64 = total.u64() if old.number == 0 else old.number
+                    charge: u64 = change.encoded.len.u64() + change.reference.len.u64()
+                    if change.remove != 0:
+                        raise RootError.Conflict if old.number == 0 or charge > old.used or old.entries == 0
+                        try check_children(stream, &directory, old, change, payload_bytes)
+                        mask: darray[bool] = [item.address == change.remove and (item.channel == number * 2 or item.channel == number * 2 - 1) for item in directory.entries]
+                        raise RootError.Conflict if (n + 1 for drop in mask if drop with n: usize = 0) != 2
+                        (mask, NamedChannel{number: number, kind: 2, position: old.position, used: old.used - charge, entries: old.entries - 1}, catalog.used - charge)
+                    else:
+                        raise RootError.Capacity if charge > catalog.capacity - catalog.used
+                        raise RootError.Exhausted if change.reference.len != 0 and old.position == 0x7fffffffffffffff
+                        added: u64 = 0 if change.reference.len == 0 else 1
+                        empty: darray[bool] = []
+                        (empty, NamedChannel{number: number, kind: 2, position: old.position + added, used: old.used + charge, entries: old.entries + added}, catalog.used + charge)
+                edits: darray[ChannelEdit] = [] if change.reference.len == 0 and old.kind == 2 else [ChannelEdit{source: 0, channel: channel, first: 0, replacement: []}]
+                (removed, edits, ChannelCatalog{capacity: catalog.capacity, used: used, channels: total, fingerprint: catalog.fingerprint})
+            ChannelFrame{directory: directory, catalog: updated, edits: edits, removed: removed, deleted: 2 if change.remove != 0 else 0}
+
+    public:
+        def change_record(path: cstr, expected: PageReceipt, transaction: u64, change: RecordChange, budget: usize, payload_bytes: usize) -> PageReceipt error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+            raise RootError.Conflict if transaction == 0 or transaction == expected.transaction
+            result: PageDirectory =
+                frame: ChannelFrame = try record_frame(path, expected, change, budget, payload_bytes)
+                return expected if frame.edits.count == 0
+                encoded: PackedFrame =
+                    writes: darray[ChannelWrite] =
+                        if change.remove != 0 or change.reference.len == 0:
+                            []
+                        else:
+                            [ChannelWrite{address: frame.edits[0].channel.position, bytes: change.encoded, key: change.reference}]
+                    batches: darray[ChannelBatch] = [ChannelBatch{name: change.name, writes: writes}]
+                    packed_frame(&frame, &batches, expected.clock)
+                try publish_frame(path, &frame, transaction, expected.clock, encoded.rows[0:encoded.rows.count], encoded.data[0:encoded.data.count], budget)
+            PageReceipts::of(&result)

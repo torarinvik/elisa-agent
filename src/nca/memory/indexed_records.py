@@ -1,0 +1,134 @@
+"""Effect-checked canonical records in the native named store."""
+
+from __future__ import annotations
+
+from typing import TypedDict
+
+from nca.effects import require_effect
+from nca.memory.channels import transaction_id
+from nca.memory.indexed import IndexedStore, PageReceipt
+from nca.memory.records import MemoryRecord, _decode, _digest
+from nca.objects import Ref
+
+
+class _Row(TypedDict):
+    position: int
+    reference: bytes
+    encoded: bytes
+
+
+class _Snapshot(TypedDict):
+    receipt: PageReceipt
+    used: int
+    entries: int
+    position: int
+    rows: list[_Row]
+
+
+class IndexedRecords:
+    """An interactive record channel. The native store opens a file per operation."""
+
+    def __init__(self, store: IndexedStore, channel: str, read_effect: str, write_effect: str,
+                 payload_bytes: int) -> None:
+        if not read_effect or not write_effect:
+            raise ValueError("memory effect identifiers must be nonempty")
+        if type(payload_bytes) is not int or not 0 <= payload_bytes < 1 << 63:
+            raise ValueError("invalid record payload budget")
+        self.store, self.channel = store, channel
+        self.read_effect, self.write_effect = read_effect, write_effect
+        self._budget = payload_bytes
+        self._closed = False
+        while True:
+            snapshot = self._read()
+            if self._commit(snapshot["receipt"]):
+                break
+
+    def close(self) -> None:
+        self._closed = True
+
+    def _read(self, reference: Ref | None = None, *, after: int = 0, limit: int = 0) -> _Snapshot:
+        if self._closed:
+            raise RuntimeError("record channel is closed")
+        query = dict(name=self.channel.encode(), reference=b"" if reference is None else reference.encode(),
+                     after=after, limit=limit if reference is None else 1)
+        try:
+            result: _Snapshot = self.store._kernel.read_records(
+                self.store._path, query, self.store._budget, self._budget)
+        except self.store._kernel.RootError as error:
+            self.store._raise(error.code)
+            raise
+        return result
+
+    def _commit(self, receipt: PageReceipt, reference: Ref = "", encoded: bytes = b"", remove: int = 0) -> bool:
+        change = dict(name=self.channel.encode(), reference=reference.encode(), encoded=encoded, remove=remove)
+        try:
+            self.store._kernel.change_record(self.store._path, receipt, transaction_id(receipt),
+                                             change, self.store._budget, self._budget)
+        except self.store._kernel.RootError as error:
+            if error.code == 3 and self.store.inspect() != receipt:
+                return False
+            self.store._raise(error.code)
+            raise
+        return True
+
+    def usage(self) -> tuple[int, int]:
+        require_effect(self.read_effect)
+        snapshot = self._read()
+        return snapshot["used"], snapshot["entries"]
+
+    def scan(self, *, after: int = 0, limit: int) -> tuple[tuple[int, Ref], ...]:
+        require_effect(self.read_effect)
+        if any(type(value) is not int or not 0 <= value < 1 << 63 for value in (after, limit)):
+            raise ValueError("scan cursor and limit must be nonnegative signed integers")
+        rows = self._read(after=after, limit=limit)["rows"]
+        return tuple((row["position"], row["reference"].decode("ascii")) for row in rows)
+
+    def _verified(self, reference: Ref) -> tuple[PageReceipt, _Row, MemoryRecord]:
+        if not reference:
+            raise KeyError(reference)
+        snapshot = self._read(reference)
+        if not snapshot["rows"]:
+            raise KeyError(reference)
+        row = snapshot["rows"][0]
+        if _digest(row["encoded"]) != reference:
+            raise ValueError("memory record digest mismatch")
+        return snapshot["receipt"], row, _decode(row["encoded"])
+
+    def get(self, reference: Ref) -> MemoryRecord:
+        require_effect(self.read_effect)
+        return self._verified(reference)[2]
+
+    def append(self, record: MemoryRecord) -> Ref:
+        return self.append_position(record)[1]
+
+    def append_position(self, record: MemoryRecord) -> tuple[int, Ref]:
+        require_effect(self.write_effect)
+        encoded = record.encode()
+        if len(encoded) > self._budget:
+            raise BufferError("record exceeds payload budget")
+        reference = _digest(encoded)
+        while True:
+            snapshot = self._read(reference)
+            if snapshot["rows"]:
+                row = snapshot["rows"][0]
+                if row["encoded"] != encoded:
+                    raise ValueError("memory identity collision or corruption")
+                return row["position"], reference
+            if record.supersedes is not None:
+                try:
+                    receipt, _, previous = self._verified(record.supersedes)
+                except KeyError:
+                    raise ValueError("memory parent does not exist") from None
+                if receipt != snapshot["receipt"]:
+                    continue
+                if previous.type_id != record.type_id:
+                    raise ValueError("superseded record has a different type")
+            if self._commit(snapshot["receipt"], reference, encoded):
+                return snapshot["position"] + 1, reference
+
+    def remove(self, reference: Ref) -> int:
+        require_effect(self.write_effect)
+        while True:
+            receipt, row, _ = self._verified(reference)
+            if self._commit(receipt, reference, row["encoded"], row["position"]):
+                return len(row["encoded"]) + len(row["reference"])

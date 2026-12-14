@@ -12,13 +12,12 @@ isolation boundary. Capacity counts logical encoded bytes, not database pages, i
 """
 from __future__ import annotations
 
-import hashlib
 import sqlite3
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 from nca.effects import require_effect
-from nca.memory.records import MemoryFull, MemoryRecord, _decode
+from nca.memory.records import MemoryFull, MemoryRecord, _decode, _digest
 from nca.objects import Ref
 
 VERSION = 4
@@ -348,7 +347,3 @@ class Records:
             self.store._count(self.channel, -charge, -1)
             self._db.execute("UPDATE store_meta SET used=used-?", (charge,))
         return charge
-
-
-def _digest(encoded: bytes) -> Ref:
-    return "sha256:" + hashlib.sha256(encoded).hexdigest()

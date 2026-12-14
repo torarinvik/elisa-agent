@@ -1,0 +1,146 @@
+"""Native record identity, authority, provenance and shared admission."""
+
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from threading import Barrier
+
+import pytest
+
+from nca import native
+from nca.effects import EffectDenied, effect_scope, expert_scope
+from nca.memory import IndexedStore, MemoryBackend, MemoryFull, MemoryRecord, StoreConflict
+
+BOTH = frozenset({"read", "write"})
+
+
+@pytest.fixture
+def store(tmp_path: Path) -> IndexedStore:
+    if native.load("indexed_pages") is None:
+        pytest.skip("build indexed_pages for native records")
+    return IndexedStore(tmp_path / "store")
+
+
+def records(store: IndexedStore) -> MemoryBackend:
+    return store.records(read_effect="read", write_effect="write")
+
+
+def test_native_record_authority_and_provenance(store: IndexedStore) -> None:
+    store.create_channels(1, 1, capacity_bytes=5000)
+    channel = records(store)
+    first = MemoryRecord("item", b"first", "a", 1.0)
+    second = MemoryRecord("item", b"second", "a", 1.0)
+    with pytest.raises(EffectDenied):
+        channel.append(first)
+    with expert_scope(frozenset({"write"})), effect_scope(BOTH):
+        with pytest.raises(EffectDenied):
+            channel.scan(limit=1)
+        assert channel.append_position(first) == (1, first.ref)
+        assert channel.append_position(second) == (2, second.ref)
+    with expert_scope(BOTH), effect_scope(frozenset({"read"})):
+        assert channel.get(first.ref) == first
+        with pytest.raises(EffectDenied):
+            channel.remove(first.ref)
+    with expert_scope(BOTH), effect_scope(BOTH):
+        before = store.inspect()
+        with pytest.raises(ValueError, match="parent"):
+            channel.append(MemoryRecord("item", b"", "x", 1, ("missing",)))
+        with pytest.raises(ValueError, match="different type"):
+            channel.append(MemoryRecord("other", b"", "x", 1, (second.ref,), supersedes=second.ref))
+        assert store.inspect() == before
+        child = MemoryRecord("item", b"new", "a", 2, (first.ref, second.ref, first.ref), supersedes=second.ref)
+        assert channel.append_position(child) == (3, child.ref)
+        for parent in (first, second):
+            with pytest.raises(ValueError, match="parent"):
+                channel.remove(parent.ref)
+        assert channel.scan(after=1, limit=1) == ((2, second.ref),)
+        assert channel.scan(limit=0) == ()
+        assert channel.remove(child.ref) == len(child.encode()) + 71
+        assert channel.remove(first.ref) == len(first.encode()) + 71
+        assert channel.remove(second.ref) == len(second.encode()) + 71
+        assert channel.usage() == (0, 0)
+        with pytest.raises(KeyError):
+            channel.get(second.ref)
+        channel.close()
+        with pytest.raises(RuntimeError, match="closed"):
+            channel.usage()
+        assert records(store).append_position(first) == (4, first.ref)
+
+
+def test_native_shared_capacity(store: IndexedStore) -> None:
+    record = MemoryRecord("item", b"value", "a", 1)
+    charge = len(record.encode()) + 71
+    initial = store.create_channels(1, 1, capacity_bytes=charge)
+    store.write_channel(initial, 2, 1, "pages", [dict(address=0, bytes=b"x", key=b"")])
+    channel = records(store)
+    with expert_scope(BOTH):
+        before = store.inspect()
+        with pytest.raises(MemoryFull):
+            channel.append(record)
+        assert store.inspect() == before
+        store.forget_channel(before, 3, "pages", 1)
+        assert channel.append(record) == record.ref
+        full = store.inspect()
+        assert channel.append_position(record) == (1, record.ref)
+        assert store.inspect() == full and store.read_channel("pages")["used"] == charge
+        with pytest.raises(MemoryFull):
+            store.write_channel(full, 4, 2, "pages", [dict(address=1, bytes=b"x", key=b"")])
+        with pytest.raises(StoreConflict):
+            store.write_channel(full, 4, 2, "records", [dict(address=1, bytes=b"", key=b"")])
+        assert channel.remove(record.ref) == charge
+        assert store.read_channel("pages")["used"] == 0
+
+
+def test_concurrent_native_duplicates_and_quota(store: IndexedStore) -> None:
+    items = [MemoryRecord("item", bytes([i]), "a", 1) for i in range(2)]
+    store.create_channels(1, 1, capacity_bytes=len(items[0].encode()) + 71)
+    barrier = Barrier(4)
+
+    def append(index: int) -> tuple[int, str] | None:
+        channel = records(store)
+        with expert_scope(BOTH):
+            barrier.wait(timeout=5)
+            try:
+                return channel.append_position(items[index % 2])
+            except MemoryFull:
+                return None
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        outcomes = list(pool.map(append, range(4)))
+    with expert_scope(BOTH):
+        winner, = records(store).scan(limit=2)
+        assert winner[0] == 1 and outcomes.count(winner) == outcomes.count(None) == 2
+
+
+def test_record_identity_is_checked_independently_of_extent_checksums(store: IndexedStore) -> None:
+    store.create_channels(1, 1, capacity_bytes=5000)
+    channel = records(store)
+    original = MemoryRecord("item", b"a", "source", 1.0)
+    substitute = MemoryRecord("item", b"b", "source", 1.0)
+    with expert_scope(BOTH):
+        reference = channel.append(original)
+        # Fault injection via raw pages preserves length and extent checksum.
+        store.update(store.inspect(), 20, [dict(channel=1, address=1, bytes=substitute.encode())])
+        with pytest.raises(ValueError, match="digest"):
+            channel.get(reference)
+        with pytest.raises(ValueError, match="collision"):
+            channel.append(original)
+        with pytest.raises(ValueError, match="digest"):
+            channel.remove(reference)
+
+
+def test_record_payload_budget_and_missing_later_parent(store: IndexedStore) -> None:
+    store.create_channels(1, 1, capacity_bytes=5000)
+    channel = records(store)
+    limited = store.records(read_effect="read", write_effect="write", payload_bytes=0)
+    with expert_scope(BOTH):
+        first = channel.append(MemoryRecord("item", b"one", "source", 1.0))
+        missing = MemoryRecord("item", b"missing", "source", 2.0)
+        before = store.inspect()
+        with pytest.raises(ValueError, match="parent"):
+            channel.append(MemoryRecord("item", b"two", "source", 3.0, (first, missing.ref)))
+        assert limited.scan(limit=1) == ((1, first),)
+        with pytest.raises(BufferError):
+            limited.get(first)
+        with pytest.raises(BufferError):
+            limited.append(missing)
+        assert store.inspect() == before

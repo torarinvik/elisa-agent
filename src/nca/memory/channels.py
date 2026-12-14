@@ -6,7 +6,14 @@ from array import array
 from collections.abc import Mapping, Sequence
 from secrets import randbits
 
-from nca.memory.indexed import ChannelBatch, ChannelRow, ChannelWrite, IndexedStore, StoreConflict
+from nca.memory.indexed import ChannelBatch, ChannelRow, ChannelWrite, IndexedStore, PageReceipt, StoreConflict
+
+
+def transaction_id(receipt: PageReceipt) -> int:
+    transaction = randbits(64)
+    while not transaction or transaction == receipt["transaction"]:
+        transaction = randbits(64)
+    return transaction
 
 
 class IndexedChannels:
@@ -19,12 +26,6 @@ class IndexedChannels:
     def clock(self) -> int:
         return self.receipt["clock"]
 
-    def _transaction(self) -> int:
-        transaction = randbits(64)
-        while not transaction or transaction == self.receipt["transaction"]:
-            transaction = randbits(64)
-        return transaction
-
     def write(self, rows: Sequence[tuple[str, int, bytes, bytes | None]], clock: int, *,
               expire: Mapping[str, int]) -> None:
         writes: dict[str, list[ChannelWrite]] = {name: [] for name in expire}
@@ -32,11 +33,11 @@ class IndexedChannels:
             writes.setdefault(channel, []).append(dict(address=address, bytes=data, keyed=key is not None, key=key or b""))
         batches: list[ChannelBatch] = [
             dict(name=name.encode(), writes=pages, before=expire.get(name, 0)) for name, pages in writes.items()]
-        self.receipt = self.store.write_frame(self.receipt, self._transaction(), clock, batches)
+        self.receipt = self.store.write_frame(self.receipt, transaction_id(self.receipt), clock, batches)
 
     def advance_encoded(self, names: Sequence[str], limits: array[int], sizes: array[int] | memoryview,
                         payload: bytes | memoryview) -> int:
-        self.receipt = self.store.advance_encoded(self.receipt, self._transaction(), names, limits, sizes, payload)
+        self.receipt = self.store.advance_encoded(self.receipt, transaction_id(self.receipt), names, limits, sizes, payload)
         return self.clock()
 
     def _rows(self, channel: str, first: int = 0, last: int = (1 << 63) - 1, *,
@@ -65,5 +66,5 @@ class IndexedChannels:
     def pin(self, channel: str, address: int, pinned: bool, *, before: int | None = None) -> None:
         if address < 0:
             return
-        self.receipt = self.store.pin_channel(self.receipt, self._transaction(), channel, address, pinned,
+        self.receipt = self.store.pin_channel(self.receipt, transaction_id(self.receipt), channel, address, pinned,
                                               before=before or 0)

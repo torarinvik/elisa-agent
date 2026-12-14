@@ -14,6 +14,7 @@ from nca.memory.records import MemoryFull
 
 if TYPE_CHECKING:
     from nca.memory.journal import CachedPageReadResult
+    from nca.memory.indexed_records import IndexedRecords
 
 
 class ChannelState(TypedDict):
@@ -115,6 +116,13 @@ class IndexedStore:
         if kernel is None:
             raise ImportError("indexed storage requires the native indexed_pages extension")
         self._kernel = kernel
+
+    def records(self, *, read_effect: str, write_effect: str, channel: str = "records",
+                payload_bytes: int = 64 << 20) -> IndexedRecords:
+        """Claim or reopen a record channel sharing capacity with named pages."""
+        from nca.memory.indexed_records import IndexedRecords
+
+        return IndexedRecords(self, channel, read_effect, write_effect, payload_bytes)
 
     def create(self, identity: int, transaction: int, changes: Sequence[PageChange], *,
                clock: int = 0) -> PageReceipt:
@@ -393,3 +401,7 @@ class IndexedStore:
             raise BufferError("native storage budget, output buffer or address space exhausted")
         if code == 7:
             raise MemoryFull("the store's logical-byte capacity is exhausted")
+        if code == 8:
+            raise ValueError("memory record is a parent of a retained record")
+        if code == 9:
+            raise ValueError("memory parent does not exist")

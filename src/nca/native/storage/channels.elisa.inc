@@ -100,8 +100,7 @@ extend IndexedPages:
                     raise RootError.Corrupt if bytes[0] > 2
                     if same_bytes(bytes[25:bytes.count], name):
                         raise RootError.Corrupt if found.number != 0
-                        if bytes[0] != 2:
-                            try validate_channel(directory, item.address, bytes[0:bytes.count])
+                        try validate_channel(directory, item.address, bytes[0:bytes.count])
                         found <- NamedChannel{number: item.address, kind: bytes[0], position: StoreRoots::read_word(bytes[0:bytes.count], 1), used: StoreRoots::read_word(bytes[0:bytes.count], 9), entries: StoreRoots::read_word(bytes[0:bytes.count], 17)}
 
         def validate_channel(directory: PageDirectory&, number: u64, catalog: view[u8]) -> void error[RootError] can[Abort.Panic]:

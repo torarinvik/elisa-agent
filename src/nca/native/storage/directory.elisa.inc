@@ -113,13 +113,10 @@ extend IndexedPages:
         # Published extents are immutable. The file must remain in place throughout
         # the snapshot's lifetime. Never return unverified bytes to a caller.
         def fetched(path: cstr, item: PageExtent, budget: usize) -> darray[u8] error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
-            raise RootError.Exhausted if item.length > budget.u64()
-            bytes: mutable darray[u8] = [0 for _ in 0..<item.length.usize()]
             stream: mutable heap void& = get fopen(path.cast[u8&], "rb") else raise RootError.Storage
             defer block:
                 _ = fclose(stream)
-            try fill(stream, item, bytes[0:bytes.count])
-            bytes
+            try loaded_extent(stream, item, budget)
 
         def read_into(path: cstr, points: darray[PageLookup]&, ends: mutable view[i64], output: mutable view[u8], budget: usize) -> PageReceipt error[RootError] can[Global.Read, Global.Write, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             raise RootError.Exhausted if points.count > ends.len
@@ -172,6 +169,12 @@ extend IndexedPages:
             raise RootError.Unsupported if format != DirectoryBlocks::Flat and format != DirectoryBlocks::Blocked
             raise RootError.Corrupt if format == DirectoryBlocks::Flat and (root.length - 16) % 40 != 0
             DirectoryHeader{root: root, end_offset: end_offset.u64(), clock: StoreRoots::read_word(header[0:16], 8), format: format}
+
+        def loaded_extent(stream: mutable void&, item: PageExtent, budget: usize) -> darray[u8] error[RootError] can[Blocking.IO, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            raise RootError.Exhausted if item.length > budget.u64()
+            bytes: mutable darray[u8] = [0 for _ in 0..<item.length.usize()]
+            try fill(stream, item, bytes[0:bytes.count])
+            bytes
 
         # Only fill private staging storage. A short read or bad checksum
         # must leave the caller's output untouched.

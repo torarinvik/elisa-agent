@@ -3118,7 +3118,31 @@ still be served without contacting storage. Reopen to observe the new
 generation and reconcile pending writes explicitly. The
 `indexed_working_steps` and `indexed_working_points` controls measure
 the packed public API. Passing the legacy `Store` selects SQLite.
-Typed records and the original page journal still require SQLite.
+The original page journal still requires SQLite.
+
+`IndexedStore.records(read_effect=..., write_effect=..., channel=...)`
+opens an effect-checked `MemoryBackend` in the same file. Provision
+channels before attaching working memory. Claiming a new channel or
+editing its records advances the shared generation, even when the
+working clock stays fixed. Record operations retry a stale predecessor
+against a fresh snapshot. An uncertain publication requires inspection.
+
+Elisa stores each canonical body with its SHA-256 reference at a positive
+append position. The channel cursor survives deletion and migration.
+Duplicate appends return the original position. Admission charges the
+body and reference against the same capacity as working pages. Elisa
+checks the parent array of the canonical encoding against existing
+references. Removal scans later bodies for dependent records, reusing
+a buffer bounded by `payload_bytes`. The same limit applies to individual
+bodies on lookup and append. Scans return bounded batches of positions
+and references without loading bodies. Lookup scans reference metadata
+linearly and directory workspace is still required.
+
+The interactive Python codec supplies canonical JSON and digest identity,
+checks the digest on retrieval, and verifies supersession types against
+the commit receipt. The raw native edit entry trusts that codec and is
+restricted to the host. These operations do not yet establish a
+standalone native codec or a sustained record workload CPU bound.
 
 The page journal requires the system SQLite library at build time. A host
 provisions a version 4 store, then submits one or more frames through

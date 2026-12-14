@@ -15,6 +15,8 @@ error RootError:
     Uncertain
     Exhausted
     Capacity
+    RetainedParent
+    MissingParent
 
 struct StoreRoot:
     store: u64

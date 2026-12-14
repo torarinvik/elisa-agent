@@ -298,3 +298,18 @@ def test_multi_channel_frames_match_reopened_sqlite(source: Path, tmp_path: Path
             dict(name=b"b", writes=[dict(address=4, bytes=b"bad", key=b"")]),
         ])
     assert IndexedStore(path).inspect() == receipt
+
+
+def test_imported_records_keep_high_water_mark(source: Path, tmp_path: Path) -> None:
+    target = tmp_path / "records"
+    receipt = import_sqlite(source, target, workspace=tmp_path / "private")
+    store = IndexedStore(target)
+    records = store.records(channel="b", read_effect="read", write_effect="write")
+    assert store.inspect() == receipt
+    with expert_scope(frozenset({"read", "write"})):
+        first, second = records.scan(limit=5)
+        assert records.get(second[1]).supersedes == first[1]
+        with pytest.raises(ValueError, match="parent"):
+            records.remove(first[1])
+        assert records.append_position(MemoryRecord("item", b"next", "source", 4.0))[0] == 4
+        assert store.read_channel("a")["rows"][0]["pinned"]

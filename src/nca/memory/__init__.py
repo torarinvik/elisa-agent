@@ -33,6 +33,7 @@ from nca.memory.working import Codec as Codec
 from nca.memory.working import Entry as Entry
 from nca.memory.working import Scratchpad as Scratchpad
 from nca.memory.working import WorkingMemory as WorkingMemory
+from nca.memory.indexed_records import IndexedRecords as IndexedRecords
 from nca.memory.indexed import (
     ChannelStep as ChannelStep,
     ChannelState as ChannelState,
