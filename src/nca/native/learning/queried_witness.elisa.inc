@@ -36,10 +36,7 @@ extend Native:
         # answers given.
         def queried_examples(context: SearchContext&, entering: Solved, witness: Loaded, rule: SearchRule&, goal: Goal&, hint: darray[darray[darray[u8]]]&, width: usize) -> (solved: Solved, examples: darray[darray[darray[u8]]]?) can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             if context.oracle == null or not (any task in entering.state.shared.questions.tasks where same_goal(task, goal)):
-                examples: darray[darray[darray[u8]]]? =
-                    unanswered: darray[Answered] = []
-                    query_steps(witness, query_ports(goal, hint), unanswered, goal.scope.count.i64(), tree_positions(goal, rule), width)
-                return (entering, examples)
+                return (entering, query_steps(witness, query_ports(goal, hint), [], goal.scope.count.i64(), tree_positions(goal, rule), width))
             solved: Solved = asked(context, entering, witness, query_ports(goal, hint), goal.scope.count.i64(), tree_positions(goal, rule))
             (solved, query_steps(witness, query_ports(goal, hint), solved.state.shared.questions.answered, goal.scope.count.i64(), tree_positions(goal, rule), width))
 
