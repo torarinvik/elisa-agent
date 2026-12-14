@@ -99,17 +99,19 @@ extend Native:
             raise EpisodeError.InvalidContract if largest < 1 or expansions < 1 or work < 1 or first_fallback < 1 or fallback_size < 0 or value_room < 1 or scope.len == 0 or value_ends.len % (scope.len + 1) != 0 or route_ends.len != target_ends.len or counters.len != 2 * target_ends.len
             raise EpisodeError.InvalidContract if not all index in 0..<target_ends.len where target_ends[index] > (target_ends[index - 1] if index > 0 else 0) and target_ends[index].usize() * (scope.len + 1) <= value_ends.len
             try check_packed(values, value_ends)
-            found: darray[(route: darray[i64], work: i64, expansions: i64)] =
+            # Each target's search runs in its own region, freed before the next target's: only
+            # scalars leave it, written into the caller's views. Entries past the room are
+            # counted, not written, so a short `routes` learns its need.
+            written: i64 =
                 library: SearchContext = try search_library(paths, path_ends, shapes, rule_columns, rule_ends, patterns, fallback_size, first_fallback, value_room, hinted) can Global{Read,Write}
-                [deepened(library, target_goal(scope, values, value_ends, (target_ends[target - 1] if target > 0 else 0).usize(), target_ends[target].usize(), goal), largest, expansions, work, first_fallback) for target in 0..<target_ends.len]
+                for target in 0..<target_ends.len |routes, route_ends, counters, written: mutable i64 = 0| -> written:
+                    region target_scratch:
+                        outcome: (route: darray[i64], work: i64, expansions: i64) = deepened(library, target_goal(scope, values, value_ends, (target_ends[target - 1] if target > 0 else 0).usize(), target_ends[target].usize(), goal), largest, expansions, work, first_fallback)
+                        counters[2 * target] <- outcome.work
+                        counters[2 * target + 1] <- outcome.expansions
+                        for entry in outcome.route |routes, written|:
+                            routes[written.usize()] <- entry if written.usize() < routes.len
+                            written <- written + 1
+                        route_ends[target] <- written
             raise EpisodeError.ReleaseFailed if not (settled() can Global{Read,Write})
-            _ =
-                for target, outcome in found.enumerate() |counters|:
-                    counters[2 * target] <- outcome.work
-                    counters[2 * target + 1] <- outcome.expansions
-            # Entries past the room are counted, not written, so a short `routes` learns its need.
-            for target, outcome in found.enumerate() |routes, route_ends, written: mutable i64 = 0| -> (written if written.usize() <= routes.len else -2 - written):
-                for entry in outcome.route |routes, written|:
-                    routes[written.usize()] <- entry if written.usize() < routes.len
-                    written <- written + 1
-                route_ends[target] <- written
+            written if written.usize() <= routes.len else -2 - written
