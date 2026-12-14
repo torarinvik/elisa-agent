@@ -22,6 +22,7 @@ include "./decoding_parts/partitions.elisa.inc"
 include "./decoding_parts/priors.elisa.inc"
 include "./decoding_parts/cursors.elisa.inc"
 include "./decoding_parts/decisions.elisa.inc"
+include "./decoding_parts/batches.elisa.inc"
 
 include "./decoding_parts/calibration.elisa.inc"
 
@@ -55,6 +56,7 @@ export pymodule decoding:
     fn normalized_rows_fast
     fn decode
     fn decode_log
+    fn decode_many
     fn tail_mass_summary
     fn tail_block_summary
     fn initial_band_changes_scaled

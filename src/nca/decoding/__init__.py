@@ -110,6 +110,76 @@ def decode(log_probs: np.ndarray, alphabet: Sequence[int] = (0, 1, 2)) -> Decode
     return _format_decode_with_retry(log_probs, alphabet, _decode_native_once)
 
 
+@dataclass(frozen=True, slots=True)
+class DecodedBatch:
+    """Many decoded sequences, packed: sequence ``i`` owns rows ``row_ends[i-1]:row_ends[i]``.
+
+    ``found[i]`` is False when no parseable sequence of ``i`` has positive weight; its
+    entries are then unspecified. Rows of ``arities`` and ``marginals`` follow the inputs.
+    """
+
+    row_ends: np.ndarray
+    found: np.ndarray
+    log_normalizers: np.ndarray
+    arities: np.ndarray
+    marginals: np.ndarray
+    statuses: np.ndarray
+
+    def decoded(self, index: int) -> Decoded | None:
+        """Sequence ``index`` as ``decode`` returns it, for inspection."""
+        if not self.found[index]:
+            return None
+        first, last = (int(self.row_ends[index - 1]) if index else 0), int(self.row_ends[index])
+        return Decoded(tuple(int(a) for a in self.arities[first:last]), float(self.log_normalizers[index]),
+                       self.marginals[first:last])
+
+
+_DECODED, _UNPARSEABLE, _ALONE = 0, 1, 2
+
+
+def decode_many(log_probs: np.ndarray, row_ends: Sequence[int],
+                alphabet: Sequence[int] = (0, 1, 2), *, into: DecodedBatch | None = None) -> DecodedBatch:
+    """Decode many sequences, packed end to end, as ``decode`` does each.
+
+    ``log_probs`` holds every sequence's rows in turn and ``row_ends`` the cumulative row
+    count after each. Sequences go to the native kernel in one call; one it cannot settle
+    alone (inputs that are not log weights, or marginals that lost precision) is decoded
+    by ``decode``, which raises or retries as it does for a single sequence. A batch passed
+    as ``into`` with the same shapes has its arrays reused, and is invalidated.
+    """
+    rows = np.ascontiguousarray(log_probs, dtype=np.float64)
+    if not len(alphabet) or not _valid_arities(alphabet) or len(set(alphabet)) != len(alphabet):
+        raise ValueError("alphabet must contain distinct nonnegative arities")
+    if rows.ndim != 2 or rows.shape[1] != len(alphabet):
+        raise ValueError("rows must hold one log weight for each arity")
+    ends = np.ascontiguousarray(row_ends, dtype=np.int64)
+    count, width = len(ends), len(alphabet)
+    if (into is not None and len(into.statuses) == count and len(into.arities) == len(rows)
+            and into.marginals.shape == (len(rows), width)):
+        statuses, log_normalizers, arities, marginals = into.statuses, into.log_normalizers, into.arities, into.marginals
+    else:
+        statuses, log_normalizers = np.zeros(count, dtype=np.int64), np.zeros(count)
+        arities, marginals = np.zeros(len(rows), dtype=np.int64), np.zeros((len(rows), width))
+    native = getattr(_NATIVE, "decode_many", None)
+    if native is None:
+        statuses[:] = _ALONE
+    elif native(rows.ravel(), ends, np.asarray(alphabet, dtype=np.int64), statuses, log_normalizers, arities,
+                marginals.ravel()) < 0:
+        raise ValueError("row ends must rise to the number of rows")
+    for index in np.flatnonzero(statuses == _ALONE):
+        first, last = (int(ends[index - 1]) if index else 0), int(ends[index])
+        alone = decode(rows[first:last], alphabet)
+        statuses[index] = _UNPARSEABLE if alone is None else _DECODED
+        if alone is not None:
+            log_normalizers[index] = alone.log_z
+            arities[first:last] = alone.arities
+            marginals[first:last] = alone.marginals
+    if into is not None and into.statuses is statuses:
+        np.equal(statuses, _DECODED, out=into.found)
+        return DecodedBatch(ends, into.found, log_normalizers, arities, marginals, statuses)
+    return DecodedBatch(ends, statuses == _DECODED, log_normalizers, arities, marginals, statuses)
+
+
 def _format_decode_with_retry(
         log_probs: np.ndarray, alphabet: Sequence[int],
         decoder: Callable[[np.ndarray, Sequence[int]], Decoded | None]) -> Decoded | None:
