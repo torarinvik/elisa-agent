@@ -9,6 +9,7 @@ extern close_library(library: void&) -> i32
 
 include "./libraries/resident.elisa.inc"
 include "./libraries/manifests.elisa.inc"
+include "./libraries/registry.elisa.inc"
 
 error EpisodeError:
     InvalidContract

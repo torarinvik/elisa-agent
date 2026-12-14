@@ -90,10 +90,41 @@ def test_refused_libraries(folder: Path, kernel: ModuleType, library: str, reaso
 
 def test_discovery_by_reference(folder: Path, kernel: ModuleType) -> None:
     found = manifests.discovered(folder / "accepted")
-    assert sorted(found) == ["example.first@1.0", "example.mapping@2"]
-    assert found["example.first@1.0"].library == folder / "accepted" / "described.so"
-    with pytest.raises(manifests.RefusedLibrary):
-        manifests.discovered(folder / "refused")
+    assert sorted(found.found) == ["example.first@1.0", "example.mapping@2"]
+    assert found.found["example.first@1.0"].library == (folder / "accepted" / "described.so").resolve()
+    assert found.refused == {}
+
+
+def test_discovery_records_refusals(folder: Path, kernel: ModuleType) -> None:
+    refused = manifests.discovered(folder / "refused")
+    assert refused.found == {}
+    assert {library.name: reason for library, reason in refused.refused.items()} == {
+        "refused.so": "UnknownVersion", "unexported.so": "MissingEntry", "undescribed.so": "Undescribed"}
+
+
+def test_discovery_skips_other_files_and_refuses_duplicates(folder: Path, kernel: ModuleType, tmp_path: Path) -> None:
+    library = (folder / "accepted" / "described.so").read_bytes()
+    (tmp_path / "a.so").write_bytes(library)
+    (tmp_path / "b.dylib").write_bytes(library)
+    (tmp_path / "notes.txt").write_text("not a library")
+    (tmp_path / "inner.so").mkdir()
+    found = manifests.discovered(tmp_path)
+    assert {reference: described.library.name for reference, described in found.found.items()} == {
+        "example.first@1.0": "a.so"}
+    assert {library.name: reason for library, reason in found.refused.items()} == {
+        "b.dylib": "Duplicate", "inner.so": "Unopened"}
+
+
+def test_discovery_of_a_missing_folder(tmp_path: Path, kernel: ModuleType) -> None:
+    with pytest.raises(manifests.RefusedLibrary) as refused:
+        manifests.discovered(tmp_path / "absent")
+    assert refused.value.reason == "UnreadableFolder"
+
+
+def test_discovery_keeps_libraries_under_the_resident_limit(folder: Path, kernel: ModuleType) -> None:
+    kernel.keep_libraries(1)
+    manifests.discovered(folder / "accepted")
+    assert kernel.keep_libraries(5) == 1
 
 
 def test_reading_keeps_libraries_under_the_resident_limit(folder: Path, kernel: ModuleType) -> None:
@@ -105,6 +136,26 @@ def test_reading_keeps_libraries_under_the_resident_limit(folder: Path, kernel: 
     for library in libraries:
         manifests.read(library)
         assert kernel.keep_libraries(1) == 1
+
+
+def test_resident_libraries_keep_their_own_paths(folder: Path, kernel: ModuleType, tmp_path: Path) -> None:
+    """A library stays found by its path after the caller's copy is gone, and through evictions."""
+    copies = [tmp_path / f"copy{index}.so" for index in range(3)]
+    for copy in copies:
+        copy.write_bytes((folder / "accepted" / "described.so").read_bytes())
+    kernel.keep_libraries(2)
+    for copy in copies:
+        manifests.read(copy)
+    assert kernel.keep_libraries(2) == 2
+    # The two most recent stay open: reading them again opens nothing more.
+    for copy in copies[1:]:
+        manifests.read(Path(str(copy)))
+        assert kernel.keep_libraries(2) == 2
+    manifests.read(copies[0])
+    assert kernel.keep_libraries(3) == 2
+    for copy in copies:
+        manifests.read(copy)
+    assert kernel.keep_libraries(3) == 3
 
 
 def test_damaged_bytes() -> None:

@@ -533,8 +533,9 @@ failure of the call that ended. `nca.native` sets the limit to
 `nca.native.keep_libraries(limit)` changes it, closes those past it at once
 and returns how many are open; with nought, each library closes when the call
 that opened it ends. A file replaced at an open library's path runs only once
-that library has closed. The table is a module global holding paths and
-handles as plain values, so every function that may open or close a library
+that library has closed. The table is a module global holding its own copy of
+each path, so a caller may free a path once its call returns, and the
+handles as plain values; every function that may open or close a library
 carries an explicit `can Global{Read,Write}` grant at its call sites, and
 the entries that use it never release the interpreter lock.
 
@@ -555,8 +556,13 @@ manifest leaves no more libraries open than the limit. A refusal is a
 `ManifestError`, whose variant Python sees by name.
 [`nca.native.manifests`](src/nca/native/manifests.py) is Python's reader:
 `read` decodes the checked bytes into an `nca.abi.Manifest` with the entries
-and the step's ABI version, and `discovered` reads every library in a folder,
-by manifest reference. Python decodes the format a second time, for its own
+and the step's ABI version. `ExpertRegistry::discovered`
+([`native/libraries/registry.elisa.inc`](src/nca/native/libraries/registry.elisa.inc))
+finds the libraries in a folder with the standard library's `Directories`,
+reads them in the byte order of their paths, settles the resident table after
+each, and records a refused library's reason, a second claim of one reference
+included, rather than stopping (§93.4); `discover_libraries` hands the result
+to Python's `discovered`. Python decodes the format a second time, for its own
 objects only; what it decodes is what the core checked.
 
 ### Replaying retained cases natively

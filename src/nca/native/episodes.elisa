@@ -222,6 +222,12 @@ def keep_libraries(limit: i64) -> i64 error[EpisodeError] can[Abort.Panic, Memor
     raise EpisodeError.ReleaseFailed if not (ResidentLibraries::kept(limit) can Global{Read,Write})
     ResidentLibraries::resident() can Global.Read
 
+# The expert libraries in the folder at the NUL-terminated `folder`, each with its checked
+# manifest or the reason it was refused (§93.4).
+def discover_libraries(folder: view[u8]) -> Discovery error[ManifestError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+    raise ManifestError.UnreadableFolder if folder.len == 0 or folder[folder.len - 1] != 0
+    try (ExpertRegistry::discovered((&folder[0]).cast[cstr] can Unsafe.PointerCast) can Global{Read,Write})
+
 # The checked manifest of the expert library at the NUL-terminated `path` (§93), written at the
 # start of `output`, or the room it needs when that is more than `output.len`.
 def describe_library(path: view[u8], output: mutable view[u8]) -> i64 error[ManifestError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
@@ -428,6 +434,7 @@ def fit_regions(values: view[f64], labels: view[i64], classes: i64, purity: bool
 
 export pymodule episodes:
     fn keep_libraries
+    fn discover_libraries
     fn describe_library
     fn fit_trust
     fn least_squares

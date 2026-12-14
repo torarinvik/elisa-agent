@@ -3,16 +3,19 @@
 A library describes itself through its entry ``nca_manifest_v1``. The core reads that
 manifest, checks that it is well formed and that the library exports every entry it names,
 and hands Python the checked bytes, which this module turns into an
-:class:`nca.abi.Manifest`. Python registration takes manifests from here rather than writing
+:class:`nca.abi.Manifest`. The core also finds the libraries in a folder (§93.4), as the
+standalone runner does. Python registration takes manifests from here rather than writing
 its own, so the library is the one source of truth.
 """
 
 from __future__ import annotations
 
+import os
 import struct
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from types import ModuleType
 from typing import TypeVar
 
 from nca import native
@@ -20,9 +23,6 @@ from nca.abi import Calls, Contract, Manifest, Slot
 
 MAGIC = b"NCAM"
 FORMAT_VERSION = 1
-SUFFIXES = (".so", ".dylib")
-"""The file suffixes of expert libraries that folder discovery reads."""
-
 STEPS = {"nca_step_v1": 1, "nca_step_v2": 2, "nca_step_v3": 3}
 """The step entries by the expert ABI version they implement."""
 
@@ -38,7 +38,7 @@ class RefusedLibrary(ValueError):
     """
 
     def __init__(self, library: Path, reason: str) -> None:
-        super().__init__(f"{library}: manifest refused ({reason})")
+        super().__init__(f"{library}: refused ({reason})")
         self.library = library
         self.reason = reason
 
@@ -57,11 +57,18 @@ class Described:
         return next((version for entry, version in STEPS.items() if entry in self.entries), None)
 
 
+@dataclass(frozen=True, slots=True)
+class Discovered:
+    """The expert libraries in a folder as the core found them (§93.4): those it accepted, by the reference of
+    their manifests, and those it refused, with the reason, as in :class:`RefusedLibrary`."""
+
+    found: dict[str, Described]
+    refused: dict[Path, str]
+
+
 def read(library: Path) -> Described:
     """The manifest of the expert library at ``library``, once the core has checked it."""
-    kernel = native.load("episodes")
-    if kernel is None:
-        raise RuntimeError("reading a library's manifest needs the compiled episodes kernel")
+    kernel = _kernel()
     path = native.library_path(library)
     output = bytearray(_ROOM)
     try:
@@ -75,22 +82,35 @@ def read(library: Path) -> Described:
     return Described(Path(library), manifest, entries)
 
 
-def discovered(folder: Path) -> dict[str, Described]:
-    """Every expert library directly in ``folder``, by the reference of its manifest.
+def discovered(folder: Path) -> Discovered:
+    """Every expert library directly in ``folder``, whose name ends in ``.so`` or ``.dylib``, as the core
+    finds them: in name order, a library it refuses recorded with the reason rather than stopping the search,
+    and of two that export one reference the later refused as a ``Duplicate``."""
+    kernel = _kernel()
+    try:
+        found = kernel.discover_libraries(native.library_path(folder))
+    except kernel.ManifestError as error:
+        raise RefusedLibrary(Path(folder), error.variant or f"code {error.code}") from error
+    accepted: dict[str, Described] = {}
+    refused: dict[Path, str] = {}
+    path_start = manifest_start = 0
+    for path_end, manifest_end, refusal in zip(found["path_ends"], found["manifest_ends"], found["refusals"],
+                                               strict=True):
+        library = Path(os.fsdecode(found["paths"][path_start:path_end - 1]))
+        if refusal:
+            refused[library] = kernel.ManifestError.variants[refusal - 1]
+        else:
+            manifest, entries = decoded(bytes(found["manifests"][manifest_start:manifest_end]))
+            accepted[manifest.ref] = Described(library, manifest, entries)
+        path_start, manifest_start = path_end, manifest_end
+    return Discovered(accepted, refused)
 
-    Libraries are read in name order; a library the core refuses, or two that export the same
-    reference, stop the discovery.
-    """
-    found: dict[str, Described] = {}
-    for library in sorted(Path(folder).iterdir()):
-        if library.suffix not in SUFFIXES or not library.is_file():
-            continue
-        described = read(library)
-        reference = described.manifest.ref
-        if reference in found:
-            raise ValueError(f"{reference} is exported by {found[reference].library} and {library}")
-        found[reference] = described
-    return found
+
+def _kernel() -> ModuleType:
+    kernel = native.load("episodes")
+    if kernel is None:
+        raise RuntimeError("reading manifests needs the compiled episodes kernel")
+    return kernel
 
 
 def decoded(data: bytes) -> tuple[Manifest, tuple[str, ...]]:

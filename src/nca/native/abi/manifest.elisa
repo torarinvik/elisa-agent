@@ -84,6 +84,10 @@ error ManifestError:
     Unopened
     # The library exports no manifest, or its manifest entry gave none.
     Undescribed
+    # The folder of libraries cannot be read (§93.4).
+    UnreadableFolder
+    # A library read earlier claims the same identity and version (§93.4).
+    Duplicate
 
 # Bytes of the type grammar: `name`, `?variable` and `name[term,...]` with no spaces.
 module TypeBytes:
@@ -127,6 +131,12 @@ module Manifests:
             entries: Read[darray[sview]] = try texts_from(bytes, effects.next)
             raise ManifestError.TrailingBytes if entries.next != bytes.len
             ExpertManifest{identity: identity.value, version: version.value, contract: contract.value, costs: costs.value, effects: effects.value, entries: entries.value}
+
+        # How many leading bytes of an encoding hold its header, identity and version: two
+        # encodings claim the same reference exactly when these prefixes are equal (§93.4).
+        def reference_length(bytes: view[u8]) -> i64 error[ManifestError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            identity: Read[sview] = try text_from(bytes, try header_from(bytes))
+            (try text_from(bytes, identity.next)).next.i64()
 
         # Refuses a manifest that is not well formed (§93.3, conditions 1 to 4).
         def checked(manifest: ExpertManifest) -> void error[ManifestError] can[Abort.Panic]:

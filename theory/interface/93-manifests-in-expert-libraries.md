@@ -104,3 +104,23 @@ condition failed. Conditions 1 to 4 concern the bytes alone; condition 5 is
 checked against the library when it is opened. A well-formed manifest's
 contract is a contract in the sense of §1.2 and §20.1, so everything planned
 from it rests on the same guarantees as for experts registered any other way.
+
+## 93.4 Finding libraries in a folder
+
+A reader that is given a folder considers each file whose name ends in a
+shared-library suffix (`.so` or `.dylib`), reads its manifest and checks it
+(§93.3). A library that fails is recorded with the condition it failed and the
+reader goes on: one damaged library does not hide the others. Two libraries
+that claim the same reference `identity@version` cannot both be meant, so the
+second one read is refused as a duplicate.
+
+The reference needs no decoding to compare. Since `E(m)` is the concatenation
+`header · E(identity) · E(version) · …` of prefix-free words, two encodings
+claim the same reference exactly when their prefixes up to the end of
+`E(version)` are equal.
+
+Reading a manifest opens the library. The folder's libraries are then held
+open as any others are (§20.24): each is opened when it is first needed and
+closed, least recently used first, once more than the stated number are open.
+Finding the libraries in a folder therefore opens all of them once but keeps
+no more of them open than that number.
