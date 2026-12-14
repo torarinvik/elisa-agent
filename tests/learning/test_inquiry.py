@@ -274,3 +274,27 @@ def test_single_probe_cost_matches_the_reference(seed: int) -> None:
     inquiry = Inquiry(range(6), read, largest=2, price=float(generator.choice([0.0, 1.0])))
     expected = min(float(inquiry._ranked(codes, good).min()), min(good.sum(), (~good).sum()) + inquiry.price)
     assert inquiry._single(codes, good) == expected
+
+
+def _reference_imaged(codes: np.ndarray, turns: np.ndarray, order: np.ndarray) -> np.ndarray:
+    """The NumPy choice of each row's first image, kept as the reference."""
+    seen = codes[:, order]
+    first = np.ones(seen.shape[:2], dtype=bool)
+    for column in range(seen.shape[2]):
+        values = np.where(first, seen[:, :, column], np.iinfo(seen.dtype).max)
+        first &= values == values.min(axis=1, keepdims=True)
+    return np.take_along_axis(codes, turns[first.argmax(axis=1)], axis=1)
+
+
+@pytest.mark.parametrize("seed", range(8))
+def test_first_images_match_the_reference(seed: int) -> None:
+    generator = np.random.default_rng(seed)
+    probes = 5
+    turns = [tuple(range(probes)), *(tuple(int(p) for p in generator.permutation(probes)) for _ in range(3))]
+    inquiry = Inquiry(range(probes), read, largest=2, turns=turns)
+    inquiry.view = [int(p) for p in generator.permutation(probes)[:int(generator.integers(0, 4))]]
+    codes = generator.integers(0, 3, size=(int(generator.integers(1, 30)), probes))
+    same, pivot = (1, 2, 3), (None if seed % 2 else int(generator.integers(0, probes)))
+    chosen = np.array(turns)[[0, *same]]
+    order = np.hstack((chosen[:, [] if pivot is None else chosen[:, pivot]], chosen[:, inquiry.view])).astype(int)
+    np.testing.assert_array_equal(inquiry._imaged(codes, same, pivot), _reference_imaged(codes, chosen, order))

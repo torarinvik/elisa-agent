@@ -303,14 +303,14 @@ class Inquiry:
 
     def _imaged(self, codes: np.ndarray, same: Sequence[int], pivot: int | None) -> np.ndarray:
         """Each row in its alike image that reads first: by ``pivot`` in every image, then through the view."""
-        turns = np.array(self.turns)[[0, *same]]
-        order = np.hstack((turns[:, [] if pivot is None else turns[:, pivot]], turns[:, self.view])).astype(int)
-        seen = codes[:, order]
-        first = np.ones(seen.shape[:2], dtype=bool)
-        for column in range(seen.shape[2]):
-            values = np.where(first, seen[:, :, column], np.iinfo(seen.dtype).max)
-            first &= values == values.min(axis=1, keepdims=True)
-        return np.take_along_axis(codes, turns[first.argmax(axis=1)], axis=1)
+        turns = np.ascontiguousarray(np.array(self.turns, dtype=np.int64)[[0, *same]])
+        order = np.ascontiguousarray(np.hstack((turns[:, [] if pivot is None else turns[:, pivot]], turns[:, self.view]))
+                                     .astype(np.int64))
+        codes = np.ascontiguousarray(codes, dtype=np.int64)
+        turned = np.empty_like(codes)
+        _episodes().first_images(codes.ravel(), codes.shape[1], turns.ravel(), order.ravel(), order.shape[1],
+                                 turned.ravel())
+        return turned
 
     def _ranked(self, codes: np.ndarray, good: np.ndarray) -> np.ndarray:
         """The cost of explaining judgements by each probe alone."""

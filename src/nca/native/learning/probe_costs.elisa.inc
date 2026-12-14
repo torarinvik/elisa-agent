@@ -79,3 +79,29 @@ module ProbeCosts:
                 for kind in 0..<judged.kinds |best|:
                     cost: f64 = (cell = 2 * (place * judged.kinds + kind), total + class_cost(counts[cell], counts[cell + 1], price) for place in 0..<(judged.values * count) with total: f64 = 0.0)
                     best[probe * judged.kinds + kind] <- cost if cost < best[probe * judged.kinds + kind] else best[probe * judged.kinds + kind]
+
+# Each judgement in the image that reads first (§54.10): of the turns in `turns`, `images`
+# rows of `probes` places, the one under which the judgement's codes at `order`'s places,
+# `width` of them an image, are least in lexicographic order, the earliest among equals.
+# `turned` receives each judgement's codes through that turn.
+module FirstImages:
+    public:
+        def first(codes: view[i64], probes: usize, turns: view[i64], order: view[i64], width: usize, turned: mutable view[i64]) -> void can[Abort.Panic]:
+            images: usize = turns.len / probes
+            for row in 0..<(codes.len / probes) |turned|:
+                reading: view[i64] = codes[row * probes..<(row + 1) * probes]
+                chosen: usize = (image if earlier(reading, order, width, image, held) else held for image in 1..<images with held: usize = 0)
+                for place in 0..<probes |turned|:
+                    turned[row * probes + place] <- reading[turns[chosen * probes + place].usize()]
+
+        def well_formed(codes: view[i64], probes: usize, turns: view[i64], order: view[i64], width: usize, turned: view[i64]) -> bool can[Abort.Panic]:
+            return false if probes == 0 or codes.len % probes != 0 or turned.len != codes.len or turns.len == 0 or turns.len % probes != 0
+            return false if order.len != (turns.len / probes) * width
+            not (any place in turns where place < 0 or place.usize() >= probes) and not (any place in order where place < 0 or place.usize() >= probes)
+
+    # Whether `image` reads strictly before `held` at the ordered places.
+    def earlier(reading: view[i64], order: view[i64], width: usize, image: usize, held: usize) -> bool can[Abort.Panic]:
+        for place in 0..<width |decided: i64 = 0| -> decided < 0:
+            mine: i64 = reading[order[image * width + place].usize()]
+            theirs: i64 = reading[order[held * width + place].usize()]
+            decided <- decided if decided != 0 else (-1 if mine < theirs else (1 if mine > theirs else 0))

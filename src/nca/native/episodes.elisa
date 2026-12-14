@@ -230,6 +230,11 @@ def least_squares(design: view[f64], targets: view[f64], columns: i64, cutoff: f
     raise EpisodeError.ResourceLimit if rank < 0
     rank
 
+# Each judgement through the turn whose image reads first (FirstImages::first).
+def first_images(codes: view[i64], probes: i64, turns: view[i64], order: view[i64], width: i64, turned: mutable view[i64]) -> void error[EpisodeError] can[Abort.Panic]:
+    raise EpisodeError.InvalidContract if probes < 1 or width < 0 or not FirstImages::well_formed(codes, probes.usize(), turns, order, width.usize(), turned)
+    FirstImages::first(codes, probes.usize(), turns, order, width.usize(), turned)
+
 # What a view of probes leaves unexplained of judgements, and each probe's offer
 # (ProbeCosts::costs); `codes` holds `probes` codes a judgement.
 def probe_costs(codes: view[i64], actions: view[i64], good: view[u8], probes: i64, view_probes: view[i64], largest: i64, price: f64, offers: mutable view[f64]) -> f64 error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
@@ -290,6 +295,7 @@ export pymodule episodes:
     fn fit_trust
     fn least_squares
     fn probe_costs
+    fn first_images
     fn version_fit
     fn version_predict
     fn version_question
