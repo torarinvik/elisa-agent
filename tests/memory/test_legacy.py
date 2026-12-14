@@ -12,7 +12,7 @@ from nca import native
 from nca.effects import effect_scope, expert_scope
 from nca.memory import ChannelBatch, ChannelWrite, IndexedStore, MemoryRecord, Store, StoreConflict
 from nca.memory.indexed import PageChange, PageReceipt
-from nca.memory.legacy import import_sqlite
+from nca.memory.legacy import import_sqlite, import_sqlite_runner
 
 
 @pytest.fixture
@@ -343,3 +343,24 @@ def test_supersession_matches_sqlite_across_reopen(source: Path, tmp_path: Path)
                 assert legacy.usage()[0] == indexed.read_channel("a")["used"]
         finally:
             legacy.close()
+
+@pytest.mark.parametrize("invalid", ["key", "pin", "unexpected", "missing-checkpoint"])
+def test_runner_rejects_lossy_layout_before_staging(tmp_path: Path, invalid: str) -> None:
+    source = tmp_path / "runner.db"
+    store = Store(source, capacity_bytes=10000)
+    try:
+        store.write([("configuration", 0, b"config", b"" if invalid == "key" else None)],
+                    int(invalid == "missing-checkpoint"))
+        if invalid == "pin":
+            store.pin("configuration", 0, True)
+        if invalid == "unexpected":
+            store.write([("extra", 0, b"protected", None)], 0)
+    finally:
+        store.close()
+    before = source.read_bytes()
+    target = tmp_path / "output"
+    workspace = tmp_path / "work"
+    with pytest.raises(ValueError, match="pins or keys|dedicated runner|checkpoint"):
+        import_sqlite_runner(source, target, workspace=workspace, upgrade=Path(__file__))
+    assert not target.exists() and not workspace.exists()
+    assert source.read_bytes() == before

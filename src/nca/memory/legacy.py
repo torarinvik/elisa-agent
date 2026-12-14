@@ -7,6 +7,7 @@ import os
 import secrets
 import sqlite3
 import struct
+import subprocess
 from array import array
 from collections.abc import Iterator
 from contextlib import closing
@@ -120,21 +121,45 @@ def _verify(store: IndexedStore, receipt: PageReceipt, pages: list[PageChange]) 
 def _transfer(db: sqlite3.Connection, store: IndexedStore, receipt: PageReceipt,
               header: bytes, total: int, batch: int, *, resume: bool) -> PageReceipt:
     _verify(store, receipt, [dict(channel=0, address=0, bytes=header)])
-    remaining = receipt["entries"] - 1
-    if not 0 <= remaining < total or (not resume and remaining != total - 1):
+    return _copy_pages(_pages(db), store, receipt, total, batch, resume=resume, metadata=1)
+
+
+def _copy_pages(stream: Iterator[PageChange], store: IndexedStore, receipt: PageReceipt,
+                total: int, batch: int, *, resume: bool, metadata: int = 0) -> PageReceipt:
+    remaining = receipt["entries"] - metadata
+    if not metadata <= receipt["entries"] <= total or (not resume and receipt["entries"] != total):
         raise StoreConflict("invalid migration length")
-    stream = _pages(db)
     while remaining:
         copied = list(islice(stream, min(batch, remaining)))
+        if not copied:
+            raise StoreConflict("migration prefix exceeds source")
         _verify(store, receipt, copied)
         remaining -= len(copied)
     while pending := list(islice(stream, batch)):
+        if not resume:
+            raise StoreConflict("incomplete migration")
         pending.sort(key=lambda page: (page["channel"], page["address"]))
         receipt = store.update(receipt, receipt["transaction"] + 1, pending)
         _verify(store, receipt, pending)
     if receipt["entries"] != total:
         raise StoreConflict("unexpected page count")
     return receipt
+
+
+def _source_path(source: Path, destination: Path, workspace: Path, path: Path) -> Path:
+    source = source.resolve()
+    reserved = {source.with_name(source.name + suffix) for suffix in ("", "-wal", "-shm", "-journal")}
+    if (destination.is_symlink() or path.is_symlink() or path.resolve() == destination.resolve()
+            or any(item.resolve() in reserved for item in (workspace, path, destination))):
+        raise ValueError("migration paths must be separate from each other and SQLite files")
+    return source
+
+
+def _private(workspace: Path) -> None:
+    workspace.mkdir(mode=0o700, exist_ok=True)
+    info = workspace.stat()
+    if workspace.is_symlink() or info.st_mode & 0o077 or info.st_uid != os.getuid():
+        raise PermissionError("migration requires an owner-only workspace")
 
 
 def import_sqlite(source: Path, destination: Path, *, workspace: Path,
@@ -147,11 +172,7 @@ def import_sqlite(source: Path, destination: Path, *, workspace: Path,
     if type(batch_pages) is not int or batch_pages <= 0:
         raise ValueError("batch_pages must be positive")
     path = workspace / "snapshot"
-    source = source.resolve()
-    reserved = {source.with_name(source.name + suffix) for suffix in ("", "-wal", "-shm", "-journal")}
-    if (destination.is_symlink() or path.is_symlink() or path.resolve() == destination.resolve()
-            or any(item.resolve() in reserved for item in (workspace, path, destination))):
-        raise ValueError("migration paths must be separate from each other and SQLite files")
+    source = _source_path(source, destination, workspace, path)
     with closing(sqlite3.connect(source.as_uri() + "?mode=ro", uri=True)) as db:
         clock, header, total = _snapshot(db)
         if 16 + 40 * total > directory_bytes:
@@ -162,10 +183,7 @@ def import_sqlite(source: Path, destination: Path, *, workspace: Path,
             if receipt["clock"] != clock:
                 raise StoreConflict("destination clock mismatch")
             return _transfer(db, result, receipt, header, total, batch_pages, resume=False)
-        workspace.mkdir(mode=0o700, exist_ok=True)
-        info = workspace.stat()
-        if workspace.is_symlink() or info.st_mode & 0o077 or info.st_uid != os.getuid():
-            raise PermissionError("migration requires an owner-only workspace")
+        _private(workspace)
         stage = IndexedStore(path, directory_bytes=directory_bytes)
         if not path.exists():
             with TemporaryDirectory(dir=workspace) as temporary:
@@ -179,3 +197,73 @@ def import_sqlite(source: Path, destination: Path, *, workspace: Path,
         receipt = _transfer(db, stage, receipt, header, total, batch_pages, resume=True)
         published = stage.compact_to(destination, receipt)
         return _transfer(db, result, published, header, total, batch_pages, resume=False)
+
+
+_RUNNER_CHANNELS = ("configuration", "batches", "results", "learned")
+
+
+def _runner_pages(db: sqlite3.Connection, *, bound: bool) -> Iterator[PageChange]:
+    """Independently reconstruct the expected wire bytes for read-back checks."""
+    digest = b""
+    for channel, name in enumerate(_RUNNER_CHANNELS, 1):
+        for address, data in db.execute("SELECT address, encoded FROM entries WHERE channel=? ORDER BY address",
+                                        (name,)):
+            if channel == 1:
+                digest = hashlib.sha256(data).digest()
+            if bound and channel == 4 and data.startswith(b"NCAS\x01\0\0\0"):
+                data = b"NCAS\x02\0\0\0" + data[8:16] + struct.pack("<I", len(digest)) + digest + data[16:]
+            yield dict(channel=channel, address=address, bytes=data)
+
+
+def import_sqlite_runner(source: Path, destination: Path, *, workspace: Path, upgrade: Path,
+                         batch_pages: int = 1024, trust_legacy_configuration: bool = False) -> PageReceipt:
+    """Import a stopped runner using the trusted native upgrade executable.
+
+    A version-one checkpoint needs independent confirmation that the stored
+    configuration is original. Reuse the same private workspace on retry.
+    """
+    if type(batch_pages) is not int or batch_pages <= 0:
+        raise ValueError("batch_pages must be positive")
+    path = workspace / "runner"
+    source = _source_path(source, destination, workspace, path)
+    tool = upgrade.resolve(strict=True)
+    with closing(sqlite3.connect(source.as_uri() + "?mode=ro", uri=True)) as db:
+        clock, fingerprint, _ = _snapshot(db)
+        for name, kind in db.execute("SELECT name, kind FROM channels"):
+            if name not in _RUNNER_CHANNELS or kind != "pages":
+                raise ValueError("expected dedicated runner page channels")
+        if db.execute("SELECT 1 FROM entries WHERE pinned OR key IS NOT NULL LIMIT 1").fetchone():
+            raise ValueError("runner import cannot discard pins or keys")
+        if list(db.execute("SELECT address FROM entries WHERE channel='configuration' LIMIT 2")) != [(0,)]:
+            raise ValueError("expected one runner configuration")
+        learned = list(db.execute("SELECT address, substr(encoded,1,8) FROM entries WHERE channel='learned' LIMIT 2"))
+        if [address for address, _ in learned] != ([clock] if clock else []):
+            raise ValueError("runner checkpoint does not match clock")
+        legacy = bool(learned and learned[0][1] == b"NCAS\x01\0\0\0")
+        if legacy and trust_legacy_configuration is not True:
+            raise ValueError("confirm the original legacy configuration before upgrading")
+        total = db.execute("SELECT count(*) FROM entries").fetchone()[0]
+        identity = int.from_bytes(fingerprint[-8:], "little") >> 1 or 1
+
+        def checked(store: IndexedStore, *, resume: bool) -> PageReceipt:
+            receipt = store.inspect()
+            if receipt["clock"] != clock or receipt["store"] != identity:
+                raise StoreConflict("runner snapshot changed")
+            return _copy_pages(_runner_pages(db, bound=not resume), store, receipt, total,
+                               batch_pages, resume=resume)
+
+        if not destination.exists():
+            _private(workspace)
+            stage = IndexedStore(path)
+            if not path.exists():
+                stage.create(identity, 1, [], clock=clock)
+            receipt = checked(stage, resume=True)
+            if legacy:
+                with TemporaryDirectory(dir=destination.parent) as private:
+                    subprocess.run([tool, path, Path(private) / "upgrade", destination], check=True, timeout=300)
+            else:
+                subprocess.run([tool, "--verify", path], check=True, timeout=300)
+                stage.compact_to(destination, receipt)
+        result = checked(IndexedStore(destination), resume=False)
+        subprocess.run([tool, "--verify", destination], check=True, timeout=300)
+        return result

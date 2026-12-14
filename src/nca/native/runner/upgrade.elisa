@@ -10,6 +10,16 @@ include "./indexed.elisa.inc"
 
 extend BatchStorage:
     public:
+        # Check imported state without discovering or loading expert libraries.
+        def verify(source: cstr) -> void error[RunnerError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+            store: BatchStore = try opened(source)
+            raise RunnerError.State if store.directory.firsts.count == 0 or store.directory.firsts[0].channel == 0
+            configuration: Found = get (try latest(&store, "configuration", 0, 0)) else raise RunnerError.Malformed
+            settings: RunnerConfiguration = try Configurations::read(configuration.bytes[0:configuration.bytes.count])
+            if (try latest(&store, "learned", 0, Saving::LastAddress)) is page:
+                identity: u8[32] = Sha256::digest(configuration.bytes[0:configuration.bytes.count])
+                _ = try Saving::checked(&page, &settings, identity[0:32])
+
         def upgrade(source: cstr, staging: cstr, destination: cstr) -> void error[RunnerError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             store: BatchStore = try opened(source)
             raise RunnerError.State if store.directory.clock == 0 or store.directory.root.transaction == 0xffffffffffffffff
@@ -61,8 +71,12 @@ extend BatchStorage:
             raise RootError.Corrupt if bytes.count != state.len or (any index in 0..<state.len where bytes[index] != state[index])
 
 def main(argc: i64, argv: mutable void&) -> i32 can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-    return 1 if argc != 4
     arguments: mutable cstr& = argv.cast[mutable cstr&&]
+    if argc == 3 and sview(arguments[1], 0, -1) == "--verify":
+        return catch BatchStorage::verify(arguments[2]):
+            _: 0
+            error failure: failure.i32() + 1
+    return 1 if argc != 4
     catch BatchStorage::upgrade(arguments[1], arguments[2], arguments[3]):
         _: 0
         error failure: failure.i32() + 1

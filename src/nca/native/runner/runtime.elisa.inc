@@ -35,9 +35,7 @@ module Runner:
             requires identity.len == 32
             saved: Found? = try BatchStorage::latest(store, "learned", 0, Saving::LastAddress)
             if saved is page:
-                state: Resumed = try Saving::resumed(page.bytes[0:page.bytes.count], identity)
-                raise RunnerError.State if state.done != page.address or not Tables::fits(&state.learned, configuration)
-                state
+                try Saving::checked(&page, configuration, identity)
             else:
                 Resumed{done: 0, learned: Tables::fresh(configuration)}
 

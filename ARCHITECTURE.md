@@ -3085,6 +3085,24 @@ Publication uses exclusive compaction. Reopening an existing destination
 only verifies it. Directory admission counts expanded entries. Batch size
 limits page count, not bytes, so allow room for the largest batch.
 
+For a dedicated SQLite v4 runner store, use
+`nca.memory.legacy.import_sqlite_runner(source, destination, workspace=private_path, upgrade=tool)`.
+Supply the trusted [native upgrade executable](src/nca/native/runner/upgrade.elisa).
+Stop all writers and keep the source for rollback. This offline importer
+maps configuration, batches, results and learned pages to runner channels
+1–4. It rejects other channels, records, keys and pins. The raw runner
+does not enforce the old SQLite capacity or maintain named append cursors.
+Use the general importer to retain those semantics.
+
+The workspace holds a resumable copy keyed by a snapshot fingerprint.
+Retry with the same paths. Existing destinations are verified without
+updates. The tool's `--verify STORE` mode checks configuration, checkpoint
+identity, array shapes and clock without loading experts. Version 1 requires
+`trust_legacy_configuration=True` after independent confirmation of the
+original configuration. Only that checkpoint encoding changes. The host
+checks the published pages against the SQLite snapshot before returning.
+Input batches are still decoded when the runner reaches them.
+
 The import layout uses little-endian unsigned 64-bit words. Page (0,0)
 holds `NCAIMP01`, capacity, charge, clock, channel count and a SHA-256
 snapshot fingerprint. Catalog page (0,n) for each one-based channel in

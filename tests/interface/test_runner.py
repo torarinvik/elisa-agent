@@ -6,6 +6,7 @@ import struct
 import subprocess
 from array import array
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
@@ -13,6 +14,7 @@ from storage_format import checksum, descriptor
 
 from nca import native
 from nca.memory import IndexedStore, PageChange, PageLookup, StoreConflict
+from nca.memory.legacy import import_sqlite_runner
 from nca.memory.store import Store
 
 
@@ -224,6 +226,38 @@ def test_restart_and_failed_batch(tmp_path: Path) -> None:
             assert state[0][1].startswith(header(b"NCAS", 2) + struct.pack("<q", done)
                                            + text(hashlib.sha256(configuration).digest())
                                            + integers(done) + numbers(float(done - 1)))
+            if with_host and done == 1:
+                imported = tmp_path / "imported"
+                workspace = tmp_path / "import-work"
+                with patch("nca.memory.legacy._verify", side_effect=InterruptedError):
+                    with pytest.raises(InterruptedError):
+                        import_sqlite_runner(path, imported, workspace=workspace, upgrade=upgrade, batch_pages=1)
+                assert not imported.exists()
+                assert IndexedStore(workspace / "runner").inspect()["entries"] == 1
+                receipt = import_sqlite_runner(path, imported, workspace=workspace, upgrade=upgrade, batch_pages=2)
+                assert receipt == import_sqlite_runner(path, imported, workspace=workspace, upgrade=upgrade)
+                subprocess.run([runner, imported, "1"], check=True, timeout=5)
+                old_db = tmp_path / "version-one.db"
+                old = Store(old_db, capacity_bytes=65536)
+                try:
+                    old.write([*rows, ("results", 0, result, None), ("learned", 1, legacy, None)], 1)
+                finally:
+                    old.close()
+                original_bytes = old_db.read_bytes()
+                converted = tmp_path / "converted"
+                with pytest.raises(ValueError, match="confirm"):
+                    import_sqlite_runner(old_db, converted, workspace=workspace, upgrade=upgrade)
+                assert not converted.exists()
+                import_sqlite_runner(old_db, converted, workspace=tmp_path / "old-work", upgrade=upgrade,
+                                     trust_legacy_configuration=True)
+                assert old_db.read_bytes() == original_bytes
+                subprocess.run([runner, converted, "1"], check=True, timeout=5)
+            if with_host and done == 2:
+                for migrated_path in (imported, converted):
+                    output = bytearray(len(result) + len(state[0][1]))
+                    migrated_points: list[PageLookup] = [dict(channel=3, address=1), dict(channel=4, address=2)]
+                    observed = IndexedStore(migrated_path).read_into(migrated_points, array("q", [0, 0]), output)
+                    assert observed["clock"] == 2 and output == result + state[0][1]
             if with_host:
                 assert packed[ends[done - 2] if done > 1 else 0:ends[done - 1]] == result
             results[3, done - 1] = result

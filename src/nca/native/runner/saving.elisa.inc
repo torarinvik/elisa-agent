@@ -50,6 +50,12 @@ module Saving:
         def results_record(outcome: Outcome, choices: view[i64], lengths: view[i64], output: view[u8]) -> darray[u8] can[Abort.Panic, Memory.Allocate]:
             Packing::header(ResultsMagic).integer(outcome.spent).integer(outcome.attempts).integer(outcome.accepted).integers(choices).integers(lengths).text(output)
 
+        def checked(page: Found&, configuration: RunnerConfiguration&, identity: view[u8]) -> Resumed error[RunnerError] can[Abort.Panic, Memory.Allocate]:
+            requires identity.len == 32
+            state: Resumed = try resumed(page.bytes[0:page.bytes.count], identity)
+            raise RunnerError.State if state.done != page.address or not Tables::fits(&state.learned, configuration)
+            state
+
         def resumed(bytes: view[u8], identity: view[u8]) -> Resumed error[RunnerError] can[Abort.Panic, Memory.Allocate]:
             requires identity.len == 32
             done, start =
