@@ -19,6 +19,13 @@ module ViewGrowth:
                 held <- held + 1
                 view[held - 1] <- best.i64()
 
+        # The view an online learner reaches over the judgements after the first `start`:
+        # grown, from the first `length` entries held, over each longer prefix in turn (§54).
+        def replayed(judged: ProbeCosts::Judgements&, start: usize, view: mutable view[i64], length: usize, largest: i64, price: f64, limit: i64, offers: mutable view[f64]) -> usize can[Memory.Allocate, Abort.Panic]:
+            for seen in (start + 1)..<(judged.actions.len + 1) |view, held: mutable usize = length| -> held:
+                prefix: ProbeCosts::Judgements = ProbeCosts::Judgements{codes: judged.codes[0..<seen * judged.probes], actions: judged.actions[0..<seen], good: judged.good[0..<seen], probes: judged.probes, values: judged.values, kinds: judged.kinds}
+                held <- grown(prefix, view, held, largest, price, limit, offers)
+
     # The earliest probe outside the view with the least offer, or offers.len if none is left.
     def cheapest(held: view[i64], offers: view[f64]) -> usize can[Abort.Panic]:
         (probe if not (any taken in held where taken == probe.i64()) and (best >= offers.len or offers[probe] < offers[best]) else best for probe in 0..<offers.len with best: usize = offers.len)

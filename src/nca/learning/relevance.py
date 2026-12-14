@@ -242,7 +242,8 @@ class ReplayedRelevance:
     _JUDGED, _TABLE_FULL, _RECORDS_FULL = 0, 1, 2
 
     def __init__(self, components: int, *, largest: int, keep: float = 0.0, negligible: float = 1e-9,
-                 odds: bool = False) -> None:
+                 odds: bool = False, values: dict[Hashable, int] | None = None) -> None:
+        """``values`` codes the readings, shared with a caller that judges coded rows (``judge_coded``)."""
         if type(components) is not int or type(largest) is not int or components < 0 or largest < 0:
             raise ValueError("counts of components are non-negative integers")
         if not 0 <= keep < 1 or not 0 < negligible < 1:
@@ -253,7 +254,7 @@ class ReplayedRelevance:
         self._native, self.components, self.largest = module, components, largest
         self.keep, self.negligible, self.odds = keep, negligible, odds
         self._sets = sum(comb(components, size) for size in range(min(largest, components) + 1))
-        self._values: dict[Hashable, int] = {}
+        self._values: dict[Hashable, int] = {} if values is None else values
         self._actions: dict[Hashable, int] = {}
         self._judgements = 0
         self._pending: tuple[array, array, array] = (array("q"), array("q"), array("B"))
@@ -285,6 +286,17 @@ class ReplayedRelevance:
         actions.append(self._actions.setdefault(action, len(self._actions)))
         goods.append(1 if good else 0)
         self._judgements += 1
+
+    def judge_coded(self, rows: np.ndarray, actions: Sequence[Hashable], good: Sequence[bool]) -> None:
+        """``judge`` for rows already coded by the shared ``values``, one row of components per action."""
+        if rows.shape != (len(actions), self.components) or len(good) != len(actions):
+            raise ValueError(f"each judgement is a coded row of {self.components} components")
+        codes, judged, goods = self._pending
+        codes.frombytes(np.ascontiguousarray(rows, dtype=np.int64).tobytes())
+        coded = self._actions
+        judged.extend(coded.setdefault(action, len(coded)) for action in actions)
+        goods.extend(1 if verdict else 0 for verdict in good)
+        self._judgements += len(actions)
 
     def _counted(self) -> None:
         codes, actions, goods = self._pending

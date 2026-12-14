@@ -330,3 +330,23 @@ def test_native_view_growth_matches_the_python_loop(seed: int) -> None:
     held, expected = len(learner.view), _reference_growth(learner)
     assert learner._grown_natively() == (len(expected) > held)
     assert learner.view == expected
+
+
+@pytest.mark.parametrize("seed", range(10))
+def test_judging_many_at_once_learns_as_judging_each(seed: int) -> None:
+    drawn = Random(seed)
+    probes, largest = drawn.randint(3, 9), drawn.randint(1, 3)
+    settings = {"largest": largest, "price": drawn.choice([0.5, 1.0]), "limit": drawn.choice([None, 2]),
+                "keep": drawn.choice([0.0, 0.5])}
+    target = drawn.sample(range(probes), 2)
+    stream = [(situation, situation[0] % 3, situation[target[0]] == situation[target[1]])
+              for situation in (tuple(drawn.randrange(3) for _ in range(probes)) for _ in range(drawn.randint(5, 90)))]
+    one, many = (Inquiry(range(probes), lambda situation, probe: situation[probe], **settings) for _ in range(2))
+    for case in stream:
+        one.judge(*case)
+    cut = drawn.randrange(len(stream))
+    many.judge_many(stream[:cut])
+    many.judge_many(stream[cut:])
+    assert many.view == one.view and many.cases == one.cases and many.studied == one.studied
+    queries = [(tuple(drawn.randrange(3) for _ in range(probes)), action) for action in range(3) for _ in range(5)]
+    assert [many.votes(*query) for query in queries] == [one.votes(*query) for query in queries]

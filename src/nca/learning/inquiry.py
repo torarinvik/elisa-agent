@@ -193,15 +193,7 @@ class Inquiry:
 
     def judge(self, situation: Any, action: Hashable, good: bool) -> None:
         """Record that ``action`` in ``situation`` is good or bad, and take up probes the judgements now call for."""
-        self.studied += len(self.probes)
-        readings = tuple(self.read(situation, probe) for probe in self.probes)
-        self.cases.append((readings, action, good))
-        for (judged, together), met in self.__dict__.get("_met", {}).items():
-            if good and judged == action:
-                met.update(self._sets(readings, together))
-        names = self._names
-        self._codes.append([names.setdefault(reading, len(names)) for reading in readings])
-        self._good.append(good)
+        readings = self._recorded(situation, action, good)
         turned = len(self.turns) > 1 and self._align()
         turned = (self.alike and len(self.turns) > 1 and self._liken()) or turned
         told = bool(self.same or self.pivot) and self._pivot()
@@ -211,6 +203,53 @@ class Inquiry:
             self._shed()
         if self._grow() or turned or told:
             self._learn()
+
+    def judge_many(self, judged: Sequence[tuple[Any, Hashable, bool]]) -> None:
+        """``judge`` for each of ``judged`` in order. Where only the plain growth of the view applies, no turns,
+        likenesses, pivots, shedding, pairs, coarsest choice or shortlist, the growth after every judgement is
+        replayed in one native call (``ViewGrowth``); otherwise each is judged in turn."""
+        if not judged:
+            return
+        if not self._plainly_grown():
+            for situation, action, good in judged:
+                self.judge(situation, action, good)
+            return
+        start = len(self.cases)
+        for situation, action, good in judged:
+            self._recorded(situation, action, good)
+        held = list(self.view)
+        if self.largest >= 1:
+            codes, actions, good = self._plain()[:3]
+            view = np.zeros(len(self.probes), dtype=np.int64)
+            view[:len(held)] = held
+            length = _episodes().view_replay(np.ascontiguousarray(codes).ravel(), np.ascontiguousarray(actions),
+                                             np.ascontiguousarray(good, dtype=np.uint8), start, len(self.probes),
+                                             view, len(held), self.largest, float(self.price),
+                                             -1 if self.limit is None else self.limit, np.empty(len(self.probes)))
+            self.view = view[:length].tolist()
+        if self.view != held:
+            self._learn()
+        else:
+            for (readings, action, good), codes in zip(self.cases[start:], self._codes[start:], strict=True):
+                self._relevance.judge(self._first(readings, codes, action), self.frame(action)[0], good)
+
+    def _recorded(self, situation: Any, action: Hashable, good: bool) -> tuple[Hashable, ...]:
+        """Reads every probe in ``situation`` and keeps the judgement; returns the readings."""
+        self.studied += len(self.probes)
+        readings = tuple(self.read(situation, probe) for probe in self.probes)
+        self.cases.append((readings, action, good))
+        for (judged, together), met in self.__dict__.get("_met", {}).items():
+            if good and judged == action:
+                met.update(self._sets(readings, together))
+        names = self._names
+        self._codes.append([names.setdefault(reading, len(names)) for reading in readings])
+        self._good.append(good)
+        return readings
+
+    def _plainly_grown(self) -> bool:
+        """Whether the view only grows plainly, so that ``judge_many`` may replay its growth natively."""
+        return (len(self.turns) == 1 and not (self.alike or self.sheds or self.pairs or self.coarsest)
+                and (self.shortlist is None or self.largest <= 2 or len(self.probes) <= self.shortlist))
 
     def cost(self, subset: Sequence[int], action: Hashable) -> float:
         """What the set leaves unexplained of the judgements ``action`` shares: those outside their class's majority,
@@ -470,6 +509,11 @@ class Inquiry:
 
     def _learn(self) -> None:
         """Learn over the view afresh from the judgements kept, each read through its action's turn."""
-        self._relevance = ReplayedRelevance(len(self.view), largest=self.largest, keep=self.keep, odds=self.odds)
+        self._relevance = ReplayedRelevance(len(self.view), largest=self.largest, keep=self.keep, odds=self.odds,
+                                            values=self._names)
+        if len(self.turns) == 1 and self.cases:
+            codes, _, good = self._plain()[:3]
+            self._relevance.judge_coded(codes[:, self.view], [action for _, action, _ in self.cases], good.tolist())
+            return
         for (readings, action, good), codes in zip(self.cases, self._codes, strict=True):
             self._relevance.judge(self._first(readings, codes, action), self.frame(action)[0], good)
