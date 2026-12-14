@@ -218,3 +218,46 @@ def test_extend_imported_channels(source: Path, tmp_path: Path) -> None:
             assert store.read_channel(name, key=b"k")["rows"][0]["address"] == original.newest(name, b"k")
     finally:
         original.close()
+
+
+def test_native_retention_matches_sqlite(source: Path, tmp_path: Path) -> None:
+    target = tmp_path / "native"
+    receipt = import_sqlite(source, target, workspace=tmp_path / "private")
+    original = Store(source, capacity_bytes=10000)
+    try:
+        store = IndexedStore(target)
+        changes: list[ChannelWrite] = [
+            dict(address=i, bytes=bytes([i % 256]) * (i % 9), keyed=True, key=b"k\0")
+            for i in range(5, 250)
+        ]
+        original.write([("a", row["address"], row["bytes"], row["key"]) for row in changes], 250)
+        receipt = store.write_channel(receipt, 100, 250, "a", changes)
+        for transaction, (address, pin, before) in enumerate([
+            (101, True, 0), (0, True, 0), (183, True, 183), (225, True, 250),
+            (2, False, 250), (183, False, 250), (225, False, 250), (101, False, 250),
+        ], 101):
+            original.pin("a", address, pin, before=before)
+            receipt = store.pin_channel(receipt, transaction, "a", address, pin, before=before)
+            store = IndexedStore(target)
+            result = store.read_channel("a")
+            assert result["receipt"] == receipt
+            assert receipt["clock"] == original.clock()
+            assert (result["used"], result["capacity"]) == original.usage()
+            assert result["rows"] == [
+                dict(address=i, bytes=value, pinned=original.pinned("a", i))
+                for i, value in original.read("a", 0, 250)
+            ]
+            newest = original.newest("a", b"k\0")
+            assert [row["address"] for row in store.read_channel("a", key=b"k\0")["rows"]] == (
+                [] if newest is None else [newest]
+            )
+        assert page_cursor(store, 1) == 249
+        assert page_cursor(store, 2) == 3
+    finally:
+        original.close()
+
+
+def page_cursor(store: IndexedStore, channel: int) -> int:
+    data = bytearray(100)
+    store.read_into([dict(channel=0, address=channel)], array("q", [-1]), data)
+    return int.from_bytes(data[1:9], "little")

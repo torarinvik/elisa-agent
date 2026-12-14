@@ -420,3 +420,48 @@ def test_named_write_rejects_underreported_usage(tmp_path: Path, store: IndexedS
     with pytest.raises(ValueError, match="damaged"):
         named.write_channel(damaged, 4, 1, "b", [dict(address=2, bytes=b"y", key=b"")])
     assert named.inspect() == damaged
+
+
+def test_expire_and_insert_at_capacity(store: IndexedStore, tmp_path: Path) -> None:
+    path = tmp_path / "limited"
+    named = IndexedStore(path, directory_bytes=256)
+    first = named.create_channels(1, 1, capacity_bytes=6)
+    second = named.write_channel(first, 2, 1, "a", [
+        dict(address=0, bytes=b"x", keyed=True, key=b"k"),
+        dict(address=1, bytes=b"data", key=b""),
+    ])
+    pinned = named.pin_channel(second, 3, "a", 0, True)
+    assert named.forget_channel(pinned, 4, "a", 1) == pinned
+    before = path.read_bytes()
+    with pytest.raises(MemoryFull):
+        named.write_channel(pinned, 4, 2, "a", [dict(address=2, bytes=b"extra", key=b"")], before=2)
+    with pytest.raises(StoreConflict):
+        named.forget_channel(second, 4, "a", 2)
+    assert path.read_bytes() == before
+    advanced = named.write_channel(pinned, 4, 2, "a", [dict(address=2, bytes=b"next", key=b"")], before=2)
+    assert advanced["generation"] == pinned["generation"] + 1
+    assert named.read_channel("a")["rows"] == [
+        dict(address=0, bytes=b"x", pinned=True), dict(address=2, bytes=b"next", pinned=False),
+    ]
+    expired = named.forget_channel(advanced, 5, "a", 3)
+    assert named.read_channel("a")["used"] == 2
+    empty = named.pin_channel(expired, 6, "a", 0, False, before=3)
+    assert empty["entries"] == 2 and named.read_channel("a")["used"] == 0
+    assert named.forget_channel(empty, 7, "missing", 0) == empty
+
+
+def test_incoming_expired_pages_are_not_charged(store: IndexedStore, tmp_path: Path) -> None:
+    named = IndexedStore(tmp_path / "expiry")
+    first = named.create_channels(4, 1, capacity_bytes=1)
+    current = named.write_channel(first, 2, 1, "a", [dict(address=0, bytes=b"a", key=b"")], before=-4)
+    assert named.read_channel("a")["used"] == 1
+    current = named.write_channel(current, 3, 2, "a", [
+        dict(address=0, bytes=b"expired", key=b"old", keyed=True),
+        dict(address=1, bytes=b"b", key=b""),
+    ], before=1)
+    assert named.read_channel("a")["rows"] == [dict(address=1, pinned=False, bytes=b"b")]
+    assert named.read_channel("a", key=b"old")["rows"] == []
+    current = named.write_channel(current, 4, 3, "a", [
+        dict(address=2, bytes=b"expired", key=b""),
+    ], before=3)
+    assert current["clock"] == 3 and named.read_channel("a")["used"] == 0

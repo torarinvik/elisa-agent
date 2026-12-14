@@ -121,11 +121,33 @@ class IndexedStore:
         return result
 
     def write_channel(self, previous: PageReceipt, transaction: int, clock: int, name: str,
-                      writes: Sequence[ChannelWrite]) -> PageReceipt:
-        """Insert a sorted batch of new addresses and advance the shared clock atomically."""
+                      writes: Sequence[ChannelWrite], *, before: int = 0) -> PageReceipt:
+        """Expire unpinned pages below before, insert sorted new addresses and advance the clock.
+
+        Incoming pages below the cutoff are skipped. A failed insertion rolls back expiry.
+        """
+        return self._change_channel(previous, transaction, clock, name, writes, before, None, False)
+
+    def pin_channel(self, previous: PageReceipt, transaction: int, name: str, address: int,
+                    pinned: bool, *, before: int = 0) -> PageReceipt:
+        """Change a page pin before applying expiry in the same generation."""
+        if type(address) is not int or not 0 <= address < 1 << 63 or type(pinned) is not bool:
+            raise ValueError("pinning requires a nonnegative signed 64-bit address and a boolean")
+        return self._change_channel(previous, transaction, previous["clock"], name, (), before, address, pinned)
+
+    def forget_channel(self, previous: PageReceipt, transaction: int, name: str, before: int) -> PageReceipt:
+        """Release unpinned pages strictly below the cutoff without advancing the clock."""
+        return self.write_channel(previous, transaction, previous["clock"], name, (), before=before)
+
+    def _change_channel(self, previous: PageReceipt, transaction: int, clock: int, name: str,
+                        writes: Sequence[ChannelWrite], before: int, address: int | None,
+                        pinned: bool) -> PageReceipt:
+        if type(before) is not int or not -(1 << 63) <= before < 1 << 63:
+            raise ValueError("cutoff must be a signed 64-bit address")
+        policy = dict(before=before, change_pin=address is not None, address=address or 0, pinned=pinned)
         try:
             result: PageReceipt = self._kernel.write_channel(
-                self._path, previous, transaction, clock, name.encode(), writes, self._budget)
+                self._path, previous, transaction, clock, name.encode(), writes, self._budget, policy)
         except self._kernel.RootError as error:
             self._raise(error.code)
             raise

@@ -3058,8 +3058,19 @@ against shared capacity. A single generation publishes the updated clock,
 catalog, cursor, keys and data. A stale writer must read a fresh receipt.
 Native creation uses the same private sibling and exclusive publication
 protocol as compaction. Raw indexed updates bypass these invariants and
-must not be mixed with named operations. Multi-channel frames, retention
-changes and high-level record operations still use the original store.
+must not be mixed with named operations.
+
+A signed cutoff on `write_channel` expires unpinned addresses strictly
+below it and skips incoming pages below it. Admission uses the remaining
+logical bytes and directory entries. A rejected write leaves expiry
+uncommitted. `pin_channel` applies its pin change before expiry, so a
+released page can be reclaimed in the same generation. `forget_channel`
+applies expiry alone. These operations preserve the channel cursor and
+clock and return the existing receipt if nothing changes. The retention
+pass verifies affected flags and keys, stages a removal bitmap and
+filters both halves of each expired address. Physical bytes remain until
+compaction. Multi-channel frames and high-level record operations still
+use the original store.
 
 The page journal requires the system SQLite library at build time. A host
 provisions a version 4 store, then submits one or more frames through
