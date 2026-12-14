@@ -222,6 +222,14 @@ def keep_libraries(limit: i64) -> i64 error[EpisodeError] can[Abort.Panic, Memor
     raise EpisodeError.ReleaseFailed if not (ResidentLibraries::kept(limit) can Global{Read,Write})
     ResidentLibraries::resident() can Global.Read
 
+# The checked manifest of the expert library at the NUL-terminated `path` (§93), written at the
+# start of `output`, or the room it needs when that is more than `output.len`.
+def describe_library(path: view[u8], output: mutable view[u8]) -> i64 error[ManifestError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+    raise ManifestError.Unopened if path.len == 0 or path[path.len - 1] != 0 or output.len == 0
+    defer function:
+        _ = ResidentLibraries::settled() can Global{Read,Write}
+    try (LibraryManifests::written(((&path[0]).cast[cstr] can Unsafe.PointerCast), output) can Global{Read,Write})
+
 # Fits how far each source's word is believed (§76.17); see TrustFitting::fit.
 def fit_trust(names: KeptNames, answers: i64, pulled: TrustPull, weights: mutable view[f64], before: mutable view[f64], spread: mutable view[f64], slope: mutable view[f64], chance: mutable view[f64], means: mutable view[f64]) -> i64 error[EpisodeError] can[Abort.Panic]:
     TrustFitting::fit(names, answers, pulled, weights, before, spread, slope, chance, means)
@@ -420,6 +428,7 @@ def fit_regions(values: view[f64], labels: view[i64], classes: i64, purity: bool
 
 export pymodule episodes:
     fn keep_libraries
+    fn describe_library
     fn fit_trust
     fn least_squares
     fn probe_costs

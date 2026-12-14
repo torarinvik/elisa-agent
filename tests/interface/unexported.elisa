@@ -1,0 +1,14 @@
+include "expert_abi.elisa"
+
+# An expert whose manifest names a version 1 step while the library exports only a version 2
+# step (THEORY §93.3, condition 5).
+
+def first_byte(storage: view[u8], starts: view[i64], stops: view[i64], previous: view[u8], output: mutable view[u8], confidence: mutable f64&) -> i64:
+    0
+
+def described(output: mutable view[u8]) -> i64 can[Abort.Panic, Memory.Allocate]:
+    contract: ManifestContract = ManifestContract{inputs: ["example.value"], output: "example.byte", slots: []}
+    Manifests::written(ExpertManifest{identity: "example.unexported", version: "1", contract: contract, costs: ManifestCosts{cost: 1.0, calls: [], expected: null}, effects: [], entries: ["nca_step_v1"]}, output)
+
+export fn nca_step_v2(storage: view[u8], starts: view[i64], stops: view[i64], previous: view[u8], output: mutable view[u8], confidence: mutable f64&) -> i64 = first_byte
+export fn nca_manifest_v1(output: mutable view[u8]) -> i64 = described

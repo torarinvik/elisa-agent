@@ -1,0 +1,350 @@
+"""
+The manifest an expert library carries (THEORY §93): its identity and version, its contract,
+its costs, its effects and the entry points it exports. An expert describes itself with an
+`ExpertManifest` and exports
+
+    export fn nca_manifest_v1(output: mutable view[u8]) -> i64 = manifest
+
+where `manifest` returns `Manifests::written(description, output)`: the length of the
+encoding, which is written at the start of `output` when it fits. A reader decodes it with
+`Manifests::read` and checks it with `Manifests::checked`.
+
+Format version 1, numbers little-endian: the magic `NCAM` and the format version, four bytes
+each; then the identity, the version, the input types, the output type, the slots, the cost,
+the calls, the expected calls, the effects and the entry points. A count is four bytes and
+comes before the bytes of a text or the items of a list; a real number is the eight bytes of
+its double; an optional part is the byte 0 for none, or 1 and then the part.
+"""
+
+@intrinsic("elisa.f64_to_bits")
+extern manifest_number_bits(value: f64) -> u64
+
+@intrinsic("elisa.f64_from_bits")
+extern manifest_number_from_bits(bits: u64) -> f64
+
+# A sub-goal an expert calls, from its input types to its output type (THEORY §20.1).
+struct ManifestSlot:
+    inputs: darray[sview]
+    output: sview
+
+# The calls a slot gets in one invocation: a fixed count and a count per element (§20.3).
+struct ManifestCalls:
+    fixed: f64
+    per_element: f64
+
+struct ManifestContract:
+    inputs: darray[sview]
+    output: sview
+    slots: darray[ManifestSlot]
+
+struct ManifestCosts:
+    # The cost of one invocation.
+    cost: f64
+    # The worst-case calls to each slot, and the expected calls when they are declared.
+    calls: darray[ManifestCalls]
+    expected: darray[ManifestCalls]?
+
+struct ExpertManifest:
+    identity: sview
+    version: sview
+    contract: ManifestContract
+    costs: ManifestCosts
+    # What an invocation may do besides computing its output (§28.5); null when undeclared.
+    effects: darray[sview]?
+    # The entry points the library exports.
+    entries: darray[sview]
+
+error ManifestError:
+    # The bytes end inside a field.
+    Truncated
+    # The bytes do not start with the magic number.
+    NotAManifest
+    # The format version is not one this reader knows.
+    UnknownVersion
+    # An optional part's flag is neither nought nor one.
+    InvalidFlag
+    # Bytes follow the manifest.
+    TrailingBytes
+    # An identity, version, effect or entry is empty (§93.3, condition 1).
+    EmptyName
+    # A type identifier is not in canonical form (condition 1).
+    NonCanonicalType
+    # The cost is not finite and positive, or a call count is not finite and not negative
+    # (condition 2).
+    InvalidCost
+    # The calls, or the expected calls, are not one per slot (condition 3).
+    CallsPerSlot
+    # The entries do not name exactly one step that fits the slots (condition 4).
+    Steps
+    # An entry is named twice.
+    DuplicateEntry
+    # The library does not export an entry its manifest names (condition 5).
+    MissingEntry
+    # The library cannot be opened.
+    Unopened
+    # The library exports no manifest, or its manifest entry gave none.
+    Undescribed
+
+# Bytes of the type grammar: `name`, `?variable` and `name[term,...]` with no spaces.
+module TypeBytes:
+    public:
+        const Question: u8 = 63
+        const Open: u8 = 91
+        const Close: u8 = 93
+        const Comma: u8 = 44
+
+        # A letter, a digit or an underscore: what a name or a variable starts with.
+        def starts_name(byte: u8) -> bool:
+            (byte >= 48 and byte <= 57) or (byte >= 65 and byte <= 90) or (byte >= 97 and byte <= 122) or byte == 95
+
+        # What a name may continue with: also `.`, `/`, `:` and `-`.
+        def continues_name(byte: u8) -> bool:
+            starts_name(byte) or byte == 46 or byte == 47 or byte == 58 or byte == 45
+
+module Manifests:
+    public:
+        # `NCAM` read as a little-endian number.
+        const Magic: u32 = 0x4D41434E
+        const FormatVersion: u32 = 1
+
+        # Writes `manifest` at the start of `output` and returns the length of its encoding,
+        # which is larger than `output.len` when it does not fit; nothing is written past the end.
+        def written(manifest: ExpertManifest, output: mutable view[u8]) -> i64 can[Abort.Panic]:
+            described: i64 = |output|
+                named: i64 = |output|
+                    header: i64 = count_at(output, count_at(output, 0, Magic), FormatVersion)
+                    text_at(output, text_at(output, header, manifest.identity), manifest.version)
+                costs_at(output, contract_at(output, named, manifest.contract), manifest.costs)
+            texts_at(output, optional_texts_at(output, described, manifest.effects), manifest.entries)
+
+        # The manifest whose encoding is the whole of `bytes`. Its texts are views of `bytes`.
+        def read(bytes: view[u8]) -> ExpertManifest error[ManifestError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            identity: Read[sview] = try text_from(bytes, try header_from(bytes))
+            version: Read[sview] = try text_from(bytes, identity.next)
+            contract: Read[ManifestContract] = try contract_from(bytes, version.next)
+            costs: Read[ManifestCosts] = try costs_from(bytes, contract.next)
+            effects: Read[darray[sview]?] = try optional_texts_from(bytes, costs.next)
+            entries: Read[darray[sview]] = try texts_from(bytes, effects.next)
+            raise ManifestError.TrailingBytes if entries.next != bytes.len
+            ExpertManifest{identity: identity.value, version: version.value, contract: contract.value, costs: costs.value, effects: effects.value, entries: entries.value}
+
+        # Refuses a manifest that is not well formed (§93.3, conditions 1 to 4).
+        def checked(manifest: ExpertManifest) -> void error[ManifestError] can[Abort.Panic]:
+            raise ManifestError.EmptyName if manifest.identity.len == 0 or manifest.version.len == 0
+            raise ManifestError.EmptyName if any name in manifest.entries where name.len == 0
+            raise ManifestError.EmptyName if any effect in (get manifest.effects else []) where effect.len == 0
+            raise ManifestError.NonCanonicalType if not canonical_contract(manifest.contract)
+            raise ManifestError.InvalidCost if not (finite(manifest.costs.cost) and manifest.costs.cost > 0.0)
+            raise ManifestError.InvalidCost if not (all_counted(manifest.costs.calls) and all_counted(get manifest.costs.expected else []))
+            raise ManifestError.CallsPerSlot if manifest.costs.calls.count != manifest.contract.slots.count
+            raise ManifestError.CallsPerSlot if (get manifest.costs.expected else manifest.costs.calls).count != manifest.contract.slots.count
+            raise ManifestError.DuplicateEntry if any position in 0..<manifest.entries.count where named_before(manifest.entries, position)
+            raise ManifestError.Steps if not one_step(manifest.entries, manifest.contract.slots.count > 0)
+
+        # Whether `text` is a type identifier in canonical form.
+        def canonical_type(text: sview) -> bool can[Abort.Panic]:
+            scan: TypeScan = (scanned(cursor, byte) for byte in text with cursor: TypeScan = TypeScan{state: ScanState.Term, depth: 0})
+            scan.depth == 0 and (scan.state == ScanState.Variable or scan.state == ScanState.Name or scan.state == ScanState.Closed)
+
+    private:
+        # A value decoded and where the next field starts.
+        struct Read[T]:
+            value: T
+            next: usize
+
+        # Writing: each part writes what fits and returns where the next part starts.
+        def byte_at(output: mutable view[u8], at: i64, value: u8) -> i64 can[Abort.Panic]:
+            requires at >= 0
+            if at < output.len.i64():
+                output[at] <- value
+            at + 1
+
+        def count_at(output: mutable view[u8], at: i64, value: u32) -> i64 can[Abort.Panic]:
+            for shift in 0..<4 |position: mutable i64 = at| -> position:
+                position <- byte_at(output, position, ((value >> (8 * shift).u32()) & 255).u8())
+
+        def number_at(output: mutable view[u8], at: i64, value: f64) -> i64 can[Abort.Panic]:
+            bits: u64 = manifest_number_bits(value)
+            for shift in 0..<8 |position: mutable i64 = at| -> position:
+                position <- byte_at(output, position, ((bits >> (8 * shift).u64()) & 255).u8())
+
+        def text_at(output: mutable view[u8], at: i64, text: sview) -> i64 can[Abort.Panic]:
+            requires text.len < 4294967296
+            for byte in text |position: mutable i64 = count_at(output, at, text.len.u32())| -> position:
+                position <- byte_at(output, position, byte)
+
+        def texts_at(output: mutable view[u8], at: i64, texts: darray[sview]) -> i64 can[Abort.Panic]:
+            for text in texts |position: mutable i64 = count_at(output, at, texts.count.u32())| -> position:
+                position <- text_at(output, position, text)
+
+        def optional_texts_at(output: mutable view[u8], at: i64, texts: darray[sview]?) -> i64 can[Abort.Panic]:
+            if texts is present:
+                texts_at(output, byte_at(output, at, 1), present)
+            else:
+                byte_at(output, at, 0)
+
+        def contract_at(output: mutable view[u8], at: i64, contract: ManifestContract) -> i64 can[Abort.Panic]:
+            typed: i64 = text_at(output, texts_at(output, at, contract.inputs), contract.output)
+            for slot in contract.slots |position: mutable i64 = count_at(output, typed, contract.slots.count.u32())| -> position:
+                position <- text_at(output, texts_at(output, position, slot.inputs), slot.output)
+
+        def calls_at(output: mutable view[u8], at: i64, calls: darray[ManifestCalls]) -> i64 can[Abort.Panic]:
+            for counted in calls |position: mutable i64 = count_at(output, at, calls.count.u32())| -> position:
+                position <- number_at(output, number_at(output, position, counted.fixed), counted.per_element)
+
+        def costs_at(output: mutable view[u8], at: i64, costs: ManifestCosts) -> i64 can[Abort.Panic]:
+            declared: i64 = calls_at(output, number_at(output, at, costs.cost), costs.calls)
+            if costs.expected is expected:
+                calls_at(output, byte_at(output, declared, 1), expected)
+            else:
+                byte_at(output, declared, 0)
+
+        # Reading: each part reads from `at` and says where the next part starts.
+        def count_from(bytes: view[u8], at: usize) -> Read[u32] error[ManifestError] can[Abort.Panic]:
+            raise ManifestError.Truncated if bytes.len < 4 or at > bytes.len - 4
+            value: u32 = (word | (bytes[at + shift].u32() << (8 * shift).u32()) for shift in 0..<4 with word: u32 = 0)
+            Read[u32]{value: value, next: at + 4}
+
+        def number_from(bytes: view[u8], at: usize) -> Read[f64] error[ManifestError] can[Abort.Panic]:
+            raise ManifestError.Truncated if bytes.len < 8 or at > bytes.len - 8
+            bits: u64 = (word | (bytes[at + shift].u64() << (8 * shift).u64()) for shift in 0..<8 with word: u64 = 0)
+            Read[f64]{value: manifest_number_from_bits(bits), next: at + 8}
+
+        # Where the fields start, after the magic number and a format version this reader knows.
+        def header_from(bytes: view[u8]) -> usize error[ManifestError] can[Abort.Panic]:
+            format: Read[u32] =
+                magic: Read[u32] = try count_from(bytes, 0)
+                raise ManifestError.NotAManifest if magic.value != Magic
+                try count_from(bytes, magic.next)
+            raise ManifestError.UnknownVersion if format.value != FormatVersion
+            format.next
+
+        def flag_from(bytes: view[u8], at: usize) -> Read[bool] error[ManifestError] can[Abort.Panic]:
+            raise ManifestError.Truncated if at >= bytes.len
+            raise ManifestError.InvalidFlag if bytes[at] > 1
+            Read[bool]{value: bytes[at] == 1, next: at + 1}
+
+        def text_from(bytes: view[u8], at: usize) -> Read[sview] error[ManifestError] can[Abort.Panic, Unsafe.PointerCast]:
+            length: Read[u32] = try count_from(bytes, at)
+            raise ManifestError.Truncated if length.value.usize() > bytes.len - length.next
+            text: sview = "" if length.value == 0 else sview((&bytes[length.next]).cast[cstr], 0, length.value.i64())
+            Read[sview]{value: text, next: length.next + length.value.usize()}
+
+        def texts_from(bytes: view[u8], at: usize) -> Read[darray[sview]] error[ManifestError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            count: Read[u32] = try count_from(bytes, at)
+            for _ in 0..<count.value.usize() |texts: mutable darray[sview] = [], position: mutable usize = count.next| -> Read[darray[sview]]{value: texts, next: position}:
+                text: Read[sview] = try text_from(bytes, position)
+                texts.push(text.value)
+                position <- text.next
+
+        def optional_texts_from(bytes: view[u8], at: usize) -> Read[darray[sview]?] error[ManifestError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            flag: Read[bool] = try flag_from(bytes, at)
+            if flag.value:
+                texts: Read[darray[sview]] = try texts_from(bytes, flag.next)
+                Read[darray[sview]?]{value: texts.value, next: texts.next}
+            else:
+                Read[darray[sview]?]{value: null, next: flag.next}
+
+        def contract_from(bytes: view[u8], at: usize) -> Read[ManifestContract] error[ManifestError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            inputs: Read[darray[sview]] = try texts_from(bytes, at)
+            output: Read[sview] = try text_from(bytes, inputs.next)
+            count: Read[u32] = try count_from(bytes, output.next)
+            for _ in 0..<count.value.usize() |slots: mutable darray[ManifestSlot] = [], position: mutable usize = count.next| -> Read[ManifestContract]{value: ManifestContract{inputs: inputs.value, output: output.value, slots: slots}, next: position}:
+                slot: Read[ManifestSlot] = try slot_from(bytes, position)
+                slots.push(slot.value)
+                position <- slot.next
+
+        def slot_from(bytes: view[u8], at: usize) -> Read[ManifestSlot] error[ManifestError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            inputs: Read[darray[sview]] = try texts_from(bytes, at)
+            output: Read[sview] = try text_from(bytes, inputs.next)
+            Read[ManifestSlot]{value: ManifestSlot{inputs: inputs.value, output: output.value}, next: output.next}
+
+        def calls_from(bytes: view[u8], at: usize) -> Read[darray[ManifestCalls]] error[ManifestError] can[Abort.Panic, Memory.Allocate]:
+            count: Read[u32] = try count_from(bytes, at)
+            for _ in 0..<count.value.usize() |calls: mutable darray[ManifestCalls] = [], position: mutable usize = count.next| -> Read[darray[ManifestCalls]]{value: calls, next: position}:
+                counted: Read[ManifestCalls] = try counts_from(bytes, position)
+                calls.push(counted.value)
+                position <- counted.next
+
+        def counts_from(bytes: view[u8], at: usize) -> Read[ManifestCalls] error[ManifestError] can[Abort.Panic]:
+            fixed: Read[f64] = try number_from(bytes, at)
+            per_element: Read[f64] = try number_from(bytes, fixed.next)
+            Read[ManifestCalls]{value: ManifestCalls{fixed: fixed.value, per_element: per_element.value}, next: per_element.next}
+
+        def costs_from(bytes: view[u8], at: usize) -> Read[ManifestCosts] error[ManifestError] can[Abort.Panic, Memory.Allocate]:
+            cost: Read[f64] = try number_from(bytes, at)
+            calls: Read[darray[ManifestCalls]] = try calls_from(bytes, cost.next)
+            flag: Read[bool] = try flag_from(bytes, calls.next)
+            expected: Read[darray[ManifestCalls]?] =
+                if flag.value:
+                    declared: Read[darray[ManifestCalls]] = try calls_from(bytes, flag.next)
+                    Read[darray[ManifestCalls]?]{value: declared.value, next: declared.next}
+                else:
+                    Read[darray[ManifestCalls]?]{value: null, next: flag.next}
+            Read[ManifestCosts]{value: ManifestCosts{cost: cost.value, calls: calls.value, expected: expected.value}, next: expected.next}
+
+        # Checking.
+        def finite(value: f64) -> bool:
+            value - value == 0.0
+
+        def all_counted(calls: darray[ManifestCalls]) -> bool can[Abort.Panic]:
+            all counted in calls where finite(counted.fixed) and counted.fixed >= 0.0 and finite(counted.per_element) and counted.per_element >= 0.0
+
+        def canonical_contract(contract: ManifestContract) -> bool can[Abort.Panic]:
+            types_canonical: bool = canonical_type(contract.output) and (all input in contract.inputs where canonical_type(input))
+            types_canonical and (all slot in contract.slots where canonical_type(slot.output) and (all input in slot.inputs where canonical_type(input)))
+
+        def named_before(entries: darray[sview], position: usize) -> bool can[Abort.Panic]:
+            any earlier in 0..<position where entries[earlier] == entries[position]
+
+        # Exactly one step: v1 or v2 without slots, v3 with slots, or a learner's fit and fitted
+        # step together (§93.3, condition 4).
+        def one_step(entries: darray[sview], slotted: bool) -> bool can[Abort.Panic]:
+            steps: i64 = (count + (1 if entry == "nca_step_v1" or entry == "nca_step_v2" or entry == "nca_step_v3" else 0) for entry in entries with count: i64 = 0)
+            calling: bool = any entry in entries where entry == "nca_step_v3"
+            fits: bool = any entry in entries where entry == "nca_fit_v1"
+            fitted: bool = any entry in entries where entry == "nca_fitted_step_v1"
+            (steps == 1 and not fits and not fitted and calling == slotted) or (steps == 0 and fits and fitted and not slotted)
+
+        # The canonical type grammar as a scan over bytes with the depth of open brackets.
+        enum ScanState:
+            Term
+            VariableStart
+            Variable
+            Name
+            Closed
+            Failed
+
+        struct TypeScan:
+            state: ScanState
+            depth: i64
+
+        def scanned(cursor: TypeScan, byte: u8) -> TypeScan:
+            match cursor.state:
+                ScanState.Term:
+                    TypeScan{state: ScanState.VariableStart if byte == TypeBytes::Question else (ScanState.Name if TypeBytes::starts_name(byte) else ScanState.Failed), depth: cursor.depth}
+                ScanState.VariableStart:
+                    TypeScan{state: ScanState.Variable if TypeBytes::starts_name(byte) else ScanState.Failed, depth: cursor.depth}
+                ScanState.Variable:
+                    TypeScan{state: ScanState.Variable, depth: cursor.depth} if TypeBytes::continues_name(byte) else separated(cursor, byte)
+                ScanState.Name:
+                    if TypeBytes::continues_name(byte):
+                        TypeScan{state: ScanState.Name, depth: cursor.depth}
+                    elif byte == TypeBytes::Open:
+                        TypeScan{state: ScanState.Term, depth: cursor.depth + 1}
+                    else:
+                        separated(cursor, byte)
+                ScanState.Closed:
+                    separated(cursor, byte)
+                ScanState.Failed:
+                    cursor
+
+        # After a complete term: a comma starts the next argument and a bracket closes the
+        # innermost list, both only inside one.
+        def separated(cursor: TypeScan, byte: u8) -> TypeScan:
+            if cursor.depth > 0 and byte == TypeBytes::Comma:
+                TypeScan{state: ScanState.Term, depth: cursor.depth}
+            elif cursor.depth > 0 and byte == TypeBytes::Close:
+                TypeScan{state: ScanState.Closed, depth: cursor.depth - 1}
+            else:
+                TypeScan{state: ScanState.Failed, depth: cursor.depth}

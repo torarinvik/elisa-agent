@@ -24,7 +24,17 @@ their length, -1 where it cannot fit the cases, or more than `parameters.len` wh
 needs that much room; it is then called again with at least that much. The fitted
 version answers like a version 1 step, with the parameters it was fitted with first.
 Nothing else of the learner persists between calls.
+
+Every expert describes itself with a manifest (THEORY §93), built from the types of
+`manifest.elisa`, and exports
+
+    export fn nca_manifest_v1(output: mutable view[u8]) -> i64
+
+which returns `Manifests::written(description, output)`. The core reads and checks it when
+it loads the library, and Python's registration reads the same bytes.
 """
+
+include "./manifest.elisa"
 
 struct SlotCalls layout(c):
     # Owned by the runtime, valid only during the expert's call.

@@ -538,6 +538,27 @@ handles as plain values, so every function that may open or close a library
 carries an explicit `can Global{Read,Write}` grant at its call sites, and
 the entries that use it never release the interpreter lock.
 
+### Manifests in expert libraries
+
+An expert library describes itself ([§93](theory/interface/93-manifests-in-expert-libraries.md)):
+it builds an `ExpertManifest` from the types of
+[`native/abi/manifest.elisa`](src/nca/native/abi/manifest.elisa), which
+`expert_abi.elisa` includes, and exports `nca_manifest_v1`, which writes the
+encoding with `Manifests::written`. `LibraryManifests::written`
+([`native/libraries/manifests.elisa.inc`](src/nca/native/libraries/manifests.elisa.inc))
+opens the library through the resident table, calls that entry, decodes the
+bytes with `Manifests::read`, refuses a manifest `Manifests::checked` rejects
+or one naming an entry the library does not export, and leaves the checked
+bytes in the caller's buffer, or asks for more room. The episodes kernel's
+`describe_library` settles the resident table on every exit, so reading a
+manifest leaves no more libraries open than the limit. A refusal is a
+`ManifestError`, whose variant Python sees by name.
+[`nca.native.manifests`](src/nca/native/manifests.py) is Python's reader:
+`read` decodes the checked bytes into an `nca.abi.Manifest` with the entries
+and the step's ABI version, and `discovered` reads every library in a folder,
+by manifest reference. Python decodes the format a second time, for its own
+objects only; what it decodes is what the core checked.
+
 ### Replaying retained cases natively
 
 `retention.native.NativeReplay` replays retained cases through native
@@ -2662,6 +2683,7 @@ correctness of interactions between mechanisms.
 | [90.1–90.5](theory/agency/90-meaningful-choice.md) | `average_at_most_best`, `parts_ordered` (90.1), `no_choice_no_worth` (90.2), `more_choices_add_nothing` (90.3), `floored_unbeaten` (90.4), `price_chooses_same` (90.5), `choice_bellman_step` in `Agency/Choice.lean` | `native/choice.elisa.inc`: `AgencyChoice::evaluate`; `planner/agency.py`: `ChoiceModel`, `meaningful_choice`, `Choice`, `Plans`, `judged`, `reachable`, `floored`, `priced`, `least_price`, `shortfall`; exploring for choices (90.3) is `planner/looking.py` with `priced` values | All proved |
 | [91.1–91.4](theory/causes/91-watching-doing-and-what-would-have-been.md) | `watching_is_doing` (91.1), `watching_cannot_tell_direction` (91.2), `unchanged_is_what_was` (91.3), `doing_does_not_settle` (91.4), `counterfactual_mass`, `fully_intervened_row`, `information_cell`, `cyclic_prefix_prunes` in `Causes/Rungs.lean` | `native/causal.elisa.inc`: `Causal::infer`; `native/structure_learning.elisa.inc`: `StructureLearning::observe`, `StructureLearning::telling`; `native/causal_graphs.elisa.inc`: `CausalGraphs::enumerate`, `CausalGraphs::compile`; `evidence/causes.py`: `Causal`, `CausalBatch`, `Mechanism`, `Structures`, `StructureBatch`, `structures` | The named results concern the mathematical model. Standalone and differential tests cover the native computations and distinguish interventional evidence from observations. |
 | [92.1–92.3](theory/agency/92-what-others-want.md) | `shift_says_nothing` (92.1), `favouring_moves_raise` (92.2), `gradient_is_expectation` (92.3), `goal_update_scale`, `stochastic_action_derivative`, `log_policy_derivative` in `Agency/Wanting.lean` | `planner/wanting.py`: `Watching`, `MaximumEntropy`; `native/inverse.elisa.inc`: `Inverse::solve`; `planner/agency.py`: `Plans` with `along` | One stochastic action derivative step for fixed transitions and differentiable suffixes, and the log policy derivative for differentiable scores, proved over the reals. Floating-point recursion checked by finite differences and differential tests. |
+| [93.1](theory/interface/93-manifests-in-expert-libraries.md) | `manifest_read_iff` (93.1), `manifest_lawful`, `manifest_refuses_version`, `read_eq_some_iff`, `versioned_refuses` in `Execution/Manifest.lean` | `native/abi/manifest.elisa`: `Manifests::written`, `Manifests::read`, `Manifests::checked`; `native/libraries/manifests.elisa.inc`: `LibraryManifests::written`; `native/manifests.py`: `read`, `decoded`, `discovered` | Proved of the model, whose words are unbounded; the encoding writes each count in four bytes, so a text or list of 2^32 or more items is outside it. The Elisa codec and the Python decoder are tested, not proved: `tests/interface/codec.elisa` round-trips manifests and checks every refusal of the reader and every condition of §93.3, and `tests/interface/test_manifests.py` reads libraries through the core. |
 
 ### Additional theorem declarations
 
@@ -2875,7 +2897,8 @@ Native kernels belonging only to an expert package live in that package.
 ## Test organization
 
 Tests are grouped under `tests/` by subsystem: planner, runtime, objects,
-decoding, evidence, learning, retention, memory and native support. The root
+decoding, evidence, learning, retention, memory, native support and the
+interface native experts describe themselves through. The root
 `test_layout.py` recursively checks core and test imports. Pytest's configured
 paths preserve fixture-module names across groups, including stored test loader
 entries. Run individual files by their grouped paths or run the complete suite

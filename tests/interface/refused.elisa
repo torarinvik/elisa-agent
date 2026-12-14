@@ -1,0 +1,19 @@
+include "expert_abi.elisa"
+
+# An expert whose manifest claims format version 2, which no reader knows yet (THEORY §93.2).
+
+def first_byte(input: view[u8], previous: view[u8], output: mutable view[u8], chance: mutable f64&) -> i64 can[Abort.Panic]:
+    return -1 if input.len < 1 or output.len < 1
+    chance <- 1.0
+    output[0] <- input[0]
+    1
+
+def described(output: mutable view[u8]) -> i64 can[Abort.Panic, Memory.Allocate]:
+    contract: ManifestContract = ManifestContract{inputs: ["example.value"], output: "example.byte", slots: []}
+    length: i64 = Manifests::written(ExpertManifest{identity: "example.later", version: "1", contract: contract, costs: ManifestCosts{cost: 1.0, calls: [], expected: null}, effects: [], entries: ["nca_step_v1"]}, output)
+    if length >= 8 and length <= output.len.i64():
+        output[4] <- 2
+    length
+
+export fn nca_step_v1(input: view[u8], previous: view[u8], output: mutable view[u8], chance: mutable f64&) -> i64 = first_byte
+export fn nca_manifest_v1(output: mutable view[u8]) -> i64 = described

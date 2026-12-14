@@ -1,0 +1,158 @@
+include "expert_abi.elisa"
+
+# The manifest codec of THEORY §93 without a library: an encoding reads back as the manifest
+# written (Theorem 93.1), the reader refuses every damaged or foreign encoding, and the checker
+# refuses every manifest that breaks a condition of §93.3. `main` gives the number of the first
+# check that fails, or nought.
+
+# A manifest with every part present: a slot, type variables, expected calls and effects.
+def full() -> ExpertManifest can[Abort.Panic, Memory.Allocate]:
+    contract: ManifestContract = ManifestContract{inputs: ["seq[?a]", "example.limit"], output: "pair[seq[?b],example.limit]", slots: [ManifestSlot{inputs: ["?a"], output: "?b"}]}
+    costs: ManifestCosts = ManifestCosts{cost: 1.5, calls: [ManifestCalls{fixed: 1.0, per_element: 2.0}], expected: [ManifestCalls{fixed: 0.5, per_element: 1.0}]}
+    ExpertManifest{identity: "example.full", version: "3.1", contract: contract, costs: costs, effects: ["random"], entries: ["nca_step_v3", "nca_manifest_v1"]}
+
+# The plainest manifest: no slots, nothing optional declared.
+def plain() -> ExpertManifest can[Abort.Panic, Memory.Allocate]:
+    ExpertManifest{identity: "example.plain", version: "1", contract: ManifestContract{inputs: ["example.value"], output: "example.value", slots: []}, costs: ManifestCosts{cost: 1.0, calls: [], expected: null}, effects: null, entries: ["nca_step_v1"]}
+
+def encoded(manifest: ExpertManifest) -> darray[u8] can[Abort.Panic, Memory.Allocate]:
+    room: mutable darray[u8] = [0 for _ in 0..<1024]
+    length: i64 = Manifests::written(manifest, room[0:room.count])
+    [room[position] for position in 0..<length.usize()]
+
+def same_texts(left: darray[sview], right: darray[sview]) -> bool can[Abort.Panic]:
+    left.count == right.count and (all position in 0..<left.count where left[position] == right[position])
+
+def same_calls(left: darray[ManifestCalls], right: darray[ManifestCalls]) -> bool can[Abort.Panic]:
+    left.count == right.count and (all position in 0..<left.count where left[position].fixed == right[position].fixed and left[position].per_element == right[position].per_element)
+
+def same_slots(left: darray[ManifestSlot], right: darray[ManifestSlot]) -> bool can[Abort.Panic]:
+    left.count == right.count and (all position in 0..<left.count where left[position].output == right[position].output and same_texts(left[position].inputs, right[position].inputs))
+
+def same_optional_texts(left: darray[sview]?, right: darray[sview]?) -> bool can[Abort.Panic]:
+    if left is left_texts:
+        if right is right_texts:
+            return same_texts(left_texts, right_texts)
+        return false
+    right == null
+
+def same_optional_calls(left: darray[ManifestCalls]?, right: darray[ManifestCalls]?) -> bool can[Abort.Panic]:
+    if left is left_calls:
+        if right is right_calls:
+            return same_calls(left_calls, right_calls)
+        return false
+    right == null
+
+def same(left: ExpertManifest, right: ExpertManifest) -> bool can[Abort.Panic]:
+    named: bool = left.identity == right.identity and left.version == right.version and same_texts(left.entries, right.entries)
+    typed: bool = left.contract.output == right.contract.output and same_texts(left.contract.inputs, right.contract.inputs) and same_slots(left.contract.slots, right.contract.slots)
+    costed: bool = left.costs.cost == right.costs.cost and same_calls(left.costs.calls, right.costs.calls) and same_optional_calls(left.costs.expected, right.costs.expected)
+    named and typed and costed and same_optional_texts(left.effects, right.effects)
+
+# Whether the encoding reads back as `manifest` and passes the checker.
+def round_trip(manifest: ExpertManifest) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    bytes: darray[u8] = encoded(manifest)
+    catch (Manifests::read(bytes[0:bytes.count])):
+        back:
+            same(back, manifest) and checks(back)
+        error failure:
+            false
+
+def checks(manifest: ExpertManifest) -> bool can[Abort.Panic]:
+    catch (Manifests::checked(manifest)):
+        ok:
+            true
+        error failure:
+            false
+
+# Whether reading `bytes` fails with `expected`.
+def read_refuses(bytes: view[u8], expected: ManifestError) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    catch (Manifests::read(bytes)):
+        back:
+            false
+        error failure:
+            failure == expected
+
+# Whether checking `manifest` fails with `expected`.
+def check_refuses(manifest: ExpertManifest, expected: ManifestError) -> bool can[Abort.Panic]:
+    catch (Manifests::checked(manifest)):
+        ok:
+            false
+        error failure:
+            failure == expected
+
+# Every proper prefix of an encoding ends inside a field.
+def prefixes_refused(bytes: darray[u8]) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    all length in 0..<bytes.count where read_refuses(bytes[0:length], ManifestError.Truncated)
+
+# The encoding with the byte at `position` replaced by `value`.
+def changed(bytes: darray[u8], position: usize, value: u8) -> darray[u8] can[Abort.Panic, Memory.Allocate]:
+    [(value if index == position else bytes[index]) for index in 0..<bytes.count]
+
+# Writing into too little room writes only what fits and asks for the whole length.
+def short_room_asks() -> bool can[Abort.Panic, Memory.Allocate]:
+    whole: darray[u8] = encoded(full())
+    room: mutable u8[16] = []
+    length: i64 = Manifests::written(full(), room[0:16])
+    length == whole.count.i64() and (all position in 0..<16 where room[position] == whole[position])
+
+def with_entries(entries: darray[sview], slotted: bool) -> ExpertManifest can[Abort.Panic, Memory.Allocate]:
+    slots: darray[ManifestSlot] = [ManifestSlot{inputs: ["?a"], output: "?a"}] if slotted else []
+    calls: darray[ManifestCalls] = [ManifestCalls{fixed: 1.0, per_element: 0.0}] if slotted else []
+    ExpertManifest{identity: "example.steps", version: "1", contract: ManifestContract{inputs: ["?a"], output: "?a", slots: slots}, costs: ManifestCosts{cost: 1.0, calls: calls, expected: null}, effects: [], entries: entries}
+
+def with_cost(cost: f64, per_element: f64) -> ExpertManifest can[Abort.Panic, Memory.Allocate]:
+    ExpertManifest{identity: "example.cost", version: "1", contract: ManifestContract{inputs: ["?a"], output: "?a", slots: [ManifestSlot{inputs: ["?a"], output: "?a"}]}, costs: ManifestCosts{cost: cost, calls: [ManifestCalls{fixed: 0.0, per_element: per_element}], expected: null}, effects: [], entries: ["nca_step_v3"]}
+
+def with_output(output: sview) -> ExpertManifest can[Abort.Panic, Memory.Allocate]:
+    ExpertManifest{identity: "example.typed", version: "1", contract: ManifestContract{inputs: ["example.value"], output: output, slots: []}, costs: ManifestCosts{cost: 1.0, calls: [], expected: null}, effects: [], entries: ["nca_step_v1"]}
+
+def reader_checks() -> darray[bool] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    bytes: darray[u8] = encoded(plain())
+    trailing: darray[u8] = [(bytes[index] if index < bytes.count else 0) for index in 0..<bytes.count + 1]
+    # The flag of the expected calls sits after the cost and the empty calls of a plain manifest.
+    flag: usize = bytes.count - 1 - 4 - 4 - 11 - 1
+    [
+        round_trip(full()),
+        round_trip(plain()),
+        short_room_asks(),
+        prefixes_refused(encoded(full())),
+        read_refuses(changed(bytes, 0, 0)[0:bytes.count], ManifestError.NotAManifest),
+        read_refuses(changed(bytes, 4, 2)[0:bytes.count], ManifestError.UnknownVersion),
+        read_refuses(trailing[0:trailing.count], ManifestError.TrailingBytes),
+        read_refuses(changed(bytes, flag, 2)[0:bytes.count], ManifestError.InvalidFlag),
+    ]
+
+def checker_checks() -> darray[bool] can[Abort.Panic, Memory.Allocate]:
+    [
+        check_refuses(with_output(""), ManifestError.NonCanonicalType),
+        check_refuses(with_output("pair[ ?a]"), ManifestError.NonCanonicalType),
+        check_refuses(with_output("seq[]"), ManifestError.NonCanonicalType),
+        check_refuses(with_output("seq[?a"), ManifestError.NonCanonicalType),
+        check_refuses(with_output("?a[b]"), ManifestError.NonCanonicalType),
+        checks(with_output("pair[seq[?a],example.v1/x:y-z]")),
+        check_refuses(with_cost(0.0, 1.0), ManifestError.InvalidCost),
+        check_refuses(with_cost(0.0 / 0.0, 1.0), ManifestError.InvalidCost),
+        check_refuses(with_cost(1.0, -1.0), ManifestError.InvalidCost),
+        check_refuses(with_cost(1.0, 1.0 / 0.0), ManifestError.InvalidCost),
+        check_refuses(with_entries(["nca_step_v1"], true), ManifestError.Steps),
+        check_refuses(with_entries([], false), ManifestError.Steps),
+        check_refuses(with_entries(["nca_step_v3"], false), ManifestError.Steps),
+        check_refuses(with_entries(["nca_step_v1", "nca_step_v2"], false), ManifestError.Steps),
+        check_refuses(with_entries(["nca_fit_v1"], false), ManifestError.Steps),
+        check_refuses(with_entries(["nca_fit_v1", "nca_fitted_step_v1", "nca_step_v1"], false), ManifestError.Steps),
+        check_refuses(with_entries(["nca_step_v1", "nca_step_v1"], false), ManifestError.DuplicateEntry),
+        check_refuses(with_entries(["nca_step_v1", ""], false), ManifestError.EmptyName),
+        checks(with_entries(["nca_fit_v1", "nca_fitted_step_v1"], false)),
+        checks(with_entries(["nca_step_v2", "nca_manifest_v1"], false)),
+        checks(with_entries(["nca_step_v3"], true)),
+    ]
+
+def main() -> i64 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    results: darray[bool] =
+        readers: darray[bool] = reader_checks()
+        checkers: darray[bool] = checker_checks()
+        [(readers[index] if index < readers.count else checkers[index - readers.count]) for index in 0..<readers.count + checkers.count]
+    for result in results |position: mutable i64 = 0, failed: mutable i64 = 0| -> failed:
+        position <- position + 1
+        failed <- position if failed == 0 and not result else failed
