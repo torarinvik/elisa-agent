@@ -463,18 +463,21 @@ def world(tmp_path_factory: pytest.TempPathFactory) -> Path:
 
 
 @pytest.mark.parametrize(("largest", "price", "limit"), [(1, 1.0, None), (2, 1.0, None), (2, 0.5, 2), (3, 2.0, None)])
+@pytest.mark.parametrize(("pairs", "coarsest"), [(False, False), (True, False), (False, True), (True, True)])
 @pytest.mark.parametrize("seed", range(5))
 def test_the_native_loop_learns_as_the_python_learner(world: Path, seed: int, largest: int, price: float,
-                                                      limit: int | None) -> None:
+                                                      limit: int | None, pairs: bool, coarsest: bool) -> None:
     """Against the same world, the learner run in Elisa chooses, is judged and grows its view exactly as an
     ``Inquiry`` choosing and judging step by step."""
-    run = World(world).inquire(steps=150, probes=6, largest=largest, seed=seed, price=price, limit=limit)
-    inquiry = Inquiry(range(6), read, largest=largest, price=price, limit=limit, coded=True)
+    run = World(world).inquire(steps=150, probes=6, largest=largest, seed=seed, price=price, limit=limit, pairs=pairs,
+                               coarsest=coarsest)
+    inquiry = Inquiry(range(6), read, largest=largest, price=price, limit=limit, pairs=pairs, coarsest=coarsest,
+                      coded=True)
     guesses, actions, verdicts = SplitMixGuesses(seed), [], []
     for step in range(150):
-        pairs = [(tuple(world_reading(step, offer, probe) for probe in range(6)), offer) for offer in range(3)]
-        chosen = inquiry.choose(pairs, guesses)
-        inquiry.judge(pairs[chosen][0], chosen, world_good(step, chosen))
+        offers = [(tuple(world_reading(step, offer, probe) for probe in range(6)), offer) for offer in range(3)]
+        chosen = inquiry.choose(offers, guesses)
+        inquiry.judge(offers[chosen][0], chosen, world_good(step, chosen))
         actions.append(chosen)
         verdicts.append(world_good(step, chosen))
     assert (run.actions, run.verdicts, run.view) == (actions, verdicts, inquiry.view)

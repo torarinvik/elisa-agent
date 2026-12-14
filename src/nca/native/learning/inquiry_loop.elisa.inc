@@ -24,6 +24,8 @@ module InquiryLoop:
             odds: bool
             price: f64
             limit: i64
+            pairs: bool
+            coarsest: bool
 
         # What each step chose: the offer's action number and the verdict on it.
         struct ChosenSteps:
@@ -90,7 +92,7 @@ module InquiryLoop:
     # The view grown by the probes the judgements call for, and the learner, its counts made
     # afresh where the view grew.
     def grow(settings: Inquirer&, state: mutable Inquiring, view: mutable view[i64], held: usize) -> (held: usize, state: Inquiring) error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
-        grown: usize = ViewGrowth::grown(judgements(settings, state), view, held, settings.largest, settings.price, settings.limit, state.offers[:])
+        grown: usize = ViewGrowth::grown_by(judgements(settings, state), view, held, ViewGrowth::Growth{largest: settings.largest, price: settings.price, limit: settings.limit, pairs: settings.pairs, coarsest: settings.coarsest}, state.offers[:])
         (grown, try relearned(settings, state, view[0..<grown]) if grown != held else state)
 
     def relevance(settings: Inquirer&, width: usize) -> RelevanceState::Settings:
