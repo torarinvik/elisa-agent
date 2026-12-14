@@ -617,3 +617,48 @@ def test_native_likenesses_are_those_of_the_numpy_search(seed: int) -> None:
     expected = _reference_liken(learner)
     learner._liken()
     assert learner.same == expected
+
+
+def _reference_pivot(learner: Inquiry) -> dict[Hashable, int]:
+    """The pivots ``_pivot`` chose by its Python search: for each shared action with a likeness, tell the alike images apart by the probe that leaves its
+    judgements cheapest to explain by one probe."""
+    codes, actions, good, groups = learner._plain()
+    pivots: dict[Hashable, int] = {}
+    for kind, group in enumerate(groups):
+        same = learner.same.get(group)
+        if not same:
+            continue
+        mine, verdicts = codes[actions == kind], good[actions == kind]
+        candidates = (range(len(learner.probes)) if learner.shortlist is None
+                      else np.argsort(learner._ranked(mine, verdicts), kind="stable")[:learner.shortlist].tolist())
+        best = learner.pivot.get(group)
+        least = learner._single(learner._imaged(mine, same, best), verdicts)
+        for pivot in candidates:
+            offer = learner._single(learner._imaged(mine, same, pivot), verdicts)
+            if offer < least:
+                least, best = offer, pivot
+        if best is not None:
+            pivots[group] = best
+    return pivots
+
+
+@pytest.mark.parametrize("seed", range(30))
+def test_native_pivots_are_those_of_the_python_search(seed: int) -> None:
+    drawn = Random(seed)
+    probes = drawn.choice([3, 4])
+    learner = Inquiry(range(probes), lambda situation, probe: situation[probe], largest=1,
+                      turns=[tuple(reversed(range(probes))), tuple(range(1, probes)) + (0,)],
+                      price=drawn.choice([0.0, 0.5, 1.0]), shortlist=drawn.choice([None, 2]))
+    for _ in range(drawn.randint(2, 60)):
+        situation = tuple(drawn.randrange(3) for _ in range(probes))
+        verdict = situation[0] < situation[-1] if drawn.random() < 0.9 else situation[1] == 0
+        learner.cases.append((situation, drawn.randrange(3), verdict))
+        learner._codes.append([learner._names.setdefault(reading, len(learner._names)) for reading in situation])
+        learner._good.append(verdict)
+    learner.view = drawn.sample(range(probes), drawn.randint(0, 2))
+    groups = list(dict.fromkeys(action for _, action, _ in learner.cases))
+    learner.same = {group: tuple(drawn.sample([1, 2], drawn.randint(1, 2))) for group in groups if drawn.random() < 0.8}
+    learner.pivot = {group: drawn.randrange(probes) for group in learner.same if drawn.random() < 0.4}
+    expected = _reference_pivot(learner)
+    learner._pivot()
+    assert learner.pivot == expected

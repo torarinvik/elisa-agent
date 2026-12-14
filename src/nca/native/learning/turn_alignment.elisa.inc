@@ -52,6 +52,30 @@ module TurnAlignment:
                         turns_of: darray[i64] = [(0 if index < rows.count else place.i64()) for index in 0..<twice.count]
                         (1 if place > 0 and cost_through(judged, twice[:], turns_of[:], price) < most else 0)
 
+        # The alike images of one action's judgements: `codes` holds `probes` codes a judgement,
+        # `images` holds `probes` places for each image, the first the identity, and `view` the
+        # probes read after the pivot.
+        struct Imaging:
+            codes: view[i64]
+            probes: usize
+            good: view[u8]
+            images: view[i64]
+            view_probes: view[i64]
+            values: usize
+
+        # The probe among `candidates` that tells the images apart most cheaply (§54.10): each
+        # judgement read in its image that reads first by the pivot as each image places it, then
+        # by the view, explained
+        # by one probe or none. `held` (or -1 for none) keeps its place unless a candidate is
+        # strictly cheaper; the earliest of equals. Returns the pivot, or -1 for none.
+        def pivot(imaging: Imaging&, candidates: view[i64], held: i64, price: f64) -> i64 can[Memory.Allocate, Abort.Panic]:
+            least, best =
+                for candidate in candidates |least: mutable f64 = imaged_cost(imaging, held, price), best: mutable i64 = held| -> (least, best):
+                    least, best <-
+                        cost: f64 = imaged_cost(imaging, candidate, price)
+                        ((cost, candidate) if cost < least else (least, best))
+            best
+
     # The rows read: those of `group` through their own turns, and those of `action` through `turn`.
     struct Joining:
         group: i64
@@ -101,3 +125,29 @@ module TurnAlignment:
             empty: darray[i64] = []
             ProbeCosts::costs(ProbeCosts::Judgements{codes: codes[:], actions: kinds[:], good: verdicts[:], probes: judged.probes, values: judged.values, kinds: 1}, empty[:], 1, price, offers[:])
         (offer if offer < low else low for offer in offers with low: f64 = least)
+
+    # The cost of explaining the judgements, each in the image that reads first by `pivot` (none
+    # when negative) and then the view, by one probe or none.
+    def imaged_cost(imaging: Imaging&, pivot: i64, price: f64) -> f64 can[Memory.Allocate, Abort.Panic]:
+        offers: mutable darray[f64] = [0.0 for _ in 0..<imaging.probes]
+        least: f64 =
+            turned: darray[i64] =
+                order, width = ordered(imaging, pivot)
+                read_first(imaging, order[:], width)
+            kinds: darray[i64] = [0 for _ in imaging.good]
+            empty: darray[i64] = []
+            ProbeCosts::costs(ProbeCosts::Judgements{codes: turned[:], actions: kinds[:], good: imaging.good, probes: imaging.probes, values: imaging.values, kinds: 1}, empty[:], 1, price, offers[:])
+        (offer if offer < low else low for offer in offers with low: f64 = least)
+
+    # Each judgement in the image that reads first by `order`, `width` places an image.
+    def read_first(imaging: Imaging&, order: view[i64], width: usize) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
+        turned: mutable darray[i64] = [0 for _ in imaging.codes]
+        FirstImages::first(imaging.codes, imaging.probes, imaging.images, order, width, turned[:])
+        turned
+
+    # The places each image is ordered by, and how many: the pivot as each image places it (none
+    # when negative), then the view.
+    def ordered(imaging: Imaging&, pivot: i64) -> (order: darray[i64], width: usize) can[Memory.Allocate, Abort.Panic]:
+        images: usize = imaging.images.len / imaging.probes
+        told: usize = images if pivot >= 0 else 0
+        ([imaging.images[image * imaging.probes + (imaging.images[column * imaging.probes + pivot.usize()] if column < told else imaging.view_probes[column - told]).usize()] for image in 0..<images for column in 0..<(told + imaging.view_probes.len)], told + imaging.view_probes.len)

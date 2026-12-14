@@ -401,7 +401,7 @@ class Inquiry:
 
     def _pivot(self) -> bool:
         """For each shared action with a likeness, tell the alike images apart by the probe that leaves its
-        judgements cheapest to explain by one probe."""
+        judgements cheapest to explain by one probe. Searched natively (``TurnAlignment::pivot``)."""
         codes, actions, good, groups = self._plain()
         pivots: dict[Hashable, int] = {}
         for kind, group in enumerate(groups):
@@ -411,14 +411,14 @@ class Inquiry:
             mine, verdicts = codes[actions == kind], good[actions == kind]
             candidates = (range(len(self.probes)) if self.shortlist is None
                           else np.argsort(self._ranked(mine, verdicts), kind="stable")[:self.shortlist].tolist())
-            best = self.pivot.get(group)
-            least = self._single(self._imaged(mine, same, best), verdicts)
-            for pivot in candidates:
-                offer = self._single(self._imaged(mine, same, pivot), verdicts)
-                if offer < least:
-                    least, best = offer, pivot
-            if best is not None:
-                pivots[group] = best
+            held = self.pivot.get(group)
+            best = _episodes().turn_pivot(np.ascontiguousarray(mine, dtype=np.int64).ravel(), len(self.probes),
+                                          np.ascontiguousarray(verdicts, dtype=np.uint8),
+                                          np.array(self.turns, dtype=np.int64)[[0, *same]].ravel(),
+                                          np.array(self.view, dtype=np.int64), np.array(list(candidates), dtype=np.int64),
+                                          -1 if held is None else held, float(self.price))
+            if best >= 0:
+                pivots[group] = int(best)
         changed, self.pivot = pivots != self.pivot, pivots
         return changed
 
