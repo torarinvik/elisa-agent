@@ -2989,7 +2989,10 @@ removals shifted them. Partial runs receive their own CRC. Sharing is
 used only when it saves more bytes than the triples cost. Readers must
 support version 3 before deploying these writers. Streaming checkpoint
 updates repack short interior runs into version 1 or 2, and compaction
-always emits a flat version 1 manifest.
+always emits a flat version 1 manifest. A forward scan buffers 4 KiB of
+manifest bytes for nearby descriptors, independently of leaf storage.
+That window belongs to one locked snapshot. Shared leaves are still
+read and checked against their individual CRCs.
 
 The runner limits both stored and expanded directories to 64 MiB and individual page
 reads to 1 GiB. These limits exclude transient allocations and runtime

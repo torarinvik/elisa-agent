@@ -55,6 +55,12 @@ struct DirectoryHeader:
     clock: u64
     format: u64
 
+# One forward scan over a locked manifest. Shared leaves can lie far
+# away, so retain nearby descriptors across seeks to those leaves.
+struct DirectoryWindow:
+    start: mutable u64
+    bytes: mutable u8[4096]
+
 struct DirectoryLeaf:
     block: IndexBlock
     next: u64
@@ -79,8 +85,8 @@ module DirectoryBlocks:
 
         def read(stream: mutable void&, header: DirectoryHeader, budget: usize, mode: DirectoryMode, requested: LookupIndex&) -> DirectoryIndex error[RootError] can[Blocking.IO, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             requires header.root.length >= 16 and budget >= 16
-            while cursor < header.root.length |cursor: mutable u64 = 16, total: mutable usize = 0, previous: mutable PageExtent? = null, entries: mutable darray[PageExtent] = [], blocks: mutable darray[IndexBlock] = [], stream| -> DirectoryIndex{total: total, entries: entries, blocks: blocks}:
-                leaf: DirectoryLeaf = try decoded(stream, header, cursor, (budget - 16) / 40 - total, previous, mode != DirectoryMode.Exact)
+            while cursor < header.root.length |cursor: mutable u64 = 16, window: mutable DirectoryWindow = DirectoryWindow{start: 0, bytes: []}, total: mutable usize = 0, previous: mutable PageExtent? = null, entries: mutable darray[PageExtent] = [], blocks: mutable darray[IndexBlock] = [], stream| -> DirectoryIndex{total: total, entries: entries, blocks: blocks}:
+                leaf: DirectoryLeaf = try decoded(stream, header, &window, cursor, (budget - 16) / 40 - total, previous, mode != DirectoryMode.Exact)
                 cursor <- leaf.next
                 total += leaf.count
                 previous <- leaf.items[leaf.count - 1]
@@ -93,14 +99,17 @@ module DirectoryBlocks:
 
         # Validate the complete leaf before a reader selects entries or a
         # writer shares it. The previous key checks order across leaves.
-        def decoded(stream: mutable void&, header: DirectoryHeader, cursor: mutable u64, remaining_entries: usize, previous: PageExtent?, keep_checksum: bool) -> DirectoryLeaf error[RootError] can[Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
+        def decoded(stream: mutable void&, header: DirectoryHeader, window: mutable DirectoryWindow&, cursor: mutable u64, remaining_entries: usize, previous: PageExtent?, keep_checksum: bool) -> DirectoryLeaf error[RootError] can[Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
             requires cursor >= 16 and cursor < header.root.length
-            count, offset, expected = |stream|
+            count, offset, expected = |stream, window|
                 if header.format != Flat:
                     raise RootError.Corrupt if header.root.length - cursor < 24
-                    triple: mutable u8[24] = []
-                    try filled(stream, header.root.offset + cursor, triple[0:24])
-                    (StoreRoots::read_word(triple[0:24], 0), StoreRoots::read_word(triple[0:24], 8), StoreRoots::read_word(triple[0:24], 16))
+                    if window.start == 0 or cursor < window.start or cursor - window.start > 4096 - 24:
+                        window.start <- cursor
+                        remaining: u64 = header.root.length - cursor
+                        try filled(stream, header.root.offset + cursor, window.bytes[0:(remaining.usize() if remaining < 4096 else 4096)])
+                    triple: view[u8] = window.bytes[(cursor - window.start).usize():(cursor - window.start).usize() + 24]
+                    (StoreRoots::read_word(triple, 0), StoreRoots::read_word(triple, 8), StoreRoots::read_word(triple, 16))
                 else:
                     remaining: u64 = (header.root.length - cursor) / 40
                     (remaining if remaining < Capacity.u64() else Capacity.u64(), 0.u64(), 0.u64())

@@ -12,7 +12,7 @@ import pytest
 
 from nca import native
 from nca.memory import ChannelBatch, ChannelStep, IndexedStore, MemoryFull, PageChange, PageLookup, PageReceipt, StoreConflict
-from storage_format import descriptor
+from storage_format import checksum, descriptor
 
 
 @pytest.fixture
@@ -113,6 +113,38 @@ def test_malformed_packed_writes_leave_store_unchanged(
     with pytest.raises(StoreConflict):
         store.update_encoded(first, 2, array("Q", metadata), b"x")
     assert (tmp_path / "store").read_bytes() == before
+
+
+def test_descriptor_window_crosses_a_shared_run_boundary(tmp_path: Path) -> None:
+    if native.load("indexed_pages") is None:
+        pytest.skip("build indexed_pages for directory checks")
+    path = tmp_path / "runs"
+    store = IndexedStore(path)
+    # All 256 single-byte CRCs come from independent polynomial division.
+    # Descriptor 170 straddles the 4096-byte read window.
+    payload = bytes(range(256))
+    start = 8192 + len(payload)
+    leaves = [struct.pack("<5Q", 1, i, 8192 + i, 1, checksum(bytes([i]))) for i in payload]
+    manifest = b"NCAPAGE\x03" + bytes(8) + b"".join(
+        struct.pack("<3Q", 1, start + 40 * i, checksum(leaf)) for i, leaf in enumerate(leaves))
+    root = descriptor(0, start + 40 * len(leaves), manifest).ljust(8192, b"\0")
+    image = root + payload + b"".join(leaves) + manifest
+    path.write_bytes(image)
+    points: list[PageLookup] = [dict(channel=1, address=i) for i in payload]
+    output = bytearray(256)
+    ends = array("q", [0]) * 256
+    receipt = store.read_into(points, ends, output)
+    assert output == payload and ends.tolist() == list(range(1, 257))
+    assert store.compact_to(tmp_path / "copy", receipt) == receipt
+    updated = store.update(receipt, 12, [dict(channel=1, address=170, bytes=b"!")])
+    assert store.read_into(points, ends, output) == updated
+    assert output == payload[:170] + b"!" + payload[171:]
+    # An intact manifest cannot hide damage to a referenced leaf after refill.
+    damaged = bytearray(image)
+    damaged[start + 170 * 40 + 32] ^= 1
+    path.write_bytes(damaged)
+    with pytest.raises(ValueError, match="damaged"):
+        store.inspect()
 
 
 def test_shared_directory_blocks(store: IndexedStore, tmp_path: Path) -> None:

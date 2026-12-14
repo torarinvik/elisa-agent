@@ -33,8 +33,8 @@ extend IndexedPages:
             requires budget >= 16
             limit: u64 = output_bytes if output_bytes < 0x7fffffffffffffff else 0x7fffffffffffffff
             raise RootError.Exhausted if limit < StoreRoots::DataStart + 16
-            while cursor < header.root.length |cursor: mutable u64 = 16, previous: mutable PageExtent? = null, entries: mutable usize = 0, offset: mutable u64 = StoreRoots::DataStart, source| -> CompactLayout{manifest: offset, entries: entries}:
-                leaf: DirectoryLeaf = try DirectoryBlocks::decoded(source, header, cursor, (budget - 16) / 40 - entries, previous, false)
+            while cursor < header.root.length |cursor: mutable u64 = 16, window: mutable DirectoryWindow = DirectoryWindow{start: 0, bytes: []}, previous: mutable PageExtent? = null, entries: mutable usize = 0, offset: mutable u64 = StoreRoots::DataStart, source| -> CompactLayout{manifest: offset, entries: entries}:
+                leaf: DirectoryLeaf = try DirectoryBlocks::decoded(source, header, &window, cursor, (budget - 16) / 40 - entries, previous, false)
                 cursor <- leaf.next
                 previous <- leaf.items[leaf.count - 1]
                 entries += leaf.count
@@ -58,8 +58,8 @@ extend IndexedPages:
                     prefix: darray[u8] = StoreRoots::append_word([], DirectoryBlocks::Flat).append_word(header.clock)
                     try placed(target, layout.manifest, prefix[0:16])
                     StoreRoots::checksum(prefix[0:16])
-                while cursor < header.root.length |cursor: mutable u64 = 16, previous: mutable PageExtent? = null, entries: mutable usize = 0, offset: mutable u64 = StoreRoots::DataStart, checksum: mutable u64 = initial, buffer: mutable u8[65536] = [], source, target| -> (checksum, offset, entries):
-                    leaf: DirectoryLeaf = try DirectoryBlocks::decoded(source, header, cursor, layout.entries - entries, previous, false)
+                while cursor < header.root.length |cursor: mutable u64 = 16, window: mutable DirectoryWindow = DirectoryWindow{start: 0, bytes: []}, previous: mutable PageExtent? = null, entries: mutable usize = 0, offset: mutable u64 = StoreRoots::DataStart, checksum: mutable u64 = initial, buffer: mutable u8[65536] = [], source, target| -> (checksum, offset, entries):
+                    leaf: DirectoryLeaf = try DirectoryBlocks::decoded(source, header, &window, cursor, layout.entries - entries, previous, false)
                     cursor <- leaf.next
                     previous <- leaf.items[leaf.count - 1]
                     raise RootError.Storage if fseek(target, offset.isize(), FILEIO_SEEK_SET) != 0
