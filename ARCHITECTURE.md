@@ -3146,8 +3146,12 @@ after the last returned position. Decoded values, metadata and Python
 objects take additional space. History still interprets refusal payloads
 in Python and rechecks a cached hit for concurrent eviction.
 
-Lookup scans reference metadata
-linearly and directory workspace is still required.
+Point lookup scans the channel's metadata extents in the directory
+linearly. A zero flag byte leaves the CRC seed unchanged, so the
+reference checksum excludes nonmatching extents without reading their
+payloads. Candidates require a checked read and full reference equality.
+Duplicate matches fail. A point lookup does not inspect unrelated
+metadata payloads. Directory workspace is still required.
 
 Elisa computes references with the standard library's `Sha256::digest`.
 The native entry verifies each submitted body against its reference

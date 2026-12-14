@@ -292,3 +292,35 @@ def test_history_replays_native_records(store: IndexedStore, monkeypatch: pytest
         monkeypatch.setattr(channel, "scan", lambda **_: pytest.fail("metadata-only scan"))
         assert history.refused(b"a")
         assert not history.refused(b"b")
+
+
+def test_reference_checksum_collision_is_not_identity(store: IndexedStore) -> None:
+    from storage_format import checksum
+
+    store.create_channels(1, 1, capacity_bytes=5000)
+    channel = records(store)
+    first = MemoryRecord("item", b"a", "source", 1.0)
+    # Solve the linear CRC equations over the low two bits of each ASCII digit.
+    collision = "sha256:0000000000000000000000000000000103201312123111012331202112220302"
+    assert collision != first.ref
+    assert checksum(collision.encode()) == checksum(b"\0" + first.ref.encode())
+    with expert_scope(BOTH):
+        channel.append(first)
+        before = store.inspect()
+        with pytest.raises(KeyError):
+            channel.get(collision)
+        with pytest.raises(ValueError, match="parent"):
+            channel.append(MemoryRecord("item", b"child", "source", 2, (collision,)))
+        assert store.inspect() == before
+        assert channel.get(first.ref) == first
+
+
+def test_point_lookup_rejects_duplicate_metadata_bindings(store: IndexedStore) -> None:
+    store.create_channels(1, 1, capacity_bytes=5000)
+    channel = records(store)
+    with expert_scope(BOTH):
+        first = channel.append(MemoryRecord("item", b"a", "source", 1.0))
+        channel.append(MemoryRecord("item", b"b", "source", 2.0))
+        store.update(store.inspect(), 20, [dict(channel=2, address=2, bytes=b"\0" + first.encode())])
+        with pytest.raises(ValueError, match="damaged"):
+            channel.get(first)
