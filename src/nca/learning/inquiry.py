@@ -73,7 +73,7 @@ import numpy as np
 
 from nca import native
 
-from .relevance import Relevance
+from .relevance import ReplayedRelevance
 
 
 def _episodes() -> Any:
@@ -118,7 +118,7 @@ class Inquiry:
         self.view: list[int] = []
         self.cases: list[Case] = []
         self.looked = self.studied = 0
-        self._relevance = Relevance(0, largest=largest, keep=keep, apart=True, odds=odds)
+        self._relevance = ReplayedRelevance(0, largest=largest, keep=keep, odds=odds)
         self._codes: list[list[int]] = []
         self._good: list[bool] = []
         self._names: dict[Hashable, int] = {}
@@ -436,7 +436,6 @@ class Inquiry:
 
     def _learn(self) -> None:
         """Learn over the view afresh from the judgements kept, each read through its action's turn."""
-        self._relevance = Relevance(len(self.view), largest=self.largest, keep=self.keep, apart=True,
-                                    odds=self.odds)
+        self._relevance = ReplayedRelevance(len(self.view), largest=self.largest, keep=self.keep, odds=self.odds)
         for (readings, action, good), codes in zip(self.cases, self._codes, strict=True):
             self._relevance.judge(self._first(readings, codes, action), self.frame(action)[0], good)

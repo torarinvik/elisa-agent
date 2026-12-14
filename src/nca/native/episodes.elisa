@@ -20,6 +20,7 @@ include "./learning/witness_rounds.elisa.inc"
 include "./learning/enumeration.elisa.inc"
 include "./learning/probe_costs.elisa.inc"
 include "./learning/sameness.elisa.inc"
+include "./learning/relevance_replay.elisa.inc"
 
 # Many witness searches over ground rules, with hints for experts with slots, each goal
 # without a rule's route falling back on a bottom-up enumeration (Native::search_witnesses).
@@ -231,6 +232,15 @@ def least_squares(design: view[f64], targets: view[f64], columns: i64, cutoff: f
     raise EpisodeError.ResourceLimit if rank < 0
     rank
 
+# Judgements replayed by the components that matter, then votes on queries (RelevanceReplay::replay).
+def relevance_votes(codes: view[i64], actions: view[i64], good: view[u8], width: i64, largest: i64, keep: f64, negligible: f64, odds: bool, queries: view[i64], asked: view[i64], votes: mutable view[f64]) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
+    raise EpisodeError.InvalidContract if width < 0 or largest < 0 or not (keep >= 0.0 and keep < 1.0) or not (negligible > 0.0 and negligible < 1.0)
+    raise EpisodeError.InvalidContract if codes.len != actions.len * width.usize() or good.len != actions.len or queries.len != asked.len * width.usize() or votes.len != 2 * asked.len
+    raise EpisodeError.InvalidContract if any code in codes where code < 0 or any action in actions where action < 0 or any code in queries where code < 0
+    raise EpisodeError.ResourceLimit if actions.len >= 2147483648
+    settings: RelevanceReplay::Settings = RelevanceReplay::Settings{width: width.usize(), largest: largest.usize(), keep: keep, negligible: negligible, odds: odds}
+    raise EpisodeError.ResourceLimit if not RelevanceReplay::replay(settings, codes, actions, good, queries, asked, votes)
+
 # The samenesses between composed numbers that judgements pay for (SamenessSearch::search).
 def sameness_search(numbers: view[f64], width: i64, good: view[u8], need: view[f64], taken: mutable view[i64]) -> i64 error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
     raise EpisodeError.InvalidContract if width < 2 or not SamenessSearch::well_formed(numbers, width.usize(), good, need, taken)
@@ -303,6 +313,7 @@ export pymodule episodes:
     fn probe_costs
     fn first_images
     fn sameness_search
+    fn relevance_votes
     fn version_fit
     fn version_predict
     fn version_question

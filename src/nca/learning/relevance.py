@@ -41,6 +41,10 @@ from operator import itemgetter
 from random import Random
 from typing import Any
 
+import numpy as np
+
+from nca import native
+
 Observation = Sequence[Hashable]
 Judgement = tuple[tuple[Hashable, ...], Hashable, bool]
 
@@ -223,4 +227,74 @@ class Relevance:
         kept = [index for index in kept if along[index] == furthest]
         if believed:
             return max(kept, key=lambda index: (tallies[index][0] - tallies[index][1], -index))
+        return guesses.choice(kept)
+
+
+class ReplayedRelevance:
+    """``Relevance`` with each action apart and no ordered or context components, counted in Elisa.
+
+    The judgements are kept coded, each reading and each action as the order it was first seen in, and every
+    batch of votes replays them natively (``RelevanceReplay``), so its votes equal ``Relevance``'s with
+    ``apart`` set.
+    """
+
+    def __init__(self, components: int, *, largest: int, keep: float = 0.0, negligible: float = 1e-9,
+                 odds: bool = False) -> None:
+        if type(components) is not int or type(largest) is not int or components < 0 or largest < 0:
+            raise ValueError("counts of components are non-negative integers")
+        if not 0 <= keep < 1 or not 0 < negligible < 1:
+            raise ValueError("a contradicted set keeps a share below one, and a negligible share is below one")
+        module = native.load("episodes")
+        if module is None or not hasattr(module, "relevance_votes"):
+            raise RuntimeError("replayed relevance requires a compiled episodes extension with relevance_votes")
+        self._native, self.components, self.largest = module, components, largest
+        self.keep, self.negligible, self.odds = keep, negligible, odds
+        self._values: dict[Hashable, int] = {}
+        self._actions: dict[Hashable, int] = {}
+        self._codes: list[int] = []
+        self._judged: list[int] = []
+        self._good: list[bool] = []
+
+    @property
+    def judgements(self) -> int:
+        return len(self._good)
+
+    def _coded(self, observation: Observation) -> list[int]:
+        if len(observation) != self.components:
+            raise ValueError(f"an observation has {self.components} components")
+        return [self._values.setdefault(reading, len(self._values)) for reading in observation]
+
+    def judge(self, observation: Observation, action: Hashable, good: bool) -> None:
+        """Record that ``action`` at ``observation`` is good or bad."""
+        self._codes.extend(self._coded(observation))
+        self._judged.append(self._actions.setdefault(action, len(self._actions)))
+        self._good.append(bool(good))
+
+    def votes_many(self, pairs: Sequence[tuple[Observation, Hashable]]) -> np.ndarray:
+        """For each pair, the weight judging its action good there and the weight judging it bad."""
+        votes = np.zeros((len(pairs), 2))
+        if not pairs or not self._good:
+            return votes
+        queries = np.array([self._coded(observation) for observation, _ in pairs], dtype=np.int64).reshape(-1)
+        asked = np.array([self._actions.get(action, len(self._actions)) for _, action in pairs], dtype=np.int64)
+        self._native.relevance_votes(np.array(self._codes, dtype=np.int64), np.array(self._judged, dtype=np.int64),
+                                     np.array(self._good, dtype=np.uint8), self.components, self.largest,
+                                     float(self.keep), float(self.negligible), bool(self.odds), queries, asked,
+                                     votes.reshape(-1))
+        return votes
+
+    def votes(self, observation: Observation, action: Hashable) -> tuple[float, float]:
+        """The weight of the sets that judge ``action`` at ``observation`` good, and of those that judge it bad."""
+        good, bad = self.votes_many([(observation, action)])[0]
+        return float(good), float(bad)
+
+    def choose(self, pairs: Sequence[tuple[Observation, Hashable]], guesses: Random) -> int:
+        """The index of a pair believed good, the widest majority first; failing any, a guess avoiding bad ones."""
+        if not pairs:
+            raise ValueError("there is nothing to choose from")
+        tallies = [(float(good), float(bad)) for good, bad in self.votes_many(pairs)]
+        believed = [index for index, (good, bad) in enumerate(tallies) if good > bad]
+        if believed:
+            return max(believed, key=lambda index: (tallies[index][0] - tallies[index][1], -index))
+        kept = [index for index, (good, bad) in enumerate(tallies) if bad <= good] or list(range(len(pairs)))
         return guesses.choice(kept)

@@ -4,7 +4,7 @@ from random import Random
 
 import pytest
 
-from nca.learning.relevance import Relevance
+from nca.learning.relevance import Relevance, ReplayedRelevance
 
 
 def test_a_judgement_carries_to_observations_agreeing_on_what_matters() -> None:
@@ -158,3 +158,22 @@ def test_by_odds_a_set_often_right_outweighs_one_seldom_contradicted() -> None:
     assert fresh.votes((1,), "take") == (0.0, 0.0)
     fresh.judge((1,), "take", True)
     assert (lambda good, bad: good > bad)(*fresh.votes((1,), "take"))
+
+
+@pytest.mark.parametrize("seed", range(40))
+def test_replayed_relevance_votes_as_relevance_with_actions_apart(seed: int) -> None:
+    drawn = Random(seed)
+    width, largest = drawn.randint(1, 5), drawn.randint(0, 3)
+    keep, odds = drawn.choice([0.0, 0.3, 0.7]), drawn.random() < 0.3
+    rows = [tuple(drawn.randrange(3) for _ in range(width)) for _ in range(drawn.randint(1, 60))]
+    actions = [drawn.randrange(3) for _ in rows]
+    goods = [(row[0] + action) % 2 == 0 if drawn.random() > 0.1 else drawn.random() < 0.5
+             for row, action in zip(rows, actions, strict=True)]
+    reference = Relevance(width, largest=largest, keep=keep, apart=True, odds=odds)
+    replayed = ReplayedRelevance(width, largest=largest, keep=keep, odds=odds)
+    for row, action, good in zip(rows, actions, goods, strict=True):
+        reference.judge(row, action, good)
+        replayed.judge(row, action, good)
+    pairs = [(tuple(drawn.randrange(4) for _ in range(width)), drawn.randrange(4)) for _ in range(20)]
+    assert [tuple(votes) for votes in replayed.votes_many(pairs).tolist()] == [reference.votes(*pair) for pair in pairs]
+    assert replayed.choose(pairs, Random(seed)) == reference.choose(pairs, Random(seed))
