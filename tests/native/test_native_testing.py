@@ -2,6 +2,7 @@
 
 import os
 import random
+from array import array
 from pathlib import Path
 
 import pytest
@@ -51,6 +52,23 @@ def test_loss_test_matches_the_python_reference(libraries: dict[str, Path], seed
         actual = examiner.test(LabelledCases(pool), cases=needed, max_errors=max_errors, batch_limit=batch_limit)
         assert (actual.passed, actual.drawn, actual.errors) == (expected.passed, expected.drawn, expected.errors)
         assert tuple(pool[:min(retain, actual.whole)]) == expected.retained
+
+
+@pytest.mark.parametrize("seed", range(8))
+def test_many_loss_tests_in_one_call_match_tests_one_at_a_time(libraries: dict[str, Path], seed: int) -> None:
+    generator = random.Random(seed)
+    kind, judged = generator.choice(KINDS), generator.random() < 0.5
+    examiner = Examiner(libraries[kind], capacity=3, confidence=generator.choice([0.0, 0.7]),
+                        judge=libraries["judge"] if judged else None)
+    fresh = LabelledCases(drawn_cases(generator, 80, generator.choice([1.0, 0.9])))
+    needed, max_errors, batch_limit = generator.randint(1, 30), generator.randrange(3), generator.choice([None, 4])
+    max_errors = min(max_errors, needed - 1)
+    firsts = array("q", sorted(generator.randrange(81) for _ in range(6)))
+    counters = examiner.test_many(fresh, firsts, cases=needed, max_errors=max_errors, batch_limit=batch_limit)
+    for index, first in enumerate(firsts):
+        one = examiner.test(fresh, cases=needed, max_errors=max_errors, batch_limit=batch_limit, first=first)
+        verdict, drawn, whole, errors, calls = counters[5 * index:5 * index + 5]
+        assert (Examiner.verdict(verdict), drawn, whole, errors, calls) == one
 
 
 def test_scoring_counts_every_case_and_tests_refuse_broken_terms(libraries: dict[str, Path]) -> None:

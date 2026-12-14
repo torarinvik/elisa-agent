@@ -184,6 +184,16 @@ extend Native:
             row: i64[5] = try tested(examining, test, cases, null) can Global{Read,Write}
             counted(counters, row[0:5])
 
+        # One loss test from each of `firsts`, as successive `loss_test` calls with those first
+        # cases would; each test's counters follow the previous test's in `counters`.
+        def loss_tests(examining: Examining, test: LossTest, cases: LabelledCases, firsts: view[i64], counters: mutable view[i64]) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            raise EpisodeError.InvalidContract if counters.len != Testing::TestCounters * firsts.len or test.cases < 1 or test.batch_limit < 0 or test.max_errors < 0 or test.max_errors >= test.cases
+            try check_examining(examining, cases)
+            raise EpisodeError.InvalidContract if any first in firsts where first < 0 or first.usize() > cases.input_ends.len
+            for index, first in firsts.enumerate() |counters|:
+                row: i64[5] = try tested(examining, LossTest{cases: test.cases, max_errors: test.max_errors, batch_limit: test.batch_limit, first: first}, cases, null) can Global{Read,Write}
+                counted(counters[Testing::TestCounters * index..<Testing::TestCounters * (index + 1)], row[0:5])
+
         # Ask the expert every case, write each outcome and leave in `counters` the right, wrong and
         # abstained answers and the expert and judge calls made.
         def score(examining: Examining, cases: LabelledCases, outcomes: mutable view[u8], counters: mutable view[i64]) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:

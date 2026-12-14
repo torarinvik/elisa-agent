@@ -225,7 +225,7 @@ WORKLOADS: tuple[tuple[str, str, str, tuple[str, ...], tuple[str, ...]], ...] = 
      ("--entry", "loss_test", "--with", "stats:decision_cutoff:1"), ("EXPERT", "JUDGE")),
     ("acquisition, native learner", "learning.testing:acquiring_fitted", "episodes", ("--entry", "acquire_fitted"),
      ("LEARNER", "JUDGE")),
-    ("certification", "learning.testing:sustained_certifying", "episodes", ("--entry", "loss_test"),
+    ("certification", "learning.testing:streamed_certifying", "episodes", ("--entry", "loss_tests"),
      ("EXPERT", "JUDGE")),
     ("evaluation", "learning.testing:sustained_evaluating", "episodes", ("--entry", "score"), ("EXPERT", "JUDGE")),
     ("routing", "choosing:routed", "episodes", ("--entry", "run_routed"),
@@ -287,7 +287,7 @@ def main() -> int:
                        "run_sequence_map", "run_computed_map", "run_nested_map", "run_inner_computed_map",
                        "run_graph_maps", "run_routed", "fit_trust", "least_squares", "fit_affine", "apply_affine", "fit_split", "fit_regions", "version_fit", "version_predict", "version_question", "behaviour_classes", "version_narrow")
     branching_entries = ("plan", "stochastic_decide", "stochastic_plan")
-    parser.add_argument("--entry", choices=(*episode_entries, *causal_entries, *branching_entries, "replay", "record_answers", "consolidate_selected", "consolidate_fitted", "compact_parameters", "sample", "loss_test", "acquire_fitted", "score", "lessons", "simulate", "inverse", "inverse_paths", "infer_goals", "infer_goals_into", "meaningful_choice", "solve", "pareto", "join", "install", "scoped",
+    parser.add_argument("--entry", choices=(*episode_entries, *causal_entries, *branching_entries, "replay", "record_answers", "consolidate_selected", "consolidate_fitted", "compact_parameters", "sample", "loss_test", "loss_tests", "acquire_fitted", "score", "lessons", "simulate", "inverse", "inverse_paths", "infer_goals", "infer_goals_into", "meaningful_choice", "solve", "pareto", "join", "install", "scoped",
                                             "ordered_solve", "ordered_pareto", "populate", "write", "write_encoded", "advance_encoded", "read_into", "read_cached_into", "read_working_into",
                                             "forward", "specialize", "ground", "install_scoped", "scoped_shallow", "scoped_slotted", "generations", "positional", "map_witness", "map_batch", "map_indexed_batch", "coverage", "coverage_batch", "witnesses", "ordered_witnesses", "stable", "shallow", "prefixes", "depths", "extract", "risk_prices", "route_bounds"),
                         action="append", help="native operation (repeat for multiple operations)")
@@ -305,7 +305,7 @@ def main() -> int:
     if args.entry and args.kernel in ("forecasting", "horizon"):
         parser.error("the selected kernel has one timed entry")
     # The entries of each kernel that names its own; the planning kernel has those no other names.
-    owned = {"episodes": (*episode_entries, "replay", "record_answers", "consolidate_selected", "consolidate_fitted", "compact_parameters", "sample", "loss_test", "acquire_fitted", "score"), "causal": causal_entries, "branching": branching_entries,
+    owned = {"episodes": (*episode_entries, "replay", "record_answers", "consolidate_selected", "consolidate_fitted", "compact_parameters", "sample", "loss_test", "loss_tests", "acquire_fitted", "score"), "causal": causal_entries, "branching": branching_entries,
              "residency": ("replay", "lessons"), "adaptive": ("simulate",),
              "page_journal": ("write", "write_encoded", "advance_encoded", "read_into", "read_cached_into",
                               "read_working_into")}

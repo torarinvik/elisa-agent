@@ -108,7 +108,7 @@ class Examiner:
         module = native.load("episodes")
         if module is None or not hasattr(module, "loss_test"):
             raise RuntimeError("native loss tests require a compiled episodes extension with loss_test")
-        self._loss_test, self._score = module.loss_test, module.score
+        self._loss_test, self._loss_tests, self._score = module.loss_test, module.loss_tests, module.score
         self._examining = dict(expert=native.library_path(expert),
                                judge=b"" if judge is None else native.library_path(judge),
                                capacity=capacity, confidence=confidence)
@@ -140,6 +140,29 @@ class Examiner:
         self._loss_test(self._examining, self._test[1], fresh._record, counters)
         verdict, drawn, whole, errors, calls = counters
         return Tested(None if verdict == _INCONCLUSIVE else verdict == _ADMITTED, drawn, whole, errors, calls)
+
+    def test_many(self, fresh: LabelledCases, firsts: array[int], *, cases: int, max_errors: int = 0,
+                  batch_limit: int | None = None, counters: array[int] | None = None) -> array[int]:
+        """Run one loss test from each first case in ``firsts`` in a single native call.
+
+        Each test is the one ``test`` would run from that first case. Returns five counters a
+        test in turn (verdict, drawn, whole, errors and calls, the verdict as the native code
+        reports it), reusing ``counters`` if given.
+        """
+        if type(cases) is not int or cases < 1 or type(max_errors) is not int or not 0 <= max_errors < cases:
+            raise ValueError("test cases must be positive and the error cutoff below them")
+        if batch_limit is not None and (type(batch_limit) is not int or batch_limit < 1):
+            raise ValueError("certification batch limit must be a positive integer or None")
+        if counters is None:
+            counters = array("q", [0]) * (5 * len(firsts))
+        self._loss_tests(self._examining, dict(cases=cases, max_errors=max_errors, batch_limit=batch_limit or 0,
+                                                first=0), fresh._record, firsts, counters)
+        return counters
+
+    @staticmethod
+    def verdict(code: int) -> bool | None:
+        """A native verdict code as ``Tested.passed`` gives it."""
+        return None if code == _INCONCLUSIVE else code == _ADMITTED
 
     def score(self, labelled: LabelledCases, outcomes: bytearray | None = None) -> Scored:
         """Ask every case and count the right, wrong and abstained answers, reusing ``outcomes`` if given."""

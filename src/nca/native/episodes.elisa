@@ -190,6 +190,9 @@ def sample(versions: Versions, routes: view[i64], candidates: view[i64], retaine
 def loss_test(examining: Examining, test: LossTest, cases: LabelledCases, counters: mutable view[i64]) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
     try Native::loss_test(examining, test, cases, counters) can Global{Read,Write}
 
+def loss_tests(examining: Examining, test: LossTest, cases: LabelledCases, firsts: view[i64], counters: mutable view[i64]) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+    try Native::loss_tests(examining, test, cases, firsts, counters) can Global{Read,Write}
+
 def acquire_fitted(examining: Examining, plan: DecisionPlan, drawing: Drawing, cases: LabelledCases, parameters: mutable view[u8], counters: mutable view[i64], level: mutable view[f64]) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
     try Native::acquire_fitted(examining, plan, drawing, cases, parameters, counters, level) can Global{Read,Write}
 
@@ -290,6 +293,7 @@ export pymodule episodes:
     fn compact_parameters
     fn sample
     fn loss_test
+    fn loss_tests
     fn acquire_fitted
     fn acquire_sourced
     fn acquire_sourced_many

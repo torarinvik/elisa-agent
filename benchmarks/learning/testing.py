@@ -17,12 +17,15 @@ cases, fits, plans a fixed-size test of 16,384 cases and tests its candidate
 natively on a packed stream. ``acquiring_fitted`` (entry ``acquire_fitted``,
 with ``NCA_BENCH_LEARNER``) is the same decision with a native learner as the
 fitter: planning, training, fitting and the test are one Elisa call.
+``streamed_certifying`` (entry ``loss_tests``) certifies four consecutive windows of
+16,384 fresh cases in one call, as a certifier working through a stream does.
 """
 
 from __future__ import annotations
 
 import os
 import random
+from array import array
 from collections.abc import Callable
 from pathlib import Path
 
@@ -92,6 +95,28 @@ def evaluating(count: int = CASES) -> Checked:
 def sustained_certifying() -> Checked:
     """One fresh loss test of 16,384 cases a run."""
     return certifying(SCALE * CASES)
+
+
+def streamed_certifying(tests: int = SCALE) -> Checked:
+    """Loss tests of 16,384 cases on ``tests`` consecutive windows of one fresh stream, one call a run."""
+    count = SCALE * CASES
+    examiner, fresh = _setting(tests * count)
+    firsts = array("q", range(0, tests * count, count))
+    expected = [value for first in firsts
+                for value in examiner.test(fresh, cases=count, max_errors=CUTOFF, first=first)]
+    counters = array("q", [0]) * (5 * tests)
+
+    def run() -> int:
+        examiner.test_many(fresh, firsts, cases=count, max_errors=CUTOFF, counters=counters)
+        return tests * count
+
+    def check() -> None:
+        found = [value for index in range(tests) for value in
+                 (Examiner.verdict(counters[5 * index]), *counters[5 * index + 1:5 * index + 5])]
+        if found != expected:
+            raise RuntimeError("the streamed tests differ from the same tests one at a time")
+
+    return run, check
 
 
 def sustained_evaluating() -> Checked:

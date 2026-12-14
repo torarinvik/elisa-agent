@@ -1552,6 +1552,10 @@ certification 0.88–1.14%, both over. Certification's native batch now takes 0.
 (0.20 ms on 13 December), so the fixed cost of a crossing, about 1 µs with the gate's
 two clock reads, now weighs as much as the allowance; its three records are already
 read with interned field names.
+`Examiner.test_many` (`loss_tests`) runs one loss test from each of several first cases in
+one call, as successive `test` calls would. Certifying four consecutive windows of 16,384
+fresh cases a call (`learning.testing:streamed_certifying`, now the certification row)
+reads 0.22–0.34% at 0.35 ms a call.
 
 Consolidation and acquisition through a Python fitter pass with little
 margin, 2–3 µs outside Elisa a decision each, and exceed the allowance when
