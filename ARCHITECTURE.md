@@ -1544,6 +1544,15 @@ a quiet machine for the rows marked so):
 | forecasting | `forecasting:encoded_episodes` | 0.29–0.37% | 0.15 ms |
 | expert execution | `execution.streams:sequence_execution` | 0.46–0.53% | 0.17 ms |
 
+Remeasured on 14 December 2026 (five samples each; `execution.slots:planned` was not run,
+its slot library not being built): every row but two stays within the allowance, the
+largest being simulation 0.82–0.96%, consolidation through a Python fitter 0.62–0.92% and
+evaluation 0.73–0.99%. Acquisition through a Python fitter reads 1.17–1.64% and
+certification 0.88–1.14%, both over. Certification's native batch now takes 0.090 ms
+(0.20 ms on 13 December), so the fixed cost of a crossing, about 1 µs with the gate's
+two clock reads, now weighs as much as the allowance; its three records are already
+read with interned field names.
+
 Consolidation and acquisition through a Python fitter pass with little
 margin, 2–3 µs outside Elisa a decision each, and exceed the allowance when
 the machine is loaded; with a native learner each decision is one call and
