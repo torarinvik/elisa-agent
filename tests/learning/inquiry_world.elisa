@@ -1,0 +1,41 @@
+"""
+A test world for the native inquiring learner: at each step three actions are offered, each
+with six readings from four values drawn by a hash of the step, offer and probe. An offer is
+good when its reading at probe 1 is below 2 or, for action 2, when its readings at probes 3
+and 4 agree. The world ends after `Steps` steps.
+"""
+
+const Probes: i64 = 6
+const Offered: i64 = 3
+const Steps: i64 = 400
+
+# SplitMix64's finaliser, the hash the readings come from.
+def mixed(state: u64) -> u64:
+    shaken: u64 =
+        stirred: u64 =
+            moved: u64 = state + 0x9E3779B97F4A7C15
+            (moved ^ (moved >> 30)) * 0xBF58476D1CE4E5B9
+        (stirred ^ (stirred >> 27)) * 0x94D049BB133111EB
+    shaken ^ (shaken >> 31)
+
+def reading(step: i64, offer: i64, probe: i64) -> i64:
+    (mixed((step * 1000003 + offer * 101 + probe).u64()) % 4).i64()
+
+def good(step: i64, offer: i64) -> bool:
+    reading(step, offer, 1) < 2 or (offer == 2 and reading(step, offer, 3) == reading(step, offer, 4))
+
+def offers(step: i64, rows: mutable view[i64]) -> i64 can[Abort.Panic]:
+    return -1 if step >= Steps
+    return -2 - Offered * (1 + Probes) if rows.len.i64() < Offered * (1 + Probes)
+    for offer in 0..<Offered |rows|:
+        rows[offer * (1 + Probes)] <- offer
+        for probe in 0..<Probes |rows|:
+            rows[offer * (1 + Probes) + 1 + probe] <- reading(step, offer, probe)
+    Offered
+
+def world(step: i64, chosen: i64, rows: mutable view[i64]) -> i64 can[Abort.Panic]:
+    return offers(step, rows) if chosen < 0
+    return -1 if chosen >= Offered
+    1 if good(step, chosen) else 0
+
+export fn nca_world_v1(step: i64, chosen: i64, rows: mutable view[i64]) -> i64 = world

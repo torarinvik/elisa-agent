@@ -66,8 +66,9 @@ of them to look through.
 
 from collections.abc import Callable, Hashable, Sequence
 from itertools import combinations
+from pathlib import Path
 from random import Random
-from typing import Any
+from typing import Any, NamedTuple
 
 import numpy as np
 
@@ -559,3 +560,29 @@ class Inquiry:
             return
         for (readings, action, good), codes in zip(self.cases, self._codes, strict=True):
             self._relevance.judge(self._first(readings, codes, action), self.frame(action)[0], good)
+
+
+class WorldRun(NamedTuple):
+    """What an inquiring learner did against a world library: each step's action and verdict, and its view."""
+
+    actions: list[int]
+    verdicts: list[bool]
+    view: list[int]
+
+
+def inquire_world(world: Path, *, steps: int, probes: int, largest: int, seed: int = 0, keep: float = 0.0,
+                  odds: bool = False, price: float = 1.0, limit: int | None = None) -> WorldRun:
+    """Run a coded ``Inquiry`` with plain growth against the world library at ``world`` in one native call.
+
+    The world exports ``nca_world_v1`` (``InquiryLoop`` in the episodes kernel): each step it offers actions with
+    one code per probe, the learner chooses as ``Inquiry.choose`` does, guessing by SplitMix64 from ``seed``, and
+    the world's verdict is judged as ``Inquiry.judge`` does. Runs at most ``steps`` steps, fewer if the world ends.
+    """
+    if steps < 0 or not 0 <= seed < 1 << 63 or probes < 1 or largest < 1 or price < 0 or not 0 <= keep < 1 or (limit is not None and limit < 0):
+        raise ValueError("an inquiry runs a non-negative number of steps over probes with a valid view")
+    view, actions = np.zeros(probes, dtype=np.int64), np.zeros(steps, dtype=np.int64)
+    verdicts, taken = np.zeros(steps, dtype=np.uint8), np.zeros(1, dtype=np.int64)
+    length = _episodes().inquire(native.library_path(world), seed, probes, largest, float(keep), bool(odds),
+                                 float(price), -1 if limit is None else limit, view, 0, actions, verdicts, taken)
+    ran = int(taken[0])
+    return WorldRun(actions[:ran].tolist(), verdicts[:ran].astype(bool).tolist(), view[:length].tolist())
