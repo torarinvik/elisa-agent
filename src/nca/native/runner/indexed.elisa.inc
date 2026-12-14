@@ -44,13 +44,19 @@ module BatchStorage:
             raise RunnerError.State if store.directory.clock != batch.u64()
             raise RunnerError.Store if store.directory.root.transaction == 0xffffffffffffffff
             store.directory <-
-                catch IndexedPages::advance(store.path, &store.directory, store.directory.root.transaction + 1, batch.u64() + 1, &changes, DirectoryBudget):
+                transaction: u64 = store.directory.root.transaction + 1
+                clock: u64 = batch.u64() + 1
+                catch IndexedPages::advance(store.path, &store.directory, transaction, clock, &changes, DirectoryBudget):
                     updated:
                         updated
                     error failure:
-                        raise RunnerError.Uncertain if failure == RootError.Uncertain
                         raise RunnerError.Conflict if failure == RootError.Conflict
-                        raise RunnerError.Store
+                        raise RunnerError.Store if failure != RootError.Uncertain
+                        # Reconcile once with the original inputs. Neither the
+                        # experts nor the feedback update may run a second time.
+                        catch IndexedPages::advance(store.path, &store.directory, transaction, clock, &changes, DirectoryBudget):
+                            reconciled: reconciled
+                            error unresolved: raise RunnerError.Uncertain
             store
 
     private:

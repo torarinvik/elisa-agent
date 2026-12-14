@@ -49,6 +49,31 @@ def snapshot(path: Path, generation: int) -> dict[tuple[int, int], bytes]:
     return pages
 
 
+def interrupted_runner(compiler: str, folder: Path) -> Path:
+    """Lose both publication acknowledgements and fail the second reconciliation."""
+    source = native.ABI.parent
+    storage = folder / "storage"
+    storage.mkdir()
+    for part in (source / "storage").glob("*.elisa.inc"):
+        (storage / part.name).write_bytes(part.read_bytes())
+    publication = storage / "publication.elisa.inc"
+    code = publication.read_text()
+    installed = "try StorePublication::install(stream, root)"
+    resync = "raise RootError.Uncertain if not PosixFile::synchronize(stream)"
+    assert code.count(installed) == code.count(resync) == 1
+    code = code.replace(installed, installed + "\n            raise RootError.Uncertain if root.generation > 0")
+    code = code.replace(resync, "raise RootError.Storage if current.generation == 2\n                            " + resync)
+    publication.write_text(code)
+    entry = folder / "interrupted.elisa"
+    runner = source / "runner"
+    entry.write_text((runner / "runner.elisa").read_text().replace(
+        'include "./', f'include "{runner}/').replace('include "../storage/', 'include "./storage/'))
+    binary = folder / "interrupted"
+    subprocess.run([compiler, *native.compile_flags(), "-l", "dl", "-emit", "exe", "-o", binary,
+                    entry], check=True, timeout=25)
+    return binary
+
+
 def test_restart_and_failed_batch(tmp_path: Path) -> None:
     compiler, runtime = os.getenv("ELISA_STAGE1"), os.getenv("ELISA_RUNTIME_OBJ")
     if not compiler or not runtime:
@@ -121,6 +146,16 @@ def test_restart_and_failed_batch(tmp_path: Path) -> None:
         continuous = tmp_path / "continuous"
         continuous.write_bytes(indexed.read_bytes())
         subprocess.run([runner, continuous, "2"], check=True, timeout=5)
+        interrupted = tmp_path / "lost-ack"
+        interrupted.write_bytes(indexed.read_bytes())
+        faulting = interrupted_runner(compiler, tmp_path)
+        subprocess.run([faulting, interrupted, "1"], check=True, timeout=5)
+        assert snapshot(interrupted, 1) == snapshot(continuous, 1)
+        assert subprocess.run([faulting, interrupted, "1"], timeout=5).returncode == 9
+        assert interrupted.read_bytes() == continuous.read_bytes()
+        # Restart must reach the malformed third input without replaying feedback.
+        assert subprocess.run([runner, interrupted, "1"], timeout=5).returncode == 3
+        assert interrupted.read_bytes() == continuous.read_bytes()
         results = {}
         for done, expected in enumerate((b"A", b"B"), 1):
             subprocess.run([runner, indexed, "1"], check=True, timeout=5)

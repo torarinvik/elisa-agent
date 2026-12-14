@@ -635,7 +635,13 @@ The describer is supplied separately by path.
 Each batch gets a fresh budget and previous-answer buffer. Expert evidence
 and exploration state persist. One transaction writes the result at the
 batch address, replaces the learned checkpoint and advances the clock.
-A restart begins at the first uncommitted batch and stops at a missing batch.
+If publication returns an uncertain outcome, the runner retries storage
+once with the original snapshot, transaction, result and checkpoint bytes.
+It does not dispatch experts or apply feedback again during reconciliation.
+If that attempt cannot confirm the commit, the runner exits with status 9
+even if the second failure alone would normally indicate a conflict or I/O
+error. A restart begins at the first uncommitted batch and stops at a
+missing batch.
 The store retains inputs and results until the host expires them. Allow space
 for both outputs and the checkpoint. The transaction cannot undo library
 side effects. The runner currently executes routed observations only.
