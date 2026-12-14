@@ -195,3 +195,22 @@ An unbounded channel omits the lower address cutoff. A pin also admits
 the stored page. A pending write overrides the value at `a = t` and
 leaves every other address alone. These rules assume a single snapshot
 whose clock agrees with the working memory.
+
+**Private page histories.** Fix an immutable base map $B$. Node zero
+reads from $B$. A positive node $i$ holds a key $k_i$, a value $v_i$
+and a parent $p_i<i$. Its read at $k$ returns $v_i$ when $k=k_i$ and
+otherwise reads at $p_i$. An empty body is a value distinct from absence.
+Appending nodes leaves every old read unchanged because the path from
+an old node visits only smaller indices.
+
+Let $L$ be the closure of all live tips under parent links. Compaction
+uses a map $r$ with $r(0)=0$. For each positive $i$ in $L$, the copy
+at $r(i)$ has the same key and value and parent $r(p_i)<r(i)$. By
+induction on $i$, every read at $r(i)$ equals the old read at $i$.
+No condition on a discarded sibling is needed. This assumes the live
+tips include all outstanding users of the history.
+
+A successful publication at tip $i$ chooses a set of edited keys $S$.
+The resulting map reads from $i$ on $S$ and from $B$ elsewhere.
+Compacting before publication therefore yields the same map, provided
+the same selection is admitted against the same base.

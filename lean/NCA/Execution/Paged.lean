@@ -261,4 +261,82 @@ theorem workingPage_other (clock limit : Nat) (address : Int) (pinned : Bool)
       workingPage clock limit address pinned none stored := by
   simp [workingPage, other]
 
+/-- A private edit names an earlier revision. Node zero denotes the shared base. -/
+structure PageEdit (K V : Type) where
+  parent : Nat
+  key : K
+  value : V
+
+namespace PageEdit
+
+variable (base : K → Option V) (edits : Nat → PageEdit K V)
+
+/-- Invalid links fail closed. For a valid tree every nonzero node has a smaller parent. -/
+def lookup (node : Nat) (key : K) : Option V :=
+  if node = 0 then base key
+  else if _h : (edits node).parent < node then
+    if (edits node).key = key then some (edits node).value
+    else lookup (edits node).parent key
+  else none
+termination_by node
+
+/-- A live root retains its entire history, even if a newer edit shadows an older one. -/
+inductive Live (roots : Nat → Prop) : Nat → Prop where
+  | root {node} : roots node → Live roots node
+  | parent {node} : Live roots node → node ≠ 0 → Live roots (edits node).parent
+
+/-- Compaction may renumber nodes and discard arbitrary unreachable edits. -/
+theorem lookup_retained (roots : Nat → Prop) (packed : Nat → PageEdit K V)
+    (rename : Nat → Nat) (zero : rename 0 = 0)
+    (ordered : ∀ n, Live edits roots n → n ≠ 0 → (edits n).parent < n)
+    (earlier : ∀ n, Live edits roots n → n ≠ 0 → rename (edits n).parent < rename n)
+    (copied : ∀ n, Live edits roots n → n ≠ 0 →
+      packed (rename n) = { edits n with parent := rename (edits n).parent })
+    (node : Nat) (live : Live edits roots node) (key : K) :
+    lookup base packed (rename node) key = lookup base edits node key := by
+  induction node using Nat.strong_induction_on with
+  | h n ih =>
+    by_cases empty : n = 0
+    · subst n
+      simp [zero, lookup]
+    have old := ordered n live empty
+    have new := earlier n live empty
+    have positive : rename n ≠ 0 := by omega
+    have prior := ih _ old (.parent live empty)
+    conv_lhs => rw [lookup]
+    conv_rhs => rw [lookup]
+    simp only [positive, empty, ↓reduceIte, copied n live empty, new, old, prior]
+
+/-- The durable view after a successful publication of explicitly selected edits. -/
+def published (node : Nat) (selected : K → Bool) (key : K) : Option V :=
+  if selected key then lookup base edits node key else base key
+
+theorem unpublished_unchanged (node : Nat) (selected : K → Bool) (key : K)
+    (excluded : selected key = false) :
+    published base edits node selected key = base key := by
+  simp [published, excluded]
+
+theorem published_retained (packed : Nat → PageEdit K V) (old new : Nat)
+    (same : ∀ k, lookup base packed new k = lookup base edits old k)
+    (selected : K → Bool) :
+    published base packed new selected = published base edits old selected := by
+  funext key
+  simp [published, same]
+
+/-- Appending a sibling cannot change any read through a previously valid tip. -/
+theorem lookup_append (extended : Nat → PageEdit K V) (count : Nat)
+    (unchanged : ∀ i, i ≤ count → extended i = edits i)
+    (node : Nat) (existing : node ≤ count) (key : K) :
+    lookup base extended node key = lookup base edits node key := by
+  induction node using Nat.strong_induction_on with
+  | h n ih =>
+    conv_lhs => rw [lookup]
+    conv_rhs => rw [lookup]
+    rw [unchanged n existing]
+    by_cases earlier : (edits n).parent < n
+    · simp only [earlier, ↓reduceDIte, ih _ earlier (Nat.le_trans earlier.le existing)]
+    · simp [earlier]
+
+end PageEdit
+
 end NCA
