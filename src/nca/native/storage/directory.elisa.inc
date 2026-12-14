@@ -19,6 +19,10 @@ struct PageChange:
     bytes: view[u8]
     expire_before: bool = false
 
+struct PageLookup:
+    channel: u64
+    address: u64
+
 module IndexedPages:
     public:
         # Read and validate metadata once per snapshot. No page bodies are fetched.
@@ -26,22 +30,7 @@ module IndexedPages:
             stream: mutable heap void& = get fopen(path.cast[u8&], "rb") else raise RootError.Storage
             defer block:
                 _ = fclose(stream)
-            raise RootError.Storage if not PosixFile::lock_shared(stream)
-            root: StoreRoot = try StoreRecovery::read_root(stream)
-            raise RootError.Storage if fseek(stream, 0, FILEIO_SEEK_END) != 0
-            end_offset: isize = ftell(stream)
-            raise RootError.Storage if end_offset < 0
-            raise RootError.Corrupt if root.length < 16 or (root.length - 16) % 40 != 0
-            raise RootError.Exhausted if root.length > budget.u64()
-            header: mutable u8[16] = []
-            raise RootError.Storage if fseek(stream, root.offset.isize(), FILEIO_SEEK_SET) != 0 or fread((&header[0]).cast[mutable void&], 1, 16, stream) != 16
-            raise RootError.Unsupported if StoreRoots::read_word(header[0:16], 0) != Magic
-            entries: darray[PageExtent] =
-                for _ in 0..<((root.length - 16) / 40).usize() |entries: mutable darray[PageExtent] = [], stream| -> entries:
-                    item: PageExtent = try next_extent(stream, root.offset)
-                    raise RootError.Corrupt if entries.count > 0 and not before(entries[entries.count - 1], item.channel, item.address)
-                    entries.push(item)
-            PageDirectory{root: root, end_offset: end_offset.u64(), clock: StoreRoots::read_word(header[0:16], 8), entries: entries}
+            try read_directory(stream, budget)
 
         # Greatest address no higher than the requested bound in a single channel.
         def latest(directory: PageDirectory&, channel: u64, bound: u64) -> PageExtent? can[Abort.Panic]:
@@ -60,17 +49,66 @@ module IndexedPages:
         # the snapshot's lifetime. Never return unverified bytes to a caller.
         def fetched(path: cstr, item: PageExtent, budget: usize) -> darray[u8] error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             raise RootError.Exhausted if item.length > budget.u64()
-            raise RootError.Corrupt if item.offset < StoreRoots::DataStart or item.offset > 0x7fffffffffffffff or item.length > 0x7fffffffffffffff - item.offset
             bytes: mutable darray[u8] = [0 for _ in 0..<item.length.usize()]
-            if item.length > 0:
-                stream: mutable heap void& = get fopen(path.cast[u8&], "rb") else raise RootError.Storage
-                defer block:
-                    _ = fclose(stream)
-                raise RootError.Storage if fseek(stream, item.offset.isize(), FILEIO_SEEK_SET) != 0 or fread((&bytes[0]).cast[mutable void&], 1, bytes.count, stream) != bytes.count
-            raise RootError.Corrupt if StoreRoots::checksum(bytes[0:bytes.count]) != item.checksum
+            stream: mutable heap void& = get fopen(path.cast[u8&], "rb") else raise RootError.Storage
+            defer block:
+                _ = fclose(stream)
+            try fill(stream, item, bytes[0:bytes.count])
             bytes
 
+        def read_into(path: cstr, points: darray[PageLookup]&, ends: mutable view[i64], output: mutable view[u8], budget: usize) -> PageDirectory error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+            raise RootError.Exhausted if points.count > ends.len
+            stream: mutable heap void& = get fopen(path.cast[u8&], "rb") else raise RootError.Storage
+            defer block:
+                _ = fclose(stream)
+            directory: PageDirectory = try read_directory(stream, budget)
+            positions, total =
+                for point in points |positions: mutable darray[i64] = [], total: mutable usize = 0| -> (positions, total):
+                    if IndexedPages::latest(&directory, point.channel, point.address) is item and item.address == point.address:
+                        raise RootError.Exhausted if item.length > (output.len - total).u64()
+                        total <- total + item.length.usize()
+                        positions.push(total.i64())
+                    else:
+                        positions.push(-1)
+            payload: darray[u8] =
+                for point in points |data: mutable darray[u8] = [0 for _ in 0..<total], offset: mutable usize = 0, stream| -> data:
+                    if IndexedPages::latest(&directory, point.channel, point.address) is item and item.address == point.address:
+                        try fill(stream, item, data[offset:offset + item.length.usize()])
+                        offset <- offset + item.length.usize()
+            for index, position in positions.enumerate() |ends|:
+                ends[index] <- position
+            for index, byte in payload.enumerate() |output|:
+                output[index] <- byte
+            directory
+
     private:
+        def read_directory(stream: mutable void&, budget: usize) -> PageDirectory error[RootError] can[Blocking.IO, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            raise RootError.Storage if not PosixFile::lock_shared(stream)
+            root: StoreRoot = try StoreRecovery::read_root(stream)
+            raise RootError.Storage if fseek(stream, 0, FILEIO_SEEK_END) != 0
+            end_offset: isize = ftell(stream)
+            raise RootError.Storage if end_offset < 0
+            raise RootError.Corrupt if root.length < 16 or (root.length - 16) % 40 != 0
+            raise RootError.Exhausted if root.length > budget.u64()
+            header: mutable u8[16] = []
+            raise RootError.Storage if fseek(stream, root.offset.isize(), FILEIO_SEEK_SET) != 0 or fread((&header[0]).cast[mutable void&], 1, 16, stream) != 16
+            raise RootError.Unsupported if StoreRoots::read_word(header[0:16], 0) != Magic
+            entries: darray[PageExtent] =
+                for _ in 0..<((root.length - 16) / 40).usize() |entries: mutable darray[PageExtent] = [], stream| -> entries:
+                    item: PageExtent = try next_extent(stream, root.offset)
+                    raise RootError.Corrupt if entries.count > 0 and not before(entries[entries.count - 1], item.channel, item.address)
+                    entries.push(item)
+            PageDirectory{root: root, end_offset: end_offset.u64(), clock: StoreRoots::read_word(header[0:16], 8), entries: entries}
+
+        # Only fill private staging storage. A short read or bad checksum
+        # must leave the caller's output untouched.
+        def fill(stream: mutable void&, item: PageExtent, target: mutable view[u8]) -> void error[RootError] can[Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
+            requires item.length == target.len.u64()
+            raise RootError.Corrupt if item.offset < StoreRoots::DataStart or item.offset > 0x7fffffffffffffff or item.length > 0x7fffffffffffffff - item.offset
+            if target.len > 0:
+                raise RootError.Storage if fseek(stream, item.offset.isize(), FILEIO_SEEK_SET) != 0 or fread((&target[0]).cast[mutable void&], 1, target.len, stream) != target.len
+            raise RootError.Corrupt if StoreRoots::checksum(target[0:target.len]) != item.checksum
+
         # NCAPAGE and a one-byte version, then clock and sorted five-word entries.
         const Magic: u64 = 0x014547415041434e
 
@@ -86,14 +124,14 @@ module IndexedPages:
             item
 
     public:
-        def create(path: cstr, identity: u64, transaction: u64, clock: u64, changes: darray[PageChange]&) -> PageDirectory error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+        def create(path: cstr, identity: u64, transaction: u64, clock: u64, changes: darray[PageChange]&, budget: usize = 0x7fffffffffffffff) -> PageDirectory error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             request: Publication = Publication{store: identity, previous: null, transaction: transaction}
-            try write(path, request, clock, StoreRoots::DataStart, [], changes)
+            try write(path, request, clock, StoreRoots::DataStart, [], changes, budget)
 
-        def update(path: cstr, directory: PageDirectory&, transaction: u64, clock: u64, changes: darray[PageChange]&) -> PageDirectory error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+        def update(path: cstr, directory: PageDirectory&, transaction: u64, clock: u64, changes: darray[PageChange]&, budget: usize = 0x7fffffffffffffff) -> PageDirectory error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             raise RootError.Conflict if clock < directory.clock
             request: Publication = Publication{store: directory.root.store, previous: directory.root.generation, transaction: transaction}
-            try write(path, request, clock, directory.end_offset, directory.entries, changes)
+            try write(path, request, clock, directory.end_offset, directory.entries, changes, budget)
 
     private:
         # Merge a strictly ordered write set. Only the first write to a channel
@@ -115,8 +153,9 @@ module IndexedPages:
             for item in old[position:old.count] |result: mutable darray[PageExtent] = prefix| -> result:
                 result.push(item)
 
-        def write(path: cstr, request: Publication, clock: u64, start: u64, old: darray[PageExtent], changes: darray[PageChange]&) -> PageDirectory error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+        def write(path: cstr, request: Publication, clock: u64, start: u64, old: darray[PageExtent], changes: darray[PageChange]&, budget: usize) -> PageDirectory error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             entries: darray[PageExtent] = try merged(old, start, changes)
+            raise RootError.Exhausted if budget < 16 or entries.count > (budget - 16) / 40
             root: StoreRoot =
                 data: darray[u8] =
                     for change in changes |data: mutable darray[u8] = []| -> data:

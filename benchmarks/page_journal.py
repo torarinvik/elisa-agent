@@ -220,3 +220,30 @@ def long_history() -> Callable[[], int]:
         return count
 
     return run
+
+
+def indexed_points() -> tuple[Callable[[], int], Callable[[], None]]:
+    """One full permutation of 1,024 pages through the native indexed host interface."""
+    from nca.memory import IndexedStore
+
+    directory = TemporaryDirectory()
+    store = IndexedStore(Path(directory.name) / "indexed")
+    store.create(1, 1, [dict(channel=1, address=i, bytes=bytes([i % 256]) * 128) for i in range(1024)])
+    order = [(71 * i) % 1024 for i in range(1024)]
+    pairs = array("Q", (value for address in order for value in (1, address)))
+    ends = array("q", [0]) * len(order)
+    data = bytearray(128 * len(order))
+    expected = b"".join(bytes([address % 256]) * 128 for address in order)
+    boundaries = array("q", range(128, len(expected) + 1, 128))
+
+    def run() -> int:
+        receipt = store.read_encoded_into(pairs, ends, data)
+        if receipt["generation"] != 0 or receipt["entries"] != len(order):
+            raise RuntimeError(f"unexpected snapshot in {directory.name}")
+        return len(order)
+
+    def check() -> None:
+        if ends != boundaries or data != expected:
+            raise RuntimeError("indexed snapshot read returned incorrect boundaries or bytes")
+
+    return run, check

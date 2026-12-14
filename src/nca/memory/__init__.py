@@ -33,3 +33,11 @@ from nca.memory.working import Codec as Codec
 from nca.memory.working import Entry as Entry
 from nca.memory.working import Scratchpad as Scratchpad
 from nca.memory.working import WorkingMemory as WorkingMemory
+from nca.memory.indexed import (
+    IndexedStore as IndexedStore,
+    PageChange as PageChange,
+    PageLookup as PageLookup,
+    PageReceipt as PageReceipt,
+    StoreConflict as StoreConflict,
+    UncertainCommit as UncertainCommit,
+)

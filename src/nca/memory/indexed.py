@@ -1,0 +1,136 @@
+"""Host access to the standalone runner's immutable native page snapshots."""
+
+from __future__ import annotations
+
+import os
+from array import array
+from collections.abc import Sequence
+from pathlib import Path
+from typing import NotRequired, TypedDict
+
+from nca import native
+
+
+class PageChange(TypedDict):
+    """Replace a page and optionally remove earlier addresses in its channel."""
+
+    channel: int
+    address: int
+    bytes: bytes
+    expire_before: NotRequired[bool]
+
+
+class PageLookup(TypedDict):
+    channel: int
+    address: int
+
+
+class PageReceipt(TypedDict):
+    """Identity, generation, latest transaction, logical clock and live page count."""
+
+    store: int
+    generation: int
+    transaction: int
+    clock: int
+    entries: int
+
+
+class StoreConflict(RuntimeError):
+    """The snapshot changed or the proposed transition conflicts with the store."""
+
+
+class UncertainCommit(RuntimeError):
+    """Inspect the durable transaction identity before attempting another update."""
+
+
+class IndexedStore:
+    """Host-only native page file. Do not give raw file authority to experts.
+
+    Each operation opens the file independently. Keep the path stable and
+    borrowed buffers unchanged until the call returns. The directory budget
+    limits serialized metadata. The caller separately budgets payload buffers.
+    """
+
+    def __init__(self, path: str | Path, *, directory_bytes: int = 64 << 20) -> None:
+        self._path = os.fsencode(Path(path).absolute())
+        if b"\0" in self._path:
+            raise ValueError("store paths cannot contain NUL")
+        if type(directory_bytes) is not int or directory_bytes < 16:
+            raise ValueError("directory_bytes must allow at least the 16-byte header")
+        self._budget = directory_bytes
+        kernel = native.load("indexed_pages")
+        if kernel is None:
+            raise ImportError("indexed storage requires the native indexed_pages extension")
+        self._kernel = kernel
+
+    def create(self, identity: int, transaction: int, changes: Sequence[PageChange], *,
+               clock: int = 0) -> PageReceipt:
+        """Create exclusively. Supply nonzero IDs and strictly sorted (channel, address) pairs."""
+        try:
+            result: PageReceipt = self._kernel.create(
+                self._path, identity, transaction, clock, changes, self._budget)
+        except self._kernel.RootError as error:
+            self._raise(error.code)
+            raise
+        return result
+
+    def inspect(self) -> PageReceipt:
+        """Read the most recent committed directory without loading page bodies."""
+        try:
+            result: PageReceipt = self._kernel.inspect(self._path, self._budget)
+        except self._kernel.RootError as error:
+            self._raise(error.code)
+            raise
+        return result
+
+    def update(self, previous: PageReceipt, transaction: int, changes: Sequence[PageChange], *,
+               clock: int | None = None) -> PageReceipt:
+        """Atomically apply sorted changes if the supplied store and generation are current."""
+        try:
+            result: PageReceipt = self._kernel.update(
+                self._path, previous["store"], previous["generation"], transaction,
+                previous["clock"] if clock is None else clock, changes, self._budget)
+        except self._kernel.RootError as error:
+            self._raise(error.code)
+            raise
+        return result
+
+    def read_into(self, points: Sequence[PageLookup], ends: array[int] | memoryview,
+                  output: bytearray | memoryview) -> PageReceipt:
+        """Pack one snapshot's values in request order. Use disjoint writable buffers.
+
+        Each signed 64-bit end is cumulative. Missing pages give -1 without
+        advancing the cursor. An empty page repeats the current cursor.
+        """
+        try:
+            result: PageReceipt = self._kernel.read_into(self._path, points, ends, output, self._budget)
+        except self._kernel.RootError as error:
+            self._raise(error.code)
+            raise
+        return result
+
+    def read_encoded_into(self, pairs: array[int] | memoryview, ends: array[int] | memoryview,
+                          output: bytearray | memoryview) -> PageReceipt:
+        """Read packed unsigned 64-bit channel/address pairs with read_into output semantics."""
+        try:
+            result: PageReceipt = self._kernel.read_encoded_into(self._path, pairs, ends, output, self._budget)
+        except self._kernel.RootError as error:
+            self._raise(error.code)
+            raise
+        return result
+
+    @staticmethod
+    def _raise(code: int) -> None:
+        # One-based RootError tags in native/storage/roots.elisa.inc.
+        if code == 1:
+            raise ValueError("damaged native store or page")
+        if code == 2:
+            raise ValueError("unsupported native store format")
+        if code == 3:
+            raise StoreConflict("conflicting snapshot, clock, transaction or page order")
+        if code == 4:
+            raise OSError("native store I/O failed")
+        if code == 5:
+            raise UncertainCommit("publication outcome uncertain, inspect the store before retrying")
+        if code == 6:
+            raise BufferError("native storage budget, output buffer or address space exhausted")

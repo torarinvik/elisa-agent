@@ -40,12 +40,11 @@ module BatchStorage:
         def saved(store: mutable BatchStore, batch: i64, results: view[u8], state: view[u8]) -> BatchStore error[RunnerError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             requires batch >= 0 and batch < Saving::LastAddress
             raise RunnerError.Store if results.len > PageBudget or state.len > PageBudget
-            raise RunnerError.Store if store.directory.entries.count + (2 if batch == 0 else 1) > (DirectoryBudget - 16) / 40
             changes: darray[PageChange] = [PageChange{channel: Results, address: batch.u64(), bytes: results}, PageChange{channel: LearnedState, address: batch.u64() + 1, bytes: state, expire_before: true}]
             raise RunnerError.State if store.directory.clock != batch.u64()
             raise RunnerError.Store if store.directory.root.transaction == 0xffffffffffffffff
             store.directory <-
-                catch IndexedPages::update(store.path, &store.directory, store.directory.root.transaction + 1, batch.u64() + 1, &changes):
+                catch IndexedPages::update(store.path, &store.directory, store.directory.root.transaction + 1, batch.u64() + 1, &changes, DirectoryBudget):
                     updated:
                         updated
                     error failure:

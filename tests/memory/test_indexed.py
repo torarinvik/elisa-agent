@@ -1,0 +1,74 @@
+"""Native indexed store snapshot and admission semantics through the host API."""
+
+from array import array
+from pathlib import Path
+
+import pytest
+
+from nca import native
+from nca.memory import IndexedStore, PageChange, PageLookup, StoreConflict
+
+
+@pytest.fixture
+def store(tmp_path: Path) -> IndexedStore:
+    if native.load("indexed_pages") is None:
+        pytest.skip("build indexed_pages to exercise native storage")
+    return IndexedStore(tmp_path / "store", directory_bytes=136)
+
+
+def test_atomic_changes_and_exact_reads(store: IndexedStore) -> None:
+    pages: list[PageChange] = [dict(channel=7, address=i, bytes=b"x" * i) for i in range(3)]
+    first = store.create(42, 1, pages, clock=10)
+    ends = array("q", [99] * 5)
+    data = bytearray(b"!" * 7)
+    points: list[PageLookup] = [dict(channel=7, address=i) for i in (2, 3, 0, 2, 1)]
+    assert store.read_into(points, ends, data) == first
+    assert ends.tolist() == [2, -1, 2, 4, 5]
+    assert data == b"xxxxx!!"
+    with pytest.raises(BufferError):
+        store.update(first, 2, [dict(channel=8, address=0, bytes=b"extra")])
+    with pytest.raises(StoreConflict):
+        store.update(first, 2, pages[::-1])
+    with pytest.raises(StoreConflict):
+        store.update(first, 2, pages, clock=9)
+    assert store.inspect() == first
+    second = store.update(first, 2, [dict(channel=7, address=1, bytes=b"new", expire_before=True)])
+    assert second["entries"] == 2
+    with pytest.raises(StoreConflict):
+        store.update(first, 3, [])
+    assert store.read_into(points, ends, data) == second
+    assert ends.tolist() == [2, -1, -1, 4, 7]
+    assert data == b"xxxxnew"
+
+
+def test_read_failure_preserves_output(store: IndexedStore, tmp_path: Path) -> None:
+    store.create(1, 2, [dict(channel=1, address=i, bytes=b"abc") for i in range(2)])
+    points: list[PageLookup] = [dict(channel=1, address=i) for i in range(2)]
+    ends = array("q", [9, 9])
+    data = bytearray(b"------")
+    with pytest.raises(BufferError):
+        store.read_into(points, ends, memoryview(data)[:5])
+    assert data == b"------" and ends.tolist() == [9, 9]
+    with (tmp_path / "store").open("r+b") as stream:
+        stream.seek(8195)
+        stream.write(b"!")
+    with pytest.raises(ValueError, match="damaged"):
+        store.read_into(points, ends, data)
+    assert data == b"------" and ends.tolist() == [9, 9]
+
+
+def test_native_required(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("NCA_NATIVE", "0")
+    with pytest.raises(ImportError, match="indexed_pages"):
+        IndexedStore(tmp_path / "absent")
+
+
+def test_packed_points(store: IndexedStore) -> None:
+    first = store.create(1, 1, [dict(channel=1, address=0, bytes=b"abc")])
+    ends = array("q", [0, 0, 0, 7])
+    data = bytearray(b"-------")
+    assert store.read_encoded_into(array("Q", [1, 0, 1, 1, 1, 0]), ends, data) == first
+    assert ends.tolist() == [3, -1, 6, 7] and data == b"abcabc-"
+    with pytest.raises(StoreConflict):
+        store.read_encoded_into(array("Q", [1]), ends, data)
+    assert ends.tolist() == [3, -1, 6, 7] and data == b"abcabc-"

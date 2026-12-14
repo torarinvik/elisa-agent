@@ -215,6 +215,7 @@ WORKLOADS: tuple[tuple[str, str, str, tuple[str, ...], tuple[str, ...]], ...] = 
     ("planning and running with slots", "execution.slots:planned", "planning",
      ("--entry", "scoped_shallow", "--entry", "scoped_slotted", "--with", "episodes:run_slotted_programs:1"),
      ("PORT_EXPERT", "SLOT_EXPERT")),
+    ("indexed pages, reads", "page_journal:indexed_points", "indexed_pages", ("--entry", "read_encoded_into"), ()),
     ("working memory, steps", "page_journal:working_steps", "page_journal", ("--entry", "advance_encoded"), ()),
     ("working memory, reads", "page_journal:working_points", "page_journal", ("--entry", "read_working_into"), ()),
     ("residency", "residency:encoded", "residency", (), ()),
@@ -288,7 +289,7 @@ def main() -> int:
         return workloads(sys.argv[2:])
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("provider", help="installed module:factory, or --workloads [NAME ...] for every workload")
-    parser.add_argument("--kernel", choices=("episodes", "planning", "causal", "forecasting", "branching", "horizon", "adaptive", "residency", "page_journal", "decoding"), default="episodes")
+    parser.add_argument("--kernel", choices=("episodes", "planning", "causal", "forecasting", "branching", "horizon", "adaptive", "residency", "page_journal", "indexed_pages", "decoding"), default="episodes")
     causal_entries = ("infer_into", "learn_structures", "observe_structures", "structure_telling",
                       "enumerate_structures", "compile_structures")
     episode_entries = ("run", "run_witness", "run_prepared_witness", "run_prepared_witness_batches", "run_graph", "run_prepared_graph", "run_slotted_graph", "run_slotted_programs",
@@ -296,7 +297,7 @@ def main() -> int:
                        "run_graph_maps", "run_routed", "fit_trust", "least_squares", "fit_affine", "apply_affine", "fit_split", "fit_regions", "version_fit", "version_predict", "version_question", "behaviour_classes", "version_narrow", "inquire", "score_windows")
     branching_entries = ("plan", "stochastic_decide", "stochastic_plan")
     parser.add_argument("--entry", choices=(*episode_entries, *causal_entries, *branching_entries, "replay", "record_answers", "consolidate_selected", "consolidate_fitted", "compact_parameters", "sample", "loss_test", "loss_tests", "acquire_fitted", "score", "lessons", "simulate", "inverse", "inverse_paths", "infer_goals", "infer_goals_into", "meaningful_choice", "solve", "pareto", "join", "install", "scoped",
-                                            "ordered_solve", "ordered_pareto", "populate", "write", "write_encoded", "advance_encoded", "read_into", "read_cached_into", "read_working_into",
+                                            "ordered_solve", "ordered_pareto", "populate", "write", "write_encoded", "advance_encoded", "read_into", "read_encoded_into", "read_cached_into", "read_working_into",
                                             "forward", "specialize", "ground", "install_scoped", "scoped_shallow", "scoped_slotted", "generations", "positional", "map_witness", "map_batch", "map_indexed_batch", "coverage", "coverage_batch", "witnesses", "ordered_witnesses", "stable", "shallow", "prefixes", "depths", "extract", "risk_prices", "route_bounds"),
                         action="append", help="native operation (repeat for multiple operations)")
     parser.add_argument("--with", dest="others", action="append", default=[], metavar="KERNEL:ENTRY:CALLS",
@@ -315,13 +316,14 @@ def main() -> int:
     # The entries of each kernel that names its own; the planning kernel has those no other names.
     owned = {"episodes": (*episode_entries, "replay", "record_answers", "consolidate_selected", "consolidate_fitted", "compact_parameters", "sample", "loss_test", "loss_tests", "acquire_fitted", "score"), "causal": causal_entries, "branching": branching_entries,
              "residency": ("replay", "lessons"), "adaptive": ("simulate",), "decoding": ("decode_many",),
+             "indexed_pages": ("read_encoded_into", "read_into"),
              "page_journal": ("write", "write_encoded", "advance_encoded", "read_into", "read_cached_into",
                               "read_working_into")}
     claimed = {entry for names in owned.values() for entry in names}
     if any(entry not in owned[args.kernel] if args.kernel in owned else entry in claimed
            for entry in args.entry or ()):
         parser.error("entry does not belong to the selected kernel")
-    entries = args.entry or [{"planning": "solve", "episodes": "run", "causal": "infer", "forecasting": "score", "branching": "decide", "horizon": "run", "adaptive": "run", "residency": "replay", "page_journal": "write", "decoding": "decode_many"}[args.kernel]]
+    entries = args.entry or [{"planning": "solve", "episodes": "run", "causal": "infer", "forecasting": "score", "branching": "decide", "horizon": "run", "adaptive": "run", "residency": "replay", "page_journal": "write", "indexed_pages": "read_encoded_into", "decoding": "decode_many"}[args.kernel]]
     if len(set(entries)) != len(entries):
         parser.error("specify each entry once")
     calls = args.calls_per_batch or [1]

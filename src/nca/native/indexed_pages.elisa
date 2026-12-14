@@ -1,0 +1,53 @@
+include "./storage/directory.elisa.inc"
+
+struct PageReceipt:
+    store: u64
+    generation: u64
+    transaction: u64
+    clock: u64
+    entries: usize
+
+module PageReceipts:
+    public:
+        def of(directory: PageDirectory&) -> PageReceipt:
+            PageReceipt{store: directory.root.store, generation: directory.root.generation, transaction: directory.root.transaction, clock: directory.clock, entries: directory.entries.count}
+
+@python_release_gil
+def create(path: cstr, identity: u64, transaction: u64, clock: u64, changes: darray[PageChange], budget: usize) -> PageReceipt error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+    directory: PageDirectory = try IndexedPages::create(path, identity, transaction, clock, &changes, budget)
+    PageReceipts::of(&directory)
+
+@python_release_gil
+def update(path: cstr, identity: u64, generation: u64, transaction: u64, clock: u64, changes: darray[PageChange], budget: usize) -> PageReceipt error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+    updated: PageDirectory =
+        current: PageDirectory = try IndexedPages::opened(path, budget)
+        raise RootError.Conflict if current.root.store != identity or current.root.generation != generation
+        try IndexedPages::update(path, &current, transaction, clock, &changes, budget)
+    PageReceipts::of(&updated)
+
+@python_release_gil
+def inspect(path: cstr, budget: usize) -> PageReceipt error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+    directory: PageDirectory = try IndexedPages::opened(path, budget)
+    PageReceipts::of(&directory)
+
+# A single immutable directory serves every lookup. Stage all bytes before
+# touching caller buffers so a bad checksum cannot expose partial results.
+@python_release_gil
+def read_into(path: cstr, points: darray[PageLookup], ends: mutable view[i64], output: mutable view[u8], budget: usize) -> PageReceipt error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+    directory: PageDirectory = try IndexedPages::read_into(path, &points, ends, output, budget)
+    PageReceipts::of(&directory)
+
+# Repeated lookups can cross the boundary as one packed buffer of u64 pairs.
+@python_release_gil
+def read_encoded_into(path: cstr, pairs: view[u64], ends: mutable view[i64], output: mutable view[u8], budget: usize) -> PageReceipt error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+    raise RootError.Conflict if pairs.len % 2 != 0
+    raise RootError.Exhausted if pairs.len / 2 > ends.len
+    points: darray[PageLookup] = [PageLookup{channel: pairs[2 * index], address: pairs[2 * index + 1]} for index in 0..<(pairs.len / 2)]
+    try read_into(path, points, ends, output, budget)
+
+export pymodule indexed_pages:
+    fn read_encoded_into
+    fn create
+    fn update
+    fn inspect
+    fn read_into

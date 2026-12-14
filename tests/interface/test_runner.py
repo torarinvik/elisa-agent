@@ -3,6 +3,7 @@
 import os
 import struct
 import subprocess
+from array import array
 from pathlib import Path
 
 import pytest
@@ -10,6 +11,7 @@ import pytest
 from storage_format import checksum, descriptor
 
 from nca import native
+from nca.memory import IndexedStore, PageChange, PageLookup, StoreConflict
 from nca.memory.store import Store
 
 
@@ -89,6 +91,29 @@ def test_restart_and_failed_batch(tmp_path: Path) -> None:
         initial = snapshot(indexed, 0)
         assert initial == {(1, 0): configuration, (2, 0): rows[1][2], (2, 1): rows[2][2],
                            (2, 2): rows[2][2][:2]}
+        with_host = native.load("indexed_pages") is not None
+        if with_host:
+            hosted = tmp_path / "hosted"
+            host = IndexedStore(hosted)
+            changes: list[PageChange] = [dict(channel=channel, address=address, bytes=value)
+                                         for (channel, address), value in initial.items()]
+            creation = host.create(42, 10, changes)
+            assert hosted.read_bytes() == indexed.read_bytes()
+            subprocess.run([runner, hosted, "1"], check=True, timeout=5)
+            with pytest.raises(StoreConflict):
+                host.update(creation, 12, [])
+            checkpoint = host.inspect()
+            assert checkpoint["generation"] == checkpoint["clock"] == 1
+            # Replace the malformed third batch from Python after native execution.
+            host.update(checkpoint, 12, [dict(channel=2, address=2, bytes=rows[1][2])])
+            subprocess.run([runner, hosted], check=True, timeout=5)
+            ends = array("q", [0] * 4)
+            packed = bytearray(4096)
+            points: list[PageLookup] = [dict(channel=3, address=i) for i in range(3)]
+            points.append(dict(channel=4, address=3))
+            receipt = host.read_into(points, ends, packed)
+            assert receipt["clock"] == 3 and receipt["generation"] == 4
+            assert packed[ends[2]:ends[2] + 16] == header(b"NCAS") + struct.pack("<q", 3)
         continuous = tmp_path / "continuous"
         continuous.write_bytes(indexed.read_bytes())
         subprocess.run([runner, continuous, "2"], check=True, timeout=5)
@@ -103,6 +128,8 @@ def test_restart_and_failed_batch(tmp_path: Path) -> None:
             assert len(state) == 1 and state[0][0] == done
             assert state[0][1].startswith(header(b"NCAS") + struct.pack("<q", done)
                                            + integers(done) + numbers(float(done - 1)))
+            if with_host:
+                assert packed[ends[done - 2] if done > 1 else 0:ends[done - 1]] == result
             results[3, done - 1] = result
             assert snapshot(indexed, done) == initial | results | {(4, done): state[0][1]}
         before = indexed.read_bytes()

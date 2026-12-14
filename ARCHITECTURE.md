@@ -585,6 +585,31 @@ A host can append input batches with `IndexedPages::update` while preserving
 the clock. Keep a single writer during execution. See the [native host
 fixture](tests/interface/provision.elisa) and [integration test](tests/interface/test_runner.py).
 
+Python hosts can build the binding with `python -m nca.native indexed_pages`.
+Use `nca.memory.IndexedStore(path)` to open the same native format. For
+example, given an encoded batch and the next available input address, append
+it with an optimistic generation check and leave the runner clock unchanged.
+
+```python
+from nca.memory import IndexedStore
+
+store = IndexedStore(path)
+previous = store.inspect()
+receipt = store.update(previous, previous["transaction"] + 1, [
+    {"channel": 2, "address": address, "bytes": batch},
+])
+```
+
+Use `read_into` for exact channel/address lookups. For repeated batches,
+`read_encoded_into` accepts an unsigned 64-bit buffer of alternating
+channels and addresses. Both fill a signed 64-bit buffer of cumulative ends
+and a byte buffer under one shared lock. Missing pages return an end of -1.
+Page checksums and output capacity are checked before copying staged results
+into the caller's buffers. Keep inputs and outputs disjoint and unchanged
+during the call. A stale update raises `StoreConflict`. On `UncertainCommit`,
+inspect the generation and transaction identity before retrying. Raw file
+access belongs to the trusted host.
+
 Existing SQLite files require the [SQLite reference entry point](tests/interface/sqlite_runner.elisa)
 with the same build flags plus `-l sqlite3`. Neither executable converts
 stores or automatically switches formats.
