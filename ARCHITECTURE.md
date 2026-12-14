@@ -3108,8 +3108,17 @@ are separate costs. The reader copies rows and bytes to caller buffers
 only after the entire request succeeds. The `channel_points` control
 replays the working-memory point trace against this entry.
 
-High-level working memory, record operations and the original page
-journal still use SQLite.
+Pass an `IndexedStore` provisioned by `create_channels` to
+`WorkingMemory(..., store=store, codecs=...)` to use native pages.
+Reopen the same path without provisioning to resume at the committed
+clock. Each working memory keeps its own receipt. A change by another
+writer, including a flush at the same clock, causes subsequent storage
+accesses to raise `StoreConflict`. Local hits and pending reads may
+still be served without contacting storage. Reopen to observe the new
+generation and reconcile pending writes explicitly. The
+`indexed_working_steps` and `indexed_working_points` controls measure
+the packed public API. Passing the legacy `Store` selects SQLite.
+Typed records and the original page journal still require SQLite.
 
 The page journal requires the system SQLite library at build time. A host
 provisions a version 4 store, then submits one or more frames through
@@ -3132,11 +3141,12 @@ the starting clock, expires unpinned pages at each step and checks the
 starting clock under the writer lock. The host publishes the final clock,
 expires notes and trims local history after commit. Use an open store at
 its provisioned path and flush pending writes before submitting a batch.
-Both packed writers borrow the input buffers and decode one frame at a
+The SQLite packed writers borrow input buffers and decode one frame at a
 time. Each frame owns a temporary region for its channel, page and name
 tables. SQLite copies bound values before that region is released.
 Batch writes bypass the resident cache and access log. Individual steps
-and decoded reads still use the Python store.
+and decoded reads use Python for interactive cache management and
+codecs, with persistence handled by the selected backend.
 
 `WorkingMemory.read_encoded_into` accepts signed 64-bit pairs of paged
 channel index and step in the same registration order. It reads at the

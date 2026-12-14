@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import TypedDict
 
 from nca import native
+from nca.memory.indexed import ChannelState
 from nca.memory.records import MemoryFull
 
 
@@ -166,16 +167,10 @@ class PageJournal:
             raise
         return result
 
-    def _read_working_into(self, clock: int, names: Sequence[str], capacities: Mapping[str, int | None],
-                           pending: Mapping[tuple[str, int], tuple[bytes, bytes | None]],
+    def _read_working_into(self, clock: int, names: Sequence[str], channels: Sequence[ChannelState],
                            points: array[int] | memoryview, rows: array[int] | memoryview,
                            payload: bytearray | memoryview, resident_bytes: int,
                            resident_entries: int) -> CachedPageReadResult:
-        channels = []
-        for name in names:
-            page = pending.get((name, clock))
-            channels.append(dict(retention=capacities[name] or 0, pending=page is not None,
-                                 encoded=page[0] if page is not None else b""))
         try:
             result: CachedPageReadResult = self._kernel.read_working_into(
                 self._path, {"clock": clock, "channels": channels}, names, points, rows, payload,

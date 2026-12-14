@@ -5,7 +5,7 @@ the host writes, held as it is. A channel with a finite limit holds, at step ``n
 ``i`` with ``i <= n < i + capacity``. With no limit, entries remain addressable for the lifetime of the
 memory. An entry may be pinned, which keeps it past its channel's limit (§64.4).
 
-A memory given a ``Store`` is also the long-term memory (§64.10). A channel given a ``Codec`` there is
+A memory given an ``IndexedStore`` or ``Store`` is also the long-term memory (§64.10). A channel given a ``Codec`` there is
 **paged**: each entry is written through to the store when its step ends, and RAM holds the entries read or
 written most lately, up to a budget of encoded bytes. An entry is read by the same address wherever it lies;
 reading one that is not resident fetches it. Moving an entry out of RAM loses nothing and is a different act
@@ -29,6 +29,8 @@ from nca.memory.backend import MemoryBackend
 from nca.memory.records import MemoryRecord
 from nca.objects import Ref
 from nca.memory.keeping import Access, Ahead, Guarded, Keeping, Use, _victims
+from nca.memory.channels import IndexedChannels
+from nca.memory.indexed import ChannelState, IndexedStore
 from nca.memory.store import Store
 from nca.memory.journal import CachedPageReadResult, PageJournal
 
@@ -130,7 +132,7 @@ class WorkingMemory:
     rule that is dear to ask is asked less often.
     """
 
-    def __init__(self, capacities: Mapping[str, int | None], notes: int | None = 64, *, store: Store | None = None,
+    def __init__(self, capacities: Mapping[str, int | None], notes: int | None = 64, *, store: Store | IndexedStore | None = None,
                  codecs: Mapping[str, Codec] | None = None, resident_bytes: int | None = None,
                  resident_entries: int | None = None, log: int = 0, keeping: Keeping | None = None, ahead: Ahead | None = None,
                  spare: float = 0.0) -> None:
@@ -145,8 +147,10 @@ class WorkingMemory:
         if codecs and (store is None or not set(codecs) <= set(capacities)):
             raise ValueError("codecs are for channels of a memory that has a store")
         self.capacities = dict(capacities)
-        self.store, self.resident_bytes, self.paging = store, resident_bytes, Paging()
-        self.step = 0 if store is None else store.clock()
+        self.store = store
+        self._pages = IndexedChannels(store) if isinstance(store, IndexedStore) else store
+        self.resident_bytes, self.paging = resident_bytes, Paging()
+        self.step = 0 if self._pages is None else self._pages.clock()
         self.scratch = Scratchpad(notes)
         self.scratch.step = self.step
         self.reader: str | None = None
@@ -173,7 +177,7 @@ class WorkingMemory:
             raise ValueError(f"channel {channel!r} is already there")
         if capacity is not None and (type(capacity) is not int or capacity < 1):
             raise ValueError("a channel's capacity must be a positive number of steps or None")
-        if codec is not None and self.store is None:
+        if codec is not None and self._pages is None:
             raise ValueError("a paged channel needs a memory that has a store")
         self.capacities[channel] = capacity
         self._held[channel], self._pinned[channel], self._keys[channel] = OrderedDict(), {}, {}
@@ -204,11 +208,11 @@ class WorkingMemory:
         A private snapshot cache uses the remaining resident byte and entry
         budgets. The per-call entry limit may restrict it further.
         Its hits and pending reads count as hits in the receipt. Fetches
-        count SQLite lookups. Batch statistics are separate from interactive
+        count backing store lookups. Batch statistics are separate from interactive
         paging, access logs and learned policies. Keep the memory and disjoint
         buffers exclusive to this call. Failure leaves both outputs intact.
         """
-        if self.store is None or not self._codecs:
+        if self._pages is None or not self._codecs:
             raise ValueError("encoded reads require paged channels")
         if type(resident_entries) is not int or resident_entries < 0:
             raise ValueError("resident_entries must be a nonnegative integer")
@@ -217,9 +221,18 @@ class WorkingMemory:
         available = memoryview(payload).nbytes
         if self.resident_bytes is not None:
             available = min(available, max(0, self.resident_bytes - self.paging.resident_bytes))
-        journal = PageJournal(self.store._journal_path())
-        return journal._read_working_into(self.step, self._paged_channels(), self.capacities, self._unwritten,
-                                          points, rows, payload, available, resident_entries)
+        names = self._paged_channels()
+        channels: list[ChannelState] = []
+        for name in names:
+            page = self._unwritten.get((name, self.step))
+            channels.append(dict(retention=self.capacities[name] or 0, pending=page is not None,
+                                 encoded=page[0] if page is not None else b""))
+        if isinstance(self._pages, IndexedChannels):
+            return self._pages.store.read_working_into(
+                self._pages.receipt, names, channels, points, rows, payload,
+                resident_bytes=available, resident_entries=resident_entries)
+        journal = PageJournal(self._pages._journal_path())
+        return journal._read_working_into(self.step, names, channels, points, rows, payload, available, resident_entries)
 
     def advance_encoded(self, sizes: array[int] | memoryview, payload: bytes | memoryview) -> int:
         """Commit a sequence of already encoded steps in one native transaction.
@@ -233,14 +246,17 @@ class WorkingMemory:
         resident cache. Reads load committed pages on demand. Use exclusive
         access to the memory and buffers for the duration of the call.
         """
-        if self.store is None or not self._codecs:
+        if self._pages is None or not self._codecs:
             raise ValueError("encoded steps require paged channels")
         if self._unwritten:
             raise ValueError("flush pending writes before advancing encoded steps")
         names = self._paged_channels()
         limits = array("q", (self.capacities[name] or 0 for name in names))
-        journal = PageJournal(self.store._journal_path())
-        following = journal.advance_encoded(self.step, names, limits, sizes, payload)
+        if isinstance(self._pages, IndexedChannels):
+            following = self._pages.advance_encoded(names, limits, sizes, payload)
+        else:
+            journal = PageJournal(self._pages._journal_path())
+            following = journal.advance_encoded(self.step, names, limits, sizes, payload)
         if following == self.step:
             return self.step
         return self._finish_advance(following)
@@ -280,9 +296,9 @@ class WorkingMemory:
         return following
 
     def _persist(self, clock: int, expire: Mapping[str, int]) -> None:
-        if self.store is not None:
+        if self._pages is not None:
             rows = [(channel, step, encoded, key) for (channel, step), (encoded, key) in self._unwritten.items()]
-            self.store.write(rows, clock, expire=expire)
+            self._pages.write(rows, clock, expire=expire)
             self._unwritten.clear()
 
     def flush(self) -> None:
@@ -306,8 +322,8 @@ class WorkingMemory:
         if self.step in held or (channel, self.step) in self._unwritten:
             raise ValueError("this channel already has an entry at this step")
         if channel in self._codecs:
-            assert self.store is not None
-            if self.store.read(channel, self.step):
+            assert self._pages is not None
+            if self._pages.read(channel, self.step):
                 raise ValueError("this channel already has an entry at this step")
             encoded = bytes(self._codecs[channel].encode(item))
             self._unwritten[channel, self.step] = encoded, key
@@ -363,8 +379,8 @@ class WorkingMemory:
         pending = self._unwritten.get((channel, self.step))
         if pending is not None and pending[1] == key:
             return self.step
-        assert self.store is not None
-        return self.store.newest(channel, key)
+        assert self._pages is not None
+        return self._pages.newest(channel, key)
 
     def serves(self, channel: str, age: int) -> bool:
         """Whether the retention policy serves this nonnegative age (§64.1, §64.9)."""
@@ -382,8 +398,8 @@ class WorkingMemory:
         """An available entry, fetched if it is paged and not resident."""
         if channel not in self._codecs:
             return self._held[channel].get(step) or self._pinned[channel].get(step)
-        assert self.store is not None
-        if not self.serves(channel, self.step - step) and not self.store.pinned(channel, step):
+        assert self._pages is not None
+        if not self.serves(channel, self.step - step) and not self._pages.pinned(channel, step):
             return None
         resident = (channel, step) in self._resident
         if not resident:
@@ -397,7 +413,7 @@ class WorkingMemory:
                     other for other in dict.fromkeys(self.ahead.after(channel, step))
                     if other != step and (channel, other) not in self._resident and self.serves(channel, self.step - other)]
                 began = time.perf_counter()
-                rows = self.store.read_some(channel, [step, *more]) if more else self.store.read(channel, step)
+                rows = self._pages.read_some(channel, [step, *more]) if more else self._pages.read(channel, step)
                 self._take(channel, rows, began)
                 if more and isinstance(self.keeping, Guarded):
                     for other, encoded in rows:
@@ -455,7 +471,7 @@ class WorkingMemory:
             raise LookupError(f"channel {channel!r} does not serve {steps} steps")
         cutoff = self.step - steps + 1
         if channel in self._codecs:
-            assert self.store is not None
+            assert self._pages is not None
             first = max(cutoff, 0)
             try:
                 width = self.step - first + 1
@@ -468,7 +484,7 @@ class WorkingMemory:
                     hits.add(self.step)
                 fetch = len(hits) < width
                 began = time.perf_counter() if fetch else 0.0
-                rows = self.store.read(channel, first, self.step) if fetch else []
+                rows = self._pages.read(channel, first, self.step) if fetch else []
                 if pending is not None:
                     self._settle(channel, self.step, pending[0])
                 available = hits
@@ -494,19 +510,19 @@ class WorkingMemory:
         if entry is None:
             raise KeyError(f"channel {channel!r} has nothing available from step {step}")
         if channel in self._codecs:
-            assert self.store is not None
+            assert self._pages is not None
             self.flush()
-            self.store.pin(channel, step, True)
+            self._pages.pin(channel, step, True)
         else:
             self._pinned[channel][step] = entry
 
     def release(self, channel: str, step: int) -> None:
         """Stop keeping a pinned entry; it stays while its channel still holds it."""
         if channel in self._codecs:
-            assert self.store is not None
+            assert self._pages is not None
             capacity = self.capacities[channel]
             before = self.step - capacity + 1 if capacity is not None else None
-            self.store.pin(channel, step, False, before=before)
+            self._pages.pin(channel, step, False, before=before)
             if not self.serves(channel, self.step - step):
                 self._expire(channel, step)
         elif self._pinned[channel].pop(step, None) is not None and step not in self._held[channel]:

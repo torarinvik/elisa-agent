@@ -1,14 +1,16 @@
 """One address for an entry wherever it lies: paged channels, the resident budget and the access log (§64.10)."""
 import itertools
 import json
+from array import array
 from collections.abc import Callable
 from pathlib import Path
 from random import Random
 
 import pytest
 
+from nca import native
 from nca.effects import effect_scope, expert_scope
-from nca.memory import Codec, MemoryFull, MemoryRecord, Store, WorkingMemory
+from nca.memory import Codec, IndexedStore, MemoryFull, MemoryRecord, Store, StoreConflict, WorkingMemory
 
 JSON = Codec(lambda item: json.dumps(item).encode(), json.loads)
 BOTH = frozenset({"read", "write"})
@@ -21,11 +23,26 @@ def paged(path: Path, capacity: int | None = None, resident: int | None = 0, *,
                          resident_bytes=resident, resident_entries=resident_entries, log=log, spare=spare)
 
 
+def indexed_store(tmp_path: Path) -> IndexedStore:
+    if native.load("indexed_pages") is None:
+        pytest.skip("build indexed_pages to exercise native working memory")
+    store = IndexedStore(tmp_path / "memory")
+    store.create_channels(1, 1, capacity_bytes=10**6)
+    return store
+
+
+@pytest.mark.parametrize("indexed", [False, True])
 @pytest.mark.parametrize("capacity, resident", list(itertools.product((None, 1, 3, 8), (0, 10, 40, None))))
 def test_a_paged_channel_reads_what_an_unpaged_one_does_at_every_budget(
-        tmp_path: Path, capacity: int | None, resident: int | None) -> None:
+        tmp_path: Path, capacity: int | None, resident: int | None, indexed: bool) -> None:
     """read_after_moving_out and moved_out_differs_from_forgotten (64.10), against the channel held in RAM."""
-    memory, random = paged(tmp_path / "m.sqlite", capacity, resident), Random(capacity)
+    if indexed:
+        store = indexed_store(tmp_path)
+        memory = WorkingMemory({"seen": capacity, "plain": capacity}, store=store, codecs={"seen": JSON},
+                               resident_bytes=resident)
+    else:
+        memory = paged(tmp_path / "m.sqlite", capacity, resident)
+    random = Random(capacity or 0)
     pinned: set[int] = set()
 
     def same(read: Callable[[str], object]) -> None:
@@ -78,7 +95,7 @@ def test_failed_range_read_preserves_residency_and_pending_writes(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     memory = paged(tmp_path / "m.sqlite", resident=6)
     store = memory.store
-    assert store is not None
+    assert isinstance(store, Store)
     try:
         memory.write("seen", "x")
         memory.advance()
@@ -105,7 +122,7 @@ def test_failed_range_read_preserves_residency_and_pending_writes(
 def test_range_read_of_sparse_durable_history_returns_existing_entries_in_order(tmp_path: Path) -> None:
     memory = paged(tmp_path / "m.sqlite", resident=12)
     store = memory.store
-    assert store is not None
+    assert isinstance(store, Store)
     try:
         store.write([("seen", 2, b"2", None), ("seen", 999_999, b"3", None)], 1_000_000)
         memory = WorkingMemory({"seen": None}, store=store, codecs={"seen": JSON}, resident_bytes=12)
@@ -121,7 +138,7 @@ def test_range_read_of_sparse_durable_history_returns_existing_entries_in_order(
 
 def test_a_memory_opened_again_goes_on_from_its_step_with_all_it_held(tmp_path: Path) -> None:
     memory = paged(tmp_path / "m.sqlite")
-    assert memory.store is not None
+    assert isinstance(memory.store, Store)
     for step in range(5):
         memory.write("seen", step, key=b"even" if step % 2 == 0 else b"odd")
         memory.advance()
@@ -151,13 +168,13 @@ def test_the_newest_entry_of_a_key_is_found_while_its_channel_serves_it(tmp_path
 
 def test_forgetting_frees_the_store_and_a_full_store_refuses_and_writes_nothing(tmp_path: Path) -> None:
     memory = paged(tmp_path / "m.sqlite", capacity=2, limit=40)
-    assert memory.store is not None
+    assert isinstance(memory.store, Store)
     for step in range(30):
         memory.write("seen", "0123456789")
         memory.advance()
     assert memory.store.usage() == (12, 40)
     unbounded = paged(tmp_path / "n.sqlite", limit=40)
-    assert unbounded.store is not None
+    assert isinstance(unbounded.store, Store)
     for step in range(3):
         unbounded.write("seen", "0123456789")
         unbounded.advance()
@@ -169,7 +186,7 @@ def test_forgetting_frees_the_store_and_a_full_store_refuses_and_writes_nothing(
 
 def test_records_and_channels_share_one_store_and_one_limit(tmp_path: Path) -> None:
     memory = paged(tmp_path / "m.sqlite", limit=300)
-    assert memory.store is not None
+    assert isinstance(memory.store, Store)
     records = memory.store.records(read_effect="read", write_effect="write")
     with effect_scope(BOTH), expert_scope(BOTH):
         reference = records.append(MemoryRecord("observation", b"kept", "host@1", 0.0))
@@ -245,7 +262,7 @@ def test_failed_advance_preserves_scratch_and_all_channel_history(tmp_path: Path
 
 def test_expiring_entries_fund_the_same_atomic_advance(tmp_path: Path) -> None:
     memory = paged(tmp_path / "m.sqlite", capacity=2, limit=4)
-    assert memory.store is not None
+    assert isinstance(memory.store, Store)
     for step in range(5):
         memory.write("seen", "xx")
         memory.advance()
@@ -256,7 +273,7 @@ def test_expiring_entries_fund_the_same_atomic_advance(tmp_path: Path) -> None:
 def test_paged_snapshots_pins_duplicate_writes_and_resident_limit(tmp_path: Path) -> None:
     path = tmp_path / "m.sqlite"
     memory = paged(path, capacity=2, resident=4)
-    assert memory.store is not None
+    assert isinstance(memory.store, Store)
     original = [1]
     memory.write("seen", original, key=b"k")
     original.append(2)
@@ -275,7 +292,7 @@ def test_paged_snapshots_pins_duplicate_writes_and_resident_limit(tmp_path: Path
     assert memory.newest("seen", b"k") == 0
     memory.store.close()
     again = paged(path, capacity=2)
-    assert again.store is not None
+    assert isinstance(again.store, Store)
     assert again.at("seen", 0) == [1] and again.paging.resident_bytes == 0
     again.release("seen", 0)
     with pytest.raises(KeyError):
@@ -286,7 +303,7 @@ def test_paged_snapshots_pins_duplicate_writes_and_resident_limit(tmp_path: Path
 
 def test_key_index_tracks_only_live_plain_entries_and_paged_drafts(tmp_path: Path) -> None:
     memory = paged(tmp_path / "m.sqlite", capacity=2)
-    assert memory.store is not None
+    assert isinstance(memory.store, Store)
     for channel in ("seen", "plain"):
         memory.write(channel, 0, key=b"k")
         memory.pin(channel, 0)
@@ -330,3 +347,44 @@ def test_entry_only_budget_reserves_spare_slots(tmp_path: Path) -> None:
     assert memory.at("seen", 0) == 0
     with pytest.raises(ValueError, match="resident_entries"):
         WorkingMemory({}, resident_entries=-1)
+
+
+def test_native_working_memory_reopens_without_sqlite(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import sqlite3
+
+    def unexpected(*args: object, **kwargs: object) -> None:
+        pytest.fail("indexed working memory opened SQLite")
+
+    monkeypatch.setattr(sqlite3, "connect", unexpected)
+    store = indexed_store(tmp_path)
+
+    def open_memory(client: IndexedStore) -> WorkingMemory:
+        return WorkingMemory({"seen": 2, "local": 1}, store=client, codecs={"seen": JSON}, resident_bytes=0)
+
+    memory = open_memory(store)
+    stale = open_memory(store)
+    stale.write("seen", 9)
+    memory.write("seen", 0, key=b"")
+    memory.pin("seen", 0)
+    with pytest.raises(StoreConflict):
+        stale.flush()
+    assert stale.step == 0 and stale.at("seen", 0) == 9
+    memory.advance()
+    memory.write("local", 1)
+    memory.scratch.note("note", 1, life=2)
+    assert memory.advance_encoded(array("q", [1, -1, 1, 1]), b"12k") == 3
+    assert "note" not in memory.scratch and not memory.recent("local", 1)
+    memory.write("seen", 3)
+    rows = array("q", [-1]) * 9
+    payload = bytearray(3)
+    result = memory.read_encoded_into(array("q", [0, 0, 0, 1, 0, 2, 0, 3]), rows, payload, resident_entries=1)
+    assert result == dict(clock=3, rows=3, bytes=3, hits=1, fetches=3)
+    assert rows.tolist() == [0, 0, 1, 2, 2, 2, 3, 3, 3] and payload == b"023"
+    memory.flush()
+    reopened = open_memory(IndexedStore(tmp_path / "memory"))
+    assert reopened.step == 3 and reopened.at("seen", 3) == 3
+    assert reopened.newest("seen", b"") == 0 and reopened.newest("seen", b"k") == 2
+    reopened.release("seen", 0)
+    assert reopened.newest("seen", b"") is None
+    with pytest.raises(KeyError):
+        reopened.at("seen", 0)

@@ -150,12 +150,12 @@ def point_reads(resident_bytes: int, resident_entries: int, fetches: int, *,
         journal = PageJournal(path)
     memory = None
     if working:
-        store = Store(path, capacity_bytes=1_000_000)
-        memory = WorkingMemory(dict.fromkeys(CHANNELS, 768), store=store, resident_bytes=resident_bytes,
+        memory = WorkingMemory(dict.fromkeys(CHANNELS, 768),
+                               store=client if indexed else Store(path, capacity_bytes=1_000_000), resident_bytes=resident_bytes,
                                codecs=dict.fromkeys(CHANNELS, Codec(encode, bytes)))
 
     def run() -> int:
-        if indexed:
+        if indexed and memory is None:
             result = client.read_working_into(receipt, CHANNELS, states, points, rows, payload,
                                               resident_bytes=resident_bytes, resident_entries=resident_entries)
         elif memory is None:
@@ -197,10 +197,25 @@ def encode(value: object) -> bytes:
     return value
 
 
-def working_steps() -> Callable[[], int]:
+def indexed_working_points() -> Callable[[], int]:
+    return point_reads(16_384, 768, 2_837, indexed=True, working=True)
+
+
+def indexed_working_steps() -> Callable[[], int]:
+    return working_steps(indexed=True)
+
+
+def working_steps(*, indexed: bool = False) -> Callable[[], int]:
     """Advance live working memory with three encoded channels per step."""
     directory = TemporaryDirectory()
-    store = Store(Path(directory.name) / "memory.sqlite", capacity_bytes=CAPACITY)
+    from nca.memory import IndexedStore
+
+    store: IndexedStore | Store
+    if indexed:
+        store = IndexedStore(Path(directory.name) / "steps")
+        store.create_channels(1, 1, capacity_bytes=CAPACITY)
+    else:
+        store = Store(Path(directory.name) / "memory.sqlite", capacity_bytes=CAPACITY)
     memory = WorkingMemory(dict.fromkeys(CHANNELS, WINDOW), store=store, resident_bytes=0,
                            codecs=dict.fromkeys(CHANNELS, Codec(encode, bytes)))
     sizes = array("q", [128, 2]) * (BATCH * len(CHANNELS))
@@ -213,7 +228,12 @@ def working_steps() -> Callable[[], int]:
         return BATCH
 
     run()
-    assert store.usage() == ((WINDOW - 1) * len(CHANNELS) * 130, CAPACITY)
+    if isinstance(store, IndexedStore):
+        snapshot = store.read_channel(CHANNELS[0], payload=False)
+        usage = (snapshot["used"], snapshot["capacity"])
+    else:
+        usage = store.usage()
+    assert usage == ((WINDOW - 1) * len(CHANNELS) * 130, CAPACITY)
     for index, name in enumerate(CHANNELS):
         assert memory.at(name, BATCH - 1) == bytes([(BATCH - 1 + index) % 256]) * 128
     return run

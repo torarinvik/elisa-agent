@@ -220,6 +220,8 @@ WORKLOADS: tuple[tuple[str, str, str, tuple[str, ...], tuple[str, ...]], ...] = 
     ("named channel points", "page_journal:channel_points", "indexed_pages", ("--entry", "read_working_into"), ()),
     ("indexed pages, writes", "page_journal:indexed_encoded", "indexed_pages", ("--entry", "update_encoded"), ()),
     ("indexed pages, reads", "page_journal:indexed_points", "indexed_pages", ("--entry", "read_encoded_into"), ()),
+    ("indexed working memory, steps", "page_journal:indexed_working_steps", "indexed_pages", ("--entry", "advance_encoded"), ()),
+    ("indexed working memory, reads", "page_journal:indexed_working_points", "indexed_pages", ("--entry", "read_working_into"), ()),
     ("working memory, steps", "page_journal:working_steps", "page_journal", ("--entry", "advance_encoded"), ()),
     ("working memory, reads", "page_journal:working_points", "page_journal", ("--entry", "read_working_into"), ()),
     ("residency", "residency:encoded", "residency", (), ()),
