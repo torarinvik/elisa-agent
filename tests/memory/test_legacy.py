@@ -10,7 +10,7 @@ import pytest
 
 from nca import native
 from nca.effects import effect_scope, expert_scope
-from nca.memory import IndexedStore, MemoryRecord, Store, StoreConflict
+from nca.memory import ChannelWrite, IndexedStore, MemoryRecord, Store, StoreConflict
 from nca.memory.indexed import PageChange, PageReceipt
 from nca.memory.legacy import import_sqlite
 
@@ -191,3 +191,30 @@ def test_channel_payload_integrity_boundary(source: Path, tmp_path: Path) -> Non
     ]
     with pytest.raises(ValueError, match="damaged"):
         store.read_channel("a", 4, 4)
+
+
+def test_extend_imported_channels(source: Path, tmp_path: Path) -> None:
+    output = tmp_path / "native"
+    receipt = import_sqlite(source, output, workspace=tmp_path / "private")
+    store = IndexedStore(output)
+    with pytest.raises(StoreConflict):
+        store.write_channel(receipt, 91, 7, "b", [dict(address=9, bytes=b"x", key=b"")])
+    original = Store(source, capacity_bytes=10000)
+    try:
+        for step, name in enumerate(("a", "μ", "a", "μ"), 7):
+            rows: list[ChannelWrite] = [
+                dict(address=i, bytes=bytes([step]) * (i % 9), keyed=True, key=b"k" if i % 2 else b"")
+                for i in range(25 * step, 25 * step + 25)
+            ]
+            original.write([(name, row["address"], row["bytes"], row["key"]) for row in rows], step)
+            receipt = store.write_channel(receipt, 100 + step, step, name, rows)
+            result = IndexedStore(output).read_channel(name)
+            assert result["receipt"] == receipt and receipt["clock"] == original.clock()
+            assert (result["used"], result["capacity"]) == original.usage()
+            assert result["rows"] == [
+                dict(address=i, bytes=data, pinned=original.pinned(name, i))
+                for i, data in original.read(name, 0, 1000)
+            ]
+            assert store.read_channel(name, key=b"k")["rows"][0]["address"] == original.newest(name, b"k")
+    finally:
+        original.close()

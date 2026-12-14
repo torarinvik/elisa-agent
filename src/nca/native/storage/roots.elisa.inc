@@ -14,6 +14,7 @@ error RootError:
     Storage
     Uncertain
     Exhausted
+    Capacity
 
 struct StoreRoot:
     store: u64

@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import NotRequired, TypedDict
 
 from nca import native
+from nca.memory.records import MemoryFull
 
 
 class PageChange(TypedDict):
@@ -33,6 +34,15 @@ class PageReceipt(TypedDict):
     transaction: int
     clock: int
     entries: int
+
+
+class ChannelWrite(TypedDict):
+    """One new address. Set keyed even for an explicitly empty lookup key."""
+
+    address: int
+    bytes: bytes
+    keyed: NotRequired[bool]
+    key: bytes
 
 
 class ChannelRow(TypedDict):
@@ -93,6 +103,29 @@ class IndexedStore:
         """Read the most recent committed directory without loading page bodies."""
         try:
             result: PageReceipt = self._kernel.inspect(self._path, self._budget)
+        except self._kernel.RootError as error:
+            self._raise(error.code)
+            raise
+        return result
+
+    def create_channels(self, identity: int, transaction: int, *, capacity_bytes: int) -> PageReceipt:
+        """Create an empty named store exclusively, with one shared logical byte limit."""
+        if type(capacity_bytes) is not int or not 0 <= capacity_bytes < 1 << 63:
+            raise ValueError("capacity_bytes must be a nonnegative signed 64-bit size")
+        try:
+            result: PageReceipt = self._kernel.create_channels(
+                self._path, identity, transaction, capacity_bytes, self._budget)
+        except self._kernel.RootError as error:
+            self._raise(error.code)
+            raise
+        return result
+
+    def write_channel(self, previous: PageReceipt, transaction: int, clock: int, name: str,
+                      writes: Sequence[ChannelWrite]) -> PageReceipt:
+        """Insert a sorted batch of new addresses and advance the shared clock atomically."""
+        try:
+            result: PageReceipt = self._kernel.write_channel(
+                self._path, previous, transaction, clock, name.encode(), writes, self._budget)
         except self._kernel.RootError as error:
             self._raise(error.code)
             raise
@@ -212,3 +245,5 @@ class IndexedStore:
             raise UncertainCommit("publication outcome uncertain, inspect the store before retrying")
         if code == 6:
             raise BufferError("native storage budget, output buffer or address space exhausted")
+        if code == 7:
+            raise MemoryFull("the store's logical-byte capacity is exhausted")

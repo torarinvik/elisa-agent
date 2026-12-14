@@ -3047,8 +3047,19 @@ the directory within the directory budget and scans retention metadata
 in range with a reusable buffer bounded separately by that same limit.
 Key searches retain one match. Only requested payloads are read and
 checksummed, up to the aggregate payload budget. Metadata-only reads
-do not verify payload contents. High-level writes and record operations
-still require the original store.
+do not verify payload contents.
+
+`IndexedStore.create_channels` provisions the same layout directly with a
+zero source fingerprint. `write_channel` accepts a snapshot receipt and a
+strictly increasing batch of new addresses in one named channel. Newly
+claimed channels receive the next available number. Elisa validates the
+global charge against extent lengths and admits payloads and key bytes
+against shared capacity. A single generation publishes the updated clock,
+catalog, cursor, keys and data. A stale writer must read a fresh receipt.
+Native creation uses the same private sibling and exclusive publication
+protocol as compaction. Raw indexed updates bypass these invariants and
+must not be mixed with named operations. Multi-channel frames, retention
+changes and high-level record operations still use the original store.
 
 The page journal requires the system SQLite library at build time. A host
 provisions a version 4 store, then submits one or more frames through

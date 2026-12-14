@@ -1,5 +1,5 @@
 include "./storage/directory.elisa.inc"
-include "./storage/channels.elisa.inc"
+include "./storage/channel_writes.elisa.inc"
 
 @python_release_gil
 def create(path: cstr, identity: u64, transaction: u64, clock: u64, changes: darray[PageChange], budget: usize) -> PageReceipt error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
@@ -46,7 +46,17 @@ def compact_to(path: cstr, destination: cstr, expected: PageReceipt, budget: usi
 def read_channel(path: cstr, query: ChannelQuery, budget: usize, payload_bytes: usize) -> ChannelRead error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
     try IndexedPages::read_channel(path, query, budget, payload_bytes)
 
+@python_release_gil
+def create_channels(path: cstr, identity: u64, transaction: u64, capacity: u64, budget: usize) -> PageReceipt error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+    try IndexedPages::create_channels(path, identity, transaction, capacity, budget)
+
+@python_release_gil
+def write_channel(path: cstr, expected: PageReceipt, transaction: u64, clock: u64, name: view[u8], writes: darray[ChannelWrite], budget: usize) -> PageReceipt error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+    try IndexedPages::write_channel(path, expected, transaction, clock, name, &writes, budget)
+
 export pymodule indexed_pages:
+    fn create_channels
+    fn write_channel
     fn read_channel
     fn compact_to
     fn read_encoded_into

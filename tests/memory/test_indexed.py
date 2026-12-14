@@ -4,12 +4,14 @@ import struct
 import subprocess
 import sys
 from array import array
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Barrier
 
 import pytest
 
 from nca import native
-from nca.memory import IndexedStore, PageChange, PageLookup, StoreConflict
+from nca.memory import IndexedStore, MemoryFull, PageChange, PageLookup, StoreConflict
 from storage_format import descriptor
 
 
@@ -332,6 +334,7 @@ import resource
 import signal
 import sys
 from pathlib import Path
+from threading import Barrier
 from nca.memory import IndexedStore
 
 directory = Path(sys.argv[1])
@@ -348,3 +351,72 @@ else:
 """, str(tmp_path)], check=True)
     assert list(tmp_path.iterdir()) == [tmp_path / "store"]
     assert store.inspect() == current
+
+
+def test_named_channel_admission(tmp_path: Path, store: IndexedStore) -> None:
+    path = tmp_path / "named"
+    named = IndexedStore(path)
+    first = named.create_channels(7, 1, capacity_bytes=6)
+    assert path.stat().st_mode & 0o077 == 0
+    with pytest.raises(OSError):
+        named.create_channels(8, 1, capacity_bytes=100)
+    assert list(tmp_path.iterdir()) == [path]
+    second = named.write_channel(first, 2, 10, "a", [
+        dict(address=0, bytes=b"data", key=b"x", keyed=True),
+        dict(address=3, bytes=b"", key=b""),
+    ])
+    before = path.read_bytes()
+    with pytest.raises(MemoryFull):
+        named.write_channel(second, 3, 11, "b", [
+            dict(address=1, bytes=b"x", key=b""), dict(address=2, bytes=b"", key=b"k", keyed=True)
+        ])
+    for receipt, clock, address in ((first, 11, 1), (second, 9, 1), (second, 11, 3)):
+        with pytest.raises(StoreConflict):
+            named.write_channel(receipt, 3, clock, "a", [dict(address=address, bytes=b"", key=b"")])
+    with pytest.raises(StoreConflict):
+        named.write_channel(second, 3, 11, "a", [dict(address=i, bytes=b"", key=b"") for i in (2, 1)])
+    with pytest.raises(BufferError):
+        IndexedStore(path, directory_bytes=256).write_channel(
+            second, 3, 11, "b", [dict(address=1, bytes=b"x", key=b"")])
+    assert path.read_bytes() == before
+    third = named.write_channel(second, 3, 11, "b", [dict(address=1, bytes=b"x", key=b"")])
+    assert named.read_channel("a")["used"] == 6
+    assert named.read_channel("b")["receipt"] == third
+    assert named.read_channel("b", key=b"")["rows"] == []
+
+
+def test_named_writers_share_capacity(store: IndexedStore, tmp_path: Path) -> None:
+    path = tmp_path / "race"
+    first = IndexedStore(path).create_channels(1, 1, capacity_bytes=1)
+    barrier = Barrier(2)
+
+    def write(transaction: int) -> int:
+        client = IndexedStore(path)
+        barrier.wait(timeout=5)
+        try:
+            client.write_channel(first, transaction, 1, str(transaction),
+                                 [dict(address=1, bytes=b"x", key=b"")])
+        except StoreConflict:
+            return 0
+        return transaction
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        winners = [value for value in pool.map(write, (2, 3)) if value]
+    assert len(winners) == 1
+    current = IndexedStore(path)
+    assert current.inspect()["transaction"] == winners[0]
+    assert current.read_channel(str(winners[0]))["used"] == 1
+    assert current.read_channel(str(5 - winners[0]))["rows"] == []
+
+
+def test_named_write_rejects_underreported_usage(tmp_path: Path, store: IndexedStore) -> None:
+    named = IndexedStore(tmp_path / "named")
+    first = named.create_channels(7, 1, capacity_bytes=1)
+    second = named.write_channel(first, 2, 0, "a", [dict(address=1, bytes=b"x", key=b"")])
+    header = bytearray(72)
+    named.read_into([dict(channel=0, address=0)], array("q", [0]), header)
+    struct.pack_into("<Q", header, 16, 0)
+    damaged = named.update(second, 3, [dict(channel=0, address=0, bytes=bytes(header))])
+    with pytest.raises(ValueError, match="damaged"):
+        named.write_channel(damaged, 4, 1, "b", [dict(address=2, bytes=b"y", key=b"")])
+    assert named.inspect() == damaged

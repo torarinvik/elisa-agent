@@ -23,6 +23,14 @@ struct ChannelCatalog:
     capacity: u64
     used: u64
     channels: usize
+    fingerprint: u64[4]
+
+struct NamedChannel:
+    number: u64
+    kind: u8
+    position: u64
+    used: u64
+    entries: u64
 
 extend IndexedPages:
     public:
@@ -36,17 +44,17 @@ extend IndexedPages:
                 scan.directory
             catalog: ChannelCatalog = try channel_catalog(stream, &directory)
             rows: darray[ChannelRow] = |stream|
-                number: u64 = try page_channel(stream, &directory, catalog.channels, query.name, budget)
-                if number == 0 or query.first > query.last:
+                channel: NamedChannel = try named_channel(stream, &directory, catalog.channels, query.name, budget)
+                if channel.kind != 1 or query.first > query.last:
                     []
                 else:
-                    try channel_rows(stream, &directory, number, query, budget, payload_bytes)
+                    try channel_rows(stream, &directory, channel.number, query, budget, payload_bytes)
             ChannelRead{receipt: PageReceipts::of(&directory), capacity: catalog.capacity, used: catalog.used, rows: rows}
 
     private:
         def channel_catalog(stream: mutable void&, directory: PageDirectory&) -> ChannelCatalog error[RootError] can[Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
             raise RootError.Unsupported if directory.entries.count == 0
-            capacity, used, channels = |stream|
+            capacity, used, channels, fingerprint = |stream|
                 header: mutable u8[72] = []
                 _ = |stream, header|
                     item: PageExtent = directory.entries[0]
@@ -54,26 +62,35 @@ extend IndexedPages:
                     try fill(stream, item, header[0:72])
                 raise RootError.Unsupported if StoreRoots::read_word(header[0:72], 0) != 0x3130504d4941434e
                 raise RootError.Corrupt if StoreRoots::read_word(header[0:72], 24) != directory.clock
-                (StoreRoots::read_word(header[0:72], 8), StoreRoots::read_word(header[0:72], 16), StoreRoots::read_word(header[0:72], 32).usize())
+                (StoreRoots::read_word(header[0:72], 8), StoreRoots::read_word(header[0:72], 16), StoreRoots::read_word(header[0:72], 32).usize(), [StoreRoots::read_word(header[0:72], 40), StoreRoots::read_word(header[0:72], 48), StoreRoots::read_word(header[0:72], 56), StoreRoots::read_word(header[0:72], 64)])
             raise RootError.Corrupt if used > capacity or channels >= directory.entries.count or upper_bound(&directory.entries, 0, 0xffffffffffffffff) != channels + 1
-            ChannelCatalog{capacity: capacity, used: used, channels: channels}
+            # Charge payloads, keys and references. Each even channel carries
+            # one uncharged flag byte per address, including empty keys.
+            remaining: u64 =
+                for item in directory.entries[channels + 1:directory.entries.count] |remaining: mutable u64 = used| -> remaining:
+                    raise RootError.Corrupt if item.channel > 2 * channels.u64()
+                    flags: u64 = 1 if item.channel % 2 == 0 else 0
+                    raise RootError.Corrupt if item.length < flags or item.length - flags > remaining
+                    remaining <- remaining - (item.length - flags)
+            ChannelCatalog{capacity: capacity, used: used, channels: channels, fingerprint: fingerprint} if remaining == 0 else raise RootError.Corrupt
 
         def same_bytes(left: view[u8], right: view[u8]) -> bool can[Abort.Panic]:
             left.len == right.len and (equal and left[place] == byte for place, byte in right.enumerate() with equal: bool = true)
 
-        def page_channel(stream: mutable void&, directory: PageDirectory&, channels: usize, name: view[u8], budget: usize) -> u64 error[RootError] can[Blocking.IO, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+        def named_channel(stream: mutable void&, directory: PageDirectory&, channels: usize, name: view[u8], budget: usize) -> NamedChannel error[RootError] can[Blocking.IO, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             requires channels < directory.entries.count
-            for index, item in directory.entries[1:channels + 1].enumerate() |stream, found: mutable u64 = 0| -> found:
+            for index, item in directory.entries[1:channels + 1].enumerate() |stream, found: mutable NamedChannel = NamedChannel{number: 0, kind: 0, position: 0, used: 0, entries: 0}| -> found:
                 raise RootError.Corrupt if item.address != index.u64() + 1 or item.length < 25
                 if item.length - 25 == name.len.u64():
                     raise RootError.Exhausted if item.length > budget.u64()
                     bytes: mutable darray[u8] = [0 for _ in 0..<item.length.usize()]
                     try fill(stream, item, bytes[0:bytes.count])
                     raise RootError.Corrupt if bytes[0] > 2
-                    if bytes[0] == 1 and same_bytes(bytes[25:bytes.count], name):
-                        raise RootError.Corrupt if found != 0
-                        try validate_channel(directory, item.address, bytes[0:bytes.count])
-                        found <- item.address
+                    if same_bytes(bytes[25:bytes.count], name):
+                        raise RootError.Corrupt if found.number != 0
+                        if bytes[0] != 2:
+                            try validate_channel(directory, item.address, bytes[0:bytes.count])
+                        found <- NamedChannel{number: item.address, kind: bytes[0], position: StoreRoots::read_word(bytes[0:bytes.count], 1), used: StoreRoots::read_word(bytes[0:bytes.count], 9), entries: StoreRoots::read_word(bytes[0:bytes.count], 17)}
 
         def validate_channel(directory: PageDirectory&, number: u64, catalog: view[u8]) -> void error[RootError] can[Abort.Panic]:
             requires catalog.len >= 25 and number > 0 and number <= 0x7fffffffffffffff
