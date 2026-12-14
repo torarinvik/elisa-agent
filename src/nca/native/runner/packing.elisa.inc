@@ -43,13 +43,13 @@ module Unpacking:
             value: T
             next: usize
 
-        # Where the fields of a record start, after its magic and format version one.
-        def header_from(bytes: view[u8], magic: u32) -> usize error[RunnerError] can[Abort.Panic]:
+        # Where the fields of a record start, after its magic and expected format version.
+        def header_from(bytes: view[u8], magic: u32, version: u32 = 1) -> usize error[RunnerError] can[Abort.Panic]:
             format: Read[u32] =
                 found: Read[u32] = try word_from(bytes, 0)
                 raise RunnerError.Malformed if found.value != magic
                 try word_from(bytes, found.next)
-            raise RunnerError.Malformed if format.value != 1
+            raise RunnerError.Malformed if format.value != version
             format.next
 
         # A record ends where its last field ends.
@@ -104,8 +104,8 @@ module Unpacking:
 # `Packing::header(magic).integer(done).integers(counts)`.
 module Packing:
     public:
-        def header(magic: u32) -> darray[u8] can[Abort.Panic, Memory.Allocate]:
-            word([], magic).word(1)
+        def header(magic: u32, version: u32 = 1) -> darray[u8] can[Abort.Panic, Memory.Allocate]:
+            word([], magic).word(version)
 
         def count(record: mutable darray[u8], value: usize) -> darray[u8] can[Abort.Panic, Memory.Allocate]:
             requires value < 4294967296

@@ -1,5 +1,6 @@
 """Exercise the standalone runner across process boundaries with versioned records."""
 
+import hashlib
 import os
 import struct
 import subprocess
@@ -27,8 +28,8 @@ def numbers(*values: float) -> bytes:
     return struct.pack(f"<I{len(values)}d", len(values), *values)
 
 
-def header(tag: bytes) -> bytes:
-    return tag + struct.pack("<I", 1)
+def header(tag: bytes, version: int = 1) -> bytes:
+    return tag + struct.pack("<I", version)
 
 
 def snapshot(path: Path, generation: int) -> dict[tuple[int, int], bytes]:
@@ -143,6 +144,22 @@ def test_restart_and_failed_batch(tmp_path: Path) -> None:
                 host.update(creation, 12, [])
             checkpoint = host.inspect()
             assert checkpoint["generation"] == checkpoint["clock"] == 1
+            saved = snapshot(hosted, 1)[4, 1]
+            # Version one had no identity between the clock and learned arrays.
+            legacy = header(b"NCAS") + saved[8:16] + saved[52:]
+            for label, channel, address, data, status in (
+                ("legacy", 4, 1, legacy, 3),
+                ("policy", 1, 0, configuration[:-8] + struct.pack("<d", 0.5), 7),
+                ("version", 1, 0, configuration.replace(text(b"1.0"), text(b"2.0")), 7),
+            ):
+                changed = tmp_path / label
+                changed.write_bytes(hosted.read_bytes())
+                IndexedStore(changed).update(checkpoint, 12, [
+                    dict(channel=channel, address=address, bytes=data),
+                ])
+                unchanged = changed.read_bytes()
+                assert subprocess.run([runner, changed, "1"], timeout=5).returncode == status
+                assert changed.read_bytes() == unchanged
             relocated = tmp_path / "relocated"
             assert host.compact_to(relocated, checkpoint) == checkpoint
             subprocess.run([runner, relocated, "1"], check=True, timeout=5)
@@ -156,7 +173,7 @@ def test_restart_and_failed_batch(tmp_path: Path) -> None:
             points.append(dict(channel=4, address=3))
             receipt = host.read_into(points, ends, packed)
             assert receipt["clock"] == 3 and receipt["generation"] == 4
-            assert packed[ends[2]:ends[2] + 16] == header(b"NCAS") + struct.pack("<q", 3)
+            assert packed[ends[2]:ends[2] + 16] == header(b"NCAS", 2) + struct.pack("<q", 3)
         continuous = tmp_path / "continuous"
         continuous.write_bytes(indexed.read_bytes())
         subprocess.run([runner, continuous, "2"], check=True, timeout=5)
@@ -179,7 +196,8 @@ def test_restart_and_failed_batch(tmp_path: Path) -> None:
             assert store.read("results", done - 1, done - 1) == [(done - 1, result)]
             state = store.read("learned", 0, done)
             assert len(state) == 1 and state[0][0] == done
-            assert state[0][1].startswith(header(b"NCAS") + struct.pack("<q", done)
+            assert state[0][1].startswith(header(b"NCAS", 2) + struct.pack("<q", done)
+                                           + text(hashlib.sha256(configuration).digest())
                                            + integers(done) + numbers(float(done - 1)))
             if with_host:
                 assert packed[ends[done - 2] if done > 1 else 0:ends[done - 1]] == result

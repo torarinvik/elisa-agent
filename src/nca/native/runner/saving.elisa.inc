@@ -34,13 +34,14 @@ module Saving:
     public:
         # `NCAS` and `NCAO` read as little-endian numbers.
         const StateMagic: u32 = 0x5341434E
+        const StateVersion: u32 = 2
         const ResultsMagic: u32 = 0x4F41434E
         # The largest address a page may have.
         const LastAddress: i64 = 9223372036854775807
 
-        def state_record(done: i64, learned: Learned&) -> darray[u8] can[Abort.Panic, Memory.Allocate]:
-            requires done >= 0
-            (Packing::header(StateMagic).integer(done).integers(learned.confirmed[0:learned.confirmed.count]).numbers(learned.paid[0:learned.paid.count])
+        def state_record(done: i64, learned: Learned&, identity: view[u8]) -> darray[u8] can[Abort.Panic, Memory.Allocate]:
+            requires done >= 0 and identity.len == 32
+            (Packing::header(StateMagic, StateVersion).integer(done).text(identity).integers(learned.confirmed[0:learned.confirmed.count]).numbers(learned.paid[0:learned.paid.count])
                 .numbers(learned.allowances[0:learned.allowances.count]).numbers(learned.given_up[0:learned.given_up.count]).numbers(learned.trust[0:learned.trust.count])
                 .integers(learned.taken[0:learned.taken.count]).integers(learned.last[0:learned.last.count]).integers(learned.tally[0:learned.tally.count]).numbers(learned.usual[0:learned.usual.count]))
 
@@ -49,10 +50,16 @@ module Saving:
         def results_record(outcome: Outcome, choices: view[i64], lengths: view[i64], output: view[u8]) -> darray[u8] can[Abort.Panic, Memory.Allocate]:
             Packing::header(ResultsMagic).integer(outcome.spent).integer(outcome.attempts).integer(outcome.accepted).integers(choices).integers(lengths).text(output)
 
-        def resumed(bytes: view[u8]) -> Resumed error[RunnerError] can[Abort.Panic, Memory.Allocate]:
-            done: Unpacking::Read[i64] = try Unpacking::integer_from(bytes, try Unpacking::header_from(bytes, StateMagic))
-            raise RunnerError.Malformed if done.value < 0
-            confirmed: Unpacking::Read[darray[i64]] = try Unpacking::integers_from(bytes, done.next)
+        def resumed(bytes: view[u8], identity: view[u8]) -> Resumed error[RunnerError] can[Abort.Panic, Memory.Allocate]:
+            requires identity.len == 32
+            done, start =
+                progress: Unpacking::Read[i64] = try Unpacking::integer_from(bytes, try Unpacking::header_from(bytes, StateMagic, StateVersion))
+                raise RunnerError.Malformed if progress.value < 0
+                saved: Unpacking::Read[view[u8]] = try Unpacking::text_from(bytes, progress.next)
+                raise RunnerError.Malformed if saved.value.len != identity.len
+                raise RunnerError.State if any index in 0..<identity.len where saved.value[index] != identity[index]
+                (progress.value, saved.next)
+            confirmed: Unpacking::Read[darray[i64]] = try Unpacking::integers_from(bytes, start)
             paid: Unpacking::Read[darray[f64]] = try Unpacking::numbers_from(bytes, confirmed.next)
             allowances: Unpacking::Read[darray[f64]] = try Unpacking::numbers_from(bytes, paid.next)
             given_up: Unpacking::Read[darray[f64]] = try Unpacking::numbers_from(bytes, allowances.next)
@@ -62,4 +69,4 @@ module Saving:
             tally: Unpacking::Read[darray[i64]] = try Unpacking::integers_from(bytes, last.next)
             usual: Unpacking::Read[darray[f64]] = try Unpacking::numbers_from(bytes, tally.next)
             try Unpacking::ended(bytes, usual.next)
-            Resumed{done: done.value, learned: Learned{confirmed: confirmed.value, paid: paid.value, allowances: allowances.value, given_up: given_up.value, trust: trust.value, taken: taken.value, last: last.value, tally: tally.value, usual: usual.value}}
+            Resumed{done: done, learned: Learned{confirmed: confirmed.value, paid: paid.value, allowances: allowances.value, given_up: given_up.value, trust: trust.value, taken: taken.value, last: last.value, tally: tally.value, usual: usual.value}}

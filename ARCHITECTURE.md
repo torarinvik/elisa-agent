@@ -632,6 +632,17 @@ discovers experts by identity and version and accepts unary ABI v1 steps with
 positive integral costs, no slots and an explicitly empty effect list.
 The describer is supplied separately by path.
 
+The learned record (`NCAS` version 2) stores the completed batch count,
+then a length-prefixed 32-byte SHA-256 digest of the exact configuration
+page, then the learned arrays. The runner hashes the configuration once
+per run and checks the digest before loading experts on resume. Even a
+path or policy change requires a new run. A mismatch returns status 7.
+Version 1 has no binding and returns status 3 without modifying the
+source. Preserve the original executable and store to resume a legacy
+run. Configuration, batch and result formats are unchanged. The digest
+does not authenticate the host or detect replacement of a library at
+the same path with the same declared identity and version.
+
 Each batch gets a fresh budget and previous-answer buffer. Expert evidence
 and exploration state persist. One transaction writes the result at the
 batch address, replaces the learned checkpoint and advances the clock.
