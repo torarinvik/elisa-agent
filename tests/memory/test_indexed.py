@@ -47,6 +47,49 @@ def test_atomic_changes_and_exact_reads(store: IndexedStore) -> None:
     assert data == b"xxxxnew"
 
 
+def test_retry_after_reopen_with_unpublished_tail(store: IndexedStore, tmp_path: Path) -> None:
+    path = tmp_path / "store"
+    initial = store.create(42, 1, [dict(channel=1, address=0, bytes=b"old")])
+    changes: list[PageChange] = [dict(channel=1, address=1, bytes=b"new", expire_before=True)]
+    rows = array("Q", [1, 1, 3, 1])
+    committed = store.update(initial, 2, changes, clock=7)
+    with path.open("ab") as stream:
+        stream.write(b"unpublished")
+    before = path.read_bytes()
+    reopened = IndexedStore(path)
+    assert reopened.update_encoded(initial, 2, rows, b"new", clock=7) == committed
+    assert reopened.update(initial, 2, changes, clock=7) == committed
+    with pytest.raises(StoreConflict):
+        reopened.update_encoded(initial, 2, rows, b"bad", clock=7)
+    with pytest.raises(StoreConflict):
+        reopened.update(initial, 2, changes, clock=8)
+    foreign = initial.copy()
+    foreign["store"] = 41
+    with pytest.raises(StoreConflict):
+        reopened.update(foreign, 2, changes, clock=7)
+    assert path.read_bytes() == before
+    latest = reopened.update(committed, 3, [], clock=8)
+    after = path.read_bytes()
+    assert IndexedStore(path).update_encoded(committed, 3, array("Q"), b"", clock=8) == latest
+    with pytest.raises(StoreConflict):
+        reopened.update(initial, 2, changes, clock=7)
+    assert path.read_bytes() == after
+
+
+def test_retry_checks_predecessor_manifest(store: IndexedStore, tmp_path: Path) -> None:
+    path = tmp_path / "store"
+    initial = store.create(42, 1, [])
+    committed = store.update(initial, 2, [], clock=1)
+    with path.open("r+b") as stream:
+        stream.seek(8192)
+        stream.write(b"!")
+    before = path.read_bytes()
+    assert store.inspect() == committed
+    with pytest.raises(ValueError, match="damaged"):
+        store.update(initial, 2, [], clock=1)
+    assert path.read_bytes() == before
+
+
 def test_read_failure_preserves_output(store: IndexedStore, tmp_path: Path) -> None:
     store.create(1, 2, [dict(channel=1, address=i, bytes=b"abc") for i in range(2)])
     points: list[PageLookup] = [dict(channel=1, address=i) for i in range(2)]

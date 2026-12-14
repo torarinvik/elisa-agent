@@ -1,6 +1,15 @@
 include "std:posix_file.elisa"
 include "./roots.elisa.inc"
 
+struct CheckpointVersion:
+    store: u64
+    generation: u64
+    expected: StoreRoot? = null
+
+struct CheckpointBase:
+    root: StoreRoot
+    retry_start: u64? = null
+
 # Inspect a store under a shared lock through a single file handle. No writes, truncation,
 # or allocation proportional to file length.
 module StoreRecovery:
@@ -26,22 +35,25 @@ module StoreRecovery:
             raise RootError.Corrupt if (try manifest_checksum(stream, root)) != root.checksum
             root
 
-        # Only for a writer holding an already verified snapshot. The
-        # publisher still checks the complete manifest under exclusive lock.
-        def matched(stream: mutable void&, expected: StoreRoot, transaction: u64, payload: u64) -> u64? error[RootError] can[Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
+        # A caller retaining the verified snapshot can skip a redundant
+        # manifest scan. Generation-only writers must verify it from disk.
+        def matched(stream: mutable void&, version: CheckpointVersion, transaction: u64, payload: u64) -> CheckpointBase error[RootError] can[Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
             prior, start = |stream|
                 current: StoreRoot = try descriptor(stream)
-                raise RootError.Conflict if current.store != expected.store
-                if current.generation == expected.generation:
-                    raise RootError.Conflict if not identical(current, expected)
-                    return null
+                raise RootError.Conflict if current.store != version.store
+                if current.generation == version.generation:
+                    if version.expected is expected:
+                        raise RootError.Conflict if not identical(current, expected)
+                    else:
+                        raise RootError.Corrupt if (try manifest_checksum(stream, current)) != current.checksum
+                    return CheckpointBase{root: current}
                 # A lost acknowledgement can leave the exact successor installed.
                 # Recover its original append position even with a later orphan tail.
-                raise RootError.Conflict if current.generation == 0 or current.generation - 1 != expected.generation or current.transaction != transaction
+                raise RootError.Conflict if current.generation == 0 or current.generation - 1 != version.generation or current.transaction != transaction
                 raise RootError.Conflict if current.offset < payload
                 prior: StoreRoot = |stream|
                     slot: mutable u8[64] = []
-                    even: bool = expected.generation % 2 == 0
+                    even: bool = version.generation % 2 == 0
                     raise RootError.Storage if fseek(stream, 0 if even else StoreRoots::SlotBytes.isize(), FILEIO_SEEK_SET) != 0
                     raise RootError.Storage if fread((&slot[0]).cast[mutable void&], 1, 64, stream) != 64
                     if even:
@@ -49,9 +61,11 @@ module StoreRecovery:
                     else:
                         try StoreRoots::selected(slot[0:0], slot[0:64], current.offset)
                 (prior, current.offset - payload)
-            raise RootError.Conflict if not identical(prior, expected) or prior.offset + prior.length > start
+            raise RootError.Conflict if prior.store != version.store or prior.generation != version.generation or prior.offset + prior.length > start
+            if version.expected is expected:
+                raise RootError.Conflict if not identical(prior, expected)
             if (try manifest_checksum(stream, prior)) == prior.checksum:
-                start
+                CheckpointBase{root: prior, retry_start: start}
             else:
                 raise RootError.Corrupt
 

@@ -313,7 +313,13 @@ class IndexedStore:
 
     def update(self, previous: PageReceipt, transaction: int, changes: Sequence[PageChange], *,
                clock: int | None = None) -> PageReceipt:
-        """Atomically apply sorted changes if the supplied store and generation are current."""
+        """Atomically apply sorted changes to the supplied store generation.
+
+        After an uncertain outcome, repeat the exact call with the original
+        receipt. While that transaction is still current, a matching retry
+        returns its receipt without appending a new generation. A conflict
+        after later writes cannot establish whether the first call succeeded.
+        """
         try:
             result: PageReceipt = self._kernel.update(
                 self._path, previous["store"], previous["generation"], transaction,
@@ -331,6 +337,7 @@ class IndexedStore:
         expire-before flag. Only the first row per channel may request expiry.
         Equal successive ends encode empty pages. The last end must consume
         the whole payload. Keep both buffers stable until the call returns.
+        Exact retries follow the same rules as ``update``.
         """
         try:
             result: PageReceipt = self._kernel.update_encoded(

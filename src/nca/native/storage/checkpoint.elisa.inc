@@ -13,11 +13,6 @@ struct CheckpointLayout:
     location: u64
     capacity: usize
 
-struct CheckpointVersion:
-    store: u64
-    generation: u64
-    expected: StoreRoot? = null
-
 module IndexedPages:
     private:
         def commit(path: cstr, version: CheckpointVersion, transaction: u64, clock: u64, changes: darray[PageChange]&, payload: view[u8], budget: usize) -> PageSnapshot error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
@@ -30,7 +25,7 @@ module IndexedPages:
                 stream: mutable heap void& = get fopen(path.cast[u8&], "rb") else raise RootError.Storage
                 defer block:
                     _ = fclose(stream)
-                header: DirectoryHeader = try opened_header(stream, budget, version.expected, transaction, payload.len.u64())
+                header: DirectoryHeader = try opened_header(stream, budget, version, transaction, payload.len.u64())
                 raise RootError.Conflict if clock < header.clock or header.root.store != version.store or header.root.generation != version.generation
                 raise RootError.Exhausted if payload.len.u64() > 0x7fffffffffffffff - header.end_offset
                 draft: CheckpointDraft = |stream|

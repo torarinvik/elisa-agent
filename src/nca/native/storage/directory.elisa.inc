@@ -156,14 +156,15 @@ extend IndexedPages:
             raise RootError.Storage if size < 0
             size.u64()
 
-        def opened_header(stream: mutable void&, budget: usize, expected: StoreRoot? = null, transaction: u64 = 0, payload: u64 = 0) -> DirectoryHeader error[RootError] can[Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
+        def opened_header(stream: mutable void&, budget: usize, version: CheckpointVersion? = null, transaction: u64 = 0, payload: u64 = 0) -> DirectoryHeader error[RootError] can[Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
             raise RootError.Storage if not PosixFile::lock_shared(stream)
             root, end_offset = |stream|
-                if expected is verified:
-                    if (try StoreRecovery::matched(stream, verified, transaction, payload)) is start:
-                        (verified, start)
+                if version is requested:
+                    base: CheckpointBase = try StoreRecovery::matched(stream, requested, transaction, payload)
+                    if base.retry_start is start:
+                        (base.root, start)
                     else:
-                        (verified, try physical_end(stream))
+                        (base.root, try physical_end(stream))
                 else:
                     (try StoreRecovery::read_root(stream), try physical_end(stream))
             raise RootError.Corrupt if root.length < 16
