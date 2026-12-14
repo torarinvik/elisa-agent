@@ -134,3 +134,60 @@ def test_empty_snapshot(tmp_path: Path) -> None:
     Store(empty, capacity_bytes=0).close()
     receipt = import_sqlite(empty, tmp_path / "target", workspace=tmp_path / "private")
     assert receipt["entries"] == 1 and receipt["clock"] == 0
+
+
+def test_native_channel_queries(source: Path, tmp_path: Path) -> None:
+    name = "μ\x00"
+    original = Store(source, capacity_bytes=10000)
+    try:
+        original.write([(name, i, bytes([i]) * i, b"k" if i % 2 else None)
+                        for i in range(70)], 70)
+        original.pin(name, 5, True)
+        target = tmp_path / "native"
+        receipt = import_sqlite(source, target, workspace=tmp_path / "private")
+        store = IndexedStore(target)
+        for channel in (name, "a", "b", "unknown"):
+            for first, last in ((0, 90), (4, 7), (7, 7), (5, 1), (90, 100)):
+                result = store.read_channel(channel, first, last)
+                assert result["receipt"] == receipt
+                assert (result["used"], result["capacity"]) == original.usage()
+                assert result["rows"] == [
+                    dict(address=address, bytes=data, pinned=original.pinned(channel, address))
+                    for address, data in original.read(channel, first, last)
+                ]
+            for key in (b"k", b"", b"missing"):
+                expected = original.newest(channel, key)
+                rows = store.read_channel(channel, key=key, payload=False, payload_bytes=0)["rows"]
+                assert rows == ([] if expected is None else [
+                    dict(address=expected, pinned=original.pinned(channel, expected), bytes=b"")
+                ])
+        assert store.read_channel(name, 1, 6, key=b"k", payload_bytes=5)["rows"] == [
+            dict(address=5, bytes=b"\x05" * 5, pinned=True)
+        ]
+        with pytest.raises(BufferError):
+            store.read_channel(name, 1, 3, payload_bytes=5)
+    finally:
+        original.close()
+
+
+def test_native_channel_rejects_missing_metadata(source: Path, tmp_path: Path) -> None:
+    output = tmp_path / "native"
+    receipt = import_sqlite(source, output, workspace=tmp_path / "private")
+    store = IndexedStore(output)
+    store.update(receipt, 900, [dict(channel=2, address=4, expire_before=True, bytes=b"\0")])
+    with pytest.raises(ValueError, match="damaged"):
+        store.read_channel("a")
+
+
+def test_channel_payload_integrity_boundary(source: Path, tmp_path: Path) -> None:
+    output = tmp_path / "native"
+    import_sqlite(source, output, workspace=tmp_path / "private")
+    data = output.read_bytes()
+    assert data.count(b"value") == 1
+    output.write_bytes(data.replace(b"value", b"fault"))
+    store = IndexedStore(output)
+    assert store.read_channel("a", 4, 4, payload=False, payload_bytes=0)["rows"] == [
+        dict(address=4, pinned=False, bytes=b"")
+    ]
+    with pytest.raises(ValueError, match="damaged"):
+        store.read_channel("a", 4, 4)

@@ -35,6 +35,19 @@ class PageReceipt(TypedDict):
     entries: int
 
 
+class ChannelRow(TypedDict):
+    address: int
+    pinned: bool
+    bytes: bytes
+
+
+class ChannelRead(TypedDict):
+    receipt: PageReceipt
+    capacity: int
+    used: int
+    rows: list[ChannelRow]
+
+
 class StoreConflict(RuntimeError):
     """The snapshot changed or the proposed transition conflicts with the store."""
 
@@ -80,6 +93,28 @@ class IndexedStore:
         """Read the most recent committed directory without loading page bodies."""
         try:
             result: PageReceipt = self._kernel.inspect(self._path, self._budget)
+        except self._kernel.RootError as error:
+            self._raise(error.code)
+            raise
+        return result
+
+    def read_channel(self, name: str, first: int = 0, last: int = (1 << 63) - 1, *,
+                     key: bytes | None = None, payload: bool = True,
+                     payload_bytes: int = 64 << 20) -> ChannelRead:
+        """Read an inclusive range of named working pages from one snapshot.
+
+        Supplying a key selects only the newest match in the range, including
+        for an empty key. With payload=False rows carry just address and pin
+        information and an empty bytes field. Record channels are excluded.
+        """
+        if any(type(n) is not int or not 0 <= n < 1 << 63 for n in (first, last, payload_bytes)):
+            raise ValueError("addresses and payload budget must be nonnegative signed 64-bit sizes")
+        if key is not None and not isinstance(key, bytes):
+            raise TypeError("key must be bytes or None")
+        query = dict(name=name.encode(), first=first, last=last, keyed=key is not None,
+                     key=key or b"", payload=payload)
+        try:
+            result: ChannelRead = self._kernel.read_channel(self._path, query, self._budget, payload_bytes)
         except self._kernel.RootError as error:
             self._raise(error.code)
             raise

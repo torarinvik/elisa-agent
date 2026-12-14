@@ -1,4 +1,5 @@
 include "./storage/directory.elisa.inc"
+include "./storage/channels.elisa.inc"
 
 @python_release_gil
 def create(path: cstr, identity: u64, transaction: u64, clock: u64, changes: darray[PageChange], budget: usize) -> PageReceipt error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
@@ -41,7 +42,12 @@ def read_encoded_into(path: cstr, pairs: view[u64], ends: mutable view[i64], out
 def compact_to(path: cstr, destination: cstr, expected: PageReceipt, budget: usize, output_bytes: u64) -> PageReceipt error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
     try IndexedPages::compact_to(path, destination, expected, budget, output_bytes)
 
+@python_release_gil
+def read_channel(path: cstr, query: ChannelQuery, budget: usize, payload_bytes: usize) -> ChannelRead error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+    try IndexedPages::read_channel(path, query, budget, payload_bytes)
+
 export pymodule indexed_pages:
+    fn read_channel
     fn compact_to
     fn read_encoded_into
     fn create

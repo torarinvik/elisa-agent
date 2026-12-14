@@ -3036,8 +3036,19 @@ name order contains a kind byte (unclaimed 0, pages 1, records 2), cursor,
 charge, count and UTF-8 name. Channel 2n−1 holds unmodified data at the
 original nonnegative addresses. Channel 2n holds a flag byte (pin bit 0,
 key present bit 1) followed by key or record reference bytes. Record
-payloads retain ancestry. Secondary indexes must be derived before use
-by a high-level store. This layout currently supports indexed access only.
+payloads retain ancestry. The fingerprint identifies the import source.
+
+`IndexedStore.read_channel` delegates inclusive range and newest-key
+queries to Elisa under one shared lock. A result includes the snapshot
+receipt, global charge and capacity, and ordered working pages with pin
+flags. Record channels are excluded. The reader checks the selected
+channel’s cursor, paired addresses, count and charge. It materializes
+the directory within the directory budget and scans retention metadata
+in range with a reusable buffer bounded separately by that same limit.
+Key searches retain one match. Only requested payloads are read and
+checksummed, up to the aggregate payload budget. Metadata-only reads
+do not verify payload contents. High-level writes and record operations
+still require the original store.
 
 The page journal requires the system SQLite library at build time. A host
 provisions a version 4 store, then submits one or more frames through
