@@ -58,6 +58,9 @@ def sparse_snapshots(path: cstr) -> i32 error[RootError] can[Abort.Panic, Memory
         prior.address == 200 and prior.length == 1 and current.address == 200 and current.length == 2
     verified: usize =
         reopened: PageSnapshot = try IndexedPages::snapshot(path, 10000)
+        _ = try IndexedPages::advance(path, &original, 2, 1, &updates, 10000)
+        _ = try IndexedPages::advance(path, &reopened, 3, 2, &updates, 10000)
+        _ = try IndexedPages::advance(path, &reopened, 3, 2, &updates, 10000)
         for bound in 0..<410 |count: mutable usize = 0| -> count:
             item: PageExtent = get (try IndexedPages::lookup(path, &reopened, 1, bound.u64())) else return 18
             count += 1 if item.address == (bound.u64() & 0xfffffffffffffffe)
@@ -99,7 +102,12 @@ def branches(path: cstr) -> i32 error[RootError] can[Blocking.IO, Memory.Allocat
             _: false
             error failure: failure == RootError.Conflict
     _ = try PageBranches::publish(&tree, right, points[0:1], 11, 1)
-    if not rejected:
+    _ = try PageBranches::publish(&tree, right, points[0:1], 11, 1)
+    collision: bool =
+        catch PageBranches::publish(&tree, left, points[0:1], 11, 1):
+            _: false
+            error failure: failure == RootError.Conflict
+    if not rejected or not collision:
         12
     elif (try branch_value(&tree, original, points[0])) != 42:
         8

@@ -2960,6 +2960,17 @@ predecessor and its exact bytes. Stale updates conflict. A failure during
 descriptor publication or close returns `Uncertain`. Reconcile it by
 checking the root and retrying the same update before issuing another one.
 
+For indexed writes with a verified predecessor snapshot, retry the
+same transaction, clock and ordered edits against that snapshot. If
+the immediate successor is current, the reader checks the previous
+slot and its manifest, then reconstructs the draft at the original
+payload offset. This excludes any later uncommitted tail. Under the
+exclusive lock the publisher compares both payload and manifest bytes
+and synchronizes the matching root without appending another generation.
+A different transaction or a later generation conflicts. A missing or
+damaged predecessor cannot establish success. Generation-only requests
+lack this snapshot-based retry path.
+
 A null predecessor creates a new file exclusively. The caller is responsible
 for durable directory publication and recovery of incomplete creation.
 Unpublished extents are ignored and currently remain allocated. The tests

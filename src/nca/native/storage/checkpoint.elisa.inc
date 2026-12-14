@@ -30,7 +30,7 @@ module IndexedPages:
                 stream: mutable heap void& = get fopen(path.cast[u8&], "rb") else raise RootError.Storage
                 defer block:
                     _ = fclose(stream)
-                header: DirectoryHeader = try opened_header(stream, budget, version.expected)
+                header: DirectoryHeader = try opened_header(stream, budget, version.expected, transaction, payload.len.u64())
                 raise RootError.Conflict if clock < header.clock or header.root.store != version.store or header.root.generation != version.generation
                 raise RootError.Exhausted if payload.len.u64() > 0x7fffffffffffffff - header.end_offset
                 draft: CheckpointDraft = |stream|

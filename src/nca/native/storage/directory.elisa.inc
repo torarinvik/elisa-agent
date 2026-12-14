@@ -150,16 +150,22 @@ extend IndexedPages:
             index: DirectoryIndex = try DirectoryBlocks::read(stream, header, budget, mode, requested)
             DirectoryScan{directory: PageDirectory{root: header.root, end_offset: header.end_offset, clock: header.clock, entries: index.entries, blocks: index.blocks}, total: index.total}
 
-        def opened_header(stream: mutable void&, budget: usize, expected: StoreRoot? = null) -> DirectoryHeader error[RootError] can[Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
-            raise RootError.Storage if not PosixFile::lock_shared(stream)
-            root: StoreRoot = |stream|
-                if expected is verified:
-                    try StoreRecovery::matched(stream, verified)
-                else:
-                    try StoreRecovery::read_root(stream)
+        def physical_end(stream: mutable void&) -> u64 error[RootError] can[Blocking.IO, Unsafe.PointerCast]:
             raise RootError.Storage if fseek(stream, 0, FILEIO_SEEK_END) != 0
-            end_offset: isize = ftell(stream)
-            raise RootError.Storage if end_offset < 0
+            size: isize = ftell(stream)
+            raise RootError.Storage if size < 0
+            size.u64()
+
+        def opened_header(stream: mutable void&, budget: usize, expected: StoreRoot? = null, transaction: u64 = 0, payload: u64 = 0) -> DirectoryHeader error[RootError] can[Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
+            raise RootError.Storage if not PosixFile::lock_shared(stream)
+            root, end_offset = |stream|
+                if expected is verified:
+                    if (try StoreRecovery::matched(stream, verified, transaction, payload)) is start:
+                        (verified, start)
+                    else:
+                        (verified, try physical_end(stream))
+                else:
+                    (try StoreRecovery::read_root(stream), try physical_end(stream))
             raise RootError.Corrupt if root.length < 16
             raise RootError.Exhausted if root.length > budget.u64()
             header: mutable u8[16] = []
@@ -167,7 +173,7 @@ extend IndexedPages:
             format: u64 = StoreRoots::read_word(header[0:16], 0)
             raise RootError.Unsupported if format != DirectoryBlocks::Flat and format != DirectoryBlocks::Blocked and format != DirectoryBlocks::Runs
             raise RootError.Corrupt if format == DirectoryBlocks::Flat and (root.length - 16) % 40 != 0
-            DirectoryHeader{root: root, end_offset: end_offset.u64(), clock: StoreRoots::read_word(header[0:16], 8), format: format}
+            DirectoryHeader{root: root, end_offset: end_offset, clock: StoreRoots::read_word(header[0:16], 8), format: format}
 
         def loaded_extent(stream: mutable void&, item: PageExtent, budget: usize) -> darray[u8] error[RootError] can[Blocking.IO, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             raise RootError.Exhausted if item.length > budget.u64()
