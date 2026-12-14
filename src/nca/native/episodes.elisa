@@ -211,6 +211,9 @@ def acquire_sourced_many(examining: Examining, plan: DecisionPlan, drawing: Draw
 def score(examining: Examining, cases: LabelledCases, outcomes: mutable view[u8], counters: mutable view[i64]) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
     try Native::score(examining, cases, outcomes, counters) can Global{Read,Write}
 
+def score_windows(examining: Examining, cases: LabelledCases, firsts: view[i64], count: i64, outcomes: mutable view[u8], counters: mutable view[i64]) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+    try Native::score_windows(examining, cases, firsts, count, outcomes, counters) can Global{Read,Write}
+
 # Keep at most `limit` expert libraries open between calls, closing the least recently used now,
 # and give how many are open.
 def keep_libraries(limit: i64) -> i64 error[EpisodeError] can[Abort.Panic, Memory.Allocate]:
@@ -396,6 +399,7 @@ export pymodule episodes:
     fn acquire_sourced
     fn acquire_sourced_many
     fn score
+    fn score_windows
     fn prepare_graph_maps
     fn run_graph_maps
     fn run

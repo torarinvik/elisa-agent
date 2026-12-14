@@ -227,7 +227,7 @@ WORKLOADS: tuple[tuple[str, str, str, tuple[str, ...], tuple[str, ...]], ...] = 
      ("LEARNER", "JUDGE")),
     ("certification", "learning.testing:streamed_certifying", "episodes", ("--entry", "loss_tests"),
      ("EXPERT", "JUDGE")),
-    ("evaluation", "learning.testing:sustained_evaluating", "episodes", ("--entry", "score"), ("EXPERT", "JUDGE")),
+    ("evaluation", "learning.testing:streamed_evaluating", "episodes", ("--entry", "score_windows"), ("EXPERT", "JUDGE")),
     ("routing", "choosing:routed", "episodes", ("--entry", "run_routed"),
      ("DESCRIBER", "EXPERT", "HESITANT", "ROUTER")),
     ("simulation", "adaptive:simulations", "adaptive", ("--entry", "simulate"), ()),
@@ -287,7 +287,7 @@ def main() -> int:
                       "enumerate_structures", "compile_structures")
     episode_entries = ("run", "run_witness", "run_prepared_witness", "run_prepared_witness_batches", "run_graph", "run_prepared_graph", "run_slotted_graph", "run_slotted_programs",
                        "run_sequence_map", "run_computed_map", "run_nested_map", "run_inner_computed_map",
-                       "run_graph_maps", "run_routed", "fit_trust", "least_squares", "fit_affine", "apply_affine", "fit_split", "fit_regions", "version_fit", "version_predict", "version_question", "behaviour_classes", "version_narrow", "inquire")
+                       "run_graph_maps", "run_routed", "fit_trust", "least_squares", "fit_affine", "apply_affine", "fit_split", "fit_regions", "version_fit", "version_predict", "version_question", "behaviour_classes", "version_narrow", "inquire", "score_windows")
     branching_entries = ("plan", "stochastic_decide", "stochastic_plan")
     parser.add_argument("--entry", choices=(*episode_entries, *causal_entries, *branching_entries, "replay", "record_answers", "consolidate_selected", "consolidate_fitted", "compact_parameters", "sample", "loss_test", "loss_tests", "acquire_fitted", "score", "lessons", "simulate", "inverse", "inverse_paths", "infer_goals", "infer_goals_into", "meaningful_choice", "solve", "pareto", "join", "install", "scoped",
                                             "ordered_solve", "ordered_pareto", "populate", "write", "write_encoded", "advance_encoded", "read_into", "read_cached_into", "read_working_into",

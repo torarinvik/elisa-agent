@@ -119,6 +119,27 @@ def streamed_certifying(tests: int = SCALE) -> Checked:
     return run, check
 
 
+def streamed_evaluating(windows: int = SCALE) -> Checked:
+    """Scorings of 16,384 cases on ``windows`` consecutive windows of one labelled set, one call a run."""
+    count = SCALE * CASES
+    examiner, labelled = _setting(windows * count)
+    firsts = array("q", range(0, windows * count, count))
+    whole = examiner.score(labelled, bytearray(windows * count))
+    expected_outcomes = bytes(whole.outcomes)
+    outcomes, counters = bytearray(windows * count), array("q", [0]) * (4 * windows)
+
+    def run() -> int:
+        examiner.score_windows(labelled, firsts, cases=count, outcomes=outcomes, counters=counters)
+        return windows * count
+
+    def check() -> None:
+        totals = [sum(counters[4 * window + place] for window in range(windows)) for place in range(4)]
+        if totals != [whole.right, whole.wrong, whole.abstained, whole.calls] or bytes(outcomes) != expected_outcomes:
+            raise RuntimeError("the windowed scorings differ from one scoring of every case")
+
+    return run, check
+
+
 def sustained_evaluating() -> Checked:
     """One scoring of 16,384 cases a run."""
     return evaluating(SCALE * CASES)

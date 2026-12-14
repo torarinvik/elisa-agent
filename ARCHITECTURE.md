@@ -1536,7 +1536,7 @@ a quiet machine for the rows marked so):
 | acquisition, Python fitter | `learning.testing:acquiring` | 0.76–0.86% | 0.35 ms |
 | acquisition, native learner | `learning.testing:acquiring_fitted` | 0.38–0.46% | 0.28 ms |
 | certification | `learning.testing:sustained_certifying` | 0.45–0.62% | 0.20 ms |
-| evaluation | `learning.testing:sustained_evaluating` | 0.44–0.53% | 0.20 ms |
+| evaluation | `learning.testing:streamed_evaluating` (14 December) | 0.20–0.26% | 0.35 ms |
 | routing | `choosing:routed` | 0.54–0.66% | 0.35 ms |
 | simulation | `adaptive:simulations` | 0.81–0.98% | 0.88 ms |
 | causal inference | `causal:encoded_queries` (quiet) | 0.06–0.07% | 0.70 ms |
@@ -1557,6 +1557,9 @@ read with interned field names.
 one call, as successive `test` calls would. Certifying four consecutive windows of 16,384
 fresh cases a call (`learning.testing:streamed_certifying`, now the certification row)
 reads 0.22–0.34% at 0.35 ms a call.
+`Examiner.score_windows` (`score_windows`) likewise scores four consecutive windows of 16,384
+cases a call (`learning.testing:streamed_evaluating`, now the evaluation row); one window a
+call read 0.80–1.02% on 14 December.
 
 Consolidation and acquisition through a Python fitter pass with little
 margin, 2–3 µs outside Elisa a decision each, and exceed the allowance when

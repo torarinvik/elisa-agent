@@ -95,3 +95,22 @@ def test_scoring_counts_every_case_and_tests_refuse_broken_terms(libraries: dict
     # The echoing expert refuses an input longer than its answer may be: a broken contract, not an error counted.
     with pytest.raises(RuntimeError):
         Examiner(libraries["expert"], capacity=1).test(LabelledCases([(b"abc", b"a")]), cases=1)
+
+
+@pytest.mark.parametrize("seed", range(8))
+def test_scoring_windows_in_one_call_matches_scoring_each_window(libraries: dict[str, Path], seed: int) -> None:
+    generator = random.Random(seed)
+    kind, judged = generator.choice(KINDS), generator.random() < 0.5
+    examiner = Examiner(libraries[kind], capacity=3, confidence=generator.choice([0.0, 0.7]),
+                        judge=libraries["judge"] if judged else None)
+    pool = drawn_cases(generator, 90, generator.choice([1.0, 0.8]))
+    count = generator.randint(1, 30)
+    firsts = array("q", sorted(generator.randrange(91 - count) for _ in range(5)))
+    outcomes = bytearray(len(pool))
+    counters = examiner.score_windows(LabelledCases(pool), firsts, cases=count, outcomes=outcomes)
+    for index, first in enumerate(firsts):
+        alone = examiner.score(LabelledCases(pool[first:first + count]))
+        assert tuple(counters[4 * index:4 * index + 4]) == alone[:4]
+        assert outcomes[first:first + count] == alone.outcomes
+    with pytest.raises(RuntimeError):
+        examiner.score_windows(LabelledCases(pool), array("q", [90]), cases=count, outcomes=bytearray(len(pool)))

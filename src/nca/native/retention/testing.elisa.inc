@@ -199,13 +199,31 @@ extend Native:
         def score(examining: Examining, cases: LabelledCases, outcomes: mutable view[u8], counters: mutable view[i64]) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             raise EpisodeError.InvalidContract if counters.len != Testing::ScoreCounters or outcomes.len != cases.input_ends.len
             try check_examining(examining, cases)
-            asked: Asked = try opened(examining, null) can Global{Read,Write}
             row: i64[4] =
-                answers: Answers =
-                    answer: mutable darray[u8] = [0 for _ in 0..<examining.capacity]
-                    for index in 0..<outcomes.len |answer, outcomes, tally: mutable Answers = Answers{right: 0, wrong: 0, abstained: 0, calls: 0, valid: true}| -> tally:
-                        tally <- with_case(tally, asked, examining, cases, index, answer[0:answer.count], outcomes)
-                        break if not tally.valid
-                try concluded(answers.valid) can Global{Read,Write}
-                [answers.right, answers.wrong, answers.abstained, answers.calls]
+                asked: Asked = try opened(examining, null) can Global{Read,Write}
+                try scored_range(examining, asked, cases, 0, outcomes.len, outcomes) can Global{Read,Write}
             counted(counters, row[0:4])
+
+        # `score` for each window of `count` cases from each of `firsts`, in one call: each
+        # window's case outcomes are written at the cases' own places, and its four counters
+        # follow the previous window's in `counters`.
+        def score_windows(examining: Examining, cases: LabelledCases, firsts: view[i64], count: i64, outcomes: mutable view[u8], counters: mutable view[i64]) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            raise EpisodeError.InvalidContract if counters.len != Testing::ScoreCounters * firsts.len or outcomes.len != cases.input_ends.len or count < 1
+            try check_examining(examining, cases)
+            raise EpisodeError.InvalidContract if any first in firsts where first < 0 or first + count > cases.input_ends.len.i64()
+            asked: Asked = try opened(examining, null) can Global{Read,Write}
+            for index, first in firsts.enumerate() |counters, outcomes|:
+                row: i64[4] = try scored_range(examining, asked, cases, first.usize(), (first + count).usize(), outcomes) can Global{Read,Write}
+                counted(counters[Testing::ScoreCounters * index..<Testing::ScoreCounters * (index + 1)], row[0:4])
+
+        # Ask the expert cases `first` up to `last`, writing each outcome, and give the right,
+        # wrong and abstained answers and the calls made.
+        def scored_range(examining: Examining, asked: Asked, cases: LabelledCases, first: usize, last: usize, outcomes: mutable view[u8]) -> i64[4] error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            requires first <= last and last <= cases.input_ends.len
+            answers: Answers =
+                answer: mutable darray[u8] = [0 for _ in 0..<examining.capacity]
+                for index in first..<last |answer, outcomes, tally: mutable Answers = Answers{right: 0, wrong: 0, abstained: 0, calls: 0, valid: true}| -> tally:
+                    tally <- with_case(tally, asked, examining, cases, index, answer[:], outcomes)
+                    break if not tally.valid
+            try concluded(answers.valid) can Global{Read,Write}
+            [answers.right, answers.wrong, answers.abstained, answers.calls]

@@ -109,6 +109,7 @@ class Examiner:
         if module is None or not hasattr(module, "loss_test"):
             raise RuntimeError("native loss tests require a compiled episodes extension with loss_test")
         self._loss_test, self._loss_tests, self._score = module.loss_test, module.loss_tests, module.score
+        self._score_windows = module.score_windows
         self._examining = dict(expert=native.library_path(expert),
                                judge=b"" if judge is None else native.library_path(judge),
                                capacity=capacity, confidence=confidence)
@@ -163,6 +164,20 @@ class Examiner:
     def verdict(code: int) -> bool | None:
         """A native verdict code as ``Tested.passed`` gives it."""
         return None if code == _INCONCLUSIVE else code == _ADMITTED
+
+    def score_windows(self, labelled: LabelledCases, firsts: array[int], *, cases: int, outcomes: bytearray,
+                      counters: array[int] | None = None) -> array[int]:
+        """``score`` each window of ``cases`` cases from each first case in ``firsts`` in a single native call.
+
+        Each case's outcome is written at its place in ``outcomes``, one byte a labelled case. Returns four counters a
+        window in turn (right, wrong, abstained and calls), reusing ``counters`` if given.
+        """
+        if type(cases) is not int or cases < 1 or len(outcomes) != len(labelled):
+            raise ValueError("windows hold at least one case and outcomes one byte a labelled case")
+        if counters is None:
+            counters = array("q", [0]) * (4 * len(firsts))
+        self._score_windows(self._examining, labelled._record, firsts, cases, outcomes, counters)
+        return counters
 
     def score(self, labelled: LabelledCases, outcomes: bytearray | None = None) -> Scored:
         """Ask every case and count the right, wrong and abstained answers, reusing ``outcomes`` if given."""
