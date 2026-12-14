@@ -643,6 +643,21 @@ run. Configuration, batch and result formats are unchanged. The digest
 does not authenticate the host or detect replacement of a library at
 the same path with the same declared identity and version.
 
+To upgrade an offline indexed runner store with a version 1 learned
+record, first confirm independently that its configuration is the one
+that produced the checkpoint. A shape check alone cannot establish this.
+Build [upgrade.elisa](src/nca/native/runner/upgrade.elisa) with the
+runner flags above and run `upgrade SOURCE STAGING DESTINATION`. Use
+two unused names in the same private directory. The tool validates the
+clock, learned arrays and configuration, copies the live pages, adds the
+configuration digest and reads back the replacement before publishing
+the destination exclusively. The clock stays fixed while generation and
+transaction advance once. The source remains available for rollback.
+Keep only one copy active. After interruption check for a published
+destination before retrying with fresh names. Status 9 means publication
+is uncertain. A leftover staging file is never a verified destination.
+This tool does not convert SQLite files.
+
 Each batch gets a fresh budget and previous-answer buffer. Expert evidence
 and exploration state persist. One transaction writes the result at the
 batch address, replaces the learned checkpoint and advances the clock.

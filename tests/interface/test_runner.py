@@ -160,6 +160,31 @@ def test_restart_and_failed_batch(tmp_path: Path) -> None:
                 unchanged = changed.read_bytes()
                 assert subprocess.run([runner, changed, "1"], timeout=5).returncode == status
                 assert changed.read_bytes() == unchanged
+            upgrade = tmp_path / "upgrade"
+            subprocess.run([compiler, *native.compile_flags(), "-l", "dl", "-emit", "exe", "-o", upgrade,
+                            native.ABI.parent / "runner/upgrade.elisa"], check=True, timeout=25)
+            original = tmp_path / "legacy"
+            staging = tmp_path / "staging"
+            upgraded = tmp_path / "upgraded"
+            legacy_image = original.read_bytes()
+            command = [upgrade, original, staging, upgraded]
+            staging.write_bytes(b"occupied")
+            assert subprocess.run(command, timeout=5).returncode == 2
+            assert staging.read_bytes() == b"occupied" and not upgraded.exists()
+            staging.unlink()
+            subprocess.run(command, check=True, timeout=5)
+            assert not staging.exists()
+            upgraded_image = upgraded.read_bytes()
+            assert subprocess.run(command, timeout=5).returncode == 2
+            assert upgraded.read_bytes() == upgraded_image and not staging.exists()
+            assert original.read_bytes() == legacy_image
+            migrated = IndexedStore(upgraded)
+            assert migrated.inspect() == dict(checkpoint, generation=3, transaction=13)
+            restored = bytearray(len(saved))
+            migrated.read_into([dict(channel=4, address=1)], array("q", [0]), restored)
+            assert restored == saved
+            subprocess.run([runner, upgraded, "1"], check=True, timeout=5)
+            assert migrated.inspect()["clock"] == 2
             relocated = tmp_path / "relocated"
             assert host.compact_to(relocated, checkpoint) == checkpoint
             subprocess.run([runner, relocated, "1"], check=True, timeout=5)
