@@ -14,7 +14,7 @@ struct PageRevision:
     end: usize
 
 struct PageTree:
-    scope: u64
+    scope: mutable u64
     path: cstr
     base: PageSnapshot
     revisions: mutable darray[PageRevision]
@@ -22,6 +22,10 @@ struct PageTree:
     directory_bytes: usize
     private_bytes: usize
     revision_limit: usize
+
+struct RetainedBranches:
+    tree: PageTree
+    tips: darray[PageTip]
 
 struct BranchRead:
     present: bool
@@ -40,7 +44,7 @@ module PageBranches:
             PageTip{scope: tree.scope, node: tree.revisions.count}
 
         # Both limits include abandoned and superseded writes until the
-        # tree is released. No file authority is needed to speculate.
+        # tree is compacted or released. No file authority is needed to speculate.
         def write(tree: mutable PageTree, parent: PageTip, point: PageLookup, bytes: view[u8]) -> PageTree error[RootError] can[Abort.Panic, Memory.Allocate]:
             raise RootError.Conflict if parent.scope != tree.scope or parent.node > tree.revisions.count or point.channel == 0
             raise RootError.Exhausted if tree.revisions.count >= tree.revision_limit
@@ -48,6 +52,33 @@ module PageBranches:
             tree.revisions <- tree.revisions.push(PageRevision{parent: parent, point: point, start: tree.payload.count, end: tree.payload.count + bytes.len})
             tree.payload <- tree.payload.extend(bytes)
             tree
+
+        # At a quiescent boundary supply every live tip, including pins and
+        # continuations. Return replacement tips in caller order. The new
+        # scope prevents an old node number from aliasing a retained edit.
+        def retain(tree: mutable PageTree, roots: view[PageTip], scope: u64) -> RetainedBranches error[RootError] can[Abort.Panic, Memory.Allocate, Memory.Release]:
+            raise RootError.Conflict if scope <= tree.scope
+            mapping: mutable darray[usize] =
+                for root in roots |marked: mutable darray[usize] = [0 for _ in 0..<(tree.revisions.count + 1)]| -> marked:
+                    raise RootError.Conflict if root.scope != tree.scope or root.node > tree.revisions.count
+                    while node != 0 and marked[node] == 0 |node: mutable usize = root.node, marked|:
+                        marked[node] <- 1
+                        node <-
+                            parent: PageTip = tree.revisions[node - 1].parent
+                            raise RootError.Corrupt if parent.scope != tree.scope or parent.node >= node
+                            parent.node
+            revisions, payload = |mapping|
+                for index, item in tree.revisions.enumerate() |revisions: mutable darray[PageRevision] = [], payload: mutable darray[u8] = [], mapping| -> (revisions, payload):
+                    if mapping[index + 1] != 0:
+                        revisions <-
+                            parent: PageTip = PageTip{scope: scope, node: mapping[item.parent.node]}
+                            revisions.push(PageRevision{parent: parent, point: item.point, start: payload.count, end: payload.count + (item.end - item.start)})
+                        payload <- payload.extend(tree.payload[item.start:item.end])
+                        mapping[index + 1] <- revisions.count
+            tree.revisions <- revisions
+            tree.payload <- payload
+            tree.scope <- scope
+            RetainedBranches{tree: tree, tips: [PageTip{scope: scope, node: mapping[root.node]} for root in roots]}
 
         def read(tree: PageTree&, branch: PageTip, point: PageLookup, budget: usize) -> BranchRead error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             if (try revision(tree, branch, point)) is item:

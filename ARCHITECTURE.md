@@ -3201,8 +3201,16 @@ snapshot. The host keeps its path stable and assigns each live tree a
 distinct nonzero scope. A copied tip shares its ancestry. Writes append
 a revision and its bytes without I/O. Reads walk ancestors newest first,
 then consult the base. Dropping a tip leaves its revisions charged until
-the tree is released. Byte and revision limits bound logical edits,
-excluding allocator slack and temporary buffers.
+compaction or tree release. At a quiescent boundary the host passes
+`retain` every live tip, including pins, pending transactions and
+continuations, with a fresh, increasing scope. It marks parent chains
+and copies each reachable revision once in insertion order, preserving
+the original snapshot. The returned tips replace the inputs in order.
+Omitted tips cannot be recovered. The host is responsible for complete
+root enumeration. Byte and revision limits bound logical edits. Peak
+compaction memory also includes the replacement buffers, one mapping
+entry per old node, returned tips and allocator slack. This does not
+reclaim durable file extents.
 
 The host can publish a strictly increasing selection of edited keys in
 one checkpoint. A stale base rejects the whole selection, with no implicit

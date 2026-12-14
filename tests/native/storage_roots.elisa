@@ -108,9 +108,33 @@ def branches(path: cstr) -> i32 error[RootError] can[Blocking.IO, Memory.Allocat
     elif (try branch_value(&tree, right, points[1])) != 30:
         14
     else:
-        catch PageBranches::publish(&tree, left, points[0:1], 12, 2):
-            _: 10
-            error failure: 0 if failure == RootError.Conflict else 11
+        conflict: bool =
+            catch PageBranches::publish(&tree, left, points[0:1], 12, 2):
+                _: false
+                error failure: failure == RootError.Conflict
+        roots: PageTip[3] = [right, original, right]
+        kept: RetainedBranches = try PageBranches::retain(tree, roots[0:3], 10)
+        return 15 if kept.tree.payload.count != 2 or kept.tree.revisions.count != 2
+        return 16 if kept.tips.count != 3 or kept.tips[0].node != 2 or kept.tips[1].node != 0 or kept.tips[2].node != 2
+        return 17 if (try branch_value(&kept.tree, kept.tips[0], points[1])) != 30
+        return 18 if (try branch_value(&kept.tree, kept.tips[2], points[0])) != 10
+        return 19 if (try branch_value(&kept.tree, kept.tips[1], points[0])) != 42
+        stale: bool =
+            catch branch_value(&kept.tree, left, points[1]):
+                _: false
+                error failure: failure == RootError.Conflict
+        cleared: RetainedBranches =
+            updated: PageTree =
+                value: u8[1] = [31]
+                try PageBranches::write(kept.tree, kept.tips[0], points[1], value[0:1])
+            return 22 if (try branch_value(&updated, PageBranches::tip(&updated), points[1])) != 31
+            try PageBranches::retain(updated, roots[0:0], 11)
+        if not conflict or not stale:
+            20
+        elif cleared.tips.count != 0 or cleared.tree.revisions.count != 0 or cleared.tree.payload.count != 0:
+            23
+        else:
+            0 if (try branch_value(&cleared.tree, PageBranches::tip(&cleared.tree), points[0])) == 42 else 24
 
 def main(argc: i64, argv: mutable void&) -> i32 can[Abort.Panic, Memory.Allocate, Blocking.IO, Memory.Release, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
     if argc == 3:
