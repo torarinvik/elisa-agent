@@ -13,7 +13,7 @@ struct RetentionPlan:
 
 extend IndexedPages:
     private:
-        def retention_plan(stream: mutable void&, directory: PageDirectory&, channel: NamedChannel, policy: Retention, budget: usize, removed: mutable view[bool]) -> RetentionPlan error[RootError] can[Blocking.IO, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+        def retention_plan(stream: mutable void&, directory: PageDirectory&, channel: NamedChannel, policy: Retention, budget: usize, removed: mutable view[bool], pending: view[u8]) -> RetentionPlan error[RootError] can[Blocking.IO, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             requires removed.len == directory.entries.count
             if channel.kind != 1 or (policy.before <= 0 and not policy.change_pin):
                 return RetentionPlan{count: 0, released: 0, replacement: []}
@@ -28,7 +28,7 @@ extend IndexedPages:
             for index, item in flags.enumerate() |stream, scratch, removed, count: mutable usize = 0, released: mutable u64 = 0, replacement: mutable darray[u8] = []| -> RetentionPlan{count: count, released: released, replacement: replacement}:
                 change: bool = policy.change_pin and item.address == policy.address
                 if change or (policy.before > 0 and item.address < policy.before.u64()):
-                    try fill(stream, item, scratch[0:item.length.usize()])
+                    try staged_read(stream, directory.end_offset, pending, item, scratch[0:item.length.usize()])
                     raise RootError.Corrupt if scratch[0] > 3 or (scratch[0] < 2 and item.length != 1)
                     pinned: bool = policy.pinned if change else (scratch[0] & 1) != 0
                     if not pinned and (policy.before > 0 and item.address < policy.before.u64()):

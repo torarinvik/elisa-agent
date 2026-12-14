@@ -34,6 +34,7 @@ from nca.memory.working import Entry as Entry
 from nca.memory.working import Scratchpad as Scratchpad
 from nca.memory.working import WorkingMemory as WorkingMemory
 from nca.memory.indexed import (
+    ChannelStep as ChannelStep,
     ChannelBatch as ChannelBatch,
     ChannelWrite as ChannelWrite,
     ChannelRead as ChannelRead,

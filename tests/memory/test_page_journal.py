@@ -547,3 +547,40 @@ def test_snapshot_cache_only_uses_remaining_entry_slots(
                                       resident_entries=8)
     assert result["hits"] == hits and result["fetches"] == 2 - hits
     assert memory.paging.resident_entries == 1
+
+
+def test_packed_native_frames_match_journal(journal_path: tuple[Path, Store], tmp_path: Path) -> None:
+    from nca.memory import IndexedStore, StoreConflict
+
+    if native.load("indexed_pages") is None:
+        pytest.skip("native indexed storage unavailable")
+    path, reference = journal_path
+    target = tmp_path / "channels"
+    store = IndexedStore(target)
+    initial = store.create_channels(1, 1, capacity_bytes=256)
+    names = ("a", "μ")
+    frames = array("q", [1, 2, 2, 4, 3, 4])
+    groups = array("q", [0, 0, 0, 1, 1, 0, 0, 2, 1, 1, 2, 3, 0, 1, 2, 4])
+    pages = array("q", [1, 1, -1, 1, 2, 2, 2, 3, 4, 2, 4, 4])
+    payload = b"abck"
+    before = target.read_bytes()
+    for table, index, value in (
+        (frames, 4, 1), (frames, 1, 5), (groups, 12, 2), (groups, 13, 2),
+        (groups, 12, 1), (pages, 9, -1), (pages, 10, 3), (pages, 11, 5),
+    ):
+        original = table[index]
+        table[index] = value
+        with pytest.raises(StoreConflict):
+            store.write_frames_encoded(initial, 2, names, frames, groups, pages, payload)
+        table[index] = original
+        assert target.read_bytes() == before
+    receipt = store.write_frames_encoded(initial, 2, names, frames, groups, pages, payload)
+    assert receipt["generation"] == 1
+    assert receipt["clock"] == PageJournal(path).write_encoded(names, frames, groups, pages, payload) == 3
+    for name in names:
+        result = store.read_channel(name)
+        assert (result["used"], result["capacity"]) == reference.usage()
+        assert [(row["address"], row["bytes"]) for row in result["rows"]] == reference.read(name, 0, 3)
+        for key in (b"", b"k"):
+            rows = store.read_channel(name, key=key)["rows"]
+            assert (rows[0]["address"] if rows else None) == reference.newest(name, key)

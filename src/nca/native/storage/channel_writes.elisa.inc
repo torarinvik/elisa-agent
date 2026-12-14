@@ -68,8 +68,15 @@ extend IndexedPages:
                 empty: LookupIndex = LookupIndex{heads: {}, links: []}
                 scan: DirectoryScan = try read_directory(stream, budget, DirectoryMode.Full, &empty)
                 scan.directory
-            raise RootError.Conflict if expected.store != directory.root.store or expected.generation != directory.root.generation or expected.transaction != directory.root.transaction or expected.clock != directory.clock or expected.entries != directory.entries.count
+            try check_predecessor(&directory, expected)
             catalog: ChannelCatalog = try channel_catalog(stream, &directory)
+            empty: u8[1] = []
+            try planned_frame(stream, directory, catalog, batches, budget, empty[0:0])
+
+        def check_predecessor(directory: PageDirectory&, expected: PageReceipt) -> void error[RootError]:
+            raise RootError.Conflict if expected.store != directory.root.store or expected.generation != directory.root.generation or expected.transaction != directory.root.transaction or expected.clock != directory.clock or expected.entries != directory.entries.count
+
+        def planned_frame(stream: mutable void&, directory: PageDirectory, catalog: ChannelCatalog, batches: darray[ChannelBatch]&, budget: usize, pending: view[u8]) -> ChannelFrame error[RootError] can[Blocking.IO, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             plans, channels, removed, released, deleted =
                 for index, batch in batches.enumerate() |stream, plans: mutable darray[RetentionPlan] = [], removed: mutable darray[bool] = [false for _ in directory.entries], released: mutable u64 = 0, deleted: mutable usize = 0, channels: mutable darray[NamedChannel] = []| -> (plans, channels, removed, released, deleted):
                     raise RootError.Conflict if batch.change_pin and batch.writes.count != 0
@@ -77,12 +84,12 @@ extend IndexedPages:
                     for prior in batches[0:index]:
                         raise RootError.Conflict if same_bytes(prior.name, batch.name)
                     plan: RetentionPlan = |stream, channels, removed|
-                        channel: NamedChannel = try named_channel(stream, &directory, catalog.channels, batch.name, budget)
+                        channel: NamedChannel = try named_channel(stream, &directory, catalog.channels, batch.name, budget, pending)
                         raise RootError.Conflict if channel.kind == 2
                         raise RootError.Corrupt if channel.used > catalog.used
                         channels.push(channel)
                         policy: Retention = Retention{before: batch.before, change_pin: batch.change_pin, address: batch.address, pinned: batch.pinned}
-                        try retention_plan(stream, &directory, channel, policy, budget, removed[0:removed.count])
+                        try retention_plan(stream, &directory, channel, policy, budget, removed[0:removed.count], pending)
                     raise RootError.Corrupt if plan.released > catalog.used - released
                     released <- released + plan.released
                     deleted <- deleted + 2 * plan.count
@@ -127,14 +134,17 @@ extend IndexedPages:
             ChannelEdit{source: index, first: first, replacement: plan.replacement, channel: NamedChannel{number: number, kind: 1, position: position, used: previous.used - plan.released + charge, entries: previous.entries - plan.count.u64() + (batch.writes.count - first).u64()}}
 
         def publish_frame(path: cstr, state: ChannelFrame&, transaction: u64, clock: u64, rows: view[u64], data: view[u8], budget: usize) -> PageDirectory error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
-            if state.deleted == 0:
-                return try update_encoded(path, &state.directory, transaction, clock, rows, data, budget)
-            entries: darray[PageExtent] =
-                retained: darray[PageExtent] = [item for index, item in state.directory.entries.enumerate() if not state.removed[index]]
-                changes: darray[PageChange] = try unpacked(rows, data, budget)
-                try merged(retained, state.directory.end_offset, &changes, budget)
+            entries: darray[PageExtent] = try frame_entries(state, state.directory.end_offset, rows, data, budget)
             request: Publication = Publication{store: state.directory.root.store, previous: state.directory.root.generation, transaction: transaction}
             try publish(path, request, clock, state.directory.end_offset, state.directory.entries, state.directory.blocks, entries, data)
+
+        def frame_entries(state: ChannelFrame&, start: u64, rows: view[u64], data: view[u8], budget: usize) -> darray[PageExtent] error[RootError] can[Abort.Panic, Memory.Allocate]:
+            changes: darray[PageChange] = try unpacked(rows, data, budget)
+            if state.deleted == 0:
+                try merged(state.directory.entries, start, &changes, budget)
+            else:
+                retained: darray[PageExtent] = [item for index, item in state.directory.entries.enumerate() if not state.removed[index]]
+                try merged(retained, start, &changes, budget)
 
         def channel_header(data: mutable darray[u8], catalog: ChannelCatalog, clock: u64) -> darray[u8] can[Abort.Panic, Memory.Allocate]:
             prefix: darray[u8] = StoreRoots::append_word(data, 0x3130504d4941434e).append_word(catalog.capacity).append_word(catalog.used).append_word(clock).append_word(catalog.channels.u64())
@@ -167,3 +177,5 @@ extend IndexedPages:
                         for byte in row.key |data|:
                             data.push(byte)
                         rows <- rows.push(metadata).push(row.address).push(data.count.u64()).push(0)
+
+include "./channel_transactions.elisa.inc"

@@ -292,3 +292,35 @@ def _indexed_writes(packed: bool) -> tuple[Callable[[], int], Callable[[], None]
             raise RuntimeError("indexed commit did not preserve all values and boundaries")
 
     return run, check
+
+
+def channel_frames() -> tuple[Callable[[], int], Callable[[], None]]:
+    """Commit the packed journal control directly to a native named store."""
+    from nca.memory import IndexedStore
+
+    directory = TemporaryDirectory()
+    store = IndexedStore(Path(directory.name) / "channels")
+    receipt = store.create_channels(1, 1, capacity_bytes=CAPACITY)
+    inputs = iter([pack(fixture(1 + batch * BATCH)) for batch in range(BATCHES)])
+
+    def run() -> int:
+        nonlocal receipt
+        frames, groups, pages, payload = next(inputs)
+        receipt = store.write_frames_encoded(
+            receipt, receipt["transaction"] + 1, CHANNELS, frames, groups, pages, payload)
+        if receipt["clock"] != frames[-2]:
+            raise RuntimeError(f"wrong committed clock in {directory.name}")
+        return BATCH
+
+    def check() -> None:
+        last = receipt["clock"]
+        for index, name in enumerate(CHANNELS):
+            result = store.read_channel(name)
+            if result["receipt"] != receipt or result["used"] != CAPACITY:
+                raise RuntimeError("channel transaction changed clock or logical charge")
+            expected = [(step, bytes([(step + index) % 256]) * 128)
+                        for step in range(last - WINDOW + 1, last + 1)]
+            if [(row["address"], row["bytes"]) for row in result["rows"]] != expected:
+                raise RuntimeError("channel transaction changed retained pages")
+
+    return run, check

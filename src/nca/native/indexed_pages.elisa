@@ -58,7 +58,17 @@ def write_channel(path: cstr, expected: PageReceipt, transaction: u64, clock: u6
 def write_frame(path: cstr, expected: PageReceipt, transaction: u64, clock: u64, batches: darray[ChannelBatch], budget: usize) -> PageReceipt error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
     try IndexedPages::write_frame(path, expected, transaction, clock, &batches, budget)
 
+@python_release_gil
+def write_frames(path: cstr, expected: PageReceipt, transaction: u64, steps: darray[ChannelStep], budget: usize, staging_bytes: usize) -> PageReceipt error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+    try IndexedPages::write_frames(path, expected, transaction, &steps, budget, staging_bytes)
+
+@python_release_gil
+def write_frames_encoded(path: cstr, expected: PageReceipt, transaction: u64, names: darray[sview], frames: view[i64], groups: view[i64], pages: view[i64], payload: view[u8], budget: usize, staging_bytes: usize) -> PageReceipt error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+    try IndexedPages::write_frames_encoded(path, expected, transaction, &names, frames, groups, pages, payload, budget, staging_bytes)
+
 export pymodule indexed_pages:
+    fn write_frames_encoded
+    fn write_frames
     fn create_channels
     fn write_channel
     fn write_frame

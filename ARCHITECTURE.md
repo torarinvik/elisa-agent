@@ -3079,9 +3079,20 @@ one channel to reuse capacity released by another in either input order.
 It then admits writes, orders catalog edits by channel number, and
 publishes one directory and clock. Empty frames can advance the clock.
 Single-channel writes use this same path. Preparation scans the catalog
-for each channel and retains one directory-wide removal bitmap. The
-SQLite journal still handles groups of multiple frames in a transaction
-and the original store still handles high-level record operations.
+for each channel and retains one directory-wide removal bitmap.
+
+`IndexedStore.write_frames` applies ordered frames to a private directory.
+Each step sees earlier writes, pins and expiry and must satisfy capacity
+and clock constraints independently. Only surviving staged extents are
+published, in one generation after rechecking the predecessor receipt.
+The staging limit charges encoded data and metadata across steps, including
+superseded bytes. It excludes input buffers, decoded steps, directory
+workspace and the final copy of live extents.
+
+`write_frames_encoded` accepts the packed journal layout with nonnegative
+addresses strictly increasing within each group. The `channel_frames`
+CPU control measures this entry with prepacked inputs. High-level record
+operations and the original page journal still use SQLite.
 
 The page journal requires the system SQLite library at build time. A host
 provisions a version 4 store, then submits one or more frames through

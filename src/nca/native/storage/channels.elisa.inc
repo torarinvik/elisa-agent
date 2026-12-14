@@ -44,7 +44,7 @@ extend IndexedPages:
                 scan.directory
             catalog: ChannelCatalog = try channel_catalog(stream, &directory)
             rows: darray[ChannelRow] = |stream|
-                channel: NamedChannel = try named_channel(stream, &directory, catalog.channels, query.name, budget)
+                channel: NamedChannel = try named_channel(stream, &directory, catalog.channels, query.name, budget, query.name[0:0])
                 if channel.kind != 1 or query.first > query.last:
                     []
                 else:
@@ -77,14 +77,26 @@ extend IndexedPages:
         def same_bytes(left: view[u8], right: view[u8]) -> bool can[Abort.Panic]:
             left.len == right.len and (equal and left[place] == byte for place, byte in right.enumerate() with equal: bool = true)
 
-        def named_channel(stream: mutable void&, directory: PageDirectory&, channels: usize, name: view[u8], budget: usize) -> NamedChannel error[RootError] can[Blocking.IO, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+        # Uncommitted extents are addressed immediately after the physical
+        # end of the locked snapshot. They never reach the file reader.
+        def staged_read(stream: mutable void&, base: u64, pending: view[u8], item: PageExtent, output: mutable view[u8]) -> void error[RootError] can[Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
+            requires item.length == output.len.u64()
+            if item.offset < base:
+                try fill(stream, item, output)
+            else:
+                start: usize = (item.offset - base).usize()
+                raise RootError.Corrupt if start > pending.len or output.len > pending.len - start
+                for index, byte in pending[start:start + output.len].enumerate() |output|:
+                    output[index] <- byte
+
+        def named_channel(stream: mutable void&, directory: PageDirectory&, channels: usize, name: view[u8], budget: usize, pending: view[u8]) -> NamedChannel error[RootError] can[Blocking.IO, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             requires channels < directory.entries.count
             for index, item in directory.entries[1:channels + 1].enumerate() |stream, found: mutable NamedChannel = NamedChannel{number: 0, kind: 0, position: 0, used: 0, entries: 0}| -> found:
                 raise RootError.Corrupt if item.address != index.u64() + 1 or item.length < 25
                 if item.length - 25 == name.len.u64():
                     raise RootError.Exhausted if item.length > budget.u64()
                     bytes: mutable darray[u8] = [0 for _ in 0..<item.length.usize()]
-                    try fill(stream, item, bytes[0:bytes.count])
+                    try staged_read(stream, directory.end_offset, pending, item, bytes[0:bytes.count])
                     raise RootError.Corrupt if bytes[0] > 2
                     if same_bytes(bytes[25:bytes.count], name):
                         raise RootError.Corrupt if found.number != 0

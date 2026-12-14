@@ -56,6 +56,13 @@ class ChannelBatch(TypedDict):
     pinned: NotRequired[bool]
 
 
+class ChannelStep(TypedDict):
+    """One logical clock step inside a native channel transaction."""
+
+    clock: int
+    batches: Sequence[ChannelBatch]
+
+
 class ChannelRow(TypedDict):
     address: int
     pinned: bool
@@ -126,6 +133,44 @@ class IndexedStore:
         try:
             result: PageReceipt = self._kernel.create_channels(
                 self._path, identity, transaction, capacity_bytes, self._budget)
+        except self._kernel.RootError as error:
+            self._raise(error.code)
+            raise
+        return result
+
+    def write_frames(self, previous: PageReceipt, transaction: int, steps: Sequence[ChannelStep], *,
+                     staging_bytes: int = 64 << 20) -> PageReceipt:
+        """Commit ordered steps together. Each step sees all prior staged changes.
+
+        The byte limit covers the aggregate encoded step payloads including
+        headers and keys. Directory workspace and the final live copy are separate.
+        """
+        if type(staging_bytes) is not int or not 0 <= staging_bytes < 1 << 63:
+            raise ValueError("staging_bytes must be a nonnegative signed 64-bit size")
+        try:
+            result: PageReceipt = self._kernel.write_frames(
+                self._path, previous, transaction, steps, self._budget, staging_bytes)
+        except self._kernel.RootError as error:
+            self._raise(error.code)
+            raise
+        return result
+
+    def write_frames_encoded(self, previous: PageReceipt, transaction: int, names: Sequence[str],
+                             frames: array[int] | memoryview, groups: array[int] | memoryview,
+                             pages: array[int] | memoryview, payload: bytes | memoryview, *,
+                             staging_bytes: int = 64 << 20) -> PageReceipt:
+        """Commit packed journal frames with strictly increasing addresses per group.
+
+        Signed 64-bit rows contain (clock, group end), (name index, expiry flag,
+        cutoff, page end) and (address, value end, key end). Ends are exclusive.
+        Use -1 for an absent key. Keep input buffers stable until return.
+        """
+        if type(staging_bytes) is not int or not 0 <= staging_bytes < 1 << 63:
+            raise ValueError("staging_bytes must be a nonnegative signed 64-bit size")
+        try:
+            result: PageReceipt = self._kernel.write_frames_encoded(
+                self._path, previous, transaction, names, frames, groups, pages, payload,
+                self._budget, staging_bytes)
         except self._kernel.RootError as error:
             self._raise(error.code)
             raise

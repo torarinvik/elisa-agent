@@ -11,7 +11,7 @@ from threading import Barrier
 import pytest
 
 from nca import native
-from nca.memory import ChannelBatch, IndexedStore, MemoryFull, PageChange, PageLookup, StoreConflict
+from nca.memory import ChannelBatch, ChannelStep, IndexedStore, MemoryFull, PageChange, PageLookup, StoreConflict
 from storage_format import descriptor
 
 
@@ -525,3 +525,60 @@ def test_frame_rolls_back_every_channel(store: IndexedStore, tmp_path: Path) -> 
     assert current["generation"] == receipt["generation"] + 1
     assert client.read_channel("a")["rows"] == [dict(address=1, bytes=b"old", pinned=True)]
     assert client.read_channel("b")["used"] == 6
+
+
+@pytest.mark.usefixtures("store")
+def test_private_steps_share_pins_expiry_and_capacity(tmp_path: Path) -> None:
+    path = tmp_path / "store"
+    store = IndexedStore(path, directory_bytes=296)
+    initial = store.create_channels(12, 1, capacity_bytes=20)
+    steps: list[ChannelStep] = [
+        dict(clock=1, batches=[dict(name=b"a", writes=[
+            dict(address=1, bytes=b"temporary-only", key=b"key", keyed=True)])]),
+        dict(clock=2, batches=[dict(name=b"a", writes=[], change_pin=True, address=1, pinned=True, before=2)]),
+        dict(clock=3, batches=[dict(name=b"a", writes=[], before=3)]),
+    ]
+    # A page pinned in step two still consumes capacity in step four.
+    too_large: ChannelStep = dict(clock=4, batches=[dict(
+        name=b"b", writes=[dict(address=4, bytes=b"data", key=b"")])])
+    before = path.read_bytes()
+    with pytest.raises(MemoryFull):
+        store.write_frames(initial, 2, [*steps, too_large])
+    assert path.read_bytes() == before
+    release: ChannelBatch = dict(name=b"a", writes=[], change_pin=True, address=1, pinned=False, before=4)
+    steps.append(dict(clock=4, batches=[*too_large["batches"], release]))
+    steps.append(dict(clock=4, batches=[dict(name=b"a", writes=[
+        dict(address=1, bytes=b"new", key=b"", keyed=True)])]))
+    steps.append(dict(clock=5, batches=[]))
+    committed = store.write_frames(initial, 2, steps)
+    assert committed == dict(initial, generation=1, transaction=2, clock=5, entries=7)
+    assert b"temporary-only" not in path.read_bytes()
+    reopened = IndexedStore(path)
+    assert reopened.read_channel("a", key=b"")["rows"] == [dict(address=1, bytes=b"new", pinned=False)]
+    assert reopened.read_channel("b")["used"] == 7
+    assert reopened.read_channel("b")["rows"] == [dict(address=4, bytes=b"data", pinned=False)]
+    with pytest.raises(StoreConflict):
+        store.write_frames(initial, 3, steps)
+
+
+@pytest.mark.usefixtures("store")
+def test_step_admission_is_atomic(tmp_path: Path) -> None:
+    path = tmp_path / "store"
+    store = IndexedStore(path, directory_bytes=176)
+    initial = store.create_channels(1, 1, capacity_bytes=5)
+    step: ChannelStep = dict(clock=1, batches=[dict(name=b"a", writes=[
+        dict(address=1, bytes=b"data", key=b"k", keyed=True)])])
+    later: ChannelStep = dict(clock=2, batches=[])
+    before = path.read_bytes()
+    rewind: ChannelStep = dict(clock=0, batches=[])
+    for last in (step, rewind):
+        with pytest.raises(StoreConflict):
+            store.write_frames(initial, 2, [step, last])
+    # 72-byte header, 26-byte channel, 4 data bytes and 2 metadata bytes,
+    # followed by a clock-only header.
+    with pytest.raises(BufferError):
+        store.write_frames(initial, 2, [step, later], staging_bytes=175)
+    assert path.read_bytes() == before
+    assert store.write_frames(initial, 2, [], staging_bytes=0) == initial
+    result = store.write_frames(initial, 2, [step, later], staging_bytes=176)
+    assert result["clock"] == 2 and result["generation"] == 1
