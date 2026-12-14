@@ -1,3 +1,24 @@
+struct ChannelState:
+    retention: i64
+    pending: bool
+    encoded: view[u8]
+
+struct WorkingRead:
+    clock: i64
+    channels: darray[ChannelState]
+
+struct PageReadResult:
+    clock: i64
+    rows: i64
+    bytes: i64
+
+struct CachedPageReadResult:
+    clock: i64
+    rows: i64
+    bytes: i64
+    hits: i64
+    fetches: i64
+
 struct ResidentBudget:
     bytes: i64
     entries: i64
@@ -116,3 +137,16 @@ module PageResidency:
                         slot
                 cache <- append_recent(cache, slot)
                 cache.index <- cache.index.put(key, slot) can Global{Read,Write}
+
+        def reuse(payload: mutable darray[u8], span: PageSpan, capacity: usize) -> darray[u8] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            requires span.end >= span.first and span.end <= payload.count
+            requires span.end - span.first <= capacity - payload.count
+            length: usize = span.end - span.first
+            if length == 0:
+                payload
+            else:
+                _ = |payload|
+                    first: usize = payload.count
+                    payload.resize(first + length)
+                    memcpy((&payload[first]).cast[mutable void&], (&payload[span.first]).cast[void&], length)
+                payload

@@ -11,7 +11,7 @@ from threading import Barrier
 import pytest
 
 from nca import native
-from nca.memory import ChannelBatch, ChannelStep, IndexedStore, MemoryFull, PageChange, PageLookup, StoreConflict
+from nca.memory import ChannelBatch, ChannelStep, IndexedStore, MemoryFull, PageChange, PageLookup, PageReceipt, StoreConflict
 from storage_format import descriptor
 
 
@@ -582,3 +582,35 @@ def test_step_admission_is_atomic(tmp_path: Path) -> None:
     assert store.write_frames(initial, 2, [], staging_bytes=0) == initial
     result = store.write_frames(initial, 2, [step, later], staging_bytes=176)
     assert result["clock"] == 2 and result["generation"] == 1
+
+
+@pytest.mark.usefixtures("store")
+def test_working_points_are_atomic_and_snapshot_scoped(tmp_path: Path) -> None:
+    from nca.memory import CachedPageReadResult, ChannelState
+
+    client = IndexedStore(tmp_path / "points")
+    initial = client.create_channels(1, 1, capacity_bytes=256)
+    previous = client.write_channel(initial, 2, 4, "a", [
+        dict(address=i, bytes=value, key=b"") for i, value in enumerate((b"a", b"b", b"", b"d", b"old"))])
+    receipt = client.pin_channel(previous, 3, "a", 0, True)
+    states: list[ChannelState] = [dict(retention=3, pending=True, encoded=b"new")]
+    points = array("q", [0, 0, 0, 1, 0, 2, 0, 3, 0, 3, 0, 4, 0, -1])
+    rows = array("q", [-1]) * 15
+    payload = bytearray(b"!!!!!!")
+
+    def read(snapshot: PageReceipt, capacity: int = 6) -> CachedPageReadResult:
+        return client.read_working_into(snapshot, ["a"], states, points, rows, memoryview(payload)[:capacity],
+                                        resident_bytes=4, resident_entries=2)
+
+    with pytest.raises(StoreConflict):
+        read(previous)
+    with pytest.raises(BufferError):
+        read(receipt, 5)
+    points[-2] = 1
+    with pytest.raises(StoreConflict):
+        read(receipt)
+    assert rows.tolist() == [-1] * 15 and payload == b"!!!!!!"
+    points[-2] = 0
+    assert read(receipt) == dict(clock=4, rows=5, bytes=6, hits=2, fetches=5)
+    assert rows.tolist() == [0, 0, 1, 2, 2, 1, 3, 3, 2, 4, 3, 3, 5, 4, 6]
+    assert payload == b"addnew"

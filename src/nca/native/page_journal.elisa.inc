@@ -52,27 +52,6 @@ struct JournalFrame:
     clock: i64
     channels: darray[JournalChannel]
 
-struct ChannelState:
-    retention: i64
-    pending: bool
-    encoded: view[u8]
-
-struct WorkingRead:
-    clock: i64
-    channels: darray[ChannelState]
-
-struct PageReadResult:
-    clock: i64
-    rows: i64
-    bytes: i64
-
-struct CachedPageReadResult:
-    clock: i64
-    rows: i64
-    bytes: i64
-    hits: i64
-    fetches: i64
-
 module PageJournal:
     private:
         const SqliteOk: i32 = 0
@@ -340,19 +319,6 @@ module PageJournal:
                     memcpy((&payload[first]).cast[mutable void&], bytes.cast[void&], size)
                 payload
 
-        def reuse_bytes(payload: mutable darray[u8], span: PageSpan, capacity: usize) -> darray[u8] error[PageJournalError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
-            requires span.end >= span.first and span.end <= payload.count
-            length: usize = span.end - span.first
-            raise PageJournalError.OutputCapacity if length > capacity - payload.count
-            if length == 0:
-                payload
-            else:
-                _ = |payload|
-                    first: usize = payload.count
-                    payload.resize(first + length)
-                    memcpy((&payload[first]).cast[mutable void&], (&payload[span.first]).cast[void&], length)
-                payload
-
         def range_cursor(database: JournalDatabase) -> JournalStatement error[PageJournalError]:
             try prepare(database, "SELECT address, encoded FROM entries WHERE channel=?1 AND ref IS NULL AND address BETWEEN ?2 AND ?3 ORDER BY address")
 
@@ -394,7 +360,8 @@ module PageJournal:
                         hits += 1
                         true
                     elif PageResidency::touch(cache, page) is span:
-                        payload <- try reuse_bytes(payload, span, byte_capacity)
+                        raise PageJournalError.OutputCapacity if span.end - span.first > byte_capacity - payload.count
+                        payload <- PageResidency::reuse(payload, span, byte_capacity)
                         hits += 1
                         true
                     else:

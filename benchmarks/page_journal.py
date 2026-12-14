@@ -113,16 +113,27 @@ def encoded_reads() -> Callable[[], int]:
     return run
 
 
-def point_reads(resident_bytes: int, resident_entries: int, fetches: int, *, working: bool = False) -> Callable[[], int]:
+def point_reads(resident_bytes: int, resident_entries: int, fetches: int, *,
+                working: bool = False, indexed: bool = False) -> Callable[[], int]:
     directory = TemporaryDirectory()
     path = Path(directory.name) / "memory.sqlite"
     pages = [bytes([address % 256]) * (32 + address % 5 * 24) for address in range(768)]
-    store = Store(path, capacity_bytes=1_000_000)
-    try:
-        store.write([(name, address, page, None) for name in CHANNELS
-                     for address, page in enumerate(pages)], 767)
-    finally:
-        store.close()
+    if indexed:
+        from nca.memory import ChannelState, IndexedStore
+
+        client = IndexedStore(Path(directory.name) / "points")
+        initial = client.create_channels(1, 1, capacity_bytes=1_000_000)
+        receipt = client.write_frame(initial, 2, 767, [
+            dict(name=name.encode(), writes=[dict(address=i, bytes=data, key=b"") for i, data in enumerate(pages)])
+            for name in CHANNELS])
+        states: list[ChannelState] = [dict(retention=768, pending=False, encoded=b"") for _ in CHANNELS]
+    else:
+        store = Store(path, capacity_bytes=1_000_000)
+        try:
+            store.write([(name, address, page, None) for name in CHANNELS
+                         for address, page in enumerate(pages)], 767)
+        finally:
+            store.close()
     rng = Random(1904)
     count = 24_576
     requests = [(rng.randrange(len(CHANNELS)), rng.randrange(32) if rng.random() < .88 else rng.randrange(768))
@@ -135,7 +146,8 @@ def point_reads(resident_bytes: int, resident_entries: int, fetches: int, *, wor
     rows = array("q", [0]) * len(expected_rows)
     payload = bytearray(len(expected_payload))
     expected = {"clock": 767, "rows": count, "bytes": len(payload), "hits": count - fetches, "fetches": fetches}
-    journal = PageJournal(path)
+    if not indexed:
+        journal = PageJournal(path)
     memory = None
     if working:
         store = Store(path, capacity_bytes=1_000_000)
@@ -143,7 +155,10 @@ def point_reads(resident_bytes: int, resident_entries: int, fetches: int, *, wor
                                codecs=dict.fromkeys(CHANNELS, Codec(encode, bytes)))
 
     def run() -> int:
-        if memory is None:
+        if indexed:
+            result = client.read_working_into(receipt, CHANNELS, states, points, rows, payload,
+                                              resident_bytes=resident_bytes, resident_entries=resident_entries)
+        elif memory is None:
             result = journal.read_cached_into(CHANNELS, points, rows, payload,
                                               resident_bytes=resident_bytes, resident_entries=resident_entries)
         else:
@@ -155,6 +170,11 @@ def point_reads(resident_bytes: int, resident_entries: int, fetches: int, *, wor
     run()
     assert rows == expected_rows and payload == expected_payload
     return run
+
+
+def channel_points() -> Callable[[], int]:
+    """Replay the working-memory trace through the indexed snapshot reader."""
+    return point_reads(16_384, 768, 2_837, indexed=True)
 
 
 def cached_points() -> Callable[[], int]:

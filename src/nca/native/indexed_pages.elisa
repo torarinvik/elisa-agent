@@ -1,5 +1,6 @@
 include "./storage/directory.elisa.inc"
 include "./storage/channel_writes.elisa.inc"
+include "./storage/channel_points.elisa.inc"
 
 @python_release_gil
 def create(path: cstr, identity: u64, transaction: u64, clock: u64, changes: darray[PageChange], budget: usize) -> PageReceipt error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
@@ -70,7 +71,12 @@ def write_frames_encoded(path: cstr, expected: PageReceipt, transaction: u64, na
 def advance_encoded(path: cstr, expected: PageReceipt, transaction: u64, names: darray[sview], limits: view[i64], sizes: view[i64], payload: view[u8], budget: usize, staging_bytes: usize) -> PageReceipt error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
     try IndexedPages::advance_encoded(path, expected, transaction, &names, limits, sizes, payload, budget, staging_bytes)
 
+@python_release_gil
+def read_working_into(path: cstr, expected: PageReceipt, channels: darray[ChannelState], names: darray[sview], points: view[i64], rows: mutable view[i64], payload: mutable view[u8], resident: ResidentBudget, budget: usize) -> CachedPageReadResult error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast, Global.Read, Global.Write]:
+    try IndexedPages::read_working_into(path, expected, &channels, &names, points, rows, payload, resident, budget) can Global{Read,Write}
+
 export pymodule indexed_pages:
+    fn read_working_into
     fn advance_encoded
     fn write_frames_encoded
     fn write_frames

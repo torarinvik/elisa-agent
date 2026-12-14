@@ -6,10 +6,20 @@ import os
 from array import array
 from collections.abc import Sequence
 from pathlib import Path
-from typing import NotRequired, TypedDict
+from typing import TYPE_CHECKING, NotRequired, TypedDict
 
 from nca import native
 from nca.memory.records import MemoryFull
+
+
+if TYPE_CHECKING:
+    from nca.memory.journal import CachedPageReadResult
+
+
+class ChannelState(TypedDict):
+    retention: int
+    pending: bool
+    encoded: bytes
 
 
 class PageChange(TypedDict):
@@ -318,6 +328,25 @@ class IndexedStore:
             result: PageReceipt = self._kernel.update_encoded(
                 self._path, previous["store"], previous["generation"], transaction,
                 previous["clock"] if clock is None else clock, rows, payload, self._budget)
+        except self._kernel.RootError as error:
+            self._raise(error.code)
+            raise
+        return result
+
+    def read_working_into(self, expected: PageReceipt, names: Sequence[str], channels: Sequence[ChannelState],
+                          points: array[int] | memoryview, rows: array[int] | memoryview,
+                          payload: bytearray | memoryview, *, resident_bytes: int,
+                          resident_entries: int) -> CachedPageReadResult:
+        """Read signed (channel index, address) pairs against a single receipt.
+
+        Supply disjoint outputs for (request index, address, byte end) triples
+        and concatenated values. Keep input buffers stable until return.
+        Pending values override the current address. Pins bypass retention.
+        """
+        try:
+            result: CachedPageReadResult = self._kernel.read_working_into(
+                self._path, expected, channels, names, points, rows, payload,
+                {"bytes": resident_bytes, "entries": resident_entries}, self._budget)
         except self._kernel.RootError as error:
             self._raise(error.code)
             raise

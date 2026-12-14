@@ -3099,6 +3099,15 @@ at the next clock, even for channels with no incoming page. A limit of
 one drops the new page immediately. Zero disables expiry. The receipt
 guards the starting snapshot and the full sequence commits once.
 The `channel_steps` control measures this operation with prepacked inputs.
+`IndexedStore.read_working_into` resolves named channels once against
+the supplied snapshot receipt. Pending data at the current clock takes
+precedence. Pins allow reads outside the retention window. A batch-local
+LRU shares spans of staged output under byte and entry limits. Full
+directory materialization, metadata scratch space and output staging
+are separate costs. The reader copies rows and bytes to caller buffers
+only after the entire request succeeds. The `channel_points` control
+replays the working-memory point trace against this entry.
+
 High-level working memory, record operations and the original page
 journal still use SQLite.
 

@@ -50,7 +50,7 @@ class PageReadResult(TypedDict):
 
 
 class CachedPageReadResult(PageReadResult):
-    """Snapshot receipt with resident hits and SQLite lookups."""
+    """Snapshot receipt with resident hits and backing store lookups."""
 
     hits: int
     fetches: int
