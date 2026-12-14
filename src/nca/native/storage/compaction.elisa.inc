@@ -19,14 +19,8 @@ extend IndexedPages:
             temporary: cstr = (&name[0]).cast[cstr]
             catch relocated(source, target, header, layout):
                 _:
-                    published: bool = fclose(target) == 0 and PosixFile::link_exclusive(temporary, destination)
-                    removed: bool = remove_file(temporary)
-                    if not published:
-                        raise RootError.Storage
-                    elif not PosixFile::synchronize_parent(destination) or not removed:
-                        raise RootError.Uncertain
-                    else:
-                        expected
+                    try StorePublication::link_closed(temporary, destination, fclose(target) == 0)
+                    expected
                 error failure:
                     _ = fclose(target)
                     _ = remove_file(temporary)
