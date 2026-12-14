@@ -1,13 +1,14 @@
 """Check native recovery against independently encoded, immutable store images."""
 
 import os
+import struct
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
 
-from storage_format import descriptor
+from storage_format import checksum, descriptor
 
 
 @pytest.fixture(scope="module")
@@ -143,3 +144,17 @@ def test_writer_waits_for_shared_lock(tmp_path: Path, program: Path) -> None:
 
 def test_sparse_snapshot_predecessors_and_stale_updates(tmp_path: Path, program: Path) -> None:
     subprocess.run([program, tmp_path / "sparse", "snapshots"], check=True, timeout=5)
+
+def test_short_interior_directory_run(tmp_path: Path, program: Path) -> None:
+    path = tmp_path / "runs"
+    first = struct.pack("<5Q", 1, 0, 8192, 0, 0)
+    tail = b"".join(struct.pack("<5Q", 1, address, 8192, 0, 0) for address in (1, 2))
+    for version, expected in ((3, 0), (2, 100)):
+        manifest = (b"NCAPAGE" + bytes([version]) + bytes(8) +
+                    struct.pack("<3Q", 1, 8192, checksum(first)) +
+                    struct.pack("<3Q", 2, 0, checksum(tail)) + tail)
+        root = descriptor(0, 8192 + len(first), manifest).ljust(8192, b"\0")
+        path.write_bytes(root + first + manifest)
+        assert subprocess.run([program, path, "runs"], timeout=5).returncode == expected
+        path.write_bytes(root + b"!" + first[1:] + manifest)
+        assert subprocess.run([program, path, "runs"], timeout=5).returncode == 100

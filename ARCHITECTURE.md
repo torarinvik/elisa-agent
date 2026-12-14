@@ -2980,10 +2980,16 @@ Version 1 stores consecutive entries. Version 2 groups them into blocks
 of 100 entries with a possibly shorter final block. Each block starts with
 three little-endian 64-bit words giving count, absolute offset and CRC-64.
 Zero offset places the records immediately after the triple. Other offsets
-point directly to immutable records in earlier manifests of either version.
-The writer can share intact blocks when this saves space.
-Insertions and expiry can shift and rewrite the entire suffix. Readers
-must support version 2 before writers enable sharing.
+point directly to immutable records in earlier manifests.
+
+Version 3 uses the same triples and permits short interior blocks.
+Full-directory writers merge old and new keys and share unchanged runs
+of at least 16 entries within a verified leaf, even when insertions or
+removals shifted them. Partial runs receive their own CRC. Sharing is
+used only when it saves more bytes than the triples cost. Readers must
+support version 3 before deploying these writers. Streaming checkpoint
+updates repack short interior runs into version 1 or 2, and compaction
+always emits a flat version 1 manifest.
 
 The runner limits both stored and expanded directories to 64 MiB and individual page
 reads to 1 GiB. These limits exclude transient allocations and runtime
@@ -2992,7 +2998,7 @@ order, including unrequested blocks. Inspection retains no entries. Point
 reads retain only exact matches and stage requested payloads until all
 checks succeed. Their index workspace scales with request count, while
 scan time still scales with directory size. Receipts count all live pages.
-The runner keeps the first extent, file position and checksum of each
+The runner keeps the first extent, count, file position and checksum of each
 block in a reusable snapshot. A predecessor lookup binary searches those
 first keys, reads at most one block and verifies it against the saved CRC.
 This relies on immutable appended bytes and a stable file path.

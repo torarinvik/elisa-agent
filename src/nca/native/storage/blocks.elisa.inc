@@ -40,6 +40,7 @@ module LookupKeys:
                 cursor <- link.earlier
 
 struct IndexBlock:
+    count: usize
     offset: u64
     checksum: u64
 
@@ -73,6 +74,7 @@ module DirectoryBlocks:
     public:
         const Flat: u64 = 0x014547415041434e
         const Blocked: u64 = 0x024547415041434e
+        const Runs: u64 = 0x034547415041434e
         const Capacity: usize = 100
 
         def read(stream: mutable void&, header: DirectoryHeader, budget: usize, mode: DirectoryMode, requested: LookupIndex&) -> DirectoryIndex error[RootError] can[Blocking.IO, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
@@ -94,7 +96,7 @@ module DirectoryBlocks:
         def decoded(stream: mutable void&, header: DirectoryHeader, cursor: mutable u64, remaining_entries: usize, previous: PageExtent?, keep_checksum: bool) -> DirectoryLeaf error[RootError] can[Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
             requires cursor >= 16 and cursor < header.root.length
             count, offset, expected = |stream|
-                if header.format == Blocked:
+                if header.format != Flat:
                     raise RootError.Corrupt if header.root.length - cursor < 24
                     triple: mutable u8[24] = []
                     try filled(stream, header.root.offset + cursor, triple[0:24])
@@ -102,7 +104,7 @@ module DirectoryBlocks:
                 else:
                     remaining: u64 = (header.root.length - cursor) / 40
                     (remaining if remaining < Capacity.u64() else Capacity.u64(), 0.u64(), 0.u64())
-            cursor += 24 if header.format == Blocked
+            cursor += 24 if header.format != Flat
             raise RootError.Corrupt if count == 0 or count > Capacity.u64()
             raise RootError.Exhausted if count.usize() > remaining_entries
             block, buffer = |cursor, stream|
@@ -114,11 +116,11 @@ module DirectoryBlocks:
                         raise RootError.Corrupt if offset < StoreRoots::DataStart or offset > header.root.offset or size > header.root.offset - offset
                     location: u64 = header.root.offset + cursor if offset == 0 else offset
                     cursor += size if offset == 0
-                    raise RootError.Corrupt if count < Capacity.u64() and cursor != header.root.length
+                    raise RootError.Corrupt if header.format != Runs and count < Capacity.u64() and cursor != header.root.length
                     buffer: mutable u8[4000] = []
                     try filled(stream, location, buffer[0:size.usize()])
-                    (IndexBlock{offset: location, checksum: StoreRoots::checksum(buffer[0:size.usize()]) if keep_checksum or header.format == Blocked else 0}, buffer)
-                raise RootError.Corrupt if header.format == Blocked and block.checksum != expected
+                    (IndexBlock{count: count.usize(), offset: location, checksum: StoreRoots::checksum(buffer[0:size.usize()]) if keep_checksum or header.format != Flat else 0}, buffer)
+                raise RootError.Corrupt if header.format != Flat and block.checksum != expected
                 (block, data)
             items: PageExtent[100] =
                 for index in 0..<count.usize() |items: mutable PageExtent[100] = [], prior: mutable PageExtent? = previous| -> items:
@@ -131,7 +133,8 @@ module DirectoryBlocks:
 
         # A sparse snapshot retains each block's first key and CRC. Only
         # the candidate block needs to be read again for a predecessor.
-        def predecessor(path: cstr, block: IndexBlock, count: usize, limit: u64, channel: u64, bound: u64) -> PageExtent? error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+        def predecessor(path: cstr, block: IndexBlock, limit: u64, channel: u64, bound: u64) -> PageExtent? error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+            count: usize = block.count
             raise RootError.Corrupt if count == 0 or count > Capacity
             buffer: u8[4000] =
                 stream: mutable heap void& = get fopen(path.cast[u8&], "rb") else raise RootError.Storage
@@ -171,42 +174,74 @@ module DirectoryBlocks:
         # Compare metadata exactly. Checksums protect the bytes on disk and
         # are never used to decide whether two pages are interchangeable.
         def encode(clock: u64, location: u64, old: darray[PageExtent]&, previous: darray[IndexBlock]&, entries: darray[PageExtent]&) -> EncodedIndex can[Abort.Panic, Memory.Allocate]:
-            blocked, shared =
-                count: usize = (entries.count + Capacity - 1) / Capacity
-                shared: darray[bool] = [unchanged(index * Capacity, old, entries) for index in 0..<count]
-                saved: usize = (total + (40 * width(entries.count, index * Capacity) if reused else 0) for index, reused in shared.enumerate() with total: usize = 0)
-                (saved > count * 24, shared)
-            format: u64 = Blocked if blocked else Flat
-            for index, reused in shared.enumerate() |record: mutable darray[u8] = StoreRoots::append_word([], format).append_word(clock), blocks: mutable darray[IndexBlock] = []| -> EncodedIndex{bytes: record, blocks: blocks}:
-                start: usize = index * Capacity
-                length: usize = width(entries.count, start)
-                if blocked and reused:
-                    block: IndexBlock = previous[index]
-                    record <- record.append_word(length.u64()).append_word(block.offset).append_word(block.checksum)
-                    blocks.push(block)
+            plan: darray[IndexBlock] =
+                candidate: darray[IndexBlock] = shifted(old, previous, entries)
+                saved: usize = (total + block.count for block in candidate if block.offset != 0 with total: usize = 0)
+                candidate if saved * 40 > candidate.count * 24 else inline_blocks([], entries.count)
+            blocked: bool = any block in plan where block.offset != 0
+            format: u64 =
+                if not blocked:
+                    Flat
+                elif any index in 1..<plan.count where plan[index - 1].count != Capacity:
+                    Runs
+                else:
+                    Blocked
+            for block in plan |start: mutable usize = 0, record: mutable darray[u8] = StoreRoots::append_word([], format).append_word(clock), blocks: mutable darray[IndexBlock] = []| -> EncodedIndex{bytes: record, blocks: blocks}:
+                if block.offset != 0:
+                    record <- record.append_word(block.count.u64()).append_word(block.offset).append_word(block.checksum)
+                    blocks <- blocks.push(block)
                 else:
                     if blocked:
-                        record <- record.append_word(length.u64()).append_word(0).append_word(0)
+                        record <- record.append_word(block.count.u64()).append_word(0).append_word(0)
                     first: usize = record.count
-                    for item in entries[start:start + length] |record|:
-                        record <- appended(record, item)
+                    record <- serialized(record, entries[start:start + block.count])
                     checksum: u64 = StoreRoots::checksum(record[first:record.count])
                     if blocked:
                         for shift in 0..<8 |record|:
                             record[first - 8 + shift] <- ((checksum >> (8 * shift).u64()) & 255).u8()
-                    blocks.push(IndexBlock{offset: location + first.u64(), checksum: checksum})
+                    blocks <- blocks.push(IndexBlock{count: block.count, offset: location + first.u64(), checksum: checksum})
+                start += block.count
 
     private:
-        def width(count: usize, start: usize) -> usize:
-            requires start <= count
-            count - start if count - start < Capacity else Capacity
+        def serialized(record: mutable darray[u8], items: view[PageExtent]) -> darray[u8] can[Abort.Panic, Memory.Allocate]:
+            for item in items |record| -> record:
+                record <- appended(record, item)
 
-        def unchanged(start: usize, old: darray[PageExtent]&, entries: darray[PageExtent]&) -> bool can[Abort.Panic]:
-            requires start < entries.count
-            return false if start >= old.count
-            length: usize = width(entries.count, start)
-            return false if width(old.count, start) != length
-            not (any index in start..<(start + length) where different(old[index], entries[index]))
+        def inline_blocks(blocks: mutable darray[IndexBlock], count: usize) -> darray[IndexBlock] can[Abort.Panic, Memory.Allocate]:
+            while remaining > 0 |remaining: mutable usize = count, blocks| -> blocks:
+                length: usize = remaining if remaining < Capacity else Capacity
+                blocks <- blocks.push(IndexBlock{offset: 0, count: length, checksum: 0})
+                remaining -= length
+
+        # Merge the sorted directories. Reuse only ranges within one
+        # validated source leaf, never a range crossing a descriptor.
+        def shifted(old: darray[PageExtent]&, previous: darray[IndexBlock]&, entries: darray[PageExtent]&) -> darray[IndexBlock] can[Abort.Panic, Memory.Allocate]:
+            blocks, written =
+                for block in previous[0:previous.count] |base: mutable usize = 0, next: mutable usize = 0, written: mutable usize = 0, blocks: mutable darray[IndexBlock] = []| -> (blocks, written):
+                    while source < base + block.count and next < entries.count |source: mutable usize = base, next, written, blocks|:
+                        if before(old[source], entries[next].channel, entries[next].address):
+                            source += 1
+                        elif different(old[source], entries[next]):
+                            next += 1
+                        else:
+                            length: usize =
+                                while source + count < base + block.count and next + count < entries.count and not different(old[source + count], entries[next + count]) |count: mutable usize = 1| -> count:
+                                    count += 1
+                            if length >= 16:
+                                blocks <- inline_blocks(blocks, next - written)
+                                blocks <- |blocks|
+                                    checksum: u64 =
+                                        if length == block.count:
+                                            block.checksum
+                                        else:
+                                            bytes: darray[u8] = serialized([], entries[next:next + length])
+                                            StoreRoots::checksum(bytes[0:bytes.count])
+                                    blocks.push(IndexBlock{offset: block.offset + 40 * (source - base).u64(), count: length, checksum: checksum})
+                                written <- next + length
+                            source += length
+                            next += length
+                    base += block.count
+            inline_blocks(blocks, entries.count - written)
 
         def different(left: PageExtent, right: PageExtent) -> bool:
             left.channel != right.channel or left.address != right.address or left.offset != right.offset or left.length != right.length or left.checksum != right.checksum

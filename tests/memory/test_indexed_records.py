@@ -402,3 +402,30 @@ def test_concurrent_typed_appends_keep_every_position(store: IndexedStore) -> No
     assert [position for position, _ in expected] == list(range(1, 33))
     with expert_scope(BOTH):
         assert records(store).scan(limit=33) == tuple(expected)
+
+
+def test_shifted_record_runs_survive_compaction_and_checkpoint(store: IndexedStore, tmp_path: Path) -> None:
+    import struct
+
+    path = tmp_path / "store"
+    store.create_channels(1, 1, capacity_bytes=100000)
+    channel = records(store)
+    with expert_scope(BOTH):
+        items = [MemoryRecord("item", bytes([i]), "source", i) for i in range(128)]
+        for item in items:
+            channel.append(item)
+        channel.remove(items.pop(17).ref)
+        receipt = store.inspect()
+        image = path.read_bytes()
+        offset, size = struct.unpack_from("<QQ", image, (receipt["generation"] % 2) * 4096 + 32)
+        assert image[offset:offset + 8] == b"NCAPAGE\x03"
+        assert size < 40 * receipt["entries"] // 2
+        compact = tmp_path / "compact"
+        assert store.compact_to(compact, receipt) == receipt
+        assert [row[2] for row in IndexedStore(compact).records(
+            read_effect="read", write_effect="write").replay(limit=128)] == items
+        # The streaming checkpoint writer repacks short interior runs.
+        metadata = b"\0" + items[0].ref.encode()
+        store.update(receipt, 42, [dict(channel=2, address=1, bytes=metadata)])
+        reopened = IndexedStore(path).records(read_effect="read", write_effect="write")
+        assert [row[2] for row in reopened.replay(limit=128)] == items

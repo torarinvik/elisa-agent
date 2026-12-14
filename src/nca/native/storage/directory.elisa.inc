@@ -83,8 +83,7 @@ extend IndexedPages:
                 limit: usize = upper_bound(&snapshot.firsts, channel, bound)
                 return null if limit == 0
                 limit - 1
-            count: usize = DirectoryBlocks::Capacity if index + 1 < snapshot.blocks.count else snapshot.total - index * DirectoryBlocks::Capacity
-            try DirectoryBlocks::predecessor(path, snapshot.blocks[index], count, snapshot.root.offset, channel, bound)
+            try DirectoryBlocks::predecessor(path, snapshot.blocks[index], snapshot.root.offset, channel, bound)
 
         def advance(path: cstr, snapshot: PageSnapshot&, transaction: u64, clock: u64, changes: darray[PageChange]&, budget: usize) -> PageSnapshot error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             try apply_changes(path, CheckpointVersion{store: snapshot.root.store, generation: snapshot.root.generation, expected: snapshot.root}, transaction, clock, changes, budget)
@@ -166,7 +165,7 @@ extend IndexedPages:
             header: mutable u8[16] = []
             raise RootError.Storage if fseek(stream, root.offset.isize(), FILEIO_SEEK_SET) != 0 or fread((&header[0]).cast[mutable void&], 1, 16, stream) != 16
             format: u64 = StoreRoots::read_word(header[0:16], 0)
-            raise RootError.Unsupported if format != DirectoryBlocks::Flat and format != DirectoryBlocks::Blocked
+            raise RootError.Unsupported if format != DirectoryBlocks::Flat and format != DirectoryBlocks::Blocked and format != DirectoryBlocks::Runs
             raise RootError.Corrupt if format == DirectoryBlocks::Flat and (root.length - 16) % 40 != 0
             DirectoryHeader{root: root, end_offset: end_offset.u64(), clock: StoreRoots::read_word(header[0:16], 8), format: format}
 

@@ -53,7 +53,7 @@ module IndexedPages:
                 cursor <- leaf.next
                 remaining <- remaining - leaf.count
                 previous <- leaf.items[leaf.count - 1]
-                if draft.total % DirectoryBlocks::Capacity == 0 and reusable(&leaf, changes, draft.next):
+                if draft.total % DirectoryBlocks::Capacity == 0 and (leaf.count == DirectoryBlocks::Capacity or cursor == header.root.length) and reusable(&leaf, changes, draft.next):
                     raise RootError.Exhausted if leaf.count > layout.capacity - draft.total
                     draft.blocks <- draft.blocks.push(leaf.block)
                     draft.firsts <- draft.firsts.push(leaf.items[0])
@@ -84,7 +84,7 @@ module IndexedPages:
                     if blocked:
                         record <- record.append_word(count.u64()).append_word(block.offset if shared else 0).append_word(block.checksum)
                     if not blocked or not shared:
-                        draft.blocks[index] <- IndexBlock{offset: location + record.count.u64(), checksum: block.checksum}
+                        draft.blocks[index] <- IndexBlock{count: count, offset: location + record.count.u64(), checksum: block.checksum}
                         if shared:
                             buffer: u8[4000] = try DirectoryBlocks::verified(stream, block, count)
                             for byte in buffer[0:40 * count] |record|:
@@ -133,5 +133,5 @@ module IndexedPages:
             draft.blocks <- |draft|
                 first: usize = draft.record.count - 40 * count
                 checksum: u64 = StoreRoots::checksum(draft.record[first:draft.record.count])
-                draft.blocks.push(IndexBlock{offset: layout.location + first.u64(), checksum: checksum})
+                draft.blocks.push(IndexBlock{count: count, offset: layout.location + first.u64(), checksum: checksum})
             draft

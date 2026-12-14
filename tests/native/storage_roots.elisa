@@ -71,6 +71,18 @@ def sparse_snapshots(path: cstr) -> i32 error[RootError] can[Abort.Panic, Memory
 def main(argc: i64, argv: mutable void&) -> i32 can[Abort.Panic, Memory.Allocate, Blocking.IO, Memory.Release, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
     if argc == 3:
         arguments: mutable cstr& = argv.cast[mutable cstr&&]
+        if sview(arguments[2], 0, -1) == "runs":
+            return catch IndexedPages::snapshot(arguments[1], 10000):
+                snapshot:
+                    return 2 if snapshot.total != 3 or snapshot.blocks.count != 2
+                    for bound in 0..<3 |status: mutable i32 = 0| -> status:
+                        status <-
+                            catch IndexedPages::lookup(arguments[1], &snapshot, 1, bound.u64()):
+                                found:
+                                    item: PageExtent = get found else return 3
+                                    status if item.address == bound.u64() else 4
+                                error failure: 100 + failure.i32()
+                error failure: 100 + failure.i32()
         return 1 if sview(arguments[2], 0, -1) != "snapshots"
         catch sparse_snapshots(arguments[1]):
             status: return status
