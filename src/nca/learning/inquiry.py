@@ -424,16 +424,16 @@ class Inquiry:
 
     def _liken(self) -> bool:
         """For each shared action, take each turn for a likeness unless its judgements and their turned copies cost
-        more together than twice apart by more than chance allows (54.10)."""
+        more together than twice apart by more than chance allows (54.10). Searched natively
+        (``TurnAlignment::likenesses``)."""
         codes, actions, good, groups = self._plain()
-        likenesses: dict[Hashable, tuple[int, ...]] = {}
-        for kind, group in enumerate(groups):
-            mine, verdicts = codes[actions == kind], good[actions == kind]
-            most = 2 * self._single(mine, verdicts) + len(verdicts) ** 0.5
-            same = tuple(place for place in range(1, len(self.turns))
-                         if self._single(np.vstack((mine, mine[:, self.turns[place]])), np.tile(verdicts, 2)) < most)
-            if same:
-                likenesses[group] = same
+        alike = np.zeros((len(groups), len(self.turns)), dtype=np.uint8)
+        _episodes().turn_likenesses(np.ascontiguousarray(codes, dtype=np.int64).ravel(), len(self.probes),
+                                    np.ascontiguousarray(actions, dtype=np.int64),
+                                    np.ascontiguousarray(good, dtype=np.uint8), np.array(self.turns, dtype=np.int64).ravel(),
+                                    float(self.price), alike.ravel())
+        likenesses = {group: tuple(np.flatnonzero(alike[kind]).tolist()) for kind, group in enumerate(groups)
+                      if alike[kind].any()}
         changed, self.same = likenesses != self.same, likenesses
         return changed
 

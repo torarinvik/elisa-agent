@@ -35,6 +35,23 @@ module TurnAlignment:
                 if chosen.group >= 0:
                     costs[chosen.group.usize()] <- cost_of(judged, members[:], turned[:], Joining{group: chosen.group, action: -1, turn: 0}, price)
 
+        # Marks in `alike`, a row of turns for each action, each turn past the first whose
+        # turned copies, judged with the action's own judgements, cost less than twice the
+        # judgements alone and the square root of their number (§54.10).
+        def likenesses(judged: AlignedJudgements&, price: f64, alike: mutable view[u8]) -> void can[Memory.Allocate, Abort.Panic]:
+            requires judged.probes > 0 and judged.turns.len > 0 and alike.len % (judged.turns.len / judged.probes) == 0
+            turns: usize = judged.turns.len / judged.probes
+            for kind in 0..<alike.len / turns |alike|:
+                rows: darray[i64] = [row.i64() for row in 0..<judged.actions.len if judged.actions[row] == kind.i64()]
+                twice: darray[i64] = [rows[index % rows.count] for index in 0..<(2 * rows.count)]
+                most: f64 =
+                    still: darray[i64] = [0 for _ in rows]
+                    2.0 * cost_through(judged, rows[:], still[:], price) + sqrt(rows.count.f64())
+                for place in 0..<turns |alike|:
+                    alike[kind * turns + place] <-
+                        turns_of: darray[i64] = [(0 if index < rows.count else place.i64()) for index in 0..<twice.count]
+                        (1 if place > 0 and cost_through(judged, twice[:], turns_of[:], price) < most else 0)
+
     # The rows read: those of `group` through their own turns, and those of `action` through `turn`.
     struct Joining:
         group: i64
@@ -70,13 +87,17 @@ module TurnAlignment:
 
     # The least cost of explaining the rows `joining` names, each through its turn, by one probe or none.
     def cost_of(judged: AlignedJudgements&, members: view[i64], turned: view[i64], joining: Joining&, price: f64) -> f64 can[Memory.Allocate, Abort.Panic]:
+        rows: darray[i64] = [row.i64() for row in 0..<members.len if (joining.group >= 0 and members[row] == joining.group) or judged.actions[row] == joining.action]
+        turns_of: darray[i64] = [(turned[row.usize()] if joining.group >= 0 and members[row.usize()] == joining.group else joining.turn) for row in rows]
+        cost_through(judged, rows[:], turns_of[:], price)
+
+    # The least cost of explaining `rows[index]` read through `turns_of[index]`, by one probe or none.
+    def cost_through(judged: AlignedJudgements&, rows: view[i64], turns_of: view[i64], price: f64) -> f64 can[Memory.Allocate, Abort.Panic]:
         offers: mutable darray[f64] = [0.0 for _ in 0..<judged.probes]
         least: f64 =
-            codes, kinds, verdicts =
-                rows: darray[usize] = [row for row in 0..<members.len if (joining.group >= 0 and members[row] == joining.group) or judged.actions[row] == joining.action]
-                codes: darray[i64] = [judged.raw[row * judged.probes + judged.turns[(turned[row] if members[row] == joining.group and joining.group >= 0 else joining.turn).usize() * judged.probes + probe].usize()] for row in rows for probe in 0..<judged.probes]
-                kinds: darray[i64] = [0 for _ in rows]
-                (codes, kinds, [judged.good[row] for row in rows])
+            codes: darray[i64] = [judged.raw[rows[index].usize() * judged.probes + judged.turns[turns_of[index].usize() * judged.probes + probe].usize()] for index in 0..<rows.len for probe in 0..<judged.probes]
+            kinds: darray[i64] = [0 for _ in rows]
+            verdicts: darray[u8] = [judged.good[row.usize()] for row in rows]
             empty: darray[i64] = []
             ProbeCosts::costs(ProbeCosts::Judgements{codes: codes[:], actions: kinds[:], good: verdicts[:], probes: judged.probes, values: judged.values, kinds: 1}, empty[:], 1, price, offers[:])
         (offer if offer < low else low for offer in offers with low: f64 = least)

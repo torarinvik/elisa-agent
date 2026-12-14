@@ -580,3 +580,37 @@ def test_native_alignment_joins_actions_as_the_numpy_search(seed: int) -> None:
     expected = _reference_align(learner)
     learner._align()
     assert learner.frames == expected
+
+
+def _reference_liken(learner: Inquiry) -> dict[Hashable, tuple[int, ...]]:
+    """The likenesses ``_liken`` took by its NumPy search: for each shared action, take each turn for a likeness unless its judgements and their turned copies cost
+    more together than twice apart by more than chance allows (54.10)."""
+    codes, actions, good, groups = learner._plain()
+    likenesses: dict[Hashable, tuple[int, ...]] = {}
+    for kind, group in enumerate(groups):
+        mine, verdicts = codes[actions == kind], good[actions == kind]
+        most = 2 * learner._single(mine, verdicts) + len(verdicts) ** 0.5
+        same = tuple(place for place in range(1, len(learner.turns))
+                     if learner._single(np.vstack((mine, mine[:, learner.turns[place]])), np.tile(verdicts, 2)) < most)
+        if same:
+            likenesses[group] = same
+    return likenesses
+
+
+@pytest.mark.parametrize("seed", range(30))
+def test_native_likenesses_are_those_of_the_numpy_search(seed: int) -> None:
+    drawn = Random(seed)
+    probes = drawn.choice([2, 4])
+    learner = Inquiry(range(probes), lambda situation, probe: situation[probe], largest=1,
+                      turns=[tuple(reversed(range(probes))), tuple(range(1, probes)) + (0,)],
+                      price=drawn.choice([0.0, 0.5, 1.0]))
+    symmetric = drawn.random() < 0.5
+    for _ in range(drawn.randint(1, 60)):
+        situation = tuple(drawn.randrange(3) for _ in range(probes))
+        verdict = (situation[0] == situation[-1]) if symmetric else situation[0] == 1
+        learner.cases.append((situation, drawn.randrange(3), verdict if drawn.random() < 0.9 else not verdict))
+        learner._codes.append([learner._names.setdefault(reading, len(learner._names)) for reading in situation])
+        learner._good.append(learner.cases[-1][2])
+    expected = _reference_liken(learner)
+    learner._liken()
+    assert learner.same == expected
