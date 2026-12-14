@@ -452,21 +452,19 @@ class Inquiry:
         return changed
 
     def _shed(self) -> None:
-        """Keep only the probes of each action's cheapest set of the view; among equals the smallest, then first."""
+        """Keep only the probes of each action's cheapest set of the view; among equals the smallest, then first.
+        Searched natively (``ProbeCosts::shed``)."""
+        if self.largest < 1:
+            self.view = []
+            return
         codes, actions, good = self._shared()
-        kinds = int(actions.max()) + 1
-        least, kept = np.full(kinds, np.inf), [()] * kinds
-        for size in range(min(self.largest, len(self.view)) + 1):
-            for subset in combinations(self.view, size):
-                _, classes = np.unique(codes[:, subset], axis=0, return_inverse=True)
-                keys = classes.reshape(-1) * kinds + actions
-                counts = [np.bincount(keys[verdict], minlength=(int(keys.max()) // kinds + 1) * kinds)
-                          .reshape(-1, kinds) for verdict in (good, ~good)]
-                costs = np.minimum(*counts).sum(axis=0) + self.price * np.count_nonzero(counts[0] + counts[1], axis=0)
-                for kind in np.flatnonzero(costs < least):
-                    least[kind], kept[kind] = costs[kind], subset
-        used = {index for subset in kept for index in subset}
-        self.view = [index for index in self.view if index in used]
+        view = np.zeros(len(self.probes), dtype=np.int64)
+        view[:len(self.view)] = self.view
+        length = _episodes().view_shed(np.ascontiguousarray(codes, dtype=np.int64).ravel(),
+                                       np.ascontiguousarray(actions, dtype=np.int64),
+                                       np.ascontiguousarray(good, dtype=np.uint8), len(self.probes), view,
+                                       len(self.view), self.largest, float(self.price))
+        self.view = view[:length].tolist()
 
     def _offers(self) -> tuple[float, np.ndarray]:
         """The cost the view leaves, and for each probe the cost the view would leave with it."""

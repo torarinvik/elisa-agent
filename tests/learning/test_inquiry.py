@@ -491,3 +491,39 @@ def test_the_native_loop_stops_where_the_world_ends(world: Path) -> None:
 def test_the_native_loop_refuses_a_library_without_a_world(tmp_path: Path) -> None:
     with pytest.raises(Exception, match="error code 3"):
         World(tmp_path / "missing.so").inquire(steps=1, probes=2, largest=1)
+
+
+def _reference_shed(learner: Inquiry) -> list[int]:
+    """The view ``_shed`` kept by its NumPy search: only the probes of each action's cheapest set of the view; among equals the smallest, then first."""
+    codes, actions, good = learner._shared()
+    kinds = int(actions.max()) + 1
+    least, kept = np.full(kinds, np.inf), [()] * kinds
+    for size in range(min(learner.largest, len(learner.view)) + 1):
+        for subset in combinations(learner.view, size):
+            _, classes = np.unique(codes[:, subset], axis=0, return_inverse=True)
+            keys = classes.reshape(-1) * kinds + actions
+            counts = [np.bincount(keys[verdict], minlength=(int(keys.max()) // kinds + 1) * kinds)
+                      .reshape(-1, kinds) for verdict in (good, ~good)]
+            costs = np.minimum(*counts).sum(axis=0) + learner.price * np.count_nonzero(counts[0] + counts[1], axis=0)
+            for kind in np.flatnonzero(costs < least):
+                least[kind], kept[kind] = costs[kind], subset
+    used = {index for subset in kept for index in subset}
+    return [index for index in learner.view if index in used]
+
+
+@pytest.mark.parametrize("seed", range(30))
+def test_native_shedding_keeps_what_the_numpy_search_keeps(seed: int) -> None:
+    drawn = Random(seed)
+    probes = drawn.randint(2, 7)
+    learner = Inquiry(range(probes), lambda situation, probe: situation[probe], largest=drawn.randint(0, 3),
+                      price=drawn.choice([0.0, 0.5, 1.0, 3.0]))
+    target = drawn.sample(range(probes), 2)
+    for _ in range(drawn.randint(1, 60)):
+        situation = tuple(drawn.randrange(3) for _ in range(probes))
+        learner.cases.append((situation, drawn.randrange(3), situation[target[0]] == situation[target[1]]))
+        learner._codes.append([learner._names.setdefault(reading, len(learner._names)) for reading in situation])
+        learner._good.append(learner.cases[-1][2])
+    learner.view = drawn.sample(range(probes), drawn.randint(0, probes))
+    expected = _reference_shed(learner)
+    learner._shed()
+    assert learner.view == expected

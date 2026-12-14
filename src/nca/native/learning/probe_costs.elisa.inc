@@ -26,6 +26,26 @@ module ProbeCosts:
             return false if probes == 0 or codes.len != actions.len * probes or good.len != actions.len
             not (any code in codes where code < 0) and not (any action in actions where action < 0)
 
+        # Keeps only the probes of each action's cheapest set of at most `largest` of the first
+        # `length` probes of `view`, sets taken by size and then in order, the earliest of equals
+        # (§54.9). The kept probes stay in their order; returns how many.
+        def shed(judged: Judgements&, view: mutable view[i64], length: usize, largest: usize, price: f64) -> usize can[Memory.Allocate, Abort.Panic]:
+            members, ends = RelevanceState::family(length, largest)
+            kept: darray[i64] =
+                chosen: darray[i64] =
+                    least, picked =
+                        for set in 0..<ends.count - 1 |least: mutable darray[f64] = [-log(0.0) for _ in 0..<judged.kinds], picked: mutable darray[i64] = [-1 for _ in 0..<judged.kinds]| -> (least, picked):
+                            costs: darray[f64] = set_costs(judged, view[0..<length], members[ends[set].usize()..<ends[set + 1].usize()], price)
+                            for kind in 0..<judged.kinds |least, picked|:
+                                continue if not (costs[kind] < least[kind])
+                                least[kind] <- costs[kind]
+                                picked[kind] <- set.i64()
+                    picked
+                [view[place] for place in 0..<length if any set in chosen where set >= 0 and (any member in members[ends[set.usize()].usize()..<ends[set.usize() + 1].usize()] where member == place.i64())]
+            for place, probe in kept.enumerate() |view|:
+                view[place] <- probe
+            kept.count
+
         # The least summed cost through the view, and each probe's offer written to `offers`.
         def costs(judged: Judgements&, view_probes: view[i64], largest: i64, price: f64, offers: mutable view[f64]) -> f64 can[Memory.Allocate, Abort.Panic]:
             best: darray[f64] =
@@ -38,6 +58,16 @@ module ProbeCosts:
                     least[kind] <- (best[probe.usize() * judged.kinds + kind] if best[probe.usize() * judged.kinds + kind] < low else low for probe in view_probes with low: f64 = least[kind])
             for probe in 0..<judged.probes |offers, total: f64 = (sum + cost for cost in least with sum: f64 = 0.0)| -> total:
                 offers[probe] <- (sum + (best[probe * judged.kinds + kind] if best[probe * judged.kinds + kind] < least[kind] else least[kind]) for kind in 0..<judged.kinds with sum: f64 = 0.0)
+
+    # Each action's cost through the probes `view[member]` for each of `members`.
+    def set_costs(judged: Judgements&, view_probes: view[i64], members: view[i64], price: f64) -> darray[f64] can[Memory.Allocate, Abort.Panic]:
+        classes, count =
+            for member in members |classes: mutable darray[i64] = [0 for _ in 0..<judged.actions.len], count: mutable usize = 1| -> (classes, count):
+                classes, count <- refine(judged, classes[:], count, view_probes[member.usize()].usize())
+        counts: darray[i64] =
+            for row in 0..<classes.count |counts: mutable darray[i64] = [0 for _ in 0..<(2 * count * judged.kinds)]| -> counts:
+                counts[2 * (classes[row].usize() * judged.kinds + judged.actions[row].usize()) + judged.good[row].usize()] <- counts[2 * (classes[row].usize() * judged.kinds + judged.actions[row].usize()) + judged.good[row].usize()] + 1
+        [(total + class_cost(counts[2 * (class * judged.kinds + kind)], counts[2 * (class * judged.kinds + kind) + 1], price) for class in 0..<count with total: f64 = 0.0) for kind in 0..<judged.kinds]
 
     # Each action's cost through no probe: its minority, and `price` if it was judged at all.
     def alone(judged: Judgements&, price: f64) -> darray[f64] can[Memory.Allocate, Abort.Panic]:
