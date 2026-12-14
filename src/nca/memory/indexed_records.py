@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator, Sequence
 from typing import TypedDict
 
 from nca.effects import require_effect
@@ -131,10 +132,8 @@ class IndexedRecords:
 
         Resume after the last position returned. An oversized first body raises BufferError.
         """
-        require_effect(self.read_effect)
+        self._check_reader()
         _check_window(after, limit)
-        if self._closed:
-            raise RuntimeError("record channel is closed")
         query = dict(name=self.channel.encode(), reference=b"", after=after, limit=limit)
         try:
             rows = self.store._kernel.replay_records(self.store._path, query, self.store._budget, self._budget)
@@ -143,6 +142,39 @@ class IndexedRecords:
             raise
         return tuple((row["position"], row["reference"].decode("ascii"), _record(row["value"]))
                      for row in rows)
+
+    def _check_reader(self) -> None:
+        require_effect(self.read_effect)
+        if self._closed:
+            raise RuntimeError("record channel is closed")
+
+    def get_many(self, references: Sequence[Ref]) -> Iterator[MemoryRecord]:
+        """Yield verified records in request order, including duplicates.
+
+        Each page uses one snapshot and at most payload_bytes encoded body
+        bytes. A missing reference raises KeyError at its position. A later
+        page may see newer commits. Keep the request sequence stable.
+        """
+        self._check_reader()
+        start, window = 0, len(references)
+        while start < len(references):
+            requested = [reference.encode() for reference in references[start:start + window]]
+            try:
+                page = self.store._kernel.lookup_records(
+                    self.store._path, self.channel.encode(), requested, self.store._budget, self._budget)
+            except self.store._kernel.RootError as error:
+                self.store._raise(error.code)
+                raise
+            for value in page["values"]:
+                yield _record(value)
+                self._check_reader()
+            start += len(page["values"])
+            if page["missing"]:
+                raise KeyError(references[start])
+            window = len(page["values"])
+            del page
+            if not window:
+                raise RuntimeError("native record lookup made no progress")
 
     def _verified(self, reference: Ref) -> tuple[PageReceipt, _Row, MemoryRecord]:
         if not reference:

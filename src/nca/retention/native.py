@@ -15,14 +15,14 @@ from __future__ import annotations
 
 import math
 from array import array
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
 from nca import native
 from nca.evidence import Issuers
-from nca.memory import MemoryBackend, MemoryRecord
-from nca.objects import Attestation
+from nca.memory import IndexedRecords, MemoryBackend, MemoryRecord
+from nca.objects import Attestation, Ref
 from nca.retention import baselines
 
 if TYPE_CHECKING:
@@ -72,6 +72,16 @@ class NativeConsolidation(NamedTuple):
     @property
     def accepted(self) -> bool:
         return self.verdict.accepted
+
+
+def attested_records(memory: MemoryBackend, baseline: Mapping[Ref, str]) -> Iterator[tuple[Ref, str, MemoryRecord]]:
+    """Keep trusted baseline order when loading records from a snapshot page."""
+    if baseline and isinstance(memory, IndexedRecords):
+        for (reference, bit), record in zip(baseline.items(), memory.get_many(tuple(baseline)), strict=True):
+            yield reference, bit, record
+    else:
+        for reference, bit in baseline.items():
+            yield reference, bit, memory.get(reference)
 
 
 class NativeReplay:
@@ -180,8 +190,8 @@ class NativeReplay:
         """Retain the cases of trusted evaluation attestations, validated as ``replay_gate`` does: ``routes`` names
         the route of each attested identity and ``case`` reads a record's input and label."""
         for identity, baseline in baselines(retained, issuers, max_cases=self.max_cases - self.cases).items():
-            for reference, bit in baseline.items():
-                input, label = case(memory.get(reference))
+            for _, bit, record in attested_records(memory, baseline):
+                input, label = case(record)
                 self.retain(routes[identity], input, label, passed=bit == "1")
 
     def encode(self, proposals: Sequence[Mapping[int, int]]) -> array[int]:

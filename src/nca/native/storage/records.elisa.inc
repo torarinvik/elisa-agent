@@ -18,6 +18,10 @@ struct ReplayRecord:
     reference: darray[u8]
     value: RecordValue
 
+struct RecordBatch:
+    values: darray[RecordValue]
+    missing: bool
+
 struct RecordResult:
     receipt: PageReceipt
     used: u64
@@ -104,6 +108,28 @@ extend IndexedPages:
                 remaining -= encoded.count
                 rows.push(RecordRow{position: item.address, reference: [byte for byte in bytes[1:72]], encoded: encoded})
 
+        # Chain requests with equal checksums. Matching every link preserves
+        # repeated requests without confusing checksum collisions for hits.
+        def requested_positions(stream: mutable void&, directory: PageDirectory&, channel: NamedChannel, references: darray[darray[u8]]&) -> darray[u64] error[RootError] can[Global.Read, Global.Write, Blocking.IO, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            heads, earlier =
+                for reference in references[0:references.count] |heads: mutable dict[u64, usize] = {}, links: mutable darray[usize] = []| -> (heads, links):
+                    key: u64 = StoreRoots::checksum(reference[0:reference.count])
+                    links <- links.push(get heads[key] else 0)
+                    heads <- heads.put(key, links.count) can Global{Read,Write}
+            first, end = record_range(directory, channel, 0)
+            for item in directory.entries[first:end] |stream, positions: mutable darray[u64] = [0 for _ in references[0:references.count]]| -> positions:
+                raise RootError.Corrupt if item.length != 72 or item.address == 0
+                head: usize = get heads[item.checksum] else 0
+                if head != 0:
+                    bytes: u8[72] = try record_metadata(stream, item)
+                    positions <-
+                        while cursor != 0 |cursor: mutable usize = head, positions| -> positions:
+                            cursor <- |positions|
+                                if same_bytes(bytes[1:72], references[cursor - 1][0:references[cursor - 1].count]):
+                                    raise RootError.Corrupt if positions[cursor - 1] != 0
+                                    positions[cursor - 1] <- item.address
+                                earlier[cursor - 1]
+
         def read_record_page(path: cstr, query: RecordQuery, budget: usize, payload_bytes: usize, replay: bool) -> RecordResult error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             stream: mutable heap void& = get fopen(path.cast[u8&], "rb") else raise RootError.Storage
             defer block:
@@ -119,6 +145,30 @@ extend IndexedPages:
             RecordResult{receipt: PageReceipts::of(&directory), used: channel.used, entries: channel.entries, position: channel.position, rows: rows}
 
     public:
+        def lookup_records(path: cstr, name: view[u8], references: darray[darray[u8]]&, budget: usize, payload_bytes: usize) -> RecordBatch error[RootError] can[Global.Read, Global.Write, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+            stream: mutable heap void& = get fopen(path.cast[u8&], "rb") else raise RootError.Storage
+            defer block:
+                _ = fclose(stream)
+            directory: PageDirectory = |stream|
+                empty: LookupIndex = LookupIndex{heads: {}, links: []}
+                scan: DirectoryScan = try read_directory(stream, budget, DirectoryMode.Full, &empty)
+                scan.directory
+            channel: NamedChannel = |stream|
+                catalog: ChannelCatalog = try channel_catalog(stream, &directory)
+                try record_channel(stream, &directory, catalog, name, budget)
+            return RecordBatch{values: [], missing: references.count != 0} if channel.entries == 0 or references.count == 0
+            positions: darray[u64] = try requested_positions(stream, &directory, channel, references) can Global{Read,Write}
+            for index, position in positions.enumerate() |stream, remaining: mutable usize = payload_bytes, values: mutable darray[RecordValue] = []| -> RecordBatch{values: values, missing: false}:
+                return RecordBatch{values: values, missing: true} if position == 0
+                value, used = |stream|
+                    body: darray[u8] = |stream|
+                        extent: PageExtent = try record_extent(&directory, channel, position)
+                        return RecordBatch{values: values, missing: false} if extent.length > remaining.u64() and index > 0
+                        try verified_body(stream, extent, references[index][0:references[index].count], remaining)
+                    (try RecordCodec::decode(body[0:body.count]), body.count)
+                remaining -= used
+                values <- values.push(value)
+
         def read_records(path: cstr, query: RecordQuery, budget: usize, payload_bytes: usize) -> RecordResult error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             try read_record_page(path, query, budget, payload_bytes, false)
 

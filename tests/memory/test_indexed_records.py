@@ -123,6 +123,8 @@ def test_record_identity_is_checked_independently_of_extent_checksums(store: Ind
         with pytest.raises(ValueError, match="digest"):
             channel.get(reference)
         with pytest.raises(ValueError, match="digest"):
+            list(store.records(read_effect="read", write_effect="write").get_many([reference]))
+        with pytest.raises(ValueError, match="digest"):
             store.records(read_effect="read", write_effect="write").replay(limit=1)
         with pytest.raises(ValueError, match="collision"):
             channel.append(original)
@@ -309,6 +311,11 @@ def test_reference_checksum_collision_is_not_identity(store: IndexedStore) -> No
         before = store.inspect()
         with pytest.raises(KeyError):
             channel.get(collision)
+        pending = store.records(read_effect="read", write_effect="write").get_many([first.ref, collision])
+        assert next(pending) == first
+        with pytest.raises(KeyError) as missing:
+            next(pending)
+        assert missing.value.args == (collision,)
         with pytest.raises(ValueError, match="parent"):
             channel.append(MemoryRecord("item", b"child", "source", 2, (collision,)))
         assert store.inspect() == before
@@ -324,3 +331,33 @@ def test_point_lookup_rejects_duplicate_metadata_bindings(store: IndexedStore) -
         store.update(store.inspect(), 20, [dict(channel=2, address=2, bytes=b"\0" + first.encode())])
         with pytest.raises(ValueError, match="damaged"):
             channel.get(first)
+        with pytest.raises(ValueError, match="damaged"):
+            list(store.records(read_effect="read", write_effect="write").get_many([first]))
+
+
+def test_ordered_lookup_pages_check_authority_and_missing_positions(store: IndexedStore) -> None:
+    store.create_channels(1, 1, capacity_bytes=5000)
+    first = MemoryRecord("item", b"a", "source", 1.0)
+    second = MemoryRecord("item", b"b", "source", 2.0)
+    channel = store.records(read_effect="read", write_effect="write", payload_bytes=2 * len(first.encode()))
+    with expert_scope(BOTH):
+        assert list(channel.get_many([])) == []
+        with pytest.raises(KeyError):
+            list(channel.get_many([first.ref]))
+        channel.append(first)
+        channel.append(second)
+        query = [second.ref, second.ref, first.ref, second.ref, first.ref]
+        assert list(channel.get_many(query)) == [second, second, first, second, first]
+        pending = channel.get_many(query)
+        assert next(pending) == second
+        limited = store.records(read_effect="read", write_effect="write", payload_bytes=1)
+        with pytest.raises(BufferError):
+            list(limited.get_many(query))
+    with pytest.raises(EffectDenied):
+        next(pending)
+    with expert_scope(BOTH):
+        pending = channel.get_many(query)
+        assert next(pending) == second
+        channel.close()
+        with pytest.raises(RuntimeError):
+            next(pending)

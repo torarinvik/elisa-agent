@@ -16,7 +16,7 @@ from nca.evidence import Issuers
 from nca.memory import MemoryBackend, MemoryRecord
 from nca.objects import Attestation, Ref
 from nca.retention import baselines
-from nca.retention.native import NativeReplay
+from nca.retention.native import NativeReplay, attested_records
 
 # A sampled decision's index, cases, acceptance and calls.
 _VERDICT_COLUMNS = 4
@@ -93,16 +93,19 @@ class NativeSampledGate:
         ``routes`` names the route of each attested identity and ``case`` reads a record's input and label."""
         for identity, baseline in baselines(retained, issuers,
                                             max_cases=self.replay.max_cases - self.replay.cases).items():
-            fresh = []
+            unseen = {}
             for reference, bit in baseline.items():
                 known = self._attested.get((identity, reference))
                 if known is None:
-                    input, label = case(memory.get(reference))
-                    fresh.append(self.replay.retain(routes[identity], input, label, passed=bit == "1"))
-                    self._attested[identity, reference] = bit
-                    self._records[fresh[-1]] = reference
+                    unseen[reference] = bit
                 elif known != bit:
                     raise ValueError("trusted retained outcomes disagree")
+            fresh = []
+            for reference, bit, record in attested_records(memory, unseen):
+                input, label = case(record)
+                fresh.append(self.replay.retain(routes[identity], input, label, passed=bit == "1"))
+                self._attested[identity, reference] = bit
+                self._records[fresh[-1]] = reference
             self.add(routes[identity], fresh)
 
     def record(self, case: int) -> Ref | None:

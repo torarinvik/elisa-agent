@@ -15,7 +15,7 @@ from test_episodes import compile_object
 from nca import native
 from nca.effects import effect_scope, expert_scope
 from nca.evidence import benchmark, evaluation
-from nca.memory import MemoryRecord, Records, record_store
+from nca.memory import IndexedStore, MemoryBackend, MemoryRecord, record_store
 from nca.objects import Attestation
 from nca.retention import replay_gate
 from nca.retention.native import NativeReplay
@@ -39,10 +39,18 @@ def libraries(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Path]:
     return built
 
 
-@pytest.fixture
-def store(tmp_path: Path) -> Iterator[Records]:
-    records = record_store(tmp_path / "memory.sqlite", capacity_bytes=1 << 20, read_effect="read",
-                           write_effect="write")
+@pytest.fixture(params=["sqlite", "indexed"])
+def store(tmp_path: Path, request: pytest.FixtureRequest) -> Iterator[MemoryBackend]:
+    records: MemoryBackend
+    if request.param == "indexed":
+        if native.load("indexed_pages") is None:
+            pytest.skip("build indexed_pages for indexed replay")
+        indexed = IndexedStore(tmp_path / "memory")
+        indexed.create_channels(1, 1, capacity_bytes=1 << 20)
+        records = indexed.records(read_effect="read", write_effect="write")
+    else:
+        records = record_store(tmp_path / "memory.sqlite", capacity_bytes=1 << 20, read_effect="read",
+                               write_effect="write")
     try:
         with effect_scope(frozenset({"read", "write"})), expert_scope(frozenset({"read", "write"})):
             yield records
@@ -69,7 +77,7 @@ def right(kind: str, judged: bool, case: tuple[bytes, bytes], confidence: float)
 
 
 @pytest.mark.parametrize("seed", range(16))
-def test_matches_the_python_replay_gate(libraries: dict[str, Path], store: Records, seed: int) -> None:
+def test_matches_the_python_replay_gate(libraries: dict[str, Path], store: MemoryBackend, seed: int) -> None:
     generator = random.Random(seed)
     confidence = generator.choice([0.0, 0.3, 0.7])
     replay = NativeReplay(capacity=3, max_cases=200, confidence=confidence)
@@ -249,7 +257,7 @@ def test_replays_without_python(libraries: dict[str, Path]) -> None:
     subprocess.run([program], cwd=directory, check=True, timeout=5)
 
 
-def attested(store: Records, generator: random.Random, identity: str, count: int, written: int,
+def attested(store: MemoryBackend, generator: random.Random, identity: str, count: int, written: int,
              baseline: Callable[[tuple[bytes, bytes]], bool]) -> Attestation:
     """A trusted evaluation of ``count`` fresh random cases, each written at a distinct time after ``written``, whose
     baseline is right as ``baseline`` says but for one case in twenty, drawn at random."""
@@ -264,7 +272,7 @@ def attested(store: Records, generator: random.Random, identity: str, count: int
 
 
 @pytest.mark.parametrize("seed", range(16))
-def test_matches_the_python_sampled_gate(libraries: dict[str, Path], store: Records, seed: int) -> None:
+def test_matches_the_python_sampled_gate(libraries: dict[str, Path], store: MemoryBackend, seed: int) -> None:
     generator = random.Random(seed)
     confidence = generator.choice([0.0, 0.3, 0.7])
     tolerance, risk = generator.choice([0.2, 0.35, 0.5]), generator.choice([0.1, 0.3, 0.6])

@@ -3153,6 +3153,16 @@ payloads. Candidates require a checked read and full reference equality.
 Duplicate matches fail. A point lookup does not inspect unrelated
 metadata payloads. Directory workspace is still required.
 
+For exact and sampled retained replay, `IndexedRecords.get_many`
+groups requests by checksum in Elisa and scans one directory per page.
+Full comparisons distinguish collisions and preserve repeated requests.
+The iterator yields decoded records in request order and raises `KeyError`
+at the first missing reference. Each page has a single snapshot and a
+shared encoded body budget. Subsequent pages may see newer commits.
+The request index takes space proportional to the number of requested
+references. Python still constructs public records and runs the caller's
+case decoder. Single-record reads continue to open the file separately.
+
 Elisa computes references with the standard library's `Sha256::digest`.
 The native entry verifies each submitted body against its reference
 before editing and checks stored bytes on lookup, independently of the
