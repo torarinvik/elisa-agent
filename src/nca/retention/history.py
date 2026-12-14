@@ -4,7 +4,7 @@ The host must reserve this producer/type pair for trusted history writers.
 Context identifiers version the distribution, loss/agreement, key semantics
 and deterministic predictor family; Python cannot verify that meaning.
 Eviction may lose optimization, but never resets the backend's spending clock.
-SQLite durability and fresh UUIDs are backend/identity assumptions.
+Store durability and fresh UUIDs are backend/identity assumptions.
 """
 
 from __future__ import annotations
@@ -12,11 +12,12 @@ from __future__ import annotations
 import json
 import uuid
 from collections import OrderedDict
+from collections.abc import Iterator
 from dataclasses import asdict
 from fractions import Fraction
 
 from nca.abi import Contract, TypeId
-from nca.memory import MemoryBackend, MemoryRecord
+from nca.memory import IndexedRecords, MemoryBackend, MemoryRecord
 from nca.objects import Ref, canonical
 from nca.retention.screening import ScreenResult
 
@@ -57,23 +58,32 @@ class AcquisitionHistory:
         while len(self._index) > self.entries:
             self._index.popitem(last=False)
 
-    def refused(self, key: bytes) -> bool:
+    def _new_records(self) -> Iterator[tuple[Ref, MemoryRecord]]:
+        if isinstance(self.memory, IndexedRecords):
+            for position, reference, record in self.memory.replay(after=self._cursor, limit=self.entries):
+                self._cursor = position
+                yield reference, record
+            return
         for position, reference in self.memory.scan(after=self._cursor, limit=self.entries):
             self._cursor = position
             try:
                 record = self.memory.get(reference)
             except KeyError:  # Concurrent eviction can only lose an optimization.
                 continue
+            yield reference, record
+
+    def refused(self, key: bytes) -> bool:
+        for reference, record in self._new_records():
             if record.type_id != self.type_id or record.producer != self.producer:
                 continue
             data = json.loads(record.payload)
             if data.get("kind") == "refusal":
                 self._index_refusal(bytes.fromhex(data["key"]), reference)
-        reference = self._index.get(key)
-        if reference is None:
+        cached = self._index.get(key)
+        if cached is None:
             return False
         try:
-            self.memory.get(reference)
+            self.memory.get(cached)
         except KeyError:
             del self._index[key]
             return False

@@ -3135,7 +3135,16 @@ checks the parent array of the canonical encoding against existing
 references. Removal scans later bodies for dependent records, reusing
 a buffer bounded by `payload_bytes`. The same limit applies to individual
 bodies on lookup and append. Scans return bounded batches of positions
-and references without loading bodies. Lookup scans reference metadata
+and references without loading bodies. For acquisition history,
+`IndexedRecords.replay` reads one append-ordered page from a single
+directory snapshot. Elisa verifies and decodes each body before returning
+the page. The count limit and aggregate encoded body budget both apply.
+An oversized first record fails explicitly. Otherwise the caller resumes
+after the last returned position. Decoded values, metadata and Python
+objects take additional space. History still interprets refusal payloads
+in Python and rechecks a cached hit for concurrent eviction.
+
+Lookup scans reference metadata
 linearly and directory workspace is still required.
 
 Elisa computes references with the standard library's `Sha256::digest`.

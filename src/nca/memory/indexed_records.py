@@ -30,6 +30,31 @@ def _number_value(token: bytes) -> float:
     return value
 
 
+class _Value(TypedDict):
+    type_id: bytes
+    payload: bytes
+    producer: bytes
+    observed_at: bytes
+    parents: list[bytes]
+    confidence: bytes
+    supersedes: bytes
+
+
+def _record(value: _Value) -> MemoryRecord:
+    confidence = value["confidence"]
+    return MemoryRecord(
+        value["type_id"].decode(), value["payload"], value["producer"].decode(),
+        _number_value(value["observed_at"]), tuple(parent.decode("ascii") for parent in value["parents"]),
+        None if confidence == b"null" else _number_value(confidence),
+        value["supersedes"].decode("ascii") or None,
+    )
+
+
+def _check_window(after: int, limit: int) -> None:
+    if any(type(value) is not int or not 0 <= value < 1 << 63 for value in (after, limit)):
+        raise ValueError("scan cursor and limit must be nonnegative signed integers")
+
+
 class _Row(TypedDict):
     position: int
     reference: bytes
@@ -97,10 +122,27 @@ class IndexedRecords:
 
     def scan(self, *, after: int = 0, limit: int) -> tuple[tuple[int, Ref], ...]:
         require_effect(self.read_effect)
-        if any(type(value) is not int or not 0 <= value < 1 << 63 for value in (after, limit)):
-            raise ValueError("scan cursor and limit must be nonnegative signed integers")
+        _check_window(after, limit)
         rows = self._read(after=after, limit=limit)["rows"]
         return tuple((row["position"], row["reference"].decode("ascii")) for row in rows)
+
+    def replay(self, *, after: int = 0, limit: int) -> tuple[tuple[int, Ref, MemoryRecord], ...]:
+        """Read one verified snapshot page, bounded by count and total encoded body bytes.
+
+        Resume after the last position returned. An oversized first body raises BufferError.
+        """
+        require_effect(self.read_effect)
+        _check_window(after, limit)
+        if self._closed:
+            raise RuntimeError("record channel is closed")
+        query = dict(name=self.channel.encode(), reference=b"", after=after, limit=limit)
+        try:
+            rows = self.store._kernel.replay_records(self.store._path, query, self.store._budget, self._budget)
+        except self.store._kernel.RootError as error:
+            self.store._raise(error.code)
+            raise
+        return tuple((row["position"], row["reference"].decode("ascii"), _record(row["value"]))
+                     for row in rows)
 
     def _verified(self, reference: Ref) -> tuple[PageReceipt, _Row, MemoryRecord]:
         if not reference:
@@ -114,14 +156,7 @@ class IndexedRecords:
         except self.store._kernel.RootError as error:
             self.store._raise(error.code)
             raise
-        confidence = value["confidence"]
-        record = MemoryRecord(
-            value["type_id"].decode(), value["payload"], value["producer"].decode(),
-            _number_value(value["observed_at"]), tuple(parent.decode("ascii") for parent in value["parents"]),
-            None if confidence == b"null" else _number_value(confidence),
-            value["supersedes"].decode("ascii") or None,
-        )
-        return snapshot["receipt"], row, record
+        return snapshot["receipt"], row, _record(value)
 
     def get(self, reference: Ref) -> MemoryRecord:
         require_effect(self.read_effect)

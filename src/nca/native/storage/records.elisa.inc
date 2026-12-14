@@ -13,6 +13,11 @@ struct RecordRow:
     reference: darray[u8]
     encoded: darray[u8]
 
+struct ReplayRecord:
+    position: u64
+    reference: darray[u8]
+    value: RecordValue
+
 struct RecordResult:
     receipt: PageReceipt
     used: u64
@@ -48,36 +53,39 @@ extend IndexedPages:
             try fill(stream, item, bytes[0:72])
             bytes if bytes[0] == 0 and RecordCodec::valid_reference(bytes[1:72]) else raise RootError.Corrupt
 
-        def record_body(stream: mutable void&, directory: PageDirectory&, channel: NamedChannel, position: u64, budget: usize) -> darray[u8] error[RootError] can[Blocking.IO, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+        def record_extent(directory: PageDirectory&, channel: NamedChannel, position: u64) -> PageExtent error[RootError] can[Abort.Panic]:
             requires channel.number > 0 and position > 0
             item: PageExtent = get latest(directory, channel.number * 2 - 1, position) else raise RootError.Corrupt
             raise RootError.Corrupt if item.address != position
-            try loaded_extent(stream, item, budget)
+            item
 
         def record_range(directory: PageDirectory&, channel: NamedChannel, after: u64) -> (first: usize, end: usize) can[Abort.Panic]:
             metadata: u64 = channel.number * 2
             (upper_bound(&directory.entries, metadata, after), upper_bound(&directory.entries, metadata, 0xffffffffffffffff))
 
-        def record_rows(stream: mutable void&, directory: PageDirectory&, channel: NamedChannel, query: RecordQuery, payload_bytes: usize) -> darray[RecordRow] error[RootError] can[Blocking.IO, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+        def record_rows(stream: mutable void&, directory: PageDirectory&, channel: NamedChannel, query: RecordQuery, payload_bytes: usize, replay: bool) -> darray[RecordRow] error[RootError] can[Blocking.IO, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             return [] if channel.entries == 0 or query.limit == 0
             first, end = record_range(directory, channel, query.after)
             lookup: bool = query.reference.len != 0
-            for item in directory.entries[first:end] |stream, rows: mutable darray[RecordRow] = []| -> rows:
+            for item in directory.entries[first:end] |stream, remaining: mutable usize = payload_bytes, rows: mutable darray[RecordRow] = []| -> rows:
                 return rows if not lookup and rows.count == query.limit
                 bytes: u8[72] = try record_metadata(stream, item)
                 if not lookup or same_bytes(bytes[1:72], query.reference):
                     encoded: darray[u8] = |stream|
-                        if lookup:
-                            raise RootError.Corrupt if rows.count != 0
-                            try record_body(stream, directory, channel, item.address, payload_bytes)
+                        if lookup or replay:
+                            raise RootError.Corrupt if lookup and rows.count != 0
+                            body: darray[u8] =
+                                extent: PageExtent = try record_extent(directory, channel, item.address)
+                                return rows if extent.length > remaining.u64() and rows.count != 0
+                                try loaded_extent(stream, extent, remaining)
+                            try verify_identity(body[0:body.count], bytes[1:72])
+                            body
                         else:
                             []
-                    if lookup:
-                        try verify_identity(encoded[0:encoded.count], query.reference)
+                    remaining -= encoded.count
                     rows.push(RecordRow{position: item.address, reference: [byte for byte in bytes[1:72]], encoded: encoded})
 
-    public:
-        def read_records(path: cstr, query: RecordQuery, budget: usize, payload_bytes: usize) -> RecordResult error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+        def read_record_page(path: cstr, query: RecordQuery, budget: usize, payload_bytes: usize, replay: bool) -> RecordResult error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             stream: mutable heap void& = get fopen(path.cast[u8&], "rb") else raise RootError.Storage
             defer block:
                 _ = fclose(stream)
@@ -88,8 +96,17 @@ extend IndexedPages:
             channel: NamedChannel = |stream|
                 catalog: ChannelCatalog = try channel_catalog(stream, &directory)
                 try record_channel(stream, &directory, catalog, query.name, budget)
-            rows: darray[RecordRow] = try record_rows(stream, &directory, channel, query, payload_bytes)
+            rows: darray[RecordRow] = try record_rows(stream, &directory, channel, query, payload_bytes, replay)
             RecordResult{receipt: PageReceipts::of(&directory), used: channel.used, entries: channel.entries, position: channel.position, rows: rows}
+
+    public:
+        def read_records(path: cstr, query: RecordQuery, budget: usize, payload_bytes: usize) -> RecordResult error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+            try read_record_page(path, query, budget, payload_bytes, false)
+
+        def replay_records(path: cstr, query: RecordQuery, budget: usize, payload_bytes: usize) -> darray[ReplayRecord] error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+            raise RootError.Conflict if query.reference.len != 0
+            page: RecordResult = try read_record_page(path, query, budget, payload_bytes, true)
+            [ReplayRecord{position: row.position, reference: row.reference, value: try RecordCodec::decode(row.encoded[0:row.encoded.count])} for row in page.rows]
 
 # The codec supplies canonical bodies. Elisa verifies the digest and
 # checks provenance against the same generation used for publication.
@@ -124,7 +141,7 @@ extend IndexedPages:
                             offset += 1
                 return if forbidden.len != 0 or fields.supersedes == 0
                 raise RootError.MissingParent if predecessor == 0
-                try record_body(stream, directory, channel, predecessor, budget)
+                try loaded_extent(stream, try record_extent(directory, channel, predecessor), budget)
             try verify_identity(previous[0:previous.count], body[fields.supersedes:fields.supersedes + 71])
             prior: RecordFields = try RecordLayout::read(previous[0:previous.count])
             raise RootError.SupersessionType if not same_bytes(previous[prior.type_start:previous.count - 2], body[fields.type_start:body.len - 2])
@@ -173,8 +190,8 @@ extend IndexedPages:
                     if change.remove == 0:
                         try check_links(stream, &directory, old, change.encoded, change.reference[0:0], payload_bytes)
                     else:
-                        item: PageExtent = get latest(&directory, 2 * old.number - 1, change.remove) else raise RootError.Corrupt
-                        raise RootError.Corrupt if item.address != change.remove or item.length != change.encoded.len.u64() or item.checksum != StoreRoots::checksum(change.encoded)
+                        item: PageExtent = try record_extent(&directory, old, change.remove)
+                        raise RootError.Corrupt if item.length != change.encoded.len.u64() or item.checksum != StoreRoots::checksum(change.encoded)
                 removed, channel, used = |stream|
                     number: u64 = total.u64() if old.number == 0 else old.number
                     charge: u64 = change.encoded.len.u64() + change.reference.len.u64()

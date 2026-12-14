@@ -122,6 +122,8 @@ def test_record_identity_is_checked_independently_of_extent_checksums(store: Ind
         store.update(store.inspect(), 20, [dict(channel=1, address=1, bytes=substitute.encode())])
         with pytest.raises(ValueError, match="digest"):
             channel.get(reference)
+        with pytest.raises(ValueError, match="digest"):
+            store.records(read_effect="read", write_effect="write").replay(limit=1)
         with pytest.raises(ValueError, match="collision"):
             channel.append(original)
         with pytest.raises(ValueError, match="digest"):
@@ -141,6 +143,8 @@ def test_record_payload_budget_and_missing_later_parent(store: IndexedStore) -> 
         assert limited.scan(limit=1) == ((1, first),)
         with pytest.raises(BufferError):
             limited.get(first)
+        with pytest.raises(BufferError):
+            limited.replay(limit=1)
         with pytest.raises(BufferError):
             limited.append(missing)
         assert store.inspect() == before
@@ -247,3 +251,44 @@ def test_native_codec_rejects_invalid_fields(store: IndexedStore, original: byte
     with pytest.raises(store._kernel.RootError) as error:
         store._kernel.decode_record(body.replace(original, invalid))
     assert error.value.code == 1
+
+
+def test_replay_page_limits_and_cursor(store: IndexedStore) -> None:
+    store.create_channels(1, 1, capacity_bytes=5000)
+    first = MemoryRecord("item", b"a", "x", 1)
+    second = MemoryRecord("item", b"b", "x", 2, (first.ref,), supersedes=first.ref)
+    third = MemoryRecord("item", b"c", "x", 3)
+    channel = store.records(read_effect="read", write_effect="write",
+                            payload_bytes=len(first.encode()) + len(second.encode()))
+    with pytest.raises(EffectDenied):
+        channel.replay(limit=1)
+    with expert_scope(BOTH):
+        channel.append(first)
+        deleted = channel.append(MemoryRecord("item", b"removed", "x", 0))
+        channel.append(second)
+        channel.append(third)
+        channel.remove(deleted)
+        assert channel.replay(limit=0) == ()
+        assert channel.replay(limit=1) == ((1, first.ref, first),)
+        assert channel.replay(limit=4) == ((1, first.ref, first), (3, second.ref, second))
+        assert channel.replay(after=3, limit=4) == ((4, third.ref, third),)
+        assert channel.replay(after=4, limit=4) == ()
+        with pytest.raises(ValueError):
+            channel.replay(after=-1, limit=1)
+        channel.close()
+        with pytest.raises(RuntimeError):
+            channel.replay(limit=1)
+
+
+def test_history_replays_native_records(store: IndexedStore, monkeypatch: pytest.MonkeyPatch) -> None:
+    from nca.retention.history import AcquisitionHistory
+
+    store.create_channels(1, 1, capacity_bytes=5000)
+    channel = store.records(read_effect="read", write_effect="write")
+    history = AcquisitionHistory(channel, context="ctx", type_id="item", producer="host", entries=2)
+    with expert_scope(BOTH):
+        history.reserve(b"a")
+        channel.append(MemoryRecord("item", b'{"kind":"refusal","key":"61"}', "host", 1))
+        monkeypatch.setattr(channel, "scan", lambda **_: pytest.fail("metadata-only scan"))
+        assert history.refused(b"a")
+        assert not history.refused(b"b")
