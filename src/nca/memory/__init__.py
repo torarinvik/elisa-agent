@@ -13,7 +13,7 @@ from nca.memory.records import (
 )
 from nca.memory.store import Records as Records
 from nca.memory.store import Store as Store
-from nca.memory.sqlite import record_store as record_store
+from nca.memory.indexed_records import record_store as record_store
 from nca.memory.keeping import Access as Access
 from nca.memory.keeping import Groups as Groups
 from nca.memory.keeping import Guarded as Guarded

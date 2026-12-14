@@ -6,14 +6,14 @@ from pathlib import Path
 import pytest
 
 from nca.effects import effect_scope, expert_scope
-from nca.memory import MemoryRecord, Records, record_store
+from nca.memory import MemoryBackend, MemoryRecord, record_store
 from nca.planner import Apply, Given
 from nca.retention.routes import ReplayContext, RouteCatalog
 from nca.retention.sampled import SampledGate
 from nca.router import ReplayRejected, Router
 from test_guarded_routes import Version, claim, route
 
-Memory = tuple[Records, tuple[str, ...]]
+Memory = tuple[MemoryBackend, tuple[str, ...]]
 VALUES = tuple(str(i).encode() for i in range(200))
 EVEN = tuple(value for value in VALUES if int(value) % 2 == 0)
 
@@ -30,7 +30,7 @@ def memory(tmp_path: Path) -> Iterator[Memory]:
         store.close()
 
 
-def sampler(store: Records, claims: tuple[object, ...]) -> SampledGate:
+def sampler(store: MemoryBackend, claims: tuple[object, ...]) -> SampledGate:
     return SampledGate(store, claims, {"lab"}, tolerance=0.2, confidence=0.2, seed=3,
                        max_cases=10000)
 

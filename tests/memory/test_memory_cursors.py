@@ -1,35 +1,45 @@
 """Append-cursor state-machine links to NCA.Execution.Memory (§43.12)."""
 
 import sqlite3
+from collections.abc import Callable
 from itertools import product
 from pathlib import Path
 
 import pytest
 
-from test_memory import authority, record, store
+from nca.memory import MemoryBackend, MemoryStore
+from test_memory import READ, WRITE, authority, record, store
 
 
-def test_cursor_survives_deleting_newest_and_reopening_empty_store(tmp_path: Path) -> None:
+def sqlite_store(path: Path) -> MemoryStore:
+    return MemoryStore(path, capacity_bytes=10000, read_effect=READ, write_effect=WRITE)
+
+
+@pytest.mark.parametrize("provision", [store, sqlite_store])
+def test_cursor_survives_deleting_newest_and_reopening_empty_store(
+        tmp_path: Path, provision: Callable[[Path], MemoryBackend]) -> None:
     path = tmp_path / "memory.sqlite"
-    memory = store(path)
+    memory = provision(path)
     with authority():
         first = memory.append(record(b"first"))
         cursor = memory.scan(limit=1)[0][0]
         memory.remove(first)
     memory.close()
-    memory = store(path)
+    memory = provision(path)
     with authority():
         second = memory.append(record(b"second"))
         assert memory.scan(after=cursor, limit=1) == ((cursor + 1, second),)
     memory.close()
 
 
-def test_all_small_append_eviction_reopen_traces(tmp_path: Path) -> None:
+@pytest.mark.parametrize("provision", [store, sqlite_store])
+def test_all_small_append_eviction_reopen_traces(
+        tmp_path: Path, provision: Callable[[Path], MemoryBackend]) -> None:
     """Exhaust four-operation traces against cursorAppend/cursorErase.
     A duplicate is an identity transition; reopening preserves metadata."""
     for trial, actions in enumerate(product(range(4), repeat=4)):
         path = tmp_path / f"{trial}.sqlite"
-        memory = store(path)
+        memory = provision(path)
         high = 0
         live: dict[int, str] = {}
         with authority():
@@ -42,7 +52,7 @@ def test_all_small_append_eviction_reopen_traces(tmp_path: Path) -> None:
                     memory.remove(live.pop(position))
                 elif action == 2:
                     memory.close()
-                    memory = store(path)
+                    memory = provision(path)
                 elif action == 3:
                     reference = live[max(live)]
                     assert memory.append(memory.get(reference)) == reference
@@ -70,7 +80,7 @@ def test_a_store_from_before_channels_is_taken_over_with_its_positions(tmp_path:
     path = tmp_path / "old.sqlite"
     kept = legacy_database(path, 2)
     for opening in range(2):
-        memory = store(path)
+        memory = sqlite_store(path)
         with authority():
             assert memory.get(kept) == record(b"kept")
             assert memory.usage() == (len(record(b"kept").encode()) + len(kept), 1)
@@ -87,12 +97,12 @@ def test_legacy_deleted_positions_cannot_be_silently_reconstructed(tmp_path: Pat
     path = tmp_path / "older.sqlite"
     legacy_database(path, 1)
     with pytest.raises(ValueError, match="schema 1"):
-        store(path)
+        sqlite_store(path)
 
 
 def test_record_and_cursor_counter_rollback_together(tmp_path: Path) -> None:
     path = tmp_path / "memory.sqlite"
-    memory = store(path)
+    memory = sqlite_store(path)
     with sqlite3.connect(path) as db:
         db.execute("CREATE TRIGGER deny_counter BEFORE INSERT ON channels "
                    "BEGIN SELECT RAISE(ABORT, 'injected failure'); END")
@@ -126,16 +136,14 @@ def test_old_cursor_migration_needs_a_valid_bound_and_known_version(tmp_path: Pa
     with sqlite3.connect(future) as connection:
         connection.execute("UPDATE memory_meta SET version=999")
     with pytest.raises(ValueError, match="version"):
-        store(future)
+        sqlite_store(future)
     with sqlite3.connect(future) as connection:
         assert connection.execute("SELECT version FROM memory_meta").fetchone() == (999,)
 
 
 def test_previous_channel_layout_reopens_with_distinct_kinds(tmp_path: Path) -> None:
-    from nca.memory import MemoryStore
-
     path = tmp_path / "channels.sqlite"
-    memory = store(path)
+    memory = sqlite_store(path)
     with authority():
         reference = memory.append(record())
     memory.store.write([("page", 1, b"a", None)], 1)

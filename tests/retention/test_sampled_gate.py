@@ -8,11 +8,11 @@ import pytest
 
 from nca.effects import effect_scope, expert_scope
 from nca.evidence import benchmark, evaluation
-from nca.memory import MemoryRecord, Records, record_store
+from nca.memory import MemoryBackend, MemoryRecord, record_store
 from nca.objects import Attestation
 from nca.retention.sampled import SampledGate, decision_level, required_cases
 
-Memory = tuple[Records, tuple[str, ...]]
+Memory = tuple[MemoryBackend, tuple[str, ...]]
 
 
 @pytest.fixture
@@ -32,7 +32,7 @@ def retained(identity: str, refs: tuple[str, ...], bits: tuple[bool, ...]) -> At
     return evaluation(identity, benchmark(refs), bits, "lab", records=refs)
 
 
-def gate(store: Records, claims: tuple[Attestation, ...]) -> SampledGate:
+def gate(store: MemoryBackend, claims: tuple[Attestation, ...]) -> SampledGate:
     return SampledGate(store, claims, {"lab"}, tolerance=0.5, confidence=0.5, seed=7,
                        max_cases=1000)
 

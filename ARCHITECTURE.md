@@ -3282,6 +3282,15 @@ mistakes and confer no authority. Channel zero and managed catalogs are
 excluded. This primitive does not yet isolate planner state, expert
 mutations or external effects.
 
+The public `nca.memory.record_store` factory creates or reopens the
+native named store and returns its `IndexedRecords` channel. Build
+`indexed_pages` first. Reopening requires the original shared capacity.
+The path suffix does not select the backend. A missing kernel fails
+explicitly. Use `nca.memory.sqlite.record_store` for legacy access,
+including certification of schema 1 cursors. Migrate a version 4 database
+to a separate indexed file before using the native factory. Use the
+`MemoryBackend` protocol for clients supporting both implementations.
+
 The default extension build excludes the SQLite comparison journal.
 Build it separately with `python -m nca.native page_journal` before
 running the legacy journal tests or comparison workloads. It links the

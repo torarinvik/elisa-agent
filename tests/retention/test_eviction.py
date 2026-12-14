@@ -8,18 +8,18 @@ import pytest
 
 from nca.effects import effect_scope, expert_scope
 from nca.evidence import benchmark, evaluation
-from nca.memory import MemoryRecord, Records, record_store
+from nca.memory import MemoryBackend, MemoryRecord, record_store
 from nca.planner import Apply, Given
 from nca.retention.eviction import candidates, evict, protected
 from nca.retention.routes import ProtectedRoute, RouteCatalog
 from nca.retention.sampled import SampledGate
 from test_consolidation import Incumbent, correct, decode
 
-Memory = tuple[Records, tuple[str, ...]]
+Memory = tuple[MemoryBackend, tuple[str, ...]]
 SCOPE = frozenset({"read", "write"})
 
 
-def open_store(path: Path, capacity: int = 100000) -> Records:
+def open_store(path: Path, capacity: int = 100000) -> MemoryBackend:
     return record_store(path, capacity_bytes=capacity, read_effect="read", write_effect="write")
 
 
@@ -59,15 +59,17 @@ def test_parents_cannot_be_removed_while_children_remain(memory: Memory) -> None
 
 
 def test_existing_stores_gain_a_parent_index_on_open(tmp_path: Path) -> None:
+    from nca.memory.sqlite import record_store as sqlite_records
+
     path = tmp_path / "old.sqlite"
     with effect_scope(SCOPE), expert_scope(SCOPE):
-        store = open_store(path)
+        store = sqlite_records(path, capacity_bytes=100000, read_effect="read", write_effect="write")
         parent = store.append(MemoryRecord("case", b"p", "src", 0.0))
         store.append(MemoryRecord("case", b"c", "src", 1.0, parents=(parent,)))
         store.close()
         with sqlite3.connect(path) as db:
             db.execute("DROP TABLE parents")
-        reopened = open_store(path)
+        reopened = sqlite_records(path, capacity_bytes=100000, read_effect="read", write_effect="write")
         with pytest.raises(ValueError, match="parent"):
             reopened.remove(parent)
         reopened.close()

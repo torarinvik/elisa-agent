@@ -8,7 +8,7 @@ import sqlite3
 import pytest
 
 from nca.effects import EffectDenied, effect_scope, expert_scope
-from nca.memory import MemoryFull, MemoryRecord, Records, record_store
+from nca.memory import IndexedRecords, MemoryFull, MemoryRecord, record_store
 
 READ = "test.recall"
 WRITE = "test.append"
@@ -25,7 +25,7 @@ def record(value: bytes = b"\x00\xff", **kwargs: object) -> MemoryRecord:
     return MemoryRecord("observation", value, "producer@version", 1.0, **kwargs)
 
 
-def store(path: Path, capacity: int = 10000) -> Records:
+def store(path: Path, capacity: int = 10000) -> IndexedRecords:
     return record_store(path, capacity_bytes=capacity, read_effect=READ, write_effect=WRITE)
 
 
@@ -154,9 +154,41 @@ def test_concurrent_handles_cannot_overcommit_quota(tmp_path: Path) -> None:
     memory.close()
 
 
+def test_native_factory_rejects_sqlite_without_conversion(tmp_path: Path) -> None:
+    from nca.memory.sqlite import record_store as sqlite_records
+
+    path = tmp_path / "legacy"
+    sqlite_records(path, capacity_bytes=10000, read_effect=READ, write_effect=WRITE).close()
+    before = path.read_bytes()
+    with pytest.raises(ValueError, match="migrate the SQLite store"):
+        store(path)
+    assert path.read_bytes() == before
+
+
+def test_native_factory_concurrent_creation(tmp_path: Path) -> None:
+    path = tmp_path / "shared"
+
+    def append(index: int) -> str:
+        channel = store(path)
+        try:
+            with authority():
+                return channel.append(record(bytes([index])))
+        finally:
+            channel.close()
+
+    with ThreadPoolExecutor(max_workers=4) as executor:
+        refs = set(executor.map(append, range(8)))
+    reopened = store(path)
+    with authority():
+        assert {ref for _, ref in reopened.scan(limit=9)} == refs
+    reopened.close()
+
+
 def test_corrupted_record_is_not_recalled_as_valid(tmp_path: Path) -> None:
     path = tmp_path / "memory.sqlite"
-    memory = store(path)
+    from nca.memory.sqlite import record_store as sqlite_records
+
+    memory = sqlite_records(path, capacity_bytes=10000, read_effect=READ, write_effect=WRITE)
     with authority():
         reference = memory.append(record())
     # Host-side file corruption is outside the permission boundary.
@@ -223,7 +255,7 @@ def test_recall_expert_uses_runtime_permissions_and_risk(tmp_path: Path) -> None
 
 
 def test_durable_store_rejects_ephemeral_database() -> None:
-    with pytest.raises(ValueError, match="file-backed WAL"):
+    with pytest.raises(ValueError, match="file-backed"):
         store(Path(":memory:"))
 
 

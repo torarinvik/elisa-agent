@@ -15,7 +15,8 @@ from test_episodes import compile_object
 from nca import native
 from nca.effects import effect_scope, expert_scope
 from nca.evidence import benchmark, evaluation
-from nca.memory import IndexedStore, MemoryBackend, MemoryRecord, record_store
+from nca.memory import IndexedStore, MemoryBackend, MemoryRecord
+from nca.memory.sqlite import record_store
 from nca.objects import Attestation
 from nca.retention import replay_gate
 from nca.retention.native import NativeReplay

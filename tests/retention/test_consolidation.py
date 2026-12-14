@@ -10,7 +10,7 @@ import pytest
 from nca.abi import Contract, Manifest, Message
 from nca.effects import effect_scope, expert_scope
 from nca.evidence import benchmark, evaluation
-from nca.memory import MemoryRecord, Records, record_store
+from nca.memory import MemoryBackend, MemoryRecord, record_store
 from nca.planner import Apply, Given
 from nca.retention.consolidation import Example, consolidate
 from nca.retention.routes import ProtectedRoute, RouteCatalog
@@ -80,7 +80,7 @@ def correct(output: Any, label: Any) -> bool:
     return output == label
 
 
-Memory = tuple[Records, tuple[str, ...]]
+Memory = tuple[MemoryBackend, tuple[str, ...]]
 
 
 @pytest.fixture
