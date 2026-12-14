@@ -2990,7 +2990,13 @@ order, including unrequested blocks. Inspection retains no entries. Point
 reads retain only exact matches and stage requested payloads until all
 checks succeed. Their index workspace scales with request count, while
 scan time still scales with directory size. Receipts count all live pages.
-The runner's reusable snapshot and writer still load the entire directory.
+The runner keeps the first extent, file position and checksum of each
+block in a reusable snapshot. A predecessor lookup binary searches those
+first keys, reads at most one block and verifies it against the saved CRC.
+This relies on immutable appended bytes and a stable file path. Saving
+still loads the complete directory temporarily. It checks the snapshot's
+store, generation and manifest checksum before merging and publishes
+against that generation under the writer lock.
 The file grows monotonically and old blocks are retained.
 This is a storage path for routed batches. The Python store, working
 memory and page journal still use SQLite.

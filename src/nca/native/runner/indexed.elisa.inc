@@ -1,6 +1,6 @@
 struct BatchStore:
     path: cstr
-    directory: mutable PageDirectory
+    directory: mutable PageSnapshot
 
 module BatchStorage:
     public:
@@ -10,9 +10,9 @@ module BatchStorage:
         const LearnedState: u64 = 4
 
         def opened(path: cstr) -> BatchStore error[RunnerError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
-            catch IndexedPages::opened(path, DirectoryBudget):
+            catch IndexedPages::snapshot(path, DirectoryBudget):
                 directory:
-                    try checked(&directory)
+                    try checked(path, &directory)
                     BatchStore{path: path, directory: directory}
                 error failure:
                     raise RunnerError.Store
@@ -29,7 +29,7 @@ module BatchStorage:
                         LearnedState
                     else:
                         raise RunnerError.Store
-                get IndexedPages::latest(&store.directory, identity, last.u64()) else return null
+                get (try lookup(store.path, &store.directory, identity, last.u64())) else return null
             return null if item.address < first.u64()
             catch IndexedPages::fetched(store.path, item, PageBudget):
                 bytes:
@@ -44,7 +44,7 @@ module BatchStorage:
             raise RunnerError.State if store.directory.clock != batch.u64()
             raise RunnerError.Store if store.directory.root.transaction == 0xffffffffffffffff
             store.directory <-
-                catch IndexedPages::update(store.path, &store.directory, store.directory.root.transaction + 1, batch.u64() + 1, &changes, DirectoryBudget):
+                catch IndexedPages::advance(store.path, &store.directory, store.directory.root.transaction + 1, batch.u64() + 1, &changes, DirectoryBudget):
                     updated:
                         updated
                     error failure:
@@ -54,16 +54,23 @@ module BatchStorage:
             store
 
     private:
+        def lookup(path: cstr, directory: PageSnapshot&, channel: u64, bound: u64) -> PageExtent? error[RunnerError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+            catch IndexedPages::lookup(path, directory, channel, bound):
+                item:
+                    item
+                error failure:
+                    raise RunnerError.Store
+
         # The clock names the only live learned checkpoint. Do not run experts
         # on a stale checkpoint or overwrite an answer already at the next address.
-        def checked(directory: PageDirectory&) -> void error[RunnerError] can[Abort.Panic]:
+        def checked(path: cstr, directory: PageSnapshot&) -> void error[RunnerError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             raise RunnerError.State if directory.clock > Saving::LastAddress.u64()
-            if IndexedPages::latest(directory, LearnedState, 0xffffffffffffffff) is checkpoint:
+            if (try lookup(path, directory, LearnedState, 0xffffffffffffffff)) is checkpoint:
                 raise RunnerError.State if checkpoint.address != directory.clock or directory.clock == 0
-                raise RunnerError.State if IndexedPages::latest(directory, LearnedState, directory.clock - 1) != null
+                raise RunnerError.State if (try lookup(path, directory, LearnedState, directory.clock - 1)) != null
             else:
                 raise RunnerError.State if directory.clock != 0
-            if IndexedPages::latest(directory, Results, 0xffffffffffffffff) is result:
+            if (try lookup(path, directory, Results, 0xffffffffffffffff)) is result:
                 raise RunnerError.State if result.address >= directory.clock
 
 

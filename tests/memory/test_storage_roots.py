@@ -139,3 +139,7 @@ def test_writer_waits_for_shared_lock(tmp_path: Path, program: Path) -> None:
             finally:
                 fcntl.flock(reader, fcntl.LOCK_UN)
             assert writer.wait(timeout=5) == 1
+
+
+def test_sparse_snapshot_predecessors_and_stale_updates(tmp_path: Path, program: Path) -> None:
+    subprocess.run([program, tmp_path / "sparse", "snapshots"], check=True, timeout=5)

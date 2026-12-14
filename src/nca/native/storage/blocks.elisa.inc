@@ -43,6 +43,11 @@ struct IndexBlock:
     offset: u64
     checksum: u64
 
+enum DirectoryMode:
+    Full
+    Sparse
+    Exact
+
 struct DirectoryIndex:
     total: usize
     entries: darray[PageExtent]
@@ -58,7 +63,7 @@ module DirectoryBlocks:
         const Blocked: u64 = 0x024547415041434e
         const Capacity: usize = 100
 
-        def read(stream: mutable void&, root: StoreRoot, format: u64, budget: usize, full: bool, requested: LookupIndex&) -> DirectoryIndex error[RootError] can[Blocking.IO, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+        def read(stream: mutable void&, root: StoreRoot, format: u64, budget: usize, mode: DirectoryMode, requested: LookupIndex&) -> DirectoryIndex error[RootError] can[Blocking.IO, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             requires root.length >= 16 and budget >= 16
             raise RootError.Unsupported if format != Flat and format != Blocked
             raise RootError.Corrupt if format == Flat and (root.length - 16) % 40 != 0
@@ -89,16 +94,33 @@ module DirectoryBlocks:
                         raise RootError.Corrupt if count < Capacity.u64() and cursor != root.length
                         buffer: mutable u8[4000] = []
                         try filled(stream, location, buffer[0:size.usize()])
-                        (IndexBlock{offset: location, checksum: StoreRoots::checksum(buffer[0:size.usize()]) if full or format == Blocked else 0}, buffer)
+                        (IndexBlock{offset: location, checksum: StoreRoots::checksum(buffer[0:size.usize()]) if mode != DirectoryMode.Exact or format == Blocked else 0}, buffer)
                     raise RootError.Corrupt if format == Blocked and block.checksum != expected
-                    blocks.push(block) if full
+                    blocks.push(block) if mode != DirectoryMode.Exact
                     data
                 for index in 0..<count.usize() |entries, previous|:
                     item: PageExtent = try extent(buffer[40 * index:40 * index + 40], limit)
                     if previous is prior:
                         raise RootError.Corrupt if not before(prior, item.channel, item.address)
                     previous <- item
-                    entries.push(item) if full or LookupKeys::contains(requested, item)
+                    entries.push(item) if mode == DirectoryMode.Full or (mode == DirectoryMode.Sparse and index == 0) or LookupKeys::contains(requested, item)
+
+        # A sparse snapshot retains each block's first key and CRC. Only
+        # the candidate block needs to be read again for a predecessor.
+        def predecessor(path: cstr, block: IndexBlock, count: usize, limit: u64, channel: u64, bound: u64) -> PageExtent? error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+            raise RootError.Corrupt if count == 0 or count > Capacity
+            buffer: u8[4000] =
+                stream: mutable heap void& = get fopen(path.cast[u8&], "rb") else raise RootError.Storage
+                defer block:
+                    _ = fclose(stream)
+                bytes: mutable u8[4000] = []
+                try filled(stream, block.offset, bytes[0:count * 40])
+                raise RootError.Corrupt if StoreRoots::checksum(bytes[0:count * 40]) != block.checksum
+                bytes
+            for index in 0..<count |result: mutable PageExtent? = null| -> result:
+                item: PageExtent = try extent(buffer[40 * index:40 * index + 40], limit)
+                break if item.channel > channel or (item.channel == channel and item.address > bound)
+                result <- item if item.channel == channel
 
         def before(item: PageExtent, channel: u64, address: u64) -> bool:
             item.channel < channel or (item.channel == channel and item.address < address)

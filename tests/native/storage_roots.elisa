@@ -38,7 +38,43 @@ def exercise() -> i32 error[RootError] can[Abort.Panic, Memory.Allocate]:
         damaged[bit / 8] <- damaged[bit / 8] ^ (1.u8() << (bit % 8).u8())
         status <- 12 if (try StoreRoots::selected(even[0:64], damaged[0:64], 8210)).generation != 0
 
+def sparse_snapshots(path: cstr) -> i32 error[RootError] can[Abort.Panic, Memory.Allocate, Blocking.IO, Memory.Release, Unsafe.PointerCast]:
+    _ =
+        data: u8[1] = [42]
+        changes: darray[PageChange] = [PageChange{channel: 1, address: 2 * index.u64(), bytes: data[0:1]} for index in 0..<205]
+        try IndexedPages::create(path, 42, 1, 0, &changes)
+    original: PageSnapshot = try IndexedPages::snapshot(path, 10000)
+    return 10 if original.firsts.count != 3 or original.total != 205
+    return 11 if (try IndexedPages::lookup(path, &original, 0, 1000)) != null
+    return 12 if (try IndexedPages::lookup(path, &original, 2, 0)) != null
+    replacement: u8[2] = [11, 12]
+    updates: darray[PageChange] = [PageChange{channel: 1, address: 200, bytes: replacement[0:2]}]
+    isolated: bool =
+        current: PageExtent =
+            updated: PageSnapshot = try IndexedPages::advance(path, &original, 2, 1, &updates, 10000)
+            return 13 if updated.blocks[0].offset != original.blocks[0].offset or updated.blocks[1].offset == original.blocks[1].offset
+            get (try IndexedPages::lookup(path, &updated, 1, 201)) else return 15
+        prior: PageExtent = get (try IndexedPages::lookup(path, &original, 1, 201)) else return 14
+        prior.address == 200 and prior.length == 1 and current.address == 200 and current.length == 2
+    verified: usize =
+        reopened: PageSnapshot = try IndexedPages::snapshot(path, 10000)
+        for bound in 0..<410 |count: mutable usize = 0| -> count:
+            item: PageExtent = get (try IndexedPages::lookup(path, &reopened, 1, bound.u64())) else return 18
+            count += 1 if item.address == (bound.u64() & 0xfffffffffffffffe)
+    if not isolated or verified != 410:
+        19
+    else:
+        catch IndexedPages::advance(path, &original, 3, 2, &updates, 10000):
+            _: 20
+            error failure: 0 if failure == RootError.Conflict else 21
+
 def main(argc: i64, argv: mutable void&) -> i32 can[Abort.Panic, Memory.Allocate, Blocking.IO, Memory.Release, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+    if argc == 3:
+        arguments: mutable cstr& = argv.cast[mutable cstr&&]
+        return 1 if sview(arguments[2], 0, -1) != "snapshots"
+        catch sparse_snapshots(arguments[1]):
+            status: return status
+            error failure: return 100 + failure.i32()
     if argc == 4:
         arguments: mutable cstr& = argv.cast[mutable cstr&&]
         request: Publication =
