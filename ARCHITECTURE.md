@@ -1533,8 +1533,8 @@ a quiet machine for the rows marked so):
 | consolidation, Python fitter | `learning.consolidation:consolidating` | 0.65–0.70% | 0.60 ms |
 | consolidation, native fitter | `learning.consolidation:fitting` | 0.52–0.71% | 0.51 ms |
 | consolidation, selection | `learning.consolidation:selecting` | 0.29–0.53% | 0.69 ms |
-| acquisition, Python fitter | `learning.testing:acquiring` | 0.76–0.86% | 0.35 ms |
-| acquisition, native learner | `learning.testing:acquiring_fitted` | 0.38–0.46% | 0.28 ms |
+| acquisition, Python fitter | `learning.testing:acquiring` | 1.01–1.61% (14 December; over budget: about 3 µs of Python around two native calls each decision, the fitter and sampler callbacks included) | 0.24 ms |
+| acquisition, native learner | `learning.testing:acquiring_fitted` | 0.41–0.69% (14 December) | 0.25 ms |
 | certification | `learning.testing:sustained_certifying` | 0.45–0.62% | 0.20 ms |
 | evaluation | `learning.testing:streamed_evaluating` (14 December) | 0.20–0.26% | 0.35 ms |
 | routing | `choosing:routed` | 0.54–0.66% | 0.35 ms |
