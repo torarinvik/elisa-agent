@@ -21,6 +21,7 @@ include "./learning/enumeration.elisa.inc"
 include "./learning/probe_costs.elisa.inc"
 include "./learning/sameness.elisa.inc"
 include "./learning/relevance_state.elisa.inc"
+include "./learning/view_growth.elisa.inc"
 
 # Many witness searches over ground rules, with hints for experts with slots, each goal
 # without a rule's route falling back on a bottom-up enumeration (Native::search_witnesses).
@@ -282,6 +283,17 @@ def probe_costs(codes: view[i64], actions: view[i64], good: view[u8], probes: i6
         ProbeCosts::Judgements{codes: codes, actions: actions, good: good, probes: probes.usize(), values: values, kinds: kinds}
     ProbeCosts::costs(judged, view_probes, largest, price, offers)
 
+# Grows a view by the probes that lower its cost (ViewGrowth::grown); returns its new length.
+def view_growth(codes: view[i64], actions: view[i64], good: view[u8], probes: i64, view: mutable view[i64], length: i64, largest: i64, price: f64, limit: i64, offers: mutable view[f64]) -> i64 error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
+    raise EpisodeError.InvalidContract if probes < 1 or largest < 1 or not (price >= 0.0) or offers.len != probes.usize() or view.len != probes.usize()
+    raise EpisodeError.InvalidContract if not ProbeCosts::well_formed(codes, actions, good, probes.usize()) or actions.len == 0 or length < 0 or length > probes
+    raise EpisodeError.InvalidContract if any probe in view[0..<length.usize()] where probe < 0 or probe >= probes
+    judged: ProbeCosts::Judgements =
+        values: usize = ((code if code > high else high for code in codes with high: i64 = 0) + 1).usize()
+        kinds: usize = ((action if action > high else high for action in actions with high: i64 = 0) + 1).usize()
+        ProbeCosts::Judgements{codes: codes, actions: actions, good: good, probes: probes.usize(), values: values, kinds: kinds}
+    ViewGrowth::grown(judged, view, length.usize(), largest, price, limit, offers).i64()
+
 # Fits an affine map to packed examples and applies one to packed vectors (AffineMaps).
 def fit_affine(inputs: view[f64], outputs: view[f64], count: i64, width: i64, cutoff: f64, weights: mutable view[f64], design: mutable view[f64], work: mutable view[f64]) -> i64 error[EpisodeError] can[Abort.Panic]:
     raise EpisodeError.InvalidContract if count < 1 or width < 0
@@ -335,6 +347,7 @@ export pymodule episodes:
     fn relevance_judge
     fn relevance_votes
     fn relevance_regrow
+    fn view_growth
     fn version_fit
     fn version_predict
     fn version_question

@@ -298,3 +298,35 @@ def test_first_images_match_the_reference(seed: int) -> None:
     chosen = np.array(turns)[[0, *same]]
     order = np.hstack((chosen[:, [] if pivot is None else chosen[:, pivot]], chosen[:, inquiry.view])).astype(int)
     np.testing.assert_array_equal(inquiry._imaged(codes, same, pivot), _reference_imaged(codes, chosen, order))
+
+
+def _reference_growth(learner: Inquiry) -> list[int]:
+    """The view ``_grow`` reaches by its Python loop, from the learner's current view."""
+    view = list(learner.view)
+    codes, actions, good = learner._shared()
+    while learner.limit is None or len(view) < learner.limit:
+        current, offers = learner._costs(codes, actions, good, learner.largest, view)
+        offers[view] = np.inf
+        best = int(offers.argmin())
+        if not offers[best] < current:
+            break
+        view.append(best)
+    return view
+
+
+@pytest.mark.parametrize("seed", range(12))
+def test_native_view_growth_matches_the_python_loop(seed: int) -> None:
+    drawn = Random(seed)
+    probes, largest = drawn.randint(3, 9), drawn.randint(1, 3)
+    learner = Inquiry(range(probes), lambda situation, probe: situation[probe], largest=largest,
+                      price=drawn.choice([0.0, 0.5, 1.0]), limit=drawn.choice([None, 1, 2]))
+    target = drawn.sample(range(probes), 2)
+    for _ in range(drawn.randint(5, 80)):
+        situation = tuple(drawn.randrange(3) for _ in range(probes))
+        learner.cases.append((situation, situation[0] % 2, situation[target[0]] == situation[target[1]]))
+        learner._codes.append([learner._names.setdefault(reading, len(learner._names)) for reading in situation])
+        learner._good.append(learner.cases[-1][2])
+    learner.view = drawn.sample(range(probes), drawn.randint(0, 1))
+    held, expected = len(learner.view), _reference_growth(learner)
+    assert learner._grown_natively() == (len(expected) > held)
+    assert learner.view == expected
