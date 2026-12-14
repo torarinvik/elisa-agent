@@ -1,0 +1,187 @@
+# Judgements carried across observations that agree on the components that matter (§53),
+# counted incrementally for one context per action (§53.8).
+#
+# Observations are rows of `width` nonnegative codes, each with an action and a verdict.
+# Every set of at most `largest` components keeps, per action and class (the codes the set
+# reads), its good and bad counts; it predicts the side they lean to, and a judgement the
+# other way contradicts it. A set votes with `keep` raised to its contradictions, or with
+# `odds` by the logarithm of one more than its right predictions to one more than its
+# contradictions. Without `odds` a contradicted set is dropped once its weight is below
+# `negligible` times the best among the sets of its action that have predicted, or at once
+# when `keep` is zero.
+#
+# The state lives in the caller's arrays and grows only between calls: the records hold
+# one entry per action and set, and the classes an open-addressed table whose slots hold
+# a key in full (set, action, then the set's codes, padded with -1) and two counts.
+
+module RelevanceState:
+    public:
+        struct Settings:
+            width: usize
+            largest: usize
+            keep: f64
+            negligible: f64
+            odds: bool
+
+        # One record per action and set: alive and predicted (u8), contradictions, right
+        # predictions, weight.
+        struct Records:
+            alive: mutable view[u8]
+            predicted: mutable view[u8]
+            contradicted: mutable view[i64]
+            right: mutable view[i64]
+            weight: mutable view[f64]
+
+        # The open-addressed class table; `used` holds the number of filled slots.
+        struct Classes:
+            keys: mutable view[i64]
+            counts: mutable view[i64]
+            used: mutable view[i64]
+
+        const Judged: i64 = 0
+        const TableFull: i64 = 1
+        const RecordsFull: i64 = 2
+
+        # Every set of at most `largest` of `width` components, by size and then in
+        # lexicographic order, packed as ends into the members.
+        def family(width: usize, largest: usize) -> (members: darray[i64], ends: darray[i64]) can[Memory.Allocate, Abort.Panic]:
+            for size in 0..<((largest if largest < width else width) + 1) |members: darray[i64] = [], ends: darray[i64] = [0]| -> (members, ends):
+                members, ends <- grown(members, ends, width, size)
+
+        # Counts the judgements in order: TableFull or RecordsFull, changing nothing, when
+        # the table could fill past half or an action has no records.
+        def judge(settings: Settings&, records: mutable Records&, classes: mutable Classes&, codes: view[i64], actions: view[i64], good: view[u8]) -> i64 can[Memory.Allocate, Abort.Panic]:
+            members, ends = family(settings.width, settings.largest)
+            return TableFull if 2 * (classes.used[0].usize() + (ends.count - 1) * actions.len) > slots(settings, classes)
+            return RecordsFull if any action in actions where (action.usize() + 1) * (ends.count - 1) > records.alive.len
+            # Writes go through the caller's arrays, so this loop yields nothing.
+            for row in 0..<actions.len:
+                for set in 0..<ends.count - 1:
+                    continue if records.alive[actions[row].usize() * (ends.count - 1) + set] == 0
+                    judged_class(settings, records, classes, Key{members: members[ends[set].usize()..<ends[set + 1].usize()], row: codes[row * settings.width..<(row + 1) * settings.width], set: set.i64(), action: actions[row]}, actions[row].usize() * (ends.count - 1) + set, good[row] == 1)
+                dropped(settings, records, actions[row].usize() * (ends.count - 1), ends.count - 1)
+            Judged
+
+        # The weight judging each query good and the weight judging it bad, two to a query.
+        def votes(settings: Settings&, records: Records&, classes: Classes&, queries: view[i64], asked: view[i64], tallies: mutable view[f64]) -> void can[Memory.Allocate, Abort.Panic]:
+            members, ends = family(settings.width, settings.largest)
+            sets: usize = ends.count - 1
+            for query in 0..<asked.len |tallies|:
+                share: (good: f64, bad: f64) = voted(settings, records, classes, members[0..<members.count], ends[0..<ends.count], sets, queries[query * settings.width..<(query + 1) * settings.width], asked[query])
+                tallies[2 * query] <- share.good
+                tallies[2 * query + 1] <- share.bad
+
+        # Moves every filled slot of `old` into the empty table `fresh`.
+        def regrow(settings: Settings&, old: Classes&, fresh: mutable Classes&) -> void can[Abort.Panic]:
+            for slot in 0..<slots(settings, old):
+                continue if old.keys[slot * (2 + settings.largest)] < 0
+                moved(settings, fresh, slot_home(settings, fresh, old, slot), old, slot)
+            fresh.used[0] <- old.used[0]
+
+        def well_formed(settings: Settings&, records: Records&, classes: Classes&) -> bool:
+            width: usize = 2 + settings.largest
+            slots_held: usize = classes.keys.len / width
+            records.predicted.len == records.alive.len and records.contradicted.len == records.alive.len and records.right.len == records.alive.len and records.weight.len == records.alive.len and classes.keys.len % width == 0 and slots_held > 0 and (slots_held & (slots_held - 1)) == 0 and classes.counts.len == 2 * slots_held and classes.used.len == 1
+
+    def slots(settings: Settings&, classes: Classes&) -> usize:
+        classes.keys.len / (2 + settings.largest)
+
+    def grown(members: mutable darray[i64], ends: mutable darray[i64], width: usize, size: usize) -> (members: darray[i64], ends: darray[i64]) can[Memory.Allocate, Abort.Panic]:
+        return (members, ends) if size > width
+        while true |members, ends, chosen: mutable darray[i64] = [place.i64() for place in 0..<size]| -> (members, ends):
+            for member in chosen |members|:
+                members.push(member)
+            ends.push(members.count.i64())
+            pivot: i64 = (place.i64() if chosen[place] < (width - size + place).i64() else last for place in 0..<size with last: i64 = -1)
+            break if pivot < 0
+            chosen <- [chosen[place] if place.i64() < pivot else chosen[pivot.usize()] + 1 + place.i64() - pivot for place in 0..<size]
+
+    # Where a class key comes from: the set's members read in a row, then the set and action.
+    struct Key:
+        members: view[i64]
+        row: view[i64]
+        set: i64
+        action: i64
+
+    # Part `place` of the key in full: set, action, then the set's codes padded with -1.
+    def part(key: Key&, place: usize) -> i64 can[Abort.Panic]:
+        return key.set if place == 0
+        return key.action if place == 1
+        key.row[key.members[place - 2].usize()] if place - 2 < key.members.len else -1
+
+    # A key's home slot: its parts mixed modulo a prime below 2^31, so no step overflows.
+    def mixed(value: i64, part_value: i64) -> i64:
+        (value * 31 + (part_value % 2147483647 + 2147483647) % 2147483647) % 2147483647
+
+    def home(settings: Settings&, classes: Classes&, key: Key&) -> usize can[Abort.Panic]:
+        (mixed(value, part(key, place)) for place in 0..<(2 + settings.largest) with value: i64 = 17).usize() & (slots(settings, classes) - 1)
+
+    # The slot holding `key`, or the empty slot it would take.
+    def place_of(settings: Settings&, classes: Classes&, key: Key&) -> usize can[Abort.Panic]:
+        while true |slot: mutable usize = home(settings, classes, key)| -> slot:
+            break if classes.keys[slot * (2 + settings.largest)] < 0 or all place in 0..<(2 + settings.largest) where classes.keys[slot * (2 + settings.largest) + place] == part(key, place)
+            slot <- (slot + 1) & (slots(settings, classes) - 1)
+
+    # The empty slot of `fresh` that slot `slot` of `old` moves to.
+    def slot_home(settings: Settings&, fresh: Classes&, old: Classes&, slot: usize) -> usize can[Abort.Panic]:
+        width: usize = 2 + settings.largest
+        while true |target: mutable usize = (mixed(value, old.keys[slot * width + place]) for place in 0..<width with value: i64 = 17).usize() & (slots(settings, fresh) - 1)| -> target:
+            break if fresh.keys[target * width] < 0
+            target <- (target + 1) & (slots(settings, fresh) - 1)
+
+    def moved(settings: Settings&, fresh: mutable Classes&, target: usize, old: Classes&, slot: usize) -> void can[Abort.Panic]:
+        for place in 0..<(2 + settings.largest):
+            fresh.keys[target * (2 + settings.largest) + place] <- old.keys[slot * (2 + settings.largest) + place]
+        fresh.counts[2 * target] <- old.counts[2 * slot]
+        fresh.counts[2 * target + 1] <- old.counts[2 * slot + 1]
+
+    # Counts a judgement of the class `key` against the record at `place`, filling its slot if new.
+    def judged_class(settings: Settings&, records: mutable Records&, classes: mutable Classes&, key: Key, place: usize, good: bool) -> void can[Abort.Panic]:
+        slot: usize = filled(settings, classes, place_of(settings, classes, key), key)
+        counted(settings, records, place, classes.counts[2 * slot], classes.counts[2 * slot + 1], good)
+        classes.counts[2 * slot + (0 if good else 1)] <- classes.counts[2 * slot + (0 if good else 1)] + 1
+
+    # The slot, with `key` written into it when it was empty.
+    def filled(settings: Settings&, classes: mutable Classes&, slot: usize, key: Key&) -> usize can[Abort.Panic]:
+        return slot if classes.keys[slot * (2 + settings.largest)] >= 0
+        for place in 0..<(2 + settings.largest):
+            classes.keys[slot * (2 + settings.largest) + place] <- part(key, place)
+        classes.used[0] <- classes.used[0] + 1
+        slot
+
+    # Updates the record at `place` for a judgement of a class with `held` good and `against`
+    # bad judgements before it.
+    def counted(settings: Settings&, records: mutable Records&, place: usize, held: i64, against: i64, good: bool) -> void can[Abort.Panic]:
+        return if held == against
+        records.predicted[place] <- 1
+        records.contradicted[place] <- records.contradicted[place] + (1 if (held > against) != good else 0)
+        records.right[place] <- records.right[place] + (0 if (held > against) != good else 1)
+        records.weight[place] <- log((records.right[place] + 1).f64() / (records.contradicted[place] + 1).f64()) if settings.odds else pow(settings.keep, records.contradicted[place].f64())
+
+    # Drops the negligible contradicted sets of one action; sets voting by their odds stay.
+    def dropped(settings: Settings&, records: mutable Records&, first: usize, sets: usize) -> void can[Abort.Panic]:
+        return if settings.odds
+        least: i64 =
+            fewest: i64 = (records.contradicted[place] if records.alive[place] == 1 and records.predicted[place] == 1 and records.contradicted[place] < low else low for place in first..<first + sets with low: i64 = 9223372036854775807)
+            0 if fewest == 9223372036854775807 else fewest
+        for place in first..<first + sets:
+            records.alive[place] <- 0 if negligible(settings, records.contradicted[place], least) else records.alive[place]
+
+    def negligible(settings: Settings&, misses: i64, least: i64) -> bool:
+        misses > 0 and (settings.keep == 0.0 or pow(settings.keep, (misses - least).f64()) < settings.negligible)
+
+    def voted(settings: Settings&, records: Records&, classes: Classes&, members: view[i64], ends: view[i64], sets: usize, query: view[i64], action: i64) -> (good: f64, bad: f64) can[Memory.Allocate, Abort.Panic]:
+        return (0.0, 0.0) if action < 0 or (action.usize() + 1) * sets > records.alive.len
+        for set in 0..<sets |good: f64 = 0.0, bad: f64 = 0.0| -> (good, bad):
+            continue if records.alive[action.usize() * sets + set] == 0
+            share: (good: f64, bad: f64) =
+                slot: usize = place_of(settings, classes, Key{members: members[ends[set].usize()..<ends[set + 1].usize()], row: query, set: set.i64(), action: action})
+                vote(records.weight[action.usize() * sets + set], classes.counts[2 * slot], classes.counts[2 * slot + 1])
+            good <- good + share.good
+            bad <- bad + share.bad
+
+    # A set's vote on a class with `held` good and `against` bad judgements: none if even.
+    def vote(weight: f64, held: i64, against: i64) -> (good: f64, bad: f64):
+        size: f64 = weight if weight >= 0.0 else -weight
+        return (0.0, 0.0) if held == against
+        (size, 0.0) if (held > against) == (weight > 0.0) else (0.0, size)

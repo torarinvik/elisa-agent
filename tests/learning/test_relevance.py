@@ -177,3 +177,18 @@ def test_replayed_relevance_votes_as_relevance_with_actions_apart(seed: int) -> 
     pairs = [(tuple(drawn.randrange(4) for _ in range(width)), drawn.randrange(4)) for _ in range(20)]
     assert [tuple(votes) for votes in replayed.votes_many(pairs).tolist()] == [reference.votes(*pair) for pair in pairs]
     assert replayed.choose(pairs, Random(seed)) == reference.choose(pairs, Random(seed))
+
+
+@pytest.mark.parametrize("seed", range(10))
+def test_replayed_relevance_votes_as_relevance_between_judgements(seed: int) -> None:
+    drawn = Random(seed)
+    width, largest, keep, odds = drawn.randint(2, 6), drawn.randint(1, 3), drawn.choice([0.0, 0.5]), seed % 3 == 0
+    reference = Relevance(width, largest=largest, keep=keep, apart=True, odds=odds)
+    replayed = ReplayedRelevance(width, largest=largest, keep=keep, odds=odds)
+    for _ in range(150):
+        row, action = tuple(drawn.randrange(3) for _ in range(width)), drawn.randrange(5)
+        pairs = [(row, choice) for choice in range(5)]
+        assert [tuple(votes) for votes in replayed.votes_many(pairs).tolist()] == [reference.votes(*pair) for pair in pairs]
+        good = row[0] == row[-1] if drawn.random() > 0.1 else drawn.random() < 0.5
+        reference.judge(row, action, good)
+        replayed.judge(row, action, good)

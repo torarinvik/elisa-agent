@@ -34,9 +34,10 @@ too: the components one action's verdict depends on need not be another's
 finds which of them matter.
 """
 
+from array import array
 from collections.abc import Callable, Hashable, Sequence
 from itertools import combinations
-from math import log
+from math import comb, log
 from operator import itemgetter
 from random import Random
 from typing import Any
@@ -233,10 +234,12 @@ class Relevance:
 class ReplayedRelevance:
     """``Relevance`` with each action apart and no ordered or context components, counted in Elisa.
 
-    The judgements are kept coded, each reading and each action as the order it was first seen in, and every
-    batch of votes replays them natively (``RelevanceReplay``), so its votes equal ``Relevance``'s with
-    ``apart`` set.
+    Readings and actions are coded in the order first seen. Judgements wait in a buffer and are counted
+    natively (``RelevanceState``) before the next votes: each action has a record per set of components,
+    and an open-addressed table holds every class's counts. Its votes equal ``Relevance``'s with ``apart``.
     """
+
+    _JUDGED, _TABLE_FULL, _RECORDS_FULL = 0, 1, 2
 
     def __init__(self, components: int, *, largest: int, keep: float = 0.0, negligible: float = 1e-9,
                  odds: bool = False) -> None:
@@ -245,19 +248,30 @@ class ReplayedRelevance:
         if not 0 <= keep < 1 or not 0 < negligible < 1:
             raise ValueError("a contradicted set keeps a share below one, and a negligible share is below one")
         module = native.load("episodes")
-        if module is None or not hasattr(module, "relevance_votes"):
-            raise RuntimeError("replayed relevance requires a compiled episodes extension with relevance_votes")
+        if module is None or not hasattr(module, "relevance_judge"):
+            raise RuntimeError("replayed relevance requires a compiled episodes extension with relevance_judge")
         self._native, self.components, self.largest = module, components, largest
         self.keep, self.negligible, self.odds = keep, negligible, odds
+        self._sets = sum(comb(components, size) for size in range(min(largest, components) + 1))
         self._values: dict[Hashable, int] = {}
         self._actions: dict[Hashable, int] = {}
-        self._codes: list[int] = []
-        self._judged: list[int] = []
-        self._good: list[bool] = []
+        self._judgements = 0
+        self._pending: tuple[array, array, array] = (array("q"), array("q"), array("B"))
+        self._records = self._fresh_records(0)
+        self._classes = self._fresh_classes(64)
 
     @property
     def judgements(self) -> int:
-        return len(self._good)
+        return self._judgements
+
+    def _fresh_records(self, actions: int) -> tuple[np.ndarray, ...]:
+        size = actions * self._sets
+        return (np.ones(size, dtype=np.uint8), np.zeros(size, dtype=np.uint8), np.zeros(size, dtype=np.int64),
+                np.zeros(size, dtype=np.int64), np.full(size, 0.0 if self.odds else 1.0))
+
+    def _fresh_classes(self, slots: int) -> tuple[np.ndarray, ...]:
+        return (np.full(slots * (2 + self.largest), -1, dtype=np.int64), np.zeros(2 * slots, dtype=np.int64),
+                np.zeros(1, dtype=np.int64))
 
     def _coded(self, observation: Observation) -> list[int]:
         if len(observation) != self.components:
@@ -266,21 +280,45 @@ class ReplayedRelevance:
 
     def judge(self, observation: Observation, action: Hashable, good: bool) -> None:
         """Record that ``action`` at ``observation`` is good or bad."""
-        self._codes.extend(self._coded(observation))
-        self._judged.append(self._actions.setdefault(action, len(self._actions)))
-        self._good.append(bool(good))
+        codes, actions, goods = self._pending
+        codes.extend(self._coded(observation))
+        actions.append(self._actions.setdefault(action, len(self._actions)))
+        goods.append(1 if good else 0)
+        self._judgements += 1
+
+    def _counted(self) -> None:
+        codes, actions, goods = self._pending
+        if not goods:
+            return
+        settings = (self.components, self.largest, float(self.keep), float(self.negligible), bool(self.odds))
+        while (status := self._native.relevance_judge(*self._records, *self._classes, *settings, codes, actions,
+                                                      goods)) != self._JUDGED:
+            if status == self._TABLE_FULL:
+                needed = 2 * (int(self._classes[2][0]) + self._sets * len(goods))
+                slots = len(self._classes[1]) // 2
+                while slots < needed:
+                    slots *= 2
+                fresh = self._fresh_classes(slots)
+                self._native.relevance_regrow(self.largest, *self._classes, *fresh)
+                self._classes = fresh
+            elif status == self._RECORDS_FULL:
+                held = len(self._records[0]) // self._sets if self._sets else 0
+                self._records = tuple(np.concatenate((old, new)) for old, new in
+                                      zip(self._records, self._fresh_records(len(self._actions) - held), strict=True))
+            else:
+                raise RuntimeError(f"relevance_judge returned the unknown status {status}")
+        self._pending = (array("q"), array("q"), array("B"))
 
     def votes_many(self, pairs: Sequence[tuple[Observation, Hashable]]) -> np.ndarray:
         """For each pair, the weight judging its action good there and the weight judging it bad."""
+        self._counted()
         votes = np.zeros((len(pairs), 2))
-        if not pairs or not self._good:
+        if not pairs or not self._judgements:
             return votes
         queries = np.array([self._coded(observation) for observation, _ in pairs], dtype=np.int64).reshape(-1)
         asked = np.array([self._actions.get(action, len(self._actions)) for _, action in pairs], dtype=np.int64)
-        self._native.relevance_votes(np.array(self._codes, dtype=np.int64), np.array(self._judged, dtype=np.int64),
-                                     np.array(self._good, dtype=np.uint8), self.components, self.largest,
-                                     float(self.keep), float(self.negligible), bool(self.odds), queries, asked,
-                                     votes.reshape(-1))
+        self._native.relevance_votes(*self._records, *self._classes, self.components, self.largest, float(self.keep),
+                                     float(self.negligible), bool(self.odds), queries, asked, votes.reshape(-1))
         return votes
 
     def votes(self, observation: Observation, action: Hashable) -> tuple[float, float]:

@@ -20,7 +20,7 @@ include "./learning/witness_rounds.elisa.inc"
 include "./learning/enumeration.elisa.inc"
 include "./learning/probe_costs.elisa.inc"
 include "./learning/sameness.elisa.inc"
-include "./learning/relevance_replay.elisa.inc"
+include "./learning/relevance_state.elisa.inc"
 
 # Many witness searches over ground rules, with hints for experts with slots, each goal
 # without a rule's route falling back on a bottom-up enumeration (Native::search_witnesses).
@@ -232,14 +232,33 @@ def least_squares(design: view[f64], targets: view[f64], columns: i64, cutoff: f
     raise EpisodeError.ResourceLimit if rank < 0
     rank
 
-# Judgements replayed by the components that matter, then votes on queries (RelevanceReplay::replay).
-def relevance_votes(codes: view[i64], actions: view[i64], good: view[u8], width: i64, largest: i64, keep: f64, negligible: f64, odds: bool, queries: view[i64], asked: view[i64], votes: mutable view[f64]) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
+# Judgements counted by the components that matter (RelevanceState): `judge` returns 1 when
+# the class table must grow and 2 when an action needs records, changing nothing then.
+def relevance_judge(alive: mutable view[u8], predicted: mutable view[u8], contradicted: mutable view[i64], right: mutable view[i64], weight: mutable view[f64], keys: mutable view[i64], counts: mutable view[i64], used: mutable view[i64], width: i64, largest: i64, keep: f64, negligible: f64, odds: bool, codes: view[i64], actions: view[i64], good: view[u8]) -> i64 error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
     raise EpisodeError.InvalidContract if width < 0 or largest < 0 or not (keep >= 0.0 and keep < 1.0) or not (negligible > 0.0 and negligible < 1.0)
-    raise EpisodeError.InvalidContract if codes.len != actions.len * width.usize() or good.len != actions.len or queries.len != asked.len * width.usize() or votes.len != 2 * asked.len
-    raise EpisodeError.InvalidContract if any code in codes where code < 0 or any action in actions where action < 0 or any code in queries where code < 0
-    raise EpisodeError.ResourceLimit if actions.len >= 2147483648
-    settings: RelevanceReplay::Settings = RelevanceReplay::Settings{width: width.usize(), largest: largest.usize(), keep: keep, negligible: negligible, odds: odds}
-    raise EpisodeError.ResourceLimit if not RelevanceReplay::replay(settings, codes, actions, good, queries, asked, votes)
+    raise EpisodeError.InvalidContract if codes.len != actions.len * width.usize() or good.len != actions.len or any code in codes where code < 0 or any action in actions where action < 0
+    settings: RelevanceState::Settings = RelevanceState::Settings{width: width.usize(), largest: largest.usize(), keep: keep, negligible: negligible, odds: odds}
+    records: mutable RelevanceState::Records = RelevanceState::Records{alive: alive, predicted: predicted, contradicted: contradicted, right: right, weight: weight}
+    classes: mutable RelevanceState::Classes = RelevanceState::Classes{keys: keys, counts: counts, used: used}
+    raise EpisodeError.InvalidContract if not RelevanceState::well_formed(settings, records, classes)
+    RelevanceState::judge(settings, records, classes, codes, actions, good)
+
+def relevance_votes(alive: mutable view[u8], predicted: mutable view[u8], contradicted: mutable view[i64], right: mutable view[i64], weight: mutable view[f64], keys: mutable view[i64], counts: mutable view[i64], used: mutable view[i64], width: i64, largest: i64, keep: f64, negligible: f64, odds: bool, queries: view[i64], asked: view[i64], tallies: mutable view[f64]) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
+    raise EpisodeError.InvalidContract if width < 0 or largest < 0 or queries.len != asked.len * width.usize() or tallies.len != 2 * asked.len
+    settings: RelevanceState::Settings = RelevanceState::Settings{width: width.usize(), largest: largest.usize(), keep: keep, negligible: negligible, odds: odds}
+    records: mutable RelevanceState::Records = RelevanceState::Records{alive: alive, predicted: predicted, contradicted: contradicted, right: right, weight: weight}
+    classes: mutable RelevanceState::Classes = RelevanceState::Classes{keys: keys, counts: counts, used: used}
+    raise EpisodeError.InvalidContract if not RelevanceState::well_formed(settings, records, classes)
+    RelevanceState::votes(settings, records, classes, queries, asked, tallies)
+
+# Moves a full class table into an empty larger one.
+def relevance_regrow(largest: i64, keys: mutable view[i64], counts: mutable view[i64], used: mutable view[i64], fresh_keys: mutable view[i64], fresh_counts: mutable view[i64], fresh_used: mutable view[i64]) -> void error[EpisodeError] can[Abort.Panic]:
+    raise EpisodeError.InvalidContract if largest < 0
+    settings: RelevanceState::Settings = RelevanceState::Settings{width: 0, largest: largest.usize(), keep: 0.0, negligible: 0.5, odds: false}
+    old: RelevanceState::Classes = RelevanceState::Classes{keys: keys, counts: counts, used: used}
+    fresh: mutable RelevanceState::Classes = RelevanceState::Classes{keys: fresh_keys, counts: fresh_counts, used: fresh_used}
+    raise EpisodeError.InvalidContract if fresh_keys.len <= keys.len or fresh_keys.len % (2 + largest.usize()) != 0 or fresh_counts.len * (2 + largest.usize()) != 2 * fresh_keys.len
+    RelevanceState::regrow(settings, old, fresh)
 
 # The samenesses between composed numbers that judgements pay for (SamenessSearch::search).
 def sameness_search(numbers: view[f64], width: i64, good: view[u8], need: view[f64], taken: mutable view[i64]) -> i64 error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
@@ -313,7 +332,9 @@ export pymodule episodes:
     fn probe_costs
     fn first_images
     fn sameness_search
+    fn relevance_judge
     fn relevance_votes
+    fn relevance_regrow
     fn version_fit
     fn version_predict
     fn version_question

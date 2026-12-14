@@ -276,25 +276,36 @@ class Inquiry:
         return tuple(readings[index] for index in first[len(first) - len(self.view):])
 
     def _plain(self) -> tuple[np.ndarray, np.ndarray, np.ndarray, list[Hashable]]:
-        """The judgements as their actions share them: readings through each action's turn, the action shared, the
-        verdict; and the shared actions as numbered. Kept between calls while the frames stand, and extended by the
-        judgements made since."""
+        """The judgements as their actions share them, as read-only views: readings through each action's turn, the
+        action shared, the verdict; and the shared actions as numbered. Kept between calls while the frames stand, in
+        buffers that double as the judgements made since are added."""
         frames, done = self.frames, self.__dict__.get("_plained")
         if done is None or done[0] is not frames or done[1] > len(self._codes):
-            done = (frames, 0, np.empty((0, len(self.probes)), dtype=np.int64), np.empty(0, dtype=np.int64), {})
-        _, counted, codes, actions, names = done
+            empty = (np.empty((0, len(self.probes)), dtype=np.int64), np.empty(0, dtype=np.int64),
+                     np.empty(0, dtype=bool))
+            done = (frames, 0, *empty, {})
+        _, counted, codes, actions, good, names = done
         if counted < len(self._codes):
+            if len(self._codes) > len(actions):
+                room = max(2 * len(actions), len(self._codes), 64)
+                codes, actions, good = (np.resize(buffer, (room, *buffer.shape[1:])) for buffer in (codes, actions, good))
             turns = np.array(self.turns)
             fresh = [self.frame(action) for _, action, _ in self.cases[counted:]]
             raw = np.array(self._codes[counted:], dtype=np.int64)
-            codes = np.vstack((codes, np.take_along_axis(raw, turns[[turn for _, turn in fresh]], axis=1)))
-            actions = np.concatenate((actions, [names.setdefault(group, len(names)) for group, _ in fresh]))
-            self.__dict__["_plained"] = done = (frames, len(self._codes), codes, actions, names)
-        return codes.copy(), actions.astype(np.int64), np.array(self._good), list(names)
+            codes[counted:len(self._codes)] = np.take_along_axis(raw, turns[[turn for _, turn in fresh]], axis=1)
+            actions[counted:len(self._codes)] = [names.setdefault(group, len(names)) for group, _ in fresh]
+            good[counted:len(self._codes)] = self._good[counted:]
+            self.__dict__["_plained"] = done = (frames, len(self._codes), codes, actions, good, names)
+        views = tuple(buffer[:len(self._codes)] for buffer in (codes, actions, good))
+        for view in views:
+            view.flags.writeable = False
+        return (*views, list(names))
 
     def _shared(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """The judgements, each in the alike image that reads first."""
         codes, actions, good, groups = self._plain()
+        if any(self.same.get(group) for group in groups):
+            codes = codes.copy()
         for kind, group in enumerate(groups):
             if self.same.get(group):
                 rows = actions == kind
