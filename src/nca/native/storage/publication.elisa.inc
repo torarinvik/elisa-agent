@@ -10,13 +10,18 @@ struct Publication:
 module StorePublication:
     public:
         def commit(path: cstr, request: Publication, manifest: view[u8]) -> StoreRoot error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+            try commit_extents(path, request, 0, manifest[0:0], manifest)
+
+        # Indexed transactions append immutable extents before their directory.
+        # Check the physical end under the lock, including orphaned writes.
+        def commit_extents(path: cstr, request: Publication, start: u64, data: view[u8], manifest: view[u8]) -> StoreRoot error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             raise RootError.Conflict if request.store == 0 or request.transaction == 0 or manifest.len == 0
             stream: mutable heap void& =
                 if request.previous == null:
                     get fopen(path.cast[u8&], "w+bx") else raise RootError.Storage
                 else:
                     get fopen(path.cast[u8&], "r+b") else raise RootError.Storage
-            catch publish(stream, request, manifest):
+            catch publish(stream, request, start, data, manifest):
                 root:
                     raise RootError.Uncertain if fclose(stream) != 0
                     root
@@ -25,7 +30,7 @@ module StorePublication:
                     raise failure
 
     private:
-        def publish(stream: mutable void&, request: Publication, manifest: view[u8]) -> StoreRoot error[RootError] can[Blocking.IO, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+        def publish(stream: mutable void&, request: Publication, start: u64, data: view[u8], manifest: view[u8]) -> StoreRoot error[RootError] can[Blocking.IO, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             raise RootError.Storage if not PosixFile::lock_exclusive(stream)
             root: StoreRoot =
                 generation: u64 =
@@ -35,6 +40,9 @@ module StorePublication:
                         raise RootError.Exhausted if expected == 0xffffffffffffffff
                         if current.transaction == request.transaction:
                             raise RootError.Conflict if current.generation != expected + 1 or not (try matches(stream, current, manifest))
+                            if start != 0:
+                                raise RootError.Conflict if current.offset < start or current.offset - start != data.len.u64()
+                                raise RootError.Conflict if not (try same_bytes_at(stream, start, data))
                             raise RootError.Uncertain if not PosixFile::synchronize(stream)
                             return current
                         raise RootError.Conflict if current.generation != expected
@@ -49,9 +57,12 @@ module StorePublication:
                         size: isize = ftell(stream)
                         raise RootError.Storage if size < 0
                         size.u64()
-                StoreRoot{store: request.store, generation: generation, transaction: request.transaction, offset: offset, length: manifest.len.u64(), checksum: StoreRoots::checksum(manifest)}
+                raise RootError.Conflict if (start != 0 or data.len != 0) and start != offset
+                raise RootError.Exhausted if data.len.u64() > 0x7fffffffffffffff - offset
+                StoreRoot{store: request.store, generation: generation, transaction: request.transaction, offset: offset + data.len.u64(), length: manifest.len.u64(), checksum: StoreRoots::checksum(manifest)}
             published: bool = |stream|
                 record: darray[u8] = try StoreRoots::encode(root)
+                raise RootError.Storage if data.len > 0 and not written(stream, start, data)
                 raise RootError.Storage if not persisted(stream, root.offset, manifest)
                 # The descriptor may be visible even after an error. Reconcile by identity.
                 persisted(stream, (root.generation % 2) * StoreRoots::SlotBytes, record[0:record.count])
@@ -60,7 +71,10 @@ module StorePublication:
         # CRC equality alone cannot establish an idempotent retry.
         def matches(stream: mutable void&, root: StoreRoot, manifest: view[u8]) -> bool error[RootError] can[Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
             return false if not StoreRoots::verified(root, manifest)
-            raise RootError.Storage if fseek(stream, root.offset.isize(), FILEIO_SEEK_SET) != 0
+            try same_bytes_at(stream, root.offset, manifest)
+
+        def same_bytes_at(stream: mutable void&, offset: u64, manifest: view[u8]) -> bool error[RootError] can[Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
+            raise RootError.Storage if fseek(stream, offset.isize(), FILEIO_SEEK_SET) != 0
             while position < manifest.len |position: mutable usize = 0, buffer: mutable u8[4096] = [], equal: mutable bool = true| -> equal:
                 count: usize = manifest.len - position if manifest.len - position < 4096 else 4096
                 raise RootError.Storage if fread((&buffer[0]).cast[mutable void&], 1, count, stream) != count
@@ -70,4 +84,8 @@ module StorePublication:
 
         def persisted(stream: mutable void&, offset: u64, bytes: view[u8]) -> bool can[Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
             requires bytes.len > 0
-            fseek(stream, offset.isize(), FILEIO_SEEK_SET) == 0 and fwrite((&bytes[0]).cast[void&], 1, bytes.len, stream) == bytes.len and PosixFile::synchronize(stream)
+            written(stream, offset, bytes) and PosixFile::synchronize(stream)
+
+        def written(stream: mutable void&, offset: u64, bytes: view[u8]) -> bool can[Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
+            requires bytes.len > 0
+            fseek(stream, offset.isize(), FILEIO_SEEK_SET) == 0 and fwrite((&bytes[0]).cast[void&], 1, bytes.len, stream) == bytes.len

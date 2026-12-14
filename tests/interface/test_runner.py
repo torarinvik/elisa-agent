@@ -7,6 +7,8 @@ from pathlib import Path
 
 import pytest
 
+from storage_format import checksum, descriptor
+
 from nca import native
 from nca.memory.store import Store
 
@@ -27,6 +29,24 @@ def header(tag: bytes) -> bytes:
     return tag + struct.pack("<I", 1)
 
 
+def snapshot(path: Path, generation: int) -> dict[tuple[int, int], bytes]:
+    image = path.read_bytes()
+    position = (generation % 2) * 4096
+    offset, length = struct.unpack_from("<QQ", image, position + 32)
+    directory = image[offset:offset + length]
+    assert image[position:position + 64] == descriptor(generation, offset, directory)
+    assert directory[:16] == struct.pack("<8sQ", b"NCAPAGE\x01", generation)
+    pages = {}
+    for channel, address, start, size, digest in struct.iter_unpack("<5Q", directory[16:]):
+        assert 8192 <= start <= start + size <= offset
+        data = image[start:start + size]
+        assert checksum(data) == digest
+        assert (channel, address) not in pages
+        pages[channel, address] = data
+    assert list(pages) == sorted(pages)
+    return pages
+
+
 def test_restart_and_failed_batch(tmp_path: Path) -> None:
     compiler, runtime = os.getenv("ELISA_STAGE1"), os.getenv("ELISA_RUNTIME_OBJ")
     if not compiler or not runtime:
@@ -37,9 +57,16 @@ def test_restart_and_failed_batch(tmp_path: Path) -> None:
     describer = tmp_path / "describer.so"
     native.build_expert(Path(compiler), here / "described.elisa", Path(runtime), folder / "first.so")
     native.build_expert(Path(compiler), here.parent / "native/describer.elisa", Path(runtime), describer)
+    indexed = tmp_path / "indexed"
     runner = tmp_path / "runner"
+    reference = tmp_path / "reference"
+    provision = tmp_path / "provision"
+    subprocess.run([compiler, *native.compile_flags(), "-emit", "exe", "-o", provision,
+                    here / "provision.elisa"], check=True, timeout=25)
+    subprocess.run([compiler, *native.compile_flags(), "-l", "dl", "-emit", "exe", "-o", runner,
+                    native.ABI.parent / "runner/runner.elisa"], check=True, timeout=25)
     subprocess.run([compiler, *native.compile_flags(), "-l", "sqlite3", "-l", "dl", "-emit", "exe",
-                    "-o", runner, native.ABI.parent / "runner/runner.elisa"], check=True, timeout=25)
+                    "-o", reference, here / "sqlite_runner.elisa"], check=True, timeout=25)
     configuration = b"".join((
         header(b"NCAR"), text(os.fsencode(folder)), text(os.fsencode(describer)),
         struct.pack("<qd", 1, 1.), integers(), struct.pack("<dI", 1., 1),
@@ -55,8 +82,20 @@ def test_restart_and_failed_batch(tmp_path: Path) -> None:
             batch = header(b"NCAB") + text(payload) + integers(1) + numbers(float(index))
             rows.append(("batches", index, batch, None))
         store.write(rows, 0)
+        inputs = [tmp_path / f"input-{i}" for i in range(len(rows))]
+        for target, row in zip(inputs, rows, strict=True):
+            target.write_bytes(row[2])
+        subprocess.run([provision, indexed, *inputs], check=True, timeout=5)
+        initial = snapshot(indexed, 0)
+        assert initial == {(1, 0): configuration, (2, 0): rows[1][2], (2, 1): rows[2][2],
+                           (2, 2): rows[2][2][:2]}
+        continuous = tmp_path / "continuous"
+        continuous.write_bytes(indexed.read_bytes())
+        subprocess.run([runner, continuous, "2"], check=True, timeout=5)
+        results = {}
         for done, expected in enumerate((b"A", b"B"), 1):
-            subprocess.run([runner, path, "1"], check=True, timeout=5)
+            subprocess.run([runner, indexed, "1"], check=True, timeout=5)
+            subprocess.run([reference, path, "1"], check=True, timeout=5)
             assert store.clock() == done
             result = header(b"NCAO") + struct.pack("<qqq", 2, 1, 1) + integers(0) + integers(1) + text(expected)
             assert store.read("results", done - 1, done - 1) == [(done - 1, result)]
@@ -64,9 +103,46 @@ def test_restart_and_failed_batch(tmp_path: Path) -> None:
             assert len(state) == 1 and state[0][0] == done
             assert state[0][1].startswith(header(b"NCAS") + struct.pack("<q", done)
                                            + integers(done) + numbers(float(done - 1)))
-        subprocess.run([runner, path], check=True, timeout=5)
+            results[3, done - 1] = result
+            assert snapshot(indexed, done) == initial | results | {(4, done): state[0][1]}
+        before = indexed.read_bytes()
+        assert continuous.read_bytes() == before
+        # A torn publication leaves the preceding generation valid. The same
+        # input must produce the same result when the last batch is replayed.
+        damaged = tmp_path / "damaged"
+        damaged.write_bytes(bytes(64) + before[64:])
+        subprocess.run([runner, damaged, "1"], check=True, timeout=5)
+        assert snapshot(damaged, 2) == snapshot(indexed, 2)
+
+        # The metadata is intact, but the configuration extent has been damaged.
+        image = bytearray(before)
+        image[8192] ^= 1
+        damaged.write_bytes(image)
+        assert subprocess.run([runner, damaged, "0"], timeout=5).returncode == 2
+        assert damaged.read_bytes() == image
+
+        # Valid checksums alone cannot authorize a mismatched checkpoint.
+        image = bytearray(before)
+        offset, length = struct.unpack_from("<QQ", image, 32)
+        struct.pack_into("<Q", image, offset + 8, 3)
+        image[:64] = descriptor(2, offset, bytes(image[offset:offset + length]))
+        damaged.write_bytes(image)
+        assert subprocess.run([runner, damaged, "0"], timeout=5).returncode == 7
+        assert damaged.read_bytes() == image
+        # Invalid directory order and out-of-range extents must fail even
+        # when the manifest itself has a correct checksum.
+        for field, value in ((16 + 40, 1), (16 + 16, offset), (16 + 24, 2**64 - 1)):
+            image = bytearray(before)
+            struct.pack_into("<Q", image, offset + field, value)
+            image[:64] = descriptor(2, offset, bytes(image[offset:offset + length]))
+            damaged.write_bytes(image)
+            assert subprocess.run([runner, damaged, "0"], timeout=5).returncode == 2
+            assert damaged.read_bytes() == image
+        assert subprocess.run([runner, indexed], timeout=5).returncode == 3
+        assert indexed.read_bytes() == before
+        subprocess.run([reference, path], check=True, timeout=5)
         store.write([("batches", 2, b"truncated", None)], 2)
-        assert subprocess.run([runner, path], timeout=5).returncode == 3
+        assert subprocess.run([reference, path], timeout=5).returncode == 3
         assert store.clock() == 2
         assert store.read("learned", 0, 3) == state
         assert not store.read("results", 2, 2)

@@ -1,4 +1,4 @@
-include "../../src/nca/native/storage/publication.elisa.inc"
+include "../../src/nca/native/storage/directory.elisa.inc"
 
 def rejected(even: view[u8], odd: view[u8], size: u64, expected: RootError) -> bool can[Abort.Panic]:
     catch StoreRoots::selected(even, odd, size):

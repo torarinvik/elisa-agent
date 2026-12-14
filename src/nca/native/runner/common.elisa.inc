@@ -1,0 +1,8 @@
+include "std:collections.elisa"
+include "../experts.elisa.inc"
+include "../choosing/exploring.elisa.inc"
+include "../choosing/routing.elisa.inc"
+include "./packing.elisa.inc"
+include "./configuration.elisa.inc"
+include "./saving.elisa.inc"
+include "./table.elisa.inc"

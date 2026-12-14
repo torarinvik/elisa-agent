@@ -79,19 +79,21 @@ module StoreRoots:
             raise RootError.Conflict if candidate.generation - previous.generation != 1 or candidate.transaction == previous.transaction
             candidate
 
+    public:
         def append_word(record: mutable darray[u8], value: u64) -> darray[u8] can[Abort.Panic, Memory.Allocate]:
             for shift in 0..<8 |record| -> record:
                 record.push(((value >> (8 * shift).u64()) & 255).u8())
 
-        def word(bytes: view[u8], at: usize) -> u64 can[Abort.Panic]:
-            requires bytes.len == DescriptorBytes and at <= 56
+        def read_word(bytes: view[u8], at: usize) -> u64 can[Abort.Panic]:
+            requires bytes.len >= 8 and at <= bytes.len - 8
             (result | (bytes[at + shift].u64() << (8 * shift).u64()) for shift in 0..<8 with result: u64 = 0)
 
+    private:
         def decoded(bytes: view[u8], parity: u64) -> StoreRoot? error[RootError] can[Abort.Panic]:
             raise RootError.Corrupt if bytes.len > DescriptorBytes
-            return null if bytes.len < DescriptorBytes or word(bytes, 56) != checksum(bytes[0:56])
+            return null if bytes.len < DescriptorBytes or read_word(bytes, 56) != checksum(bytes[0:56])
             return null if not (any byte in bytes where byte != 0)
-            raise RootError.Unsupported if word(bytes, 0) != Magic
-            root: StoreRoot = StoreRoot{store: word(bytes, 8), generation: word(bytes, 16), transaction: word(bytes, 24), offset: word(bytes, 32), length: word(bytes, 40), checksum: word(bytes, 48)}
+            raise RootError.Unsupported if read_word(bytes, 0) != Magic
+            root: StoreRoot = StoreRoot{store: read_word(bytes, 8), generation: read_word(bytes, 16), transaction: read_word(bytes, 24), offset: read_word(bytes, 32), length: read_word(bytes, 40), checksum: read_word(bytes, 48)}
             raise RootError.Corrupt if not valid(root) or root.generation % 2 != parity
             root

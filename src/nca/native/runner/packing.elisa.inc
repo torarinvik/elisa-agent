@@ -31,6 +31,10 @@ error RunnerError:
     State
     # A batch failed: an expert was unavailable or answered out of its contract.
     Batch
+    # Reopen and reconcile the clock before attempting another update.
+    Uncertain
+    # Another writer changed the store after the snapshot was opened.
+    Conflict
 
 module Unpacking:
     public:

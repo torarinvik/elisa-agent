@@ -575,10 +575,19 @@ objects only; what it decodes is what the core checked.
 ### Persistent routed batches
 
 Build the [standalone runner](src/nca/native/runner/runner.elisa) with
-`elisac-stage1 -Wnever-leak=strict -fstrict-fp -I src/nca/native/abi -l sqlite3 -l dl -emit exe -o runner src/nca/native/runner/runner.elisa`.
-Run `runner STORE [BATCHES]` on a dedicated store with a single writer.
-The [integration test](tests/interface/test_runner.py) shows how to supply a
-configuration at address zero and consecutive input batches starting at zero.
+`elisac-stage1 -Wnever-leak=strict -fstrict-fp -I src/nca/native/abi -l dl -emit exe -o runner src/nca/native/runner/runner.elisa`.
+Run `runner STORE [BATCHES]` on a dedicated indexed file. A native host
+calls `IndexedPages::create` with a nonzero store and transaction identity,
+clock zero and sorted changes. The runner uses channels 1 through 4 for
+configuration at address zero, input batches starting at zero, results at
+the corresponding batch address and the learned checkpoint at the clock.
+A host can append input batches with `IndexedPages::update` while preserving
+the clock. Keep a single writer during execution. See the [native host
+fixture](tests/interface/provision.elisa) and [integration test](tests/interface/test_runner.py).
+
+Existing SQLite files require the [SQLite reference entry point](tests/interface/sqlite_runner.elisa)
+with the same build flags plus `-l sqlite3`. Neither executable converts
+stores or automatically switches formats.
 Keep configuration and trusted libraries fixed across restarts. The runner
 discovers experts by identity and version and accepts unary ABI v1 steps with
 positive integral costs, no slots and an explicitly empty effect list.
@@ -2915,7 +2924,22 @@ for durable directory publication and recovery of incomplete creation.
 Unpublished extents are ignored and currently remain allocated. The tests
 cover interrupted images, file-size exhaustion and cooperating processes.
 Power-loss behavior depends on filesystem and device flush guarantees.
-This format is separate from the production runner's SQLite journal.
+The standalone runner uses `storage/directory.elisa.inc`. Its manifest
+starts with the seven bytes `NCAPAGE`, version byte 1 and a little-endian
+64-bit clock. Each entry contains five little-endian 64-bit words for
+channel, address, offset, length and CRC-64. Entries are strictly ordered
+by channel and address. Opening validates the directory and extent bounds.
+Binary search locates individual pages, whose contents are checked on fetch.
+A transaction merges sorted changes, reuses unchanged extents and appends
+the new page contents and replacement directory before publishing the root.
+The first change in each channel can expire all earlier addresses.
+Transactions check the expected generation and append offset under lock.
+
+The runner limits serialized directories to 64 MiB and individual page
+reads to 1 GiB. These limits exclude transient allocations and runtime
+overhead. The directory is fully resident and rewritten on each commit.
+This is a storage path for routed batches. The Python store, working
+memory and page journal still use SQLite.
 
 The page journal requires the system SQLite library at build time. A host
 provisions a version 4 store, then submits one or more frames through

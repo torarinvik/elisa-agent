@@ -1,0 +1,33 @@
+include "../../src/nca/native/storage/directory.elisa.inc"
+
+# The host supplies the same configuration and two observations to both stores.
+def input(path: cstr) -> darray[u8] error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+    stream: mutable heap void& = get fopen(path.cast[u8&], "rb") else raise RootError.Storage
+    defer block:
+        _ = fclose(stream)
+    raise RootError.Storage if fseek(stream, 0, FILEIO_SEEK_END) != 0
+    bytes: mutable darray[u8] =
+        size: isize = ftell(stream)
+        raise RootError.Storage if size <= 0 or fseek(stream, 0, FILEIO_SEEK_SET) != 0
+        [0 for _ in 0..<size.usize()]
+    raise RootError.Storage if fread((&bytes[0]).cast[mutable void&], 1, bytes.count, stream) != bytes.count
+    bytes
+
+def provision(arguments: mutable cstr&) -> PageDirectory error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+    configuration: darray[u8] = try input(arguments[2])
+    first: darray[u8] = try input(arguments[3])
+    second: darray[u8] = try input(arguments[4])
+    changes: darray[PageChange] = [
+        PageChange{channel: 1, address: 0, bytes: configuration[0:configuration.count]},
+        PageChange{channel: 2, address: 0, bytes: first[0:first.count]},
+        PageChange{channel: 2, address: 1, bytes: second[0:second.count]},
+        PageChange{channel: 2, address: 2, bytes: second[0:2]}]
+    try IndexedPages::create(arguments[1], 42, 10, 0, &changes)
+
+def main(argc: i64, argv: mutable void&) -> i32 can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+    return 1 if argc != 5
+    catch provision(argv.cast[mutable cstr&&]):
+        _:
+            0
+        error failure:
+            100 + failure.i32()

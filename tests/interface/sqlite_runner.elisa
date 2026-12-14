@@ -1,0 +1,50 @@
+# Independent SQLite storage reference for the shared runner.
+include "../../src/nca/native/runner/common.elisa.inc"
+include "../../src/nca/native/page_journal.elisa.inc"
+
+struct BatchStore:
+    path: cstr
+
+module BatchStorage:
+    public:
+        def opened(path: cstr) -> BatchStore error[RunnerError]:
+            BatchStore{path: path}
+
+        # The latest page of `channel` from address `first` to `last`.
+        def latest(store: BatchStore&, channel: sview, first: i64, last: i64) -> Found? error[RunnerError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            requires first >= 0 and first <= last
+            try read(store.path, channel, first, last, 3, 4096)
+
+        # Write a batch's results and what was learned after it in one transaction.
+        def saved(store: BatchStore, batch: i64, results: view[u8], state: view[u8]) -> BatchStore error[RunnerError] can[Abort.Panic, Memory.Allocate]:
+            requires batch >= 0
+            frames: darray[JournalFrame] =
+                answered: JournalChannel = JournalChannel{name: "results", expires: false, cutoff: 0, pages: [JournalPage{address: batch, encoded: results, keyed: false, key: results[0:0]}]}
+                kept: JournalChannel = JournalChannel{name: "learned", expires: true, cutoff: batch + 1, pages: [JournalPage{address: batch + 1, encoded: state, keyed: false, key: state[0:0]}]}
+                [JournalFrame{clock: batch + 1, channels: [answered, kept]}]
+            catch PageJournal::write(store.path, frames):
+                _:
+                    store
+                error failure:
+                    raise RunnerError.Store
+
+    private:
+        # Read the pages with room for `rows` of them and `room` bytes, and again with twice as
+        # much while the room was too small.
+        def read(store: cstr, channel: sview, first: i64, last: i64, rows: usize, room: usize) -> Found? error[RunnerError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            requires rows > 0 and rows % 3 == 0 and room > 0
+            names: darray[sview] = [channel]
+            ranges: i64[3] = [0, first, last]
+            cells: mutable darray[i64] = [0 for _ in 0..<rows]
+            payload: mutable darray[u8] = [0 for _ in 0..<room]
+            catch PageJournal::read_into(store, &names, ranges[0:3], cells[0:cells.count], payload[0:payload.count]):
+                result:
+                    return null if result.rows == 0
+                    final: usize = (3 * (result.rows - 1)).usize()
+                    start: usize = cells[final - 1].usize() if result.rows > 1 else 0
+                    Found{address: cells[final + 1], bytes: [byte for byte in payload[start:cells[final + 2].usize()]]}
+                error failure:
+                    raise RunnerError.Store if failure != PageJournalError.OutputCapacity or room > 1073741824
+                    try read(store, channel, first, last, 2 * rows, 2 * room)
+
+include "../../src/nca/native/runner/runtime.elisa.inc"
