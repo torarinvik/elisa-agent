@@ -76,6 +76,14 @@ module TurnAlignment:
                         ((cost, candidate) if cost < least else (least, best))
             best
 
+        # `row`, `probes` codes, in the image of `images` that reads first by `pivot` as each
+        # image places it (none when negative) and then the view: what an alike action reads.
+        def first_image(row: view[i64], probes: usize, images: view[i64], view_probes: view[i64], pivot: i64) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
+            verdicts: darray[u8] = []
+            imaging: Imaging = Imaging{codes: row, probes: probes, good: verdicts[:], images: images, view_probes: view_probes, values: 0}
+            order, width = ordered(imaging, pivot)
+            read_first(imaging, order[:], width)
+
     # The rows read: those of `group` through their own turns, and those of `action` through `turn`.
     struct Joining:
         group: i64
