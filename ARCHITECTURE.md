@@ -572,6 +572,26 @@ included, rather than stopping (§93.4); `discover_libraries` hands the result
 to Python's `discovered`. Python decodes the format a second time, for its own
 objects only; what it decodes is what the core checked.
 
+### Persistent routed batches
+
+Build the [standalone runner](src/nca/native/runner/runner.elisa) with
+`elisac-stage1 -Wnever-leak=strict -fstrict-fp -I src/nca/native/abi -l sqlite3 -l dl -emit exe -o runner src/nca/native/runner/runner.elisa`.
+Run `runner STORE [BATCHES]` on a dedicated store with a single writer.
+The [integration test](tests/interface/test_runner.py) shows how to supply a
+configuration at address zero and consecutive input batches starting at zero.
+Keep configuration and trusted libraries fixed across restarts. The runner
+discovers experts by identity and version and accepts unary ABI v1 steps with
+positive integral costs, no slots and an explicitly empty effect list.
+The describer is supplied separately by path.
+
+Each batch gets a fresh budget and previous-answer buffer. Expert evidence
+and exploration state persist. One transaction writes the result at the
+batch address, replaces the learned checkpoint and advances the clock.
+A restart begins at the first uncommitted batch and stops at a missing batch.
+The store retains inputs and results until the host expires them. Allow space
+for both outputs and the checkpoint. The transaction cannot undo library
+side effects. The runner currently executes routed observations only.
+
 ### Replaying retained cases natively
 
 `retention.native.NativeReplay` replays retained cases through native
