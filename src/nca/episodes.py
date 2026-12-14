@@ -149,6 +149,7 @@ class Session:
             raise RuntimeError("Native episodes require an enabled, compiled episodes extension")
         self._run = module.run
         self._run_witness = getattr(module, "run_witness", None)
+        self._run_prepared_witness = getattr(module, "run_prepared_witness", None)
         self._empty_state = array("q")
         self._empty_carry = bytearray()
         self._plan = module.plan
@@ -305,8 +306,8 @@ class PlannedSession:
                 intermediate_capacity: int | None = None) -> PreparedChain:
         """Snapshot one witness of the latest planner batch and its terms for repeated batches."""
         session = self._session
-        if session._run_witness is None:
-            raise RuntimeError("Packed witnesses require an episodes extension with run_witness")
+        if session._run_prepared_witness is None:
+            raise RuntimeError("Prepared witnesses require an episodes extension with run_prepared_witness")
         if steps < 0 or capacity <= 0:
             raise ValueError("expected nonnegative steps and positive capacity")
         if workspace is None:
@@ -340,9 +341,14 @@ class PreparedChain:
         self._workspace = workspace
         # A session's buffers are fixed once it is built, so each batch's call reuses one
         # argument tuple before and one after the batch's own observations and feedback.
-        self._call = session._run_witness
-        self._before = (session._empty_state, session._empty_carry, given, witness, intermediate,
-                        session._paths, session._columns, session._confirmed, session._paid, episode, ())
+        # The fixed terms cross as one packed program (see `run_prepared_witness`).
+        program = array("q", (episode["input_type"], episode["output_type"], episode["budget"],
+                              episode["capacity"], intermediate, len(given)))
+        program.extend(given)
+        program.extend(witness)
+        self._call = session._run_prepared_witness
+        self._before = (program, episode["confidence"], session._paths, session._columns,
+                        session._confirmed, session._paid)
         self._after = (workspace._storage, workspace._lengths, workspace._choices, session._counters)
 
     def run(self, observations: Packed, feedback: Sequence[float]) -> Result:

@@ -1628,7 +1628,9 @@ witness validation, execution, accounting and packed byte comparison.
 It prepares the witness during setup and measures one Python crossing
 per execution batch. The current control exceeds the 1% allowance: on
 14 December 2026, 24% outside Elisa at 256 observations and 2.2–2.3% at
-4,096 (`execution.streams:witness_execution`), 1.4% from a prepared chain.
+4,096 (`execution.streams:witness_execution`), and 1.2–1.4% from a prepared chain,
+which crosses as one packed program and plain buffers (`run_prepared_witness`,
+13 arguments).
 About 1 µs a call is fixed: 0.3 µs of Python and the rest converting the
 binding's 18 arguments.
 `planning:graph_execution --kernel episodes --entry run_graph` uses
@@ -1871,6 +1873,12 @@ The prepared chain sits at the allowance, not clearly under it: its batch
 is 89 µs of native work, and what remains outside is about 0.9 µs of binding,
 clock and one call. The chain's experts answer in about 10 ns, so this is
 the least work a chain of this length can hand over.
+
+On 14 December 2026 the same batch took 61 µs of native work, so the fixed cost weighs
+more: `witness_execution` 2.2–2.3%, `prepared_witness_execution` 1.4% through
+`run_witness` and 1.2–1.4% through `run_prepared_witness`, which takes the chain's fixed
+terms as one packed program and no record, sequence or stream state. Neither meets the
+allowance.
 
 Each generated wrapper refuses a call in which memory one argument writes
 is also another argument's, whether they are the same object or two views

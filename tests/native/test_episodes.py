@@ -351,6 +351,18 @@ def test_prepared_chains_match_planned_runs_and_outlive_replanning(library: Path
 
 
 @pytest.mark.skipif(os.getenv("NCA_NATIVE") == "0", reason="native execution disabled")
+@pytest.mark.parametrize("program", [[0, 0, 1, 1, 1], [0, 0, 1, 1, 1, -1], [0, 0, 1, 1, 1, 2, 0]])
+def test_prepared_witness_rejects_a_program_shorter_than_its_givens(library: Path, program: list[int]) -> None:
+    kernel = native.load("episodes")
+    assert kernel is not None
+    paths = native.library_path(library)
+    with pytest.raises(kernel.EpisodeError):
+        kernel.run_prepared_witness(array("q", program), 1., paths, array("q", [len(paths), 0, 0, 1]),
+                                    array("q", [0]), array("d", [0.]), b"x", array("q", [1]), array("d", [-1.]),
+                                    bytearray(1), array("q", [0]), array("q", [-1]), array("q", [0, 0, 0]))
+
+
+@pytest.mark.skipif(os.getenv("NCA_NATIVE") == "0", reason="native execution disabled")
 def test_witness_stream_carries_given_into_paid_invocation(library: Path) -> None:
     kernel = native.load("episodes")
     assert kernel is not None
