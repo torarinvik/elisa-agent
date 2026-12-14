@@ -111,8 +111,10 @@ A reader that is given a folder considers each file whose name ends in a
 shared-library suffix (`.so` or `.dylib`), reads its manifest and checks it
 (§93.3). A library that fails is recorded with the condition it failed and the
 reader goes on: one damaged library does not hide the others. Two libraries
-that claim the same reference `identity@version` cannot both be meant, so the
-second one read is refused as a duplicate.
+that claim the same reference `identity@version` cannot both be meant. The
+libraries are read in the byte order of their paths, so which one is kept does
+not depend on the order the folder lists them in, and the later is refused as a
+duplicate.
 
 The reference needs no decoding to compare. Since `E(m)` is the concatenation
 `header · E(identity) · E(version) · …` of prefix-free words, two encodings
@@ -124,3 +126,33 @@ open as any others are (§20.24): each is opened when it is first needed and
 closed, least recently used first, once more than the stated number are open.
 Finding the libraries in a folder therefore opens all of them once but keeps
 no more of them open than that number.
+
+## 93.5 Experts the host steps
+
+An expert need not be a library. Where an expert is written in the language
+that hosts the runtime, the host gives the runtime one step, `host(i, x, p)`,
+which answers for expert `i` as a library's step answers for its own: from the
+input `x` and the answer before `p` it returns an answer and a confidence, an
+empty answer to abstain, or a failure. Such an expert has the same contract and
+columns as any other (§93.1), and the runtime chooses it, asks it and charges
+its cost to the budget on every asking exactly as it does a library.
+
+A batch moves the runtime's state through its observations, and each
+observation moves it by asking experts through their steps (§83.1, §84.2).
+Write `next(s, o)` for that move, which fails where a step fails.
+
+**Theorem 93.5.** (i) If two choices of steps give `next` the same value on
+every observation of a batch in every state, the batch's runs agree: the same
+choices, spending and records. (ii) If a step fails at one observation, the
+whole batch fails, and nothing of it is published.
+
+*Proof.* The run is the fold of `next` over the observations in the option
+monad. (i) follows by induction on the observations; (ii) because a fold in
+the option monad that reaches `none` stays there. ∎
+
+So an expert the host steps can stand for a library whose step replies the
+same, and a host step that fails cannot leave half a batch's records behind.
+A failure the host reports, such as an exception, is therefore a failure of
+the step, not an abstention. The host's step runs in the host's language, so
+the time it takes is the host's, not the runtime's, wherever CPU time is
+accounted.

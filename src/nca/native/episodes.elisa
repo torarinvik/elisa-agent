@@ -169,6 +169,10 @@ def plan(paths: view[u8], columns: view[i64], source: i64, target: i64, budget: 
 def run_routed(paths: view[u8], columns: view[i64], describer: view[u8], keys: view[f64], owners: view[i64], confirmed: mutable view[i64], paid: mutable view[f64], routing: Routing, exploration: Exploration, payload: view[u8], ends: view[i64], feedback: view[f64], output: mutable view[u8], lengths: mutable view[i64], choices: mutable view[i64]) -> Outcome error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
     Native::run_routed(paths, columns, describer, keys, owners, confirmed, paid, routing, exploration, payload, ends, feedback, output, lengths, choices) can Global{Read,Write}
 
+# As `run_routed`, with each expert that has an empty path stepped by `host`, given its index (§93.5).
+def run_routed_hosted(paths: view[u8], columns: view[i64], describer: view[u8], keys: view[f64], owners: view[i64], confirmed: mutable view[i64], paid: mutable view[f64], routing: Routing, exploration: Exploration, payload: view[u8], ends: view[i64], feedback: view[f64], output: mutable view[u8], lengths: mutable view[i64], choices: mutable view[i64], host: fn(i64, view[u8], view[u8], mutable view[u8], mutable view[f64]) -> i64) -> Outcome error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+    Native::run_routed_hosted(paths, columns, describer, keys, owners, confirmed, paid, routing, exploration, payload, ends, feedback, output, lengths, choices, Host{step: host}) can Global{Read,Write}
+
 def prepare_graph_maps(contracts: GraphContracts, givens: darray[PortType], sequence: i64, target: view[i64], episode: GraphEpisode, map_capacity: i64, source_capacity: i64, leaf_capacity: i64, witness: view[i64]) -> darray[i64] error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
     Native::prepare_graph_maps(contracts, givens, sequence, target, episode, map_capacity, source_capacity, leaf_capacity, witness)
 
@@ -463,6 +467,7 @@ export pymodule episodes:
     fn fit_affine
     fn apply_affine
     fn run_routed
+    fn run_routed_hosted
     fn replay
     fn record_answers
     fn consolidate_selected

@@ -23,9 +23,16 @@ struct Routing:
     # The most experts of one group offered in one situation, or -1 for all.
     offered: i64
 
+# The host's step for the experts that have no library (§93.5). It is given the expert's index, then
+# what a library's `nca_step_v1` is given: the input, the answer before, room for the answer and a
+# place for the confidence, and it returns what that step would.
+struct Host:
+    step: fn(i64, view[u8], view[u8], mutable view[u8], mutable view[f64]) -> i64
+
 extend Native:
     private:
         struct RoutedExpert:
+            # Empty for an expert the host steps.
             library: cstr
             input_type: i64
             output_type: i64
@@ -33,22 +40,24 @@ extend Native:
             group: i64
             # The group a router leads to, or -1 for an expert that answers.
             leads_to: i64
+            hosted: bool
 
         const RoutedColumns: usize = 6
 
-        # Libraries are NUL-terminated paths laid end to end. Each expert has six columns: the end of
-        # its path, its input and output types, its cost, its group and the group it leads to.
+        # Libraries are NUL-terminated paths laid end to end, an empty one for an expert the host
+        # steps. Each expert has six columns: the end of its path, its input and output types, its
+        # cost, its group and the group it leads to.
         def routed_experts(paths: view[u8], columns: view[i64]) -> darray[RoutedExpert] error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             raise EpisodeError.InvalidContract if columns.len % RoutedColumns != 0
             for row in 0..<(columns.len / RoutedColumns) |first: mutable i64 = 0, experts: mutable darray[RoutedExpert] = []| -> experts:
                 first <- |experts|
                     row_columns: view[i64] = columns[RoutedColumns * row:RoutedColumns * (row + 1)]
                     limit: i64 = row_columns[0]
-                    raise EpisodeError.InvalidContract if limit <= first or limit.usize() > paths.len or paths[limit - 1] != 0 or paths[first] == 0
+                    raise EpisodeError.InvalidContract if limit <= first or limit.usize() > paths.len or paths[limit - 1] != 0 or (paths[first] == 0 and limit > first + 1)
                     raise EpisodeError.InvalidContract if row_columns[3] <= 0 or row_columns[4] < 0 or row_columns[5] < -1
                     expert: RoutedExpert =
                         library: cstr = (&paths[first]).cast[cstr] can Unsafe.PointerCast
-                        RoutedExpert{library: library, input_type: row_columns[1], output_type: row_columns[2], cost: row_columns[3], group: row_columns[4], leads_to: row_columns[5]}
+                        RoutedExpert{library: library, input_type: row_columns[1], output_type: row_columns[2], cost: row_columns[3], group: row_columns[4], leads_to: row_columns[5], hosted: limit == first + 1}
                     experts.push(expert)
                     limit
 
@@ -317,10 +326,34 @@ extend Native:
                 search.promotions.proposals.push(proposal)
             search
 
-        # The libraries opened so far for a batch, the describer's among them.
+        # The libraries opened so far for a batch, the describer's among them, and the host's step, if
+        # there is a host.
         struct Asking:
             loaded: darray[Loaded?]
             describer: Loaded
+            host: Host?
+
+        # Step an expert with the host, as `invoke` steps a library.
+        def stepped(host: Host, index: i64, carry: view[u8], message: view[u8], storage: mutable view[u8], offset: usize, capacity: usize, prior: usize, prior_length: usize) -> Reply can[Abort.Panic]:
+            requires message.len > 0
+            requires capacity > 0
+            requires offset <= storage.len and capacity <= storage.len - offset
+            requires prior <= offset and prior_length <= offset - prior
+            chance: mutable f64[1] = []
+            length: i64 = host.step(index, message, storage[prior:prior + prior_length] if prior_length > 0 else carry, storage[offset:offset + capacity], chance[0:1])
+            Reply{length: length if length >= 0 and length.usize() <= capacity else -1, confidence: chance[0]}
+
+        # The reply of expert `index`, stepped by its library or the host, or nothing where neither is there.
+        def reply_of(asking: Asking&, expert: RoutedExpert, index: i64, carry: view[u8], message: view[u8], storage: mutable view[u8], offset: usize, capacity: usize, prior: usize, prior_length: usize) -> Reply? can[Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            requires message.len > 0
+            requires capacity > 0
+            requires offset <= storage.len and capacity <= storage.len - offset
+            requires prior <= offset and prior_length <= offset - prior
+            if expert.hosted:
+                return stepped(host, index, carry, message, storage, offset, capacity, prior, prior_length) if asking.host is host
+            elif asking.loaded[index] is library:
+                return invoke(library, carry, message, storage, offset, capacity, prior, prior_length)
+            null
 
         def emptied(search: mutable Search) -> Search can[Memory.Allocate]:
             search.queue.clear()
@@ -376,15 +409,15 @@ extend Native:
                         search <- admit(search, exploration, branch)
                         search.promotions.credits.count.i64() - 1 if branch.proposal >= 0 and search.promotions.proposals[branch.proposal].place > 0 else branch.credit
                     search.promotions.asked.push(index)
-                    if asking.loaded[index] == null:
+                    if not expert.hosted and asking.loaded[index] == null:
                         asking.loaded[index] <- load(expert.library) can Global{Read,Write}
-                    if asking.loaded[index] is library:
-                        situation: view[u8] = observation if branch.start < 0 else search.situations[branch.start:branch.start + branch.length]
-                        reply: Reply =
-                            if expert.leads_to >= 0:
-                                invoke(library, output[previous:previous + previous_length], situation, routed, 0, routed.len, 0, 0)
-                            else:
-                                invoke(library, situation[0:0], situation, output, offset, routing.capacity.usize(), previous, previous_length)
+                    situation: view[u8] = observation if branch.start < 0 else search.situations[branch.start:branch.start + branch.length]
+                    answer: Reply? =
+                        if expert.leads_to >= 0:
+                            reply_of(&asking, expert, index, output[previous:previous + previous_length], situation, routed, 0, routed.len, 0, 0)
+                        else:
+                            reply_of(&asking, expert, index, situation[0:0], situation, output, offset, routing.capacity.usize(), previous, previous_length)
+                    if answer is reply:
                         if reply.length < 0 or not (reply.confidence >= 0.0 and reply.confidence <= 1.0):
                             search.progress.failure <- Failure.InvalidResponse
                             break
@@ -442,8 +475,7 @@ extend Native:
             raise EpisodeError.InvalidObservation if feedback.len != ends.len or lengths != ends.len or choices != ends.len
             raise EpisodeError.InvalidObservation if ends.len > output / routing.capacity.usize()
 
-    public:
-        def run_routed(paths: view[u8], columns: view[i64], describer: view[u8], keys: view[f64], owners: view[i64], confirmed: mutable view[i64], paid: mutable view[f64], routing: Routing, exploration: Exploration, payload: view[u8], ends: view[i64], feedback: view[f64], output: mutable view[u8], lengths: mutable view[i64], choices: mutable view[i64]) -> Outcome error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+        def routed_run(paths: view[u8], columns: view[i64], describer: view[u8], keys: view[f64], owners: view[i64], confirmed: mutable view[i64], paid: mutable view[f64], routing: Routing, exploration: Exploration, payload: view[u8], ends: view[i64], feedback: view[f64], output: mutable view[u8], lengths: mutable view[i64], choices: mutable view[i64], host: Host?) -> Outcome error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             raise EpisodeError.InvalidContract if describer.len < 2 or describer[describer.len - 1] != 0 or describer[0] == 0
             experts: darray[RoutedExpert] = try routed_experts(paths, columns)
             try check_routing(experts, keys, owners, confirmed, paid, routing, exploration, payload, ends, feedback, output.len, lengths.len, choices.len)
@@ -459,7 +491,7 @@ extend Native:
                 asking: mutable Asking =
                     library: cstr = (&describer[0]).cast[cstr] can Unsafe.PointerCast
                     if (load(library) can Global{Read,Write}) is describing:
-                        Asking{loaded: [null for _ in experts], describer: describing}
+                        Asking{loaded: [null for _ in experts], describer: describing, host: host}
                     else:
                         raise EpisodeError.Unavailable
                 spent, attempts, accepted, failed, explorer =
@@ -498,3 +530,14 @@ extend Native:
                 confirmed[index] <- counts[index]
                 paid[index] <- rewards[index]
             outcome
+
+    public:
+        # Choose and ask library experts for a batch of observations; an expert without a library is
+        # unavailable.
+        def run_routed(paths: view[u8], columns: view[i64], describer: view[u8], keys: view[f64], owners: view[i64], confirmed: mutable view[i64], paid: mutable view[f64], routing: Routing, exploration: Exploration, payload: view[u8], ends: view[i64], feedback: view[f64], output: mutable view[u8], lengths: mutable view[i64], choices: mutable view[i64]) -> Outcome error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            routed_run(paths, columns, describer, keys, owners, confirmed, paid, routing, exploration, payload, ends, feedback, output, lengths, choices, null) can Global{Read,Write}
+
+        # As `run_routed`, with the experts that have no library stepped by `host` (§93.5) and
+        # charged their cost as a library's are.
+        def run_routed_hosted(paths: view[u8], columns: view[i64], describer: view[u8], keys: view[f64], owners: view[i64], confirmed: mutable view[i64], paid: mutable view[f64], routing: Routing, exploration: Exploration, payload: view[u8], ends: view[i64], feedback: view[f64], output: mutable view[u8], lengths: mutable view[i64], choices: mutable view[i64], host: Host) -> Outcome error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            routed_run(paths, columns, describer, keys, owners, confirmed, paid, routing, exploration, payload, ends, feedback, output, lengths, choices, host) can Global{Read,Write}

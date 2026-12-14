@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from nca import native
-from nca.episodes import Expert, Packed, Result, Workspace
+from nca.episodes import Expert, HostedExpert, Packed, Result, Step, Workspace
 
 SIGNALS = ("given", "seldom", "stale")
 """What a signal of doubt reads: a value given with each expert, how seldom the expert was asked, or how long
@@ -73,6 +73,9 @@ class NativeChooser:
     A group given an exploring with ``explore`` may ask one expert first out of its turn, as
     ``nca.exploring.Exploring`` would with the named ``signals`` (§87.5); ``lasting`` is how long a look lasts for
     a ``stale`` signal. The count-based signals count every asking.
+
+    An installed ``HostedExpert`` is chosen, asked and charged in Elisa as a library is, and Elisa calls its Python
+    step when it asks it (§93.5).
     """
 
     def __init__(self, describer: Path, *, width: int, sharpness: float = 14.0, signals: Sequence[str] = (),
@@ -88,7 +91,10 @@ class NativeChooser:
         module = native.load("episodes")
         if module is None or not hasattr(module, "run_routed"):
             raise RuntimeError("native choosing requires a compiled episodes extension with run_routed")
-        self._run = module.run_routed
+        self._run, self._run_hosted = module.run_routed, module.run_routed_hosted
+        # The steps of the hosted experts, by index, and what one raised in the latest run.
+        self._steps: dict[int, Step] = {}
+        self._raised: BaseException | None = None
         self._describer = native.library_path(describer)
         self.width, self.sharpness, self.signals = width, sharpness, tuple(signals)
         self._types: dict[str, int] = {}
@@ -117,11 +123,13 @@ class NativeChooser:
     def __len__(self) -> int:
         return len(self._confirmed)
 
-    def install(self, expert: Expert, key: Sequence[float] | None = None, *, group: int = 0,
+    def install(self, expert: Expert | HostedExpert, key: Sequence[float] | None = None, *, group: int = 0,
                 leads_to: int | None = None, doubts: Sequence[float] = ()) -> int:
         """Add an expert to a group, with a key if one is given, and return its index. A router names the group it
         leads to, and its output type is that of the situations it writes. ``doubts`` gives the expert's value for
         each ``given`` signal, in order."""
+        if isinstance(expert, HostedExpert) and not callable(expert.step):
+            raise TypeError("a hosted expert's step must be callable")
         if type(expert.cost) is not int or expert.cost <= 0:
             raise ValueError("a native expert's cost must be a positive integer")
         if type(group) is not int or group < 0 or (leads_to is not None and (type(leads_to) is not int or leads_to < 0)):
@@ -130,7 +138,10 @@ class NativeChooser:
         row = array("d", [next(given, math.nan) if signal == "given" else 0.0 for signal in self.signals])
         if next(given, None) is not None or not all(math.isfinite(value) for value in row):
             raise ValueError("an expert needs one finite value for each given signal")
-        self._paths += native.library_path(expert.library)
+        # An expert the host steps has an empty path.
+        if isinstance(expert, HostedExpert):
+            self._steps[len(self)] = expert.step
+        self._paths += b"\0" if isinstance(expert, HostedExpert) else native.library_path(expert.library)
         self._columns.extend((len(self._paths), self._type(expert.input_type), self._type(expert.output_type),
                               expert.cost, group, -1 if leads_to is None else leads_to))
         self._confirmed.append(0)
@@ -239,12 +250,36 @@ class NativeChooser:
                 budget=budget, step_budget=-1 if step_budget is None else step_budget, confidence=confidence,
                 capacity=capacity, situation_capacity=capacity if situation_capacity is None else situation_capacity,
                 sharpness=self.sharpness, width=self.width, offered=-1 if offered is None else offered)
-        outcome = self._run(self._paths, self._columns, self._describer, self._keys, self._owners,
-                            self._confirmed, self._paid, self._routing[1], self._exploration, observations.data,
-                            observations.ends,
-                            feedback, workspace._storage, workspace._lengths, workspace._choices)
+        arguments = (self._paths, self._columns, self._describer, self._keys, self._owners, self._confirmed,
+                     self._paid, self._routing[1], self._exploration, observations.data, observations.ends, feedback,
+                     workspace._storage, workspace._lengths, workspace._choices)
+        if not self._steps:
+            outcome = self._run(*arguments)
+        else:
+            self._raised = None
+            try:
+                outcome = self._run_hosted(*arguments, self._host)
+            except Exception as failure:
+                if self._raised is None:
+                    raise
+                raise self._raised from failure
+            finally:
+                self._raised = None
         return Result(outcome["spent"], outcome["attempts"], outcome["accepted"], workspace._choices,
                       workspace._lengths, capacity, workspace._storage)
+
+    def _host(self, index: int, input: memoryview, previous: memoryview, output: memoryview,
+              confidence: memoryview) -> int:
+        # A step that raises or answers with no length fails as a library's does, with a negative length, so
+        # Elisa publishes nothing of the batch; the run raises what it raised.
+        try:
+            length = self._steps[index](input, previous, output, confidence)
+            if type(length) is not int:
+                raise TypeError(f"a hosted step returns the length of its answer, not {type(length).__name__}")
+        except BaseException as error:
+            self._raised = error
+            return -1
+        return length
 
     def _type(self, name: str) -> int:
         if not name:

@@ -14,7 +14,7 @@ import pytest
 from test_episodes import compile_object
 
 from nca.choosing import Chooser, Keys, NativeChooser, Records, Routed
-from nca.episodes import Expert, Packed, Workspace
+from nca.episodes import Expert, HostedExpert, Packed, Step, Workspace
 from nca.exploring import Counts, Exploring, Weighing
 from nca.memory.working import WorkingMemory
 from nca.thinking import Opinion, Thresholds, think
@@ -336,3 +336,100 @@ def test_a_state_keeps_its_layout_and_fits_only_its_chooser(libraries: dict[str,
     assert native.snapshot() != larger
     native.restore(larger)
     assert native.snapshot() == larger
+
+
+def python_step(kind: str) -> Step:
+    """The step of a test library written in Python, as Elisa calls a hosted expert's."""
+    def expert(given: memoryview, previous: memoryview, output: memoryview, confidence: memoryview) -> int:
+        if len(given) < 1 or len(output) < 1:
+            return -1
+        if len(given) > len(output):
+            return len(output) + 1
+        confidence[0] = 1.0
+        output[0] = given[0] if len(previous) == 0 else previous[0] ^ given[0]
+        return 1
+
+    def hesitant(given: memoryview, previous: memoryview, output: memoryview, confidence: memoryview) -> int:
+        if len(given) < 2 or len(output) < 1:
+            return -1
+        if given[1] == 0:
+            return 0
+        confidence[0] = given[1] / 255.0
+        output[0] = given[0] ^ 255
+        return 1
+
+    def router(given: memoryview, previous: memoryview, output: memoryview, confidence: memoryview) -> int:
+        if len(given) == 0 or len(given) > len(output):
+            return -1
+        if given[-1] < 64:
+            return 0
+        confidence[0] = 1.0
+        output[:len(given)] = bytes(given)[::-1]
+        return len(given)
+
+    return {"expert": expert, "hesitant": hesitant, "router": router}[kind]
+
+
+@pytest.mark.parametrize("seed", range(8))
+def test_python_experts_are_asked_as_their_libraries_are(libraries: dict[str, Path], seed: int) -> None:
+    """Experts that Elisa steps through Python give the choices, spending and records of their libraries (§93.5)."""
+    generator = random.Random(seed)
+    choosers = [NativeChooser(libraries["describer"], width=WIDTH, signals=("seldom", "stale"), lasting=4.0)
+                for _ in range(2)]
+    hosted = []
+    for index in range(8):
+        kind = "router" if index == 2 else generator.choice(["expert", "hesitant"])
+        cost, key = generator.randint(1, 4), [generator.uniform(-1.0, 1.0) for _ in range(WIDTH)]
+        output = "source" if kind == "router" else "sink"
+        terms = dict(group=1 if index >= 5 else 0, leads_to=1 if kind == "router" else None)
+        choosers[0].install(Expert(libraries[kind], "source", output, cost), key, **terms)
+        if generator.random() < 0.6:
+            hosted.append(choosers[1].install(HostedExpert(python_step(kind), "source", output, cost), key, **terms))
+        else:
+            choosers[1].install(Expert(libraries[kind], "source", output, cost), key, **terms)
+    for chooser in choosers:
+        chooser.explore([0, 1], rate=0.3, cap=1.0, opportunities=2.0)
+    batches = [[bytes(generator.randrange(256) for _ in range(WIDTH)) for _ in range(30)] for _ in range(2)]
+    feedback = [array("d", [generator.choice([-1.0, 0.0, 0.5, 1.0]) for _ in rows]) for rows in batches]
+    results = []
+    for chooser in choosers:
+        for rows, paid in zip(batches, feedback, strict=True):
+            result = chooser.run(packed(rows), input_type="source", output_type="sink", budget=150, confidence=0.6,
+                                 workspace=Workspace(len(rows), WIDTH), feedback=paid, step_budget=6)
+            results.append((list(result.choices), [result.value(row) and bytes(result.value(row))
+                                                   for row in range(len(rows))],
+                            result.spent, result.attempts, result.accepted))
+    assert results[:2] == results[2:]
+    assert choosers[0].snapshot() == choosers[1].snapshot()
+    assert hosted and any(choosers[1].asked(index) > 0 for index in hosted)
+
+
+def test_a_python_expert_that_fails_publishes_nothing(libraries: dict[str, Path]) -> None:
+    def failing(given: memoryview, previous: memoryview, output: memoryview, confidence: memoryview) -> int:
+        raise LookupError("no answer")
+
+    def unanswered(given: memoryview, previous: memoryview, output: memoryview, confidence: memoryview) -> int:
+        return None  # type: ignore[return-value]
+
+    for step, raised in ((failing, LookupError), (unanswered, TypeError)):
+        native = NativeChooser(libraries["describer"], width=WIDTH, signals=("seldom",))
+        native.install(Expert(libraries["expert"], "source", "sink"))
+        native.install(HostedExpert(step, "source", "sink"), [1.0, 0.0, 0.0])
+        native.explore([0], rate=0.3, cap=1.0)
+        before = native.snapshot()
+        with pytest.raises(raised):
+            native.run(packed([bytes([255, 128, 128])] * 3), input_type="source", output_type="sink", budget=10,
+                       confidence=0.5, workspace=Workspace(3, WIDTH), feedback=array("d", [1.0, 1.0, 1.0]))
+        assert native.snapshot() == before
+    with pytest.raises(TypeError):
+        native.install(HostedExpert(None, "source", "sink"))  # type: ignore[arg-type]
+
+
+def test_a_python_expert_is_charged_its_cost(libraries: dict[str, Path]) -> None:
+    native = NativeChooser(libraries["describer"], width=WIDTH)
+    native.install(HostedExpert(python_step("hesitant"), "source", "sink", 3))
+    unsure = [bytes([7, 25, 128])] * 3
+    result = native.run(packed(unsure), input_type="source", output_type="sink", budget=7, confidence=0.5,
+                        workspace=Workspace(3, WIDTH))
+    # Each asking costs three, so the budget of seven allows two.
+    assert (result.spent, result.attempts, result.accepted) == (6, 2, 0)

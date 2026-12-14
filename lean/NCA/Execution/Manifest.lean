@@ -331,4 +331,43 @@ theorem manifest_refuses_version (magic version found : Nat) (rest : List Nat)
     (h : found ≠ version) : (manifest magic version).whole (magic :: found :: rest) = none := by
   simp [Codec.whole, manifest, Codec.versioned, h]
 
+/-! ## Experts the host steps (§93.5)
+
+A batch moves a state through its observations; `next` takes one observation,
+asking experts through their steps, and fails where a step fails. Whether a step
+is a library's or the host's is invisible to `next`, which sees only the replies. -/
+
+/-- A batch run: each observation moves the state by `next`, and one failure fails
+the run, so nothing of it is published. -/
+def batch {σ α : Type} (next : σ → α → Option σ) (start : σ) (observations : List α) : Option σ :=
+  observations.foldlM next start
+
+/-- Theorem 93.5, substitution: steps that agree on every observation of the batch,
+in every state, give the same run, so a step the host provides may stand for a
+library's that replies the same. -/
+theorem batch_congr {σ α : Type} {first second : σ → α → Option σ} (start : σ)
+    (observations : List α) (agree : ∀ state, ∀ observation ∈ observations,
+      first state observation = second state observation) :
+    batch first start observations = batch second start observations := by
+  induction observations generalizing start with
+  | nil => rfl
+  | cons head tail hypothesis =>
+    simp only [batch, List.foldlM_cons]
+    rw [agree start head (List.mem_cons_self ..)]
+    cases second start head with
+    | none => rfl
+    | some state =>
+      exact hypothesis state (fun state observation member =>
+        agree state observation (List.mem_cons_of_mem _ member))
+
+/-- Theorem 93.5, failure: a step that fails at one observation fails the whole
+batch, whatever the observations after it are. -/
+theorem batch_fails {σ α : Type} (next : σ → α → Option σ) (start reached : σ)
+    (before after : List α) (failing : α) (arrived : batch next start before = some reached)
+    (fails : next reached failing = none) :
+    batch next start (before ++ failing :: after) = none := by
+  simp only [batch] at arrived ⊢
+  rw [List.foldlM_append, arrived]
+  simp [List.foldlM_cons, fails]
+
 end NCA.Manifest

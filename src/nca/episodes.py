@@ -25,6 +25,26 @@ class Expert:
     cost: int = 1
 
 
+Step = Callable[[memoryview, memoryview, memoryview, memoryview], int]
+"""A step as Elisa calls a Python expert's: ``step(input, previous, output, confidence)``."""
+
+
+@dataclass(frozen=True, slots=True)
+class HostedExpert:
+    """An expert whose step is a Python callable, which Elisa calls as it calls a library's ``nca_step_v1`` (§93.5).
+
+    ``step`` reads the input and the answer before, writes its answer at the start of ``output`` and its
+    confidence in ``confidence[0]``, and returns the answer's length: nought to abstain, below nought for a failure.
+    Each view is a typed ``memoryview`` of a copy; ``output`` and ``confidence`` are copied back when the step
+    returns without raising. Elisa charges ``cost`` to the budget as it does a library's.
+    """
+
+    step: Step
+    input_type: str
+    output_type: str
+    cost: int = 1
+
+
 @dataclass(frozen=True, slots=True)
 class Manifest:
     """A versioned, trusted contribution to the synchronous episode ABI."""
