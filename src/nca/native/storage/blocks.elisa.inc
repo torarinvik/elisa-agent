@@ -48,6 +48,18 @@ enum DirectoryMode:
     Sparse
     Exact
 
+struct DirectoryHeader:
+    root: StoreRoot
+    end_offset: u64
+    clock: u64
+    format: u64
+
+struct DirectoryLeaf:
+    block: IndexBlock
+    next: u64
+    count: usize
+    items: PageExtent[100]
+
 struct DirectoryIndex:
     total: usize
     entries: darray[PageExtent]
@@ -63,47 +75,59 @@ module DirectoryBlocks:
         const Blocked: u64 = 0x024547415041434e
         const Capacity: usize = 100
 
-        def read(stream: mutable void&, root: StoreRoot, format: u64, budget: usize, mode: DirectoryMode, requested: LookupIndex&) -> DirectoryIndex error[RootError] can[Blocking.IO, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
-            requires root.length >= 16 and budget >= 16
-            raise RootError.Unsupported if format != Flat and format != Blocked
-            raise RootError.Corrupt if format == Flat and (root.length - 16) % 40 != 0
-            while cursor < root.length |cursor: mutable u64 = 16, total: mutable usize = 0, previous: mutable PageExtent? = null, entries: mutable darray[PageExtent] = [], blocks: mutable darray[IndexBlock] = [], stream| -> DirectoryIndex{total: total, entries: entries, blocks: blocks}:
-                count, offset, expected =
-                    if format == Blocked:
-                        raise RootError.Corrupt if root.length - cursor < 24
-                        header: mutable u8[24] = []
-                        try filled(stream, root.offset + cursor, header[0:24])
-                        (StoreRoots::read_word(header[0:24], 0), StoreRoots::read_word(header[0:24], 8), StoreRoots::read_word(header[0:24], 16))
+        def read(stream: mutable void&, header: DirectoryHeader, budget: usize, mode: DirectoryMode, requested: LookupIndex&) -> DirectoryIndex error[RootError] can[Blocking.IO, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            requires header.root.length >= 16 and budget >= 16
+            while cursor < header.root.length |cursor: mutable u64 = 16, total: mutable usize = 0, previous: mutable PageExtent? = null, entries: mutable darray[PageExtent] = [], blocks: mutable darray[IndexBlock] = [], stream| -> DirectoryIndex{total: total, entries: entries, blocks: blocks}:
+                leaf: DirectoryLeaf = try decoded(stream, header, cursor, (budget - 16) / 40 - total, previous, mode != DirectoryMode.Exact)
+                cursor <- leaf.next
+                total += leaf.count
+                previous <- leaf.items[leaf.count - 1]
+                blocks.push(leaf.block) if mode != DirectoryMode.Exact
+                if mode == DirectoryMode.Sparse:
+                    entries.push(leaf.items[0])
+                else:
+                    for item in leaf.items[0:leaf.count] |entries|:
+                        entries.push(item) if mode == DirectoryMode.Full or LookupKeys::contains(requested, item)
+
+        # Validate the complete leaf before a reader selects entries or a
+        # writer shares it. The previous key checks order across leaves.
+        def decoded(stream: mutable void&, header: DirectoryHeader, cursor: mutable u64, remaining_entries: usize, previous: PageExtent?, keep_checksum: bool) -> DirectoryLeaf error[RootError] can[Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
+            requires cursor >= 16 and cursor < header.root.length
+            count, offset, expected = |stream|
+                if header.format == Blocked:
+                    raise RootError.Corrupt if header.root.length - cursor < 24
+                    triple: mutable u8[24] = []
+                    try filled(stream, header.root.offset + cursor, triple[0:24])
+                    (StoreRoots::read_word(triple[0:24], 0), StoreRoots::read_word(triple[0:24], 8), StoreRoots::read_word(triple[0:24], 16))
+                else:
+                    remaining: u64 = (header.root.length - cursor) / 40
+                    (remaining if remaining < Capacity.u64() else Capacity.u64(), 0.u64(), 0.u64())
+            cursor += 24 if header.format == Blocked
+            raise RootError.Corrupt if count == 0 or count > Capacity.u64()
+            raise RootError.Exhausted if count.usize() > remaining_entries
+            block, buffer = |cursor, stream|
+                block, data = |cursor, stream|
+                    size: u64 = count * 40
+                    if offset == 0:
+                        raise RootError.Corrupt if size > header.root.length - cursor
                     else:
-                        remaining: u64 = (root.length - cursor) / 40
-                        (remaining if remaining < Capacity.u64() else Capacity.u64(), 0.u64(), 0.u64())
-                cursor += 24 if format == Blocked
-                raise RootError.Corrupt if count == 0 or count > Capacity.u64()
-                raise RootError.Exhausted if total + count.usize() > (budget - 16) / 40
-                total += count.usize()
-                limit: u64 = root.offset if offset == 0 else offset
-                buffer: u8[4000] =
-                    block, data =
-                        size: u64 = count * 40
-                        if offset == 0:
-                            raise RootError.Corrupt if size > root.length - cursor
-                        else:
-                            raise RootError.Corrupt if offset < StoreRoots::DataStart or offset > root.offset or size > root.offset - offset
-                        location: u64 = root.offset + cursor if offset == 0 else offset
-                        cursor += size if offset == 0
-                        raise RootError.Corrupt if count < Capacity.u64() and cursor != root.length
-                        buffer: mutable u8[4000] = []
-                        try filled(stream, location, buffer[0:size.usize()])
-                        (IndexBlock{offset: location, checksum: StoreRoots::checksum(buffer[0:size.usize()]) if mode != DirectoryMode.Exact or format == Blocked else 0}, buffer)
-                    raise RootError.Corrupt if format == Blocked and block.checksum != expected
-                    blocks.push(block) if mode != DirectoryMode.Exact
-                    data
-                for index in 0..<count.usize() |entries, previous|:
-                    item: PageExtent = try extent(buffer[40 * index:40 * index + 40], limit)
-                    if previous is prior:
-                        raise RootError.Corrupt if not before(prior, item.channel, item.address)
-                    previous <- item
-                    entries.push(item) if mode == DirectoryMode.Full or (mode == DirectoryMode.Sparse and index == 0) or LookupKeys::contains(requested, item)
+                        raise RootError.Corrupt if offset < StoreRoots::DataStart or offset > header.root.offset or size > header.root.offset - offset
+                    location: u64 = header.root.offset + cursor if offset == 0 else offset
+                    cursor += size if offset == 0
+                    raise RootError.Corrupt if count < Capacity.u64() and cursor != header.root.length
+                    buffer: mutable u8[4000] = []
+                    try filled(stream, location, buffer[0:size.usize()])
+                    (IndexBlock{offset: location, checksum: StoreRoots::checksum(buffer[0:size.usize()]) if keep_checksum or header.format == Blocked else 0}, buffer)
+                raise RootError.Corrupt if header.format == Blocked and block.checksum != expected
+                (block, data)
+            items: PageExtent[100] =
+                for index in 0..<count.usize() |items: mutable PageExtent[100] = [], prior: mutable PageExtent? = previous| -> items:
+                    item: PageExtent = try extent(buffer[40 * index:40 * index + 40], header.root.offset if offset == 0 else offset)
+                    if prior is last:
+                        raise RootError.Corrupt if not before(last, item.channel, item.address)
+                    items[index] <- item
+                    prior <- item
+            DirectoryLeaf{block: block, next: cursor, count: count.usize(), items: items}
 
         # A sparse snapshot retains each block's first key and CRC. Only
         # the candidate block needs to be read again for a predecessor.
@@ -134,13 +158,13 @@ module DirectoryBlocks:
             requires target.len > 0
             raise RootError.Storage if fseek(stream, offset.isize(), FILEIO_SEEK_SET) != 0 or fread((&target[0]).cast[mutable void&], 1, target.len, stream) != target.len
 
-    public:
         def extent(bytes: view[u8], limit: u64) -> PageExtent error[RootError] can[Abort.Panic]:
             requires bytes.len == 40
             item: PageExtent = PageExtent{channel: StoreRoots::read_word(bytes, 0), address: StoreRoots::read_word(bytes, 8), offset: StoreRoots::read_word(bytes, 16), length: StoreRoots::read_word(bytes, 24), checksum: StoreRoots::read_word(bytes, 32)}
             raise RootError.Corrupt if item.offset < StoreRoots::DataStart or item.offset > limit or item.length > limit - item.offset
             item
 
+    public:
         def appended(record: mutable darray[u8], item: PageExtent) -> darray[u8] can[Abort.Panic, Memory.Allocate]:
             record.append_word(item.channel).append_word(item.address).append_word(item.offset).append_word(item.length).append_word(item.checksum)
 

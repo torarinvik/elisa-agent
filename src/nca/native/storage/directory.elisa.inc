@@ -87,8 +87,11 @@ extend IndexedPages:
             try DirectoryBlocks::predecessor(path, snapshot.blocks[index], count, snapshot.root.offset, channel, bound)
 
         def advance(path: cstr, snapshot: PageSnapshot&, transaction: u64, clock: u64, changes: darray[PageChange]&, budget: usize) -> PageSnapshot error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+            try apply_changes(path, CheckpointVersion{store: snapshot.root.store, generation: snapshot.root.generation, expected: snapshot.root}, transaction, clock, changes, budget)
+
+        def apply_changes(path: cstr, version: CheckpointVersion, transaction: u64, clock: u64, changes: darray[PageChange]&, budget: usize) -> PageSnapshot error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             data: darray[u8] = try packed_payload(changes, budget)
-            try commit(path, snapshot, transaction, clock, changes, data[0:data.count], budget)
+            try commit(path, version, transaction, clock, changes, data[0:data.count], budget)
 
     private:
         def upper_bound(entries: darray[PageExtent]&, channel: u64, bound: u64) -> usize can[Abort.Panic]:
@@ -147,8 +150,17 @@ extend IndexedPages:
 
     private:
         def read_directory(stream: mutable void&, budget: usize, mode: DirectoryMode, requested: LookupIndex&) -> DirectoryScan error[RootError] can[Blocking.IO, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            header: DirectoryHeader = try opened_header(stream, budget)
+            index: DirectoryIndex = try DirectoryBlocks::read(stream, header, budget, mode, requested)
+            DirectoryScan{directory: PageDirectory{root: header.root, end_offset: header.end_offset, clock: header.clock, entries: index.entries, blocks: index.blocks}, total: index.total}
+
+        def opened_header(stream: mutable void&, budget: usize, expected: StoreRoot? = null) -> DirectoryHeader error[RootError] can[Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
             raise RootError.Storage if not PosixFile::lock_shared(stream)
-            root: StoreRoot = try StoreRecovery::read_root(stream)
+            root: StoreRoot = |stream|
+                if expected is verified:
+                    try StoreRecovery::matched(stream, verified)
+                else:
+                    try StoreRecovery::read_root(stream)
             raise RootError.Storage if fseek(stream, 0, FILEIO_SEEK_END) != 0
             end_offset: isize = ftell(stream)
             raise RootError.Storage if end_offset < 0
@@ -156,8 +168,10 @@ extend IndexedPages:
             raise RootError.Exhausted if root.length > budget.u64()
             header: mutable u8[16] = []
             raise RootError.Storage if fseek(stream, root.offset.isize(), FILEIO_SEEK_SET) != 0 or fread((&header[0]).cast[mutable void&], 1, 16, stream) != 16
-            index: DirectoryIndex = try DirectoryBlocks::read(stream, root, StoreRoots::read_word(header[0:16], 0), budget, mode, requested)
-            DirectoryScan{directory: PageDirectory{root: root, end_offset: end_offset.u64(), clock: StoreRoots::read_word(header[0:16], 8), entries: index.entries, blocks: index.blocks}, total: index.total}
+            format: u64 = StoreRoots::read_word(header[0:16], 0)
+            raise RootError.Unsupported if format != DirectoryBlocks::Flat and format != DirectoryBlocks::Blocked
+            raise RootError.Corrupt if format == DirectoryBlocks::Flat and (root.length - 16) % 40 != 0
+            DirectoryHeader{root: root, end_offset: end_offset.u64(), clock: StoreRoots::read_word(header[0:16], 8), format: format}
 
         # Only fill private staging storage. A short read or bad checksum
         # must leave the caller's output untouched.
@@ -189,8 +203,11 @@ extend IndexedPages:
             try publish(path, request, clock, directory.end_offset, directory.entries, directory.blocks, entries, payload)
 
         def advance_encoded(path: cstr, snapshot: PageSnapshot&, transaction: u64, clock: u64, rows: view[u64], payload: view[u8], budget: usize) -> PageSnapshot error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+            try apply_encoded(path, CheckpointVersion{store: snapshot.root.store, generation: snapshot.root.generation, expected: snapshot.root}, transaction, clock, rows, payload, budget)
+
+        def apply_encoded(path: cstr, version: CheckpointVersion, transaction: u64, clock: u64, rows: view[u64], payload: view[u8], budget: usize) -> PageSnapshot error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             changes: darray[PageChange] = try unpacked(rows, payload, budget)
-            try commit(path, snapshot, transaction, clock, &changes, payload, budget)
+            try commit(path, version, transaction, clock, &changes, payload, budget)
 
     private:
         def unpacked(rows: view[u64], payload: view[u8], budget: usize) -> darray[PageChange] error[RootError] can[Memory.Allocate, Abort.Panic]:

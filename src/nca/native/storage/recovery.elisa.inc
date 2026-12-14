@@ -26,8 +26,15 @@ module StoreRecovery:
             raise RootError.Corrupt if (try manifest_checksum(stream, root)) != root.checksum
             root
 
-        # Only for comparing a previously verified snapshot under lock.
-        # Publication independently verifies the complete current manifest.
+        # Only for a writer holding an already verified snapshot. The
+        # publisher still checks the complete manifest under exclusive lock.
+        def matched(stream: mutable void&, expected: StoreRoot) -> StoreRoot error[RootError] can[Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
+            current: StoreRoot = try descriptor(stream)
+            raise RootError.Conflict if current.store != expected.store or current.generation != expected.generation or current.transaction != expected.transaction
+            raise RootError.Conflict if current.offset != expected.offset or current.length != expected.length or current.checksum != expected.checksum
+            current
+
+    private:
         def descriptor(stream: mutable void&) -> StoreRoot error[RootError] can[Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
             raise RootError.Storage if fseek(stream, 0, FILEIO_SEEK_END) != 0
             size: i64 = ftell(stream)
@@ -39,7 +46,6 @@ module StoreRecovery:
             raise RootError.Storage if fseek(stream, StoreRoots::SlotBytes.isize(), FILEIO_SEEK_SET) != 0 or fread((&odd[0]).cast[mutable void&], 1, 64, stream) != 64
             try StoreRoots::selected(even[0:64], odd[0:64], size.u64())
 
-    private:
         def manifest_checksum(stream: mutable void&, root: StoreRoot) -> u64 error[RootError] can[Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
             raise RootError.Storage if fseek(stream, root.offset.isize(), FILEIO_SEEK_SET) != 0
             while remaining > 0 |remaining: mutable u64 = root.length, checksum: mutable u64 = 0, buffer: mutable u8[4096] = []| -> checksum:

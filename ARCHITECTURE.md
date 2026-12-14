@@ -2994,12 +2994,15 @@ The runner keeps the first extent, file position and checksum of each
 block in a reusable snapshot. A predecessor lookup binary searches those
 first keys, reads at most one block and verifies it against the saved CRC.
 This relies on immutable appended bytes and a stable file path.
-Runner checkpoints and host updates merge sorted changes with one
-verified block at a time. They check the snapshot descriptor under a
-shared lock, then revalidate the current manifest, generation and append
-position under the exclusive publication lock. A blocked draft that
-saves no space is re-encoded flat. The sparse index, changes, payload
-and serialized drafts still consume memory. A dense rewrite can stage
+Runner checkpoints and host updates validate and merge each leaf in
+one pass under a shared lock, including entries scheduled for expiry.
+Host updates verify the current manifest. A runner holding a verified
+snapshot checks its descriptor. Publication verifies the manifest,
+generation and append position under the exclusive lock. The writer
+stages changed records contiguously and adds block references only if
+they save space. Otherwise it reads the shared leaves again to complete
+the flat directory. The index, changes, payload and serialized drafts
+still consume memory. A dense rewrite can stage
 a complete manifest. Creation and the explicit full-directory API
 materialize the entry array.
 The file grows monotonically and old blocks are retained.

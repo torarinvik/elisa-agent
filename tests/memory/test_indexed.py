@@ -164,15 +164,21 @@ def test_sparse_reads_keep_full_count_and_resolve_collisions(store: IndexedStore
     assert store.inspect() == snapshot
 
 
-def test_filtered_scan_checks_order_across_unrequested_blocks(store: IndexedStore, tmp_path: Path) -> None:
+def test_reads_and_expiry_check_order_across_blocks(store: IndexedStore, tmp_path: Path) -> None:
+    path = tmp_path / "store"
+    writer = IndexedStore(path)
+    snapshot = writer.create(42, 10, [])
     records = b"".join(struct.pack("<5Q", 0, min(i, 99), 8192, 0, 0) for i in range(101))
     manifest = b"NCAPAGE\x01" + bytes(8) + records
-    path = tmp_path / "store"
-    path.write_bytes(descriptor(0, 8192, manifest).ljust(8192, b"\0") + manifest)
+    damaged = descriptor(0, 8192, manifest).ljust(8192, b"\0") + manifest
+    path.write_bytes(damaged)
     ends = array("q", [42])
     with pytest.raises(ValueError, match="damaged"):
         IndexedStore(path).read_into([dict(channel=0, address=1)], ends, bytearray())
     assert ends.tolist() == [42]
+    with pytest.raises(ValueError, match="damaged"):
+        writer.update(snapshot, 11, [dict(channel=0, address=101, bytes=b"new", expire_before=True)])
+    assert path.read_bytes() == damaged
 
 
 def test_streamed_checkpoints_match_ordered_map(store: IndexedStore, tmp_path: Path) -> None:
@@ -231,3 +237,18 @@ def test_checkpoint_budget_failure_after_shared_prefix(store: IndexedStore, tmp_
     assert writer.inspect() == snapshot
     updated = writer.update(snapshot, 2, [dict(channel=1, address=199, bytes=b"ok")])
     assert updated["entries"] == 200 and updated["generation"] == 1
+
+
+def test_flat_checkpoint_with_single_shared_tail_entry(store: IndexedStore, tmp_path: Path) -> None:
+    # Three triples would cost more than the one unchanged entry saves.
+    path = tmp_path / "store"
+    writer = IndexedStore(path, directory_bytes=16 + 201 * 40)
+    pages: list[PageChange] = [dict(channel=0, address=i, bytes=b"a") for i in range(201)]
+    snapshot = writer.create(21, 1, pages)
+    changes: list[PageChange] = [dict(channel=0, address=i, bytes=b"b") for i in range(200)]
+    updated = writer.update(snapshot, 2, changes)
+    assert path.read_bytes()[-(16 + 201 * 40):][:8] == b"NCAPAGE\x01"
+    data = bytearray(201)
+    points: list[PageLookup] = [dict(channel=0, address=i) for i in range(201)]
+    assert writer.read_into(points, array("q", [0]) * 201, data) == updated
+    assert data == b"b" * 200 + b"a"
