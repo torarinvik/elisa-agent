@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 
 from nca import native
-from nca.learning.inquiry import Inquiry, inquire_world
+from nca.learning.inquiry import Inquiry, World
 
 Situation = tuple[int, ...]
 
@@ -434,7 +434,7 @@ def test_the_native_loop_learns_as_the_python_learner(world: Path, seed: int, la
                                                       limit: int | None) -> None:
     """Against the same world, the learner run in Elisa chooses, is judged and grows its view exactly as an
     ``Inquiry`` choosing and judging step by step."""
-    run = inquire_world(world, steps=150, probes=6, largest=largest, seed=seed, price=price, limit=limit)
+    run = World(world).inquire(steps=150, probes=6, largest=largest, seed=seed, price=price, limit=limit)
     inquiry = Inquiry(range(6), read, largest=largest, price=price, limit=limit, coded=True)
     guesses, actions, verdicts = SplitMixGuesses(seed), [], []
     for step in range(150):
@@ -448,7 +448,7 @@ def test_the_native_loop_learns_as_the_python_learner(world: Path, seed: int, la
 
 def test_the_native_loop_stops_where_the_world_ends(world: Path) -> None:
     """The test world ends after 400 steps; the learner reports the steps run, and learns the probe that matters."""
-    run = inquire_world(world, steps=1000, probes=6, largest=2, seed=3)
+    run = World(world).inquire(steps=1000, probes=6, largest=2, seed=3)
     assert len(run.actions) == len(run.verdicts) == 400
     assert 1 in run.view
     assert sum(run.verdicts[-100:]) > sum(run.verdicts[:100])
@@ -456,4 +456,4 @@ def test_the_native_loop_stops_where_the_world_ends(world: Path) -> None:
 
 def test_the_native_loop_refuses_a_library_without_a_world(tmp_path: Path) -> None:
     with pytest.raises(Exception, match="error code 3"):
-        inquire_world(tmp_path / "missing.so", steps=1, probes=2, largest=1)
+        World(tmp_path / "missing.so").inquire(steps=1, probes=2, largest=1)
