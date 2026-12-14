@@ -584,3 +584,39 @@ def test_packed_native_frames_match_journal(journal_path: tuple[Path, Store], tm
         for key in (b"", b"k"):
             rows = store.read_channel(name, key=key)["rows"]
             assert (rows[0]["address"] if rows else None) == reference.newest(name, key)
+
+
+def test_indexed_steps_match_journal(journal_path: tuple[Path, Store], tmp_path: Path) -> None:
+    from nca.memory import IndexedStore, StoreConflict
+
+    if native.load("indexed_pages") is None:
+        pytest.skip("native indexed storage unavailable")
+    path, reference = journal_path
+    journal = PageJournal(path)
+    target = tmp_path / "steps"
+    store = IndexedStore(target)
+    receipt = store.create_channels(1, 1, capacity_bytes=256)
+    names = ("a", "b", "c")
+    limits = array("q", [0, 3, 1])
+    sizes = array("q", [1, 0, 1, 1, 1, -1, -1, -1, 0, -1, -1, -1])
+    for transaction in range(2, 6):
+        start = receipt["clock"]
+        previous = receipt
+        receipt = store.advance_encoded(previous, transaction, names, limits, sizes, b"abkc")
+        assert receipt["clock"] == journal.advance_encoded(start, names, limits, sizes, b"abkc") == start + 2
+        assert receipt["generation"] == transaction - 1
+        for name in names:
+            result = store.read_channel(name)
+            assert (result["used"], result["capacity"]) == reference.usage()
+            assert [(row["address"], row["bytes"]) for row in result["rows"]] == reference.read(name, 0, start + 2)
+    before = target.read_bytes()
+    with pytest.raises(StoreConflict):
+        store.advance_encoded(previous, 6, names, limits, sizes, b"abkc")
+    with pytest.raises(BufferError):
+        store.advance_encoded(receipt, 6, names, limits, sizes, b"abkc", staging_bytes=143)
+    with pytest.raises(MemoryFull):
+        store.advance_encoded(receipt, 6, ("a",), array("q", [0]), array("q", [1, -1, 256, -1]), bytes(257))
+    for lengths, payload in (([-1, 0], b""), ([1], b"a"), ([2, -1], b"a"), ([0, -1], b"a")):
+        with pytest.raises(StoreConflict):
+            store.advance_encoded(receipt, 6, ("a",), array("q", [0]), array("q", lengths), payload)
+    assert target.read_bytes() == before

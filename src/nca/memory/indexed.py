@@ -138,6 +138,11 @@ class IndexedStore:
             raise
         return result
 
+    @staticmethod
+    def _check_staging(staging_bytes: int) -> None:
+        if type(staging_bytes) is not int or not 0 <= staging_bytes < 1 << 63:
+            raise ValueError("staging_bytes must be a nonnegative signed 64-bit size")
+
     def write_frames(self, previous: PageReceipt, transaction: int, steps: Sequence[ChannelStep], *,
                      staging_bytes: int = 64 << 20) -> PageReceipt:
         """Commit ordered steps together. Each step sees all prior staged changes.
@@ -145,8 +150,7 @@ class IndexedStore:
         The byte limit covers the aggregate encoded step payloads including
         headers and keys. Directory workspace and the final live copy are separate.
         """
-        if type(staging_bytes) is not int or not 0 <= staging_bytes < 1 << 63:
-            raise ValueError("staging_bytes must be a nonnegative signed 64-bit size")
+        self._check_staging(staging_bytes)
         try:
             result: PageReceipt = self._kernel.write_frames(
                 self._path, previous, transaction, steps, self._budget, staging_bytes)
@@ -165,11 +169,31 @@ class IndexedStore:
         cutoff, page end) and (address, value end, key end). Ends are exclusive.
         Use -1 for an absent key. Keep input buffers stable until return.
         """
-        if type(staging_bytes) is not int or not 0 <= staging_bytes < 1 << 63:
-            raise ValueError("staging_bytes must be a nonnegative signed 64-bit size")
+        self._check_staging(staging_bytes)
         try:
             result: PageReceipt = self._kernel.write_frames_encoded(
                 self._path, previous, transaction, names, frames, groups, pages, payload,
+                self._budget, staging_bytes)
+        except self._kernel.RootError as error:
+            self._raise(error.code)
+            raise
+        return result
+
+    def advance_encoded(self, previous: PageReceipt, transaction: int, names: Sequence[str],
+                        limits: array[int] | memoryview,
+                        sizes: array[int] | memoryview, payload: bytes | memoryview, *,
+                        staging_bytes: int = 64 << 20) -> PageReceipt:
+        """Advance one clock tick per row of channel length pairs atomically.
+
+        Each signed 64-bit pair gives value and key lengths in payload order.
+        Use (-1, -1) for absence and -1 for a missing key. A positive limit
+        retains addresses from the new clock minus the limit plus one.
+        Zero disables expiry. Keep buffers stable until return.
+        """
+        self._check_staging(staging_bytes)
+        try:
+            result: PageReceipt = self._kernel.advance_encoded(
+                self._path, previous, transaction, names, limits, sizes, payload,
                 self._budget, staging_bytes)
         except self._kernel.RootError as error:
             self._raise(error.code)

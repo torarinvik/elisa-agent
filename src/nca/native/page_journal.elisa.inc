@@ -268,24 +268,6 @@ module PageJournal:
 
         # One pair of byte sizes per paged channel per step. A negative
         # one denotes absence, so zero is a present empty value or key.
-        def validate_steps(start: i64, names: darray[sview]&, limits: view[i64], sizes: view[i64], payload: view[u8]) -> void error[PageJournalError] can[Abort.Panic]:
-            raise PageJournalError.InvalidFrame if start < 0 or names.count == 0 or names.count != limits.len
-            raise PageJournalError.InvalidFrame if sizes.len % 2 != 0 or sizes.len / 2 % names.count != 0
-            raise PageJournalError.InvalidFrame if sizes.len.i64() / 2 / names.count.i64() > 9223372036854775807 - start
-            raise PageJournalError.InvalidFrame if any limit in limits where limit < 0
-            remaining: i64 =
-                for index in 0..<(sizes.len.i64() / 2) |room: mutable i64 = payload.len.i64()| -> room:
-                    room <-
-                        size: i64 = sizes[2 * index]
-                        key: i64 = sizes[2 * index + 1]
-                        raise PageJournalError.InvalidFrame if size < -1 or key < -1 or (size == -1 and key != -1)
-                        if size == -1:
-                            room
-                        else:
-                            raise PageJournalError.InvalidFrame if size > room or key > room - size
-                            room - size - (key if key >= 0 else 0)
-            raise PageJournalError.InvalidFrame if remaining != 0
-
         def apply_steps(database: JournalDatabase, statements: Statements, initial: Snapshot, names: darray[sview]&, limits: view[i64], sizes: view[i64], payload: view[u8]) -> Snapshot error[PageJournalError] can[Abort.Panic, Memory.Allocate]:
             for step in 0..<(sizes.len.i64() / 2 / names.count.i64()) |current: mutable Snapshot = initial, cursor: mutable i64 = 0| -> current:
                 region step_storage:
@@ -523,5 +505,5 @@ module PageJournal:
             try commit(path, JournalInput.Frames(frames), -1)
 
         def advance_encoded(path: cstr, start: i64, names: darray[sview]&, limits: view[i64], sizes: view[i64], payload: view[u8]) -> i64 error[PageJournalError] can[Abort.Panic, Memory.Allocate]:
-            try validate_steps(start, names, limits, sizes, payload)
+            raise PageJournalError.InvalidFrame if not JournalLayout::valid_steps(start, names.count, limits, sizes, payload)
             try commit(path, JournalInput.Steps(names, limits, sizes, payload), start)

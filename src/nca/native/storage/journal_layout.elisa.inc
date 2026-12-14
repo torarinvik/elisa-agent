@@ -26,3 +26,21 @@ module JournalLayout:
                         return false if pages[3 * page + 1] < previous or stop < pages[3 * page + 1]
                         stop
             consumed == payload.len.i64()
+
+        def valid_steps(start: i64, name_count: usize, limits: view[i64], sizes: view[i64], payload: view[u8]) -> bool can[Abort.Panic]:
+            return false if start < 0 or name_count == 0 or name_count != limits.len
+            return false if sizes.len % 2 != 0 or sizes.len / 2 % name_count != 0
+            return false if sizes.len.i64() / 2 / name_count.i64() > 9223372036854775807 - start
+            return false if any limit in limits where limit < 0
+            remaining: i64 =
+                for index in 0..<(sizes.len.i64() / 2) |room: mutable i64 = payload.len.i64()| -> room:
+                    room <-
+                        size: i64 = sizes[2 * index]
+                        key: i64 = sizes[2 * index + 1]
+                        return false if size < -1 or key < -1 or (size == -1 and key != -1)
+                        if size == -1:
+                            room
+                        else:
+                            return false if size > room or key > room - size
+                            room - size - (key if key >= 0 else 0)
+            remaining == 0

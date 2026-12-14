@@ -3091,8 +3091,16 @@ workspace and the final copy of live extents.
 
 `write_frames_encoded` accepts the packed journal layout with nonnegative
 addresses strictly increasing within each group. The `channel_frames`
-CPU control measures this entry with prepacked inputs. High-level record
-operations and the original page journal still use SQLite.
+CPU control measures this entry with prepacked inputs.
+
+`IndexedStore.advance_encoded` accepts the working-memory length pairs
+directly. Each tick writes at the previous clock and applies retention
+at the next clock, even for channels with no incoming page. A limit of
+one drops the new page immediately. Zero disables expiry. The receipt
+guards the starting snapshot and the full sequence commits once.
+The `channel_steps` control measures this operation with prepacked inputs.
+High-level working memory, record operations and the original page
+journal still use SQLite.
 
 The page journal requires the system SQLite library at build time. A host
 provisions a version 4 store, then submits one or more frames through

@@ -324,3 +324,36 @@ def channel_frames() -> tuple[Callable[[], int], Callable[[], None]]:
                 raise RuntimeError("channel transaction changed retained pages")
 
     return run, check
+
+
+def channel_steps() -> tuple[Callable[[], int], Callable[[], None]]:
+    """Run the working_steps input directly through the named native store."""
+    from nca.memory import IndexedStore
+
+    directory = TemporaryDirectory()
+    store = IndexedStore(Path(directory.name) / "steps")
+    receipt = store.create_channels(1, 1, capacity_bytes=CAPACITY)
+    limits = array("q", [WINDOW]) * len(CHANNELS)
+    sizes = array("q", [128, 2]) * (BATCH * len(CHANNELS))
+    payload = pack(fixture(0))[-1]
+
+    def run() -> int:
+        nonlocal receipt
+        previous = receipt
+        receipt = store.advance_encoded(previous, previous["transaction"] + 1, CHANNELS, limits, sizes, payload)
+        if receipt["clock"] != previous["clock"] + BATCH:
+            raise RuntimeError(f"wrong working-memory clock in {directory.name}")
+        return BATCH
+
+    def check() -> None:
+        clock = receipt["clock"]
+        for index, name in enumerate(CHANNELS):
+            result = store.read_channel(name)
+            if result["receipt"] != receipt or result["used"] != (WINDOW - 1) * len(CHANNELS) * 130:
+                raise RuntimeError("unexpected working-memory charge or snapshot")
+            expected = [(step, bytes([(step + index) % 256]) * 128)
+                        for step in range(clock - WINDOW + 1, clock)]
+            if [(row["address"], row["bytes"]) for row in result["rows"]] != expected:
+                raise RuntimeError("working-memory step changed retained pages")
+
+    return run, check

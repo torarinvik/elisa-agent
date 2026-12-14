@@ -100,3 +100,28 @@ extend IndexedPages:
                             batches.push(ChannelBatch{name: name[0:name.count], writes: writes, before: groups[4 * group + 2] if groups[4 * group + 1] == 1 else 0})
                     steps.push(ChannelStep{clock: frames[2 * frame].u64(), batches: batches})
             try write_frames(path, expected, transaction, &steps, budget, staging_bytes)
+
+        def advance_encoded(path: cstr, expected: PageReceipt, transaction: u64, names: darray[sview]&, limits: view[i64], sizes: view[i64], payload: view[u8], budget: usize, staging_bytes: usize) -> PageReceipt error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+            raise RootError.Conflict if not JournalLayout::valid_steps(expected.clock.i64(), names.count, limits, sizes, payload)
+            encoded_names: darray[darray[u8]] = [[byte for byte in name] for name in names]
+            steps: darray[ChannelStep] =
+                count: usize = sizes.len / 2 / names.count
+                raise RootError.Exhausted if count > staging_bytes / 72
+                for step in 0..<count |steps: mutable darray[ChannelStep] = [], cursor: mutable i64 = 0| -> steps:
+                    clock: u64 = expected.clock + step.u64() + 1
+                    batches: darray[ChannelBatch] = |cursor|
+                        for index, limit in limits.enumerate() |changes: mutable darray[ChannelBatch] = [], cursor| -> changes:
+                            writes: darray[ChannelWrite] = |cursor|
+                                pair: usize = 2 * (step * names.count + index)
+                                size: i64 = sizes[pair]
+                                if size == -1:
+                                    []
+                                else:
+                                    key: i64 = sizes[pair + 1]
+                                    first: i64 = cursor
+                                    cursor += size + (key if key >= 0 else 0)
+                                    [ChannelWrite{address: clock - 1, bytes: payload[first:first + size], keyed: key >= 0, key: payload[first + size:cursor]}]
+                            name: darray[u8] = encoded_names[index]
+                            changes.push(ChannelBatch{name: name[0:name.count], writes: writes, before: clock.i64() - limit + 1 if limit > 0 else 0})
+                    steps.push(ChannelStep{clock: clock, batches: batches})
+            try write_frames(path, expected, transaction, &steps, budget, staging_bytes)
