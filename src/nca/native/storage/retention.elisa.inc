@@ -7,16 +7,16 @@ struct Retention:
     pinned: bool
 
 struct RetentionPlan:
-    removed: darray[bool]
     count: usize
     released: u64
     replacement: darray[u8]
 
 extend IndexedPages:
     private:
-        def retention_plan(stream: mutable void&, directory: PageDirectory&, channel: NamedChannel, policy: Retention, budget: usize) -> RetentionPlan error[RootError] can[Blocking.IO, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+        def retention_plan(stream: mutable void&, directory: PageDirectory&, channel: NamedChannel, policy: Retention, budget: usize, removed: mutable view[bool]) -> RetentionPlan error[RootError] can[Blocking.IO, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            requires removed.len == directory.entries.count
             if channel.kind != 1 or (policy.before <= 0 and not policy.change_pin):
-                return RetentionPlan{removed: [], count: 0, released: 0, replacement: []}
+                return RetentionPlan{count: 0, released: 0, replacement: []}
             start, middle =
                 metadata: u64 = 2 * channel.number
                 (upper_bound(&directory.entries, metadata - 2, 0xffffffffffffffff), upper_bound(&directory.entries, metadata - 1, 0xffffffffffffffff))
@@ -25,7 +25,7 @@ extend IndexedPages:
                 largest: u64 = (item.length if item.length > size else size for item in flags with size: u64 = 0)
                 raise RootError.Exhausted if largest > budget.u64()
                 [0 for _ in 0..<largest.usize()]
-            for index, item in flags.enumerate() |stream, scratch, removed: mutable darray[bool] = [false for _ in directory.entries], count: mutable usize = 0, released: mutable u64 = 0, replacement: mutable darray[u8] = []| -> RetentionPlan{removed: removed, count: count, released: released, replacement: replacement}:
+            for index, item in flags.enumerate() |stream, scratch, removed, count: mutable usize = 0, released: mutable u64 = 0, replacement: mutable darray[u8] = []| -> RetentionPlan{count: count, released: released, replacement: replacement}:
                 change: bool = policy.change_pin and item.address == policy.address
                 if change or (policy.before > 0 and item.address < policy.before.u64()):
                     try fill(stream, item, scratch[0:item.length.usize()])

@@ -10,7 +10,7 @@ import pytest
 
 from nca import native
 from nca.effects import effect_scope, expert_scope
-from nca.memory import ChannelWrite, IndexedStore, MemoryRecord, Store, StoreConflict
+from nca.memory import ChannelBatch, ChannelWrite, IndexedStore, MemoryRecord, Store, StoreConflict
 from nca.memory.indexed import PageChange, PageReceipt
 from nca.memory.legacy import import_sqlite
 
@@ -261,3 +261,40 @@ def page_cursor(store: IndexedStore, channel: int) -> int:
     data = bytearray(100)
     store.read_into([dict(channel=0, address=channel)], array("q", [-1]), data)
     return int.from_bytes(data[1:9], "little")
+
+
+def test_multi_channel_frames_match_reopened_sqlite(source: Path, tmp_path: Path) -> None:
+    path = tmp_path / "frames"
+    receipt = import_sqlite(source, path, workspace=tmp_path / "private")
+    names = ("a", "μ", "z", "late")
+    for clock in range(7, 33):
+        original = Store(source, capacity_bytes=10000)
+        try:
+            batches: list[ChannelBatch] = []
+            rows: list[tuple[str, int, bytes, bytes | None]] = []
+            cutoffs = {name: clock - 12 + index for index, name in enumerate(names)}
+            for name in names if clock % 2 else reversed(names):
+                value = name.encode() * clock
+                key = bytes([clock % 3])
+                rows.append((name, clock, value, key))
+                batches.append(dict(name=name.encode(), before=cutoffs[name], writes=[
+                    dict(address=clock, bytes=value, key=key, keyed=True)
+                ]))
+            original.write(rows, clock, expire=cutoffs)
+            before = receipt
+            receipt = IndexedStore(path).write_frame(before, 100 + clock, clock, batches)
+            assert receipt["generation"] == before["generation"] + 1
+            assert receipt["clock"] == original.clock()
+            for name in names:
+                result = IndexedStore(path).read_channel(name)
+                assert result["receipt"] == receipt
+                assert (result["used"], result["capacity"]) == original.usage()
+                assert [(row["address"], row["bytes"]) for row in result["rows"]] == original.read(name, 0, clock)
+        finally:
+            original.close()
+    with pytest.raises(StoreConflict):
+        IndexedStore(path).write_frame(receipt, 999, 33, [
+            dict(name=b"a", writes=[], before=33),
+            dict(name=b"b", writes=[dict(address=4, bytes=b"bad", key=b"")]),
+        ])
+    assert IndexedStore(path).inspect() == receipt

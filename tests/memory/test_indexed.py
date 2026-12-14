@@ -11,7 +11,7 @@ from threading import Barrier
 import pytest
 
 from nca import native
-from nca.memory import IndexedStore, MemoryFull, PageChange, PageLookup, StoreConflict
+from nca.memory import ChannelBatch, IndexedStore, MemoryFull, PageChange, PageLookup, StoreConflict
 from storage_format import descriptor
 
 
@@ -465,3 +465,63 @@ def test_incoming_expired_pages_are_not_charged(store: IndexedStore, tmp_path: P
         dict(address=2, bytes=b"expired", key=b""),
     ], before=3)
     assert current["clock"] == 3 and named.read_channel("a")["used"] == 0
+
+
+@pytest.mark.parametrize("reverse", [True, False])
+def test_atomic_frame_reuses_other_channels_capacity(
+    store: IndexedStore, tmp_path: Path, reverse: bool,
+) -> None:
+    path = tmp_path / "frame"
+    client = IndexedStore(path, directory_bytes=296)
+    initial = client.create_channels(5, 1, capacity_bytes=6)
+    full = client.write_frame(initial, 2, 1, [
+        dict(name=name, writes=[dict(address=1, bytes=b"ab", key=b"k", keyed=True)])
+        for name in (b"a", b"b")
+    ])
+    assert full["generation"] == 1 and full["entries"] == 7
+    frame: list[ChannelBatch] = [
+        dict(name=b"b", writes=[dict(address=2, bytes=b"xyz", key=b"")]),
+        dict(name=b"a", writes=[], before=2),
+    ]
+    next_frame = client.write_frame(full, 3, 2, frame[::-1] if reverse else frame)
+    reopened = IndexedStore(path)
+    assert reopened.inspect() == next_frame
+    assert next_frame["generation"] == 2 and next_frame["entries"] == 7
+    assert reopened.read_channel("a")["rows"] == []
+    assert reopened.read_channel("b")["used"] == 6
+    assert [row["bytes"] for row in reopened.read_channel("b")["rows"]] == [b"ab", b"xyz"]
+    clock_only = reopened.write_frame(next_frame, 4, 3, [])
+    assert clock_only["clock"] == 3 and clock_only["entries"] == 7
+    with pytest.raises(StoreConflict):
+        client.write_frame(full, 5, 4, frame)
+
+
+def test_frame_rolls_back_every_channel(store: IndexedStore, tmp_path: Path) -> None:
+    path = tmp_path / "frame"
+    client = IndexedStore(path)
+    first = client.create_channels(6, 1, capacity_bytes=8)
+    receipt = client.write_channel(first, 2, 1, "a", [dict(address=1, bytes=b"old", key=b"")])
+    before = path.read_bytes()
+    changes: list[ChannelBatch] = [
+        dict(name=b"a", writes=[], before=2),
+        dict(name=b"b", writes=[dict(address=1, bytes=b"new", key=b"")]),
+    ]
+    with pytest.raises(MemoryFull):
+        client.write_frame(receipt, 3, 2, [
+            *changes, dict(name=b"c", writes=[dict(address=1, bytes=b"excess", key=b"")]),
+        ])
+    with pytest.raises(StoreConflict):
+        client.write_frame(receipt, 3, 2, [*changes, changes[0]])
+    with pytest.raises(StoreConflict):
+        client.write_frame(receipt, 3, 2, [
+            *changes, dict(name=b"c", writes=[dict(address=1, bytes=b"", key=b"")] * 2),
+        ])
+    assert path.read_bytes() == before
+    assert client.inspect() == receipt
+    current = client.write_frame(receipt, 3, 2, [
+        dict(name=b"a", writes=[], change_pin=True, address=1, pinned=True, before=2),
+        changes[1],
+    ])
+    assert current["generation"] == receipt["generation"] + 1
+    assert client.read_channel("a")["rows"] == [dict(address=1, bytes=b"old", pinned=True)]
+    assert client.read_channel("b")["used"] == 6

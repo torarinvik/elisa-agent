@@ -3069,8 +3069,19 @@ applies expiry alone. These operations preserve the channel cursor and
 clock and return the existing receipt if nothing changes. The retention
 pass verifies affected flags and keys, stages a removal bitmap and
 filters both halves of each expired address. Physical bytes remain until
-compaction. Multi-channel frames and high-level record operations still
-use the original store.
+compaction.
+
+`IndexedStore.write_frame` applies several named channel batches under
+one predecessor receipt. Names are UTF-8 bytes and must be unique in the
+frame. Each batch can insert sorted pages or change one pin and can also
+set a cutoff. Elisa calculates expiry across all batches first, allowing
+one channel to reuse capacity released by another in either input order.
+It then admits writes, orders catalog edits by channel number, and
+publishes one directory and clock. Empty frames can advance the clock.
+Single-channel writes use this same path. Preparation scans the catalog
+for each channel and retains one directory-wide removal bitmap. The
+SQLite journal still handles groups of multiple frames in a transaction
+and the original store still handles high-level record operations.
 
 The page journal requires the system SQLite library at build time. A host
 provisions a version 4 store, then submits one or more frames through

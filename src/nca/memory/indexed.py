@@ -45,6 +45,17 @@ class ChannelWrite(TypedDict):
     key: bytes
 
 
+class ChannelBatch(TypedDict):
+    """One channel's contribution to a frame. Names are UTF-8 bytes."""
+
+    name: bytes
+    writes: Sequence[ChannelWrite]
+    before: NotRequired[int]
+    change_pin: NotRequired[bool]
+    address: NotRequired[int]
+    pinned: NotRequired[bool]
+
+
 class ChannelRow(TypedDict):
     address: int
     pinned: bool
@@ -115,6 +126,21 @@ class IndexedStore:
         try:
             result: PageReceipt = self._kernel.create_channels(
                 self._path, identity, transaction, capacity_bytes, self._budget)
+        except self._kernel.RootError as error:
+            self._raise(error.code)
+            raise
+        return result
+
+    def write_frame(self, previous: PageReceipt, transaction: int, clock: int,
+                    batches: Sequence[ChannelBatch]) -> PageReceipt:
+        """Commit distinct channels together after applying all expirations.
+
+        Each channel may insert sorted addresses or change one pin. A frame
+        can advance the clock without any batches.
+        """
+        try:
+            result: PageReceipt = self._kernel.write_frame(
+                self._path, previous, transaction, clock, batches, self._budget)
         except self._kernel.RootError as error:
             self._raise(error.code)
             raise

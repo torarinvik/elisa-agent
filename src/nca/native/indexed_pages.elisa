@@ -54,9 +54,14 @@ def create_channels(path: cstr, identity: u64, transaction: u64, capacity: u64, 
 def write_channel(path: cstr, expected: PageReceipt, transaction: u64, clock: u64, name: view[u8], writes: darray[ChannelWrite], budget: usize, policy: Retention) -> PageReceipt error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
     try IndexedPages::write_channel(path, expected, transaction, clock, name, &writes, budget, policy)
 
+@python_release_gil
+def write_frame(path: cstr, expected: PageReceipt, transaction: u64, clock: u64, batches: darray[ChannelBatch], budget: usize) -> PageReceipt error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+    try IndexedPages::write_frame(path, expected, transaction, clock, &batches, budget)
+
 export pymodule indexed_pages:
     fn create_channels
     fn write_channel
+    fn write_frame
     fn read_channel
     fn compact_to
     fn read_encoded_into
