@@ -104,9 +104,7 @@ module InquiryLoop:
     def frames_of(settings: Inquirer&, state: Inquiring&) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
         frames: mutable darray[i64] = [0 for _ in state.frames]
         _ =
-            judged: TurnAlignment::AlignedJudgements =
-                values: i64 = (code if code > high else high for code in state.codes with high: i64 = 0) + 1
-                TurnAlignment::AlignedJudgements{raw: state.codes[:], probes: settings.probes, actions: state.actions[:], good: state.good[:], turns: settings.turns, values: values.usize()}
+            judged: TurnAlignment::AlignedJudgements = TurnAlignment::AlignedJudgements{raw: state.codes[:], probes: settings.probes, actions: state.actions[:], good: state.good[:], turns: settings.turns, values: ((code if code > high else high for code in state.codes with high: i64 = 0) + 1).usize()}
             TurnAlignment::aligned(judged, false, settings.price, state.frames[:], frames[:])
         frames
 

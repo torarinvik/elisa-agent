@@ -310,9 +310,7 @@ def turn_pivot(codes: view[i64], probes: i64, good: view[u8], images: view[i64],
     raise EpisodeError.InvalidContract if any place in images where place < 0 or place >= probes
     raise EpisodeError.InvalidContract if any probe in view_probes where probe < 0 or probe >= probes
     raise EpisodeError.InvalidContract if any probe in candidates where probe < 0 or probe >= probes
-    imaging: TurnAlignment::Imaging =
-        values: usize = (code.usize() + 1 if code.usize() + 1 > most else most for code in codes with most: usize = 1)
-        TurnAlignment::Imaging{codes: codes, probes: probes.usize(), good: good, images: images, view_probes: view_probes, values: values}
+    imaging: TurnAlignment::Imaging = TurnAlignment::Imaging{codes: codes, probes: probes.usize(), good: good, images: images, view_probes: view_probes, values: (code.usize() + 1 if code.usize() + 1 > most else most for code in codes with most: usize = 1)}
     TurnAlignment::pivot(imaging, candidates, held, price)
 
 # Each action's turns taken for likenesses (TurnAlignment::likenesses), a row of turns an action.
@@ -321,9 +319,7 @@ def turn_likenesses(raw: view[i64], probes: i64, actions: view[i64], good: view[
     raise EpisodeError.InvalidContract if any code in raw where code < 0
     raise EpisodeError.InvalidContract if any place in turns where place < 0 or place >= probes
     raise EpisodeError.InvalidContract if any action in actions where action < 0 or action.usize() >= alike.len / (turns.len / probes.usize())
-    judged: TurnAlignment::AlignedJudgements =
-        values: usize = (code.usize() + 1 if code.usize() + 1 > most else most for code in raw with most: usize = 1)
-        TurnAlignment::AlignedJudgements{raw: raw, probes: probes.usize(), actions: actions, good: good, turns: turns, values: values}
+    judged: TurnAlignment::AlignedJudgements = TurnAlignment::AlignedJudgements{raw: raw, probes: probes.usize(), actions: actions, good: good, turns: turns, values: (code.usize() + 1 if code.usize() + 1 > most else most for code in raw with most: usize = 1)}
     TurnAlignment::likenesses(judged, price, alike)
 
 # Each action's group and turn under the turns that explain actions together (TurnAlignment);
@@ -333,9 +329,7 @@ def turn_alignment(raw: view[i64], probes: i64, actions: view[i64], good: view[u
     raise EpisodeError.InvalidContract if any code in raw where code < 0
     raise EpisodeError.InvalidContract if any place in turns where place < 0 or place >= probes
     raise EpisodeError.InvalidContract if any action in actions where action < 0 or action.usize() >= frames.len / 2
-    judged: TurnAlignment::AlignedJudgements =
-        values: usize = (code.usize() + 1 if code.usize() + 1 > most else most for code in raw with most: usize = 1)
-        TurnAlignment::AlignedJudgements{raw: raw, probes: probes.usize(), actions: actions, good: good, turns: turns, values: values}
+    judged: TurnAlignment::AlignedJudgements = TurnAlignment::AlignedJudgements{raw: raw, probes: probes.usize(), actions: actions, good: good, turns: turns, values: (code.usize() + 1 if code.usize() + 1 > most else most for code in raw with most: usize = 1)}
     TurnAlignment::aligned(judged, weighted, price, held, frames)
 
 # Keeps only the probes of each action's cheapest set of the view (ProbeCosts::shed); returns
