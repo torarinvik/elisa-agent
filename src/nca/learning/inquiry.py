@@ -391,14 +391,6 @@ class Inquiry:
                                  turned.ravel())
         return turned
 
-    def _ranked(self, codes: np.ndarray, good: np.ndarray) -> np.ndarray:
-        """The cost of explaining judgements by each probe alone."""
-        values, probes = int(codes.max()) + 1, codes.shape[1]
-        keys = codes + np.arange(probes) * values
-        counts = [np.bincount(keys[verdict].ravel(), minlength=probes * values).reshape(probes, values)
-                  for verdict in (good, ~good)]
-        return np.minimum(*counts).sum(axis=1) + self.price * np.count_nonzero(counts[0] + counts[1], axis=1)
-
     def _pivot(self) -> bool:
         """For each shared action with a likeness, tell the alike images apart by the probe that leaves its
         judgements cheapest to explain by one probe. Searched natively (``TurnAlignment::pivot``)."""
@@ -409,13 +401,17 @@ class Inquiry:
             if not same:
                 continue
             mine, verdicts = codes[actions == kind], good[actions == kind]
-            candidates = (range(len(self.probes)) if self.shortlist is None
-                          else np.argsort(self._ranked(mine, verdicts), kind="stable")[:self.shortlist].tolist())
+            candidates = np.arange(len(self.probes), dtype=np.int64)
+            if self.shortlist is not None:
+                candidates = candidates[:_episodes().pivot_candidates(
+                    np.ascontiguousarray(mine, dtype=np.int64).ravel(), len(self.probes),
+                    np.ascontiguousarray(verdicts, dtype=np.uint8), float(self.price),
+                    candidates[:min(self.shortlist, len(self.probes))])]
             held = self.pivot.get(group)
             best = _episodes().turn_pivot(np.ascontiguousarray(mine, dtype=np.int64).ravel(), len(self.probes),
                                           np.ascontiguousarray(verdicts, dtype=np.uint8),
                                           np.array(self.turns, dtype=np.int64)[[0, *same]].ravel(),
-                                          np.array(self.view, dtype=np.int64), np.array(list(candidates), dtype=np.int64),
+                                          np.array(self.view, dtype=np.int64), candidates,
                                           -1 if held is None else held, float(self.price))
             if best >= 0:
                 pivots[group] = int(best)
@@ -452,19 +448,6 @@ class Inquiry:
                                        len(self.view), self.largest, float(self.price))
         self.view = view[:length].tolist()
 
-    def _offers(self) -> tuple[float, np.ndarray]:
-        """The cost the view leaves, and for each probe the cost the view would leave with it."""
-        codes, actions, good = self._shared()
-        if self.shortlist is None or self.largest <= 2 or codes.shape[1] <= self.shortlist + len(self.view):
-            return self._costs(codes, actions, good, self.largest)
-        _, rough = self._costs(codes, actions, good, 2)
-        rough[self.view] = np.inf
-        listed = np.array([*self.view, *np.argsort(rough, kind="stable")[:self.shortlist]])
-        least, exact = self._costs(codes[:, listed], actions, good, self.largest, range(len(self.view)))
-        offers = np.full(codes.shape[1], np.inf)
-        offers[listed] = exact
-        return least, offers
-
     def _costs(self, codes: np.ndarray, actions: np.ndarray, good: np.ndarray, largest: int,
                view: Sequence[int] | None = None) -> tuple[float, np.ndarray]:
         """Each action's least cost over sets of at most ``largest``, summed: within the view, and with each probe.
@@ -478,36 +461,10 @@ class Inquiry:
         return float(least), offers
 
     def _grow(self) -> bool:
+        """Take up the probes the judgements call for, the loop with pairs, the coarsest choice and the shortlist run in
+        Elisa (``ViewGrowth``); whether the view grew."""
         if self.largest < 1:
             return False
-        if self._listed() is None:
-            return self._grown_natively()
-        grown = False
-        while True:
-            current, offers = self._offers()
-            offers[self.view] = np.inf
-            best = int(offers.argmin())
-            if self.coarsest and offers[best] < current:
-                codes = np.array(self._codes)
-                best = min(np.flatnonzero(offers <= offers[best] + 1e-9).tolist(),
-                           key=lambda index: len(np.unique(codes[:, index])))
-            if self.limit is not None and len(self.view) >= self.limit:
-                break
-            if offers[best] < current:
-                self.view.append(best)
-            elif not self.pairs or not self._pair(current):
-                break
-            grown = True
-        return grown
-
-    def _listed(self) -> int | None:
-        """The shortlist ``_offers`` would use now, or ``None`` when it counts every probe exactly."""
-        if self.shortlist is None or self.largest <= 2 or len(self.probes) <= self.shortlist + len(self.view):
-            return None
-        return self.shortlist
-
-    def _grown_natively(self) -> bool:
-        """``_grow`` without a shortlist, the loop, pairs and coarsest choice included, run in Elisa (``ViewGrowth``)."""
         codes, actions, good = self._shared()
         view = np.zeros(len(self.probes), dtype=np.int64)
         view[:len(self.view)] = self.view
@@ -516,23 +473,11 @@ class Inquiry:
                                             np.ascontiguousarray(actions, dtype=np.int64),
                                             np.ascontiguousarray(good, dtype=np.uint8), len(self.probes), view,
                                             len(self.view), self.largest, float(self.price), limit,
-                                            bool(self.pairs), bool(self.coarsest), np.empty(len(self.probes)))
+                                            bool(self.pairs), bool(self.coarsest),
+                                            -1 if self.shortlist is None else self.shortlist, np.empty(len(self.probes)))
         grown = length > len(self.view)
         self.view = view[:length].tolist()
         return grown
-
-    def _pair(self, current: float) -> bool:
-        """Take up the two probes that together lower the cost most, if any two do."""
-        held, least, found = list(self.view), current, None
-        for first in range(len(self.probes)):
-            if first not in held:
-                self.view = [*held, first]
-                offers = self._offers()[1]
-                offers[self.view] = np.inf
-                if offers.min() < least:
-                    least, found = float(offers.min()), (first, int(offers.argmin()))
-        self.view = [*held, *(found or ())]
-        return found is not None
 
     def _learn(self) -> None:
         """Learn over the view afresh from the judgements kept, each read through its action's turn."""
@@ -564,7 +509,8 @@ class World:
 
     def inquire(self, *, steps: int, probes: int, largest: int, seed: int = 0, keep: float = 0.0, odds: bool = False,
                 price: float = 1.0, limit: int | None = None, pairs: bool = False, coarsest: bool = False,
-                turns: Sequence[Sequence[int]] = (), sheds: bool = False, alike: bool = False) -> WorldRun:
+                turns: Sequence[Sequence[int]] = (), sheds: bool = False, alike: bool = False,
+                shortlist: int | None = None) -> WorldRun:
         """Run a coded ``Inquiry``, growing by pairs and the coarsest probe if asked and joining actions under
         ``turns``, shedding probes and taking likenesses told apart by pivots if asked, as ``Inquiry`` does, against the world in one native call.
 
@@ -573,7 +519,7 @@ class World:
         Runs at most ``steps`` steps, fewer if the world ends.
         """
         if (steps < 0 or not 0 <= seed < 1 << 63 or probes < 1 or largest < 1 or price < 0 or not 0 <= keep < 1
-                or (limit is not None and limit < 0)):
+                or (limit is not None and limit < 0) or (shortlist is not None and shortlist < 0)):
             raise ValueError("an inquiry runs a non-negative number of steps over probes with a valid view")
         still = tuple(range(probes))
         turned = np.array([still, *(tuple(turn) for turn in turns if tuple(turn) != still)], dtype=np.int64)
@@ -583,7 +529,7 @@ class World:
         verdicts, taken = np.zeros(steps, dtype=np.uint8), np.zeros(1, dtype=np.int64)
         length = _episodes().inquire(self._path, seed, probes, largest, float(keep), bool(odds), float(price),
                                      -1 if limit is None else limit, bool(pairs), bool(coarsest), bool(sheds), bool(alike),
-                                     turned.ravel(),
+                                     -1 if shortlist is None else shortlist, turned.ravel(),
                                      view, 0,
                                      actions,
                                      verdicts, taken)

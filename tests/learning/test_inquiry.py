@@ -275,7 +275,7 @@ def test_single_probe_cost_matches_the_reference(seed: int) -> None:
     codes = generator.integers(0, 4, size=(int(generator.integers(1, 30)), 6))
     good = generator.random(len(codes)) < 0.5
     inquiry = Inquiry(range(6), read, largest=2, price=float(generator.choice([0.0, 1.0])))
-    expected = min(float(inquiry._ranked(codes, good).min()), min(good.sum(), (~good).sum()) + inquiry.price)
+    expected = min(float(_reference_ranked(codes, good, inquiry.price).min()), min(good.sum(), (~good).sum()) + inquiry.price)
     assert inquiry._single(codes, good) == expected
 
 
@@ -345,7 +345,7 @@ def test_native_view_growth_matches_the_python_loop(seed: int) -> None:
         learner._good.append(learner.cases[-1][2])
     learner.view = drawn.sample(range(probes), drawn.randint(0, 1))
     held, expected = len(learner.view), _reference_growth(learner)
-    assert learner._grown_natively() == (len(expected) > held)
+    assert learner._grow() == (len(expected) > held)
     assert learner.view == expected
 
 
@@ -365,7 +365,7 @@ def test_native_growth_takes_pairs_and_the_coarsest_probe_as_the_python_loop(see
         learner._good.append(learner.cases[-1][2])
     learner.view = drawn.sample(range(probes), drawn.randint(0, 1))
     held, expected = len(learner.view), _reference_growth(learner)
-    assert learner._grown_natively() == (len(expected) > held)
+    assert learner._grow() == (len(expected) > held)
     assert learner.view == expected
 
 
@@ -495,6 +495,24 @@ def test_the_native_loop_joins_actions_under_turns_as_the_python_learner(world: 
     run = World(world).inquire(steps=150, probes=6, largest=largest, seed=seed, price=price, turns=turns, sheds=sheds,
                                alike=alike)
     inquiry = Inquiry(range(6), read, largest=largest, price=price, turns=turns, sheds=sheds, alike=alike, coded=True)
+    guesses, actions, verdicts = SplitMixGuesses(seed), [], []
+    for step in range(150):
+        offers = [(tuple(world_reading(step, offer, probe) for probe in range(6)), offer) for offer in range(3)]
+        chosen = inquiry.choose(offers, guesses)
+        inquiry.judge(offers[chosen][0], chosen, world_good(step, chosen))
+        actions.append(chosen)
+        verdicts.append(world_good(step, chosen))
+    assert (run.actions, run.verdicts, run.view) == (actions, verdicts, inquiry.view)
+
+
+@pytest.mark.parametrize(("shortlist", "turns", "alike"), [(1, [], False), (2, [], False), (2, [(5, 4, 3, 2, 1, 0)], True)])
+@pytest.mark.parametrize("seed", range(5))
+def test_the_native_loop_counts_a_shortlist_as_the_python_learner(world: Path, seed: int, shortlist: int,
+                                                                  turns: list[tuple[int, ...]], alike: bool) -> None:
+    """With a shortlist, the native loop grows its view and ranks pivots as an ``Inquiry`` with the same shortlist."""
+    run = World(world).inquire(steps=150, probes=6, largest=3, seed=seed, shortlist=shortlist, turns=turns, alike=alike,
+                               pairs=True)
+    inquiry = Inquiry(range(6), read, largest=3, shortlist=shortlist, turns=turns, alike=alike, pairs=True, coded=True)
     guesses, actions, verdicts = SplitMixGuesses(seed), [], []
     for step in range(150):
         offers = [(tuple(world_reading(step, offer, probe) for probe in range(6)), offer) for offer in range(3)]
@@ -652,7 +670,7 @@ def _reference_pivot(learner: Inquiry) -> dict[Hashable, int]:
             continue
         mine, verdicts = codes[actions == kind], good[actions == kind]
         candidates = (range(len(learner.probes)) if learner.shortlist is None
-                      else np.argsort(learner._ranked(mine, verdicts), kind="stable")[:learner.shortlist].tolist())
+                      else np.argsort(_reference_ranked(mine, verdicts, learner.price), kind="stable")[:learner.shortlist].tolist())
         best = learner.pivot.get(group)
         least = learner._single(learner._imaged(mine, same, best), verdicts)
         for pivot in candidates:
@@ -684,3 +702,87 @@ def test_native_pivots_are_those_of_the_python_search(seed: int) -> None:
     expected = _reference_pivot(learner)
     learner._pivot()
     assert learner.pivot == expected
+
+
+def _reference_ranked(codes: np.ndarray, good: np.ndarray, price: float) -> np.ndarray:
+    """The cost of explaining judgements by each probe alone, by NumPy counts."""
+    values, probes = int(codes.max()) + 1, codes.shape[1]
+    keys = codes + np.arange(probes) * values
+    counts = [np.bincount(keys[verdict].ravel(), minlength=probes * values).reshape(probes, values)
+              for verdict in (good, ~good)]
+    return np.minimum(*counts).sum(axis=1) + price * np.count_nonzero(counts[0] + counts[1], axis=1)
+
+
+def _reference_offers(learner: Inquiry, view: list[int]) -> tuple[float, np.ndarray]:
+    """The cost ``view`` leaves and each probe's offer, a shortlist counted exactly as the earlier Python growth did."""
+    codes, actions, good = learner._shared()
+    if learner.shortlist is None or learner.largest <= 2 or codes.shape[1] <= learner.shortlist + len(view):
+        return learner._costs(codes, actions, good, learner.largest, view)
+    _, rough = learner._costs(codes, actions, good, 2, view)
+    rough[view] = np.inf
+    listed = np.array([*view, *np.argsort(rough, kind="stable")[:learner.shortlist]])
+    least, exact = learner._costs(codes[:, listed], actions, good, learner.largest, range(len(view)))
+    offers = np.full(codes.shape[1], np.inf)
+    offers[listed] = exact
+    return least, offers
+
+
+def _reference_listed_growth(learner: Inquiry) -> list[int]:
+    """The view the earlier Python growth loop reached with a shortlist, pairs and the coarsest choice."""
+    view = list(learner.view)
+    codes = learner._shared()[0]
+    while True:
+        current, offers = _reference_offers(learner, view)
+        offers[view] = np.inf
+        best = int(offers.argmin())
+        if learner.coarsest and offers[best] < current:
+            best = min(np.flatnonzero(offers <= offers[best] + 1e-9).tolist(), key=lambda index: len(np.unique(codes[:, index])))
+        if learner.limit is not None and len(view) >= learner.limit:
+            break
+        if offers[best] < current:
+            view.append(best)
+            continue
+        found, least = None, current
+        for first in range(len(learner.probes)) if learner.pairs else ():
+            if first not in view:
+                widened = _reference_offers(learner, [*view, first])[1]
+                widened[[*view, first]] = np.inf
+                if widened.min() < least:
+                    least, found = float(widened.min()), (first, int(widened.argmin()))
+        if found is None:
+            break
+        view.extend(found)
+    return view
+
+
+@pytest.mark.parametrize("seed", range(30))
+def test_native_growth_with_a_shortlist_is_the_python_loop(seed: int) -> None:
+    """With a shortlist, only the probes cheapest by sets of two are counted exactly, as the Python loop did."""
+    drawn = Random(seed)
+    probes = drawn.randint(5, 9)
+    learner = Inquiry(range(probes), lambda situation, probe: situation[probe], largest=3,
+                      price=drawn.choice([0.0, 0.5, 1.0]), limit=drawn.choice([None, None, 3]),
+                      shortlist=drawn.randint(1, 3), pairs=drawn.random() < 0.5, coarsest=drawn.random() < 0.5)
+    target = drawn.sample(range(probes), 3)
+    for _ in range(drawn.randint(20, 70)):
+        situation = tuple(drawn.randrange(drawn.choice([2, 3])) for _ in range(probes))
+        verdict = (situation[target[0]] + situation[target[1]] + situation[target[2]]) % 2 == 0
+        learner.cases.append((situation, drawn.randrange(2), verdict))
+        learner._codes.append([learner._names.setdefault(reading, len(learner._names)) for reading in situation])
+        learner._good.append(verdict)
+    learner.view = drawn.sample(range(probes), drawn.randint(0, 1))
+    held, expected = len(learner.view), _reference_listed_growth(learner)
+    assert learner._grow() == (len(expected) > held)
+    assert learner.view == expected
+
+
+@pytest.mark.parametrize("seed", range(20))
+def test_native_pivot_candidates_are_the_cheapest_probes_alone(seed: int) -> None:
+    generator = np.random.default_rng(seed)
+    codes = generator.integers(0, 4, size=(int(generator.integers(1, 30)), 6))
+    good = generator.random(len(codes)) < 0.5
+    price, count = float(generator.choice([0.0, 0.5, 1.0])), int(generator.integers(1, 7))
+    listed = np.zeros(count, dtype=np.int64)
+    found = native.load("episodes").pivot_candidates(codes.astype(np.int64).ravel(), 6, good.astype(np.uint8), price, listed)
+    expected = np.argsort(_reference_ranked(codes, good, price), kind="stable")[:count]
+    assert listed[:found].tolist() == expected.tolist()

@@ -31,6 +31,8 @@ module InquiryLoop:
             # Whether turns that leave an action's judgements no harder to explain are taken
             # for likenesses, the images told apart by a pivot (§54.10).
             alike: bool
+            # How many probes outside the view growth counts exactly, or negative for all.
+            shortlist: i64
             # Turns of the probes, `probes` places each, the first the identity (§54.8).
             turns: view[i64]
 
@@ -139,15 +141,17 @@ module InquiryLoop:
     # (TurnAlignment::pivot), keeping the one held while no other is cheaper; -1 for the rest.
     def pivots_of(settings: Inquirer&, view: view[i64], state: Inquiring&) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
         sharing: Shared = shared(settings, state, view, false)
-        candidates: darray[i64] = [probe.i64() for probe in 0..<settings.probes]
-        [(pivot_of(settings, view, state, sharing, group, candidates[:]) if likened(settings, state, group) else -1) for group in 0..<state.pivots.count]
+        [(pivot_of(settings, view, state, sharing, group) if likened(settings, state, group) else -1) for group in 0..<state.pivots.count]
 
-    def pivot_of(settings: Inquirer&, view: view[i64], state: Inquiring&, sharing: Shared&, group: usize, candidates: view[i64]) -> i64 can[Memory.Allocate, Abort.Panic]:
+    # The group's pivot among every probe, or among the shortlist cheapest by one probe alone.
+    def pivot_of(settings: Inquirer&, view: view[i64], state: Inquiring&, sharing: Shared&, group: usize) -> i64 can[Memory.Allocate, Abort.Panic]:
         codes, verdicts =
             rows: darray[usize] = [row for row in 0..<state.good.count if sharing.kinds[row] == sharing.action_kinds[group]]
             ([sharing.codes[row * settings.probes + probe] for row in rows for probe in 0..<settings.probes], [state.good[row] for row in rows])
         images: darray[i64] = images_of(settings, state, group)
-        TurnAlignment::pivot(TurnAlignment::Imaging{codes: codes[:], probes: settings.probes, good: verdicts[:], images: images[:], view_probes: view, values: sharing.values}, candidates, state.pivots[group], settings.price)
+        imaging: TurnAlignment::Imaging = TurnAlignment::Imaging{codes: codes[:], probes: settings.probes, good: verdicts[:], images: images[:], view_probes: view, values: sharing.values}
+        candidates: darray[i64] = ([probe.i64() for probe in 0..<settings.probes] if settings.shortlist < 0 else TurnAlignment::ranked(imaging, settings.price, settings.shortlist.usize()))
+        TurnAlignment::pivot(imaging, candidates[:], state.pivots[group], settings.price)
 
     def with_pivots(given: Inquiring, pivots: darray[i64]) -> Inquiring can[Memory.Allocate, Abort.Panic]:
         state: mutable Inquiring = given
@@ -188,7 +192,7 @@ module InquiryLoop:
                 sharing: Shared = shared(settings, state, view[0..<held], true)
                 (ProbeCosts::shed(judgements(settings, sharing, state), view, held, settings.largest.usize(), settings.price) if settings.sheds and state.realigned else held)
             sharing: Shared = shared(settings, state, view[0..<kept], true)
-            ViewGrowth::grown_by(judgements(settings, sharing, state), view, kept, ViewGrowth::Growth{largest: settings.largest, price: settings.price, limit: settings.limit, pairs: settings.pairs, coarsest: settings.coarsest}, state.offers[:])
+            ViewGrowth::grown_by(judgements(settings, sharing, state), view, kept, ViewGrowth::Growth{largest: settings.largest, price: settings.price, limit: settings.limit, pairs: settings.pairs, coarsest: settings.coarsest, shortlist: settings.shortlist}, state.offers[:])
         (grown, try relearned(settings, state, view[0..<grown]) if grown != held or state.realigned or state.told else state)
 
     def relevance(settings: Inquirer&, width: usize) -> RelevanceState::Settings:

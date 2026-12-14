@@ -11,18 +11,40 @@ module ViewGrowth:
         # probes or negative for none. With `pairs`, where no probe alone lowers the cost, the
         # two probes that together lower it most are taken up (§54.5); with `coarsest`, among
         # probes within 1e-9 of the cheapest offer the one reading the fewest distinct values.
+        # With a `shortlist` (negative for none), where sets hold more than two probes and more
+        # probes lie outside the view than it lists, only the `shortlist` probes cheapest by
+        # sets of at most two are counted exactly, the earliest among equals; the rest offer
+        # nothing.
         struct Growth:
             largest: i64
             price: f64
             limit: i64
             pairs: bool
             coarsest: bool
+            shortlist: i64
+
+        # The cost the view `held` leaves, each probe's offer written to `offers`, counted as
+        # `growth` asks: every probe exactly, or the shortlisted ones only.
+        def offered(judged: ProbeCosts::Judgements&, held: view[i64], growth: Growth&, offers: mutable view[f64]) -> f64 can[Memory.Allocate, Abort.Panic]:
+            return ProbeCosts::costs(judged, held, growth.largest, growth.price, offers) if growth.shortlist < 0 or growth.largest <= 2 or judged.probes.i64() <= growth.shortlist + held.len.i64()
+            _ = ProbeCosts::costs(judged, held, 2, growth.price, offers)
+            listed: darray[i64] = [...[probe for probe in held], ...shortlisted(held, offers, growth.shortlist.usize())]
+            exact: mutable darray[f64] = [0.0 for _ in listed]
+            least: f64 =
+                codes: darray[i64] = [judged.codes[row * judged.probes + probe.usize()] for row in 0..<judged.actions.len for probe in listed]
+                places: darray[i64] = [place.i64() for place in 0..<held.len]
+                ProbeCosts::costs(ProbeCosts::Judgements{codes: codes[:], actions: judged.actions, good: judged.good, probes: listed.count, values: judged.values, kinds: judged.kinds}, places[:], growth.largest, growth.price, exact[:])
+            for probe in 0..<offers.len |offers|:
+                offers[probe] <- -log(0.0)
+            for place, probe in listed.enumerate() |offers|:
+                offers[probe.usize()] <- exact[place]
+            least
 
         # `grown` with pairs and the coarsest choice as `growth` asks; returns the new length.
         def grown_by(judged: ProbeCosts::Judgements&, view: mutable view[i64], length: usize, growth: Growth&, offers: mutable view[f64]) -> usize can[Memory.Allocate, Abort.Panic]:
             while true |view, held: mutable usize = length| -> held:
                 best: usize =
-                    current: f64 = ProbeCosts::costs(judged, view[0..<held], growth.largest, growth.price, offers)
+                    current: f64 = offered(judged, view[0..<held], growth, offers)
                     chosen: usize = cheapest(view[0..<held], offers)
                     if chosen < offers.len and offers[chosen] < current:
                         (coarsest_of(judged, view[0..<held], offers, offers[chosen]) if growth.coarsest else chosen)
@@ -76,7 +98,7 @@ module ViewGrowth:
             for first in 0..<offers.len |view, offers, least: mutable f64 = current, found: mutable usize = offers.len, partner: mutable usize = offers.len| -> (found, partner):
                 continue if any taken in view[0..<held] where taken == first.i64()
                 view[held] <- first.i64()
-                _ = ProbeCosts::costs(judged, view[0..<held + 1], growth.largest, growth.price, offers)
+                _ = offered(judged, view[0..<held + 1], growth, offers)
                 chosen: usize = cheapest(view[0..<held + 1], offers)
                 continue if chosen >= offers.len or not (offers[chosen] < least)
                 least <- offers[chosen]
@@ -86,3 +108,11 @@ module ViewGrowth:
         view[held] <- first.i64()
         view[held + 1] <- second.i64()
         1
+
+    # The `count` probes outside `held` with the least `rough` offers, the earliest among equals,
+    # in that order.
+    def shortlisted(held: view[i64], rough: view[f64], count: usize) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
+        for _ in 0..<count |listed: mutable darray[i64] = []| -> listed:
+            next: usize = (probe if not (any taken in held where taken == probe.i64()) and not (any taken in listed where taken == probe.i64()) and (best >= rough.len or rough[probe] < rough[best]) else best for probe in 0..<rough.len with best: usize = rough.len)
+            break if next >= rough.len
+            listed.push(next.i64())

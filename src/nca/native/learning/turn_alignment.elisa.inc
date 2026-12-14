@@ -84,6 +84,14 @@ module TurnAlignment:
             order, width = ordered(imaging, pivot)
             read_first(imaging, order[:], width)
 
+        # The `count` probes, at most all, cheapest to explain `imaging`'s judgements by alone:
+        # each probe's classes' minorities and `price` for each class judged, the earliest
+        # among equals, in that order. The pivot search's shortlist.
+        def ranked(imaging: Imaging&, price: f64, count: usize) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
+            costs: darray[f64] = [alone_cost(imaging, probe, price) for probe in 0..<imaging.probes]
+            for _ in 0..<(count if count < imaging.probes else imaging.probes) |listed: mutable darray[i64] = []| -> listed:
+                listed.push((probe if not (any taken in listed where taken == probe.i64()) and (best >= costs.count or costs[probe] < costs[best]) else best for probe in 0..<costs.count with best: usize = costs.count).i64())
+
     # The rows read: those of `group` through their own turns, and those of `action` through `turn`.
     struct Joining:
         group: i64
@@ -159,3 +167,11 @@ module TurnAlignment:
         images: usize = imaging.images.len / imaging.probes
         told: usize = images if pivot >= 0 else 0
         ([imaging.images[image * imaging.probes + (imaging.images[column * imaging.probes + pivot.usize()] if column < told else imaging.view_probes[column - told]).usize()] for image in 0..<images for column in 0..<(told + imaging.view_probes.len)], told + imaging.view_probes.len)
+
+    # The cost of explaining the judgements by `probe` alone: each value's minority verdict and
+    # `price` for each value read.
+    def alone_cost(imaging: Imaging&, probe: usize, price: f64) -> f64 can[Memory.Allocate, Abort.Panic]:
+        counts: darray[i64] =
+            for row in 0..<imaging.good.len |counts: mutable darray[i64] = [0 for _ in 0..<2 * imaging.values]| -> counts:
+                counts[2 * imaging.codes[row * imaging.probes + probe].usize() + imaging.good[row].usize()] <- counts[2 * imaging.codes[row * imaging.probes + probe].usize() + imaging.good[row].usize()] + 1
+        (total + (counts[2 * value] if counts[2 * value] < counts[2 * value + 1] else counts[2 * value + 1]).f64() + (price if counts[2 * value] + counts[2 * value + 1] > 0 else 0.0) for value in 0..<imaging.values with total: f64 = 0.0)
