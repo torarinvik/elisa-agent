@@ -150,6 +150,7 @@ class Session:
         self._run = module.run
         self._run_witness = getattr(module, "run_witness", None)
         self._run_prepared_witness = getattr(module, "run_prepared_witness", None)
+        self._run_prepared_witness_batches = getattr(module, "run_prepared_witness_batches", None)
         self._empty_state = array("q")
         self._empty_carry = bytearray()
         self._plan = module.plan
@@ -347,6 +348,7 @@ class PreparedChain:
         program.extend(given)
         program.extend(witness)
         self._call = session._run_prepared_witness
+        self._run_batches = session._run_prepared_witness_batches
         self._before = (program, episode["confidence"], session._paths, session._columns,
                         session._confirmed, session._paid)
         self._after = (workspace._storage, workspace._lengths, workspace._choices, session._counters)
@@ -357,6 +359,24 @@ class PreparedChain:
         self._call(*self._before, observations.data, observations.ends, feedback, *after)
         spent, attempts, accepted = counters
         return Result(spent, attempts, accepted, choices, lengths, self._capacity, storage)
+
+    def run_batches(self, observations: Packed, batch_ends: array[int], feedback: Sequence[float],
+                    workspace: Workspace) -> array[int]:
+        """Run consecutive independent batches in one native call, as repeated ``run`` calls would.
+
+        ``batch_ends`` are cumulative observation counts. Each batch has its own budget, and
+        evidence from one batch is seen by the next. Returns each batch's spent, attempts and
+        accepted counts; the outputs of every batch are left in ``workspace``, which must fit
+        all the observations.
+        """
+        steps = len(observations.ends)
+        workspace._check(steps, self._capacity)
+        counters = array("q", [0]) * (3 * len(batch_ends))
+        self._run_batches(*self._before, observations.data,
+                          observations.ends, batch_ends, feedback,
+                          memoryview(workspace._storage)[:steps * self._capacity], workspace._lengths,
+                          workspace._choices, counters)
+        return counters
 
 
 @dataclass(frozen=True, slots=True)

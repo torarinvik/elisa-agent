@@ -1880,6 +1880,14 @@ more: `witness_execution` 2.2–2.3%, `prepared_witness_execution` 1.4% through
 terms as one packed program and no record, sequence or stream state. Neither meets the
 allowance.
 
+`PreparedChain.run_batches` (`run_prepared_witness_batches`) runs consecutive independent
+batches in one call, each with its own budget and counters, as successive `run` calls
+would. With 256-observation batches (`execution.streams:batched_witness_execution`, 16 a
+crossing) it reads 1.3–1.5%, 0.68–0.81% at 32 a crossing and 0.37–0.48% at 64. What is
+outside stays near 1 µs a crossing whatever it carries, 0.26 µs of it the gate's two
+thread-clock reads (128 ns each on macOS), so a crossing meets the allowance once it hands
+Elisa about 0.1 ms of work.
+
 Each generated wrapper refuses a call in which memory one argument writes
 is also another argument's, whether they are the same object or two views
 of one buffer, and whether they are arguments or fields of record arguments.

@@ -283,7 +283,7 @@ def main() -> int:
     parser.add_argument("--kernel", choices=("episodes", "planning", "causal", "forecasting", "branching", "horizon", "adaptive", "residency", "page_journal"), default="episodes")
     causal_entries = ("infer_into", "learn_structures", "observe_structures", "structure_telling",
                       "enumerate_structures", "compile_structures")
-    episode_entries = ("run", "run_witness", "run_prepared_witness", "run_graph", "run_prepared_graph", "run_slotted_graph", "run_slotted_programs",
+    episode_entries = ("run", "run_witness", "run_prepared_witness", "run_prepared_witness_batches", "run_graph", "run_prepared_graph", "run_slotted_graph", "run_slotted_programs",
                        "run_sequence_map", "run_computed_map", "run_nested_map", "run_inner_computed_map",
                        "run_graph_maps", "run_routed", "fit_trust", "least_squares", "fit_affine", "apply_affine", "fit_split", "fit_regions", "version_fit", "version_predict", "version_question", "behaviour_classes", "version_narrow")
     branching_entries = ("plan", "stochastic_decide", "stochastic_plan")

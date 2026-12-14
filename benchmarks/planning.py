@@ -645,10 +645,12 @@ def indexed_source_batch() -> Callable[[], int]:
     return run
 
 
-def witness_execution(scale: int = 1, prepared: bool = False) -> tuple[Callable[[], int], Callable[[], None]]:
+def witness_execution(scale: int = 1, prepared: bool = False,
+                      batches: int = 1) -> tuple[Callable[[], int], Callable[[], None]]:
     """Run a planner-selected chain over 256 observations a scale with the native test expert.
 
     A prepared run snapshots the witness and its terms once instead of reading them each call.
+    With several batches, one crossing runs that many independent batches of the prepared chain.
     """
     import os
     from pathlib import Path
@@ -673,12 +675,19 @@ def witness_execution(scale: int = 1, prepared: bool = False) -> tuple[Callable[
     feedback = array("d", [-1.]) * steps
     workspace = Workspace(steps, 1)
     expected = bytes([1, 0]) * (steps // 2)
+    stream = Packed(bytes([1]) * (steps * batches), array("q", range(1, steps * batches + 1)))
+    stream_feedback = array("d", [-1.]) * (steps * batches)
+    stream_ends = array("q", range(steps, steps * batches + 1, steps))
+    stream_workspace = Workspace(steps * batches, 1)
 
     latest: list[Any] = [None]
     chain = session.prepare(0, steps=steps, input_type="source", output_type="target", capacity=1,
                             budget=2 * steps, confidence=1., workspace=workspace)
 
     def run() -> int:
+        if batches > 1:
+            latest[0] = chain.run_batches(stream, stream_ends, stream_feedback, stream_workspace)
+            return steps * batches
         if prepared:
             latest[0] = chain.run(observations, feedback)
         else:
@@ -689,6 +698,11 @@ def witness_execution(scale: int = 1, prepared: bool = False) -> tuple[Callable[
 
     def check() -> None:
         result = latest[0]
+        if batches > 1:
+            if (list(result) != [2 * steps, 2 * steps, steps] * batches
+                    or stream_workspace._storage != expected * batches):
+                raise RuntimeError("unexpected result from the batched native test chain")
+            return
         if (result.spent != 2 * steps or result.attempts != 2 * steps
                 or result.accepted != steps or result.storage != expected):
             raise RuntimeError("unexpected result from the planned native test chain")

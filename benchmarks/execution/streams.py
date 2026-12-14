@@ -30,6 +30,11 @@ def prepared_witness_execution() -> Checked:
     return planning.witness_execution(SCALE, prepared=True)
 
 
+def batched_witness_execution() -> Checked:
+    """Sixteen batches of the 256-observation chain in one crossing (``run_prepared_witness_batches``)."""
+    return planning.witness_execution(1, prepared=True, batches=SCALE)
+
+
 def graph_execution() -> Checked:
     """A fork and join over 4,096 observations, planned each call (``run_graph``)."""
     return planning.graph_execution(SCALE)

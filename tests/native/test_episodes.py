@@ -12,7 +12,7 @@ import pytest
 
 from nca import native
 from nca.abi import Contract, Manifest as RuleManifest
-from nca.episodes import Expert, GraphSession, Packed, PlannedSession, PortExpert, PreparedComputedMap, PreparedGraph, PreparedSequenceMap, Result, Session, Workspace
+from nca.episodes import Expert, GraphSession, Packed, PlannedSession, PortExpert, PreparedChain, PreparedComputedMap, PreparedGraph, PreparedSequenceMap, Result, Session, Workspace
 
 HERE = Path(__file__).parent
 
@@ -348,6 +348,36 @@ def test_prepared_chains_match_planned_runs_and_outlive_replanning(library: Path
     with pytest.raises(ValueError, match="does not fit"):
         session.prepare(0, steps=3, input_type="a", output_type="c", capacity=1, budget=4, confidence=1.,
                         workspace=Workspace(2, 1))
+
+
+@pytest.mark.skipif(os.getenv("NCA_NATIVE") == "0", reason="native execution disabled")
+def test_prepared_batches_in_one_call_match_successive_runs(library: Path) -> None:
+    def prepared() -> tuple[PlannedSession, PreparedChain]:
+        session = PlannedSession([(Declaration("direct", "a", "c"), Expert(library, "a", "c", 1))], ["a", "c"])
+        handle = session.planner.type_handle
+        session.planner.run(array("q", [handle("a")]), array("q", [1, handle("c"), 2]))
+        return session, session.prepare(0, steps=2, input_type="a", output_type="c", capacity=1, budget=2,
+                                        confidence=1.)
+
+    feedback = [(1., -1.), (-1., 0.), (0., 1.)]
+    payloads = [b"xy", b"zw", b"uv"]
+    one, chain = prepared()
+    expected = []
+    for payload, rewards in zip(payloads, feedback, strict=True):
+        result = chain.run(Packed(payload, array("q", [1, 2])), rewards)
+        expected.append((result[:3], bytes(result.storage), list(result.lengths), list(result.choices)))
+    other, batched = prepared()
+    workspace = Workspace(6, 1)
+    counters = batched.run_batches(Packed(b"".join(payloads), array("q", range(1, 7))), array("q", [2, 4, 6]),
+                                   [reward for rewards in feedback for reward in rewards], workspace)
+    for batch, (totals, storage, lengths, choices) in enumerate(expected):
+        assert tuple(counters[3 * batch:3 * batch + 3]) == totals
+        assert bytes(workspace._storage[2 * batch:2 * batch + 2]) == storage
+        assert list(workspace._lengths[2 * batch:2 * batch + 2]) == lengths
+        assert list(workspace._choices[2 * batch:2 * batch + 2]) == choices
+    assert other.evidence(0) == one.evidence(0)
+    with pytest.raises(ValueError, match="does not fit"):
+        batched.run_batches(Packed(b"xy", array("q", [1, 2])), array("q", [2]), [-1., -1.], workspace)
 
 
 @pytest.mark.skipif(os.getenv("NCA_NATIVE") == "0", reason="native execution disabled")
