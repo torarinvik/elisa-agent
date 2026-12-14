@@ -26,6 +26,8 @@ module InquiryLoop:
             limit: i64
             pairs: bool
             coarsest: bool
+            # Turns of the probes, `probes` places each, the first the identity (§54.8).
+            turns: view[i64]
 
         # What each step chose: the offer's action number and the verdict on it.
         struct ChosenSteps:
@@ -61,6 +63,9 @@ module InquiryLoop:
         offers: mutable darray[f64]
         scratch: mutable darray[i64]
         random: mutable u64
+        # Each numbered action's group (the action it joined, or itself) and turn.
+        frames: mutable darray[i64]
+        realigned: mutable bool
 
     # The arrays of RelevanceState's records and class table.
     struct RelevanceCounts:
@@ -76,7 +81,7 @@ module InquiryLoop:
     const FirstSlots: usize = 64
 
     def fresh(settings: Inquirer&, width: usize, seed: u64) -> Inquiring can[Memory.Allocate, Abort.Panic]:
-        Inquiring{codes: [], actions: [], good: [], numbers: [], counted: empty_counts(settings, width), offers: [0.0 for _ in 0..<settings.probes], scratch: [0], random: seed}
+        Inquiring{codes: [], actions: [], good: [], numbers: [], counted: empty_counts(settings, width), offers: [0.0 for _ in 0..<settings.probes], scratch: [0], random: seed, frames: [], realigned: false}
 
     # One step: the offer chosen, the world's verdict on it written into `steps`, and the
     # learner with the judgement kept.
@@ -87,13 +92,37 @@ module InquiryLoop:
         raise EpisodeError.InvalidResponse if verdict != 0 and verdict != 1
         steps.actions[step] <- offers.actions[chosen]
         steps.verdicts[step] <- verdict.u8()
-        try recorded(settings, state, view, offers.codes[chosen * settings.probes..<(chosen + 1) * settings.probes], offers.actions[chosen], verdict == 1)
+        aligned(settings, try recorded(settings, state, view, offers.codes[chosen * settings.probes..<(chosen + 1) * settings.probes], offers.actions[chosen], verdict == 1))
+
+    # The learner with each action's frame chosen afresh where the probes have turns.
+    def aligned(settings: Inquirer&, given: Inquiring) -> Inquiring can[Memory.Allocate, Abort.Panic]:
+        return given if settings.turns.len == settings.probes
+        fresh: darray[i64] = frames_of(settings, given)
+        with_frames(given, fresh)
+
+    # Each numbered action's frame as TurnAlignment chooses it from the judgements.
+    def frames_of(settings: Inquirer&, state: Inquiring&) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
+        frames: mutable darray[i64] = [0 for _ in state.frames]
+        _ =
+            judged: TurnAlignment::AlignedJudgements =
+                values: i64 = (code if code > high else high for code in state.codes with high: i64 = 0) + 1
+                TurnAlignment::AlignedJudgements{raw: state.codes[:], probes: settings.probes, actions: state.actions[:], good: state.good[:], turns: settings.turns, values: values.usize()}
+            TurnAlignment::aligned(judged, false, settings.price, state.frames[:], frames[:])
+        frames
+
+    def with_frames(given: Inquiring, frames: darray[i64]) -> Inquiring can[Memory.Allocate, Abort.Panic]:
+        state: mutable Inquiring = given
+        state.realigned <- any place in 0..<frames.count where frames[place] != state.frames[place]
+        state.frames <- frames
+        state
 
     # The view grown by the probes the judgements call for, and the learner, its counts made
     # afresh where the view grew.
     def grow(settings: Inquirer&, state: mutable Inquiring, view: mutable view[i64], held: usize) -> (held: usize, state: Inquiring) error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
-        grown: usize = ViewGrowth::grown_by(judgements(settings, state), view, held, ViewGrowth::Growth{largest: settings.largest, price: settings.price, limit: settings.limit, pairs: settings.pairs, coarsest: settings.coarsest}, state.offers[:])
-        (grown, try relearned(settings, state, view[0..<grown]) if grown != held else state)
+        grown: usize =
+            sharing: Shared = shared(settings, state)
+            ViewGrowth::grown_by(judgements(settings, sharing, state), view, held, ViewGrowth::Growth{largest: settings.largest, price: settings.price, limit: settings.limit, pairs: settings.pairs, coarsest: settings.coarsest}, state.offers[:])
+        (grown, try relearned(settings, state, view[0..<grown]) if grown != held or state.realigned else state)
 
     def relevance(settings: Inquirer&, width: usize) -> RelevanceState::Settings:
         RelevanceState::Settings{width: width, largest: settings.largest.usize(), keep: settings.keep, negligible: 1e-9, odds: settings.odds}
@@ -150,8 +179,10 @@ module InquiryLoop:
         tallies: mutable darray[f64] = [0.0 for _ in 0..<2 * offers.count]
         return tallies if state.good.count == 0
         _ =
-            queries: darray[i64] = [offers.codes[offer * settings.probes + probe.usize()] for offer in 0..<offers.count for probe in view]
-            asked: darray[i64] = [number_of(state.numbers, offers.actions[offer]) for offer in 0..<offers.count]
+            asked: darray[i64] =
+                sharing: Shared = shared(settings, state)
+                [kind_of(sharing, state, offers.actions[offer]) for offer in 0..<offers.count]
+            queries: darray[i64] = [offers.codes[offer * settings.probes + settings.turns[turn_of(state, offers.actions[offer]) * settings.probes + probe.usize()].usize()] for offer in 0..<offers.count for probe in view]
             RelevanceState::votes(relevance(settings, view.len), records_of(state.counted), classes_of(state.counted), queries[:], asked[:], tallies[:])
         tallies
 
@@ -162,25 +193,38 @@ module InquiryLoop:
 
     # The learner with one more judgement kept and counted over the view.
     def recorded(settings: Inquirer&, state: mutable Inquiring, view: view[i64], row: view[i64], action: i64, good: bool) -> Inquiring error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
-        try kept(settings, state, view, row, action, number_of(state.numbers, action), 1.u8() if good else 0.u8())
+        judging: Judging =
+            sharing: Shared = shared(settings, state)
+            kind: i64 = kind_of(sharing, state, action)
+            Judging{kind: kind, turn: turn_of(state, action), kinds: (sharing.count.i64() + 1 if kind == sharing.count.i64() else sharing.count.i64()), verdict: 1.u8() if good else 0.u8()}
+        try kept(settings, state, view, row, action, number_of(state.numbers, action), judging)
 
-    def kept(settings: Inquirer&, state: mutable Inquiring, view: view[i64], row: view[i64], action: i64, number: i64, verdict: u8) -> Inquiring error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
+    # How one judgement is counted: under its group's kind, read through its action's turn,
+    # with `kinds` kinds in all.
+    struct Judging:
+        kind: i64
+        turn: usize
+        kinds: i64
+        verdict: u8
+
+    def kept(settings: Inquirer&, state: mutable Inquiring, view: view[i64], row: view[i64], action: i64, number: i64, judging: Judging&) -> Inquiring error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
         state.numbers <-
             numbers: darray[i64] = [(number if place == action.usize() else state.numbers[place]) if place < state.numbers.count else (number if place == action.usize() else -1) for place in 0..<(state.numbers.count if state.numbers.count > action.usize() else action.usize() + 1)]
             numbers
         for code in row |state|:
             state.codes.push(code)
         state.actions.push(number)
-        state.good.push(verdict)
+        state.good.push(judging.verdict)
+        if number.usize() * 2 == state.frames.count:
+            state.frames.push(number)
+            state.frames.push(0)
         state.counted <-
-            seen: darray[i64] = [row[probe.usize()] for probe in view]
-            judged: darray[i64] = [number]
-            verdicts: darray[u8] = [verdict]
-            try counted_into(settings, state.counted, view.len, seen, judged, verdicts, highest_number(state.numbers) + 1)
+            seen: darray[i64] = [row[settings.turns[judging.turn * settings.probes + probe.usize()].usize()] for probe in view]
+            judged: darray[i64] = [judging.kind]
+            verdicts: darray[u8] = [judging.verdict]
+            try counted_into(settings, state.counted, view.len, seen, judged, verdicts, judging.kinds)
+        state.realigned <- false
         state
-
-    def highest_number(numbers: darray[i64]&) -> i64 can[Abort.Panic]:
-        (number if number > highest else highest for number in numbers with highest: i64 = -1)
 
     # The counts with judgements added, the class table and records grown as they need.
     def counted_into(settings: Inquirer&, counted: mutable RelevanceCounts, width: usize, codes: darray[i64]&, actions: darray[i64]&, good: darray[u8]&, kinds: i64) -> RelevanceCounts error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
@@ -211,14 +255,44 @@ module InquiryLoop:
     # The learner with its counts made afresh over a grown view.
     def relearned(settings: Inquirer&, state: mutable Inquiring, view: view[i64]) -> Inquiring error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
         state.counted <-
-            codes: darray[i64] = [state.codes[judgement * settings.probes + probe.usize()] for judgement in 0..<state.good.count for probe in view]
-            try counted_into(settings, empty_counts(settings, view.len), view.len, codes, state.actions, state.good, highest_number(state.numbers) + 1)
+            sharing: Shared = shared(settings, state)
+            codes: darray[i64] = [sharing.codes[judgement * settings.probes + probe.usize()] for judgement in 0..<state.good.count for probe in view]
+            try counted_into(settings, empty_counts(settings, view.len), view.len, codes, sharing.kinds, state.good, sharing.count.i64())
         state
 
-    # The judgements as view growth reads them.
-    def judgements(settings: Inquirer&, state: Inquiring&) -> ProbeCosts::Judgements:
+    # The judgements as their actions share them: each read through its action's turn and
+    # numbered by its group, groups numbered by first judgement; each numbered action's kind.
+    struct Shared:
+        codes: darray[i64]
+        kinds: darray[i64]
+        action_kinds: darray[i64]
+        count: usize
+        values: usize
+
+    def shared(settings: Inquirer&, state: Inquiring&) -> Shared can[Memory.Allocate, Abort.Panic]:
+        group_kinds, count =
+            for row in 0..<state.good.count |group_kinds: mutable darray[i64] = [-1 for _ in 0..<state.frames.count / 2], count: mutable usize = 0| -> (group_kinds, count):
+                continue if group_kinds[state.frames[2 * state.actions[row].usize()].usize()] >= 0
+                group_kinds[state.frames[2 * state.actions[row].usize()].usize()] <- count.i64()
+                count <- count + 1
+        codes: darray[i64] = [state.codes[row * settings.probes + settings.turns[state.frames[2 * state.actions[row].usize() + 1].usize() * settings.probes + probe].usize()] for row in 0..<state.good.count for probe in 0..<settings.probes]
+        kinds: darray[i64] = [group_kinds[state.frames[2 * action.usize()].usize()] for action in state.actions]
         values: i64 = (code if code > high else high for code in state.codes with high: i64 = 0) + 1
-        ProbeCosts::Judgements{codes: state.codes[:], actions: state.actions[:], good: state.good[:], probes: settings.probes, values: values.usize(), kinds: (highest_number(state.numbers) + 1).usize()}
+        Shared{codes: codes, kinds: kinds, action_kinds: [group_kinds[state.frames[2 * action].usize()] for action in 0..<state.frames.count / 2], count: count, values: values.usize()}
+
+    # The kind a world's action is counted under: its group's, or a new one past the rest.
+    def kind_of(sharing: Shared&, state: Inquiring&, action: i64) -> i64 can[Abort.Panic]:
+        number: i64 = number_of(state.numbers, action)
+        sharing.action_kinds[number.usize()] if number.usize() < sharing.action_kinds.count else sharing.count.i64()
+
+    # The turn a world's action is read through: its frame's, or the identity if unjudged.
+    def turn_of(state: Inquiring&, action: i64) -> usize can[Abort.Panic]:
+        number: i64 = number_of(state.numbers, action)
+        state.frames[2 * number.usize() + 1].usize() if 2 * number.usize() < state.frames.count else 0
+
+    # The judgements as view growth reads them.
+    def judgements(settings: Inquirer&, sharing: Shared&, state: Inquiring&) -> ProbeCosts::Judgements:
+        ProbeCosts::Judgements{codes: sharing.codes[:], actions: sharing.kinds[:], good: state.good[:], probes: settings.probes, values: sharing.values, kinds: sharing.count}
 
     def records_of(counted: mutable RelevanceCounts&) -> RelevanceState::Records:
         RelevanceState::Records{alive: counted.alive[:], predicted: counted.predicted[:], contradicted: counted.contradicted[:], right: counted.right[:], weight: counted.weight[:]}

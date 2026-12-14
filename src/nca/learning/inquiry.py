@@ -563,9 +563,10 @@ class World:
         self._path = native.library_path(self.library)
 
     def inquire(self, *, steps: int, probes: int, largest: int, seed: int = 0, keep: float = 0.0, odds: bool = False,
-                price: float = 1.0, limit: int | None = None, pairs: bool = False,
-                coarsest: bool = False) -> WorldRun:
-        """Run a coded ``Inquiry``, growing by pairs and the coarsest probe if asked, against the world in one native call.
+                price: float = 1.0, limit: int | None = None, pairs: bool = False, coarsest: bool = False,
+                turns: Sequence[Sequence[int]] = ()) -> WorldRun:
+        """Run a coded ``Inquiry``, growing by pairs and the coarsest probe if asked and joining actions under
+        ``turns`` as ``Inquiry`` does, against the world in one native call.
 
         Each step the world offers actions with one code per probe; the learner chooses as ``Inquiry.choose``
         does, guessing by SplitMix64 from ``seed``, and the world's verdict is judged as ``Inquiry.judge`` does.
@@ -574,10 +575,15 @@ class World:
         if (steps < 0 or not 0 <= seed < 1 << 63 or probes < 1 or largest < 1 or price < 0 or not 0 <= keep < 1
                 or (limit is not None and limit < 0)):
             raise ValueError("an inquiry runs a non-negative number of steps over probes with a valid view")
+        still = tuple(range(probes))
+        turned = np.array([still, *(tuple(turn) for turn in turns if tuple(turn) != still)], dtype=np.int64)
+        if turned.shape != (len(turned), probes) or sorted(map(sorted, turned.tolist())) != [list(still)] * len(turned):
+            raise ValueError("each turn places every probe once")
         view, actions = np.zeros(probes, dtype=np.int64), np.zeros(steps, dtype=np.int64)
         verdicts, taken = np.zeros(steps, dtype=np.uint8), np.zeros(1, dtype=np.int64)
         length = _episodes().inquire(self._path, seed, probes, largest, float(keep), bool(odds), float(price),
-                                     -1 if limit is None else limit, bool(pairs), bool(coarsest), view, 0, actions,
+                                     -1 if limit is None else limit, bool(pairs), bool(coarsest), turned.ravel(), view, 0,
+                                     actions,
                                      verdicts, taken)
         ran = int(taken[0])
         return WorldRun(actions[:ran].tolist(), verdicts[:ran].astype(bool).tolist(), view[:length].tolist())

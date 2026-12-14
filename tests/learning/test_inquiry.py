@@ -483,6 +483,26 @@ def test_the_native_loop_learns_as_the_python_learner(world: Path, seed: int, la
     assert (run.actions, run.verdicts, run.view) == (actions, verdicts, inquiry.view)
 
 
+@pytest.mark.parametrize("turns", [[(1, 0, 2, 3, 4, 5)], [(5, 4, 3, 2, 1, 0), (2, 3, 0, 1, 4, 5)]])
+@pytest.mark.parametrize(("largest", "price"), [(1, 1.0), (2, 0.5)])
+@pytest.mark.parametrize("seed", range(5))
+def test_the_native_loop_joins_actions_under_turns_as_the_python_learner(world: Path, seed: int, largest: int,
+                                                                          price: float,
+                                                                          turns: list[tuple[int, ...]]) -> None:
+    """With turns, the learner run in Elisa joins actions, reads each through its frame and learns step by step
+    as an ``Inquiry`` with the same turns."""
+    run = World(world).inquire(steps=150, probes=6, largest=largest, seed=seed, price=price, turns=turns)
+    inquiry = Inquiry(range(6), read, largest=largest, price=price, turns=turns, coded=True)
+    guesses, actions, verdicts = SplitMixGuesses(seed), [], []
+    for step in range(150):
+        offers = [(tuple(world_reading(step, offer, probe) for probe in range(6)), offer) for offer in range(3)]
+        chosen = inquiry.choose(offers, guesses)
+        inquiry.judge(offers[chosen][0], chosen, world_good(step, chosen))
+        actions.append(chosen)
+        verdicts.append(world_good(step, chosen))
+    assert (run.actions, run.verdicts, run.view) == (actions, verdicts, inquiry.view)
+
+
 def test_the_native_loop_stops_where_the_world_ends(world: Path) -> None:
     """The test world ends after 400 steps; the learner reports the steps run, and learns the probe that matters."""
     run = World(world).inquire(steps=1000, probes=6, largest=2, seed=3)
