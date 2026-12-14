@@ -3196,6 +3196,21 @@ body. Differential and fault-injection tests cover the codec, digest and
 supersession checks. The sustained record workload CPU bound remains
 unverified.
 
+For standalone raw pages, `PageBranches` opens one immutable indexed
+snapshot. The host keeps its path stable and assigns each live tree a
+distinct nonzero scope. A copied tip shares its ancestry. Writes append
+a revision and its bytes without I/O. Reads walk ancestors newest first,
+then consult the base. Dropping a tip leaves its revisions charged until
+the tree is released. Byte and revision limits bound logical edits,
+excluding allocator slack and temporary buffers.
+
+The host can publish a strictly increasing selection of edited keys in
+one checkpoint. A stale base rejects the whole selection, with no implicit
+merge or rebase. Old tips retain their original view. Scopes detect caller
+mistakes and confer no authority. Channel zero and managed catalogs are
+excluded. This primitive does not yet isolate planner state, expert
+mutations or external effects.
+
 The default extension build excludes the SQLite comparison journal.
 Build it separately with `python -m nca.native page_journal` before
 running the legacy journal tests or comparison workloads. It links the

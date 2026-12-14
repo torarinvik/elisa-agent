@@ -158,3 +158,26 @@ def test_short_interior_directory_run(tmp_path: Path, program: Path) -> None:
         assert subprocess.run([program, path, "runs"], timeout=5).returncode == expected
         path.write_bytes(root + b"!" + first[1:] + manifest)
         assert subprocess.run([program, path, "runs"], timeout=5).returncode == 100
+
+
+def test_native_branches_publish_only_selected_revisions(tmp_path: Path, program: Path) -> None:
+    path = tmp_path / "tree"
+    initial = b"NCAPAGE\x01" + bytes(8) + struct.pack("<5Q", 1, 0, 8192, 1, checksum(b"*"))
+    source = descriptor(0, 8193, initial).ljust(8192, b"\0") + b"*" + initial
+    path.write_bytes(source)
+    subprocess.run([program, path, "branches"], check=True, timeout=5)
+    result = path.read_bytes()
+    # Only the selected byte and its one-entry manifest reached disk.
+    manifest = b"NCAPAGE\x01" + struct.pack("<6Q", 1, 1, 0, len(source), 1, checksum(b"\x0a"))
+    assert result[4096:4160] == descriptor(1, len(source) + 1, manifest)
+    assert result[:4096] == source[:4096]
+    assert result[4160:] == source[4160:] + b"\x0a" + manifest
+
+
+def test_raw_branches_reject_catalog(tmp_path: Path, program: Path) -> None:
+    path = tmp_path / "catalog"
+    initial = b"NCAPAGE\x01" + bytes(8) + struct.pack("<5Q", 0, 0, 8192, 1, checksum(b"*"))
+    source = descriptor(0, 8193, initial).ljust(8192, b"\0") + b"*" + initial
+    path.write_bytes(source)
+    assert subprocess.run([program, path, "branches"], timeout=5).returncode == 102
+    assert path.read_bytes() == source

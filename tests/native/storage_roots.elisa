@@ -1,4 +1,4 @@
-include "../../src/nca/native/storage/directory.elisa.inc"
+include "../../src/nca/native/storage/branches.elisa.inc"
 
 def rejected(even: view[u8], odd: view[u8], size: u64, expected: RootError) -> bool can[Abort.Panic]:
     catch StoreRoots::selected(even, odd, size):
@@ -68,9 +68,57 @@ def sparse_snapshots(path: cstr) -> i32 error[RootError] can[Abort.Panic, Memory
             _: 20
             error failure: 0 if failure == RootError.Conflict else 21
 
+def branch_value(tree: PageTree&, tip: PageTip, point: PageLookup) -> i32 error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+    result: BranchRead = try PageBranches::read(tree, tip, point, 1)
+    return -1 if not result.present
+    result.bytes[0].i32() if result.bytes.count == 1 else -2
+
+def branches(path: cstr) -> i32 error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+    tree: mutable PageTree = try PageBranches::open_tree(path, 9, 8192, 3, 4)
+    original: PageTip = PageBranches::tip(&tree)
+    points: PageLookup[2] = [PageLookup{channel: 1, address: 0}, PageLookup{channel: 2, address: 1}]
+    left, right = |tree|
+        data: u8[3] = [10, 20, 30]
+        tree <- try PageBranches::write(tree, original, points[0], data[0:1])
+        sibling = |tree|
+            shared: PageTip = PageBranches::tip(&tree)
+            tree <- try PageBranches::write(tree, shared, points[0], data[1:2])
+            sibling: PageTip = PageBranches::tip(&tree)
+            tree <- try PageBranches::write(tree, shared, points[1], data[2:3])
+            sibling if (try branch_value(&tree, shared, points[0])) == 10 else original
+        current: PageTip = PageBranches::tip(&tree)
+        tree <- try PageBranches::write(tree, current, points[1], data[0:0])
+        (sibling, current)
+    return 3 if (try branch_value(&tree, left, points[1])) != -1
+    return 4 if (try branch_value(&tree, right, points[0])) != 10
+    return 6 if (try branch_value(&tree, PageBranches::tip(&tree), points[1])) != -2
+    return 7 if tree.payload.count != 3 or tree.revisions.count != 4
+    rejected: bool =
+        duplicate: PageLookup[2] = [points[0], points[0]]
+        catch PageBranches::publish(&tree, right, duplicate[0:2], 11, 1):
+            _: false
+            error failure: failure == RootError.Conflict
+    _ = try PageBranches::publish(&tree, right, points[0:1], 11, 1)
+    if not rejected:
+        12
+    elif (try branch_value(&tree, original, points[0])) != 42:
+        8
+    elif (try branch_value(&tree, left, points[0])) != 20:
+        9
+    elif (try branch_value(&tree, right, points[1])) != 30:
+        14
+    else:
+        catch PageBranches::publish(&tree, left, points[0:1], 12, 2):
+            _: 10
+            error failure: 0 if failure == RootError.Conflict else 11
+
 def main(argc: i64, argv: mutable void&) -> i32 can[Abort.Panic, Memory.Allocate, Blocking.IO, Memory.Release, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
     if argc == 3:
         arguments: mutable cstr& = argv.cast[mutable cstr&&]
+        if sview(arguments[2], 0, -1) == "branches":
+            return catch branches(arguments[1]):
+                status: status
+                error failure: 100 + failure.i32()
         if sview(arguments[2], 0, -1) == "runs":
             return catch IndexedPages::snapshot(arguments[1], 10000):
                 snapshot:
