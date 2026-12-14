@@ -600,6 +600,20 @@ receipt = store.update(previous, previous["transaction"] + 1, [
 ])
 ```
 
+For sustained writes use `update_encoded(previous, transaction, rows, payload,
+clock=...)`. Each row in the unsigned 64-bit buffer contains channel,
+address, cumulative payload end and a 0/1 expiry flag. Sort strictly by
+channel and address. Only the first row in a channel may request expiry
+of earlier addresses. Equal ends encode empty pages. The final end must
+equal the payload length. Elisa validates the complete batch and borrows
+the contiguous bytes until publication returns. Hold both buffers stable.
+
+Run `python benchmarks/episode_cpu.py --workloads 'indexed pages'` for
+the packed read and write controls. The write control replaces 256 pages
+in each of three channels per transaction. It assumes packed input.
+The corresponding dictionary control (`page_journal:indexed_changes`
+with `--kernel indexed_pages --entry update`) exceeds the 1% budget.
+
 Use `read_into` for exact channel/address lookups. For repeated batches,
 `read_encoded_into` accepts an unsigned 64-bit buffer of alternating
 channels and addresses. Both fill a signed 64-bit buffer of cumulative ends

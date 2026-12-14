@@ -72,3 +72,38 @@ def test_packed_points(store: IndexedStore) -> None:
     with pytest.raises(StoreConflict):
         store.read_encoded_into(array("Q", [1]), ends, data)
     assert ends.tolist() == [3, -1, 6, 7] and data == b"abcabc-"
+
+
+def test_packed_commits_match_structured(tmp_path: Path, store: IndexedStore) -> None:
+    reference = IndexedStore(tmp_path / "reference")
+    initial: list[PageChange] = [dict(channel=1, address=0, bytes=b"old"),
+                                 dict(channel=2, address=2, bytes=b"keep")]
+    first = store.create(1, 1, initial)
+    assert reference.create(1, 1, initial) == first
+    changes: list[PageChange] = [dict(channel=1, address=1, bytes=b"", expire_before=True),
+                                 dict(channel=1, address=2, bytes=b"one\0two")]
+    rows = array("Q", [1, 1, 0, 1, 1, 2, 7, 0])
+    second = store.update_encoded(first, 2, rows, b"one\0two", clock=4)
+    assert reference.update(first, 2, changes, clock=4) == second
+    assert (tmp_path / "store").read_bytes() == (tmp_path / "reference").read_bytes()
+    with pytest.raises(StoreConflict):
+        store.update_encoded(first, 3, rows, b"one\0two")
+    with pytest.raises(BufferError):
+        store.update_encoded(second, 3, array("Q", [3, 0, 0, 0]), b"")
+    assert store.inspect() == second
+    assert store.update_encoded(second, 3, array("Q"), b"", clock=5) == reference.update(second, 3, [], clock=5)
+    assert (tmp_path / "store").read_bytes() == (tmp_path / "reference").read_bytes()
+
+
+@pytest.mark.parametrize("metadata", [
+    [1, 0, 1], [1, 0, 1, 2], [1, 0, 2**64 - 1, 0], [1, 0, 0, 0],
+    [1, 0, 1, 0, 1, 1, 0, 0], [1, 0, 1, 0, 1, 0, 1, 0],
+    [1, 0, 0, 0, 1, 1, 1, 1], [2, 0, 0, 0, 1, 0, 1, 0],
+])
+def test_malformed_packed_writes_leave_store_unchanged(
+        tmp_path: Path, store: IndexedStore, metadata: list[int]) -> None:
+    first = store.create(1, 1, [])
+    before = (tmp_path / "store").read_bytes()
+    with pytest.raises(StoreConflict):
+        store.update_encoded(first, 2, array("Q", metadata), b"x")
+    assert (tmp_path / "store").read_bytes() == before

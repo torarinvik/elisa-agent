@@ -26,6 +26,14 @@ def update(path: cstr, identity: u64, generation: u64, transaction: u64, clock: 
     PageReceipts::of(&updated)
 
 @python_release_gil
+def update_encoded(path: cstr, identity: u64, generation: u64, transaction: u64, clock: u64, rows: view[u64], payload: view[u8], budget: usize) -> PageReceipt error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+    updated: PageDirectory =
+        current: PageDirectory = try IndexedPages::opened(path, budget)
+        raise RootError.Conflict if current.root.store != identity or current.root.generation != generation
+        try IndexedPages::update_encoded(path, &current, transaction, clock, rows, payload, budget)
+    PageReceipts::of(&updated)
+
+@python_release_gil
 def inspect(path: cstr, budget: usize) -> PageReceipt error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
     directory: PageDirectory = try IndexedPages::opened(path, budget)
     PageReceipts::of(&directory)
@@ -49,5 +57,6 @@ export pymodule indexed_pages:
     fn read_encoded_into
     fn create
     fn update
+    fn update_encoded
     fn inspect
     fn read_into

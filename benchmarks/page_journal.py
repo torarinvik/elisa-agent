@@ -247,3 +247,48 @@ def indexed_points() -> tuple[Callable[[], int], Callable[[], None]]:
             raise RuntimeError("indexed snapshot read returned incorrect boundaries or bytes")
 
     return run, check
+
+
+def indexed_changes() -> tuple[Callable[[], int], Callable[[], None]]:
+    """Replace the same three channels using the interactive dictionary API."""
+    return _indexed_writes(False)
+
+
+def indexed_encoded() -> tuple[Callable[[], int], Callable[[], None]]:
+    """Same commits as indexed_changes with prepacked rows and payload."""
+    return _indexed_writes(True)
+
+
+def _indexed_writes(packed: bool) -> tuple[Callable[[], int], Callable[[], None]]:
+    from nca.memory import IndexedStore, PageChange
+
+    directory = TemporaryDirectory()
+    store = IndexedStore(Path(directory.name) / "indexed")
+    points = [(channel, index) for channel in range(3) for index in range(256)]
+    rows: list[list[PageChange]] = [
+        [dict(channel=c, address=i, bytes=bytes([(i + c + phase) % 256]) * 128)
+         for c, i in points] for phase in range(2)]
+    payloads = [b"".join(row["bytes"] for row in batch) for batch in rows]
+    metadata = array("Q", (value for k, (c, i) in enumerate(points, 1) for value in (c, i, k * 128, 0)))
+    receipt = store.create(1, 1, rows[0])
+    pairs = array("Q", (value for point in points for value in point))
+    ends = array("q", [0]) * len(points)
+    data = bytearray(len(points) * 128)
+    expected = array("q", range(128, len(data) + 1, 128))
+
+    def run() -> int:
+        nonlocal receipt
+        clock = receipt["clock"] + 1
+        if packed:
+            receipt = store.update_encoded(receipt, clock + 1, metadata, payloads[clock % 2], clock=clock)
+        else:
+            receipt = store.update(receipt, clock + 1, rows[clock % 2], clock=clock)
+        if receipt["generation"] != clock or receipt["clock"] != clock or receipt["entries"] != len(points):
+            raise RuntimeError(f"unexpected indexed commit in {directory.name}")
+        return len(points)
+
+    def check() -> None:
+        if store.read_encoded_into(pairs, ends, data) != receipt or ends != expected or data != payloads[receipt["clock"] % 2]:
+            raise RuntimeError("indexed commit did not preserve all values and boundaries")
+
+    return run, check

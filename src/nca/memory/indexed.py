@@ -95,6 +95,24 @@ class IndexedStore:
             raise
         return result
 
+    def update_encoded(self, previous: PageReceipt, transaction: int, rows: array[int] | memoryview,
+                       payload: bytes | memoryview, *, clock: int | None = None) -> PageReceipt:
+        """Commit packed unsigned 64-bit rows and their contiguous payload.
+
+        Each row contains channel, address, cumulative byte end and a 0/1
+        expire-before flag. Only the first row per channel may request expiry.
+        Equal successive ends encode empty pages. The last end must consume
+        the whole payload. Keep both buffers stable until the call returns.
+        """
+        try:
+            result: PageReceipt = self._kernel.update_encoded(
+                self._path, previous["store"], previous["generation"], transaction,
+                previous["clock"] if clock is None else clock, rows, payload, self._budget)
+        except self._kernel.RootError as error:
+            self._raise(error.code)
+            raise
+        return result
+
     def read_into(self, points: Sequence[PageLookup], ends: array[int] | memoryview,
                   output: bytearray | memoryview) -> PageReceipt:
         """Pack one snapshot's values in request order. Use disjoint writable buffers.

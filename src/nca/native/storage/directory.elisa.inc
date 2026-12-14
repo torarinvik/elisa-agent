@@ -133,10 +133,28 @@ module IndexedPages:
             request: Publication = Publication{store: directory.root.store, previous: directory.root.generation, transaction: transaction}
             try write(path, request, clock, directory.end_offset, directory.entries, changes, budget)
 
+        # Each unsigned row is (channel, address, cumulative payload end,
+        # expire-before flag). The publisher can borrow the entire payload.
+        def update_encoded(path: cstr, directory: PageDirectory&, transaction: u64, clock: u64, rows: view[u64], payload: view[u8], budget: usize) -> PageDirectory error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+            raise RootError.Conflict if clock < directory.clock or rows.len % 4 != 0
+            raise RootError.Exhausted if budget < 16 or rows.len / 4 > (budget - 16) / 40
+            entries: darray[PageExtent] =
+                changes, consumed =
+                    for index in 0..<(rows.len / 4) |changes: mutable darray[PageChange] = [], start: mutable usize = 0| -> (changes, start):
+                        row: view[u64] = rows[4 * index:4 * index + 4]
+                        raise RootError.Conflict if row[2] < start.u64() or row[2] > payload.len.u64() or row[3] > 1
+                        changes.push(PageChange{channel: row[0], address: row[1], bytes: payload[start:row[2].usize()], expire_before: row[3] == 1})
+                        start <- row[2].usize()
+                raise RootError.Conflict if consumed != payload.len
+                try merged(directory.entries, directory.end_offset, &changes, budget)
+            request: Publication = Publication{store: directory.root.store, previous: directory.root.generation, transaction: transaction}
+            try publish(path, request, clock, directory.end_offset, entries, payload)
+
     private:
         # Merge a strictly ordered write set. Only the first write to a channel
         # can discard earlier addresses. All other old extents are shared.
-        def merged(old: darray[PageExtent], start: u64, changes: darray[PageChange]&) -> darray[PageExtent] error[RootError] can[Abort.Panic, Memory.Allocate]:
+        def merged(old: darray[PageExtent], start: u64, changes: darray[PageChange]&, budget: usize) -> darray[PageExtent] error[RootError] can[Abort.Panic, Memory.Allocate]:
+            raise RootError.Exhausted if budget < 16 or changes.count > (budget - 16) / 40
             prefix, position =
                 for change in changes |entries: mutable darray[PageExtent] = [], cursor: mutable usize = 0, offset: mutable u64 = start| -> (entries, cursor):
                     if entries.count > 0:
@@ -150,19 +168,22 @@ module IndexedPages:
                     raise RootError.Exhausted if change.bytes.len.u64() > 0x7fffffffffffffff - offset
                     entries.push(PageExtent{channel: change.channel, address: change.address, offset: offset, length: change.bytes.len.u64(), checksum: StoreRoots::checksum(change.bytes)})
                     offset <- offset + change.bytes.len.u64()
+            raise RootError.Exhausted if prefix.count + old.count - position > (budget - 16) / 40
             for item in old[position:old.count] |result: mutable darray[PageExtent] = prefix| -> result:
                 result.push(item)
 
         def write(path: cstr, request: Publication, clock: u64, start: u64, old: darray[PageExtent], changes: darray[PageChange]&, budget: usize) -> PageDirectory error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
-            entries: darray[PageExtent] = try merged(old, start, changes)
-            raise RootError.Exhausted if budget < 16 or entries.count > (budget - 16) / 40
+            entries: darray[PageExtent] = try merged(old, start, changes, budget)
+            data: darray[u8] =
+                for change in changes |data: mutable darray[u8] = []| -> data:
+                    for byte in change.bytes |data|:
+                        data.push(byte)
+            try publish(path, request, clock, start, entries, data[0:data.count])
+
+        def publish(path: cstr, request: Publication, clock: u64, start: u64, entries: darray[PageExtent], data: view[u8]) -> PageDirectory error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             root: StoreRoot =
-                data: darray[u8] =
-                    for change in changes |data: mutable darray[u8] = []| -> data:
-                        for byte in change.bytes |data|:
-                            data.push(byte)
                 manifest: darray[u8] =
                     for item in entries |record: mutable darray[u8] = StoreRoots::append_word([], Magic).append_word(clock)| -> record:
                         record <- record.append_word(item.channel).append_word(item.address).append_word(item.offset).append_word(item.length).append_word(item.checksum)
-                try StorePublication::commit_extents(path, request, start, data[0:data.count], manifest[0:manifest.count])
+                try StorePublication::commit_extents(path, request, start, data, manifest[0:manifest.count])
             PageDirectory{root: root, end_offset: root.offset + root.length, clock: clock, entries: entries}
