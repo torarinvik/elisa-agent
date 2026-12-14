@@ -2892,15 +2892,30 @@ offset, manifest length, manifest CRC-64/ECMA-182 and the CRC of the first
 56 descriptor bytes. Even generations use slot zero. Two valid slots must
 belong to the same store and describe consecutive, distinct transactions.
 
-`StoreRecovery::inspect` checks a quiescent file through one read-only
-handle. It skips absent or checksum-invalid descriptors, rejects unknown
-intact formats and verifies the selected manifest in chunks of at most
-4096 bytes. A missing or damaged selected manifest fails inspection.
-These checks assume accidental damage and do not authenticate content.
-The reader cannot distinguish a torn descriptor from later damage to that
-descriptor. This component has independent byte-format and corruption
-tests. Durable publication and concurrent access remain unverified, and
-the production runner still uses the page journal.
+On Darwin and Linux, `StoreRecovery::inspect` holds a shared advisory
+lock on one read-only handle. It skips absent or checksum-invalid
+descriptors, rejects unknown intact formats and verifies the selected
+manifest in chunks of at most 4096 bytes. A missing or damaged selected
+manifest fails inspection. Checksums detect accidental damage. They cannot
+authenticate content or distinguish a torn publication from later damage
+to the descriptor.
+
+`StorePublication::commit` in `storage/publication.elisa.inc` takes an
+exclusive advisory lock, checks the store identity and expected generation,
+appends an immutable manifest, then replaces the alternating descriptor.
+Each write completes with `fflush` and `fsync` before the next step.
+Cooperating processes must lock the same file and keep its path stable.
+An update retry against the current transaction must match both its
+predecessor and its exact bytes. Stale updates conflict. A failure during
+descriptor publication or close returns `Uncertain`. Reconcile it by
+checking the root and retrying the same update before issuing another one.
+
+A null predecessor creates a new file exclusively. The caller is responsible
+for durable directory publication and recovery of incomplete creation.
+Unpublished extents are ignored and currently remain allocated. The tests
+cover interrupted images, file-size exhaustion and cooperating processes.
+Power-loss behavior depends on filesystem and device flush guarantees.
+This format is separate from the production runner's SQLite journal.
 
 The page journal requires the system SQLite library at build time. A host
 provisions a version 4 store, then submits one or more frames through

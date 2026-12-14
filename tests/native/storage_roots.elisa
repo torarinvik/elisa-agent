@@ -1,4 +1,4 @@
-include "../../src/nca/native/storage/recovery.elisa.inc"
+include "../../src/nca/native/storage/publication.elisa.inc"
 
 def rejected(even: view[u8], odd: view[u8], size: u64, expected: RootError) -> bool can[Abort.Panic]:
     catch StoreRoots::selected(even, odd, size):
@@ -39,6 +39,20 @@ def exercise() -> i32 error[RootError] can[Abort.Panic, Memory.Allocate]:
         status <- 12 if (try StoreRoots::selected(even[0:64], damaged[0:64], 8210)).generation != 0
 
 def main(argc: i64, argv: mutable void&) -> i32 can[Abort.Panic, Memory.Allocate, Blocking.IO, Memory.Release, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+    if argc == 4:
+        arguments: mutable cstr& = argv.cast[mutable cstr&&]
+        request: Publication =
+            operation: sview = sview(arguments[2], 0, -1)
+            previous: u64? = null if operation == "create" else (1 if operation == "next" else 0)
+            Publication{store: 42, previous: previous, transaction: 10 if operation == "create" else (11 if operation == "first" else 12)}
+        bytes: darray[u8] =
+            payload: sview = sview(arguments[3], 0, -1)
+            [byte for byte in payload]
+        catch StorePublication::commit(arguments[1], request, bytes[0:bytes.count]):
+            root:
+                return root.generation.i32()
+            error failure:
+                return 100 + failure.i32()
     if argc == 2:
         arguments: mutable cstr& = argv.cast[mutable cstr&&]
         catch StoreRecovery::inspect(arguments[1]):

@@ -1,0 +1,73 @@
+include "./recovery.elisa.inc"
+
+# A null predecessor means exclusive creation. A retry of an update must
+# supply the same predecessor, transaction identifier and manifest.
+struct Publication:
+    store: u64
+    previous: u64?
+    transaction: u64
+
+module StorePublication:
+    public:
+        def commit(path: cstr, request: Publication, manifest: view[u8]) -> StoreRoot error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+            raise RootError.Conflict if request.store == 0 or request.transaction == 0 or manifest.len == 0
+            stream: mutable heap void& =
+                if request.previous == null:
+                    get fopen(path.cast[u8&], "w+bx") else raise RootError.Storage
+                else:
+                    get fopen(path.cast[u8&], "r+b") else raise RootError.Storage
+            catch publish(stream, request, manifest):
+                root:
+                    raise RootError.Uncertain if fclose(stream) != 0
+                    root
+                error failure:
+                    _ = fclose(stream)
+                    raise failure
+
+    private:
+        def publish(stream: mutable void&, request: Publication, manifest: view[u8]) -> StoreRoot error[RootError] can[Blocking.IO, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            raise RootError.Storage if not PosixFile::lock_exclusive(stream)
+            root: StoreRoot =
+                generation: u64 =
+                    if request.previous is expected:
+                        current: StoreRoot = try StoreRecovery::read_root(stream)
+                        raise RootError.Conflict if current.store != request.store
+                        raise RootError.Exhausted if expected == 0xffffffffffffffff
+                        if current.transaction == request.transaction:
+                            raise RootError.Conflict if current.generation != expected + 1 or not (try matches(stream, current, manifest))
+                            raise RootError.Uncertain if not PosixFile::synchronize(stream)
+                            return current
+                        raise RootError.Conflict if current.generation != expected
+                        current.generation + 1
+                    else:
+                        0
+                offset: u64 =
+                    if generation == 0:
+                        StoreRoots::DataStart
+                    else:
+                        raise RootError.Storage if fseek(stream, 0, FILEIO_SEEK_END) != 0
+                        size: isize = ftell(stream)
+                        raise RootError.Storage if size < 0
+                        size.u64()
+                StoreRoot{store: request.store, generation: generation, transaction: request.transaction, offset: offset, length: manifest.len.u64(), checksum: StoreRoots::checksum(manifest)}
+            published: bool = |stream|
+                record: darray[u8] = try StoreRoots::encode(root)
+                raise RootError.Storage if not persisted(stream, root.offset, manifest)
+                # The descriptor may be visible even after an error. Reconcile by identity.
+                persisted(stream, (root.generation % 2) * StoreRoots::SlotBytes, record[0:record.count])
+            root if published else raise RootError.Uncertain
+
+        # CRC equality alone cannot establish an idempotent retry.
+        def matches(stream: mutable void&, root: StoreRoot, manifest: view[u8]) -> bool error[RootError] can[Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
+            return false if not StoreRoots::verified(root, manifest)
+            raise RootError.Storage if fseek(stream, root.offset.isize(), FILEIO_SEEK_SET) != 0
+            while position < manifest.len |position: mutable usize = 0, buffer: mutable u8[4096] = [], equal: mutable bool = true| -> equal:
+                count: usize = manifest.len - position if manifest.len - position < 4096 else 4096
+                raise RootError.Storage if fread((&buffer[0]).cast[mutable void&], 1, count, stream) != count
+                equal <- not (any index in 0..<count where buffer[index] != manifest[position + index])
+                break if not equal
+                position <- position + count
+
+        def persisted(stream: mutable void&, offset: u64, bytes: view[u8]) -> bool can[Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
+            requires bytes.len > 0
+            fseek(stream, offset.isize(), FILEIO_SEEK_SET) == 0 and fwrite((&bytes[0]).cast[void&], 1, bytes.len, stream) == bytes.len and PosixFile::synchronize(stream)

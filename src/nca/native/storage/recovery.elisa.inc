@@ -1,13 +1,13 @@
-include "std:elisacore_fileio.elisa"
+include "std:posix_file.elisa"
 include "./roots.elisa.inc"
 
-# Inspect a quiescent store through a single file handle. No writes, truncation,
-# or allocation proportional to file length. Callers must exclude concurrent writers.
+# Inspect a store under a shared lock through a single file handle. No writes, truncation,
+# or allocation proportional to file length.
 module StoreRecovery:
     public:
         def inspect(path: cstr) -> StoreRoot error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             stream: mutable heap void& = get fopen(path.cast[u8&], "rb") else raise RootError.Storage
-            catch read_root(stream):
+            catch locked_read(stream):
                 root:
                     raise RootError.Storage if fclose(stream) != 0
                     root
@@ -16,6 +16,11 @@ module StoreRecovery:
                     raise failure
 
     private:
+        def locked_read(stream: mutable void&) -> StoreRoot error[RootError] can[Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
+            raise RootError.Storage if not PosixFile::lock_shared(stream)
+            try read_root(stream)
+
+    public:
         def read_root(stream: mutable void&) -> StoreRoot error[RootError] can[Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
             root: StoreRoot =
                 raise RootError.Storage if fseek(stream, 0, FILEIO_SEEK_END) != 0
@@ -30,6 +35,7 @@ module StoreRecovery:
             raise RootError.Corrupt if (try manifest_checksum(stream, root)) != root.checksum
             root
 
+    private:
         def manifest_checksum(stream: mutable void&, root: StoreRoot) -> u64 error[RootError] can[Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
             raise RootError.Storage if fseek(stream, root.offset.isize(), FILEIO_SEEK_SET) != 0
             while remaining > 0 |remaining: mutable u64 = root.length, checksum: mutable u64 = 0, buffer: mutable u8[4096] = []| -> checksum:

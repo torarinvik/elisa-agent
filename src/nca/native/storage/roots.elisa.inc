@@ -12,6 +12,8 @@ error RootError:
     Unsupported
     Conflict
     Storage
+    Uncertain
+    Exhausted
 
 struct StoreRoot:
     store: u64

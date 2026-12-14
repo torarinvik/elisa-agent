@@ -3,6 +3,7 @@
 import os
 import struct
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -22,15 +23,20 @@ def descriptor(generation: int, offset: int, data: bytes, version: int = 1) -> b
     return prefix + struct.pack("<Q", checksum(prefix))
 
 
-def test_native_root_recovery(tmp_path: Path) -> None:
+@pytest.fixture(scope="module")
+def program(tmp_path_factory: pytest.TempPathFactory) -> Path:
     compiler = os.getenv("ELISA_STAGE1")
     if not compiler or not os.getenv("ELISA_RUNTIME_OBJ"):
         pytest.skip("set ELISA_STAGE1 and ELISA_RUNTIME_OBJ for native recovery tests")
-    program = tmp_path / "inspect"
+    program = tmp_path_factory.mktemp("storage") / "inspect"
     source = Path(__file__).parents[1] / "native/storage_roots.elisa"
     subprocess.run([compiler, "-Wnever-leak=strict", "-emit", "exe", "-o", program, source],
                    check=True, timeout=25)
     subprocess.run([program], check=True, timeout=5)
+    return program
+
+
+def test_native_root_recovery(tmp_path: Path, program: Path) -> None:
     path = tmp_path / "store"
     older = b"123456789"
     newer = bytes(range(256)) * 33 + b"tail"
@@ -62,3 +68,87 @@ def test_native_root_recovery(tmp_path: Path) -> None:
         stream.seek(offset)
         stream.write(older)
     assert subprocess.run([program, path], timeout=5).returncode == 2
+
+
+def test_publish_and_retry(tmp_path: Path, program: Path) -> None:
+    path = tmp_path / "store"
+
+    def commit(operation: str, payload: bytes, status: int) -> None:
+        assert subprocess.run([program, path, operation, payload], timeout=5).returncode == status
+
+    commit("create", b"origin", 0)
+    initial = path.read_bytes()
+    assert initial == descriptor(0, 8192, b"origin").ljust(8192, b"\0") + b"origin"
+    commit("create", b"replacement", 103)
+    assert path.read_bytes() == initial
+
+    # A process stopped between flushing the data and publishing its root.
+    with path.open("ab") as stream:
+        stream.write(b"orphan")
+    assert subprocess.run([program, path], timeout=5).returncode == 0
+    data = b"x" * 9000
+    commit("first", data, 1)
+    published = path.read_bytes()
+    assert published[4096:4160] == descriptor(1, len(initial) + 6, data)
+    assert published[8192:] == b"originorphan" + data
+    commit("first", data, 1)
+    commit("first", b"y" * len(data), 102)
+    commit("rival", b"other", 102)
+    assert path.read_bytes() == published
+    commit("next", b"newest", 2)
+    latest = path.read_bytes()
+    assert latest[:64] == descriptor(2, len(published), b"newest")
+    assert latest[64:] == published[64:] + b"newest"
+    commit("first", data, 102)
+    assert path.read_bytes() == latest
+    assert subprocess.run([program, path], timeout=5).returncode == 2
+
+
+def test_competing_publishers(tmp_path: Path, program: Path) -> None:
+    path = tmp_path / "store"
+    subprocess.run([program, path, "create", "origin"], check=True, timeout=5)
+    with (subprocess.Popen([program, path, "first", "alpha"]) as first,
+          subprocess.Popen([program, path, "rival", "bravo"]) as rival):
+        outcomes = first.wait(timeout=5), rival.wait(timeout=5)
+    assert sorted(outcomes) == [1, 102]
+    assert path.read_bytes()[8192:] == (b"originalpha" if outcomes[0] == 1 else b"originbravo")
+    assert subprocess.run([program, path], timeout=5).returncode == 1
+
+
+def test_short_append_preserves_predecessor(tmp_path: Path, program: Path) -> None:
+    path = tmp_path / "limited"
+    subprocess.run([program, path, "create", "origin"], check=True, timeout=5)
+    initial = path.read_bytes()
+    # Apply the file-size limit only to the native writer. Ignore SIGXFSZ
+    # so the application gets a short write or a failed flush.
+    launch = """
+import os, resource, signal, sys
+signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+limit = os.path.getsize(sys.argv[2]) + 256
+resource.setrlimit(resource.RLIMIT_FSIZE, (limit, limit))
+os.execv(sys.argv[1], sys.argv[1:])
+"""
+    result = subprocess.run([sys.executable, "-c", launch, program, path, "first", "x" * 9000], timeout=5)
+    assert result.returncode == 103
+    assert path.read_bytes().startswith(initial)
+    assert path.stat().st_size <= len(initial) + 256
+    subprocess.run([program, path], check=True, timeout=5)
+    assert subprocess.run([program, path, "first", "retry"], timeout=5).returncode == 1
+    assert subprocess.run([program, path], timeout=5).returncode == 1
+
+
+def test_writer_waits_for_shared_lock(tmp_path: Path, program: Path) -> None:
+    import fcntl
+
+    path = tmp_path / "locked"
+    subprocess.run([program, path, "create", "origin"], check=True, timeout=5)
+    with path.open("rb") as reader:
+        fcntl.flock(reader, fcntl.LOCK_SH)
+        with subprocess.Popen([program, path, "first", "after"]) as writer:
+            try:
+                with pytest.raises(subprocess.TimeoutExpired):
+                    writer.wait(timeout=0.25)
+                subprocess.run([program, path], check=True, timeout=5)
+            finally:
+                fcntl.flock(reader, fcntl.LOCK_UN)
+            assert writer.wait(timeout=5) == 1
