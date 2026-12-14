@@ -232,18 +232,24 @@ class NativeWitnessLibrary:
                        self.experts.index(contract.output))
 
     def search(self, values: bytes, value_ends: array, target_ends: array, *, depth: int,
-               expansions: int, room: int | None = None) -> tuple[array, array]:
+               expansions: int, room: int | None = None, oracle: Path | None = None,
+               query_limit: int = 0) -> tuple[array, array]:
         """Every target's route, packed: entries and where each target's ends (empty: none found).
 
         Each example is its input values and then its answer, one value ending at each of
         ``value_ends``; target t's examples end at example ``target_ends[t]``. ``room`` is the
-        route entries first offered (16 a target unless given).
+        route entries first offered (16 a target unless given). ``oracle`` and ``query_limit``
+        are as in `fit`.
         """
+        if type(query_limit) is not int or query_limit < 0:
+            raise ValueError("the query limit is a non-negative integer")
         return _searched(lambda routes, ends: self.experts.kernel.search_witnesses(
-            *self._fixed, values, value_ends, target_ends, depth, expansions, routes, ends), len(target_ends), room)
+            *self._fixed, values, value_ends, target_ends, depth, expansions,
+            b"" if oracle is None else native.library_path(oracle), query_limit, routes, ends), len(target_ends), room)
 
     def fit(self, values: bytes, value_ends: array, target_ends: array, *, max_depth: int, max_expansions: int,
-            max_work: int, room: int | None = None) -> tuple[array, array, array]:
+            max_work: int, room: int | None = None, oracle: Path | None = None,
+            query_limit: int = 0) -> tuple[array, array, array]:
         """`search` by deepening rounds, as `fit_witness` in nca-structural-experts runs them.
 
         Round r searches to depth ``min(max_depth, r + 2)`` with ``fallback_work * 4**r``
@@ -253,14 +259,20 @@ class NativeWitnessLibrary:
         failed fallback is not repeated with no more work. Unlike `fit_witness`, a witness's
         progress and checking a route on an example cost nothing: native witnesses report no
         progress. Also returns each target's work and expansions spent, in pairs.
+
+        ``oracle`` is a library exporting ``nca_oracle_v1``, which answers a query witness's
+        questions about each target's own goal, at most ``query_limit`` answers a target, as a
+        fresh ``QuerySession`` with that limit does.
         """
         if any(type(n) is not int or n < 1 for n in (max_depth, max_expansions, max_work)):
             raise ValueError("limits must be positive integers")
+        if type(query_limit) is not int or query_limit < 0:
+            raise ValueError("the query limit is a non-negative integer")
         counters = array("q", bytes(16 * len(target_ends)))
         fixed = (*self._fixed[:11], *self._fixed[12:])
         routes, route_ends = _searched(lambda routes, ends: self.experts.kernel.fit_witnesses(
             *fixed, values, value_ends, target_ends, max_depth, max_expansions, max_work, max(1, self._fixed[11]),
-            routes, ends, counters), len(target_ends), room)
+            b"" if oracle is None else native.library_path(oracle), query_limit, routes, ends, counters), len(target_ends), room)
         return routes, route_ends, counters
 
     def plan(self, route: Sequence[int]) -> Plan:
@@ -270,17 +282,19 @@ class NativeWitnessLibrary:
 def propose_native(modules: Sequence[Module], libraries: Sequence[Path], target: Specification, *,
                    types: Sequence[TypeId], depth: int, expansions: int,
                    encode: Callable[[TypeId, Any], bytes], fallback_size: int = 0, fallback_work: int = 1,
-                   hints: bool = False) -> Plan | None:
-    """`propose` in one native call; ``encode`` gives a value's bytes as the libraries read them."""
+                   hints: bool = False, oracle: Path | None = None, query_limit: int = 0) -> Plan | None:
+    """`propose` in one native call; ``encode`` gives a value's bytes as the libraries read them, and
+    ``oracle`` answers query witnesses as a ``QuerySession`` of ``query_limit`` labels does."""
     return propose_many_native(modules, libraries, [target], types=types, depth=depth, expansions=expansions,
                                encode=encode, fallback_size=fallback_size, fallback_work=fallback_work,
-                               hints=hints)[0]
+                               hints=hints, oracle=oracle, query_limit=query_limit)[0]
 
 
 def propose_many_native(modules: Sequence[Module], libraries: Sequence[Path], targets: Sequence[Specification], *,
                         types: Sequence[TypeId], depth: int, expansions: int,
                         encode: Callable[[TypeId, Any], bytes], fallback_size: int = 0,
-                        fallback_work: int = 1, hints: bool = False) -> list[Plan | None]:
+                        fallback_work: int = 1, hints: bool = False, oracle: Path | None = None,
+                        query_limit: int = 0) -> list[Plan | None]:
     """`propose` for targets sharing one contract, in one native call (see `NativeWitnessLibrary`)."""
     if not targets or any(target.contract != targets[0].contract or target.required or not target.examples
                           for target in targets):
@@ -291,7 +305,8 @@ def propose_many_native(modules: Sequence[Module], libraries: Sequence[Path], ta
     values, value_ends = _packed([encode(typ, value) for target in targets for example in target.examples
                                   for typ, value in zip(ports, (*example.inputs, example.output), strict=True)])
     routes, route_ends = library.search(values, value_ends, array("q", accumulate(len(t.examples) for t in targets)),
-                                        depth=depth, expansions=expansions)
+                                        depth=depth, expansions=expansions, oracle=oracle,
+                                        query_limit=query_limit)
     starts: Iterator[int] = iter((0, *route_ends[:-1]))
     return [library.plan(routes[start:end]) if end > start else None
             for start, end in zip(starts, route_ends, strict=True)]

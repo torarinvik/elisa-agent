@@ -18,6 +18,7 @@ extend Native:
             cap: mutable i64
             failed: mutable darray[FailedFallback]
             hints: mutable darray[HintColumns]
+            questions: mutable Questions
 
         # A goal the fallback found nothing for, and the most work it was allowed then.
         struct FailedFallback:
@@ -38,9 +39,17 @@ extend Native:
             candidates: darray[darray[darray[darray[u8]]]]
             complete: bool
 
-        # No work limit, the fallback capped at `cap`: a single search without rounds.
-        def unlimited(cap: i64) -> SharedWork:
-            SharedWork{work: 0, limit: 1 << 62, cap: cap, failed: [], hints: []}
+        # The library with the oracle at `oracle_path`, if one is named, allowed `query_limit`
+        # answers in each search.
+        def asking_library(library: SearchContext, oracle_path: view[u8], query_limit: i64) -> SearchContext error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
+            return library if oracle_path.len == 0
+            oracle: Loaded? = load(try library_path(oracle_path), "nca_oracle_v1") can Global{Read,Write}
+            raise EpisodeError.Unavailable if oracle == null
+            SearchContext{experts: library.experts, rules: library.rules, fallback: library.fallback, fallback_size: library.fallback_size, fallback_work: library.fallback_work, hinted: library.hinted, oracle: oracle, query_limit: query_limit}
+
+        # No work limit, the fallback capped at `cap`: a single search for `task` without rounds.
+        def unlimited(cap: i64, task: Goal&) -> SharedWork can[Memory.Allocate, Abort.Panic]:
+            SharedWork{work: 0, limit: 1 << 62, cap: cap, failed: [], hints: [], questions: Questions{tasks: [task], labels: 0, answered: []}}
 
         # The most work a fallback may spend now: its cap or the shared work left, if less.
         def fallback_allowance(shared: SharedWork&) -> i64:
@@ -79,7 +88,7 @@ extend Native:
 
         # One search's route by deepening rounds, the work it spent and the expansions it used.
         def deepened(library: SearchContext&, target: Goal&, largest: i64, expansions: i64, work: i64, first_fallback: i64) -> (route: darray[i64], work: i64, expansions: i64) can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-            while true |solved: mutable Solved = Solved{state: SearchState{memo: [], active: [], remaining: 0, shared: SharedWork{work: 0, limit: work, cap: first_fallback, failed: [], hints: []}}, route: [], stopped: false}, depth: mutable i64 = (largest if largest < 2 else 2), allowance: mutable i64 = first_fallback, used: mutable i64 = 0, offered: mutable i64 = 0, last: mutable bool = false| -> (solved.route, solved.state.shared.work, used):
+            while true |solved: mutable Solved = Solved{state: SearchState{memo: [], active: [], remaining: 0, shared: SharedWork{work: 0, limit: work, cap: first_fallback, failed: [], hints: [], questions: Questions{tasks: [target], labels: 0, answered: []}}}, route: [], stopped: false}, depth: mutable i64 = (largest if largest < 2 else 2), allowance: mutable i64 = first_fallback, used: mutable i64 = 0, offered: mutable i64 = 0, last: mutable bool = false| -> (solved.route, solved.state.shared.work, used):
                 break if solved.state.shared.work >= work or used >= expansions
                 last <- depth == largest and solved.state.shared.cap >= work - solved.state.shared.work and allowance >= expansions - used
                 solved.state.shared.cap <- (work if solved.state.shared.cap >= work - solved.state.shared.work else solved.state.shared.cap)
@@ -95,7 +104,8 @@ extend Native:
         # `search_witnesses` by deepening rounds (see above) to depth `largest` at most, with at
         # most `expansions` expansions and `work` work for each search and fallbacks first
         # capped at `first_fallback`. `counters` gets each search's work and expansions.
-        def fit_witnesses(paths: view[u8], path_ends: view[i64], shapes: view[i64], rule_columns: view[i64], rule_ends: view[i64], patterns: EnumerationTables, fallback_size: i64, value_room: i64, hinted: bool, scope: view[i64], goal: i64, values: view[u8], value_ends: view[i64], target_ends: view[i64], largest: i64, expansions: i64, work: i64, first_fallback: i64, routes: mutable view[i64], route_ends: mutable view[i64], counters: mutable view[i64]) -> i64 error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+        def fit_witnesses(paths: view[u8], path_ends: view[i64], shapes: view[i64], rule_columns: view[i64], rule_ends: view[i64], patterns: EnumerationTables, fallback_size: i64, value_room: i64, hinted: bool, scope: view[i64], goal: i64, values: view[u8], value_ends: view[i64], target_ends: view[i64], largest: i64, expansions: i64, work: i64, first_fallback: i64, oracle_path: view[u8], query_limit: i64, routes: mutable view[i64], route_ends: mutable view[i64], counters: mutable view[i64]) -> i64 error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            raise EpisodeError.InvalidContract if query_limit < 0
             raise EpisodeError.InvalidContract if largest < 1 or expansions < 1 or work < 1 or first_fallback < 1 or fallback_size < 0 or value_room < 1 or scope.len == 0 or value_ends.len % (scope.len + 1) != 0 or route_ends.len != target_ends.len or counters.len != 2 * target_ends.len
             raise EpisodeError.InvalidContract if not all index in 0..<target_ends.len where target_ends[index] > (target_ends[index - 1] if index > 0 else 0) and target_ends[index].usize() * (scope.len + 1) <= value_ends.len
             try check_packed(values, value_ends)
@@ -103,7 +113,7 @@ extend Native:
             # scalars leave it, written into the caller's views. Entries past the room are
             # counted, not written, so a short `routes` learns its need.
             written: i64 =
-                library: SearchContext = try search_library(paths, path_ends, shapes, rule_columns, rule_ends, patterns, fallback_size, first_fallback, value_room, hinted) can Global{Read,Write}
+                library: SearchContext = try asking_library(try search_library(paths, path_ends, shapes, rule_columns, rule_ends, patterns, fallback_size, first_fallback, value_room, hinted), oracle_path, query_limit) can Global{Read,Write}
                 for target in 0..<target_ends.len |routes, route_ends, counters, written: mutable i64 = 0| -> written:
                     region target_scratch:
                         outcome: (route: darray[i64], work: i64, expansions: i64) = deepened(library, target_goal(scope, values, value_ends, (target_ends[target - 1] if target > 0 else 0).usize(), target_ends[target].usize(), goal), largest, expansions, work, first_fallback)

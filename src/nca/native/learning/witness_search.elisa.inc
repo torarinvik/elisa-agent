@@ -44,6 +44,7 @@ extend Native:
             witness: Loaded?
             resumable: bool
             slot_witness: Loaded?
+            query_witness: Loaded?
             variables: i64
             inputs: i64
             slots: i64
@@ -58,6 +59,10 @@ extend Native:
             fallback_size: i64
             fallback_work: i64
             hinted: bool
+            # Who answers a query witness's questions about the task's own goal, and how many
+            # answers it may give in one search (queried_witness.elisa.inc).
+            oracle: Loaded?
+            query_limit: i64
 
         # A goal: its scope's input types, each example's values for them in scope order, its
         # output type and every example's answer.
@@ -319,12 +324,12 @@ extend Native:
         # route falls back on the enumeration over `patterns` (as `enumerate_routes` reads them)
         # up to `fallback_size`, spending at most `fallback_work` and failing an answer longer than
         # `value_room` bytes; a `fallback_size` of 0 has none.
-        def search_witnesses(paths: view[u8], path_ends: view[i64], shapes: view[i64], rule_columns: view[i64], rule_ends: view[i64], patterns: EnumerationTables, fallback_size: i64, fallback_work: i64, value_room: i64, hinted: bool, scope: view[i64], goal: i64, values: view[u8], value_ends: view[i64], target_ends: view[i64], depth: i64, expansions: i64, routes: mutable view[i64], route_ends: mutable view[i64]) -> i64 error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-            raise EpisodeError.InvalidContract if depth < 1 or expansions < 1 or scope.len == 0 or value_ends.len % (scope.len + 1) != 0 or route_ends.len != target_ends.len or fallback_size < 0 or fallback_work < 1 or value_room < 1
+        def search_witnesses(paths: view[u8], path_ends: view[i64], shapes: view[i64], rule_columns: view[i64], rule_ends: view[i64], patterns: EnumerationTables, fallback_size: i64, fallback_work: i64, value_room: i64, hinted: bool, scope: view[i64], goal: i64, values: view[u8], value_ends: view[i64], target_ends: view[i64], depth: i64, expansions: i64, oracle_path: view[u8], query_limit: i64, routes: mutable view[i64], route_ends: mutable view[i64]) -> i64 error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            raise EpisodeError.InvalidContract if depth < 1 or expansions < 1 or query_limit < 0 or scope.len == 0 or value_ends.len % (scope.len + 1) != 0 or route_ends.len != target_ends.len or fallback_size < 0 or fallback_work < 1 or value_room < 1
             raise EpisodeError.InvalidContract if not all index in 0..<target_ends.len where target_ends[index] > (target_ends[index - 1] if index > 0 else 0) and target_ends[index].usize() * (scope.len + 1) <= value_ends.len
             try check_packed(values, value_ends)
             found: darray[darray[i64]] =
-                library: SearchContext = try search_library(paths, path_ends, shapes, rule_columns, rule_ends, patterns, fallback_size, fallback_work, value_room, hinted) can Global{Read,Write}
+                library: SearchContext = try asking_library(try search_library(paths, path_ends, shapes, rule_columns, rule_ends, patterns, fallback_size, fallback_work, value_room, hinted), oracle_path, query_limit) can Global{Read,Write}
                 [searched_target(library, scope, values, value_ends, (target_ends[target - 1] if target > 0 else 0).usize(), target_ends[target].usize(), goal, depth, expansions) for target in 0..<target_ends.len]
             raise EpisodeError.ReleaseFailed if not (settled() can Global{Read,Write})
             # Entries past the room are counted, not written, so a short `routes` learns its need.
@@ -345,13 +350,13 @@ extend Native:
             experts: darray[SearchExpert] = [try shaped((try search_expert(paths, path_ends, index) can Global{Read,Write}), shapes, index) for index in 0..<path_ends.len]
             rules: darray[SearchRule] = [try search_rule(rule_columns, rule_ends, index, experts) for index in 0..<rule_ends.len]
             fallback: EnumerationSpace = try enumeration_library([expert for expert in experts], patterns, value_room)
-            SearchContext{experts: experts, rules: rules, fallback: fallback, fallback_size: fallback_size, fallback_work: fallback_work, hinted: hinted}
+            SearchContext{experts: experts, rules: rules, fallback: fallback, fallback_size: fallback_size, fallback_work: fallback_work, hinted: hinted, oracle: null, query_limit: 0}
 
         # One search's route over examples `first` up to `last`, empty where none was found; its
         # memo and expansions are its own.
         def searched_target(library: SearchContext&, scope: view[i64], values: view[u8], value_ends: view[i64], first: usize, last: usize, goal: i64, depth: i64, expansions: i64) -> darray[i64] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             target: Goal = target_goal(scope, values, value_ends, first, last, goal)
-            solve(library, Solved{state: SearchState{memo: [], active: [], remaining: expansions, shared: unlimited(library.fallback_work)}, route: [], stopped: false}, target, depth).route
+            solve(library, Solved{state: SearchState{memo: [], active: [], remaining: expansions, shared: unlimited(library.fallback_work, target)}, route: [], stopped: false}, target, depth).route
 
         # The goal of a search over examples `first` up to `last`, each its scope values and then
         # its answer.
@@ -376,16 +381,17 @@ extend Native:
 
         def witnessed(path: cstr, step: Loaded, ported: bool, slotted: bool) -> SearchExpert can[Memory.Allocate, Abort.Panic]:
             slot_witness: Loaded? = load(path, "nca_slot_witness_v1") can Global{Read,Write}
+            query_witness: Loaded? = load(path, "nca_query_witness_v1") can Global{Read,Write}
             if (load(path, "nca_witness_v1") can Global{Read,Write}) is single:
-                return SearchExpert{step: step, ported: ported, slotted: slotted, witness: single, resumable: false, slot_witness: slot_witness, variables: 0, inputs: 0, slots: 0}
+                return SearchExpert{step: step, ported: ported, slotted: slotted, witness: single, resumable: false, slot_witness: slot_witness, query_witness: query_witness, variables: 0, inputs: 0, slots: 0}
             resumable: Loaded? = load(path, "nca_witness_next_v1") can Global{Read,Write}
-            SearchExpert{step: step, ported: ported, slotted: slotted, witness: resumable, resumable: true, slot_witness: slot_witness, variables: 0, inputs: 0, slots: 0}
+            SearchExpert{step: step, ported: ported, slotted: slotted, witness: resumable, resumable: true, slot_witness: slot_witness, query_witness: query_witness, variables: 0, inputs: 0, slots: 0}
 
         # The expert with its contract's variable, input and slot counts, the three `shapes`
         # columns from `3 * index`.
         def shaped(expert: SearchExpert, shapes: view[i64], index: usize) -> SearchExpert error[EpisodeError]:
             raise EpisodeError.InvalidContract if 3 * index + 3 > shapes.len or shapes[3 * index] < 0 or shapes[3 * index + 1] < 0 or shapes[3 * index + 2] < 0 or (shapes[3 * index + 2] > 0 and not expert.slotted)
-            SearchExpert{step: expert.step, ported: expert.ported, slotted: expert.slotted, witness: expert.witness, resumable: expert.resumable, slot_witness: expert.slot_witness, variables: shapes[3 * index], inputs: shapes[3 * index + 1], slots: shapes[3 * index + 2]}
+            SearchExpert{step: expert.step, ported: expert.ported, slotted: expert.slotted, witness: expert.witness, resumable: expert.resumable, slot_witness: expert.slot_witness, query_witness: expert.query_witness, variables: shapes[3 * index], inputs: shapes[3 * index + 1], slots: shapes[3 * index + 2]}
 
         # Rule `index`; a decomposed rule's expert must export a witness.
         def search_rule(columns: view[i64], ends: view[i64], index: usize, experts: darray[SearchExpert]&) -> SearchRule error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
@@ -398,5 +404,5 @@ extend Native:
             raise EpisodeError.InvalidContract if record[inputs_at] != experts[record[0]].inputs or inputs_at + 2 + record[inputs_at].usize() > record.len
             signatures, end = try slot_signatures(record, inputs_at + 1 + record[inputs_at].usize())
             raise EpisodeError.InvalidContract if end != record.len or signatures.count.i64() != experts[record[0]].slots
-            raise EpisodeError.Unavailable if record[2] == DecomposedPhase and (experts[record[0]].witness == null if signatures.count == 0 else (experts[record[0]].slot_witness == null or signatures.count != 1))
+            raise EpisodeError.Unavailable if record[2] == DecomposedPhase and (experts[record[0]].witness == null if signatures.count == 0 else ((experts[record[0]].slot_witness == null and experts[record[0]].query_witness == null) or signatures.count != 1))
             SearchRule{expert: record[0], output: record[1], phase: record[2], head: [(record[0] if entry == 0 else record[3 + entry]) for entry in 0..<(record[3].usize() + 1)], inputs: [kind for kind in record[(inputs_at + 1):(inputs_at + 1 + record[inputs_at].usize())]], slots: signatures}

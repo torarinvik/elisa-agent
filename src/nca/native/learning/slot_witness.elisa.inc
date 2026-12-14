@@ -127,14 +127,11 @@ extend Native:
         # The decomposition a slot expert's witness gives for the hint, an expansion, with the
         # hint's values as its input goals and the slot's examples as its slot goal.
         def slot_split(context: SearchContext&, entering: Solved, rule: SearchRule&, goal: Goal&, fuel: i64, hint: darray[darray[darray[u8]]]&) -> Solved can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            asked, offered = offered_examples(context, entering, rule, goal, hint)
             slot: Goal =
-                examples: darray[darray[darray[u8]]] =
-                    offered: darray[darray[darray[u8]]]? =
-                        witness: Loaded = get context.experts[rule.expert].slot_witness else return entering
-                        slot_examples(witness, goal, hint, rule.slots[0].inputs.count + 1)
-                    get offered else return entering
+                examples: darray[darray[darray[u8]]] = get offered else return asked
                 Goal{scope: [kind for kind in rule.slots[0].inputs], inputs: [[part for part in example[0:(example.count - 1)]] for example in examples], output: rule.slots[0].output, answers: [example[example.count - 1] for example in examples]}
-            solved: Solved = spent(entering)
+            solved: Solved = spent(asked)
             return solved if solved.stopped
             for input in 0..<(rule.inputs.count + 1) |found: mutable Solved = Solved{state: solved.state, route: [], stopped: false}, routes: mutable darray[i64] = [entry for entry in rule.head], complete: mutable bool = true| -> Solved{state: found.state, route: (routes if complete and route_reproduces(context, routes, goal) else []), stopped: false}:
                 found <-
@@ -143,6 +140,15 @@ extend Native:
                 complete <- found.route.count > 0
                 break if not complete
                 routes.extend(found.route)
+
+        # The slot examples the expert's query witness gives (queried_witness.elisa.inc), or else
+        # its slot witness, with the state after any questions asked.
+        def offered_examples(context: SearchContext&, entering: Solved, rule: SearchRule&, goal: Goal&, hint: darray[darray[darray[u8]]]&) -> (solved: Solved, examples: darray[darray[darray[u8]]]?) can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            width: usize = rule.slots[0].inputs.count + 1
+            if context.experts[rule.expert].query_witness is queries:
+                return queried_examples(context, entering, queries, rule, goal, hint, width)
+            witness: Loaded = get context.experts[rule.expert].slot_witness else return (entering, null)
+            (entering, slot_examples(witness, goal, hint, width))
 
         # The slot examples the witness gives for the goal's answers and the hint, each its
         # `width` parts (the slot's inputs, then its answer); none where it gives no
