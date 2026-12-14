@@ -17,6 +17,7 @@ error RootError:
     Capacity
     RetainedParent
     MissingParent
+    DigestMismatch
 
 struct StoreRoot:
     store: u64

@@ -405,3 +405,5 @@ class IndexedStore:
             raise ValueError("memory record is a parent of a retained record")
         if code == 9:
             raise ValueError("memory parent does not exist")
+        if code == 10:
+            raise ValueError("memory record digest mismatch or identity collision")

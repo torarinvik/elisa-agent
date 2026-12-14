@@ -144,3 +144,23 @@ def test_record_payload_budget_and_missing_later_parent(store: IndexedStore) -> 
         with pytest.raises(BufferError):
             limited.append(missing)
         assert store.inspect() == before
+
+
+def test_native_record_digest_vectors(store: IndexedStore) -> None:
+    import hashlib
+
+    for length in (0, 1, 3, 55, 56, 63, 64, 65, 119, 120, 127, 128, 129, 4096, 1_000_000):
+        data = bytes(range(256)) * (length // 256) + bytes(range(length % 256))
+        expected = b"sha256:" + hashlib.sha256(data).hexdigest().encode()
+        assert store._kernel.record_reference(data) == expected
+
+
+def test_native_edit_rechecks_untrusted_digest(store: IndexedStore) -> None:
+    initial = store.create_channels(1, 1, capacity_bytes=5000)
+    original = MemoryRecord("item", b"a", "source", 1.0)
+    substitute = MemoryRecord("item", b"b", "source", 1.0)
+    change = dict(name=b"records", reference=original.ref.encode(), encoded=substitute.encode(), remove=0)
+    with pytest.raises(store._kernel.RootError) as failure:
+        store._kernel.change_record(store._path, initial, 2, change, store._budget, 4096)
+    assert failure.value.code == 10
+    assert store.inspect() == initial

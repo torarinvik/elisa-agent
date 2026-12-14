@@ -1,3 +1,5 @@
+include "std:sha256.elisa"
+
 struct RecordQuery:
     name: view[u8]
     reference: view[u8]
@@ -17,7 +19,22 @@ struct RecordResult:
     rows: darray[RecordRow]
 
 extend IndexedPages:
+    public:
+        def record_reference(encoded: view[u8]) -> darray[u8] error[RootError] can[Abort.Panic, Memory.Allocate]:
+            raise RootError.Exhausted if encoded.len.u64() > 0x1fffffffffffffff
+            digest: u8[32] = Sha256::digest(encoded)
+            for byte in digest[0:32] |reference: mutable darray[u8] = [115, 104, 97, 50, 53, 54, 58]| -> reference:
+                reference <- reference.push(hex_digit(byte >> 4)).push(hex_digit(byte & 15))
+
     private:
+        def hex_digit(nibble: u8) -> u8:
+            requires nibble < 16
+            nibble + 48 if nibble < 10 else nibble + 87
+
+        def verify_identity(encoded: view[u8], reference: view[u8]) -> void error[RootError] can[Abort.Panic, Memory.Allocate]:
+            actual: darray[u8] = try record_reference(encoded)
+            raise RootError.DigestMismatch if not same_bytes(actual[0:actual.count], reference)
+
         def record_channel(stream: mutable void&, directory: PageDirectory&, catalog: ChannelCatalog, name: view[u8], budget: usize) -> NamedChannel error[RootError] can[Blocking.IO, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             channel: NamedChannel = |stream|
                 empty: u8[1] = []
@@ -53,6 +70,8 @@ extend IndexedPages:
                             try loaded_extent(stream, body, payload_bytes)
                         else:
                             []
+                    if lookup:
+                        try verify_identity(encoded[0:encoded.count], query.reference)
                     rows.push(RecordRow{position: item.address, reference: [byte for byte in bytes[1:72]], encoded: encoded})
 
     public:
@@ -70,8 +89,8 @@ extend IndexedPages:
             rows: darray[RecordRow] = try record_rows(stream, &directory, channel, query, payload_bytes)
             RecordResult{receipt: PageReceipts::of(&directory), used: channel.used, entries: channel.entries, position: channel.position, rows: rows}
 
-# Canonical record bodies and their SHA-256 identities are supplied by the
-# trusted codec. The receipt binds its identity and supersession checks to this edit.
+# The trusted codec supplies canonical bodies and checks supersession types.
+# Elisa verifies the digest against the bytes before publication.
 struct RecordChange:
     name: view[u8]
     reference: view[u8]
@@ -141,6 +160,7 @@ extend IndexedPages:
                 raise RootError.Conflict if change.reference.len == 0 and (change.remove != 0 or change.encoded.len != 0)
                 raise RootError.Conflict if change.reference.len != 0 and change.reference.len != 71
                 if change.reference.len != 0:
+                    try verify_identity(change.encoded, change.reference)
                     raise RootError.Conflict if (try reference_position(stream, &directory, old, change.reference)) != change.remove
                     if change.remove == 0:
                         try check_links(stream, &directory, old, change.encoded, change.reference[0:0])

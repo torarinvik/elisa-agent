@@ -7,7 +7,7 @@ from typing import TypedDict
 from nca.effects import require_effect
 from nca.memory.channels import transaction_id
 from nca.memory.indexed import IndexedStore, PageReceipt
-from nca.memory.records import MemoryRecord, _decode, _digest
+from nca.memory.records import MemoryRecord, _decode
 from nca.objects import Ref
 
 
@@ -90,8 +90,6 @@ class IndexedRecords:
         if not snapshot["rows"]:
             raise KeyError(reference)
         row = snapshot["rows"][0]
-        if _digest(row["encoded"]) != reference:
-            raise ValueError("memory record digest mismatch")
         return snapshot["receipt"], row, _decode(row["encoded"])
 
     def get(self, reference: Ref) -> MemoryRecord:
@@ -106,7 +104,11 @@ class IndexedRecords:
         encoded = record.encode()
         if len(encoded) > self._budget:
             raise BufferError("record exceeds payload budget")
-        reference = _digest(encoded)
+        try:
+            reference: Ref = self.store._kernel.record_reference(encoded).decode("ascii")
+        except self.store._kernel.RootError as error:
+            self.store._raise(error.code)
+            raise
         while True:
             snapshot = self._read(reference)
             if snapshot["rows"]:

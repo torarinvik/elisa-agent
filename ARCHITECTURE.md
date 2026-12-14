@@ -3138,11 +3138,15 @@ bodies on lookup and append. Scans return bounded batches of positions
 and references without loading bodies. Lookup scans reference metadata
 linearly and directory workspace is still required.
 
-The interactive Python codec supplies canonical JSON and digest identity,
-checks the digest on retrieval, and verifies supersession types against
-the commit receipt. The raw native edit entry trusts that codec and is
-restricted to the host. These operations do not yet establish a
-standalone native codec or a sustained record workload CPU bound.
+Elisa computes references with the standard library's `Sha256::digest`.
+The native entry verifies each submitted body against its reference
+before editing and checks stored bytes on lookup, independently of the
+extent checksum. A metadata scan alone does not verify record bodies.
+The interactive Python codec still supplies canonical JSON and checks
+supersession types against the commit receipt. The host-only edit entry
+trusts those codec checks. The digest implementation has differential
+test coverage. A standalone codec and a sustained record workload CPU
+bound remain unverified.
 
 The page journal requires the system SQLite library at build time. A host
 provisions a version 4 store, then submits one or more frames through

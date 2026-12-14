@@ -84,7 +84,12 @@ def read_records(path: cstr, query: RecordQuery, budget: usize, payload_bytes: u
 def change_record(path: cstr, expected: PageReceipt, transaction: u64, change: RecordChange, budget: usize, payload_bytes: usize) -> PageReceipt error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
     try IndexedPages::change_record(path, expected, transaction, change, budget, payload_bytes)
 
+@python_release_gil
+def record_reference(encoded: view[u8]) -> darray[u8] error[RootError] can[Abort.Panic, Memory.Allocate]:
+    try IndexedPages::record_reference(encoded)
+
 export pymodule indexed_pages:
+    fn record_reference
     fn change_record
     fn read_records
     fn read_working_into
