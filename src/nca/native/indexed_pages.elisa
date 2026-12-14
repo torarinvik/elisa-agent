@@ -104,7 +104,12 @@ def replay_records(path: cstr, query: RecordQuery, budget: usize, payload_bytes:
 def lookup_records(path: cstr, name: view[u8], references: darray[darray[u8]], budget: usize, payload_bytes: usize) -> RecordBatch error[RootError] can[Global.Read, Global.Write, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
     try IndexedPages::lookup_records(path, name, &references, budget, payload_bytes) can Global{Read,Write}
 
+@python_release_gil
+def append_record(path: cstr, name: view[u8], transaction: u64, value: RecordValue, budget: usize, payload_bytes: usize) -> RecordAppend error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+    try IndexedPages::append_record(path, name, transaction, &value, budget, payload_bytes)
+
 export pymodule indexed_pages:
+    fn append_record
     fn lookup_records
     fn replay_records
     fn decode_record

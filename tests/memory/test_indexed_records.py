@@ -361,3 +361,44 @@ def test_ordered_lookup_pages_check_authority_and_missing_positions(store: Index
         channel.close()
         with pytest.raises(RuntimeError):
             next(pending)
+
+
+def test_typed_append_preserves_original_position_and_transaction(store: IndexedStore) -> None:
+    store.create_channels(1, 1, capacity_bytes=5000)
+    channel = records(store)
+    first = MemoryRecord("item", b"first", "source", 1)
+    second = MemoryRecord("item", b"second", "source", 2)
+    with expert_scope(BOTH):
+        assert channel.append_position(first) == (1, first.ref)
+        assert channel.append_position(second) == (2, second.ref)
+        before = store.inspect()
+        assert channel.append_position(first) == (1, first.ref)
+        assert store.inspect() == before
+        value = store._kernel.decode_record(MemoryRecord("item", b"third", "source", 3).encode())
+        for transaction in (0, before["transaction"]):
+            with pytest.raises(store._kernel.RootError) as failed:
+                store._kernel.append_record(store._path, b"records", transaction, value, store._budget, 4096)
+            assert failed.value.code == 3
+            assert store.inspect() == before
+        channel.close()
+        with pytest.raises(RuntimeError):
+            channel.append(first)
+
+
+def test_concurrent_typed_appends_keep_every_position(store: IndexedStore) -> None:
+    store.create_channels(1, 1, capacity_bytes=100000)
+    barrier = Barrier(4)
+
+    def writer(index: int) -> list[tuple[int, str]]:
+        channel = records(store)
+        with expert_scope(BOTH):
+            barrier.wait(timeout=5)
+            return [channel.append_position(MemoryRecord("item", bytes([index, step]), "source", step))
+                    for step in range(8)]
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        batches = list(pool.map(writer, range(4)))
+    expected = sorted(row for batch in batches for row in batch)
+    assert [position for position, _ in expected] == list(range(1, 33))
+    with expert_scope(BOTH):
+        assert records(store).scan(limit=33) == tuple(expected)

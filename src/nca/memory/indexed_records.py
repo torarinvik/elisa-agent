@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterator, Sequence
+from secrets import randbits
 from typing import TypedDict
 
 from nca.effects import require_effect
@@ -199,25 +200,19 @@ class IndexedRecords:
 
     def append_position(self, record: MemoryRecord) -> tuple[int, Ref]:
         require_effect(self.write_effect)
+        if self._closed:
+            raise RuntimeError("record channel is closed")
         value = dict(type_id=record.type_id.encode(), payload=record.payload,
                      producer=record.producer.encode(), observed_at=_number_token(record.observed_at),
                      parents=[parent.encode() for parent in record.parents],
                      confidence=_number_token(record.confidence), supersedes=(record.supersedes or "").encode())
         try:
-            encoded = self.store._kernel.encode_record(value, self._budget)
-            reference: Ref = self.store._kernel.record_reference(encoded).decode("ascii")
+            result = self.store._kernel.append_record(
+                self.store._path, self.channel.encode(), randbits(64) or 1, value, self.store._budget, self._budget)
         except self.store._kernel.RootError as error:
             self.store._raise(error.code)
             raise
-        while True:
-            snapshot = self._read(reference)
-            if snapshot["rows"]:
-                row = snapshot["rows"][0]
-                if row["encoded"] != encoded:
-                    raise ValueError("memory identity collision or corruption")
-                return row["position"], reference
-            if self._commit(snapshot["receipt"], reference, encoded):
-                return snapshot["position"] + 1, reference
+        return result["position"], result["reference"].decode("ascii")
 
     def remove(self, reference: Ref) -> int:
         require_effect(self.write_effect)

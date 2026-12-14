@@ -179,6 +179,10 @@ extend IndexedPages:
 
 # The codec supplies canonical bodies. Elisa verifies the digest and
 # checks provenance against the same generation used for publication.
+struct RecordAppend:
+    position: u64
+    reference: darray[u8]
+
 struct RecordChange:
     name: view[u8]
     reference: view[u8]
@@ -227,7 +231,9 @@ extend IndexedPages:
                 try fill(stream, item, scratch[0:item.length.usize()])
                 try check_links(stream, directory, channel, scratch[0:item.length.usize()], change.reference, budget)
 
-        def record_frame(path: cstr, expected: PageReceipt, change: RecordChange, budget: usize, payload_bytes: usize) -> ChannelFrame error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+        # A caller supplying a receipt requests an exact raw edit. Only the
+        # typed append path computes its own reference and accepts duplicates.
+        def record_frame(path: cstr, expected: PageReceipt?, change: RecordChange, budget: usize, payload_bytes: usize) -> (frame: ChannelFrame, existing: u64) error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             stream: mutable heap void& = get fopen(path.cast[u8&], "rb") else raise RootError.Storage
             defer block:
                 _ = fclose(stream)
@@ -235,7 +241,8 @@ extend IndexedPages:
                 empty: LookupIndex = LookupIndex{heads: {}, links: []}
                 scan: DirectoryScan = try read_directory(stream, budget, DirectoryMode.Full, &empty)
                 scan.directory
-            try check_predecessor(&directory, expected)
+            if expected is receipt:
+                try check_predecessor(&directory, receipt)
             removed, edits, updated = |stream|
                 catalog: ChannelCatalog = try channel_catalog(stream, &directory)
                 old: NamedChannel = try record_channel(stream, &directory, catalog, change.name, budget)
@@ -244,12 +251,17 @@ extend IndexedPages:
                 raise RootError.Conflict if change.reference.len == 0 and (change.remove != 0 or change.encoded.len != 0)
                 raise RootError.Conflict if change.reference.len != 0 and change.reference.len != 71
                 if change.reference.len != 0:
-                    try verify_identity(change.encoded, change.reference)
-                    raise RootError.Conflict if (try reference_position(stream, &directory, old, change.reference)) != change.remove
-                    if change.remove == 0:
+                    if expected != null:
+                        try verify_identity(change.encoded, change.reference)
+                    position: u64 = try reference_position(stream, &directory, old, change.reference)
+                    if position != change.remove:
+                        raise RootError.Conflict if expected != null
+                        body: darray[u8] = try loaded_extent(stream, try record_extent(&directory, old, position), payload_bytes)
+                        return (ChannelFrame{directory: directory, catalog: catalog, edits: [], removed: [], deleted: 0}, position) if same_bytes(body[0:body.count], change.encoded) else raise RootError.DigestMismatch
+                    elif position == 0:
                         try check_links(stream, &directory, old, change.encoded, change.reference[0:0], payload_bytes)
                     else:
-                        item: PageExtent = try record_extent(&directory, old, change.remove)
+                        item: PageExtent = try record_extent(&directory, old, position)
                         raise RootError.Corrupt if item.length != change.encoded.len.u64() or item.checksum != StoreRoots::checksum(change.encoded)
                 removed, channel, used = |stream|
                     number: u64 = total.u64() if old.number == 0 else old.number
@@ -268,14 +280,10 @@ extend IndexedPages:
                         (empty, NamedChannel{number: number, kind: 2, position: old.position + added, used: old.used + charge, entries: old.entries + added}, catalog.used + charge)
                 edits: darray[ChannelEdit] = [] if change.reference.len == 0 and old.kind == 2 else [ChannelEdit{source: 0, channel: channel, first: 0, replacement: []}]
                 (removed, edits, ChannelCatalog{capacity: catalog.capacity, used: used, channels: total, fingerprint: catalog.fingerprint})
-            ChannelFrame{directory: directory, catalog: updated, edits: edits, removed: removed, deleted: 2 if change.remove != 0 else 0}
+            (ChannelFrame{directory: directory, catalog: updated, edits: edits, removed: removed, deleted: 2 if change.remove != 0 else 0}, 0.u64())
 
-    public:
-        def change_record(path: cstr, expected: PageReceipt, transaction: u64, change: RecordChange, budget: usize, payload_bytes: usize) -> PageReceipt error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
-            raise RootError.Conflict if transaction == 0 or transaction == expected.transaction
+        def commit_record(path: cstr, frame: ChannelFrame&, transaction: u64, change: RecordChange, budget: usize) -> PageReceipt error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             result: PageDirectory =
-                frame: ChannelFrame = try record_frame(path, expected, change, budget, payload_bytes)
-                return expected if frame.edits.count == 0
                 encoded: PackedFrame =
                     writes: darray[ChannelWrite] =
                         if change.remove != 0 or change.reference.len == 0:
@@ -283,6 +291,36 @@ extend IndexedPages:
                         else:
                             [ChannelWrite{address: frame.edits[0].channel.position, bytes: change.encoded, key: change.reference}]
                     batches: darray[ChannelBatch] = [ChannelBatch{name: change.name, writes: writes}]
-                    packed_frame(&frame, &batches, expected.clock)
-                try publish_frame(path, &frame, transaction, expected.clock, encoded.rows[0:encoded.rows.count], encoded.data[0:encoded.data.count], budget)
+                    packed_frame(frame, &batches, frame.directory.clock)
+                try publish_frame(path, frame, transaction, frame.directory.clock, encoded.rows[0:encoded.rows.count], encoded.data[0:encoded.data.count], budget)
             PageReceipts::of(&result)
+
+        def admit_record(path: cstr, transaction: u64, change: RecordChange, budget: usize, payload_bytes: usize) -> u64 error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+            while position == 0 |position: mutable u64 = 0| -> position:
+                position <-
+                    frame, existing = try record_frame(path, null, change, budget, payload_bytes)
+                    return existing if existing != 0
+                    raise RootError.Conflict if transaction == frame.directory.root.transaction
+                    catch commit_record(path, &frame, transaction, change, budget):
+                        _:
+                            frame.edits[0].channel.position
+                        error failure:
+                            raise failure if failure != RootError.Conflict
+                            current: PageReceipt = try inspect(path, budget)
+                            0.u64() if current.store == frame.directory.root.store and current.generation > frame.directory.root.generation else raise failure
+
+    public:
+        def append_record(path: cstr, name: view[u8], transaction: u64, value: RecordValue&, budget: usize, payload_bytes: usize) -> RecordAppend error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+            raise RootError.Conflict if transaction == 0
+            position, reference =
+                encoded: darray[u8] = try RecordCodec::encode(value, payload_bytes)
+                digest: darray[u8] = try record_reference(encoded[0:encoded.count])
+                change: RecordChange = RecordChange{name: name, reference: digest[0:digest.count], encoded: encoded[0:encoded.count], remove: 0}
+                (try admit_record(path, transaction, change, budget, payload_bytes), digest)
+            RecordAppend{position: position, reference: reference}
+
+        def change_record(path: cstr, expected: PageReceipt, transaction: u64, change: RecordChange, budget: usize, payload_bytes: usize) -> PageReceipt error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+            raise RootError.Conflict if transaction == 0 or transaction == expected.transaction
+            frame, _ = try record_frame(path, expected, change, budget, payload_bytes)
+            return expected if frame.edits.count == 0
+            try commit_record(path, &frame, transaction, change, budget)

@@ -3131,9 +3131,14 @@ against a fresh snapshot. An uncertain publication requires inspection.
 
 Elisa stores each canonical body with its SHA-256 reference at a positive
 append position. The channel cursor survives deletion and migration.
-Duplicate appends return the original position. Admission charges the
-body and reference against the same capacity as working pages. Elisa
-checks the parent array of the canonical encoding against existing
+`IndexedPages::append_record` encodes the typed fields and computes the
+reference once. Each attempt uses one directory snapshot for duplicate
+detection and admission. A duplicate must match the stored body byte for
+byte and returns its original position without publication. A fresh
+append publishes one transaction. A publication conflict is retried only
+if the same store has advanced to a newer generation. Uncertain outcomes
+propagate to the caller. Admission charges the body and reference
+against the same capacity as working pages. Elisa checks the parent array of the canonical encoding against existing
 references. Removal scans later bodies for dependent records, reusing
 a buffer bounded by `payload_bytes`. The same limit applies to individual
 bodies on lookup and append. Scans return bounded batches of positions
