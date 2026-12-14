@@ -59,15 +59,21 @@ module StorePublication:
                         size.u64()
                 raise RootError.Conflict if (start != 0 or data.len != 0) and start != offset
                 raise RootError.Exhausted if data.len.u64() > 0x7fffffffffffffff - offset
+                raise RootError.Exhausted if manifest.len.u64() > 0x7fffffffffffffff - offset - data.len.u64()
                 StoreRoot{store: request.store, generation: generation, transaction: request.transaction, offset: offset + data.len.u64(), length: manifest.len.u64(), checksum: StoreRoots::checksum(manifest)}
-            published: bool = |stream|
-                record: darray[u8] = try StoreRoots::encode(root)
-                raise RootError.Storage if data.len > 0 and not written(stream, start, data)
-                raise RootError.Storage if not persisted(stream, root.offset, manifest)
-                # The descriptor may be visible even after an error. Reconcile by identity.
-                persisted(stream, (root.generation % 2) * StoreRoots::SlotBytes, record[0:record.count])
-            root if published else raise RootError.Uncertain
+            raise RootError.Storage if data.len > 0 and not written(stream, start, data)
+            raise RootError.Storage if not persisted(stream, root.offset, manifest)
+            try StorePublication::install(stream, root)
+            root
 
+    public:
+        # The caller holds the exclusive lock and has synchronized every
+        # referenced byte. A descriptor write failure has an uncertain outcome.
+        def install(stream: mutable void&, root: StoreRoot) -> void error[RootError] can[Blocking.IO, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            record: darray[u8] = try StoreRoots::encode(root)
+            raise RootError.Uncertain if not persisted(stream, (root.generation % 2) * StoreRoots::SlotBytes, record[0:record.count])
+
+    private:
         # CRC equality alone cannot establish an idempotent retry.
         def matches(stream: mutable void&, root: StoreRoot, manifest: view[u8]) -> bool error[RootError] can[Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
             return false if not StoreRoots::verified(root, manifest)

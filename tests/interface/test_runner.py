@@ -104,6 +104,10 @@ def test_restart_and_failed_batch(tmp_path: Path) -> None:
                 host.update(creation, 12, [])
             checkpoint = host.inspect()
             assert checkpoint["generation"] == checkpoint["clock"] == 1
+            relocated = tmp_path / "relocated"
+            assert host.compact_to(relocated, checkpoint) == checkpoint
+            subprocess.run([runner, relocated, "1"], check=True, timeout=5)
+            assert host.inspect() == checkpoint
             # Replace the malformed third batch from Python after native execution.
             host.update(checkpoint, 12, [dict(channel=2, address=2, bytes=rows[1][2])])
             subprocess.run([runner, hosted], check=True, timeout=5)
@@ -132,6 +136,8 @@ def test_restart_and_failed_batch(tmp_path: Path) -> None:
                 assert packed[ends[done - 2] if done > 1 else 0:ends[done - 1]] == result
             results[3, done - 1] = result
             assert snapshot(indexed, done) == initial | results | {(4, done): state[0][1]}
+        if with_host:
+            assert snapshot(relocated, 2) == snapshot(indexed, 2)
         before = indexed.read_bytes()
         assert continuous.read_bytes() == before
         # A torn publication leaves the preceding generation valid. The same

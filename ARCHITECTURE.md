@@ -3005,7 +3005,16 @@ the flat directory. The index, changes, payload and serialized drafts
 still consume memory. A dense rewrite can stage
 a complete manifest. Creation and the explicit full-directory API
 materialize the entry array.
-The file grows monotonically and old blocks are retained.
+The source file grows monotonically. `IndexedStore.compact_to` holds a
+shared lock, checks the expected receipt and admits the exact output
+size before copying the latest generation. It verifies live payloads in
+64 KiB chunks and writes a flat directory one leaf at a time. A private
+sibling file is synchronized before publication by exclusive hard link.
+A crash can leave a temporary sibling. Failed cleanup or directory sync
+after publication makes the outcome uncertain. Inspect before retrying.
+The copy preserves store identity and has only one recovery root. Quiesce
+writers across copy and cutover, keep one authoritative copy and retain
+the old path until its snapshot readers finish.
 This is a storage path for routed batches. The Python store, working
 memory and page journal still use SQLite.
 

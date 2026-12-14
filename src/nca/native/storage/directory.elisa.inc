@@ -258,3 +258,5 @@ extend IndexedPages:
             index: EncodedIndex = DirectoryBlocks::encode(clock, start + data.len.u64(), &old, &previous, &entries)
             root: StoreRoot = try StorePublication::commit_extents(path, request, start, data, index.bytes[0:index.bytes.count])
             PageDirectory{root: root, end_offset: root.offset + root.length, clock: clock, entries: entries, blocks: index.blocks}
+
+include "./compaction.elisa.inc"

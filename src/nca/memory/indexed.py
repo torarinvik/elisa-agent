@@ -85,6 +85,29 @@ class IndexedStore:
             raise
         return result
 
+    def compact_to(self, destination: str | Path, expected: PageReceipt, *,
+                   output_bytes: int = (1 << 63) - 1) -> PageReceipt:
+        """Copy the current live pages into a new file in a trusted directory.
+
+        The destination retains the source identity and generation. Keep one
+        authoritative writer and coordinate cutover after readers have drained.
+        Publication never replaces a file. If directory synchronization or
+        cleanup fails after publication, inspect the destination before retrying.
+        The output limit includes root slots, payloads and directory bytes.
+        """
+        target = os.fsencode(Path(destination).absolute())
+        if b"\0" in target:
+            raise ValueError("destination paths cannot contain NUL")
+        if type(output_bytes) is not int or not 0 <= output_bytes < 1 << 63:
+            raise ValueError("output_bytes must be a nonnegative signed 64-bit size")
+        try:
+            result: PageReceipt = self._kernel.compact_to(
+                self._path, target, expected, self._budget, output_bytes)
+        except self._kernel.RootError as error:
+            self._raise(error.code)
+            raise
+        return result
+
     def update(self, previous: PageReceipt, transaction: int, changes: Sequence[PageChange], *,
                clock: int | None = None) -> PageReceipt:
         """Atomically apply sorted changes if the supplied store and generation are current."""

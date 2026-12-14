@@ -37,7 +37,12 @@ def read_encoded_into(path: cstr, pairs: view[u64], ends: mutable view[i64], out
     points: darray[PageLookup] = [PageLookup{channel: pairs[2 * index], address: pairs[2 * index + 1]} for index in 0..<(pairs.len / 2)]
     try read_into(path, points, ends, output, budget) can Global{Read,Write}
 
+@python_release_gil
+def compact_to(path: cstr, destination: cstr, expected: PageReceipt, budget: usize, output_bytes: u64) -> PageReceipt error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+    try IndexedPages::compact_to(path, destination, expected, budget, output_bytes)
+
 export pymodule indexed_pages:
+    fn compact_to
     fn read_encoded_into
     fn create
     fn update
