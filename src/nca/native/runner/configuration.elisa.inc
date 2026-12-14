@@ -121,13 +121,11 @@ module Configurations:
             count: Unpacking::Read[usize] = try Unpacking::count_from(bytes, at)
             raise RunnerError.Malformed if count.value > bytes.len
             for _ in 0..<count.value |explorings: mutable darray[ConfiguredExploring] = [], position: mutable usize = count.next| -> Unpacking::Read[darray[ConfiguredExploring]]{value: explorings, next: position}:
-                next_position: usize =
+                explorings, position <-
                     groups: Unpacking::Read[darray[i64]] = try Unpacking::integers_from(bytes, position)
                     terms: Unpacking::Read[darray[f64]] = try Unpacking::numbers_from(bytes, groups.next)
                     raise RunnerError.Malformed if terms.value.count != 7
-                    explorings.push(ConfiguredExploring{groups: groups.value, rate: terms.value[0], cap: terms.value[1], start: terms.value[2], trust: terms.value[3], floor: terms.value[4], pace: terms.value[5], opportunities: terms.value[6]})
-                    terms.next
-                position <- next_position
+                    (explorings.push(ConfiguredExploring{groups: groups.value, rate: terms.value[0], cap: terms.value[1], start: terms.value[2], trust: terms.value[3], floor: terms.value[4], pace: terms.value[5], opportunities: terms.value[6]}), terms.next)
 
         def terms_from(bytes: view[u8], at: usize) -> Unpacking::Read[RunTerms] error[RunnerError] can[Abort.Panic, Memory.Allocate]:
             input_type: Unpacking::Read[view[u8]] = try Unpacking::text_from(bytes, at)

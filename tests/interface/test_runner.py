@@ -94,13 +94,16 @@ def test_restart_and_failed_batch(tmp_path: Path) -> None:
                     native.ABI.parent / "runner/runner.elisa"], check=True, timeout=25)
     subprocess.run([compiler, *native.compile_flags(), "-l", "sqlite3", "-l", "dl", "-emit", "exe",
                     "-o", reference, here / "sqlite_runner.elisa"], check=True, timeout=25)
-    configuration = b"".join((
+    configuration_prefix = b"".join((
         header(b"NCAR"), text(os.fsencode(folder)), text(os.fsencode(describer)),
         struct.pack("<qd", 1, 1.), integers(), struct.pack("<dI", 1., 1),
         text(b"example.first"), text(b"1.0"), struct.pack("<qq", 0, -1), numbers(), numbers(1.),
-        struct.pack("<I", 0), text(b"example.value"), text(b"example.byte"),
+    ))
+    configuration_suffix = b"".join((
+        text(b"example.value"), text(b"example.byte"),
         integers(2, -1, 1, -1, -1), struct.pack("<d", 0.),
     ))
+    configuration = configuration_prefix + struct.pack("<I", 0) + configuration_suffix
     path = tmp_path / "store.db"
     store = Store(path, capacity_bytes=65536)
     try:
@@ -113,6 +116,17 @@ def test_restart_and_failed_batch(tmp_path: Path) -> None:
         for target, row in zip(inputs, rows, strict=True):
             target.write_bytes(row[2])
         subprocess.run([provision, indexed, *inputs], check=True, timeout=5)
+        # Decode both exploration entries and reject overlapping group claims.
+        terms = numbers(0., 1., 0., 1., 0., 1., 1.)
+        for group, expected_status in ((2, 0), (1, 4)):
+            configured = tmp_path / f"configured-{group}"
+            source = tmp_path / f"configuration-{group}"
+            entries = struct.pack("<I", 2) + integers(1) + terms + integers(group) + terms
+            source.write_bytes(configuration_prefix + entries + configuration_suffix)
+            subprocess.run([provision, configured, source, *inputs[1:]], check=True, timeout=5)
+            before_configuration = configured.read_bytes()
+            assert subprocess.run([runner, configured, "0"], timeout=5).returncode == expected_status
+            assert configured.read_bytes() == before_configuration
         initial = snapshot(indexed, 0)
         assert initial == {(1, 0): configuration, (2, 0): rows[1][2], (2, 1): rows[2][2],
                            (2, 2): rows[2][2][:2]}

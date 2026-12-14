@@ -59,14 +59,13 @@ module Tables:
                 types: Types =
                     for expert in matched |types: mutable Types = Types{names: [], ends: []}| -> types:
                         types <- with_type(with_type(types, expert.input_type[0:expert.input_type.count]), expert.output_type[0:expert.output_type.count])
-                paths, columns =
-                    for place, expert in matched.enumerate() |paths: mutable darray[u8] = [], columns: mutable darray[i64] = []| -> (paths, columns):
-                        paths.extend([byte for byte in discovery.paths[start_of(&discovery.path_ends, expert.library):discovery.path_ends[expert.library].usize()]])
-                        configured: ConfiguredExpert = configuration.experts[place]
-                        columns.extend([paths.count.i64(), id_of(&types, expert.input_type[0:expert.input_type.count]), id_of(&types, expert.output_type[0:expert.output_type.count]), expert.cost, configured.group, configured.leads_to])
-                terms: RunTerms = configuration.terms
-                routing: Routing = Routing{input_type: id_of(&types, terms.input_type), output_type: id_of(&types, terms.output_type), budget: terms.budget, step_budget: terms.step_budget, confidence: terms.confidence, capacity: terms.capacity, situation_capacity: terms.capacity if terms.situation_capacity == -1 else terms.situation_capacity, sharpness: configuration.sharpness, width: configuration.width, offered: terms.offered}
-                (paths, columns, routing)
+                routing: Routing =
+                    terms: RunTerms = configuration.terms
+                    Routing{input_type: id_of(&types, terms.input_type), output_type: id_of(&types, terms.output_type), budget: terms.budget, step_budget: terms.step_budget, confidence: terms.confidence, capacity: terms.capacity, situation_capacity: terms.capacity if terms.situation_capacity == -1 else terms.situation_capacity, sharpness: configuration.sharpness, width: configuration.width, offered: terms.offered}
+                for place, expert in matched.enumerate() |paths: mutable darray[u8] = [], columns: mutable darray[i64] = []| -> (paths, columns, routing):
+                    paths.extend([byte for byte in discovery.paths[start_of(&discovery.path_ends, expert.library):discovery.path_ends[expert.library].usize()]])
+                    configured: ConfiguredExpert = configuration.experts[place]
+                    columns.extend([paths.count.i64(), id_of(&types, expert.input_type[0:expert.input_type.count]), id_of(&types, expert.output_type[0:expert.output_type.count]), expert.cost, configured.group, configured.leads_to])
             keys, owners =
                 for place, expert in configuration.experts.enumerate() |keys: mutable darray[f64] = [], owners: mutable darray[i64] = []| -> (keys, owners):
                     keys.extend([value for value in expert.keys])
@@ -125,12 +124,11 @@ module Tables:
 
         # This runner grants no effects. An omitted declaration cannot establish purity.
         def routed(library: usize, manifest: ExpertManifest) -> Matched error[RunnerError] can[Abort.Panic, Memory.Allocate]:
-            effects: darray[sview] = get manifest.effects else raise RunnerError.UnknownExpert
-            raise RunnerError.UnknownExpert if effects.count != 0
+            raise RunnerError.UnknownExpert if (get manifest.effects else raise RunnerError.UnknownExpert).count != 0
             raise RunnerError.UnknownExpert if manifest.contract.inputs.count != 1 or manifest.contract.slots.count != 0 or not (any entry in manifest.entries where entry == "nca_step_v1")
             cost: f64 = manifest.costs.cost
             raise RunnerError.UnknownExpert if not (cost >= 1.0 and cost <= LargestCost and cost.i64().f64() == cost)
-            return Matched{library: library, input_type: [byte for byte in manifest.contract.inputs[0]], output_type: [byte for byte in manifest.contract.output], cost: cost.i64()}
+            Matched{library: library, input_type: [byte for byte in manifest.contract.inputs[0]], output_type: [byte for byte in manifest.contract.output], cost: cost.i64()}
 
         def id_of(types: Types&, name: view[u8]) -> i64 can[Abort.Panic]:
             (place.i64() if found < 0 and same_bytes(types.names[start_of(&types.ends, place):types.ends[place].usize()], name) else found for place in 0..<types.ends.count with found: i64 = -1)

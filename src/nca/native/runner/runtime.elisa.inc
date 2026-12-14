@@ -41,23 +41,19 @@ module Runner:
         def ran(store: BatchStore, table: Table&, learned: mutable Learned, index: i64, page: Found&) -> (store: BatchStore, learned: Learned) error[RunnerError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Global.Read, Global.Write, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             updated: BatchStore =
                 results: darray[u8] =
-                    outcome, choices, lengths, output =
-                        batch: Batch = try Configurations::batch(page.bytes[0:page.bytes.count])
-                        observations: usize = batch.ends.count
-                        raise RunnerError.Batch if observations > 4294967295 / table.routing.capacity.usize()
-                        output: mutable darray[u8] = [0 for _ in 0..<(observations * table.routing.capacity.usize())]
-                        lengths: mutable darray[i64] = [0 for _ in 0..<observations]
-                        choices: mutable darray[i64] = [0 for _ in 0..<observations]
-                        outcome: Outcome =
-                            fixed: Fixed = table.fixed
-                            exploration: Exploration = Exploration{parameters: fixed.parameters[0:fixed.parameters.count], allowances: learned.allowances[0:learned.allowances.count], given_up: learned.given_up[0:learned.given_up.count], trust: learned.trust[0:learned.trust.count], groups: fixed.groups[0:fixed.groups.count], kinds: fixed.kinds[0:fixed.kinds.count], lasting: fixed.lasting[0:fixed.lasting.count], given: fixed.given[0:fixed.given.count], taken: learned.taken[0:learned.taken.count], last: learned.last[0:learned.last.count], tally: learned.tally[0:learned.tally.count], usual: learned.usual[0:learned.usual.count]}
-                            catch (Native::run_routed(table.paths[0:table.paths.count], table.columns[0:table.columns.count], table.describer[0:table.describer.count], table.keys[0:table.keys.count], table.owners[0:table.owners.count], learned.confirmed[0:learned.confirmed.count], learned.paid[0:learned.paid.count], table.routing, exploration, batch.payload, batch.ends[0:observations], batch.feedback[0:observations], output[0:output.count], lengths[0:observations], choices[0:observations]) can Global{Read,Write}):
-                                result:
-                                    result
-                                error failure:
-                                    raise RunnerError.Batch
-                        (outcome, choices, lengths, output)
-                    Saving::results_record(outcome, choices[0:choices.count], lengths[0:lengths.count], output[0:output.count])
+                    batch: Batch = try Configurations::batch(page.bytes[0:page.bytes.count])
+                    observations: usize = batch.ends.count
+                    raise RunnerError.Batch if observations > 4294967295 / table.routing.capacity.usize()
+                    output: mutable darray[u8] = [0 for _ in 0..<(observations * table.routing.capacity.usize())]
+                    lengths: mutable darray[i64] = [0 for _ in 0..<observations]
+                    choices: mutable darray[i64] = [0 for _ in 0..<observations]
+                    fixed: Fixed = table.fixed
+                    exploration: Exploration = Exploration{parameters: fixed.parameters[0:fixed.parameters.count], allowances: learned.allowances[0:learned.allowances.count], given_up: learned.given_up[0:learned.given_up.count], trust: learned.trust[0:learned.trust.count], groups: fixed.groups[0:fixed.groups.count], kinds: fixed.kinds[0:fixed.kinds.count], lasting: fixed.lasting[0:fixed.lasting.count], given: fixed.given[0:fixed.given.count], taken: learned.taken[0:learned.taken.count], last: learned.last[0:learned.last.count], tally: learned.tally[0:learned.tally.count], usual: learned.usual[0:learned.usual.count]}
+                    catch (Native::run_routed(table.paths[0:table.paths.count], table.columns[0:table.columns.count], table.describer[0:table.describer.count], table.keys[0:table.keys.count], table.owners[0:table.owners.count], learned.confirmed[0:learned.confirmed.count], learned.paid[0:learned.paid.count], table.routing, exploration, batch.payload, batch.ends[0:observations], batch.feedback[0:observations], output[0:output.count], lengths[0:observations], choices[0:observations]) can Global{Read,Write}):
+                        result:
+                            Saving::results_record(result, choices[0:choices.count], lengths[0:lengths.count], output[0:output.count])
+                        error failure:
+                            raise RunnerError.Batch
                 state: darray[u8] = Saving::state_record(index + 1, &learned)
                 try BatchStorage::saved(store, index, results[0:results.count], state[0:state.count])
             (updated, learned)
