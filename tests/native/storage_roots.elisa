@@ -1,0 +1,54 @@
+include "../../src/nca/native/storage/recovery.elisa.inc"
+
+def rejected(even: view[u8], odd: view[u8], size: u64, expected: RootError) -> bool can[Abort.Panic]:
+    catch StoreRoots::selected(even, odd, size):
+        _:
+            false
+        error failure:
+            failure == expected
+
+def sample(generation: u64, store: u64 = 1) -> StoreRoot:
+    StoreRoot{store: store, generation: generation, transaction: generation + 10, offset: 8192 + generation * 9, length: 9, checksum: 0x6c40df5f0b497347}
+
+def checksum_check() -> i32 can[Abort.Panic]:
+    digits: u8[9] = [49, 50, 51, 52, 53, 54, 55, 56, 57]
+    return 1 if not StoreRoots::verified(sample(0), digits[0:9])
+    return 2 if StoreRoots::checksum(digits[3:9], StoreRoots::checksum(digits[0:3])) != sample(0).checksum
+    3 if StoreRoots::verified(sample(0), digits[0:8]) else 0
+
+def conflict(left: StoreRoot, right: StoreRoot) -> bool error[RootError] can[Abort.Panic, Memory.Allocate]:
+    even: darray[u8] = try StoreRoots::encode(left)
+    odd: darray[u8] = try StoreRoots::encode(right)
+    rejected(even[0:64], odd[0:64], 8300, RootError.Conflict)
+
+def exercise() -> i32 error[RootError] can[Abort.Panic, Memory.Allocate]:
+    even: darray[u8] = try StoreRoots::encode(sample(0))
+    odd: darray[u8] = try StoreRoots::encode(sample(1))
+    return 4 if even.count != 64 or odd.count != 64
+    return 5 if (try StoreRoots::selected(even[0:64], odd[0:64], 8210)).generation != 1
+    return 6 if not rejected(even[0:64], odd[0:64], 8209, RootError.Corrupt)
+    return 7 if not rejected(even[0:0], odd[0:0], 0, RootError.Corrupt)
+    return 8 if not rejected(odd[0:64], even[0:64], 8210, RootError.Corrupt)
+    return 9 if not (try conflict(sample(0), sample(1, 2)))
+    return 10 if not (try conflict(sample(4), sample(1)))
+    for length in 0..<64:
+        return 11 if (try StoreRoots::selected(even[0:64], odd[0:length], 8210)).generation != 0
+    for bit in 0..<512 |status: mutable i32 = 0| -> status:
+        damaged: mutable darray[u8] = [byte for byte in odd]
+        damaged[bit / 8] <- damaged[bit / 8] ^ (1.u8() << (bit % 8).u8())
+        status <- 12 if (try StoreRoots::selected(even[0:64], damaged[0:64], 8210)).generation != 0
+
+def main(argc: i64, argv: mutable void&) -> i32 can[Abort.Panic, Memory.Allocate, Blocking.IO, Memory.Release, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+    if argc == 2:
+        arguments: mutable cstr& = argv.cast[mutable cstr&&]
+        catch StoreRecovery::inspect(arguments[1]):
+            root:
+                return root.generation.i32()
+            error failure:
+                return 100 + failure.i32()
+    return 1 if checksum_check() != 0
+    catch exercise():
+        status:
+            status
+        error failure:
+            100 + failure.i32()

@@ -1,0 +1,39 @@
+include "std:elisacore_fileio.elisa"
+include "./roots.elisa.inc"
+
+# Inspect a quiescent store through a single file handle. No writes, truncation,
+# or allocation proportional to file length. Callers must exclude concurrent writers.
+module StoreRecovery:
+    public:
+        def inspect(path: cstr) -> StoreRoot error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+            stream: mutable heap void& = get fopen(path.cast[u8&], "rb") else raise RootError.Storage
+            catch read_root(stream):
+                root:
+                    raise RootError.Storage if fclose(stream) != 0
+                    root
+                error failure:
+                    _ = fclose(stream)
+                    raise failure
+
+    private:
+        def read_root(stream: mutable void&) -> StoreRoot error[RootError] can[Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
+            root: StoreRoot =
+                raise RootError.Storage if fseek(stream, 0, FILEIO_SEEK_END) != 0
+                size: i64 = ftell(stream)
+                raise RootError.Storage if size < 0
+                raise RootError.Corrupt if size < StoreRoots::DataStart.i64()
+                even: mutable u8[64] = []
+                odd: mutable u8[64] = []
+                raise RootError.Storage if fseek(stream, 0, FILEIO_SEEK_SET) != 0 or fread((&even[0]).cast[mutable void&], 1, 64, stream) != 64
+                raise RootError.Storage if fseek(stream, StoreRoots::SlotBytes.isize(), FILEIO_SEEK_SET) != 0 or fread((&odd[0]).cast[mutable void&], 1, 64, stream) != 64
+                try StoreRoots::selected(even[0:64], odd[0:64], size.u64())
+            raise RootError.Corrupt if (try manifest_checksum(stream, root)) != root.checksum
+            root
+
+        def manifest_checksum(stream: mutable void&, root: StoreRoot) -> u64 error[RootError] can[Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
+            raise RootError.Storage if fseek(stream, root.offset.isize(), FILEIO_SEEK_SET) != 0
+            while remaining > 0 |remaining: mutable u64 = root.length, checksum: mutable u64 = 0, buffer: mutable u8[4096] = []| -> checksum:
+                count: usize = remaining.usize() if remaining < 4096 else 4096
+                raise RootError.Storage if fread((&buffer[0]).cast[mutable void&], 1, count, stream) != count
+                checksum <- StoreRoots::checksum(buffer[0:count], checksum)
+                remaining <- remaining - count.u64()
