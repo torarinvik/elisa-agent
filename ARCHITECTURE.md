@@ -2254,7 +2254,9 @@ result applies only to the named workload and its input preparation.
 Install and test the independent core with `uv sync --extra trust`,
 `.venv/bin/python -m pytest -q`, and
 `NCA_NATIVE=0 .venv/bin/python -m pytest -q`. Build core kernels with
-`uv run python -m nca.native`. Kernels include shared learning algorithms from
+`uv run python -m nca.native`. For the full comparison suite, also run
+`uv run python -m nca.native page_journal` with SQLite installed.
+Kernels include shared learning algorithms from
 Elisa Learn's Elisa sources, such as its `Linear` Cholesky solve: name the `src`
 folder of an Elisa Learn checkout or source distribution with `--learn` or
 `ELISA_LEARN_SOURCES`, which `nca.native.compile_flags` passes to the compiler
@@ -3166,7 +3168,15 @@ body. Differential and fault-injection tests cover the codec, digest and
 supersession checks. The sustained record workload CPU bound remains
 unverified.
 
-The page journal requires the system SQLite library at build time. A host
+The default extension build excludes the SQLite comparison journal.
+Build it separately with `python -m nca.native page_journal` before
+running the legacy journal tests or comparison workloads. It links the
+system SQLite library. Indexed working memory and records can run without
+Python's SQLite module. The original `Store`, `MemoryStore` and migration
+tool still require it. Existing files are never converted implicitly
+by `IndexedStore`.
+
+For the SQLite journal, a host
 provisions a version 4 store, then submits one or more frames through
 `PageJournal.write` or `write_encoded`. The native writer opens one
 connection per batch. `PageJournal.read_into` fills caller-owned buffers

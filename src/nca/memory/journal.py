@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import sqlite3
 from array import array
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
@@ -187,6 +186,8 @@ class PageJournal:
         if code == 1:
             if sqlite_code is None:
                 raise RuntimeError("the native journal did not report a SQLite error code")
+            import sqlite3
+
             if sqlite_code & 255 == sqlite3.SQLITE_CONSTRAINT:
                 raise sqlite3.IntegrityError(f"page journal constraint violation ({sqlite_code})")
             raise sqlite3.OperationalError(f"page journal SQLite error ({sqlite_code})")

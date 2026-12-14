@@ -12,7 +12,6 @@ isolation boundary. Capacity counts logical encoded bytes, not database pages, i
 """
 from __future__ import annotations
 
-import sqlite3
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
@@ -39,6 +38,8 @@ class Store:
         if isinstance(capacity_bytes, bool) or not isinstance(capacity_bytes, int) or capacity_bytes < 0:
             raise ValueError("capacity_bytes must be a nonnegative integer")
         self._path = Path(path).absolute()
+        import sqlite3
+
         self._db = sqlite3.connect(path)
         try:
             mode = self._db.execute("PRAGMA journal_mode=WAL").fetchone()[0]
@@ -125,6 +126,8 @@ class Store:
     def _journal_path(self) -> Path:
         # Accessing the connection also checks its thread and open state.
         if self._db.in_transaction:
+            import sqlite3
+
             raise sqlite3.ProgrammingError("cannot start a page journal inside a store transaction")
         return self._path
 

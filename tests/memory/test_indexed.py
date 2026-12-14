@@ -614,3 +614,33 @@ def test_working_points_are_atomic_and_snapshot_scoped(tmp_path: Path) -> None:
     assert read(receipt) == dict(clock=4, rows=5, bytes=6, hits=2, fetches=5)
     assert rows.tolist() == [0, 0, 1, 2, 2, 1, 3, 3, 2, 4, 3, 3, 5, 4, 6]
     assert payload == b"addnew"
+
+
+def test_indexed_memory_without_sqlite_modules(store: IndexedStore, tmp_path: Path) -> None:
+    store.create_channels(1, 1, capacity_bytes=4096)
+    subprocess.run([sys.executable, "-c", """
+import sys
+sys.modules["sqlite3"] = sys.modules["_sqlite3"] = sys.modules["nca.native.page_journal"] = None
+
+from nca.effects import expert_scope
+from nca.memory import Codec, IndexedStore, MemoryRecord, WorkingMemory
+
+def working(store):
+    return WorkingMemory({"seen": 2}, store=store, codecs={"seen": Codec(str.encode, bytes.decode)},
+                         resident_bytes=0)
+
+store = IndexedStore(sys.argv[1])
+memory = working(store)
+memory.write("seen", "value")
+memory.advance()
+with expert_scope(frozenset({"read", "write"})):
+    channel = store.records(read_effect="read", write_effect="write")
+    original = MemoryRecord("item", b"body", "host", 1)
+    reference = channel.append(original)
+    channel.close()
+    reopened = IndexedStore(sys.argv[1])
+    assert working(reopened).at("seen", 0) == "value"
+    records = reopened.records(read_effect="read", write_effect="write")
+    assert records.replay(limit=1) == ((1, reference, original),)
+    assert records.get(reference) == original
+""", str(tmp_path / "store")], check=True)

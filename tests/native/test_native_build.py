@@ -252,3 +252,18 @@ def test_an_expert_using_the_standard_collections_links_beside_the_runtime(tmp_p
     result = session.run([b"\x03\x01\x02", b"\x09"], input_type="given", output_type="answer", capacity=8,
                          budget=2, confidence=1., feedback=[-1., -1.])
     assert [result.value(0), result.value(1)] == [b"\x01\x02\x03", b"\x09"]
+
+
+def test_sqlite_journal_requires_explicit_selection(monkeypatch: pytest.MonkeyPatch) -> None:
+    builds: list[list[Path]] = []
+    monkeypatch.setattr(native, "build", lambda compiler, sources, learn=None: builds.append(sources))
+    command = ["native", "--compiler", "/compiler"]
+    monkeypatch.setattr(sys, "argv", command)
+    native.main()
+    assert any(source.stem == "indexed_pages" for source in builds[0])
+    assert all("sqlite3" not in native.link_flags(source) for source in builds[0])
+    monkeypatch.setattr(sys, "argv", [*command, "page_journal"])
+    native.main()
+    journal, = builds[1]
+    assert journal.stem == "page_journal"
+    assert native.link_flags(journal) == ("-l", "sqlite3")
