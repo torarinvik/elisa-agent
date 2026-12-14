@@ -22,18 +22,22 @@ module StoreRecovery:
 
     public:
         def read_root(stream: mutable void&) -> StoreRoot error[RootError] can[Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
-            root: StoreRoot =
-                raise RootError.Storage if fseek(stream, 0, FILEIO_SEEK_END) != 0
-                size: i64 = ftell(stream)
-                raise RootError.Storage if size < 0
-                raise RootError.Corrupt if size < StoreRoots::DataStart.i64()
-                even: mutable u8[64] = []
-                odd: mutable u8[64] = []
-                raise RootError.Storage if fseek(stream, 0, FILEIO_SEEK_SET) != 0 or fread((&even[0]).cast[mutable void&], 1, 64, stream) != 64
-                raise RootError.Storage if fseek(stream, StoreRoots::SlotBytes.isize(), FILEIO_SEEK_SET) != 0 or fread((&odd[0]).cast[mutable void&], 1, 64, stream) != 64
-                try StoreRoots::selected(even[0:64], odd[0:64], size.u64())
+            root: StoreRoot = try descriptor(stream)
             raise RootError.Corrupt if (try manifest_checksum(stream, root)) != root.checksum
             root
+
+        # Only for comparing a previously verified snapshot under lock.
+        # Publication independently verifies the complete current manifest.
+        def descriptor(stream: mutable void&) -> StoreRoot error[RootError] can[Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
+            raise RootError.Storage if fseek(stream, 0, FILEIO_SEEK_END) != 0
+            size: i64 = ftell(stream)
+            raise RootError.Storage if size < 0
+            raise RootError.Corrupt if size < StoreRoots::DataStart.i64()
+            even: mutable u8[64] = []
+            odd: mutable u8[64] = []
+            raise RootError.Storage if fseek(stream, 0, FILEIO_SEEK_SET) != 0 or fread((&even[0]).cast[mutable void&], 1, 64, stream) != 64
+            raise RootError.Storage if fseek(stream, StoreRoots::SlotBytes.isize(), FILEIO_SEEK_SET) != 0 or fread((&odd[0]).cast[mutable void&], 1, 64, stream) != 64
+            try StoreRoots::selected(even[0:64], odd[0:64], size.u64())
 
     private:
         def manifest_checksum(stream: mutable void&, root: StoreRoot) -> u64 error[RootError] can[Blocking.IO, Abort.Panic, Unsafe.PointerCast]:

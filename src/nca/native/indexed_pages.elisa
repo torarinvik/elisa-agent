@@ -7,19 +7,19 @@ def create(path: cstr, identity: u64, transaction: u64, clock: u64, changes: dar
 
 @python_release_gil
 def update(path: cstr, identity: u64, generation: u64, transaction: u64, clock: u64, changes: darray[PageChange], budget: usize) -> PageReceipt error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
-    updated: PageDirectory =
-        current: PageDirectory = try IndexedPages::opened(path, budget)
+    updated: PageSnapshot =
+        current: PageSnapshot = try IndexedPages::snapshot(path, budget)
         raise RootError.Conflict if current.root.store != identity or current.root.generation != generation
-        try IndexedPages::update(path, &current, transaction, clock, &changes, budget)
-    PageReceipts::of(&updated)
+        try IndexedPages::advance(path, &current, transaction, clock, &changes, budget)
+    PageReceipts::receipt(&updated)
 
 @python_release_gil
 def update_encoded(path: cstr, identity: u64, generation: u64, transaction: u64, clock: u64, rows: view[u64], payload: view[u8], budget: usize) -> PageReceipt error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
-    updated: PageDirectory =
-        current: PageDirectory = try IndexedPages::opened(path, budget)
+    updated: PageSnapshot =
+        current: PageSnapshot = try IndexedPages::snapshot(path, budget)
         raise RootError.Conflict if current.root.store != identity or current.root.generation != generation
-        try IndexedPages::update_encoded(path, &current, transaction, clock, rows, payload, budget)
-    PageReceipts::of(&updated)
+        try IndexedPages::advance_encoded(path, &current, transaction, clock, rows, payload, budget)
+    PageReceipts::receipt(&updated)
 
 @python_release_gil
 def inspect(path: cstr, budget: usize) -> PageReceipt error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:

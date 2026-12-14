@@ -47,10 +47,15 @@ module PageReceipts:
         def counted(directory: PageDirectory&, total_entries: usize) -> PageReceipt:
             PageReceipt{store: directory.root.store, generation: directory.root.generation, transaction: directory.root.transaction, clock: directory.clock, entries: total_entries}
 
+        def receipt(snapshot: PageSnapshot&) -> PageReceipt:
+            PageReceipt{store: snapshot.root.store, generation: snapshot.root.generation, transaction: snapshot.root.transaction, clock: snapshot.clock, entries: snapshot.total}
+
         def of(directory: PageDirectory&) -> PageReceipt:
             counted(directory, directory.entries.count)
 
-module IndexedPages:
+include "./checkpoint.elisa.inc"
+
+extend IndexedPages:
     private:
         def scanned(path: cstr, budget: usize, mode: DirectoryMode) -> DirectoryScan error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             stream: mutable heap void& = get fopen(path.cast[u8&], "rb") else raise RootError.Storage
@@ -82,12 +87,8 @@ module IndexedPages:
             try DirectoryBlocks::predecessor(path, snapshot.blocks[index], count, snapshot.root.offset, channel, bound)
 
         def advance(path: cstr, snapshot: PageSnapshot&, transaction: u64, clock: u64, changes: darray[PageChange]&, budget: usize) -> PageSnapshot error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
-            updated: PageDirectory =
-                current: PageDirectory = try IndexedPages::opened(path, budget)
-                raise RootError.Conflict if current.root.store != snapshot.root.store or current.root.generation != snapshot.root.generation or current.root.checksum != snapshot.root.checksum
-                try IndexedPages::update(path, &current, transaction, clock, changes, budget)
-            firsts: darray[PageExtent] = [updated.entries[index * DirectoryBlocks::Capacity] for index in 0..<updated.blocks.count]
-            PageSnapshot{root: updated.root, clock: updated.clock, total: updated.entries.count, firsts: firsts, blocks: updated.blocks}
+            data: darray[u8] = try packed_payload(changes, budget)
+            try commit(path, snapshot, transaction, clock, changes, data[0:data.count], budget)
 
     private:
         def upper_bound(entries: darray[PageExtent]&, channel: u64, bound: u64) -> usize can[Abort.Panic]:
@@ -180,21 +181,30 @@ module IndexedPages:
         # Each unsigned row is (channel, address, cumulative payload end,
         # expire-before flag). The publisher can borrow the entire payload.
         def update_encoded(path: cstr, directory: PageDirectory&, transaction: u64, clock: u64, rows: view[u64], payload: view[u8], budget: usize) -> PageDirectory error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
-            raise RootError.Conflict if clock < directory.clock or rows.len % 4 != 0
-            raise RootError.Exhausted if budget < 16 or rows.len / 4 > (budget - 16) / 40
+            raise RootError.Conflict if clock < directory.clock
             entries: darray[PageExtent] =
-                changes, consumed =
-                    for index in 0..<(rows.len / 4) |changes: mutable darray[PageChange] = [], start: mutable usize = 0| -> (changes, start):
-                        row: view[u64] = rows[4 * index:4 * index + 4]
-                        raise RootError.Conflict if row[2] < start.u64() or row[2] > payload.len.u64() or row[3] > 1
-                        changes.push(PageChange{channel: row[0], address: row[1], bytes: payload[start:row[2].usize()], expire_before: row[3] == 1})
-                        start <- row[2].usize()
-                raise RootError.Conflict if consumed != payload.len
+                changes: darray[PageChange] = try unpacked(rows, payload, budget)
                 try merged(directory.entries, directory.end_offset, &changes, budget)
             request: Publication = Publication{store: directory.root.store, previous: directory.root.generation, transaction: transaction}
             try publish(path, request, clock, directory.end_offset, directory.entries, directory.blocks, entries, payload)
 
+        def advance_encoded(path: cstr, snapshot: PageSnapshot&, transaction: u64, clock: u64, rows: view[u64], payload: view[u8], budget: usize) -> PageSnapshot error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+            changes: darray[PageChange] = try unpacked(rows, payload, budget)
+            try commit(path, snapshot, transaction, clock, &changes, payload, budget)
+
     private:
+        def unpacked(rows: view[u64], payload: view[u8], budget: usize) -> darray[PageChange] error[RootError] can[Memory.Allocate, Abort.Panic]:
+            raise RootError.Conflict if rows.len % 4 != 0
+            raise RootError.Exhausted if budget < 16 or rows.len / 4 > (budget - 16) / 40
+            changes, consumed =
+                for index in 0..<(rows.len / 4) |changes: mutable darray[PageChange] = [], start: mutable usize = 0| -> (changes, start):
+                    row: view[u64] = rows[4 * index:4 * index + 4]
+                    raise RootError.Conflict if row[2] < start.u64() or row[2] > payload.len.u64() or row[3] > 1
+                    changes.push(PageChange{channel: row[0], address: row[1], bytes: payload[start:row[2].usize()], expire_before: row[3] == 1})
+                    start <- row[2].usize()
+            raise RootError.Conflict if consumed != payload.len
+            changes
+
         # Merge a strictly ordered write set. Only the first write to a channel
         # can discard earlier addresses. All other old extents are shared.
         def merged(old: darray[PageExtent], start: u64, changes: darray[PageChange]&, budget: usize) -> darray[PageExtent] error[RootError] can[Abort.Panic, Memory.Allocate]:
@@ -216,12 +226,15 @@ module IndexedPages:
             for item in old[position:old.count] |result: mutable darray[PageExtent] = prefix| -> result:
                 result.push(item)
 
+        def packed_payload(changes: darray[PageChange]&, budget: usize) -> darray[u8] error[RootError] can[Memory.Allocate, Abort.Panic]:
+            raise RootError.Exhausted if budget < 16 or changes.count > (budget - 16) / 40
+            for change in changes |data: mutable darray[u8] = []| -> data:
+                for byte in change.bytes |data|:
+                    data.push(byte)
+
         def write(path: cstr, request: Publication, clock: u64, start: u64, old: darray[PageExtent], previous: darray[IndexBlock], changes: darray[PageChange]&, budget: usize) -> PageDirectory error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             entries: darray[PageExtent] = try merged(old, start, changes, budget)
-            data: darray[u8] =
-                for change in changes |data: mutable darray[u8] = []| -> data:
-                    for byte in change.bytes |data|:
-                        data.push(byte)
+            data: darray[u8] = try packed_payload(changes, budget)
             try publish(path, request, clock, start, old, previous, entries, data[0:data.count])
 
         def publish(path: cstr, request: Publication, clock: u64, start: u64, old: darray[PageExtent], previous: darray[IndexBlock], entries: darray[PageExtent], data: view[u8]) -> PageDirectory error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:

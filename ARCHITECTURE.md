@@ -2979,7 +2979,7 @@ of 100 entries with a possibly shorter final block. Each block starts with
 three little-endian 64-bit words giving count, absolute offset and CRC-64.
 Zero offset places the records immediately after the triple. Other offsets
 point directly to immutable records in earlier manifests of either version.
-The writer shares positionally identical blocks when this saves space.
+The writer can share intact blocks when this saves space.
 Insertions and expiry can shift and rewrite the entire suffix. Readers
 must support version 2 before writers enable sharing.
 
@@ -2993,10 +2993,15 @@ scan time still scales with directory size. Receipts count all live pages.
 The runner keeps the first extent, file position and checksum of each
 block in a reusable snapshot. A predecessor lookup binary searches those
 first keys, reads at most one block and verifies it against the saved CRC.
-This relies on immutable appended bytes and a stable file path. Saving
-still loads the complete directory temporarily. It checks the snapshot's
-store, generation and manifest checksum before merging and publishes
-against that generation under the writer lock.
+This relies on immutable appended bytes and a stable file path.
+Runner checkpoints and host updates merge sorted changes with one
+verified block at a time. They check the snapshot descriptor under a
+shared lock, then revalidate the current manifest, generation and append
+position under the exclusive publication lock. A blocked draft that
+saves no space is re-encoded flat. The sparse index, changes, payload
+and serialized drafts still consume memory. A dense rewrite can stage
+a complete manifest. Creation and the explicit full-directory API
+materialize the entry array.
 The file grows monotonically and old blocks are retained.
 This is a storage path for routed batches. The Python store, working
 memory and page journal still use SQLite.

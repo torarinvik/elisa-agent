@@ -113,14 +113,18 @@ module DirectoryBlocks:
                 stream: mutable heap void& = get fopen(path.cast[u8&], "rb") else raise RootError.Storage
                 defer block:
                     _ = fclose(stream)
-                bytes: mutable u8[4000] = []
-                try filled(stream, block.offset, bytes[0:count * 40])
-                raise RootError.Corrupt if StoreRoots::checksum(bytes[0:count * 40]) != block.checksum
-                bytes
+                try verified(stream, block, count)
             for index in 0..<count |result: mutable PageExtent? = null| -> result:
                 item: PageExtent = try extent(buffer[40 * index:40 * index + 40], limit)
                 break if item.channel > channel or (item.channel == channel and item.address > bound)
                 result <- item if item.channel == channel
+
+        def verified(stream: mutable void&, block: IndexBlock, count: usize) -> u8[4000] error[RootError] can[Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
+            requires count > 0 and count <= Capacity
+            bytes: mutable u8[4000] = []
+            try filled(stream, block.offset, bytes[0:count * 40])
+            raise RootError.Corrupt if StoreRoots::checksum(bytes[0:count * 40]) != block.checksum
+            bytes
 
         def before(item: PageExtent, channel: u64, address: u64) -> bool:
             item.channel < channel or (item.channel == channel and item.address < address)
@@ -130,13 +134,16 @@ module DirectoryBlocks:
             requires target.len > 0
             raise RootError.Storage if fseek(stream, offset.isize(), FILEIO_SEEK_SET) != 0 or fread((&target[0]).cast[mutable void&], 1, target.len, stream) != target.len
 
+    public:
         def extent(bytes: view[u8], limit: u64) -> PageExtent error[RootError] can[Abort.Panic]:
             requires bytes.len == 40
             item: PageExtent = PageExtent{channel: StoreRoots::read_word(bytes, 0), address: StoreRoots::read_word(bytes, 8), offset: StoreRoots::read_word(bytes, 16), length: StoreRoots::read_word(bytes, 24), checksum: StoreRoots::read_word(bytes, 32)}
             raise RootError.Corrupt if item.offset < StoreRoots::DataStart or item.offset > limit or item.length > limit - item.offset
             item
 
-    public:
+        def appended(record: mutable darray[u8], item: PageExtent) -> darray[u8] can[Abort.Panic, Memory.Allocate]:
+            record.append_word(item.channel).append_word(item.address).append_word(item.offset).append_word(item.length).append_word(item.checksum)
+
         # Compare metadata exactly. Checksums protect the bytes on disk and
         # are never used to decide whether two pages are interchangeable.
         def encode(clock: u64, location: u64, old: darray[PageExtent]&, previous: darray[IndexBlock]&, entries: darray[PageExtent]&) -> EncodedIndex can[Abort.Panic, Memory.Allocate]:
@@ -158,7 +165,7 @@ module DirectoryBlocks:
                         record <- record.append_word(length.u64()).append_word(0).append_word(0)
                     first: usize = record.count
                     for item in entries[start:start + length] |record|:
-                        record <- record.append_word(item.channel).append_word(item.address).append_word(item.offset).append_word(item.length).append_word(item.checksum)
+                        record <- appended(record, item)
                     checksum: u64 = StoreRoots::checksum(record[first:record.count])
                     if blocked:
                         for shift in 0..<8 |record|:

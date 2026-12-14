@@ -173,3 +173,61 @@ def test_filtered_scan_checks_order_across_unrequested_blocks(store: IndexedStor
     with pytest.raises(ValueError, match="damaged"):
         IndexedStore(path).read_into([dict(channel=0, address=1)], ends, bytearray())
     assert ends.tolist() == [42]
+
+
+def test_streamed_checkpoints_match_ordered_map(store: IndexedStore, tmp_path: Path) -> None:
+    path = tmp_path / "store"
+    writer = IndexedStore(path)
+    live = {(channel, address): bytes([channel, address % 256])
+            for channel in range(3) for address in range(0, 414, 2)}
+    initial: list[PageChange] = [dict(channel=c, address=a, bytes=data) for (c, a), data in live.items()]
+    snapshot = writer.create(42, 1, initial)
+    # Exercise partial and full leaves, expiry across a channel boundary,
+    # insertion before the next leaf, an empty transaction and a dense rewrite.
+    batches = [
+        [(0, 199, False), (1, 0, False), (2, 412, False)],
+        [(0, 200, True), (0, 201, False), (1, 400, True), (3, 0, False)],
+        [],
+        [(0, 210, False), (1, 401, False), (2, 202, True)],
+        [(c, a, a == 0) for c in range(4) for a in range(415)],
+        [(0, 414, True), (1, 415, True), (2, 416, True), (3, 417, True)],
+    ]
+    for transaction, batch in enumerate(batches, 2):
+        rows = array("Q")
+        payload = bytearray()
+        changes: list[PageChange] = []
+        for channel, address, expire in batch:
+            if expire:
+                live = {key: value for key, value in live.items() if key[0] != channel or key[1] >= address}
+            data = bytes([transaction]) * (address % 5)
+            live[channel, address] = data
+            changes.append(dict(channel=channel, address=address, bytes=data, expire_before=expire))
+            payload.extend(data)
+            rows.extend((channel, address, len(payload), int(expire)))
+        if transaction % 2:
+            snapshot = writer.update_encoded(snapshot, transaction, rows, bytes(payload))
+        else:
+            snapshot = writer.update(snapshot, transaction, changes)
+        assert snapshot["entries"] == len(live)
+        keys = sorted(live)
+        points = array("Q", (n for key in keys for n in key))
+        ends = array("q", [0]) * len(keys)
+        expected = b"".join(live[key] for key in keys)
+        output = bytearray(len(expected))
+        assert IndexedStore(path).read_encoded_into(points, ends, output) == snapshot
+        assert output == expected
+        assert [output[left:right] for left, right in zip([0, *ends[:-1]], ends, strict=True)] == [live[k] for k in keys]
+
+
+def test_checkpoint_budget_failure_after_shared_prefix(store: IndexedStore, tmp_path: Path) -> None:
+    path = tmp_path / "store"
+    writer = IndexedStore(path, directory_bytes=16 + 200 * 40)
+    pages: list[PageChange] = [dict(channel=1, address=i, bytes=b"x") for i in range(200)]
+    snapshot = writer.create(17, 1, pages)
+    before = path.read_bytes()
+    with pytest.raises(BufferError):
+        writer.update(snapshot, 2, [dict(channel=2, address=0, bytes=b"overflow")])
+    assert path.read_bytes() == before
+    assert writer.inspect() == snapshot
+    updated = writer.update(snapshot, 2, [dict(channel=1, address=199, bytes=b"ok")])
+    assert updated["entries"] == 200 and updated["generation"] == 1
