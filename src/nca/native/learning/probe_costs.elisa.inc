@@ -1,0 +1,81 @@
+# What probes leave unexplained of judgements (§53.8, §54).
+#
+# Each judgement reads a value, a nonnegative code, at every probe, belongs to an action,
+# and is good or bad. A set of probes splits an action's judgements into classes by what
+# the set reads; it leaves unexplained, in each class, the judgements outside its
+# majority, plus `price` a class. An action's cost through the view is its least over
+# the view's sets of fewer than `largest` probes and over those sets with one probe
+# added; a probe's offer is the cost the actions would have with that probe at hand.
+#
+# Sets are visited depth first, each refining its parent's classes by one more probe,
+# so a set of k probes costs one pass over the judgements and not k.
+
+module ProbeCosts:
+    public:
+        # The judgements: `codes` holds `probes` codes a judgement, row by row.
+        struct Judgements:
+            codes: view[i64]
+            actions: view[i64]
+            good: view[u8]
+            probes: usize
+            values: usize
+            kinds: usize
+
+        # Whether the judgements are rows of nonnegative codes, each with an action and a verdict.
+        def well_formed(codes: view[i64], actions: view[i64], good: view[u8], probes: usize) -> bool can[Abort.Panic]:
+            return false if probes == 0 or codes.len != actions.len * probes or good.len != actions.len
+            not (any code in codes where code < 0) and not (any action in actions where action < 0)
+
+        # The least summed cost through the view, and each probe's offer written to `offers`.
+        def costs(judged: Judgements&, view_probes: view[i64], largest: i64, price: f64, offers: mutable view[f64]) -> f64 can[Memory.Allocate, Abort.Panic]:
+            best: darray[f64] =
+                start: darray[f64] = [-log(0.0) for _ in 0..<(judged.probes * judged.kinds)]
+                deepest: i64 = (largest - 1) if largest - 1 < view_probes.len.i64() else view_probes.len.i64()
+                classes: darray[i64] = [0 for _ in 0..<judged.actions.len]
+                visit(judged, view_probes, classes, 1, 0, deepest, price, start)
+            least: darray[f64] =
+                for kind in 0..<judged.kinds |least: darray[f64] = alone(judged, price)| -> least:
+                    least[kind] <- (best[probe.usize() * judged.kinds + kind] if best[probe.usize() * judged.kinds + kind] < low else low for probe in view_probes with low: f64 = least[kind])
+            for probe in 0..<judged.probes |offers, total: f64 = (sum + cost for cost in least with sum: f64 = 0.0)| -> total:
+                offers[probe] <- (sum + (best[probe * judged.kinds + kind] if best[probe * judged.kinds + kind] < least[kind] else least[kind]) for kind in 0..<judged.kinds with sum: f64 = 0.0)
+
+    # Each action's cost through no probe: its minority, and `price` if it was judged at all.
+    def alone(judged: Judgements&, price: f64) -> darray[f64] can[Memory.Allocate, Abort.Panic]:
+        counts: darray[i64] =
+            for row in 0..<judged.actions.len |counts: darray[i64] = [0 for _ in 0..<(2 * judged.kinds)]| -> counts:
+                slot: usize = judged.actions[row].usize() * 2 + judged.good[row].usize()
+                counts[slot] <- counts[slot] + 1
+        [class_cost(counts[2 * kind], counts[2 * kind + 1], price) for kind in 0..<judged.kinds]
+
+    def class_cost(bad: i64, good: i64, price: f64) -> f64:
+        (bad if bad < good else good).f64() + (price if bad + good > 0 else 0.0)
+
+    # Records the set whose classes are `classes` (`count` of them), then each set it grows into.
+    def visit(judged: Judgements&, view_probes: view[i64], classes: darray[i64], count: usize, start: usize, remaining: i64, price: f64, best: mutable darray[f64]) -> darray[f64] can[Memory.Allocate, Abort.Panic]:
+        recorded: darray[f64] = with_each_probe(judged, classes[0..<classes.count], count, price, best)
+        return recorded if remaining <= 0
+        for next in start..<view_probes.len |recorded: mutable darray[f64] = recorded| -> recorded:
+            recorded <-
+                refined, refined_count = refine(judged, classes[0..<classes.count], count, view_probes[next].usize())
+                visit(judged, view_probes, refined, refined_count, next + 1, remaining - 1, price, recorded)
+
+    # The classes split further by what `probe` reads, renumbered densely.
+    def refine(judged: Judgements&, classes: view[i64], count: usize, probe: usize) -> (classes: darray[i64], count: usize) can[Memory.Allocate, Abort.Panic]:
+        for row in 0..<classes.len |numbers: darray[i64] = [-1 for _ in 0..<(count * judged.values)], refined: darray[i64] = [0 for _ in 0..<classes.len], used: usize = 0| -> (refined, used):
+            key: usize = classes[row].usize() * judged.values + judged.codes[row * judged.probes + probe].usize()
+            used <- used + (1 if numbers[key] < 0 else 0)
+            numbers[key] <- (used - 1).i64() if numbers[key] < 0 else numbers[key]
+            refined[row] <- numbers[key]
+
+    # Lowers each probe's cost for each action to what this set leaves with that probe added.
+    def with_each_probe(judged: Judgements&, classes: view[i64], count: usize, price: f64, best: mutable darray[f64]) -> darray[f64] can[Memory.Allocate, Abort.Panic]:
+        cells: usize = judged.values * count * judged.kinds
+        for probe in 0..<judged.probes |best| -> best:
+            region tallying:
+                counts: darray[i64] =
+                    for row in 0..<classes.len |counts: darray[i64] = [0 for _ in 0..<(2 * cells)]| -> counts:
+                        cell: usize = (judged.codes[row * judged.probes + probe].usize() * count + classes[row].usize()) * judged.kinds + judged.actions[row].usize()
+                        counts[2 * cell + judged.good[row].usize()] <- counts[2 * cell + judged.good[row].usize()] + 1
+                for kind in 0..<judged.kinds |best|:
+                    cost: f64 = (cell = 2 * (place * judged.kinds + kind), total + class_cost(counts[cell], counts[cell + 1], price) for place in 0..<(judged.values * count) with total: f64 = 0.0)
+                    best[probe * judged.kinds + kind] <- cost if cost < best[probe * judged.kinds + kind] else best[probe * judged.kinds + kind]

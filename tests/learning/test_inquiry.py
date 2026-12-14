@@ -1,6 +1,9 @@
 import pickle
+from collections.abc import Sequence
+from itertools import combinations
 from random import Random
 
+import numpy as np
 import pytest
 
 from nca.learning.inquiry import Inquiry
@@ -222,3 +225,42 @@ def test_among_probes_that_lower_the_cost_alike_the_one_that_reads_the_fewest_va
         return learner
 
     assert taught(False).looking_at == ("value",) and taught(True).looking_at == ("same",)
+
+
+def _reference_costs(codes: np.ndarray, actions: np.ndarray, good: np.ndarray, largest: int, view: Sequence[int],
+                     price: float) -> tuple[float, np.ndarray]:
+    """The counting ``Inquiry._costs`` did in NumPy before it was native, kept as the reference."""
+    values, probes, kinds = int(codes.max()) + 1, codes.shape[1], int(actions.max()) + 1
+    least, offers = np.full(kinds, np.inf), np.full((probes, kinds), np.inf)
+    for size in range(min(largest, len(view) + 1)):
+        for subset in combinations(view, size):
+            _, classes = np.unique(codes[:, subset], axis=0, return_inverse=True)
+            classes = classes.reshape(-1) * kinds + actions
+            span = (int(classes.max()) // kinds + 1) * kinds
+            if not size:
+                counts = [np.bincount(actions[verdict], minlength=kinds) for verdict in (good, ~good)]
+                least = np.minimum(*counts) + price * (counts[0] + counts[1] > 0)
+            keys = classes[:, None] + span * codes + np.arange(probes) * (span * values)
+            counts = [np.bincount(keys[verdict].ravel(), minlength=probes * span * values)
+                      .reshape(probes, values, span // kinds, kinds) for verdict in (good, ~good)]
+            offers = np.minimum(offers, np.minimum(*counts).sum(axis=(1, 2))
+                                + price * np.count_nonzero(counts[0] + counts[1], axis=(1, 2)))
+    least = np.minimum(least, offers[list(view)].min(axis=0, initial=np.inf))
+    return float(least.sum()), np.minimum(offers, least).sum(axis=1)
+
+
+@pytest.mark.parametrize("seed", range(12))
+def test_native_probe_costs_match_the_reference(seed: int) -> None:
+    generator = np.random.default_rng(seed)
+    rows, probes = int(generator.integers(1, 40)), int(generator.integers(1, 9))
+    codes = generator.integers(0, int(generator.integers(1, 5)), size=(rows, probes))
+    actions = generator.integers(0, int(generator.integers(1, 4)), size=rows)
+    good = generator.random(rows) < 0.5
+    view = [int(probe) for probe in generator.permutation(probes)[:int(generator.integers(0, min(probes, 4) + 1))]]
+    largest, price = int(generator.integers(1, 4)), float(generator.choice([0.0, 0.5, 1.0]))
+    inquiry = Inquiry(range(probes), read, largest=largest, price=price)
+    inquiry.view = view
+    least, offers = inquiry._costs(codes, actions, good, largest)
+    expected_least, expected_offers = _reference_costs(codes, actions, good, largest, view, price)
+    assert least == expected_least
+    np.testing.assert_array_equal(offers, expected_offers)

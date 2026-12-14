@@ -18,6 +18,7 @@ include "./learning/witness_search.elisa.inc"
 include "./learning/slot_witness.elisa.inc"
 include "./learning/witness_rounds.elisa.inc"
 include "./learning/enumeration.elisa.inc"
+include "./learning/probe_costs.elisa.inc"
 
 # Many witness searches over ground rules, with hints for experts with slots, each goal
 # without a rule's route falling back on a bottom-up enumeration (Native::search_witnesses).
@@ -229,6 +230,18 @@ def least_squares(design: view[f64], targets: view[f64], columns: i64, cutoff: f
     raise EpisodeError.ResourceLimit if rank < 0
     rank
 
+# What a view of probes leaves unexplained of judgements, and each probe's offer
+# (ProbeCosts::costs); `codes` holds `probes` codes a judgement.
+def probe_costs(codes: view[i64], actions: view[i64], good: view[u8], probes: i64, view_probes: view[i64], largest: i64, price: f64, offers: mutable view[f64]) -> f64 error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
+    raise EpisodeError.InvalidContract if probes < 1 or largest < 1 or not (price >= 0.0) or offers.len != probes.usize()
+    raise EpisodeError.InvalidContract if not ProbeCosts::well_formed(codes, actions, good, probes.usize()) or actions.len == 0
+    raise EpisodeError.InvalidContract if any probe in view_probes where probe < 0 or probe >= probes
+    judged: ProbeCosts::Judgements =
+        values: usize = ((code if code > high else high for code in codes with high: i64 = 0) + 1).usize()
+        kinds: usize = ((action if action > high else high for action in actions with high: i64 = 0) + 1).usize()
+        ProbeCosts::Judgements{codes: codes, actions: actions, good: good, probes: probes.usize(), values: values, kinds: kinds}
+    ProbeCosts::costs(judged, view_probes, largest, price, offers)
+
 # Fits an affine map to packed examples and applies one to packed vectors (AffineMaps).
 def fit_affine(inputs: view[f64], outputs: view[f64], count: i64, width: i64, cutoff: f64, weights: mutable view[f64], design: mutable view[f64], work: mutable view[f64]) -> i64 error[EpisodeError] can[Abort.Panic]:
     raise EpisodeError.InvalidContract if count < 1 or width < 0
@@ -276,6 +289,7 @@ export pymodule episodes:
     fn keep_libraries
     fn fit_trust
     fn least_squares
+    fn probe_costs
     fn version_fit
     fn version_predict
     fn version_question

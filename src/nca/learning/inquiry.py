@@ -71,7 +71,16 @@ from typing import Any
 
 import numpy as np
 
+from nca import native
+
 from .relevance import Relevance
+
+
+def _episodes() -> Any:
+    module = native.load("episodes")
+    if module is None or not hasattr(module, "probe_costs"):
+        raise RuntimeError("an inquiring learner requires a compiled episodes extension with probe_costs")
+    return module
 
 Case = tuple[tuple[Hashable, ...], Hashable, bool]
 
@@ -369,25 +378,15 @@ class Inquiry:
 
     def _costs(self, codes: np.ndarray, actions: np.ndarray, good: np.ndarray, largest: int,
                view: Sequence[int] | None = None) -> tuple[float, np.ndarray]:
-        """Each action's least cost over sets of at most ``largest``, summed: within the view, and with each probe."""
-        view = list(self.view if view is None else view)
-        values, probes, kinds = int(codes.max()) + 1, codes.shape[1], int(actions.max()) + 1
-        least, offers = np.full(kinds, np.inf), np.full((probes, kinds), np.inf)
-        for size in range(min(largest, len(view) + 1)):
-            for subset in combinations(view, size):
-                _, classes = np.unique(codes[:, subset], axis=0, return_inverse=True)
-                classes = classes.reshape(-1) * kinds + actions
-                span = (int(classes.max()) // kinds + 1) * kinds
-                if not size:
-                    counts = [np.bincount(actions[verdict], minlength=kinds) for verdict in (good, ~good)]
-                    least = np.minimum(*counts) + self.price * (counts[0] + counts[1] > 0)
-                keys = classes[:, None] + span * codes + np.arange(probes) * (span * values)
-                counts = [np.bincount(keys[verdict].ravel(), minlength=probes * span * values)
-                          .reshape(probes, values, span // kinds, kinds) for verdict in (good, ~good)]
-                offers = np.minimum(offers, np.minimum(*counts).sum(axis=(1, 2))
-                                    + self.price * np.count_nonzero(counts[0] + counts[1], axis=(1, 2)))
-        least = np.minimum(least, offers[view].min(axis=0, initial=np.inf))
-        return float(least.sum()), np.minimum(offers, least).sum(axis=1)
+        """Each action's least cost over sets of at most ``largest``, summed: within the view, and with each probe.
+        Counted natively (``ProbeCosts``)."""
+        offers = np.empty(codes.shape[1])
+        least = _episodes().probe_costs(np.ascontiguousarray(codes, dtype=np.int64).ravel(),
+                                        np.ascontiguousarray(actions, dtype=np.int64),
+                                        np.ascontiguousarray(good, dtype=np.uint8), codes.shape[1],
+                                        np.asarray(self.view if view is None else list(view), dtype=np.int64),
+                                        largest, float(self.price), offers)
+        return float(least), offers
 
     def _grow(self) -> bool:
         if self.largest < 1:
