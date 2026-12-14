@@ -3,6 +3,9 @@ from fractions import Fraction
 from itertools import permutations
 from random import Random
 
+import numpy as np
+import pytest
+
 from nca.learning.inquiry import Inquiry
 from nca.learning.relations import (
     STEPS,
@@ -323,3 +326,59 @@ def test_the_words_between_two_names_pass_each_statement_the_way_it_is_met() -> 
     assert between(ringed, "a", "d") == [(("near", False),)]
     assert between(ringed, "a", "d", most=9) == [
         (("near", False),), (("far", False), ("above", False)), (("above", False), ("beside", True), ("above", False))]
+
+
+def _told(good: np.ndarray, bad: np.ndarray, share: float) -> np.ndarray:
+    held = good + bad
+    lean = np.divide(good, held, out=np.full(held.shape, share), where=held > 0)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        bits = (np.where(lean > 0, lean * np.log2(lean / share), 0.0)
+                + np.where(lean < 1, (1 - lean) * np.log2((1 - lean) / (1 - share)), 0.0))
+    return held * bits
+
+
+def _reference_pairs(numbers: np.ndarray, good: np.ndarray, need: np.ndarray, most: int) -> list[tuple[int, int]]:
+    """The NumPy search ``found`` ran before it was native, kept as the reference."""
+    read_, width = ~np.isnan(numbers), numbers.shape[1]
+    upper = np.triu(np.ones((width, width), dtype=bool), 1)
+    taken: list[tuple[int, int]] = []
+    waiting = [np.ones(len(good), dtype=bool)]
+    while waiting and len(taken) < most:
+        live = waiting.pop(0)
+        verdict = good[live]
+        if verdict.all() or not verdict.any():
+            continue
+        share, here, there = float(verdict.mean()), numbers[live], read_[live]
+        yes, no = verdict.astype(float), (~verdict).astype(float)
+        told = np.empty((width, width))
+        for one in range(width):
+            both = there[:, [one]] & there
+            same_ = (here[:, [one]] == here) & both
+            other = both & ~same_
+            told[one] = (_told(yes @ same_, no @ same_, share) + _told(yes @ other, no @ other, share)
+                         + _told(yes @ ~both, no @ ~both, share))
+        told = np.where(upper, told - need, -np.inf)
+        one, other = np.unravel_index(int(told.argmax()), told.shape)
+        if told[one, other] <= 0:
+            continue
+        if (int(one), int(other)) not in taken:
+            taken.append((int(one), int(other)))
+        both = read_[:, one] & read_[:, other]
+        alike = (numbers[:, one] == numbers[:, other]) & both
+        waiting += [live & alike, live & both & ~alike, live & ~both]
+    return taken
+
+
+@pytest.mark.parametrize("seed", range(10))
+def test_native_sameness_search_matches_the_reference(seed: int) -> None:
+    from nca.learning.relations import _episodes
+    generator = np.random.default_rng(seed)
+    rows, width, most = int(generator.integers(4, 80)), int(generator.integers(2, 7)), int(generator.integers(1, 6))
+    numbers = generator.integers(0, 3, size=(rows, width)).astype(float)
+    numbers[generator.random((rows, width)) < 0.15] = np.nan
+    good = (numbers[:, 0] == numbers[:, 1]) ^ (generator.random(rows) < 0.1)
+    need = generator.random((width, width)) * 3.0
+    pairs = np.empty(2 * most, dtype=np.int64)
+    count = _episodes().sameness_search(numbers.ravel(), width, good.astype(np.uint8), need.ravel(), pairs)
+    assert [tuple(pair) for pair in pairs[:2 * count].reshape(-1, 2).tolist()] == _reference_pairs(numbers, good, need,
+                                                                                                    most)

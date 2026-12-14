@@ -32,6 +32,8 @@ from typing import Any
 
 import numpy as np
 
+from nca import native
+
 Probe = tuple[Hashable, ...]
 
 
@@ -365,6 +367,13 @@ def lifted(held: Iterable[Probe], places: Mapping[Hashable, Sequence[int]]) -> t
     return tuple(offered)
 
 
+def _episodes() -> Any:
+    module = native.load("episodes")
+    if module is None or not hasattr(module, "sameness_search"):
+        raise RuntimeError("finding relations requires a compiled episodes extension with sameness_search")
+    return module
+
+
 def read(observation: Mapping[Hashable, Any], probe: Probe) -> Hashable:
     """One probe's reading of an observation."""
     if probe[0] == "value":
@@ -397,16 +406,6 @@ def _size(probe: Probe) -> int:
     return len(_slots(probe))
 
 
-def _told(good: np.ndarray, bad: np.ndarray, share: float) -> np.ndarray:
-    """The bits each class of good and bad judgements tells beyond the share of good among them all (§59.2)."""
-    held = good + bad
-    lean = np.divide(good, held, out=np.full(held.shape, share), where=held > 0)
-    with np.errstate(divide="ignore", invalid="ignore"):
-        bits = (np.where(lean > 0, lean * np.log2(lean / share), 0.0)
-                + np.where(lean < 1, (1 - lean) * np.log2((1 - lean) / (1 - share)), 0.0))
-    return held * bits
-
-
 def found(situations: Sequence[Mapping[Hashable, Any]], verdicts: Sequence[bool], slots: Sequence[Hashable], *,
           margin: float = 2.0, most: int = 40, deep: bool = True) -> tuple[Probe, ...]:
     """Relations composed over ``slots`` that the judgements pay for (§59).
@@ -435,38 +434,15 @@ def found(situations: Sequence[Mapping[Hashable, Any]], verdicts: Sequence[bool]
     if len(names) < 2 or not len(good):
         return ()
     numbers = np.array(columns).T
-    read_ = ~np.isnan(numbers)
     sizes = np.array([_size(name) for name in names])
     together = sizes[:, None] + sizes[None, :]
     upper = np.triu(np.ones(together.shape, dtype=bool), 1)
     need = np.log2(np.maximum(np.bincount(together[upper]), 1))[together] + log2(len(good)) + margin
-    taken: list[Probe] = []
-    waiting = [np.ones(len(good), dtype=bool)]
-    while waiting and len(taken) < most:
-        live = waiting.pop(0)
-        verdict = good[live]
-        if verdict.all() or not verdict.any():
-            continue
-        share, here, there = float(verdict.mean()), numbers[live], read_[live]
-        yes, no = verdict.astype(float), (~verdict).astype(float)
-        told = np.empty(together.shape)
-        for one in range(len(names)):
-            both = there[:, [one]] & there
-            same_ = (here[:, [one]] == here) & both
-            other = both & ~same_
-            told[one] = (_told(yes @ same_, no @ same_, share) + _told(yes @ other, no @ other, share)
-                         + _told(yes @ ~both, no @ ~both, share))
-        told = np.where(upper, told - need, -np.inf)
-        one, other = np.unravel_index(int(told.argmax()), told.shape)
-        if told[one, other] <= 0:
-            continue
-        relation = same(names[one], names[other])
-        if relation not in taken:
-            taken.append(relation)
-        both = read_[:, one] & read_[:, other]
-        alike = (numbers[:, one] == numbers[:, other]) & both
-        waiting += [live & alike, live & both & ~alike, live & ~both]
-    return tuple(taken)
+    pairs = np.empty(2 * most, dtype=np.int64)
+    count = _episodes().sameness_search(np.ascontiguousarray(numbers, dtype=np.float64).ravel(), len(names),
+                                        good.astype(np.uint8), np.ascontiguousarray(need, dtype=np.float64).ravel(),
+                                        pairs)
+    return tuple(same(names[one], names[other]) for one, other in pairs[:2 * count].reshape(-1, 2).tolist())
 
 
 def moved(probes: Iterable[Probe], moves: Iterable[Mapping[Hashable, Hashable]]) -> tuple[Probe, ...]:

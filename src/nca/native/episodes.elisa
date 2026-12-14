@@ -19,6 +19,7 @@ include "./learning/slot_witness.elisa.inc"
 include "./learning/witness_rounds.elisa.inc"
 include "./learning/enumeration.elisa.inc"
 include "./learning/probe_costs.elisa.inc"
+include "./learning/sameness.elisa.inc"
 
 # Many witness searches over ground rules, with hints for experts with slots, each goal
 # without a rule's route falling back on a bottom-up enumeration (Native::search_witnesses).
@@ -230,6 +231,11 @@ def least_squares(design: view[f64], targets: view[f64], columns: i64, cutoff: f
     raise EpisodeError.ResourceLimit if rank < 0
     rank
 
+# The samenesses between composed numbers that judgements pay for (SamenessSearch::search).
+def sameness_search(numbers: view[f64], width: i64, good: view[u8], need: view[f64], taken: mutable view[i64]) -> i64 error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
+    raise EpisodeError.InvalidContract if width < 2 or not SamenessSearch::well_formed(numbers, width.usize(), good, need, taken)
+    SamenessSearch::search(numbers, width.usize(), good, need, taken)
+
 # Each judgement through the turn whose image reads first (FirstImages::first).
 def first_images(codes: view[i64], probes: i64, turns: view[i64], order: view[i64], width: i64, turned: mutable view[i64]) -> void error[EpisodeError] can[Abort.Panic]:
     raise EpisodeError.InvalidContract if probes < 1 or width < 0 or not FirstImages::well_formed(codes, probes.usize(), turns, order, width.usize(), turned)
@@ -296,6 +302,7 @@ export pymodule episodes:
     fn least_squares
     fn probe_costs
     fn first_images
+    fn sameness_search
     fn version_fit
     fn version_predict
     fn version_question
