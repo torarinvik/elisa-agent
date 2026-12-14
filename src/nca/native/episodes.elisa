@@ -354,13 +354,13 @@ def view_replay(codes: view[i64], actions: view[i64], good: view[u8], start: i64
 # An inquiring learner run against the world library at `world_path` (InquiryLoop::run): one
 # step per entry of `verdicts`, the chosen action and the verdict on it written for each.
 # Returns the view's length, its probes in `view`; `taken` gets the steps run before the world ended.
-def inquire(world_path: view[u8], seed: i64, probes: i64, largest: i64, keep: f64, odds: bool, price: f64, limit: i64, pairs: bool, coarsest: bool, turns: view[i64], view: mutable view[i64], length: i64, actions: mutable view[i64], verdicts: mutable view[u8], taken: mutable view[i64]) -> i64 error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+def inquire(world_path: view[u8], seed: i64, probes: i64, largest: i64, keep: f64, odds: bool, price: f64, limit: i64, pairs: bool, coarsest: bool, sheds: bool, turns: view[i64], view: mutable view[i64], length: i64, actions: mutable view[i64], verdicts: mutable view[u8], taken: mutable view[i64]) -> i64 error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
     raise EpisodeError.InvalidContract if probes < 1 or largest < 1 or not (keep >= 0.0 and keep < 1.0) or not (price >= 0.0) or view.len != probes.usize()
     raise EpisodeError.InvalidContract if length < 0 or length > probes or actions.len != verdicts.len or taken.len != 1
     raise EpisodeError.InvalidContract if any probe in view[0..<length.usize()] where probe < 0 or probe >= probes
     raise EpisodeError.InvalidContract if turns.len == 0 or turns.len % probes.usize() != 0 or any place in turns where place < 0 or place >= probes
     raise EpisodeError.InvalidContract if any place in 0..<probes.usize() where turns[place] != place.i64()
-    settings: InquiryLoop::Inquirer = InquiryLoop::Inquirer{probes: probes.usize(), largest: largest, keep: keep, odds: odds, price: price, limit: limit, pairs: pairs, coarsest: coarsest, turns: turns}
+    settings: InquiryLoop::Inquirer = InquiryLoop::Inquirer{probes: probes.usize(), largest: largest, keep: keep, odds: odds, price: price, limit: limit, pairs: pairs, coarsest: coarsest, sheds: sheds, turns: turns}
     steps: mutable InquiryLoop::ChosenSteps = InquiryLoop::ChosenSteps{actions: actions, verdicts: verdicts}
     held, ran = try Native::inquire_world(world_path, settings, seed.u64(), view, length.usize(), steps) can Global{Read,Write}
     taken[0] <- ran.i64()

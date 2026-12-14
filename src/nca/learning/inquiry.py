@@ -564,9 +564,9 @@ class World:
 
     def inquire(self, *, steps: int, probes: int, largest: int, seed: int = 0, keep: float = 0.0, odds: bool = False,
                 price: float = 1.0, limit: int | None = None, pairs: bool = False, coarsest: bool = False,
-                turns: Sequence[Sequence[int]] = ()) -> WorldRun:
+                turns: Sequence[Sequence[int]] = (), sheds: bool = False) -> WorldRun:
         """Run a coded ``Inquiry``, growing by pairs and the coarsest probe if asked and joining actions under
-        ``turns`` as ``Inquiry`` does, against the world in one native call.
+        ``turns``, shedding probes if asked, as ``Inquiry`` does, against the world in one native call.
 
         Each step the world offers actions with one code per probe; the learner chooses as ``Inquiry.choose``
         does, guessing by SplitMix64 from ``seed``, and the world's verdict is judged as ``Inquiry.judge`` does.
@@ -582,7 +582,8 @@ class World:
         view, actions = np.zeros(probes, dtype=np.int64), np.zeros(steps, dtype=np.int64)
         verdicts, taken = np.zeros(steps, dtype=np.uint8), np.zeros(1, dtype=np.int64)
         length = _episodes().inquire(self._path, seed, probes, largest, float(keep), bool(odds), float(price),
-                                     -1 if limit is None else limit, bool(pairs), bool(coarsest), turned.ravel(), view, 0,
+                                     -1 if limit is None else limit, bool(pairs), bool(coarsest), bool(sheds), turned.ravel(),
+                                     view, 0,
                                      actions,
                                      verdicts, taken)
         ran = int(taken[0])

@@ -26,6 +26,8 @@ module InquiryLoop:
             limit: i64
             pairs: bool
             coarsest: bool
+            # Whether the view keeps only each action's cheapest set when the frames change (§54.9).
+            sheds: bool
             # Turns of the probes, `probes` places each, the first the identity (§54.8).
             turns: view[i64]
 
@@ -119,7 +121,8 @@ module InquiryLoop:
     def grow(settings: Inquirer&, state: mutable Inquiring, view: mutable view[i64], held: usize) -> (held: usize, state: Inquiring) error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
         grown: usize =
             sharing: Shared = shared(settings, state)
-            ViewGrowth::grown_by(judgements(settings, sharing, state), view, held, ViewGrowth::Growth{largest: settings.largest, price: settings.price, limit: settings.limit, pairs: settings.pairs, coarsest: settings.coarsest}, state.offers[:])
+            kept: usize = (ProbeCosts::shed(judgements(settings, sharing, state), view, held, settings.largest.usize(), settings.price) if settings.sheds and state.realigned else held)
+            ViewGrowth::grown_by(judgements(settings, sharing, state), view, kept, ViewGrowth::Growth{largest: settings.largest, price: settings.price, limit: settings.limit, pairs: settings.pairs, coarsest: settings.coarsest}, state.offers[:])
         (grown, try relearned(settings, state, view[0..<grown]) if grown != held or state.realigned else state)
 
     def relevance(settings: Inquirer&, width: usize) -> RelevanceState::Settings:
