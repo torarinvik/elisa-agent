@@ -3018,6 +3018,27 @@ the old path until its snapshot readers finish.
 This is a storage path for routed batches. The Python store, working
 memory and page journal still use SQLite.
 
+For explicit offline conversion use
+`nca.memory.legacy.import_sqlite(source, destination, workspace=private_path)`
+with three separate paths. Keep writers stopped through cutover. The optional
+importer verifies one read-only v4 snapshot, rejects unknown tables, and
+checks accounting, record digests, supersession and parent edges. Retry
+with the same paths to verify the committed prefix and continue. The owner
+retains the source and private staging directory for rollback and inspection.
+Publication uses exclusive compaction. Reopening an existing destination
+only verifies it. Directory admission counts expanded entries. Batch size
+limits page count, not bytes, so allow room for the largest batch.
+
+The import layout uses little-endian unsigned 64-bit words. Page (0,0)
+holds `NCAIMP01`, capacity, charge, clock, channel count and a SHA-256
+snapshot fingerprint. Catalog page (0,n) for each one-based channel in
+name order contains a kind byte (unclaimed 0, pages 1, records 2), cursor,
+charge, count and UTF-8 name. Channel 2n−1 holds unmodified data at the
+original nonnegative addresses. Channel 2n holds a flag byte (pin bit 0,
+key present bit 1) followed by key or record reference bytes. Record
+payloads retain ancestry. Secondary indexes must be derived before use
+by a high-level store. This layout currently supports indexed access only.
+
 The page journal requires the system SQLite library at build time. A host
 provisions a version 4 store, then submits one or more frames through
 `PageJournal.write` or `write_encoded`. The native writer opens one
