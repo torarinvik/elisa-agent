@@ -29,9 +29,9 @@ from nca.memory.backend import MemoryBackend
 from nca.memory.records import MemoryRecord
 from nca.objects import Ref
 from nca.memory.keeping import Access, Ahead, Guarded, Keeping, Use, _victims
-from nca.memory.channels import IndexedChannels
-from nca.memory.indexed import ChannelState, IndexedStore
-from nca.memory.store import Store
+from nca.memory.channels import IndexedChannels, Store
+from nca.memory.indexed import ChannelState, IndexedStore, StoreConflict
+from nca.memory.store import Store as SQLiteStore
 from nca.memory.journal import CachedPageReadResult, PageJournal
 
 
@@ -132,7 +132,7 @@ class WorkingMemory:
     rule that is dear to ask is asked less often.
     """
 
-    def __init__(self, capacities: Mapping[str, int | None], notes: int | None = 64, *, store: Store | IndexedStore | None = None,
+    def __init__(self, capacities: Mapping[str, int | None], notes: int | None = 64, *, store: Store | SQLiteStore | IndexedStore | None = None,
                  codecs: Mapping[str, Codec] | None = None, resident_bytes: int | None = None,
                  resident_entries: int | None = None, log: int = 0, keeping: Keeping | None = None, ahead: Ahead | None = None,
                  spare: float = 0.0) -> None:
@@ -227,6 +227,8 @@ class WorkingMemory:
             page = self._unwritten.get((name, self.step))
             channels.append(dict(retention=self.capacities[name] or 0, pending=page is not None,
                                  encoded=page[0] if page is not None else b""))
+        if isinstance(self._pages, Store) and self._pages.clock() != self.step:
+            raise StoreConflict("working memory clock changed")
         if isinstance(self._pages, IndexedChannels):
             return self._pages.store.read_working_into(
                 self._pages.receipt, names, channels, points, rows, payload,
@@ -252,7 +254,9 @@ class WorkingMemory:
             raise ValueError("flush pending writes before advancing encoded steps")
         names = self._paged_channels()
         limits = array("q", (self.capacities[name] or 0 for name in names))
-        if isinstance(self._pages, IndexedChannels):
+        if isinstance(self._pages, Store):
+            following = self._pages.advance_encoded(names, limits, sizes, payload, expected_clock=self.step)
+        elif isinstance(self._pages, IndexedChannels):
             following = self._pages.advance_encoded(names, limits, sizes, payload)
         else:
             journal = PageJournal(self._pages._journal_path())
@@ -298,7 +302,10 @@ class WorkingMemory:
     def _persist(self, clock: int, expire: Mapping[str, int]) -> None:
         if self._pages is not None:
             rows = [(channel, step, encoded, key) for (channel, step), (encoded, key) in self._unwritten.items()]
-            self._pages.write(rows, clock, expire=expire)
+            if isinstance(self._pages, Store):
+                self._pages.write(rows, clock, expire=expire, expected_clock=self.step)
+            else:
+                self._pages.write(rows, clock, expire=expire)
             self._unwritten.clear()
 
     def flush(self) -> None:

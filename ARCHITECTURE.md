@@ -84,18 +84,18 @@ to the system loader.
 The [selective inquiry diagram](docs/selective-inquiry-architecture.png) shows
 the two decisions in the deferred-cue deployments. The structural expert
 package exposes save and exact-key lookup through separate manifests, backed
-by a host-provisioned [durable store](src/nca/memory/store.py).
+by a host-provisioned [durable store](src/nca/memory/channels.py).
 Saving admits a typed observation before working memory expires. At a later
 query the chooser can act, recall the admitted value, or consult a fresh expert.
 A lookup returns a typed result, including an explicit miss. A returned reading
 can change the next decision. The store holds records under a byte budget.
-Schema 4 binds each channel to either records or pages. It imports schemas
+The legacy SQLite schema 4 binds each channel to either records or pages. It imports schemas
 1 and 2 with their append cursors and infers the kind of each nonempty
 schema 3 channel, rejecting mixed channels. Empty channels retain their
 high-water marks. The single-channel `MemoryStore` API remains available.
 
 A working-memory advance expires pages, admits the pending batch and moves
-the clock in one SQLite transaction. Failure leaves the previous clock,
+the clock in one native checkpoint. A rejected write leaves the previous clock,
 scratchpad and pending writes intact. Pinned pages survive reopening. The
 resident budget covers cached encodings, excluding pending writes, returned
 values, transient query results and policy metadata. Each read decodes a
@@ -3282,8 +3282,16 @@ mistakes and confer no authority. Channel zero and managed catalogs are
 excluded. This primitive does not yet isolate planner state, expert
 mutations or external effects.
 
-The public `nca.memory.record_store` factory creates or reopens the
-native named store and returns its `IndexedRecords` channel. Build
+The public `nca.memory.Store` opens a native named store. Its interactive
+page operations use current committed data. All channels share a clock
+and byte limit. A working-memory commit refreshes the generation to
+include intervening record writes and rejects a changed clock. Use one
+working-memory writer per store. Closing the handle closes its dependent
+record channels. For operations bound to a particular snapshot, pass an
+`IndexedStore` directly to `WorkingMemory`.
+
+The public `nca.memory.MemoryStore` and `nca.memory.record_store` create or reopen the
+native named store and expose its default `IndexedRecords` channel. Build
 `indexed_pages` first. Reopening requires the original shared capacity.
 The path suffix does not select the backend. A missing kernel fails
 explicitly. Use `nca.memory.sqlite.record_store` for legacy access,
@@ -3295,8 +3303,8 @@ The default extension build excludes the SQLite comparison journal.
 Build it separately with `python -m nca.native page_journal` before
 running the legacy journal tests or comparison workloads. It links the
 system SQLite library. Indexed working memory and records can run without
-Python's SQLite module. The original `Store`, `MemoryStore` and migration
-tool still require it. Existing files are never converted implicitly
+Python's SQLite module. The legacy `nca.memory.store.Store`,
+`nca.memory.sqlite.MemoryStore` and SQLite migration tools still require it. Existing files are never converted implicitly
 by `IndexedStore`.
 
 For the SQLite journal, a host

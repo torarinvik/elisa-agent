@@ -10,7 +10,8 @@ import pytest
 
 from nca import native
 from nca.effects import effect_scope, expert_scope
-from nca.memory import ChannelBatch, ChannelWrite, IndexedStore, MemoryRecord, Store, StoreConflict
+from nca.memory import ChannelBatch, ChannelWrite, IndexedStore, MemoryRecord, StoreConflict
+from nca.memory.store import Store
 from nca.memory.indexed import PageChange, PageReceipt
 from nca.memory.legacy import import_sqlite, import_sqlite_runner
 

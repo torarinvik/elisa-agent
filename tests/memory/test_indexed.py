@@ -698,7 +698,7 @@ import sys
 sys.modules["sqlite3"] = sys.modules["_sqlite3"] = sys.modules["nca.native.page_journal"] = None
 
 from nca.effects import expert_scope
-from nca.memory import Codec, IndexedStore, MemoryRecord, WorkingMemory, record_store
+from nca.memory import Codec, IndexedStore, MemoryRecord, MemoryStore, Store, WorkingMemory, record_store
 
 def working(store):
     return WorkingMemory({"seen": 2}, store=store, codecs={"seen": Codec(str.encode, bytes.decode)},
@@ -718,4 +718,10 @@ with expert_scope(frozenset({"read", "write"})):
     records = record_store(sys.argv[1], capacity_bytes=4096, read_effect="read", write_effect="write")
     assert records.replay(limit=1) == ((1, reference, original),)
     assert records.get(reference) == original
+    shared = Store(sys.argv[1], capacity_bytes=4096)
+    assert working(shared).at("seen", 0) == "value"
+    single = MemoryStore(sys.argv[1], capacity_bytes=4096, read_effect="read", write_effect="write")
+    assert single.get(reference) == original
+    single.close()
+    shared.close()
 """, str(tmp_path / "store")], check=True)

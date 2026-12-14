@@ -8,7 +8,7 @@ from secrets import randbits
 from typing import TypedDict
 
 from nca.effects import require_effect
-from nca.memory.channels import transaction_id
+from nca.memory.channels import provision, transaction_id
 from nca.memory.indexed import IndexedStore, PageReceipt
 from nca.memory.records import MemoryRecord
 from nca.objects import Ref
@@ -230,31 +230,16 @@ def record_store(path: str | Path, *, capacity_bytes: int, read_effect: str, wri
     Existing SQLite stores require explicit migration. Neither the filename
     suffix nor a missing native extension selects a different backend.
     """
-    if legacy_cursor is not None:
-        raise ValueError("legacy_cursor requires explicit SQLite migration")
-    if type(capacity_bytes) is not int or not 0 <= capacity_bytes < 1 << 63:
-        raise ValueError("capacity_bytes must be a nonnegative signed 64-bit size")
-    if not read_effect or not write_effect:
-        raise ValueError("memory effect identifiers must be nonempty")
-    if not path or str(path) == ":memory:":
-        raise ValueError("a durable store requires a file-backed path")
-    target = Path(path)
-    store = IndexedStore(target)
-    if not target.exists():
-        try:
-            store.create_channels(randbits(63) or 1, 1, capacity_bytes=capacity_bytes)
-        except OSError:
-            # Another creator can win exclusive publication. Validate its
-            # catalog just as for any other pre-existing store.
-            if not target.exists():
-                raise
-    try:
-        catalog = store.read_channel("records", last=0, payload=False)
-    except ValueError as error:
-        with target.open("rb") as stream:
-            if stream.read(16) == b"SQLite format 3\x00":
-                raise ValueError("migrate the SQLite store explicitly with nca.memory.legacy.import_sqlite") from error
-        raise
-    if catalog["capacity"] != capacity_bytes:
-        raise ValueError("store capacity does not match capacity_bytes")
-    return store.records(read_effect=read_effect, write_effect=write_effect)
+    return MemoryStore(path, capacity_bytes=capacity_bytes, read_effect=read_effect,
+                       write_effect=write_effect, legacy_cursor=legacy_cursor)
+
+
+class MemoryStore(IndexedRecords):
+    """The default record channel in a native named store."""
+
+    def __init__(self, path: str | Path, *, capacity_bytes: int, read_effect: str,
+                 write_effect: str, legacy_cursor: int | None = None) -> None:
+        if not read_effect or not write_effect:
+            raise ValueError("memory effect identifiers must be nonempty")
+        store = provision(path, capacity_bytes, legacy_cursor)
+        super().__init__(store, "records", read_effect, write_effect, 64 << 20)

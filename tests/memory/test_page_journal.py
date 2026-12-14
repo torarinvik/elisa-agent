@@ -14,7 +14,8 @@ import pytest
 
 from nca import native
 from nca.effects import effect_scope, expert_scope
-from nca.memory import Codec, Guarded, MemoryFull, MemoryRecord, PageFrame, PageJournal, Recent, Store, WorkingMemory
+from nca.memory import Codec, Guarded, MemoryFull, MemoryRecord, PageFrame, PageJournal, Recent, WorkingMemory
+from nca.memory.store import Store
 
 
 @pytest.fixture

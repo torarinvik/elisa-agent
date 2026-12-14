@@ -5,14 +5,14 @@ counts logical encoded bytes, not database pages/indexes or resident memory.
 The host provisions/closes the store; this is not an OS isolation boundary.
 """
 from nca.memory.backend import MemoryBackend as MemoryBackend
-from nca.memory.sqlite import MemoryStore as MemoryStore
+from nca.memory.indexed_records import MemoryStore as MemoryStore
 from nca.memory.records import (
     MemoryFull as MemoryFull,
     MemoryRecord as MemoryRecord,
     _decode as _decode,
 )
 from nca.memory.store import Records as Records
-from nca.memory.store import Store as Store
+from nca.memory.channels import Store as Store
 from nca.memory.indexed_records import record_store as record_store
 from nca.memory.keeping import Access as Access
 from nca.memory.keeping import Groups as Groups

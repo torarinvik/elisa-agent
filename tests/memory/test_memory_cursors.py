@@ -7,7 +7,8 @@ from pathlib import Path
 
 import pytest
 
-from nca.memory import MemoryBackend, MemoryStore
+from nca.memory import MemoryBackend
+from nca.memory.sqlite import MemoryStore
 from test_memory import READ, WRITE, authority, record, store
 
 
@@ -120,7 +121,7 @@ def test_record_and_cursor_counter_rollback_together(tmp_path: Path) -> None:
 
 
 def test_old_cursor_migration_needs_a_valid_bound_and_known_version(tmp_path: Path) -> None:
-    from nca.memory import Store
+    from nca.memory.store import Store
 
     path = tmp_path / "old.sqlite"
     legacy_database(path, 1)

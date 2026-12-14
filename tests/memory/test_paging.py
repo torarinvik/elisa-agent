@@ -388,3 +388,31 @@ def test_native_working_memory_reopens_without_sqlite(tmp_path: Path, monkeypatc
     assert reopened.newest("seen", b"") is None
     with pytest.raises(KeyError):
         reopened.at("seen", 0)
+
+
+def test_shared_native_store_tracks_record_changes_and_rejects_clock_drift(tmp_path: Path) -> None:
+    from array import array
+
+    path = tmp_path / "shared"
+    store = Store(path, capacity_bytes=4096)
+    memory = WorkingMemory({"seen": None}, store=store, codecs={"seen": JSON})
+    records = store.records(read_effect="read", write_effect="write")
+    with effect_scope(BOTH), expert_scope(BOTH):
+        reference = records.append(MemoryRecord("item", b"body", "host", 0.0))
+        assert memory.advance_encoded(array("q", [1, -1]), b"2") == 1
+        assert memory.at("seen", 0) == 2
+        assert records.get(reference).payload == b"body"
+        pending = WorkingMemory({"seen": None}, store=store, codecs={"seen": JSON})
+        pending.write("seen", 5)
+        other = Store(path, capacity_bytes=4096)
+        other.write([], 2)
+        with pytest.raises(StoreConflict, match="clock"):
+            pending.advance()
+        assert pending.step == 1 and pending.at("seen", 1) == 5
+        with pytest.raises(StoreConflict, match="clock"):
+            memory.advance_encoded(array("q", [1, -1]), b"3")
+        assert other.clock() == 2 and other.read("seen", 1) == []
+        store.close()
+        with pytest.raises(RuntimeError, match="closed"):
+            records.get(reference)
+        other.close()

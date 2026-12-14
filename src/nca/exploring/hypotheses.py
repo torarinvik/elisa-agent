@@ -13,7 +13,7 @@ from collections.abc import Callable, Hashable, Iterable, Mapping
 from enum import Enum
 
 from nca.evidence.experiments import splitting
-from nca.memory.store import Store
+from nca.memory.channels import Store
 from nca.objects import canonical
 from nca.value_codec import decode_value, encode_value
 

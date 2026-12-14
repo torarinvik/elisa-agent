@@ -8,7 +8,8 @@ from pathlib import Path
 from random import Random
 from tempfile import TemporaryDirectory
 
-from nca.memory import Codec, PageFrame, PageJournal, Store, WorkingMemory
+from nca.memory import Codec, PageFrame, PageJournal, WorkingMemory
+from nca.memory.store import Store
 
 CHANNELS = ("events", "notes", "observations")
 WINDOW = 65
