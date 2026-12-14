@@ -31,12 +31,22 @@ module StoreRoots:
 
         # CRC-64/ECMA-182. Carry the previous result across bounded reads.
         def checksum(bytes: view[u8], initial: u64 = 0) -> u64 can[Abort.Panic]:
-            for byte in bytes |result: mutable u64 = initial| -> result:
-                result <- result ^ (byte.u64() << 56)
-                result <-
-                    for _ in 0..<8 |bits: mutable u64 = result| -> bits:
-                        bits <- (bits << 1) ^ (Polynomial if bits >> 63 != 0 else 0)
+            if bytes.len < 256:
+                for byte in bytes |result: mutable u64 = initial| -> result:
+                    result <- advanced(result ^ (byte.u64() << 56))
+            else:
+                table: u64[256] =
+                    for index in 0..<256 |values: mutable u64[256] = []| -> values:
+                        values[index] <- advanced(index.u64() << 56)
+                for byte in bytes |result: mutable u64 = initial| -> result:
+                    result <- (result << 8) ^ table[((result >> 56) ^ byte.u64()).usize()]
 
+    private:
+        def advanced(word: u64) -> u64:
+            for _ in 0..<8 |bits: mutable u64 = word| -> bits:
+                bits <- (bits << 1) ^ (Polynomial if bits >> 63 != 0 else 0)
+
+    public:
         def encode(root: StoreRoot) -> darray[u8] error[RootError] can[Abort.Panic, Memory.Allocate]:
             raise RootError.Corrupt if not valid(root)
             prefix: darray[u8] =

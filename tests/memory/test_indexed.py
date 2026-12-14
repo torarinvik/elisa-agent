@@ -1,5 +1,6 @@
 """Native indexed store snapshot and admission semantics through the host API."""
 
+import struct
 from array import array
 from pathlib import Path
 
@@ -7,6 +8,7 @@ import pytest
 
 from nca import native
 from nca.memory import IndexedStore, PageChange, PageLookup, StoreConflict
+from storage_format import descriptor
 
 
 @pytest.fixture
@@ -107,3 +109,38 @@ def test_malformed_packed_writes_leave_store_unchanged(
     with pytest.raises(StoreConflict):
         store.update_encoded(first, 2, array("Q", metadata), b"x")
     assert (tmp_path / "store").read_bytes() == before
+
+
+def test_shared_directory_blocks(store: IndexedStore, tmp_path: Path) -> None:
+    path = tmp_path / "store"
+    large = IndexedStore(path)
+    pages: list[PageChange] = [dict(channel=1, address=i, bytes=bytes([i])) for i in range(250)]
+    snapshot = large.create(42, 1, pages)
+    original = path.stat().st_size
+    expected = bytearray(range(250))
+    for transaction, address in enumerate((125, 225), 2):
+        snapshot = large.update(snapshot, transaction, [dict(channel=1, address=address, bytes=b"!")])
+        expected[address] = 33
+    # Two manifests, each with three references and one changed leaf.
+    assert path.stat().st_size - original == 2 * (1 + 16 + 3 * 24) + 150 * 40
+    reopened = IndexedStore(path)
+    output = bytearray(250)
+    points: list[PageLookup] = [dict(channel=1, address=i) for i in range(250)]
+    assert reopened.read_into(points, array("q", [0]) * 250, output) == snapshot
+    assert output == expected
+    with pytest.raises(BufferError):
+        IndexedStore(path, directory_bytes=3000).inspect()
+    # The first leaf belongs to the initial flat manifest, now outside both roots.
+    with path.open("r+b") as stream:
+        stream.seek(original - 250 * 40 + 32)
+        stream.write(b"!")
+    with pytest.raises(ValueError, match="damaged"):
+        reopened.inspect()
+
+
+@pytest.mark.parametrize("count,offset", [(0, 0), (101, 0), (1, 0), (1, 64), (1, 8192), (1, 2**64 - 1)])
+def test_invalid_directory_reference(store: IndexedStore, tmp_path: Path, count: int, offset: int) -> None:
+    manifest = b"NCAPAGE\x02" + struct.pack("<4Q", 0, count, offset, 0)
+    (tmp_path / "store").write_bytes(descriptor(0, 8192, manifest).ljust(8192, b"\0") + manifest)
+    with pytest.raises(ValueError, match="damaged"):
+        store.inspect()

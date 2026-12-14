@@ -7,11 +7,14 @@ struct PageExtent:
     length: u64
     checksum: u64
 
+include "./blocks.elisa.inc"
+
 struct PageDirectory:
     root: StoreRoot
     end_offset: u64
     clock: u64
     entries: darray[PageExtent]
+    blocks: darray[IndexBlock]
 
 struct PageChange:
     channel: u64
@@ -88,17 +91,12 @@ module IndexedPages:
             raise RootError.Storage if fseek(stream, 0, FILEIO_SEEK_END) != 0
             end_offset: isize = ftell(stream)
             raise RootError.Storage if end_offset < 0
-            raise RootError.Corrupt if root.length < 16 or (root.length - 16) % 40 != 0
+            raise RootError.Corrupt if root.length < 16
             raise RootError.Exhausted if root.length > budget.u64()
             header: mutable u8[16] = []
             raise RootError.Storage if fseek(stream, root.offset.isize(), FILEIO_SEEK_SET) != 0 or fread((&header[0]).cast[mutable void&], 1, 16, stream) != 16
-            raise RootError.Unsupported if StoreRoots::read_word(header[0:16], 0) != Magic
-            entries: darray[PageExtent] =
-                for _ in 0..<((root.length - 16) / 40).usize() |entries: mutable darray[PageExtent] = [], stream| -> entries:
-                    item: PageExtent = try next_extent(stream, root.offset)
-                    raise RootError.Corrupt if entries.count > 0 and not before(entries[entries.count - 1], item.channel, item.address)
-                    entries.push(item)
-            PageDirectory{root: root, end_offset: end_offset.u64(), clock: StoreRoots::read_word(header[0:16], 8), entries: entries}
+            index: DirectoryIndex = try DirectoryBlocks::read(stream, root, StoreRoots::read_word(header[0:16], 0), budget)
+            PageDirectory{root: root, end_offset: end_offset.u64(), clock: StoreRoots::read_word(header[0:16], 8), entries: index.entries, blocks: index.blocks}
 
         # Only fill private staging storage. A short read or bad checksum
         # must leave the caller's output untouched.
@@ -109,29 +107,15 @@ module IndexedPages:
                 raise RootError.Storage if fseek(stream, item.offset.isize(), FILEIO_SEEK_SET) != 0 or fread((&target[0]).cast[mutable void&], 1, target.len, stream) != target.len
             raise RootError.Corrupt if StoreRoots::checksum(target[0:target.len]) != item.checksum
 
-        # NCAPAGE and a one-byte version, then clock and sorted five-word entries.
-        const Magic: u64 = 0x014547415041434e
-
-        def before(item: PageExtent, channel: u64, address: u64) -> bool:
-            item.channel < channel or (item.channel == channel and item.address < address)
-
-        def next_extent(stream: mutable void&, limit: u64) -> PageExtent error[RootError] can[Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
-            item: PageExtent =
-                bytes: mutable u8[40] = []
-                raise RootError.Storage if fread((&bytes[0]).cast[mutable void&], 1, 40, stream) != 40
-                PageExtent{channel: StoreRoots::read_word(bytes[0:40], 0), address: StoreRoots::read_word(bytes[0:40], 8), offset: StoreRoots::read_word(bytes[0:40], 16), length: StoreRoots::read_word(bytes[0:40], 24), checksum: StoreRoots::read_word(bytes[0:40], 32)}
-            raise RootError.Corrupt if item.offset < StoreRoots::DataStart or item.offset > limit or item.length > limit - item.offset
-            item
-
     public:
         def create(path: cstr, identity: u64, transaction: u64, clock: u64, changes: darray[PageChange]&, budget: usize = 0x7fffffffffffffff) -> PageDirectory error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             request: Publication = Publication{store: identity, previous: null, transaction: transaction}
-            try write(path, request, clock, StoreRoots::DataStart, [], changes, budget)
+            try write(path, request, clock, StoreRoots::DataStart, [], [], changes, budget)
 
         def update(path: cstr, directory: PageDirectory&, transaction: u64, clock: u64, changes: darray[PageChange]&, budget: usize = 0x7fffffffffffffff) -> PageDirectory error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             raise RootError.Conflict if clock < directory.clock
             request: Publication = Publication{store: directory.root.store, previous: directory.root.generation, transaction: transaction}
-            try write(path, request, clock, directory.end_offset, directory.entries, changes, budget)
+            try write(path, request, clock, directory.end_offset, directory.entries, directory.blocks, changes, budget)
 
         # Each unsigned row is (channel, address, cumulative payload end,
         # expire-before flag). The publisher can borrow the entire payload.
@@ -148,7 +132,7 @@ module IndexedPages:
                 raise RootError.Conflict if consumed != payload.len
                 try merged(directory.entries, directory.end_offset, &changes, budget)
             request: Publication = Publication{store: directory.root.store, previous: directory.root.generation, transaction: transaction}
-            try publish(path, request, clock, directory.end_offset, entries, payload)
+            try publish(path, request, clock, directory.end_offset, directory.entries, directory.blocks, entries, payload)
 
     private:
         # Merge a strictly ordered write set. Only the first write to a channel
@@ -159,8 +143,8 @@ module IndexedPages:
                 for change in changes |entries: mutable darray[PageExtent] = [], cursor: mutable usize = 0, offset: mutable u64 = start| -> (entries, cursor):
                     if entries.count > 0:
                         previous: PageExtent = entries[entries.count - 1]
-                        raise RootError.Conflict if not before(previous, change.channel, change.address) or (change.expire_before and previous.channel == change.channel)
-                    while cursor < old.count and before(old[cursor], change.channel, change.address) |cursor, entries|:
+                        raise RootError.Conflict if not DirectoryBlocks::before(previous, change.channel, change.address) or (change.expire_before and previous.channel == change.channel)
+                    while cursor < old.count and DirectoryBlocks::before(old[cursor], change.channel, change.address) |cursor, entries|:
                         entries.push(old[cursor]) if old[cursor].channel != change.channel or not change.expire_before
                         cursor += 1
                     if cursor < old.count and old[cursor].channel == change.channel and old[cursor].address == change.address:
@@ -172,18 +156,15 @@ module IndexedPages:
             for item in old[position:old.count] |result: mutable darray[PageExtent] = prefix| -> result:
                 result.push(item)
 
-        def write(path: cstr, request: Publication, clock: u64, start: u64, old: darray[PageExtent], changes: darray[PageChange]&, budget: usize) -> PageDirectory error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+        def write(path: cstr, request: Publication, clock: u64, start: u64, old: darray[PageExtent], previous: darray[IndexBlock], changes: darray[PageChange]&, budget: usize) -> PageDirectory error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             entries: darray[PageExtent] = try merged(old, start, changes, budget)
             data: darray[u8] =
                 for change in changes |data: mutable darray[u8] = []| -> data:
                     for byte in change.bytes |data|:
                         data.push(byte)
-            try publish(path, request, clock, start, entries, data[0:data.count])
+            try publish(path, request, clock, start, old, previous, entries, data[0:data.count])
 
-        def publish(path: cstr, request: Publication, clock: u64, start: u64, entries: darray[PageExtent], data: view[u8]) -> PageDirectory error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
-            root: StoreRoot =
-                manifest: darray[u8] =
-                    for item in entries |record: mutable darray[u8] = StoreRoots::append_word([], Magic).append_word(clock)| -> record:
-                        record <- record.append_word(item.channel).append_word(item.address).append_word(item.offset).append_word(item.length).append_word(item.checksum)
-                try StorePublication::commit_extents(path, request, start, data, manifest[0:manifest.count])
-            PageDirectory{root: root, end_offset: root.offset + root.length, clock: clock, entries: entries}
+        def publish(path: cstr, request: Publication, clock: u64, start: u64, old: darray[PageExtent], previous: darray[IndexBlock], entries: darray[PageExtent], data: view[u8]) -> PageDirectory error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+            index: EncodedIndex = DirectoryBlocks::encode(clock, start + data.len.u64(), &old, &previous, &entries)
+            root: StoreRoot = try StorePublication::commit_extents(path, request, start, data, index.bytes[0:index.bytes.count])
+            PageDirectory{root: root, end_offset: root.offset + root.length, clock: clock, entries: entries, blocks: index.blocks}

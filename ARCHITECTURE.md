@@ -2963,8 +2963,8 @@ for durable directory publication and recovery of incomplete creation.
 Unpublished extents are ignored and currently remain allocated. The tests
 cover interrupted images, file-size exhaustion and cooperating processes.
 Power-loss behavior depends on filesystem and device flush guarantees.
-The standalone runner uses `storage/directory.elisa.inc`. Its manifest
-starts with the seven bytes `NCAPAGE`, version byte 1 and a little-endian
+The standalone runner and `IndexedStore` use `storage/directory.elisa.inc`.
+The manifest starts with the seven bytes `NCAPAGE`, a version byte and a little-endian
 64-bit clock. Each entry contains five little-endian 64-bit words for
 channel, address, offset, length and CRC-64. Entries are strictly ordered
 by channel and address. Opening validates the directory and extent bounds.
@@ -2974,9 +2974,19 @@ the new page contents and replacement directory before publishing the root.
 The first change in each channel can expire all earlier addresses.
 Transactions check the expected generation and append offset under lock.
 
-The runner limits serialized directories to 64 MiB and individual page
+Version 1 stores consecutive entries. Version 2 groups them into blocks
+of 100 entries with a possibly shorter final block. Each block starts with
+three little-endian 64-bit words giving count, absolute offset and CRC-64.
+Zero offset places the records immediately after the triple. Other offsets
+point directly to immutable records in earlier manifests of either version.
+The writer shares positionally identical blocks when this saves space.
+Insertions and expiry can shift and rewrite the entire suffix. Readers
+must support version 2 before writers enable sharing.
+
+The runner limits both stored and expanded directories to 64 MiB and individual page
 reads to 1 GiB. These limits exclude transient allocations and runtime
-overhead. The directory is fully resident and rewritten on each commit.
+overhead. Opening and merging still process the entire resident directory.
+The file grows monotonically and old blocks are retained.
 This is a storage path for routed batches. The Python store, working
 memory and page journal still use SQLite.
 
