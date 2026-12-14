@@ -88,7 +88,17 @@ def change_record(path: cstr, expected: PageReceipt, transaction: u64, change: R
 def record_reference(encoded: view[u8]) -> darray[u8] error[RootError] can[Abort.Panic, Memory.Allocate]:
     try IndexedPages::record_reference(encoded)
 
+@python_release_gil
+def encode_record(value: RecordValue, budget: usize) -> darray[u8] error[RootError] can[Abort.Panic, Memory.Allocate]:
+    try RecordCodec::encode(&value, budget)
+
+@python_release_gil
+def decode_record(body: view[u8]) -> RecordValue error[RootError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    try RecordCodec::decode(body)
+
 export pymodule indexed_pages:
+    fn decode_record
+    fn encode_record
     fn record_reference
     fn change_record
     fn read_records

@@ -208,3 +208,42 @@ def test_supersession_verifies_parent_digest_and_budget(store: IndexedStore) -> 
         with pytest.raises(ValueError, match="digest"):
             channel.append(child)
         assert store.inspect() == damaged
+
+
+@pytest.mark.parametrize(("observed", "confidence"), [
+    (1, None), (1.0, 0), (-0.0, -0.0), (2**64, 1.0), (1e-7, 0.5),
+    (5e-324, 1), (1.7976931348623157e308, None), (True, False),
+])
+def test_native_codec_identity(store: IndexedStore, monkeypatch: pytest.MonkeyPatch,
+                               observed: float, confidence: float | None) -> None:
+    store.create_channels(1, 1, capacity_bytes=5000)
+    producer = bytes(range(128)).decode() + "ø🎵"
+    record = MemoryRecord("item", bytes(range(256)), producer, observed, confidence=confidence)
+    encoded, reference = record.encode(), record.ref
+    value = store._kernel.decode_record(encoded)
+    assert store._kernel.encode_record(value, len(encoded)) == encoded
+    with pytest.raises(store._kernel.RootError) as error:
+        store._kernel.encode_record(value, len(encoded) - 1)
+    assert error.value.code == 6
+
+    monkeypatch.setattr(MemoryRecord, "encode", lambda self: pytest.fail("Python record encoding"))
+    channel = records(store)
+    with expert_scope(BOTH), effect_scope(BOTH):
+        assert channel.append(record) == reference
+        result = channel.get(reference)
+        assert result == record
+        assert repr(result.observed_at) == repr(observed)
+        assert repr(result.confidence) == repr(confidence)
+
+
+@pytest.mark.parametrize(("original", "invalid"), [
+    (b"abcd", b"ABCD"), (b"abcd", b"ab0"), (b"abcd", b"abgg"),
+    (br"\n", br"\u000a"), (br"\n", br"\u001"), (br"\n", br"\q"),
+    (b"[]", b'["short"]'), (b"[]", b'["' + b"x" * 71 + b'"]'),
+])
+def test_native_codec_rejects_invalid_fields(store: IndexedStore, original: bytes, invalid: bytes) -> None:
+    body = MemoryRecord("item", bytes.fromhex("abcd"), "\n", 1).encode()
+    assert original in body
+    with pytest.raises(store._kernel.RootError) as error:
+        store._kernel.decode_record(body.replace(original, invalid))
+    assert error.value.code == 1

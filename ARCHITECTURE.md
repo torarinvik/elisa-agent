@@ -3145,12 +3145,17 @@ extent checksum. A metadata scan alone does not verify record bodies.
 During admission, Elisa resolves the superseded reference in the parent
 list and loads its body within the payload budget. It checks the digest
 and compares canonical type identifiers using the manifest type grammar
-under the same snapshot lock. The layout reader handles escaped producer
-text and checks field boundaries. It assumes the host codec supplies
-canonical JSON, including numeric values and payload encoding. Python
-still provides that codec. The digest and supersession checks have
-differential and fault-injection tests. A standalone codec and a sustained
-record workload CPU bound remain unverified.
+under the same snapshot lock. The indexed record codec in Elisa reads
+and writes the canonical field layout, lowercase payload hex, escaped
+producer text and SHA-256 reference lists. The Python API converts UTF-8
+and numeric tokens, preserving integer precision, signed zero and the
+distinction between integer and floating-point values. It validates the
+decoded numbers and constructs the public record. Low-level Elisa callers
+must supply canonical numeric tokens, valid text and canonical types.
+The raw edit interface checks identity and links but assumes a canonical
+body. Differential and fault-injection tests cover the codec, digest and
+supersession checks. The sustained record workload CPU bound remains
+unverified.
 
 The page journal requires the system SQLite library at build time. A host
 provisions a version 4 store, then submits one or more frames through

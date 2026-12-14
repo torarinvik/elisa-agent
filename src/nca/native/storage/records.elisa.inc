@@ -1,5 +1,6 @@
 include "std:sha256.elisa"
 include "./record_layout.elisa.inc"
+include "./record_codec.elisa.inc"
 
 struct RecordQuery:
     name: view[u8]
@@ -25,13 +26,9 @@ extend IndexedPages:
             raise RootError.Exhausted if encoded.len.u64() > 0x1fffffffffffffff
             digest: u8[32] = Sha256::digest(encoded)
             for byte in digest[0:32] |reference: mutable darray[u8] = [115, 104, 97, 50, 53, 54, 58]| -> reference:
-                reference <- reference.push(hex_digit(byte >> 4)).push(hex_digit(byte & 15))
+                reference <- reference.push(RecordCodec::hex_digit(byte >> 4)).push(RecordCodec::hex_digit(byte & 15))
 
     private:
-        def hex_digit(nibble: u8) -> u8:
-            requires nibble < 16
-            nibble + 48 if nibble < 10 else nibble + 87
-
         def verify_identity(encoded: view[u8], reference: view[u8]) -> void error[RootError] can[Abort.Panic, Memory.Allocate]:
             actual: darray[u8] = try record_reference(encoded)
             raise RootError.DigestMismatch if not same_bytes(actual[0:actual.count], reference)
@@ -49,9 +46,7 @@ extend IndexedPages:
             raise RootError.Corrupt if item.length != 72 or item.address == 0
             bytes: mutable u8[72] = []
             try fill(stream, item, bytes[0:72])
-            raise RootError.Corrupt if any byte in bytes[8:72] where not ((byte >= 48 and byte <= 57) or (byte >= 97 and byte <= 102))
-            prefix: u8[8] = [0, 115, 104, 97, 50, 53, 54, 58] # flag and sha256:
-            bytes if same_bytes(bytes[0:8], prefix[0:8]) else raise RootError.Corrupt
+            bytes if bytes[0] == 0 and RecordCodec::valid_reference(bytes[1:72]) else raise RootError.Corrupt
 
         def record_body(stream: mutable void&, directory: PageDirectory&, channel: NamedChannel, position: u64, budget: usize) -> darray[u8] error[RootError] can[Blocking.IO, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             requires channel.number > 0 and position > 0

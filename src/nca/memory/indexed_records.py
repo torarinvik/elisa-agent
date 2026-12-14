@@ -7,8 +7,27 @@ from typing import TypedDict
 from nca.effects import require_effect
 from nca.memory.channels import transaction_id
 from nca.memory.indexed import IndexedStore, PageReceipt
-from nca.memory.records import MemoryRecord, _decode
+from nca.memory.records import MemoryRecord
 from nca.objects import Ref
+
+
+def _number_token(value: float | None) -> bytes:
+    if value is None:
+        return b"null"
+    if isinstance(value, bool):
+        return b"true" if value else b"false"
+    if isinstance(value, int):
+        return int.__repr__(value).encode("ascii")
+    return float.__repr__(value).encode("ascii")
+
+
+def _number_value(token: bytes) -> float:
+    if token in (b"true", b"false"):
+        return token == b"true"
+    value = float(token) if b"." in token or b"e" in token else int(token)
+    if _number_token(value) != token:
+        raise ValueError("noncanonical memory record number")
+    return value
 
 
 class _Row(TypedDict):
@@ -90,7 +109,19 @@ class IndexedRecords:
         if not snapshot["rows"]:
             raise KeyError(reference)
         row = snapshot["rows"][0]
-        return snapshot["receipt"], row, _decode(row["encoded"])
+        try:
+            value = self.store._kernel.decode_record(row["encoded"])
+        except self.store._kernel.RootError as error:
+            self.store._raise(error.code)
+            raise
+        confidence = value["confidence"]
+        record = MemoryRecord(
+            value["type_id"].decode(), value["payload"], value["producer"].decode(),
+            _number_value(value["observed_at"]), tuple(parent.decode("ascii") for parent in value["parents"]),
+            None if confidence == b"null" else _number_value(confidence),
+            value["supersedes"].decode("ascii") or None,
+        )
+        return snapshot["receipt"], row, record
 
     def get(self, reference: Ref) -> MemoryRecord:
         require_effect(self.read_effect)
@@ -101,10 +132,12 @@ class IndexedRecords:
 
     def append_position(self, record: MemoryRecord) -> tuple[int, Ref]:
         require_effect(self.write_effect)
-        encoded = record.encode()
-        if len(encoded) > self._budget:
-            raise BufferError("record exceeds payload budget")
+        value = dict(type_id=record.type_id.encode(), payload=record.payload,
+                     producer=record.producer.encode(), observed_at=_number_token(record.observed_at),
+                     parents=[parent.encode() for parent in record.parents],
+                     confidence=_number_token(record.confidence), supersedes=(record.supersedes or "").encode())
         try:
+            encoded = self.store._kernel.encode_record(value, self._budget)
             reference: Ref = self.store._kernel.record_reference(encoded).decode("ascii")
         except self.store._kernel.RootError as error:
             self.store._raise(error.code)

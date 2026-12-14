@@ -1,7 +1,15 @@
 include "../abi/manifest.elisa"
 
+struct RecordSpan:
+    start: usize
+    end: usize
+
 # Offsets into a canonical record. A zero supersession offset means null.
 struct RecordFields:
+    confidence: RecordSpan
+    observed: RecordSpan
+    payload: RecordSpan
+    producer: RecordSpan
     parents: usize
     parents_end: usize
     supersedes: usize
@@ -31,18 +39,22 @@ module RecordLayout:
 
     public:
         def read(body: view[u8]) -> RecordFields error[RootError] can[Abort.Panic, Unsafe.PointerCast]:
-            parents: usize =
-                observed: usize =
-                    confidence: usize = try after(body, 0, "{\"confidence\":")
-                    try after(body, try delimiter(body, confidence, 44), ",\"observed_at\":")
-                try after(body, try delimiter(body, observed, 44), ",\"parents\":[")
+            confidence: RecordSpan =
+                first: usize = try after(body, 0, "{\"confidence\":")
+                RecordSpan{start: first, end: try delimiter(body, first, 44)}
+            observed: RecordSpan =
+                first: usize = try after(body, confidence.end, ",\"observed_at\":")
+                RecordSpan{start: first, end: try delimiter(body, first, 44)}
+            parents: usize = try after(body, observed.end, ",\"parents\":[")
             end: usize = try delimiter(body, parents, 93)
+            payload: RecordSpan =
+                first: usize = try after(body, end, "],\"payload\":\"")
+                RecordSpan{start: first, end: try delimiter(body, first, 34)}
+            producer: RecordSpan =
+                first: usize = try after(body, payload.end, "\",\"producer\":\"")
+                RecordSpan{start: first, end: try producer_end(body, first)}
             supersedes, type_start =
-                value: usize =
-                    producer: usize =
-                        payload: usize = try after(body, end, "],\"payload\":\"")
-                        try after(body, try delimiter(body, payload, 34), "\",\"producer\":\"")
-                    try after(body, try producer_end(body, producer), "\",\"supersedes\":")
+                value: usize = try after(body, producer.end, "\",\"supersedes\":")
                 if value < body.len and body[value] == 34:
                     raise RootError.MissingParent if body.len - value < 73
                     (value + 1, try after(body, value + 72, "\",\"type\":\""))
@@ -50,4 +62,4 @@ module RecordLayout:
                     (0.usize(), try after(body, value, "null,\"type\":\""))
             raise RootError.Corrupt if body.len - type_start < 3 or body[body.len - 2] != 34 or body[body.len - 1] != 125
             raise RootError.Corrupt if not Manifests::canonical_type(sview((&body[type_start]).cast[cstr], 0, (body.len - type_start - 2).i64()))
-            RecordFields{parents: parents, parents_end: end, supersedes: supersedes, type_start: type_start}
+            RecordFields{confidence: confidence, observed: observed, payload: payload, producer: producer, parents: parents, parents_end: end, supersedes: supersedes, type_start: type_start}
