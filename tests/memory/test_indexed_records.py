@@ -164,3 +164,47 @@ def test_native_edit_rechecks_untrusted_digest(store: IndexedStore) -> None:
         store._kernel.change_record(store._path, initial, 2, change, store._budget, 4096)
     assert failure.value.code == 10
     assert store.inspect() == initial
+
+
+def test_supersession_is_checked_inside_native_edit(store: IndexedStore) -> None:
+    import hashlib
+
+    store.create_channels(1, 1, capacity_bytes=5000)
+    channel = records(store)
+    producer = 'source λ "\\\n\u0000",\"supersedes\":null,\"type\":\"other\"}'
+    with expert_scope(BOTH):
+        first = channel.append(MemoryRecord("item", b"a", producer, 1))
+        second = channel.append(MemoryRecord("pair[item,seq[?a]]", b"b", producer, 2))
+    receipt = store.inspect()
+    valid = MemoryRecord("pair[item,seq[?a]]", b"c", producer, 3, (first, second, second), supersedes=second)
+    wrong = MemoryRecord("pair[item,seq[?b]]", b"c", producer, 3, (first, second), supersedes=second)
+    missing = valid.encode().replace(b'"parents":["' + first.encode() + b'","' + second.encode() + b'","'
+                                     + second.encode() + b'"]', b'"parents":["' + first.encode() + b'"]')
+    for body, code in ((wrong.encode(), 11), (missing, 9), (valid.encode()[:-1], 1)):
+        digest = b"sha256:" + hashlib.sha256(body).hexdigest().encode()
+        change = dict(name=b"records", reference=digest, encoded=body, remove=0)
+        with pytest.raises(store._kernel.RootError) as failure:
+            store._kernel.change_record(store._path, receipt, 2, change, store._budget, 4096)
+        assert failure.value.code == code
+        assert store.inspect() == receipt
+    with expert_scope(frozenset({"write"})):
+        assert channel.append_position(valid) == (3, valid.ref)
+
+
+def test_supersession_verifies_parent_digest_and_budget(store: IndexedStore) -> None:
+    store.create_channels(1, 1, capacity_bytes=5000)
+    channel = records(store)
+    original = MemoryRecord("item", b"a" * 256, "source", 1)
+    substitute = MemoryRecord("item", b"b" * 256, "source", 1)
+    with expert_scope(BOTH):
+        reference = channel.append(original)
+        child = MemoryRecord("item", b"", "source", 2, (reference,), supersedes=reference)
+        limited = store.records(read_effect="read", write_effect="write", payload_bytes=len(child.encode()))
+        before = store.inspect()
+        with pytest.raises(BufferError):
+            limited.append(child)
+        assert store.inspect() == before
+        damaged = store.update(before, 20, [dict(channel=1, address=1, bytes=substitute.encode())])
+        with pytest.raises(ValueError, match="digest"):
+            channel.append(child)
+        assert store.inspect() == damaged

@@ -407,3 +407,5 @@ class IndexedStore:
             raise ValueError("memory parent does not exist")
         if code == 10:
             raise ValueError("memory record digest mismatch or identity collision")
+        if code == 11:
+            raise ValueError("superseded record has a different type")

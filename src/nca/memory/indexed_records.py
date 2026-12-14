@@ -116,15 +116,6 @@ class IndexedRecords:
                 if row["encoded"] != encoded:
                     raise ValueError("memory identity collision or corruption")
                 return row["position"], reference
-            if record.supersedes is not None:
-                try:
-                    receipt, _, previous = self._verified(record.supersedes)
-                except KeyError:
-                    raise ValueError("memory parent does not exist") from None
-                if receipt != snapshot["receipt"]:
-                    continue
-                if previous.type_id != record.type_id:
-                    raise ValueError("superseded record has a different type")
             if self._commit(snapshot["receipt"], reference, encoded):
                 return snapshot["position"] + 1, reference
 

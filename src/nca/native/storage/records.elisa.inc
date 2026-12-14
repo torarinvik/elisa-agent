@@ -1,4 +1,5 @@
 include "std:sha256.elisa"
+include "./record_layout.elisa.inc"
 
 struct RecordQuery:
     name: view[u8]
@@ -52,11 +53,19 @@ extend IndexedPages:
             prefix: u8[8] = [0, 115, 104, 97, 50, 53, 54, 58] # flag and sha256:
             bytes if same_bytes(bytes[0:8], prefix[0:8]) else raise RootError.Corrupt
 
+        def record_body(stream: mutable void&, directory: PageDirectory&, channel: NamedChannel, position: u64, budget: usize) -> darray[u8] error[RootError] can[Blocking.IO, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            requires channel.number > 0 and position > 0
+            item: PageExtent = get latest(directory, channel.number * 2 - 1, position) else raise RootError.Corrupt
+            raise RootError.Corrupt if item.address != position
+            try loaded_extent(stream, item, budget)
+
+        def record_range(directory: PageDirectory&, channel: NamedChannel, after: u64) -> (first: usize, end: usize) can[Abort.Panic]:
+            metadata: u64 = channel.number * 2
+            (upper_bound(&directory.entries, metadata, after), upper_bound(&directory.entries, metadata, 0xffffffffffffffff))
+
         def record_rows(stream: mutable void&, directory: PageDirectory&, channel: NamedChannel, query: RecordQuery, payload_bytes: usize) -> darray[RecordRow] error[RootError] can[Blocking.IO, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             return [] if channel.entries == 0 or query.limit == 0
-            metadata: u64 = channel.number * 2
-            first: usize = upper_bound(&directory.entries, metadata, query.after)
-            end: usize = upper_bound(&directory.entries, metadata, 0xffffffffffffffff)
+            first, end = record_range(directory, channel, query.after)
             lookup: bool = query.reference.len != 0
             for item in directory.entries[first:end] |stream, rows: mutable darray[RecordRow] = []| -> rows:
                 return rows if not lookup and rows.count == query.limit
@@ -65,9 +74,7 @@ extend IndexedPages:
                     encoded: darray[u8] = |stream|
                         if lookup:
                             raise RootError.Corrupt if rows.count != 0
-                            body: PageExtent = get latest(directory, metadata - 1, item.address) else raise RootError.Corrupt
-                            raise RootError.Corrupt if body.address != item.address
-                            try loaded_extent(stream, body, payload_bytes)
+                            try record_body(stream, directory, channel, item.address, payload_bytes)
                         else:
                             []
                     if lookup:
@@ -89,8 +96,8 @@ extend IndexedPages:
             rows: darray[RecordRow] = try record_rows(stream, &directory, channel, query, payload_bytes)
             RecordResult{receipt: PageReceipts::of(&directory), used: channel.used, entries: channel.entries, position: channel.position, rows: rows}
 
-# The trusted codec supplies canonical bodies and checks supersession types.
-# Elisa verifies the digest against the bytes before publication.
+# The codec supplies canonical bodies. Elisa verifies the digest and
+# checks provenance against the same generation used for publication.
 struct RecordChange:
     name: view[u8]
     reference: view[u8]
@@ -99,31 +106,37 @@ struct RecordChange:
 
 extend IndexedPages:
     private:
-        # The first array in the canonical encoding follows the numeric
-        # confidence and observation time. Its elements are quoted SHA-256
-        # references. Never match arbitrary strings in producer or payload.
-        def check_links(stream: mutable void&, directory: PageDirectory&, channel: NamedChannel, body: view[u8], forbidden: view[u8]) -> void error[RootError] can[Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
-            start: usize =
-                while index < body.len and body[index] != 91 |index: mutable usize = 0| -> index:
-                    index += 1
-            raise RootError.Corrupt if start + 1 >= body.len
-            while offset < body.len |stream, offset: mutable usize = start + 1|:
-                return if body[offset] == 93
-                raise RootError.MissingParent if body.len - offset < 74 or body[offset] != 34 or body[offset + 72] != 34
-                delimiter: usize = |stream|
-                    parent: view[u8] = body[offset + 1:offset + 72]
-                    raise RootError.RetainedParent if same_bytes(parent, forbidden)
-                    raise RootError.MissingParent if forbidden.len == 0 and (try reference_position(stream, directory, channel, parent)) == 0
-                    offset + parent.len + 2
-                return if body[delimiter] == 93
-                raise RootError.Corrupt if body[delimiter] != 44 or delimiter + 1 == body.len
-                offset <- delimiter + 1
+        # A replacement must name its predecessor among its parents. Resolve
+        # that position during the parent walk, including repeated references.
+        def check_links(stream: mutable void&, directory: PageDirectory&, channel: NamedChannel, body: view[u8], forbidden: view[u8], budget: usize) -> void error[RootError] can[Blocking.IO, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            fields: RecordFields = try RecordLayout::read(body)
+            previous: darray[u8] = |stream|
+                predecessor: u64 = |stream|
+                    while offset < fields.parents_end |stream, offset: mutable usize = fields.parents, found: mutable u64 = 0| -> found:
+                        raise RootError.MissingParent if fields.parents_end - offset < 73 or body[offset] != 34 or body[offset + 72] != 34
+                        found <- |stream|
+                            parent: view[u8] = body[offset + 1:offset + 72]
+                            raise RootError.RetainedParent if same_bytes(parent, forbidden)
+                            if forbidden.len == 0:
+                                position: u64 = try reference_position(stream, directory, channel, parent)
+                                raise RootError.MissingParent if position == 0
+                                position if fields.supersedes != 0 and same_bytes(parent, body[fields.supersedes:fields.supersedes + 71]) else found
+                            else:
+                                found
+                        offset += 73
+                        if offset < fields.parents_end:
+                            raise RootError.Corrupt if body[offset] != 44 or offset + 1 == fields.parents_end
+                            offset += 1
+                return if forbidden.len != 0 or fields.supersedes == 0
+                raise RootError.MissingParent if predecessor == 0
+                try record_body(stream, directory, channel, predecessor, budget)
+            try verify_identity(previous[0:previous.count], body[fields.supersedes:fields.supersedes + 71])
+            prior: RecordFields = try RecordLayout::read(previous[0:previous.count])
+            raise RootError.SupersessionType if not same_bytes(previous[prior.type_start:previous.count - 2], body[fields.type_start:body.len - 2])
 
         def reference_position(stream: mutable void&, directory: PageDirectory&, channel: NamedChannel, reference: view[u8]) -> u64 error[RootError] can[Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
             return 0 if channel.entries == 0
-            first, end =
-                metadata: u64 = channel.number * 2
-                (upper_bound(&directory.entries, metadata, 0), upper_bound(&directory.entries, metadata, 0xffffffffffffffff))
+            first, end = record_range(directory, channel, 0)
             for item in directory.entries[first:end] |stream, position: mutable u64 = 0| -> position:
                 bytes: u8[72] = try record_metadata(stream, item)
                 if same_bytes(bytes[1:72], reference):
@@ -141,7 +154,7 @@ extend IndexedPages:
                 [0 for _ in 0..<largest.usize()]
             for item in later |stream, scratch|:
                 try fill(stream, item, scratch[0:item.length.usize()])
-                try check_links(stream, directory, channel, scratch[0:item.length.usize()], change.reference)
+                try check_links(stream, directory, channel, scratch[0:item.length.usize()], change.reference, budget)
 
         def record_frame(path: cstr, expected: PageReceipt, change: RecordChange, budget: usize, payload_bytes: usize) -> ChannelFrame error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             stream: mutable heap void& = get fopen(path.cast[u8&], "rb") else raise RootError.Storage
@@ -163,7 +176,7 @@ extend IndexedPages:
                     try verify_identity(change.encoded, change.reference)
                     raise RootError.Conflict if (try reference_position(stream, &directory, old, change.reference)) != change.remove
                     if change.remove == 0:
-                        try check_links(stream, &directory, old, change.encoded, change.reference[0:0])
+                        try check_links(stream, &directory, old, change.encoded, change.reference[0:0], payload_bytes)
                     else:
                         item: PageExtent = get latest(&directory, 2 * old.number - 1, change.remove) else raise RootError.Corrupt
                         raise RootError.Corrupt if item.address != change.remove or item.length != change.encoded.len.u64() or item.checksum != StoreRoots::checksum(change.encoded)

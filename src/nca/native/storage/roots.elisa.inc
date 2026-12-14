@@ -18,6 +18,7 @@ error RootError:
     RetainedParent
     MissingParent
     DigestMismatch
+    SupersessionType
 
 struct StoreRoot:
     store: u64

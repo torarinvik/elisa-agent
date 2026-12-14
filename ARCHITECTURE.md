@@ -3142,11 +3142,15 @@ Elisa computes references with the standard library's `Sha256::digest`.
 The native entry verifies each submitted body against its reference
 before editing and checks stored bytes on lookup, independently of the
 extent checksum. A metadata scan alone does not verify record bodies.
-The interactive Python codec still supplies canonical JSON and checks
-supersession types against the commit receipt. The host-only edit entry
-trusts those codec checks. The digest implementation has differential
-test coverage. A standalone codec and a sustained record workload CPU
-bound remain unverified.
+During admission, Elisa resolves the superseded reference in the parent
+list and loads its body within the payload budget. It checks the digest
+and compares canonical type identifiers using the manifest type grammar
+under the same snapshot lock. The layout reader handles escaped producer
+text and checks field boundaries. It assumes the host codec supplies
+canonical JSON, including numeric values and payload encoding. Python
+still provides that codec. The digest and supersession checks have
+differential and fault-injection tests. A standalone codec and a sustained
+record workload CPU bound remain unverified.
 
 The page journal requires the system SQLite library at build time. A host
 provisions a version 4 store, then submits one or more frames through

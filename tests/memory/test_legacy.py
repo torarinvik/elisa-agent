@@ -313,3 +313,33 @@ def test_imported_records_keep_high_water_mark(source: Path, tmp_path: Path) -> 
             records.remove(first[1])
         assert records.append_position(MemoryRecord("item", b"next", "source", 4.0))[0] == 4
         assert store.read_channel("a")["rows"][0]["pinned"]
+
+
+def test_supersession_matches_sqlite_across_reopen(source: Path, tmp_path: Path) -> None:
+    target = tmp_path / "records"
+    import_sqlite(source, target, workspace=tmp_path / "private")
+    for step in range(6):
+        legacy = Store(source, capacity_bytes=10000)
+        try:
+            indexed = IndexedStore(target)
+            with expert_scope(frozenset({"read", "write"})):
+                left = legacy.records(channel="b", read_effect="read", write_effect="write")
+                right = indexed.records(channel="b", read_effect="read", write_effect="write")
+                first, *_, last = left.scan(limit=20)
+                parents = (first[1], last[1], last[1])
+                replacement = MemoryRecord("item", bytes([step]), 'quoted "source" λ', step + 0.5,
+                                           parents, confidence=0.25, supersedes=last[1])
+                wrong = MemoryRecord("seq[item]", b"", "source", step, parents, supersedes=last[1])
+                for backend in (left, right):
+                    with pytest.raises(ValueError, match="different type"):
+                        backend.append(wrong)
+                    with pytest.raises(ValueError, match="parent"):
+                        backend.remove(first[1])
+                assert left.append_position(replacement) == right.append_position(replacement)
+                assert left.append_position(replacement) == right.append_position(replacement)
+                assert left.scan(limit=20) == right.scan(limit=20)
+                assert left.get(replacement.ref) == right.get(replacement.ref) == replacement
+                assert left.usage() == right.usage()
+                assert legacy.usage()[0] == indexed.read_channel("a")["used"]
+        finally:
+            legacy.close()
