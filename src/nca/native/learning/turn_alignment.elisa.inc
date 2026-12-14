@@ -1,0 +1,82 @@
+"""
+Actions joined under turns (§54.8). Taken in turn, each action joins an earlier group under
+the turn that explains the two most cheaply together, when that is cheaper than apart; a
+group is explained by its one cheapest probe or none (ProbeCosts with one kind and sets of one).
+With `weighted`, an offer is worth taking only when it gains more than the square root of the
+judgements it joins, and a join held before stays while it gains within that of the best.
+"""
+
+module TurnAlignment:
+    public:
+        # The judgements: `raw` holds `probes` codes a row, `actions` each row's action, numbered
+        # from 0 by first judgement, `good` each verdict; `turns` holds `probes` places a turn,
+        # the first the identity.
+        struct AlignedJudgements:
+            raw: view[i64]
+            probes: usize
+            actions: view[i64]
+            good: view[u8]
+            turns: view[i64]
+            values: usize
+
+        # Writes each action's group (the action it joined, or itself) and turn into `frames`,
+        # two entries an action; `held` gives the frames before in the same form, -1 for none.
+        def aligned(judged: AlignedJudgements&, weighted: bool, price: f64, held: view[i64], frames: mutable view[i64]) -> void can[Memory.Allocate, Abort.Panic]:
+            requires frames.len == held.len and frames.len % 2 == 0
+            for action in 0..<frames.len / 2 |frames, members: mutable darray[i64] = [-1 for _ in judged.actions], turned: mutable darray[i64] = [0 for _ in judged.actions], costs: mutable darray[f64] = [0.0 for _ in 0..<frames.len / 2]|:
+                costs[action] <- cost_of(judged, members[:], turned[:], Joining{group: -1, action: action.i64(), turn: 0}, price)
+                chosen: Offer = joining(judged, members[:], turned[:], costs[:], action.i64(), Holding{group: held[2 * action], turn: held[2 * action + 1], weighted: weighted}, price)
+                frames[2 * action] <- (chosen.group if chosen.group >= 0 else action.i64())
+                frames[2 * action + 1] <- (chosen.turn if chosen.group >= 0 else 0)
+                for row in 0..<judged.actions.len |members, turned|:
+                    continue if judged.actions[row] != action.i64()
+                    members[row] <- frames[2 * action]
+                    turned[row] <- frames[2 * action + 1]
+                if chosen.group >= 0:
+                    costs[chosen.group.usize()] <- cost_of(judged, members[:], turned[:], Joining{group: chosen.group, action: -1, turn: 0}, price)
+
+    # The rows read: those of `group` through their own turns, and those of `action` through `turn`.
+    struct Joining:
+        group: i64
+        action: i64
+        turn: i64
+
+    # The join an action held before, and whether offers are weighed by the judgements they join.
+    struct Holding:
+        group: i64
+        turn: i64
+        weighted: bool
+
+    # An offer to join `group`'s group (an action, or -1 for none) under `turn`.
+    struct Offer:
+        group: i64
+        turn: i64
+        gain: f64
+        weight: f64
+
+    # The offer kept: of the offers, the first with the greatest gain, or the held join while it
+    # gains within its weight of that; none unless it gains more than minus its weight.
+    def joining(judged: AlignedJudgements&, members: view[i64], turned: view[i64], costs: view[f64], action: i64, holding: Holding&, price: f64) -> Offer can[Memory.Allocate, Abort.Panic]:
+        none: Offer = Offer{group: -1, turn: 0, gain: 0.0, weight: 0.0}
+        taken: Offer =
+            offers: darray[Offer] = [offer_of(judged, members, turned, costs[group.usize()] + costs[action.usize()], Joining{group: group, action: action, turn: turn.i64()}, holding.weighted, price) for group in 0..<action if any row in 0..<judged.actions.len where members[row] == group and judged.actions[row] == group for turn in 0..<(judged.turns.len / judged.probes)]
+            best: Offer = none if offers.count == 0 else (offer if offer.gain > most.gain else most for offer in offers with most: Offer = offers[0])
+            (offer if found.group < 0 and offer.group == holding.group and offer.turn == holding.turn and offer.gain >= best.gain - offer.weight else found for offer in offers with found: Offer = none) if (any offer in offers where offer.group == holding.group and offer.turn == holding.turn and offer.gain >= best.gain - offer.weight) else best
+        taken if taken.gain > -taken.weight else none
+
+    def offer_of(judged: AlignedJudgements&, members: view[i64], turned: view[i64], apart: f64, joining: Joining&, weighted: bool, price: f64) -> Offer can[Memory.Allocate, Abort.Panic]:
+        weight: f64 = sqrt((count + (1 if members[row] == joining.group or judged.actions[row] == joining.action else 0) for row in 0..<members.len with count: usize = 0).f64()) if weighted else 0.0
+        Offer{group: joining.group, turn: joining.turn, gain: apart - cost_of(judged, members, turned, joining, price), weight: weight}
+
+    # The least cost of explaining the rows `joining` names, each through its turn, by one probe or none.
+    def cost_of(judged: AlignedJudgements&, members: view[i64], turned: view[i64], joining: Joining&, price: f64) -> f64 can[Memory.Allocate, Abort.Panic]:
+        offers: mutable darray[f64] = [0.0 for _ in 0..<judged.probes]
+        least: f64 =
+            codes, kinds, verdicts =
+                rows: darray[usize] = [row for row in 0..<members.len if (joining.group >= 0 and members[row] == joining.group) or judged.actions[row] == joining.action]
+                codes: darray[i64] = [judged.raw[row * judged.probes + judged.turns[(turned[row] if members[row] == joining.group and joining.group >= 0 else joining.turn).usize() * judged.probes + probe].usize()] for row in rows for probe in 0..<judged.probes]
+                kinds: darray[i64] = [0 for _ in rows]
+                (codes, kinds, [judged.good[row] for row in rows])
+            empty: darray[i64] = []
+            ProbeCosts::costs(ProbeCosts::Judgements{codes: codes[:], actions: kinds[:], good: verdicts[:], probes: judged.probes, values: judged.values, kinds: 1}, empty[:], 1, price, offers[:])
+        (offer if offer < low else low for offer in offers with low: f64 = least)

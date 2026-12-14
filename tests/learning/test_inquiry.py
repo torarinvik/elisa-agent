@@ -1,6 +1,6 @@
 import os
 import pickle
-from collections.abc import Sequence
+from collections.abc import Hashable, Sequence
 from itertools import combinations
 from pathlib import Path
 from random import Random
@@ -527,3 +527,56 @@ def test_native_shedding_keeps_what_the_numpy_search_keeps(seed: int) -> None:
     expected = _reference_shed(learner)
     learner._shed()
     assert learner.view == expected
+
+
+def _reference_align(learner: Inquiry) -> dict[Hashable, tuple[Hashable, int]]:
+    """The frames ``_align`` chose by its NumPy search: let each action join an earlier one under the turn that explains the two most cheaply together."""
+    raw, good = np.array(learner._codes), np.array(learner._good)
+    labels = [action for _, action, _ in learner.cases]
+    turns = np.array(learner.turns)
+    frames: dict[Hashable, tuple[Hashable, int]] = {}
+    groups: dict[Hashable, tuple[np.ndarray, np.ndarray, float]] = {}
+    for action in dict.fromkeys(labels):
+        rows = np.array([label == action for label in labels])
+        mine, verdicts = raw[rows], good[rows]
+        alone = learner._single(mine, verdicts)
+        offers = [(apart + alone - learner._single(np.vstack((codes, mine[:, turns[place]])),
+                                                np.concatenate((others, verdicts))),
+                   (len(others) + len(verdicts)) ** 0.5 if learner.alike or learner.steady else 0.0, other, place)
+                  for other, (codes, others, apart) in groups.items() for place in range(len(turns))]
+        group, turn = action, 0
+        if offers:
+            best = max(offers, key=lambda offer: offer[0])
+            held = learner.frames.get(action)
+            kept = next((offer for offer in offers if offer[2:] == held and offer[0] >= best[0] - offer[1]), best)
+            if kept[0] > -kept[1]:
+                group, turn = kept[2:]
+        frames[action] = group, turn
+        if group == action:
+            groups[action] = mine, verdicts, alone
+        else:
+            codes, others = np.vstack((groups[group][0], mine[:, turns[turn]])), np.concatenate((groups[group][1], verdicts))
+            groups[group] = codes, others, learner._single(codes, others)
+    return frames
+
+
+@pytest.mark.parametrize("seed", range(30))
+def test_native_alignment_joins_actions_as_the_numpy_search(seed: int) -> None:
+    """Actions mirrored by a turn join one group under that turn, and a held join stays within its weight."""
+    drawn = Random(seed)
+    probes = drawn.choice([2, 4])
+    learner = Inquiry(range(probes), lambda situation, probe: situation[probe], largest=1,
+                      turns=[tuple(reversed(range(probes)))], alike=drawn.random() < 0.5,
+                      price=drawn.choice([0.0, 0.5, 1.0]))
+    for _ in range(drawn.randint(1, 60)):
+        situation = tuple(drawn.randrange(3) for _ in range(probes))
+        action = drawn.randrange(4)
+        read = situation[0] if action % 2 == 0 else situation[-1]
+        learner.cases.append((situation, action, read == 1 if drawn.random() < 0.9 else read != 1))
+        learner._codes.append([learner._names.setdefault(reading, len(learner._names)) for reading in situation])
+        learner._good.append(learner.cases[-1][2])
+    actions = list(dict.fromkeys(action for _, action, _ in learner.cases))
+    learner.frames = {action: (drawn.choice(actions), drawn.randrange(2)) for action in actions if drawn.random() < 0.5}
+    expected = _reference_align(learner)
+    learner._align()
+    assert learner.frames == expected

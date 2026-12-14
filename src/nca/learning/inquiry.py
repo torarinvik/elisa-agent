@@ -314,34 +314,20 @@ class Inquiry:
         return float(offers.min())
 
     def _align(self) -> bool:
-        """Let each action join an earlier one under the turn that explains the two most cheaply together."""
-        raw, good = np.array(self._codes), np.array(self._good)
-        labels = [action for _, action, _ in self.cases]
-        turns = np.array(self.turns)
-        frames: dict[Hashable, tuple[Hashable, int]] = {}
-        groups: dict[Hashable, tuple[np.ndarray, np.ndarray, float]] = {}
-        for action in dict.fromkeys(labels):
-            rows = np.array([label == action for label in labels])
-            mine, verdicts = raw[rows], good[rows]
-            alone = self._single(mine, verdicts)
-            offers = [(apart + alone - self._single(np.vstack((codes, mine[:, turns[place]])),
-                                                    np.concatenate((others, verdicts))),
-                       (len(others) + len(verdicts)) ** 0.5 if self.alike or self.steady else 0.0, other, place)
-                      for other, (codes, others, apart) in groups.items() for place in range(len(turns))]
-            group, turn = action, 0
-            if offers:
-                best = max(offers, key=lambda offer: offer[0])
-                held = self.frames.get(action)
-                kept = next((offer for offer in offers if offer[2:] == held and offer[0] >= best[0] - offer[1]), best)
-                if kept[0] > -kept[1]:
-                    group, turn = kept[2:]
-            frames[action] = group, turn
-            if group == action:
-                groups[action] = mine, verdicts, alone
-            else:
-                codes, others = np.vstack((groups[group][0], mine[:, turns[turn]])), np.concatenate((groups[group][1], verdicts))
-                groups[group] = codes, others, self._single(codes, others)
-        changed, self.frames = frames != self.frames, frames
+        """Let each action join an earlier one under the turn that explains the two most cheaply together.
+        Searched natively (``TurnAlignment``)."""
+        order = list(dict.fromkeys(action for _, action, _ in self.cases))
+        number = {action: index for index, action in enumerate(order)}
+        held = np.array([value for action in order for value in (
+            (number.get(self.frames[action][0], -1), self.frames[action][1]) if action in self.frames else (-1, -1))],
+            dtype=np.int64)
+        frames = np.empty(2 * len(order), dtype=np.int64)
+        _episodes().turn_alignment(np.ascontiguousarray(self._codes, dtype=np.int64).ravel(), len(self.probes),
+                                   np.array([number[action] for _, action, _ in self.cases], dtype=np.int64),
+                                   np.array(self._good, dtype=np.uint8), np.array(self.turns, dtype=np.int64).ravel(),
+                                   bool(self.alike or self.steady), float(self.price), held, frames)
+        aligned = {action: (order[int(frames[2 * index])], int(frames[2 * index + 1])) for index, action in enumerate(order)}
+        changed, self.frames = aligned != self.frames, aligned
         return changed
 
     def _images(self, action: Hashable) -> list[tuple[int, ...]]:
