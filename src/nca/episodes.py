@@ -338,18 +338,19 @@ class PreparedChain:
         self._capacity = capacity
         self._intermediate = intermediate
         self._workspace = workspace
+        # A session's buffers are fixed once it is built, so each batch's call reuses one
+        # argument tuple before and one after the batch's own observations and feedback.
+        self._call = session._run_witness
+        self._before = (session._empty_state, session._empty_carry, given, witness, intermediate,
+                        session._paths, session._columns, session._confirmed, session._paid, episode, ())
+        self._after = (workspace._storage, workspace._lengths, workspace._choices, session._counters)
 
     def run(self, observations: Packed, feedback: Sequence[float]) -> Result:
         """Run one packed batch with -1 for missing feedback and [0, 1] for observed rewards."""
-        session, workspace = self._session, self._workspace
-        counters = session._counters
-        session._run_witness(session._empty_state, session._empty_carry, self._given, self._witness,
-                             self._intermediate, session._paths, session._columns, session._confirmed,
-                             session._paid, self._episode, (), observations.data, observations.ends, feedback,
-                             workspace._storage, workspace._lengths, workspace._choices, counters)
+        storage, lengths, choices, counters = after = self._after
+        self._call(*self._before, observations.data, observations.ends, feedback, *after)
         spent, attempts, accepted = counters
-        return Result(spent, attempts, accepted, workspace._choices, workspace._lengths, self._capacity,
-                      workspace._storage)
+        return Result(spent, attempts, accepted, choices, lengths, self._capacity, storage)
 
 
 @dataclass(frozen=True, slots=True)

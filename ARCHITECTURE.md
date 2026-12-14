@@ -1626,13 +1626,18 @@ profiles a two-expert packed chain over 256 observations. Set
 [`tests/native/expert.elisa`](tests/native/expert.elisa). The control times
 witness validation, execution, accounting and packed byte comparison.
 It prepares the witness during setup and measures one Python crossing
-per execution batch. The current control exceeds the 1% allowance.
+per execution batch. The current control exceeds the 1% allowance: on
+14 December 2026, 24% outside Elisa at 256 observations and 2.2–2.3% at
+4,096 (`execution.streams:witness_execution`), 1.4% from a prepared chain.
+About 1 µs a call is fixed: 0.3 µs of Python and the rest converting the
+binding's 18 arguments.
 `planning:graph_execution --kernel episodes --entry run_graph` uses
 `NCA_BENCH_PORT_EXPERT` pointing to a shared library built from
 [`tests/native/ports.elisa`](tests/native/ports.elisa). It times execution
 and packed result comparison for 256 observations through a two-input
 join. The planner witness is prepared at setup. The current control
-exceeds the 1% CPU allowance.
+exceeds the 1% CPU allowance: 19% at 256 observations and 1.6% at 4,096
+on 14 December 2026; the prepared graph passes at 0.73–0.85%.
 `planning:prepared_graph_execution --kernel episodes --entry run_prepared_graph`
 uses the same observations, experts, buffer sizes and result checks as
 `planning:graph_execution`. It compiles the checked tape once at setup.
