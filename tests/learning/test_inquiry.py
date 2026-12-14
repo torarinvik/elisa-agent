@@ -264,3 +264,13 @@ def test_native_probe_costs_match_the_reference(seed: int) -> None:
     expected_least, expected_offers = _reference_costs(codes, actions, good, largest, view, price)
     assert least == expected_least
     np.testing.assert_array_equal(offers, expected_offers)
+
+
+@pytest.mark.parametrize("seed", range(8))
+def test_single_probe_cost_matches_the_reference(seed: int) -> None:
+    generator = np.random.default_rng(seed)
+    codes = generator.integers(0, 4, size=(int(generator.integers(1, 30)), 6))
+    good = generator.random(len(codes)) < 0.5
+    inquiry = Inquiry(range(6), read, largest=2, price=float(generator.choice([0.0, 1.0])))
+    expected = min(float(inquiry._ranked(codes, good).min()), min(good.sum(), (~good).sum()) + inquiry.price)
+    assert inquiry._single(codes, good) == expected

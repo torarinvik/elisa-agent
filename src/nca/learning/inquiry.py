@@ -125,7 +125,7 @@ class Inquiry:
 
     def __getstate__(self) -> dict[str, Any]:
         """What is saved: the judgements and the view, from which the learner over the view is made again."""
-        return {name: value for name, value in self.__dict__.items() if name not in ("_relevance", "_met")}
+        return {name: value for name, value in self.__dict__.items() if name not in ("_relevance", "_met", "_plained")}
 
     def __setstate__(self, state: dict[str, Any]) -> None:
         self.__dict__.update({"shortlist": None, "frames": {}, "sheds": False, "alike": False, "steady": False,
@@ -225,7 +225,11 @@ class Inquiry:
 
     def _single(self, codes: np.ndarray, good: np.ndarray) -> float:
         """The least cost of explaining judgements by one probe or by none."""
-        return float(min(self._ranked(codes, good).min(), min(good.sum(), (~good).sum()) + self.price))
+        offers = np.empty(codes.shape[1])
+        _episodes().probe_costs(np.ascontiguousarray(codes, dtype=np.int64).ravel(), np.zeros(len(good), dtype=np.int64),
+                                np.ascontiguousarray(good, dtype=np.uint8), codes.shape[1], np.empty(0, dtype=np.int64),
+                                1, float(self.price), offers)
+        return float(offers.min())
 
     def _align(self) -> bool:
         """Let each action join an earlier one under the turn that explains the two most cheaply together."""
@@ -273,12 +277,20 @@ class Inquiry:
 
     def _plain(self) -> tuple[np.ndarray, np.ndarray, np.ndarray, list[Hashable]]:
         """The judgements as their actions share them: readings through each action's turn, the action shared, the
-        verdict; and the shared actions as numbered."""
-        raw, good, turns = np.array(self._codes), np.array(self._good), np.array(self.turns)
-        frames = [self.frame(action) for _, action, _ in self.cases]
-        names: dict[Hashable, int] = {}
-        actions = np.array([names.setdefault(group, len(names)) for group, _ in frames])
-        return np.take_along_axis(raw, turns[[turn for _, turn in frames]], axis=1), actions, good, list(names)
+        verdict; and the shared actions as numbered. Kept between calls while the frames stand, and extended by the
+        judgements made since."""
+        frames, done = self.frames, self.__dict__.get("_plained")
+        if done is None or done[0] is not frames or done[1] > len(self._codes):
+            done = (frames, 0, np.empty((0, len(self.probes)), dtype=np.int64), np.empty(0, dtype=np.int64), {})
+        _, counted, codes, actions, names = done
+        if counted < len(self._codes):
+            turns = np.array(self.turns)
+            fresh = [self.frame(action) for _, action, _ in self.cases[counted:]]
+            raw = np.array(self._codes[counted:], dtype=np.int64)
+            codes = np.vstack((codes, np.take_along_axis(raw, turns[[turn for _, turn in fresh]], axis=1)))
+            actions = np.concatenate((actions, [names.setdefault(group, len(names)) for group, _ in fresh]))
+            self.__dict__["_plained"] = done = (frames, len(self._codes), codes, actions, names)
+        return codes.copy(), actions.astype(np.int64), np.array(self._good), list(names)
 
     def _shared(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """The judgements, each in the alike image that reads first."""
