@@ -152,7 +152,7 @@ These rules apply to all Elisa source in this repository.
 
   ```elisa
   def foo(an_array: mutable darray[u8]) -> darray[u8]: ...
-
+  
   foobar: mutable darray[u8] = ...
   foobar <- foo(foobar)
   ```
@@ -178,6 +178,7 @@ These rules apply to all Elisa source in this repository.
 - Consider custom permissions to track an operation at compiler level, for more
   explicitness and safety. Permissions can be cast to more specific or more
   general ones, which is occasionally useful.
+- Always use Algebraic Effects with static effect handlers instead of the equivalent ad-hoc implementations.
 
 ### Compiler and standard library
 
