@@ -391,8 +391,6 @@ def test_native_working_memory_reopens_without_sqlite(tmp_path: Path, monkeypatc
 
 
 def test_shared_native_store_tracks_record_changes_and_rejects_clock_drift(tmp_path: Path) -> None:
-    from array import array
-
     path = tmp_path / "shared"
     store = Store(path, capacity_bytes=4096)
     memory = WorkingMemory({"seen": None}, store=store, codecs={"seen": JSON})
@@ -416,3 +414,34 @@ def test_shared_native_store_tracks_record_changes_and_rejects_clock_drift(tmp_p
         with pytest.raises(RuntimeError, match="closed"):
             records.get(reference)
         other.close()
+
+
+def test_shared_batches_validate_inside_the_native_call(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = tmp_path / "shared"
+    store = Store(path, capacity_bytes=4096)
+    memory = WorkingMemory({"seen": None}, store=store, codecs={"seen": JSON})
+    fixed = WorkingMemory({"seen": None}, store=IndexedStore(path), codecs={"seen": JSON})
+    other = Store(path, capacity_bytes=4096)
+    other.write([("seen", 0, b"7", None)], 0)
+    points, rows, payload = array("q", [0, 0]), array("q", [-1] * 3), bytearray(b"!")
+
+    def unexpected() -> None:
+        pytest.fail("separate receipt inspection during packed operation")
+
+    monkeypatch.setattr(store.store, "inspect", unexpected)
+    with pytest.raises(StoreConflict):
+        fixed.read_encoded_into(points, rows, payload, resident_entries=1)
+    assert rows.tolist() == [-1] * 3 and payload == b"!"
+    assert memory.read_encoded_into(points, rows, payload, resident_entries=1)["rows"] == 1
+    assert rows.tolist() == [0, 0, 1] and payload == b"7"
+    assert memory.advance_encoded(array("q", [-1, -1]), b"") == 1
+    other.write([], 2)
+    rows[0], payload[0] = -1, 33
+    with pytest.raises(StoreConflict):
+        memory.read_encoded_into(points, rows, payload, resident_entries=1)
+    assert rows.tolist() == [-1, 0, 1] and payload == b"!"
+    with pytest.raises(StoreConflict):
+        memory.advance_encoded(array("q", [1, -1]), b"9")
+    assert memory.step == 1 and other.read("seen", 1) == []
+    store.close()
+    other.close()

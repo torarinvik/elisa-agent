@@ -3284,8 +3284,14 @@ mutations or external effects.
 
 The public `nca.memory.Store` opens a native named store. Its interactive
 page operations use current committed data. All channels share a clock
-and byte limit. A working-memory commit refreshes the generation to
-include intervening record writes and rejects a changed clock. Use one
+and byte limit. Packed working-memory operations check the store identity
+and clock inside the same locked directory read used for processing.
+A later generation at the same clock is visible, including changes to
+records or pins. Writes use that observed generation as the publication
+predecessor. A concurrent update during staging conflicts. A changed clock
+rejects the batch before it publishes data or fills read outputs. Run
+`python benchmarks/episode_cpu.py --workloads "shared working memory"`
+to check public packed steps and reads. Use one
 working-memory writer per store. Closing the handle closes its dependent
 record channels. For operations bound to a particular snapshot, pass an
 `IndexedStore` directly to `WorkingMemory`.

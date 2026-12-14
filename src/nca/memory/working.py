@@ -30,7 +30,7 @@ from nca.memory.records import MemoryRecord
 from nca.objects import Ref
 from nca.memory.keeping import Access, Ahead, Guarded, Keeping, Use, _victims
 from nca.memory.channels import IndexedChannels, Store
-from nca.memory.indexed import ChannelState, IndexedStore, StoreConflict
+from nca.memory.indexed import ChannelState, IndexedStore
 from nca.memory.store import Store as SQLiteStore
 from nca.memory.journal import CachedPageReadResult, PageJournal
 
@@ -227,12 +227,12 @@ class WorkingMemory:
             page = self._unwritten.get((name, self.step))
             channels.append(dict(retention=self.capacities[name] or 0, pending=page is not None,
                                  encoded=page[0] if page is not None else b""))
-        if isinstance(self._pages, Store) and self._pages.clock() != self.step:
-            raise StoreConflict("working memory clock changed")
+        if isinstance(self._pages, Store):
+            self._pages.check_clock(self.step)
         if isinstance(self._pages, IndexedChannels):
             return self._pages.store.read_working_into(
                 self._pages.receipt, names, channels, points, rows, payload,
-                resident_bytes=available, resident_entries=resident_entries)
+                resident_bytes=available, resident_entries=resident_entries, _shared=isinstance(self._pages, Store))
         journal = PageJournal(self._pages._journal_path())
         return journal._read_working_into(self.step, names, channels, points, rows, payload, available, resident_entries)
 

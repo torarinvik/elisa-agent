@@ -73,7 +73,12 @@ extend IndexedPages:
             empty: u8[1] = []
             try planned_frame(stream, directory, catalog, batches, budget, empty[0:0])
 
-        def check_predecessor(directory: PageDirectory&, expected: PageReceipt) -> void error[RootError]:
+        def check_predecessor(directory: PageDirectory&, expected: PageReceipt, shared: bool = false) -> void error[RootError]:
+            # A shared handle follows newer record commits at the same clock.
+            # A snapshot handle requires the exact original receipt.
+            if shared and directory.root.generation > expected.generation:
+                raise RootError.Conflict if expected.store != directory.root.store or expected.clock != directory.clock
+                return
             raise RootError.Conflict if expected.store != directory.root.store or expected.generation != directory.root.generation or expected.transaction != directory.root.transaction or expected.clock != directory.clock or expected.entries != directory.entries.count
 
         def planned_frame(stream: mutable void&, directory: PageDirectory, catalog: ChannelCatalog, batches: darray[ChannelBatch]&, budget: usize, pending: view[u8]) -> ChannelFrame error[RootError] can[Blocking.IO, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:

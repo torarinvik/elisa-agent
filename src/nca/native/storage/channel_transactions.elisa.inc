@@ -12,17 +12,18 @@ struct ChannelTransaction:
 
 extend IndexedPages:
     public:
-        def write_frames(path: cstr, expected: PageReceipt, transaction: u64, steps: darray[ChannelStep]&, budget: usize, staging_bytes: usize) -> PageReceipt error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+        def write_frames(path: cstr, expected: PageReceipt, transaction: u64, steps: darray[ChannelStep]&, budget: usize, staging_bytes: usize, shared: bool = false) -> PageReceipt error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             raise RootError.Conflict if transaction == 0 or transaction == expected.transaction
             result: PageDirectory =
-                draft: ChannelTransaction = try staged_frames(path, expected, steps, budget, staging_bytes)
-                return expected if draft.data.count == 0
-                request: Publication = Publication{store: expected.store, previous: expected.generation, transaction: transaction}
+                draft: ChannelTransaction = try staged_frames(path, expected, steps, budget, staging_bytes, shared)
+                raise RootError.Conflict if draft.original.root.transaction == transaction
+                return PageReceipts::of(&draft.original) if draft.data.count == 0
+                request: Publication = Publication{store: expected.store, previous: draft.original.root.generation, transaction: transaction}
                 try publish(path, request, draft.clock, draft.original.end_offset, draft.original.entries, draft.original.blocks, draft.entries, draft.data[0:draft.data.count])
             PageReceipts::of(&result)
 
     private:
-        def staged_frames(path: cstr, expected: PageReceipt, steps: darray[ChannelStep]&, budget: usize, staging_bytes: usize) -> ChannelTransaction error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+        def staged_frames(path: cstr, expected: PageReceipt, steps: darray[ChannelStep]&, budget: usize, staging_bytes: usize, shared: bool = false) -> ChannelTransaction error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             stream: mutable heap void& = get fopen(path.cast[u8&], "rb") else raise RootError.Storage
             defer block:
                 _ = fclose(stream)
@@ -30,7 +31,7 @@ extend IndexedPages:
                 empty: LookupIndex = LookupIndex{heads: {}, links: []}
                 scan: DirectoryScan = try read_directory(stream, budget, DirectoryMode.Full, &empty)
                 scan.directory
-            try check_predecessor(&original, expected)
+            try check_predecessor(&original, expected, shared)
             current, pending = |stream|
                 initial: ChannelCatalog = try channel_catalog(stream, &original)
                 for step in steps |stream, directory: mutable PageDirectory = original, catalog: mutable ChannelCatalog = initial, data: mutable darray[u8] = []| -> (directory, data):
@@ -101,7 +102,7 @@ extend IndexedPages:
                     steps.push(ChannelStep{clock: frames[2 * frame].u64(), batches: batches})
             try write_frames(path, expected, transaction, &steps, budget, staging_bytes)
 
-        def advance_encoded(path: cstr, expected: PageReceipt, transaction: u64, names: darray[sview]&, limits: view[i64], sizes: view[i64], payload: view[u8], budget: usize, staging_bytes: usize) -> PageReceipt error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+        def advance_encoded(path: cstr, expected: PageReceipt, transaction: u64, names: darray[sview]&, limits: view[i64], sizes: view[i64], payload: view[u8], budget: usize, staging_bytes: usize, shared: bool = false) -> PageReceipt error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             raise RootError.Conflict if not JournalLayout::valid_steps(expected.clock.i64(), names.count, limits, sizes, payload)
             encoded_names: darray[darray[u8]] = [[byte for byte in name] for name in names]
             steps: darray[ChannelStep] =
@@ -124,4 +125,4 @@ extend IndexedPages:
                             name: darray[u8] = encoded_names[index]
                             changes.push(ChannelBatch{name: name[0:name.count], writes: writes, before: clock.i64() - limit + 1 if limit > 0 else 0})
                     steps.push(ChannelStep{clock: clock, batches: batches})
-            try write_frames(path, expected, transaction, &steps, budget, staging_bytes)
+            try write_frames(path, expected, transaction, &steps, budget, staging_bytes, shared)

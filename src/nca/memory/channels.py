@@ -173,12 +173,19 @@ class Store(IndexedChannels):
                 raise
             raise ValueError("invalid page channel or duplicate address") from error
 
+    def check_clock(self, expected_clock: int) -> None:
+        self._check_open()
+        if self.receipt["clock"] != expected_clock:
+            raise StoreConflict("working memory clock changed")
+
     def advance_encoded(self, names: Sequence[str], limits: array[int], sizes: array[int] | memoryview,
                         payload: bytes | memoryview, *, expected_clock: int | None = None) -> int:
-        current = self.clock()
-        if expected_clock is not None and current != expected_clock:
-            raise StoreConflict("working memory clock changed")
-        return super().advance_encoded(names, limits, sizes, payload)
+        if expected_clock is None:
+            expected_clock = self.clock()
+        self.check_clock(expected_clock)
+        self.receipt = self.store.advance_encoded(self.receipt, transaction_id(self.receipt), names, limits,
+                                                  sizes, payload, _shared=True)
+        return self.receipt["clock"]
 
     def pin(self, channel: str, address: int, pinned: bool, *, before: int | None = None) -> None:
         if self._rows(channel, address, address, payload=False):

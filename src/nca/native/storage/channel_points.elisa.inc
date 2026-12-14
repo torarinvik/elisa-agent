@@ -27,7 +27,7 @@ extend IndexedPages:
                 channels.push(try named_channel(stream, directory, catalog.channels, bytes[0:bytes.count], budget, bytes[0:0]))
 
     public:
-        def read_working_into(path: cstr, expected: PageReceipt, channels: darray[ChannelState]&, names: darray[sview]&, points: view[i64], rows: mutable view[i64], payload: mutable view[u8], resident: ResidentBudget, budget: usize) -> CachedPageReadResult error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast, Global.Read, Global.Write]:
+        def read_working_into(path: cstr, expected: PageReceipt, channels: darray[ChannelState]&, names: darray[sview]&, points: view[i64], rows: mutable view[i64], payload: mutable view[u8], resident: ResidentBudget, budget: usize, shared: bool = false) -> CachedPageReadResult error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast, Global.Read, Global.Write]:
             raise RootError.Conflict if points.len % 2 != 0 or rows.len % 3 != 0 or channels.count != names.count
             raise RootError.Conflict if resident.bytes < 0 or resident.entries < 0 or expected.clock.i64() < 0
             raise RootError.Conflict if any channel in channels where channel.retention < 0
@@ -39,7 +39,7 @@ extend IndexedPages:
                     empty: LookupIndex = LookupIndex{heads: {}, links: []}
                     scan: DirectoryScan = try read_directory(stream, budget, DirectoryMode.Full, &empty)
                     scan.directory
-                try check_predecessor(&directory, expected)
+                try check_predecessor(&directory, expected, shared)
                 resolved: darray[NamedChannel] = try resolve_channels(stream, &directory, names, budget)
                 for request in 0..<(points.len.i64() / 2) |stream, output: mutable darray[i64] = [], data: mutable darray[u8] = [], cache: mutable ResidentPages = PageResidency::empty(), hits: mutable i64 = 0| -> (output, data, hits):
                     page: PageAddress = PageAddress{channel: points[2 * request], address: points[2 * request + 1]}

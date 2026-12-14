@@ -9,6 +9,7 @@ from random import Random
 from tempfile import TemporaryDirectory
 
 from nca.memory import Codec, PageFrame, PageJournal, WorkingMemory
+from nca.memory import Store as SharedStore
 from nca.memory.store import Store
 
 CHANNELS = ("events", "notes", "observations")
@@ -115,7 +116,7 @@ def encoded_reads() -> Callable[[], int]:
 
 
 def point_reads(resident_bytes: int, resident_entries: int, fetches: int, *,
-                working: bool = False, indexed: bool = False) -> Callable[[], int]:
+                working: bool = False, indexed: bool = False, shared: bool = False) -> Callable[[], int]:
     directory = TemporaryDirectory()
     path = Path(directory.name) / "memory.sqlite"
     pages = [bytes([address % 256]) * (32 + address % 5 * 24) for address in range(768)]
@@ -151,8 +152,13 @@ def point_reads(resident_bytes: int, resident_entries: int, fetches: int, *,
         journal = PageJournal(path)
     memory = None
     if working:
+        backend: IndexedStore | SharedStore | Store
+        if shared:
+            backend = SharedStore(Path(directory.name) / "points", capacity_bytes=1_000_000)
+        else:
+            backend = client if indexed else Store(path, capacity_bytes=1_000_000)
         memory = WorkingMemory(dict.fromkeys(CHANNELS, 768),
-                               store=client if indexed else Store(path, capacity_bytes=1_000_000), resident_bytes=resident_bytes,
+                               store=backend, resident_bytes=resident_bytes,
                                codecs=dict.fromkeys(CHANNELS, Codec(encode, bytes)))
 
     def run() -> int:
@@ -206,13 +212,23 @@ def indexed_working_steps() -> Callable[[], int]:
     return working_steps(indexed=True)
 
 
-def working_steps(*, indexed: bool = False) -> Callable[[], int]:
+def shared_working_points() -> Callable[[], int]:
+    return point_reads(16_384, 768, 2_837, indexed=True, working=True, shared=True)
+
+
+def shared_working_steps() -> Callable[[], int]:
+    return working_steps(shared=True)
+
+
+def working_steps(*, indexed: bool = False, shared: bool = False) -> Callable[[], int]:
     """Advance live working memory with three encoded channels per step."""
     directory = TemporaryDirectory()
     from nca.memory import IndexedStore
 
-    store: IndexedStore | Store
-    if indexed:
+    store: IndexedStore | Store | SharedStore
+    if shared:
+        store = SharedStore(Path(directory.name) / "steps", capacity_bytes=CAPACITY)
+    elif indexed:
         store = IndexedStore(Path(directory.name) / "steps")
         store.create_channels(1, 1, capacity_bytes=CAPACITY)
     else:

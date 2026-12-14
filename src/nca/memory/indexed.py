@@ -200,7 +200,7 @@ class IndexedStore:
     def advance_encoded(self, previous: PageReceipt, transaction: int, names: Sequence[str],
                         limits: array[int] | memoryview,
                         sizes: array[int] | memoryview, payload: bytes | memoryview, *,
-                        staging_bytes: int = 64 << 20) -> PageReceipt:
+                        staging_bytes: int = 64 << 20, _shared: bool = False) -> PageReceipt:
         """Advance one clock tick per row of channel length pairs atomically.
 
         Each signed 64-bit pair gives value and key lengths in payload order.
@@ -212,7 +212,7 @@ class IndexedStore:
         try:
             result: PageReceipt = self._kernel.advance_encoded(
                 self._path, previous, transaction, names, limits, sizes, payload,
-                self._budget, staging_bytes)
+                self._budget, staging_bytes, _shared)
         except self._kernel.RootError as error:
             self._raise(error.code)
             raise
@@ -351,7 +351,7 @@ class IndexedStore:
     def read_working_into(self, expected: PageReceipt, names: Sequence[str], channels: Sequence[ChannelState],
                           points: array[int] | memoryview, rows: array[int] | memoryview,
                           payload: bytearray | memoryview, *, resident_bytes: int,
-                          resident_entries: int) -> CachedPageReadResult:
+                          resident_entries: int, _shared: bool = False) -> CachedPageReadResult:
         """Read signed (channel index, address) pairs against a single receipt.
 
         Supply disjoint outputs for (request index, address, byte end) triples
@@ -361,7 +361,7 @@ class IndexedStore:
         try:
             result: CachedPageReadResult = self._kernel.read_working_into(
                 self._path, expected, channels, names, points, rows, payload,
-                {"bytes": resident_bytes, "entries": resident_entries}, self._budget)
+                {"bytes": resident_bytes, "entries": resident_entries}, self._budget, _shared)
         except self._kernel.RootError as error:
             self._raise(error.code)
             raise
