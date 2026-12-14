@@ -496,7 +496,7 @@ class Inquiry:
     def _grow(self) -> bool:
         if self.largest < 1:
             return False
-        if not (self.coarsest or self.pairs) and self._listed() is None:
+        if self._listed() is None:
             return self._grown_natively()
         grown = False
         while True:
@@ -523,16 +523,16 @@ class Inquiry:
         return self.shortlist
 
     def _grown_natively(self) -> bool:
-        """``_grow`` without a shortlist, coarsest choice or pairs, the loop run in Elisa (``ViewGrowth``)."""
+        """``_grow`` without a shortlist, the loop, pairs and coarsest choice included, run in Elisa (``ViewGrowth``)."""
         codes, actions, good = self._shared()
         view = np.zeros(len(self.probes), dtype=np.int64)
         view[:len(self.view)] = self.view
         limit = -1 if self.limit is None else self.limit
-        length = _episodes().view_growth(np.ascontiguousarray(codes, dtype=np.int64).ravel(),
-                                         np.ascontiguousarray(actions, dtype=np.int64),
-                                         np.ascontiguousarray(good, dtype=np.uint8), len(self.probes), view,
-                                         len(self.view), self.largest, float(self.price), limit,
-                                         np.empty(len(self.probes)))
+        length = _episodes().view_growth_by(np.ascontiguousarray(codes, dtype=np.int64).ravel(),
+                                            np.ascontiguousarray(actions, dtype=np.int64),
+                                            np.ascontiguousarray(good, dtype=np.uint8), len(self.probes), view,
+                                            len(self.view), self.largest, float(self.price), limit,
+                                            bool(self.pairs), bool(self.coarsest), np.empty(len(self.probes)))
         grown = length > len(self.view)
         self.view = view[:length].tolist()
         return grown

@@ -7,6 +7,33 @@ module ViewGrowth:
         # Grows `view`, whose first `length` entries are held, and returns its new length.
         # `limit` is the most probes the view may hold, or negative for none; `offers` is
         # scratch of one entry per probe.
+        # How a view grows: sets of at most `largest` probes, `price` a class, at most `limit`
+        # probes or negative for none. With `pairs`, where no probe alone lowers the cost, the
+        # two probes that together lower it most are taken up (§54.5); with `coarsest`, among
+        # probes within 1e-9 of the cheapest offer the one reading the fewest distinct values.
+        struct Growth:
+            largest: i64
+            price: f64
+            limit: i64
+            pairs: bool
+            coarsest: bool
+
+        # `grown` with pairs and the coarsest choice as `growth` asks; returns the new length.
+        def grown_by(judged: ProbeCosts::Judgements&, view: mutable view[i64], length: usize, growth: Growth&, offers: mutable view[f64]) -> usize can[Memory.Allocate, Abort.Panic]:
+            while true |view, held: mutable usize = length| -> held:
+                best: usize =
+                    current: f64 = ProbeCosts::costs(judged, view[0..<held], growth.largest, growth.price, offers)
+                    chosen: usize = cheapest(view[0..<held], offers)
+                    if chosen < offers.len and offers[chosen] < current:
+                        (coarsest_of(judged, view[0..<held], offers, offers[chosen]) if growth.coarsest else chosen)
+                    else:
+                        offers.len + (paired(judged, view, held, growth, offers, current) if growth.pairs and held + 2 <= view.len and not (growth.limit >= 0 and held.i64() >= growth.limit) else 0)
+                break if growth.limit >= 0 and held.i64() >= growth.limit
+                break if best == offers.len
+                if best < offers.len:
+                    view[held] <- best.i64()
+                held <- held + (1 if best < offers.len else 2)
+
         def grown(judged: ProbeCosts::Judgements&, view: mutable view[i64], length: usize, largest: i64, price: f64, limit: i64, offers: mutable view[f64]) -> usize can[Memory.Allocate, Abort.Panic]:
             while true |view, held: mutable usize = length| -> held:
                 break if held >= view.len or (limit >= 0 and held.i64() >= limit)
@@ -29,3 +56,33 @@ module ViewGrowth:
     # The earliest probe outside the view with the least offer, or offers.len if none is left.
     def cheapest(held: view[i64], offers: view[f64]) -> usize can[Abort.Panic]:
         (probe if not (any taken in held where taken == probe.i64()) and (best >= offers.len or offers[probe] < offers[best]) else best for probe in 0..<offers.len with best: usize = offers.len)
+
+    # Among the probes outside the view whose offer is within 1e-9 of `least`, the earliest of
+    # those reading the fewest distinct values over the judgements.
+    def coarsest_of(judged: ProbeCosts::Judgements&, held: view[i64], offers: view[f64], least: f64) -> usize can[Memory.Allocate, Abort.Panic]:
+        (probe if not (any taken in held where taken == probe.i64()) and offers[probe] <= least + 1e-9 and (best >= offers.len or distinct(judged, probe) < distinct(judged, best)) else best for probe in 0..<offers.len with best: usize = offers.len)
+
+    # How many distinct values `probe` reads over the judgements.
+    def distinct(judged: ProbeCosts::Judgements&, probe: usize) -> usize can[Memory.Allocate, Abort.Panic]:
+        for row in 0..<judged.actions.len |seen: mutable darray[bool] = [false for _ in 0..<judged.values], count: mutable usize = 0| -> count:
+            continue if seen[judged.codes[row * judged.probes + probe].usize()]
+            seen[judged.codes[row * judged.probes + probe].usize()] <- true
+            count <- count + 1
+
+    # Writes the two probes that together lower the cost below `current` most at `held` and
+    # `held + 1` of the view, and gives 1, or 0 when no two do.
+    def paired(judged: ProbeCosts::Judgements&, view: mutable view[i64], held: usize, growth: Growth&, offers: mutable view[f64], current: f64) -> usize can[Memory.Allocate, Abort.Panic]:
+        first, second =
+            for first in 0..<offers.len |view, offers, least: mutable f64 = current, found: mutable usize = offers.len, partner: mutable usize = offers.len| -> (found, partner):
+                continue if any taken in view[0..<held] where taken == first.i64()
+                view[held] <- first.i64()
+                _ = ProbeCosts::costs(judged, view[0..<held + 1], growth.largest, growth.price, offers)
+                chosen: usize = cheapest(view[0..<held + 1], offers)
+                continue if chosen >= offers.len or not (offers[chosen] < least)
+                least <- offers[chosen]
+                found <- first
+                partner <- chosen
+        return 0 if first >= offers.len
+        view[held] <- first.i64()
+        view[held + 1] <- second.i64()
+        1

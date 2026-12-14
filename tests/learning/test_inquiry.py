@@ -304,16 +304,30 @@ def test_first_images_match_the_reference(seed: int) -> None:
 
 
 def _reference_growth(learner: Inquiry) -> list[int]:
-    """The view ``_grow`` reaches by its Python loop, from the learner's current view."""
+    """The view ``_grow`` reaches by its Python loop, pairs and coarsest choice included, from the learner's view."""
     view = list(learner.view)
     codes, actions, good = learner._shared()
-    while learner.limit is None or len(view) < learner.limit:
+    while True:
         current, offers = learner._costs(codes, actions, good, learner.largest, view)
         offers[view] = np.inf
         best = int(offers.argmin())
-        if not offers[best] < current:
+        if learner.coarsest and offers[best] < current:
+            best = min(np.flatnonzero(offers <= offers[best] + 1e-9).tolist(), key=lambda index: len(np.unique(codes[:, index])))
+        if learner.limit is not None and len(view) >= learner.limit:
             break
-        view.append(best)
+        if offers[best] < current:
+            view.append(best)
+            continue
+        found, least = None, current
+        for first in range(len(learner.probes)) if learner.pairs else ():
+            if first not in view:
+                widened = learner._costs(codes, actions, good, learner.largest, [*view, first])[1]
+                widened[[*view, first]] = np.inf
+                if widened.min() < least:
+                    least, found = float(widened.min()), (first, int(widened.argmin()))
+        if found is None:
+            break
+        view.extend(found)
     return view
 
 
@@ -327,6 +341,26 @@ def test_native_view_growth_matches_the_python_loop(seed: int) -> None:
     for _ in range(drawn.randint(5, 80)):
         situation = tuple(drawn.randrange(3) for _ in range(probes))
         learner.cases.append((situation, situation[0] % 2, situation[target[0]] == situation[target[1]]))
+        learner._codes.append([learner._names.setdefault(reading, len(learner._names)) for reading in situation])
+        learner._good.append(learner.cases[-1][2])
+    learner.view = drawn.sample(range(probes), drawn.randint(0, 1))
+    held, expected = len(learner.view), _reference_growth(learner)
+    assert learner._grown_natively() == (len(expected) > held)
+    assert learner.view == expected
+
+
+@pytest.mark.parametrize("seed", range(40))
+def test_native_growth_takes_pairs_and_the_coarsest_probe_as_the_python_loop(seed: int) -> None:
+    """Probes that matter only together are taken up as a pair, and ties go to the probe reading fewest values."""
+    drawn = Random(seed)
+    probes = drawn.randint(3, 8)
+    learner = Inquiry(range(probes), lambda situation, probe: situation[probe], largest=drawn.choice([1, 1, 2, 3]),
+                      price=drawn.choice([0.0, 0.5, 1.0]), limit=drawn.choice([None, None, 1, 3]),
+                      pairs=drawn.random() < 0.8, coarsest=drawn.random() < 0.5)
+    target = drawn.sample(range(probes), 2)
+    for _ in range(drawn.randint(20, 70)):
+        situation = tuple(drawn.randrange(drawn.choice([2, 4])) for _ in range(probes))
+        learner.cases.append((situation, 0, (situation[target[0]] + situation[target[1]]) % 2 == 0))
         learner._codes.append([learner._names.setdefault(reading, len(learner._names)) for reading in situation])
         learner._good.append(learner.cases[-1][2])
     learner.view = drawn.sample(range(probes), drawn.randint(0, 1))
