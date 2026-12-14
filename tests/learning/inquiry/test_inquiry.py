@@ -1,0 +1,276 @@
+import pickle
+from random import Random
+
+import numpy as np
+import pytest
+
+from nca.learning.inquiry import Inquiry
+
+Situation = tuple[int, ...]
+
+
+def read(situation: Situation, probe: int) -> int:
+    return situation[probe]
+
+
+def taught(inquiry: Inquiry, acceptable: object, *, rounds: int, seed: int = 7, width: int = 12) -> int:
+    """Teach a choice among six random candidates and return the takeovers."""
+    rng, takeovers = Random(seed), 0
+    for _ in range(rounds):
+        candidates = [tuple(rng.randrange(2) for _ in range(width)) for _ in range(6)]
+        good = [candidate for candidate in candidates if acceptable(candidate)]
+        chosen = candidates[inquiry.choose([(candidate, "take") for candidate in candidates], rng)]
+        if good and not acceptable(chosen):
+            takeovers += 1
+            inquiry.judge(chosen, "take", False)
+            inquiry.judge(good[0], "take", True)
+    return takeovers
+
+
+def test_an_empty_view_grows_to_the_probes_the_target_depends_on() -> None:
+    inquiry = Inquiry(range(12), read, largest=2)
+    assert inquiry.looking_at == ()
+    early = taught(inquiry, lambda seen: seen[2] == 1 and seen[9] == 0, rounds=300)
+    late = taught(inquiry, lambda seen: seen[2] == 1 and seen[9] == 0, rounds=300, seed=8)
+    assert {2, 9} <= set(inquiry.looking_at) and len(inquiry.view) <= 4
+    assert late == 0 and early <= 30
+    assert inquiry.looked < 12 * 6 * 600 / 2 and inquiry.studied == 12 * inquiry.judgements
+
+
+def test_the_price_of_a_class_keeps_probes_from_being_bought_to_split_classes() -> None:
+    """Verdicts no probe explains: a free class buys probes for them, a priced one does not."""
+    rng = Random(3)
+    cases = [(tuple(rng.randrange(4) for _ in range(12)), rng.random() < 0.5) for _ in range(60)]
+    free, priced = Inquiry(range(12), read, largest=2, price=0.0), Inquiry(range(12), read, largest=2)
+    for situation, good in cases:
+        free.judge(situation, "take", good)
+        priced.judge(situation, "take", good)
+    assert len(free.view) >= 4 and len(priced.view) <= 1
+
+
+def test_each_action_is_explained_by_its_own_probes_and_a_saved_learner_is_made_again() -> None:
+    rng, inquiry = Random(1), Inquiry(range(10), read, largest=1)
+    depends = {"a": 3, "b": 7, "c": 1}
+    for _ in range(150):
+        situation, action = tuple(rng.randrange(3) for _ in range(10)), rng.choice("abc")
+        inquiry.judge(situation, action, situation[depends[action]] == 1)
+    assert sorted(inquiry.looking_at) == [1, 3, 7]
+    restored = pickle.loads(pickle.dumps(inquiry))
+    for action, probe in depends.items():
+        situation = tuple(1 if index == probe else 0 for index in range(10))
+        good, bad = restored.votes(situation, action)
+        assert good > bad and restored.votes(situation, action) == inquiry.votes(situation, action)
+
+
+def test_actions_that_are_one_action_turned_are_joined_and_taught_together() -> None:
+    """Action ``i`` of four is good where probe ``i`` is set; a turn moves each probe one place round the four."""
+    cycle = tuple((index + 1) % 4 if index < 4 else index for index in range(8))
+    twice = tuple(cycle[place] for place in cycle)
+    thrice = tuple(cycle[place] for place in twice)
+    rng, joined, apart = Random(2), Inquiry(range(8), read, largest=1, turns=(cycle, twice, thrice)), None
+    apart = Inquiry(range(8), read, largest=1)
+    for _ in range(60):
+        situation, action = tuple(rng.randrange(2) for _ in range(8)), rng.randrange(4)
+        for inquiry in (joined, apart):
+            inquiry.judge(situation, action, situation[action] == 1)
+    assert {joined.frame(action)[0] for action in range(4)} == {joined.cases[0][1]}
+    assert all(action in joined.looking_for(action) for action in range(4))
+    assert len(joined.view) <= 2 and len(apart.view) == 4
+    lean = Inquiry(range(8), read, largest=1, turns=(cycle, twice, thrice), sheds=True)
+    for readings, action, good in joined.cases:
+        lean.judge(readings, action, good)
+    assert len(lean.view) == 1 and all(lean.looking_for(action) == (action,) for action in range(4))
+    fresh = Inquiry(range(8), read, largest=1, turns=(cycle, twice, thrice))
+    for _ in range(12):
+        situation = tuple(rng.randrange(2) for _ in range(8))
+        for action in (0, 1):
+            fresh.judge(situation, action, situation[action] == 1)
+    fresh.judge((0, 0, 1, 0, 0, 0, 0, 0), 2, True)
+    fresh.judge((0, 0, 0, 0, 0, 0, 0, 0), 2, False)
+    fresh.judge((1, 1, 0, 0, 1, 1, 1, 1), 2, False)
+    good, bad = fresh.votes((0, 0, 1, 0, 1, 0, 1, 0), 2)
+    assert good > bad
+
+
+def test_actions_with_unlike_targets_stay_apart() -> None:
+    cycle = tuple((index + 1) % 4 if index < 4 else index for index in range(8))
+    rng, inquiry = Random(3), Inquiry(range(8), read, largest=1, turns=(cycle,))
+    for _ in range(80):
+        situation, action = tuple(rng.randrange(2) for _ in range(8)), rng.randrange(2)
+        inquiry.judge(situation, action, situation[0] == 1 if action == 0 else situation[5] == 0)
+    assert inquiry.frame(0)[0] != inquiry.frame(1)[0]
+    with pytest.raises(ValueError, match="turn"):
+        Inquiry(range(3), read, largest=1, turns=((0, 0, 1),))
+
+
+def test_a_shortlist_finds_the_same_probes_in_a_large_pool() -> None:
+    whole, short = Inquiry(range(12), read, largest=3), Inquiry(range(12), read, largest=3, shortlist=4)
+    for inquiry in (whole, short):
+        taught(inquiry, lambda seen: seen[2] == 1 and seen[9] == 0, rounds=300)
+    assert {2, 9} <= set(short.looking_at) and len(short.view) <= len(whole.view) + 2
+    with pytest.raises(ValueError, match="shortlist"):
+        Inquiry(range(3), read, largest=2, shortlist=0)
+
+
+def test_the_view_keeps_within_its_limit_and_malformed_pools_are_refused() -> None:
+    inquiry = Inquiry(range(12), read, largest=2, limit=1)
+    taught(inquiry, lambda seen: seen[2] == 1 and seen[9] == 0, rounds=100)
+    assert len(inquiry.view) == 1
+    with pytest.raises(ValueError, match="distinct"):
+        Inquiry((0, 0), read, largest=1)
+    with pytest.raises(ValueError, match="non-negative"):
+        Inquiry((0, 1), read, largest=1, price=-1.0)
+
+
+SWAPPED = ((1, 0, 3, 2, 5, 4),)
+
+
+def chosen(inquiry: Inquiry, acceptable: object, *, rounds: int, seed: int) -> int:
+    """Teach a choice among six candidates of six readings in four values and return the takeovers."""
+    rng, takeovers = Random(seed), 0
+    for _ in range(rounds):
+        candidates = [tuple(rng.randrange(4) for _ in range(6)) for _ in range(6)]
+        good = [candidate for candidate in candidates if acceptable(candidate)]
+        taken = candidates[inquiry.choose([(candidate, "take") for candidate in candidates], rng)]
+        if good and not acceptable(taken):
+            takeovers += 1
+            inquiry.judge(taken, "take", False)
+            inquiry.judge(good[0], "take", True)
+    return takeovers
+
+
+def test_situations_alike_under_a_turn_share_their_judgements() -> None:
+    """The target reads probes 0 and 1 in either order: the turn that swaps them leaves every verdict as it was."""
+
+    def acceptable(seen: Situation) -> bool:
+        return {seen[0], seen[1]} in ({0, 2}, {1, 3})
+
+    apart = Inquiry(range(6), read, largest=2, keep=0.3, turns=SWAPPED)
+    alike = Inquiry(range(6), read, largest=2, keep=0.3, turns=SWAPPED, alike=True)
+    early = [chosen(inquiry, acceptable, rounds=300, seed=7) for inquiry in (apart, alike)]
+    assert alike.same == {"take": (1,)} and alike.pivot["take"] in (0, 1) and apart.same == {}
+    assert 3 * early[1] <= 2 * early[0]
+    assert chosen(alike, acceptable, rounds=300, seed=17) == 0
+    assert alike.observe((2, 0, 1, 1, 1, 1), "take") == alike.observe((0, 2, 1, 1, 1, 1), "take")
+    restored = pickle.loads(pickle.dumps(alike))
+    assert (restored.same, restored.pivot) == (alike.same, alike.pivot)
+    assert restored.votes((2, 0, 1, 1, 1, 1), "take") == alike.votes((2, 0, 1, 1, 1, 1), "take")
+
+
+def test_a_turn_that_changes_the_verdict_is_not_taken_for_a_likeness() -> None:
+    def acceptable(seen: Situation) -> bool:
+        return seen[0] == 0 and seen[1] != 0
+
+    inquiry = Inquiry(range(6), read, largest=2, keep=0.3, turns=SWAPPED, alike=True)
+    chosen(inquiry, acceptable, rounds=300, seed=7)
+    assert inquiry.same == {} and chosen(inquiry, acceptable, rounds=300, seed=17) == 0
+
+
+def test_each_shared_action_has_its_own_likenesses() -> None:
+    """Action ``a`` reads probes 0 and 1 in either order; action ``b`` reads probe 0 alone, and against ``a``."""
+    inquiry, rng = Inquiry(range(6), read, largest=2, keep=0.3, turns=SWAPPED, alike=True), Random(3)
+    for _ in range(150):
+        seen = tuple(rng.randrange(4) for _ in range(6))
+        inquiry.judge(seen, "a", seen[0] == 0 or seen[1] == 0)
+        inquiry.judge(seen, "b", seen[0] != 0)
+    assert inquiry.frame("b")[0] == "b" and inquiry.same == {"a": (1,)}
+    assert inquiry.observe((2, 0, 1, 1, 1, 1), "a") == inquiry.observe((0, 2, 1, 1, 1, 1), "a")
+    assert inquiry.votes((3, 0, 1, 1, 1, 1), "b")[0] > inquiry.votes((0, 3, 1, 1, 1, 1), "b")[0]
+
+
+def test_steady_joins_change_less_under_a_teacher_who_contradicts_themselves() -> None:
+    """Four actions that are one turned, one judgement in five reversed: the joins are counted as they change."""
+    cycle = tuple((index + 1) % 4 if index < 4 else index for index in range(8))
+    twice = tuple(cycle[place] for place in cycle)
+    turns = (cycle, twice, tuple(cycle[place] for place in twice))
+    changes = []
+    for steady in (False, True):
+        rng, inquiry = Random(3), Inquiry(range(8), read, largest=1, keep=0.3, turns=turns, steady=steady)
+        held, count = dict(inquiry.frames), 0
+        for _ in range(200):
+            situation, action = tuple(rng.randrange(2) for _ in range(8)), rng.randrange(4)
+            inquiry.judge(situation, action, (situation[action] == 1) != (rng.random() < 0.2))
+            count, held = count + (inquiry.frames != held), dict(inquiry.frames)
+        changes.append(count)
+        assert len({inquiry.frame(action)[0] for action in range(4)}) == 1
+    assert 2 * changes[1] <= changes[0]
+
+
+def test_a_target_bad_only_where_two_probes_meet_is_taken_up_with_two_together() -> None:
+    """Bad where both of two probes read true, which is rare; neither alone lowers the cost (THEORY 54.13)."""
+    def taught(pairs: bool) -> Inquiry:
+        rng, learner = Random(3), Inquiry(tuple(range(6)), lambda seen, probe: seen[probe], largest=2, pairs=pairs)
+        for _ in range(400):
+            seen = tuple(rng.random() < 0.2 for _ in range(6))
+            learner.judge(seen, "take", not (seen[1] and seen[4]))
+        return learner
+
+    assert not {1, 4} <= set(taught(False).looking_at)
+    learner = taught(True)
+    assert set(learner.looking_at) == {1, 4}
+    for seen, good in (((True, True, False, False, True, False), False), ((True, True, True, True, False, True), True)):
+        votes = learner.votes(seen, "take")
+        assert (votes[0] > votes[1]) == good
+
+
+def test_among_probes_that_lower_the_cost_alike_the_one_that_reads_the_fewest_values_is_taken_up() -> None:
+    """Judgements a value explains with three classes and a sameness with two and one wrong (THEORY 54.15)."""
+    def taught(coarsest: bool) -> Inquiry:
+        learner = Inquiry(("value", "same"), lambda seen, probe: seen[probe], largest=1, limit=1, coarsest=coarsest)
+        for value, same, good in ((1, True, True), (1, True, True), (1, True, True), (2, True, False),
+                                  (3, False, False), (3, False, False)):
+            learner.judge({"value": value, "same": same}, "take", good)
+        return learner
+
+    assert taught(False).looking_at == ("value",) and taught(True).looking_at == ("same",)
+
+
+@pytest.mark.parametrize("seed", range(10))
+def test_judging_many_at_once_learns_as_judging_each(seed: int) -> None:
+    drawn = Random(seed)
+    probes, largest = drawn.randint(3, 9), drawn.randint(1, 3)
+    settings = {"largest": largest, "price": drawn.choice([0.5, 1.0]), "limit": drawn.choice([None, 2]),
+                "keep": drawn.choice([0.0, 0.5])}
+    target = drawn.sample(range(probes), 2)
+    stream = [(situation, situation[0] % 3, situation[target[0]] == situation[target[1]])
+              for situation in (tuple(drawn.randrange(3) for _ in range(probes)) for _ in range(drawn.randint(5, 90)))]
+    one, many = (Inquiry(range(probes), lambda situation, probe: situation[probe], **settings) for _ in range(2))
+    for case in stream:
+        one.judge(*case)
+    cut = drawn.randrange(len(stream))
+    many.judge_many(stream[:cut])
+    many.judge_many(stream[cut:])
+    assert many.view == one.view and many.cases == one.cases and many.studied == one.studied
+    queries = [(tuple(drawn.randrange(3) for _ in range(probes)), action) for action in range(3) for _ in range(5)]
+    assert [many.votes(*query) for query in queries] == [one.votes(*query) for query in queries]
+
+
+@pytest.mark.parametrize(("seed", "turned"), [(seed, seed % 2 == 1) for seed in range(8)])
+def test_a_coded_learner_given_rows_learns_as_one_reading_each(seed: int, turned: bool) -> None:
+    drawn = Random(seed)
+    probes = 6
+    rows = np.array([[drawn.randrange(4) for _ in range(probes)] for _ in range(drawn.randint(5, 70))], dtype=np.int64)
+    actions = [int(row[0]) % 2 for row in rows]
+    good = [bool(row[1] == row[3]) for row in rows]
+    turns = [[1, 0, 2, 3, 4, 5]] if turned else []
+    settings = {"largest": 2, "turns": turns, "alike": turned}
+    reading, coded = (Inquiry(range(probes), lambda situation, probe: situation[probe], **settings),
+                      Inquiry(range(probes), lambda situation, probe: situation[probe], coded=True, **settings))
+    for row, action, verdict in zip(rows.tolist(), actions, good, strict=True):
+        reading.judge(tuple(row), action, verdict)
+    cut = drawn.randrange(len(rows))
+    coded.judge_rows(rows[:cut], actions[:cut], good[:cut])
+    coded.judge_rows(rows[cut:], actions[cut:], good[cut:])
+    assert coded.view == reading.view and coded.cases == reading.cases and coded.frames == reading.frames
+    queries = [(tuple(drawn.randrange(4) for _ in range(probes)), action) for action in range(2) for _ in range(6)]
+    assert [coded.votes(*query) for query in queries] == [reading.votes(*query) for query in queries]
+
+
+def test_a_coded_learner_refuses_readings_that_are_not_codes() -> None:
+    learner = Inquiry(range(2), lambda situation, probe: situation[probe], largest=1, coded=True)
+    with pytest.raises(ValueError, match="non-negative integers"):
+        learner.judge_rows(np.array([[0, -1]]), [0], [True])
+    with pytest.raises(ValueError, match="non-negative integers"):
+        learner.judge(("a", 0), 0, True)
+    with pytest.raises(ValueError, match="only a coded learner"):
+        Inquiry(range(2), lambda situation, probe: situation[probe], largest=1).judge_rows(np.zeros((1, 2)), [0], [True])

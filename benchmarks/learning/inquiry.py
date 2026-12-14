@@ -2,7 +2,7 @@
 
 Run with ``benchmarks/episode_cpu.py learning.inquiry:judging --kernel episodes --entry
 inquire``, ``PYTHONPATH`` naming the ``benchmarks`` folder and ``NCA_BENCH_WORLD`` naming the
-test world built from ``tests/learning/inquiry_world.elisa``. Each run is one learner, started
+test world built from ``tests/learning/inquiry/inquiry_world.elisa``. Each run is one learner, started
 empty, choosing among three offers over six probes for the world's 400 steps, with sets of up
 to two probes; it is checked against the choices and view the first run made.
 """
