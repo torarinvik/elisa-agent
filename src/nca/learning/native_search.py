@@ -242,6 +242,27 @@ class NativeWitnessLibrary:
         return _searched(lambda routes, ends: self.experts.kernel.search_witnesses(
             *self._fixed, values, value_ends, target_ends, depth, expansions, routes, ends), len(target_ends), room)
 
+    def fit(self, values: bytes, value_ends: array, target_ends: array, *, max_depth: int, max_expansions: int,
+            max_work: int, room: int | None = None) -> tuple[array, array, array]:
+        """`search` by deepening rounds, as `fit_witness` in nca-structural-experts runs them.
+
+        Round r searches to depth ``min(max_depth, r + 2)`` with ``fallback_work * 4**r``
+        expansions; the fallback's cap starts at ``fallback_work``, doubles each round until
+        ``max_depth`` and grows fourfold after. A target's expansions, hint values, and fallback
+        work all spend one limit, ``max_work``; hints are computed once for each scope and a
+        failed fallback is not repeated with no more work. Unlike `fit_witness`, a witness's
+        progress and checking a route on an example cost nothing: native witnesses report no
+        progress. Also returns each target's work and expansions spent, in pairs.
+        """
+        if any(type(n) is not int or n < 1 for n in (max_depth, max_expansions, max_work)):
+            raise ValueError("limits must be positive integers")
+        counters = array("q", bytes(16 * len(target_ends)))
+        fixed = (*self._fixed[:11], *self._fixed[12:])
+        routes, route_ends = _searched(lambda routes, ends: self.experts.kernel.fit_witnesses(
+            *fixed, values, value_ends, target_ends, max_depth, max_expansions, max_work, max(1, self._fixed[11]),
+            routes, ends, counters), len(target_ends), room)
+        return routes, route_ends, counters
+
     def plan(self, route: Sequence[int]) -> Plan:
         return self.experts.plan(route, self.contract.inputs)
 

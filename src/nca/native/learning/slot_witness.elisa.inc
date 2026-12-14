@@ -102,10 +102,11 @@ extend Native:
         # Every hint of the rule's inputs after the one without, each an expansion, in the order
         # Python's `product` gives them (the last input fastest), until one gives a route.
         def hinted(context: SearchContext&, entering: Solved, index: i64, rule: SearchRule&, goal: Goal&, fuel: i64) -> Solved can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-            candidates: darray[darray[darray[darray[u8]]]] = [hint_columns(context, goal, kind) for kind in rule.inputs]
-            choices: i64 = (product * options.count.i64() for options in candidates with product: i64 = 1)
+            charged: Charged = charged_hints(context, entering, goal, rule.inputs)
+            candidates: darray[darray[darray[darray[u8]]]] = charged.candidates
+            choices: i64 = (product * options.count.i64() for options in candidates with product: i64 = 1) if charged.complete else 0
             numbered: darray[darray[i64]] = [[option.i64() for option in 0..<options.count] for options in candidates]
-            for choice in 0..<choices |solved: mutable Solved = entering| -> solved:
+            for choice in 0..<choices |solved: mutable Solved = charged.solved| -> solved:
                 solved <- spent(solved)
                 break if solved.stopped
                 solved <-

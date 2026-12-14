@@ -72,10 +72,14 @@ extend Native:
             fuel: i64
             route: darray[i64]
 
+        # A search's memo, the goals being solved and the expansions left, and what rounds of
+        # deepening share (witness_rounds.elisa.inc): the work spent and its limit, the most a
+        # fallback may spend, the fallbacks that failed and the hint values already computed.
         struct SearchState:
             memo: mutable darray[Remembered]
             active: mutable darray[Goal]
             remaining: mutable i64
+            shared: mutable SharedWork
 
         # A phase's outcome: the state, the route found (empty where none) and whether the
         # expansions ran out, which abandons the goal.
@@ -121,8 +125,9 @@ extend Native:
 
         # One expansion spent, or the outcome stopped where none is left.
         def spent(solved: mutable Solved) -> Solved:
-            solved.stopped <- solved.state.remaining <= 0
+            solved.stopped <- solved.state.remaining <= 0 or solved.state.shared.work >= solved.state.shared.limit
             solved.state.remaining <- solved.state.remaining - (0 if solved.stopped else 1)
+            solved.state.shared.work <- solved.state.shared.work + (0 if solved.stopped else 1)
             solved
 
         def searched(context: SearchContext&, entering: Solved, goal: Goal, fuel: i64) -> Solved can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
@@ -136,14 +141,28 @@ extend Native:
                 return applied if applied.route.count > 0 or applied.stopped
                 phase(context, applied, goal, fuel, DecomposedPhase)
             return decomposed if decomposed.route.count > 0 or decomposed.stopped or context.fallback_size == 0
-            Solved{state: decomposed.state, route: fallen_back(context, goal), stopped: false}
+            fallen_back(context, decomposed, goal)
 
         # The enumeration's route for the goal, empty where it finds none or its work runs out.
-        def fallen_back(context: SearchContext&, goal: Goal&) -> darray[i64] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+        # It may spend the fallback cap or the shared work left, whichever is less, and is not
+        # run again on a goal where it failed with as much; its work is shared work.
+        def fallen_back(context: SearchContext&, entering: mutable Solved, goal: Goal&) -> Solved can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            return entering if fallback_allowance(entering.state.shared) <= 0 or goal.answers.count == 0 or goal.output >= context.fallback.universe.count.i64() or (any kind in goal.scope where kind >= context.fallback.universe.count.i64()) or failed_before(entering.state.shared, goal, fallback_allowance(entering.state.shared))
+            outcome: (allowed: i64, work: i64, route: darray[i64]) =
+                allowed: i64 = fallback_allowance(entering.state.shared)
+                found: (work: i64, route: darray[i64]) = fallback_route(context, goal, allowed)
+                (allowed, found.work, found.route)
+            entering.state.shared <- fallback_spent(entering.state.shared, goal, outcome.allowed, outcome.work, outcome.route.count == 0)
+            Solved{state: entering.state, route: outcome.route, stopped: false}
+
+        # The enumeration's work and route for the goal, empty where it finds none or its work
+        # runs out. Its tables live in this function's arena, freed when it returns, so a
+        # search's many fallbacks do not hold their tables until the search ends.
+        def fallback_route(context: SearchContext&, goal: Goal&, allowed: i64) -> (work: i64, route: darray[i64]) can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             searched: EnumerationState =
                 space: EnumerationSpace = EnumerationSpace{experts: [expert for expert in context.fallback.experts], patterns: [pattern for pattern in context.fallback.patterns], arities: [arity for arity in context.fallback.arities], universe: [kind for kind in context.fallback.universe], scope: [kind for kind in goal.scope], target: goal.output, inputs: [[value for value in example] for example in goal.inputs], labels: [answer for answer in goal.answers], value_room: context.fallback.value_room}
-                enumerated(space, EnumerationState{kept: [], classes: [[] for _ in space.universe], layers: [[[] for _ in space.universe] for _ in 0..<(context.fallback_size + 1)], work: 0, limit: context.fallback_work, candidates: 0, evaluations: 0, exhausted: false, found: []}, context.fallback_size)
-            [] if searched.exhausted else searched.found
+                enumerated(space, EnumerationState{kept: [], classes: [[] for _ in space.universe], layers: [[[] for _ in space.universe] for _ in 0..<(context.fallback_size + 1)], work: 0, limit: allowed, candidates: 0, evaluations: 0, exhausted: false, found: []}, context.fallback_size)
+            (searched.work, ([] if searched.exhausted else [entry for entry in searched.found]))
 
         # Every rule of `kind` producing the goal's type, in order, until one gives a route or the
         # expansions run out.
@@ -331,10 +350,14 @@ extend Native:
         # One search's route over examples `first` up to `last`, empty where none was found; its
         # memo and expansions are its own.
         def searched_target(library: SearchContext&, scope: view[i64], values: view[u8], value_ends: view[i64], first: usize, last: usize, goal: i64, depth: i64, expansions: i64) -> darray[i64] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-            target: Goal =
-                width: usize = scope.len + 1
-                Goal{scope: [kind for kind in scope], inputs: [[value_at(values, value_ends, example * width + position) for position in 0..<scope.len] for example in first..<last], output: goal, answers: [value_at(values, value_ends, example * width + scope.len) for example in first..<last]}
-            solve(library, Solved{state: SearchState{memo: [], active: [], remaining: expansions}, route: [], stopped: false}, target, depth).route
+            target: Goal = target_goal(scope, values, value_ends, first, last, goal)
+            solve(library, Solved{state: SearchState{memo: [], active: [], remaining: expansions, shared: unlimited(library.fallback_work)}, route: [], stopped: false}, target, depth).route
+
+        # The goal of a search over examples `first` up to `last`, each its scope values and then
+        # its answer.
+        def target_goal(scope: view[i64], values: view[u8], value_ends: view[i64], first: usize, last: usize, goal: i64) -> Goal can[Memory.Allocate, Abort.Panic]:
+            width: usize = scope.len + 1
+            Goal{scope: [kind for kind in scope], inputs: [[value_at(values, value_ends, example * width + position) for position in 0..<scope.len] for example in first..<last], output: goal, answers: [value_at(values, value_ends, example * width + scope.len) for example in first..<last]}
 
         # Expert `index`: its step, and its witness where it exports one.
         def search_expert(paths: view[u8], path_ends: view[i64], index: usize) -> SearchExpert error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
