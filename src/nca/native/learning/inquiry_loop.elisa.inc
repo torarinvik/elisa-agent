@@ -90,7 +90,7 @@ module InquiryLoop:
     # The view grown by the probes the judgements call for, and the learner, its counts made
     # afresh where the view grew.
     def grow(settings: Inquirer&, state: mutable Inquiring, view: mutable view[i64], held: usize) -> (held: usize, state: Inquiring) error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
-        grown: usize = ViewGrowth::grown(judgements(settings, state), view, held, settings.largest, settings.price, settings.limit, state.offers[0..<state.offers.count])
+        grown: usize = ViewGrowth::grown(judgements(settings, state), view, held, settings.largest, settings.price, settings.limit, state.offers[:])
         (grown, try relearned(settings, state, view[0..<grown]) if grown != held else state)
 
     def relevance(settings: Inquirer&, width: usize) -> RelevanceState::Settings:
@@ -150,7 +150,7 @@ module InquiryLoop:
         _ =
             queries: darray[i64] = [offers.codes[offer * settings.probes + probe.usize()] for offer in 0..<offers.count for probe in view]
             asked: darray[i64] = [number_of(state.numbers, offers.actions[offer]) for offer in 0..<offers.count]
-            RelevanceState::votes(relevance(settings, view.len), records_of(state.counted), classes_of(state.counted), queries[0..<queries.count], asked[0..<asked.count], tallies[0..<tallies.count])
+            RelevanceState::votes(relevance(settings, view.len), records_of(state.counted), classes_of(state.counted), queries[:], asked[:], tallies[:])
         tallies
 
     # The learner's number for a world's action: by first judgement, or one past the highest if unjudged.
@@ -185,7 +185,7 @@ module InquiryLoop:
         rules: RelevanceState::Settings = relevance(settings, width)
         sets: usize = RelevanceState::family(width, settings.largest.usize()).ends.count - 1
         while true |counted| -> counted:
-            status: i64 = RelevanceState::judge(rules, records_of(counted), classes_of(counted), codes[0..<codes.count], actions[0..<actions.count], good[0..<good.count])
+            status: i64 = RelevanceState::judge(rules, records_of(counted), classes_of(counted), codes[:], actions[:], good[:])
             break if status == RelevanceState::Judged
             raise EpisodeError.ResourceLimit if status != RelevanceState::TableFull and status != RelevanceState::RecordsFull
             counted <- (regrown(settings, rules, counted, 2 * (counted.used[0].usize() + sets * actions.count)) if status == RelevanceState::TableFull else widened(settings, counted, kinds.usize() * sets))
@@ -208,24 +208,21 @@ module InquiryLoop:
 
     # The learner with its counts made afresh over a grown view.
     def relearned(settings: Inquirer&, state: mutable Inquiring, view: view[i64]) -> Inquiring error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
-        state.counted <- try recounted(settings, state, view)
+        state.counted <-
+            codes: darray[i64] = [state.codes[judgement * settings.probes + probe.usize()] for judgement in 0..<state.good.count for probe in view]
+            try counted_into(settings, empty_counts(settings, view.len), view.len, codes, state.actions, state.good, highest_number(state.numbers) + 1)
         state
-
-    # Every judgement counted afresh over `view`.
-    def recounted(settings: Inquirer&, state: Inquiring&, view: view[i64]) -> RelevanceCounts error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
-        codes: darray[i64] = [state.codes[judgement * settings.probes + probe.usize()] for judgement in 0..<state.good.count for probe in view]
-        try counted_into(settings, empty_counts(settings, view.len), view.len, codes, state.actions, state.good, highest_number(state.numbers) + 1)
 
     # The judgements as view growth reads them.
     def judgements(settings: Inquirer&, state: Inquiring&) -> ProbeCosts::Judgements:
         values: i64 = (code if code > high else high for code in state.codes with high: i64 = 0) + 1
-        ProbeCosts::Judgements{codes: state.codes[0..<state.codes.count], actions: state.actions[0..<state.actions.count], good: state.good[0..<state.good.count], probes: settings.probes, values: values.usize(), kinds: (highest_number(state.numbers) + 1).usize()}
+        ProbeCosts::Judgements{codes: state.codes[:], actions: state.actions[:], good: state.good[:], probes: settings.probes, values: values.usize(), kinds: (highest_number(state.numbers) + 1).usize()}
 
     def records_of(counted: mutable RelevanceCounts&) -> RelevanceState::Records:
-        RelevanceState::Records{alive: counted.alive[0..<counted.alive.count], predicted: counted.predicted[0..<counted.predicted.count], contradicted: counted.contradicted[0..<counted.contradicted.count], right: counted.right[0..<counted.right.count], weight: counted.weight[0..<counted.weight.count]}
+        RelevanceState::Records{alive: counted.alive[:], predicted: counted.predicted[:], contradicted: counted.contradicted[:], right: counted.right[:], weight: counted.weight[:]}
 
     def classes_of(counted: mutable RelevanceCounts&) -> RelevanceState::Classes:
-        RelevanceState::Classes{keys: counted.keys[0..<counted.keys.count], counts: counted.counts[0..<counted.counts.count], used: counted.used[0..<counted.used.count]}
+        RelevanceState::Classes{keys: counted.keys[:], counts: counted.counts[:], used: counted.used[:]}
 
 extend Native:
     public:
