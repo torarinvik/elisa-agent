@@ -3,6 +3,7 @@ include "./learning/bounds.elisa.inc"
 export pymodule stats:
     fn audit_share
     fn decision_cutoff
+    fn decision_cutoffs
     fn negative_log_upper
     fn nonnegative_add_upper
     fn poisson_binomial_pmf

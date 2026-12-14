@@ -270,3 +270,12 @@ def decision_cutoff(confidence: f64, decisions: i64, stages: i64, cases: i64, to
         share: f64 = audit_share(confidence, decisions)
         audit_share(share, stages) if share >= 1.0e-280 else 0.0
     certified_cutoff(cases, level[0], tolerance) if level[0] > 0.0 else -2
+
+# `decision_cutoff` for the decisions `first`, `first + 1` and on, one for each place of `cutoffs`:
+# decision `index` shares `confidence` among (index + 1)(index + 2). Levels go to `levels`.
+def decision_cutoffs(confidence: f64, first: i64, stages: i64, cases: i64, tolerance: f64, levels: mutable view[f64], cutoffs: mutable view[i64]) -> void can[Abort.Panic]:
+    requires levels.len == cutoffs.len and cases >= 1 and first >= 0 and first + cutoffs.len.i64() <= 67108864
+    requires stages >= 1 and stages <= 9007199254740992
+    requires confidence >= 1.0e-280 and confidence < 1.0 and tolerance > 0.0 and tolerance < 1.0
+    for place in 0..<cutoffs.len |levels, cutoffs|:
+        cutoffs[place] <- decision_cutoff(confidence, (first + place.i64() + 1) * (first + place.i64() + 2), stages, cases, tolerance, levels[place..<place + 1])

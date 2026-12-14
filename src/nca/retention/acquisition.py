@@ -52,7 +52,7 @@ from nca.retention.history import AcquisitionHistory
 from nca.retention.certification import (loss_test, validate_batch_limit,
                                         validate_validation_cases, validation_plan)
 from nca.retention.testing import NativeTests
-from nca.stats import decision_plan, family_audit_alpha
+from nca.stats import DecisionPlans, family_audit_alpha
 
 
 @dataclass(frozen=True)
@@ -144,6 +144,7 @@ class CertifiedAcquirer:
         self.native = native
         self.cache_hits = 0
         self.decisions = 0
+        self._plans = DecisionPlans()
         self.labels = 0
         self.certified: dict[str, float] = {}
 
@@ -159,7 +160,7 @@ class CertifiedAcquirer:
             index, ticket = self.history.reserve(key)
         planned = None
         if self.known_decisions is None:
-            planned = decision_plan(self.confidence, index, len(self.stages), self.validation_cases, self.tolerance)
+            planned = self._plans.plan(self.confidence, index, len(self.stages), self.validation_cases, self.tolerance)
             level = decision_level(self.confidence, index) if planned is None else planned[0]
         elif index >= self.known_decisions:
             return None

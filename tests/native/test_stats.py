@@ -1,7 +1,8 @@
+from random import Random
 from typing import Any
 import pytest
 
-from nca.stats import paired_difference, wilson
+from nca.stats import DecisionPlans, decision_plan, paired_difference, wilson
 
 
 def test_wilson_contains_estimate_and_shrinks_with_n() -> None:
@@ -570,3 +571,19 @@ def test_a_planned_decision_is_its_steps_taken_one_at_a_time() -> None:
     for arguments in ((0.05, 2**26, 1, 100, 0.01), (0.05, 0, 1, None, 0.01), (1e-300, 0, 1, 100, 0.01),
                       (0.05, 0, 1, 100, 1.0)):
         assert stats.decision_plan(*arguments) is None
+
+
+@pytest.mark.parametrize("seed", range(6))
+def test_decisions_planned_ahead_are_those_planned_one_at_a_time(seed: int) -> None:
+    """A ``DecisionPlans`` table answers each decision, in order, out of order and after its terms change, as
+    ``decision_plan`` does."""
+    drawn = Random(seed)
+    plans = DecisionPlans(ahead=drawn.randint(1, 9))
+    terms = (drawn.choice([0.05, 0.01, 1e-6]), drawn.randint(1, 3), drawn.choice([1, 50, 16384]), drawn.choice([0.01, 0.2]))
+    for index in [*range(40), *drawn.sample(range(200), 20)]:
+        if drawn.random() < 0.1:
+            terms = (drawn.choice([0.05, 0.01, 1e-6]), drawn.randint(1, 3), drawn.choice([1, 50, 16384]),
+                     drawn.choice([0.01, 0.2]))
+        confidence, stages, cases, tolerance = terms
+        assert plans.plan(confidence, index, stages, cases, tolerance) == decision_plan(
+            confidence, index, stages, cases, tolerance)

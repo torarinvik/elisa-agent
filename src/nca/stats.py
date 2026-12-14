@@ -41,6 +41,35 @@ def family_audit_alpha(total: float, audits: int) -> float:
     return level
 
 
+class DecisionPlans:
+    """``decision_plan`` for consecutive decisions, settled ``ahead`` at a time in one Elisa call and read from a
+    table: the same levels and cutoffs, one crossing for many decisions."""
+
+    def __init__(self, ahead: int = 16) -> None:
+        if type(ahead) is not int or ahead < 1:
+            raise ValueError("decisions planned ahead must be a positive integer")
+        self._levels, self._cutoffs = array("d", [0.0]) * ahead, array("q", [0]) * ahead
+        self._terms: tuple[float, int, int | None, float] | None = None
+        self._first = 0
+
+    def plan(self, confidence: float, index: int, stages: int, cases: int | None,
+             tolerance: float) -> tuple[float, int] | None:
+        """What ``decision_plan`` returns for these terms."""
+        terms = (confidence, stages, cases, tolerance)
+        place = index - self._first
+        if terms != self._terms or not 0 <= place < len(self._cutoffs):
+            native = getattr(_NATIVE, "decision_cutoffs", None)
+            if (native is None or type(cases) is not int or cases < 1 or cases >= 2**63 or type(index) is not int
+                    or not 0 <= index or index + len(self._cutoffs) > 2**26 or type(stages) is not int
+                    or not 1 <= stages <= 2**53 or type(confidence) is not float or not 1e-280 <= confidence < 1
+                    or type(tolerance) is not float or not 0 < tolerance < 1):
+                return decision_plan(confidence, index, stages, cases, tolerance)
+            native(confidence, index, stages, cases, tolerance, self._levels, self._cutoffs)
+            self._terms, self._first, place = terms, index, 0
+        cutoff = self._cutoffs[place]
+        return None if cutoff == -2 else (self._levels[place], cutoff)
+
+
 def decision_plan(confidence: float, index: int, stages: int, cases: int | None,
                   tolerance: float) -> tuple[float, int] | None:
     """Decision ``index``'s level, its share of ``confidence`` among ``(index + 1)(index + 2)`` shared among

@@ -27,6 +27,7 @@ import sysconfig
 import tempfile
 import time
 import tracemalloc
+from fractions import Fraction
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -66,6 +67,10 @@ def timed_value_call(source: str, call: str, counted: str) -> str | None:
             break
     line = source.rindex("\n", 0, start) + 1
     invocation = source[start:end + 1]
+    if not source[line:start].strip() and source[end + 1:].startswith(";"):
+        # A call that is its own statement, as of a void entry, has no value to keep.
+        return (source[:line] + "    uint64_t started = thread_ns();\n" + source[line:end + 2] + counted
+                + source[end + 2:])
     return (source[:line] + f"    uint64_t started = thread_ns();\n    __typeof__({invocation}) native_value = {invocation};"
             + counted + "\n" + source[line:start] + "native_value" + source[end + 1:])
 
@@ -173,7 +178,7 @@ def checked(run: Callable[[], int], check: Callable[[], None] | None) -> int:
 
 
 def measure(run: Callable[[], int], check: Callable[[], None] | None, clock: Any, batches: int,
-            entries: list[str], calls_per_batch: list[int]) -> dict[str, int | float]:
+            entries: list[str], calls_per_batch: list[float]) -> dict[str, int | float]:
     checking = checked(run, check)
     before = clock.episode_elapsed()
     calls = [clock.episode_calls(i) for i in range(len(entries))]
@@ -189,7 +194,8 @@ def measure(run: Callable[[], int], check: Callable[[], None] | None, clock: Any
     wall = time.perf_counter_ns() - start
     inside = clock.episode_elapsed() - before
     counts = {name: clock.episode_calls(i) - calls[i] for i, name in enumerate(entries)}
-    if any(count != batches * expected
+    # An entry called once for several batches (a table filled ahead) may fall one call either side.
+    if any(count != batches * expected if expected == int(expected) else abs(count - batches * expected) > 1
            for count, expected in zip(counts.values(), calls_per_batch, strict=True)):
         raise RuntimeError(f"unexpected native call counts {counts}")
     if not 0 < inside <= total:
@@ -222,7 +228,7 @@ WORKLOADS: tuple[tuple[str, str, str, tuple[str, ...], tuple[str, ...]], ...] = 
     ("consolidation, selection", "learning.consolidation:selecting", "episodes",
      ("--entry", "consolidate_selected"), ("EXPERT", "HESITANT")),
     ("acquisition", "learning.testing:acquiring", "episodes",
-     ("--entry", "loss_test", "--with", "stats:decision_cutoff:1"), ("EXPERT", "JUDGE")),
+     ("--entry", "loss_test", "--with", "stats:decision_cutoffs:1/16"), ("EXPERT", "JUDGE")),
     ("acquisition, native learner", "learning.testing:acquiring_fitted", "episodes", ("--entry", "acquire_fitted"),
      ("LEARNER", "JUDGE")),
     ("certification", "learning.testing:streamed_certifying", "episodes", ("--entry", "loss_tests"),
@@ -294,7 +300,7 @@ def main() -> int:
                                             "forward", "specialize", "ground", "install_scoped", "scoped_shallow", "scoped_slotted", "generations", "positional", "map_witness", "map_batch", "map_indexed_batch", "coverage", "coverage_batch", "witnesses", "ordered_witnesses", "stable", "shallow", "prefixes", "depths", "extract", "risk_prices", "route_bounds"),
                         action="append", help="native operation (repeat for multiple operations)")
     parser.add_argument("--with", dest="others", action="append", default=[], metavar="KERNEL:ENTRY:CALLS",
-                        help="also time this entry of another kernel, called this often per batch (repeat)")
+                        help="also time this entry of another kernel, called this often per batch, perhaps a share such as 1/16 (repeat)")
     parser.add_argument("--batches", type=int, default=32)
     parser.add_argument("--calls-per-batch", type=int, action="append",
                         help="one count for all entries or repeat in entry order (default 1)")
@@ -324,13 +330,14 @@ def main() -> int:
     if len(calls) != len(entries) or min(calls) < 1:
         parser.error("expected a positive call count for each entry")
     others: dict[str, list[str]] = {}
-    other_calls: dict[str, list[int]] = {}
+    other_calls: dict[str, list[float]] = {}
     for other in args.others:
         kernel, name, count = other.split(":")
-        if kernel == args.kernel or name in others.setdefault(kernel, []) or int(count) < 1:
-            parser.error("name each other kernel's entry once, with a positive call count")
+        share = Fraction(count)
+        if kernel == args.kernel or name in others.setdefault(kernel, []) or share <= 0:
+            parser.error("name each other kernel's entry once, with a positive call count or share such as 1/16")
         others[kernel].append(name)
-        other_calls.setdefault(kernel, []).append(int(count))
+        other_calls.setdefault(kernel, []).append(float(share))
     if args.batches < 2 or args.samples < 2:
         parser.error("use at least two batches and samples")
     if os.getenv("NCA_NATIVE") == "0":
