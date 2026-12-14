@@ -126,3 +126,4 @@ import NCA.Planning.Acting
 import NCA.Agency.Choice
 import NCA.Agency.Wanting
 import NCA.Causes.Rungs
+import NCA.Execution.Manifest

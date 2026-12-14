@@ -145,3 +145,7 @@ link for its definitions, arguments, and results.
 ## Causes
 
 - [91. Watching, doing, and what would have been](theory/causes/91-watching-doing-and-what-would-have-been.md)
+
+## The native expert interface
+
+- [93. Manifests carried by expert libraries](theory/interface/93-manifests-in-expert-libraries.md)
