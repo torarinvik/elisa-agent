@@ -63,7 +63,7 @@ def compile_flags(learn: Path | None = None) -> tuple[str, ...]:
 
 def library_path(library: Path) -> bytes:
     """The absolute file-system path of a native library, ended by a NUL, as kernels that open libraries read it."""
-    path = os.fsencode(Path(library).resolve())
+    path = os.fsencode(os.path.abspath(library))
     if b"\0" in path:
         raise ValueError("native library paths must not contain NUL")
     return path + b"\0"
