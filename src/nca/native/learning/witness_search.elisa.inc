@@ -44,7 +44,7 @@ extend Native:
             witness: Loaded?
             resumable: bool
             slot_witness: Loaded?
-            query_witness: Loaded?
+            query_witness: RequestLibrary?
             variables: i64
             inputs: i64
             slots: i64
@@ -381,7 +381,7 @@ extend Native:
 
         def witnessed(path: cstr, step: Loaded, ported: bool, slotted: bool) -> SearchExpert can[Memory.Allocate, Abort.Panic]:
             slot_witness: Loaded? = load(path, "nca_slot_witness_v1") can Global{Read,Write}
-            query_witness: Loaded? = load(path, "nca_query_witness_v1") can Global{Read,Write}
+            query_witness: RequestLibrary? = ForeignRequests::entries(step.handle, "nca_query_witness_v2")
             if (load(path, "nca_witness_v1") can Global{Read,Write}) is single:
                 return SearchExpert{step: step, ported: ported, slotted: slotted, witness: single, resumable: false, slot_witness: slot_witness, query_witness: query_witness, variables: 0, inputs: 0, slots: 0}
             resumable: Loaded? = load(path, "nca_witness_next_v1") can Global{Read,Write}

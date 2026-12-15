@@ -1,0 +1,145 @@
+include "std:arena.elisa"
+include "std:effects.elisa"
+include "../abi/request_turns.elisa"
+
+"""
+Conversations with independently loaded experts that ask while they work
+(`abi/expert_requests.elisa`). An expert asks by suspending itself in its own library, so a
+conversation is a loop here: its library is entered for each turn and has returned before the
+question is answered. Questions are put through the effect `Outside`, which the caller
+handles at once or suspends.
+"""
+
+effect Outside:
+    # Asks whoever started the inquiry for an answer of type OUTPUT to PORTS.
+    def ask(output: i64, ports: darray[darray[u8]]) -> RequestReply
+
+# The request entries of an open library, as addresses: they stay valid until it closes.
+struct RequestLibrary:
+    begin: uintptr
+    resume: uintptr
+    cancel: uintptr
+
+# An expert's turn, as its library left it.
+struct Heard:
+    state: mutable i64
+    turn: mutable RequestTurn
+    ports: mutable darray[darray[u8]]
+
+# Ports a library handed over, copied out of it into memory of the caller's: their bytes, then
+# where each ends.
+struct Delivery:
+    block: mutable uintptr
+    bytes: mutable usize
+    ports: mutable usize
+
+module ForeignRequests:
+    public:
+        # The entries of a library that starts its work at the entry BEGINNING, or null where it
+        # does not export all three.
+        def entries(handle: void&, beginning: cstr = "nca_request_begin_v1") -> RequestLibrary?:
+            begin: uintptr = address_of(lookup_symbol(handle, beginning))
+            resume: uintptr = address_of(lookup_symbol(handle, "nca_request_resume_v1"))
+            cancel: uintptr = address_of(lookup_symbol(handle, "nca_request_cancel_v1"))
+            return null if begin == 0 or resume == 0 or cancel == 0
+            RequestLibrary{begin: begin, resume: resume, cancel: cancel}
+
+        # Starts an invocation on PORTS.
+        def begun(library: RequestLibrary, ports: darray[darray[u8]]&) -> Heard can[Abort.Panic, Memory.Allocate]:
+            bytes, starts, stops =
+                for port in ports |bytes: mutable darray[u8] = [], starts: mutable darray[i64] = [], stops: mutable darray[i64] = []| -> (bytes, starts, stops):
+                    starts.push(bytes.count.i64())
+                    bytes.extend(port)
+                    stops.push(bytes.count.i64())
+            turn: mutable RequestTurn = RequestTurn{request: 0, confidence: 0.0, cell: 0, generation: 0}
+            delivery: mutable Delivery = Delivery{block: 0, bytes: 0, ports: 0}
+            trusted Unsafe.PointerCast, Unsafe.PointerArithmetic:
+                state: i64 = |turn, delivery|
+                    receiver: TurnReceiver = receiver_of(&delivery)
+                    empty: u8 = 0
+                    nowhere: i64 = 0
+                    entry: void& = library.begin.cast[void&]
+                    entry.call_as[fn(u8&, usize, i64&, usize, i64&, usize, mutable RequestTurn&, TurnReceiver&) -> i64]((&bytes[0] if bytes.count > 0 else &empty), bytes.count, (&starts[0] if starts.count > 0 else &nowhere), starts.count, (&stops[0] if stops.count > 0 else &nowhere), stops.count, &turn, &receiver)
+                return Heard{state: state, turn: turn, ports: unpacked(delivery)}
+
+        # Brings REPLY to the invocation TICKET names.
+        def resumed(library: RequestLibrary, ticket: RequestTurn, reply: RequestReply) -> Heard can[Abort.Panic, Memory.Allocate]:
+            turn: mutable RequestTurn = RequestTurn{request: 0, confidence: 0.0, cell: 0, generation: 0}
+            delivery: mutable Delivery = Delivery{block: 0, bytes: 0, ports: 0}
+            trusted Unsafe.PointerCast, Unsafe.PointerArithmetic:
+                state: i64 = |turn, delivery|
+                    receiver: TurnReceiver = receiver_of(&delivery)
+                    empty: u8 = 0
+                    entry: void& = library.resume.cast[void&]
+                    entry.call_as[fn(u64, u64, u8&, usize, i64, f64, mutable RequestTurn&, TurnReceiver&) -> i64](ticket.cell, ticket.generation, (&reply.value[0] if reply.value.count > 0 else &empty), reply.value.count, (TurnState.Answered if reply.answered else TurnState.Abstained), reply.confidence, &turn, &receiver)
+                return Heard{state: state, turn: turn, ports: unpacked(delivery)}
+
+        # Discards the invocation TICKET names.
+        def dropped(library: RequestLibrary, ticket: RequestTurn) -> void:
+            trusted Unsafe.PointerCast, Unsafe.PointerArithmetic:
+                _ = library.cancel.cast[void&].call_as[fn(u64, u64) -> i64](ticket.cell, ticket.generation)
+
+        # Runs one expert on PORTS to its end, putting each of its questions outside as output
+        # type the request it names.
+        def conversed(library: RequestLibrary, ports: darray[darray[u8]]) -> RequestReply can[Outside, Abort.Panic, Memory.Allocate]:
+            while heard.state == TurnState.Asking |heard: mutable Heard = begun(library, ports)| -> concluded(heard):
+                heard <- resumed(library, heard.turn, outside_reply(library, heard))
+
+        # What an invocation that asks no more came to.
+        def concluded(heard: Heard&) -> RequestReply can[Abort.Panic, Memory.Allocate]:
+            return refused() if heard.state != TurnState.Answered or heard.ports.count != 1
+            RequestReply{answered: true, value: heard.ports[0], confidence: heard.turn.confidence}
+
+        def refused() -> RequestReply:
+            RequestReply{answered: false, value: [], confidence: 0.0}
+
+    private:
+        # The reply from outside to the question HEARD. Where the caller gives up instead, so is
+        # the invocation that waits.
+        def outside_reply(library: RequestLibrary, heard: Heard) -> RequestReply can[Outside, Abort.Panic, Memory.Allocate]:
+            waits: mutable bool = true
+            defer block:
+                dropped(library, heard.turn) if waits
+            reply: RequestReply = Outside.ask(heard.turn.request, heard.ports)
+            waits <- false
+            reply
+
+        const EndBytes: usize = 8
+
+        def address_of(symbol: void&?) -> uintptr:
+            return 0 if symbol == null
+            trusted Unsafe.PointerCast:
+                return (get symbol else return 0).cast[uintptr]
+
+        def receiver_of(delivery: mutable Delivery&) -> TurnReceiver:
+            trusted Unsafe.PointerCast:
+                return TurnReceiver{context: delivery.cast[mutable void&?], receive: received}
+
+        # Copies what a library hands over, which it frees once it has returned. Without memory
+        # for the copy nothing is delivered, and the turn has no ports.
+        def received(context: mutable void&?, bytes: view[u8], ends: view[i64]) -> void can[Abort.Panic, Memory.Allocate]:
+            trusted Unsafe.RawExtern, Unsafe.PointerCast, Unsafe.PointerArithmetic:
+                place: mutable void& = get context else return
+                delivery: mutable Delivery& = place.cast[mutable Delivery&]
+                return if delivery.block != 0 or ends.len == 0
+                block: mutable heap void& = get malloc(ends.len * EndBytes + bytes.len) else return
+                laid: mutable i64& = block.cast[mutable i64&]
+                for index, end in ends.enumerate() |laid|:
+                    laid[index] <- end
+                copied: mutable u8& = (block.cast[uintptr] + (ends.len * EndBytes).uintptr()).cast[mutable u8&]
+                for index, byte in bytes.enumerate() |copied|:
+                    copied[index] <- byte
+                delivery.block <- block.cast[uintptr]
+                delivery.bytes <- bytes.len
+                delivery.ports <- ends.len
+
+        # The ports of DELIVERY, whose memory is given back.
+        def unpacked(delivery: Delivery) -> darray[darray[u8]] can[Abort.Panic, Memory.Allocate]:
+            return [] if delivery.block == 0
+            trusted Unsafe.RawExtern, Unsafe.PointerCast, Unsafe.PointerArithmetic:
+                ends: i64& = delivery.block.cast[i64&]
+                bytes: u8& = (delivery.block + (delivery.ports * EndBytes).uintptr()).cast[u8&]
+                ports: darray[darray[u8]] = [[bytes[index] for index in (ends[port - 1] if port > 0 else 0)..<ends[port]] for port in 0..<delivery.ports]
+                free(delivery.block.cast[heap void&])
+                return ports
+

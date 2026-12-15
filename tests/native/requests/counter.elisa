@@ -1,0 +1,21 @@
+include "expert_requests.elisa"
+
+# A hypothetical recursive expert: a number is one more than the number below it, which it asks
+# for; nought it knows.
+def counted(number: u8) -> Requested::Progress can[Requests, Abort.Panic, Memory.Allocate]:
+    return Requested::answered([0], 1.0) if number == 0
+    below: RequestReply = Requests.ask(0, [[number - 1]])
+    return Requested::abstained() if not below.answered or below.value.count != 1
+    Requested::answered([below.value[0] + 1], below.confidence * 0.5)
+
+def started(number: u8) -> Requested::Progress can[Abort.Panic, Memory.Allocate]:
+    can Requests with Requested::Suspended():
+        return counted(number)
+
+def begin(storage: view[u8], starts: view[i64], stops: view[i64], turn: mutable RequestTurn&, receiver: TurnReceiver&) -> i64 can[Abort.Panic, Memory.Allocate]:
+    progress: Requested::Progress = started(storage[starts[0].usize()]) if starts.len == 1 and stops[0] == starts[0] + 1 else Requested::failed()
+    Requested::given(move progress, turn, receiver) can Global{Read,Write}
+
+export fn nca_request_begin_v1(storage: view[u8], starts: view[i64], stops: view[i64], turn: mutable RequestTurn&, receiver: TurnReceiver&) -> i64 = begin
+export fn nca_request_resume_v1(cell: u64, generation: u64, reply: view[u8], outcome: i64, confidence: f64, turn: mutable RequestTurn&, receiver: TurnReceiver&) -> i64 = Requested::resumed
+export fn nca_request_cancel_v1(cell: u64, generation: u64) -> i64 = Requested::cancelled

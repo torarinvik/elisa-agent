@@ -1,0 +1,35 @@
+"""
+How an invocation of an expert that asks while it works crosses its library's boundary: what
+the expert (`expert_requests.elisa`) and whoever answers it share.
+"""
+
+# How an invocation stands when its library returns.
+const enum TurnState of i64:
+    # The ticket names no suspended computation, or the expert failed.
+    Failed = -1
+    # The invocation ended without an answer.
+    Abstained = 0
+    # The invocation ended; the one port is its answer.
+    Answered = 1
+    # The invocation waits for a reply; the ports are its question.
+    Asking = 2
+
+struct RequestTurn layout(c):
+    # The request of the expert's contract a question is put as; nought for an answer.
+    request: mutable i64
+    # The confidence of an answer.
+    confidence: mutable f64
+    # Where the suspended computation is kept, for a question.
+    cell: mutable u64
+    generation: mutable u64
+
+struct TurnReceiver layout(c):
+    # Owned by the caller, valid only during the call it is given to.
+    context: mutable void&?
+    receive: fn(mutable void&?, view[u8], view[i64]) -> void can[Abort.Panic, Memory.Allocate]
+
+# What the caller replied. A refusal has no bytes and no confidence.
+struct RequestReply:
+    answered: bool
+    value: darray[u8]
+    confidence: f64

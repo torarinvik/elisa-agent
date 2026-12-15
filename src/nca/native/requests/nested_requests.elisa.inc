@@ -1,0 +1,143 @@
+include "./foreign_requests.elisa.inc"
+
+"""
+Nested requests between independently loaded experts. The expert that serves a question may
+ask in turn, to any depth. Serving is the recursive function `served`: each expert waiting for
+a reply is one of its frames. Where no registered expert may answer, `served` performs
+`Outside.ask`, which the caller handles at once or suspends, with every expert that waits.
+The exchanges of an inquiry are recorded; they are enough to run any expert in it again
+without the others.
+"""
+
+module NestedRequests:
+    public:
+        # What an expert may be asked, or may ask: the types of its ports and of its answer.
+        struct Signature:
+            inputs: darray[i64]
+            output: i64
+
+        # An expert that may ask: its open library, what it answers, what it asks and its price.
+        struct Asker:
+            library: RequestLibrary
+            answers: Signature
+            asks: darray[Signature]
+            cost: i64
+
+        struct Limits:
+            # The most the invocations may cost together.
+            budget: i64
+            # How often one expert may wait in a chain of requests.
+            occurrences: i64
+
+        # One reply an expert was given: how many experts waited, who asked, what, and the reply.
+        struct Exchange:
+            depth: i64
+            asker: i64
+            request: i64
+            ports: darray[darray[u8]]
+            reply: RequestReply
+
+        # What an inquiry has used and the replies given so far, in order.
+        struct Ledger:
+            spent: mutable i64
+            exchanges: mutable darray[Exchange]
+
+        struct Served:
+            reply: RequestReply
+            ledger: Ledger
+
+        # How an inquiry stands: what it came to, or the question it waits with, which no
+        # registered expert may answer.
+        linear struct Standing:
+            served: Served
+            output: i64
+            ports: darray[darray[u8]]
+            rest: Effects::Resume[RequestReply, Standing]?
+
+        # Suspends an inquiry, with every expert waiting in it, at a question for outside.
+        handler static Awaited() for Outside:
+            def ask(output: i64, ports: darray[darray[u8]], rest: Effects::Resume[RequestReply, Standing]) -> Standing:
+                Standing{served: Served{reply: ForeignRequests::refused(), ledger: unused()}, output: output, ports: ports, rest: move rest}
+
+        # Starts an inquiry that stands still at each question for outside.
+        def inquired(askers: darray[Asker], limits: Limits, signature: Signature, ports: darray[darray[u8]]) -> Standing can[Abort.Panic, Memory.Allocate]:
+            can Outside with Awaited():
+                return concluding(askers, limits, signature, ports)
+
+        def concluding(askers: darray[Asker], limits: Limits, signature: Signature, ports: darray[darray[u8]]) -> Standing can[Outside, Abort.Panic, Memory.Allocate]:
+            outcome: Served = served(askers, limits, signature, ports, [], unused())
+            Standing{served: outcome, output: 0, ports: [], rest: null}
+
+        def unused() -> Ledger:
+            Ledger{spent: 0, exchanges: []}
+
+        struct Replayed:
+            reply: RequestReply
+            # Whether the expert put the recorded questions, in order, and no others.
+            faithful: bool
+
+        # Runs one expert again on PORTS from the replies it was given before: the exchanges of
+        # EXCHANGES at DEPTH, in order. No other expert runs.
+        def replayed(library: RequestLibrary, ports: darray[darray[u8]], exchanges: darray[Exchange]&, depth: i64) -> Replayed can[Abort.Panic, Memory.Allocate]:
+            heard, faithful =
+                for exchange in exchanges |heard: mutable Heard = ForeignRequests::begun(library, ports), faithful: mutable bool = true| -> (heard, faithful):
+                    continue if exchange.depth != depth or not faithful
+                    faithful <- heard.state == TurnState.Asking and heard.turn.request == exchange.request and same_ports(heard.ports, exchange.ports)
+                    heard <- ForeignRequests::resumed(library, heard.turn, exchange.reply) if faithful
+            if heard.state == TurnState.Asking:
+                ForeignRequests::dropped(library, heard.turn)
+                return Replayed{reply: ForeignRequests::refused(), faithful: false}
+            Replayed{reply: ForeignRequests::concluded(heard), faithful: faithful}
+
+        # Answers PORTS with the cheapest expert that gives SIGNATURE, is not already waiting as
+        # often as it may, and can be paid, or else from outside. CHAIN names the waiting experts.
+        def served(askers: darray[Asker]&, limits: Limits, signature: Signature, ports: darray[darray[u8]], chain: darray[i64], ledger: Ledger) -> Served can[Outside, Abort.Panic, Memory.Allocate]:
+            chosen: i64 = eligible(askers, limits, signature, chain, ledger.spent)
+            return Served{reply: Outside.ask(signature.output, ports), ledger: ledger} if chosen < 0
+            conversed(askers, limits, chosen, ports, chain, ledger)
+
+    private:
+        def eligible(askers: darray[Asker]&, limits: Limits, signature: Signature&, chain: darray[i64]&, spent: i64) -> i64 can[Abort.Panic]:
+            for asker in askers |index: mutable i64 = 0, chosen: mutable i64 = -1| -> chosen:
+                chosen <-
+                    fits: bool = same_signature(asker.answers, signature) and waiting(chain, index) < limits.occurrences and asker.cost <= limits.budget - spent
+                    index if fits and (chosen < 0 or asker.cost < askers[chosen].cost) else chosen
+                index += 1
+
+        # How often expert ASKER waits in CHAIN.
+        def waiting(chain: darray[i64]&, asker: i64) -> i64:
+            (count + 1 if link == asker else count for link in chain with count: i64 = 0)
+
+        def same_signature(left: Signature&, right: Signature&) -> bool can[Abort.Panic]:
+            left.output == right.output and left.inputs.count == right.inputs.count and all index in 0..<left.inputs.count where left.inputs[index] == right.inputs[index]
+
+        # Runs expert CHOSEN on PORTS, serving what it asks until it answers.
+        def conversed(askers: darray[Asker]&, limits: Limits, chosen: i64, ports: darray[darray[u8]], chain: darray[i64], ledger: Ledger) -> Served can[Outside, Abort.Panic, Memory.Allocate]:
+            library: RequestLibrary = askers[chosen].library
+            extended: darray[i64] = [(chain[place] if place < chain.count else chosen) for place in 0..<(chain.count + 1)]
+            while heard.state == TurnState.Asking |heard: mutable Heard = ForeignRequests::begun(library, ports), used: mutable Ledger = Ledger{spent: ledger.spent + askers[chosen].cost, exchanges: ledger.exchanges}| -> Served{reply: ForeignRequests::concluded(heard), ledger: used}:
+                answer: Served = replied(askers, limits, chosen, heard, extended, used)
+                used <- recorded(answer.ledger, Exchange{depth: chain.count.i64(), asker: chosen, request: heard.turn.request, ports: heard.ports, reply: answer.reply})
+                heard <- ForeignRequests::resumed(library, heard.turn, answer.reply)
+
+        # Serves the question expert CHOSEN waits with. Where serving it is given up, so is the
+        # expert's invocation.
+        def replied(askers: darray[Asker]&, limits: Limits, chosen: i64, heard: Heard, chain: darray[i64], ledger: Ledger) -> Served can[Outside, Abort.Panic, Memory.Allocate]:
+            return Served{reply: ForeignRequests::refused(), ledger: ledger} if not declared(askers[chosen], heard.turn.request)
+            waits: mutable bool = true
+            defer block:
+                ForeignRequests::dropped(askers[chosen].library, heard.turn) if waits
+            answer: Served = served(askers, limits, askers[chosen].asks[heard.turn.request], heard.ports, chain, ledger)
+            waits <- false
+            answer
+
+        # Whether the expert's contract has the request it put; no other is served.
+        def declared(asker: Asker&, request: i64) -> bool:
+            request >= 0 and request < asker.asks.count.i64()
+
+        def recorded(ledger: Ledger, exchange: Exchange) -> Ledger can[Memory.Allocate]:
+            exchanges: mutable darray[Exchange] = ledger.exchanges
+            Ledger{spent: ledger.spent, exchanges: exchanges.push(exchange)}
+
+        def same_ports(left: darray[darray[u8]]&, right: darray[darray[u8]]&) -> bool can[Abort.Panic]:
+            left.count == right.count and all port in 0..<left.count where left[port].count == right[port].count and (all index in 0..<left[port].count where left[port][index] == right[port][index])

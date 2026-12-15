@@ -1,97 +1,111 @@
+include "../requests/foreign_requests.elisa.inc"
+
 """
-Query witnesses in the witness search (§20, `nca.learning.witness.QuerySession`). An expert with
-one slot may export `nca_query_witness_v1`, a decomposition in two calls: the first names the
-inputs whose answers on the task its slot's examples need, the second makes those examples from
-the answers it is given. Questions are put only about the task's own goal and only when the
-caller gave an oracle, a library exporting
+Query witnesses in the witness search (§20, `nca.learning.witness.QuerySession`). An expert
+with one slot may decompose a goal by asking for the goal's answers on other inputs while it
+works: its library then exports `nca_query_witness_v2`, the beginning of an invocation that
+asks (`abi/expert_requests.elisa`), with the other two entries of such a library. The ports
+are the number of scope inputs, a word; the scope positions of the type of the rule's first
+input, a word each; and each example's answer, scope inputs and hint. Request 0 is the goal's
+answer on the inputs its ports give. The answer is a sequence of slot examples.
+
+Questions are put only about the task's own goal and only when the caller gave an oracle, a
+library exporting
 
     export fn nca_oracle_v1(storage: view[u8], starts: view[i64], stops: view[i64], output: mutable view[u8]) -> i64
 
 which answers one input, its scope values as ports, with the length of the answer at the start
 of `output`, -1 to refuse, or -2 minus the bytes it needs. Each new answer costs one label and
 no more are asked for once `query_limit` are spent or the oracle refuses; answers are
-remembered for the rest of the task's search and asked again for nothing. Elsewhere the
-witness works from the goal's own examples alone.
+remembered for the rest of the task's search and asked again for nothing. Elsewhere every
+question is refused, and the witness works from the goal's own examples alone.
 """
+
 extend Native:
+    # One answer the oracle gave, and the scope values it answers.
+    struct Answered:
+        inputs: darray[darray[u8]]
+        answer: darray[u8]
+
+    # What a search has asked: the task goals questions may be put about, the labels spent and
+    # the answers given.
+    struct Questions:
+        tasks: darray[Goal]
+        labels: mutable i64
+        answered: mutable darray[Answered]
+
+    def labelled(oracle: Loaded, limit: i64, questions: mutable Questions&, closed: mutable bool&, inputs: darray[darray[u8]]) -> RequestReply can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+        for known in questions.answered:
+            return told(known.answer) if same_parts(known.inputs, inputs)
+        return ForeignRequests::refused() if closed or questions.labels >= limit
+        answer: darray[u8]? = oracle_answer(oracle, inputs)
+        if answer is label:
+            questions.labels <- questions.labels + 1
+            questions.answered.push(Answered{inputs: inputs, answer: label})
+            return told(label)
+        closed <- true
+        ForeignRequests::refused()
+
     private:
-        # One answer the oracle gave: the input it answers, its scope values as a packed
-        # sequence, and the answer.
-        struct Answered:
-            inputs: darray[u8]
-            answer: darray[u8]
+        # Refuses every question.
+        handler static Unanswered() for Outside:
+            def ask(output: i64, ports: darray[darray[u8]]) -> RequestReply:
+                ForeignRequests::refused()
 
-        # What a search has asked: the task goals questions may be put about, the labels spent
-        # and the answers given.
-        struct Questions:
-            tasks: darray[Goal]
-            labels: mutable i64
-            answered: mutable darray[Answered]
+        # Answers from what ORACLE said before, or asks it while no more than LIMIT labels are spent.
+        # CLOSED is set where it refuses, and it is then asked no more.
+        handler static Labelled(oracle: Loaded, limit: i64, questions: mutable Questions&, closed: mutable bool&) for Outside:
+            def ask(output: i64, ports: darray[darray[u8]]) -> RequestReply:
+                labelled(oracle, limit, questions, closed, ports)
 
-        const QueryNeeds: i64 = 0
-        const QuerySteps: i64 = 1
+        def told(answer: darray[u8]) -> RequestReply:
+            RequestReply{answered: true, value: answer, confidence: 1.0}
+
+        def same_parts(left: darray[darray[u8]]&, right: darray[darray[u8]]&) -> bool can[Abort.Panic]:
+            left.count == right.count and all part in 0..<left.count where same_bytes(left[part], right[part])
 
         # The slot examples a query witness gives for the goal and hint, each `width` parts,
-        # asking the oracle what it needs where the goal is a task's; the state then holds the
-        # answers given.
-        def queried_examples(context: SearchContext&, entering: Solved, witness: Loaded, rule: SearchRule&, goal: Goal&, hint: darray[darray[darray[u8]]]&, width: usize) -> (solved: Solved, examples: darray[darray[darray[u8]]]?) can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-            if context.oracle == null or not (any task in entering.state.shared.questions.tasks where same_goal(task, goal)):
-                return (entering, query_steps(witness, query_ports(goal, hint), [], goal.scope.count.i64(), tree_positions(goal, rule), width))
-            solved: Solved = asked(context, entering, witness, query_ports(goal, hint), goal.scope.count.i64(), tree_positions(goal, rule))
-            (solved, query_steps(witness, query_ports(goal, hint), solved.state.shared.questions.answered, goal.scope.count.i64(), tree_positions(goal, rule), width))
+        # where it gives a decomposition of that shape. The state then holds the answers given.
+        def queried_examples(context: SearchContext&, entering: Solved, witness: RequestLibrary, rule: SearchRule&, goal: Goal&, hint: darray[darray[darray[u8]]]&, width: usize) -> (solved: Solved, examples: darray[darray[darray[u8]]]?) can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            ports: darray[darray[u8]] = query_ports(goal, hint, rule)
+            asks: bool = any task in entering.state.shared.questions.tasks where same_goal(task, goal)
+            return (entering, step_examples(unlabelled_reply(witness, ports), width)) if context.oracle == null or not asks
+            oracle: Loaded = get context.oracle else return (entering, null)
+            solved: mutable Solved = entering
+            reply: RequestReply = labelled_reply(witness, ports, oracle, context.query_limit, &solved.state.shared.questions)
+            (solved, step_examples(reply, width))
 
-        # Each example's answer, scope inputs and hint, as the witness reads them.
-        def query_ports(goal: Goal&, hint: darray[darray[darray[u8]]]&) -> darray[darray[u8]] can[Memory.Allocate, Abort.Panic]:
-            for example in 0..<goal.answers.count |ports: mutable darray[darray[u8]] = []| -> ports:
+        def unlabelled_reply(witness: RequestLibrary, ports: darray[darray[u8]]) -> RequestReply can[Memory.Allocate, Abort.Panic]:
+            can Outside with Unanswered():
+                return ForeignRequests::conversed(witness, ports)
+
+        def labelled_reply(witness: RequestLibrary, ports: darray[darray[u8]], oracle: Loaded, limit: i64, questions: mutable Questions&) -> RequestReply can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            closed: mutable bool = false
+            can Outside with Labelled(oracle, limit, questions, &closed):
+                return ForeignRequests::conversed(witness, ports)
+
+        # The scope's size, the scope positions of the type of the rule's first input, then each
+        # example's answer, scope inputs and hint, as the witness reads them.
+        def query_ports(goal: Goal&, hint: darray[darray[darray[u8]]]&, rule: SearchRule&) -> darray[darray[u8]] can[Memory.Allocate, Abort.Panic]:
+            head: darray[darray[u8]] =
+                scope_size: darray[i64] = [goal.scope.count.i64()]
+                positions: darray[i64] = [position.i64() for position in 0..<goal.scope.count if goal.scope[position] == rule.inputs[0]]
+                [word_bytes(scope_size), word_bytes(positions)]
+            for example in 0..<goal.answers.count |ports: mutable darray[darray[u8]] = head| -> ports:
                 ports.push(goal.answers[example])
                 ports.extend(goal.inputs[example])
                 ports.extend(hint[example])
 
-        # The scope positions of the type of the rule's first input.
-        def tree_positions(goal: Goal&, rule: SearchRule&) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
-            [position.i64() for position in 0..<goal.scope.count if goal.scope[position] == rule.inputs[0]]
+        def word_bytes(words: darray[i64]&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            [((words[place / 8] >> (8 * (place % 8).i64())) & 255).u8() for place in 0..<(8 * words.count)]
 
-        # The step examples the witness makes from the answers, each `width` parts; none where
-        # it gives no decomposition or writes another shape.
-        def query_steps(witness: Loaded, ports: darray[darray[u8]], answered: darray[Answered]&, scope: i64, positions: darray[i64], width: usize) -> darray[darray[darray[u8]]]? can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-            written: (count: i64, goals: darray[u8], ends: darray[i64]) = query_call(witness, with_answers(ports, answered), scope, positions, answered.count.i64(), QuerySteps)
-            return null if written.count < 0
-            for example in 0..<written.count.usize() |found: mutable darray[darray[darray[u8]]] = []| -> found:
-                parts: darray[darray[u8]] = sequence_parts(written.goals, (written.ends[example - 1] if example > 0 else 0), written.ends[example])
-                return null if parts.count != width
-                found.push(parts)
-
-        # Asks the oracle, in order, for the inputs the witness needs that are not yet answered,
-        # until the labels run out or it refuses.
-        def asked(context: SearchContext&, entering: Solved, witness: Loaded, ports: darray[darray[u8]], scope: i64, positions: darray[i64]) -> Solved can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-            oracle: Loaded = get context.oracle else return entering
-            needs: (count: i64, goals: darray[u8], ends: darray[i64]) = query_call(witness, with_answers(ports, entering.state.shared.questions.answered), scope, positions, entering.state.shared.questions.answered.count.i64(), QueryNeeds)
-            for need in 0..<(needs.count if needs.count > 0 else 0).usize() |solved: mutable Solved = entering| -> solved:
-                break if solved.state.shared.questions.labels >= context.query_limit
-                inputs: darray[u8] = [byte for byte in needs.goals[(needs.ends[need - 1] if need > 0 else 0).usize()..<needs.ends[need].usize()]]
-                answer: darray[u8]? = oracle_answer(oracle, sequence_parts(inputs, 0, inputs.count.i64()))
-                break if answer == null
-                solved.state.shared.questions.labels <- solved.state.shared.questions.labels + 1
-                solved.state.shared.questions.answered.push(Answered{inputs: inputs, answer: get answer else []})
-
-        # The ports followed by each answer's inputs and answer.
-        def with_answers(ports: darray[darray[u8]]&, answered: darray[Answered]&) -> darray[darray[u8]] can[Memory.Allocate, Abort.Panic]:
-            for known in answered |extended: mutable darray[darray[u8]] = [[byte for byte in port] for port in ports]| -> extended:
-                extended.push(known.inputs)
-                extended.push(known.answer)
-
-        # The witness's items in `mode`, each a packed sequence, retried with room it asks for.
-        def query_call(witness: Loaded, ports: darray[darray[u8]]&, scope: i64, positions: darray[i64]&, answered: i64, mode: i64) -> (count: i64, goals: darray[u8], ends: darray[i64]) can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-            storage: darray[u8] = joined(ports)
-            starts: darray[i64] = bounds(ports, true)
-            stops: darray[i64] = bounds(ports, false)
-            spots: darray[i64] = [position for position in positions] if positions.count > 0 else [0]
-            while true |room: mutable i64 = 2 * storage.count.i64() + 64, goals: mutable darray[u8] = [], ends: mutable darray[i64] = [], status: mutable i64 = -1| -> (status, goals, ends):
-                goals <- [0.u8() for _ in 0..<room]
-                ends <- [0 for _ in 0..<(room / 8 + 1)]
-                status <- witness.step.call_as[fn(u8&, usize, i64&, usize, i64&, usize, i64, i64&, usize, i64, i64, mutable u8&, usize, mutable i64&, usize) -> i64](&storage[0], storage.count, &starts[0], ports.count, &stops[0], ports.count, scope, &spots[0], positions.count, answered, mode, &goals[0], room.usize(), &ends[0], ends.count) can[Unsafe.PointerCast, Unsafe.PointerArithmetic]
-                break if status >= -1
-                room <- (-2 - status if -2 - status > room else 2 * room)
+        # The slot examples of a witness's answer; none where it gave none or wrote another shape.
+        def step_examples(reply: RequestReply, width: usize) -> darray[darray[darray[u8]]]? can[Memory.Allocate, Abort.Panic]:
+            return null if not reply.answered
+            items: darray[darray[u8]] = sequence_parts(reply.value, 0, reply.value.count.i64())
+            examples: darray[darray[darray[u8]]] = [sequence_parts(item, 0, item.count.i64()) for item in items]
+            return null if examples.count == 0 or any example in examples where example.count != width
+            examples
 
         # The oracle's answer on one input given as its scope values, or none where it refuses.
         def oracle_answer(oracle: Loaded, values: darray[darray[u8]]&) -> darray[u8]? can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:

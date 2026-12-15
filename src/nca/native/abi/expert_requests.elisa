@@ -1,0 +1,110 @@
+"""
+What an expert that asks others while it works shares with the core runtime, for experts to
+include as `include "expert_requests.elisa"`.
+
+The expert's algorithm performs `Requests.ask` wherever it needs an answer it cannot compute
+itself, and goes on with the reply. Who answers, and when, is the caller's choice. Across
+the library boundary the algorithm is suspended at each question: the library keeps the rest
+of it, returns to the caller, and goes on when the caller brings the reply. Nothing is ever
+suspended through the caller's frames.
+
+An expert of this kind exports three entries:
+
+    export fn nca_request_begin_v1(storage: view[u8], starts: view[i64], stops: view[i64], turn: mutable RequestTurn&, receiver: TurnReceiver&) -> i64
+    export fn nca_request_resume_v1(cell: u64, generation: u64, reply: view[u8], outcome: i64, confidence: f64, turn: mutable RequestTurn&, receiver: TurnReceiver&) -> i64
+    export fn nca_request_cancel_v1(cell: u64, generation: u64) -> i64
+
+`begin` starts an invocation on its ports, the spans [starts[i], stops[i]) of `storage`, and
+`resume` brings the reply to the question a ticket names. Each returns how the invocation
+stands (`TurnState`), fills `turn` and gives its ports, those of a question or the one port
+of an answer, to `receiver` once before it returns: the bytes of all of them and where each
+ends. A ticket is spent by the call that resumes or cancels it. Every question must be
+resumed or cancelled, or its library keeps the suspended computation.
+
+`Requested` implements the last two, which an expert exports as
+
+    export fn nca_request_resume_v1(...) -> i64 = Requested::resumed
+    export fn nca_request_cancel_v1(...) -> i64 = Requested::cancelled
+
+A library that serves another role with questions, such as a witness, exports a `begin` under
+that role's name with the same parameters, and shares the other two entries.
+"""
+
+include "std:parking.elisa"
+include "./request_turns.elisa"
+
+effect Requests:
+    # Asks for REQUEST of the expert's contract on PORTS and goes on with the reply.
+    def ask(request: i64, ports: darray[darray[u8]]) -> RequestReply
+
+module Requested:
+    public:
+        # An invocation's answer, or the question it is suspended at.
+        linear struct Progress:
+            private:
+                state: i64
+                request: i64
+                ports: darray[darray[u8]]
+                confidence: f64
+                rest: Effects::Resume[RequestReply, Progress]?
+
+        # Suspends the computation at each question.
+        handler static Suspended() for Requests:
+            def ask(request: i64, ports: darray[darray[u8]], rest: Effects::Resume[RequestReply, Progress]) -> Progress:
+                Progress{state: TurnState.Asking, request: request, ports: ports, confidence: 0.0, rest: move rest}
+
+        def answered(value: darray[u8], confidence: f64) -> Progress:
+            Progress{state: TurnState.Answered, request: 0, ports: [value], confidence: confidence, rest: null}
+
+        def abstained() -> Progress:
+            Progress{state: TurnState.Abstained, request: 0, ports: [], confidence: 0.0, rest: null}
+
+        def failed() -> Progress:
+            Progress{state: TurnState.Failed, request: 0, ports: [], confidence: 0.0, rest: null}
+
+        # Hands PROGRESS to the caller and returns how it stands: its ports to RECEIVER, the
+        # rest of the computation to a ticket in TURN.
+        def given(progress: Progress, turn: mutable RequestTurn&, receiver: TurnReceiver&) -> i64 can[Abort.Panic, Memory.Allocate]:
+            turn <- RequestTurn{request: progress.request, confidence: progress.confidence, cell: 0, generation: 0}
+            delivered(receiver, progress.ports)
+            state: i64 = progress.state
+            kept: bool = parked(move progress.rest, turn) can Global{Read,Write}
+            state if kept else TurnState.Failed
+
+        # Goes on with the computation a ticket names.
+        def resumed(cell: u64, generation: u64, reply: view[u8], outcome: i64, confidence: f64, turn: mutable RequestTurn&, receiver: TurnReceiver&) -> i64 can[Abort.Panic, Memory.Allocate]:
+            progress: Progress =
+                rest: Effects::Resume[RequestReply, Progress]? = Parking::claim[RequestReply, Progress](Parking::Ticket{cell: cell, generation: generation}) can Global{Read,Write}
+                if move rest is suspended:
+                    Effects::resume(move suspended, RequestReply{answered: outcome == TurnState.Answered, value: [byte for byte in reply], confidence: confidence})
+                else:
+                    failed()
+            given(move progress, turn, receiver) can Global{Read,Write}
+
+        # Discards the computation a ticket names, running its cleanups; nought where the ticket
+        # names none.
+        def cancelled(cell: u64, generation: u64) -> i64 can[Abort.Panic, Memory.Allocate]:
+            rest: Effects::Resume[RequestReply, Progress]? = Parking::claim[RequestReply, Progress](Parking::Ticket{cell: cell, generation: generation}) can Global{Read,Write}
+            if move rest is suspended:
+                Effects::cancel(move suspended)
+                1
+            else:
+                0
+
+    private:
+        # Keeps the rest of an invocation, if it has one, under a ticket written to TURN; false
+        # where there is no room to keep it.
+        def parked(rest: Effects::Resume[RequestReply, Progress]?, turn: mutable RequestTurn&) -> bool can[Abort.Panic, Memory.Allocate]:
+            if move rest is suspended:
+                ticket: Parking::Ticket = get Parking::park(move suspended) can Global{Read,Write} else return false
+                turn.cell <- ticket.cell
+                turn.generation <- ticket.generation
+            true
+
+        # The ports' bytes, laid end to end, and where each ends.
+        def delivered(receiver: TurnReceiver&, ports: darray[darray[u8]]&) -> void can[Abort.Panic, Memory.Allocate]:
+            bytes, ends =
+                for port in ports |bytes: mutable darray[u8] = [], ends: mutable darray[i64] = []| -> (bytes, ends):
+                    bytes.extend(port)
+                    ends.push(bytes.count.i64())
+            receiver.receive(receiver.context, bytes[0:bytes.count], ends[0:ends.count])

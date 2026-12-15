@@ -1,0 +1,116 @@
+"""
+Serves two independently loaded experts that ask each other, in one process without CPython:
+questions answered at once, an inquiry that waits for its caller and goes on later, one that is
+given up, replay from the record, and the limits on nesting and spending. Exits nought, or with
+the number of the check that failed.
+"""
+
+@link_name("dlopen")
+extern open_library(path: cstr, mode: i32) -> void&?
+@link_name("dlsym")
+extern lookup_symbol(library: void&, name: cstr) -> void&?
+@link_name("dlclose")
+extern close_library(library: void&) -> i32
+include "../../../src/nca/native/requests/nested_requests.elisa.inc"
+
+handler static Nobody() for Outside:
+    def ask(output: i64, ports: darray[darray[u8]]) -> RequestReply:
+        RequestReply{answered: false, value: [], confidence: 0.0}
+
+# Type 1 is a number, 2 its count, 3 its sum; type 4 only the caller answers.
+def experts(counter: RequestLibrary, pair: RequestLibrary) -> darray[NestedRequests::Asker] can[Memory.Allocate]:
+    number: NestedRequests::Signature = NestedRequests::Signature{inputs: [1], output: 2}
+    sum: NestedRequests::Signature = NestedRequests::Signature{inputs: [1], output: 3}
+    outside: NestedRequests::Signature = NestedRequests::Signature{inputs: [1, 2], output: 4}
+    [NestedRequests::Asker{library: counter, answers: number, asks: [number], cost: 1}, NestedRequests::Asker{library: pair, answers: sum, asks: [number, outside], cost: 2}]
+
+def limits(budget: i64, occurrences: i64) -> NestedRequests::Limits:
+    NestedRequests::Limits{budget: budget, occurrences: occurrences}
+
+def ports(number: u8) -> darray[darray[u8]] can[Memory.Allocate]:
+    port: darray[u8] = [number]
+    [port]
+
+def signature(output: i64) -> NestedRequests::Signature can[Memory.Allocate]:
+    NestedRequests::Signature{inputs: [1], output: output}
+
+def told(answered: bool, value: u8) -> RequestReply can[Memory.Allocate]:
+    RequestReply{answered: answered, value: [value], confidence: 1.0}
+
+def immediate(askers: darray[NestedRequests::Asker], bounds: NestedRequests::Limits, number: u8) -> i64 can[Abort.Panic, Memory.Allocate]:
+    can Outside with Nobody():
+        outcome: NestedRequests::Served = NestedRequests::served(askers, bounds, signature(2), ports(number), [], NestedRequests::unused())
+        return 1000 * outcome.ledger.spent + outcome.ledger.exchanges.count.i64() * 10000000 + (outcome.reply.value[0].i64() if outcome.reply.answered else 999)
+
+# The sum for NUMBER, where the caller answers VALUE only after everything has returned to it.
+def delayed(askers: darray[NestedRequests::Asker], pair: RequestLibrary, number: u8, value: u8) -> i64 can[Abort.Panic, Memory.Allocate]:
+    asked, rest =
+        standing: NestedRequests::Standing = NestedRequests::inquired(askers, limits(100, 100), signature(3), ports(number))
+        (standing.output == 4 and standing.ports.count == 2 and standing.ports[0][0] == number and standing.ports[1][0] == number, move standing.rest)
+    if move rest is waiting:
+        final: NestedRequests::Standing = Effects::resume(move waiting, told(true, value))
+        outcome: NestedRequests::Served = final.served
+        return concluded(pair, number, outcome) if ended(move final.rest) and asked
+    -1
+
+def ended(rest: Effects::Resume[RequestReply, NestedRequests::Standing]?) -> bool:
+    if move rest is unexpected:
+        Effects::cancel(move unexpected)
+        return false
+    true
+
+# What OUTCOME answered. Played back from its record, the expert answers the same without any
+# other, and on other ports it is seen to diverge.
+def concluded(pair: RequestLibrary, number: u8, outcome: NestedRequests::Served) -> i64 can[Abort.Panic, Memory.Allocate]:
+    return -2 if not outcome.reply.answered
+    return -3 if not repeats(NestedRequests::replayed(pair, ports(number), outcome.ledger.exchanges, 0), outcome.reply)
+    return -4 if NestedRequests::replayed(pair, ports(number + 1), outcome.ledger.exchanges, 0).faithful
+    outcome.reply.value[0].i64()
+
+def repeats(again: NestedRequests::Replayed, reply: RequestReply) -> bool:
+    again.faithful and again.reply.answered and again.reply.value[0] == reply.value[0]
+
+# Gives up an inquiry that waits for the caller.
+def given_up(askers: darray[NestedRequests::Asker]) -> void can[Abort.Panic, Memory.Allocate]:
+    standing: NestedRequests::Standing = NestedRequests::inquired(askers, limits(100, 100), signature(3), ports(3))
+    rest: Effects::Resume[RequestReply, NestedRequests::Standing]? = move standing.rest
+    if move rest is waiting:
+        Effects::cancel(move waiting)
+
+def endings(handle: void&) -> i64:
+    trusted Unsafe.RawExtern, Unsafe.PointerCast, Unsafe.PointerArithmetic:
+        entry: void& = get lookup_symbol(handle, "ended_invocations") else return -1
+        nothing: i64 = 0
+        return entry.call_as[fn(i64) -> i64](nothing)
+
+def checked(first: void&, second: void&) -> i64 can[Abort.Panic, Memory.Allocate]:
+    counter: RequestLibrary = get ForeignRequests::entries(first) else return 2
+    pair: RequestLibrary = get ForeignRequests::entries(second) else return 3
+    served_rightly(experts(counter, pair), pair, second)
+
+def served_rightly(askers: darray[NestedRequests::Asker], pair: RequestLibrary, pair_handle: void&) -> i64 can[Abort.Panic, Memory.Allocate]:
+    return 4 if immediate(askers, limits(100, 100), 0) != 1000
+    # Six invocations, five exchanges, the answer five.
+    return 5 if immediate(askers, limits(100, 100), 5) != 50006005
+    # The budget pays for three; the third question goes outside, is refused, and all abstain.
+    return 6 if immediate(askers, limits(3, 100), 5) != 30003999
+    # An expert may wait twice, so the third invocation of it is not allowed.
+    return 7 if immediate(askers, limits(100, 2), 5) != 20002999
+    return 8 if delayed(askers, pair, 4, 20) != 24
+    # Its invocation, the faithful replay and the one dropped where it diverged.
+    return 9 if endings(pair_handle) != 3
+    given_up(askers)
+    return 10 if endings(pair_handle) != 4
+    for _ in 0..<1000:
+        return 11 if immediate(askers, limits(100, 100), 5) != 50006005
+        given_up(askers)
+    0
+
+def main() -> i64:
+    trusted Unsafe.RawExtern:
+        first: void& = get open_library("./counter.so", 2) else return 1
+        second: void& = get open_library("./pair.so", 2) else return 1
+        result: i64 = checked(first, second)
+        _ = close_library(second)
+        _ = close_library(first)
+        return result

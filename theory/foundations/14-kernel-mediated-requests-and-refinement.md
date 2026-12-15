@@ -103,4 +103,21 @@ Continuations are needed when the sub-result has a different type from the
 output, which delegation cannot express (for example, splitting a value and
 requesting each part).
 
+**Recorded exchanges.** A host that serves a program's questions can record
+each exchange, a question with its answer. `feed es p` takes `p` through the
+exchanges `es` and gives what remains of it, or nothing where `p` does not put
+the recorded questions in their order. An inquiry that stands still at a
+question is what remains after the exchanges so far.
+
+| Theorem | Statement |
+|---|---|
+| 14.19 | fed the exchanges of a run, a program puts the same questions and ends with the same result, with no handler |
+| 14.20 | a program that stands still after exchanges its handler would have made, and continues under that handler later, gives the result of one uninterrupted run |
+| 14.21 | if every waiting expert is one of `n` installed and none waits more than `k` times, a chain of requests is at most `k · n` long |
+
+Replay needs the program to be a function of its inputs and answers; an
+expert that consults anything else is not such a program. Theorem 14.21 with
+`k = 1` is the exclusion of the request chain (14.3). A recursive expert needs
+`k > 1`, and the budget then bounds the work.
+
 [Theory index](../THEORY.md)

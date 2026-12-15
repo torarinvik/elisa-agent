@@ -20,6 +20,7 @@ import NCA.Reliability.Shift
 import NCA.Planning.Substitution
 import NCA.Planning.Upgrade
 import NCA.Execution.Continuation
+import NCA.Execution.Exchange
 import NCA.Reliability.Normalize
 import NCA.Planning.Eviction
 import NCA.Planning.Pareto

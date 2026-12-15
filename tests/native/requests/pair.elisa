@@ -1,0 +1,36 @@
+include "expert_requests.elisa"
+
+# A hypothetical expert that adds what it is told for a number by another expert (request 0) and
+# by whoever started the inquiry (request 1). It counts the invocations that ended, however
+# they ended.
+global mutable ended: i64 = 0
+
+def note_end() -> void:
+    can Global{Read,Write}:
+        ended <- ended + 1
+
+def added(number: u8) -> Requested::Progress can[Requests, Abort.Panic, Memory.Allocate]:
+    defer block:
+        note_end() can Global{Read,Write}
+    inner: RequestReply = Requests.ask(0, [[number]])
+    return Requested::abstained() if not inner.answered
+    outer: RequestReply = Requests.ask(1, [[number], inner.value])
+    return Requested::abstained() if not outer.answered or outer.value.count != 1
+    Requested::answered([inner.value[0] + outer.value[0]], inner.confidence * outer.confidence)
+
+def started(number: u8) -> Requested::Progress can[Abort.Panic, Memory.Allocate]:
+    can Requests with Requested::Suspended():
+        return added(number) can Global{Read,Write}
+
+def begin(storage: view[u8], starts: view[i64], stops: view[i64], turn: mutable RequestTurn&, receiver: TurnReceiver&) -> i64 can[Abort.Panic, Memory.Allocate]:
+    can Global{Read,Write}:
+        progress: Requested::Progress = started(storage[starts[0].usize()]) if starts.len == 1 and stops[0] == starts[0] + 1 else Requested::failed()
+        return Requested::given(move progress, turn, receiver)
+
+def endings() -> i64:
+    ended can Global.Read
+
+export fn nca_request_begin_v1(storage: view[u8], starts: view[i64], stops: view[i64], turn: mutable RequestTurn&, receiver: TurnReceiver&) -> i64 = begin
+export fn ended_invocations() -> i64 = endings
+export fn nca_request_resume_v1(cell: u64, generation: u64, reply: view[u8], outcome: i64, confidence: f64, turn: mutable RequestTurn&, receiver: TurnReceiver&) -> i64 = Requested::resumed
+export fn nca_request_cancel_v1(cell: u64, generation: u64) -> i64 = Requested::cancelled
