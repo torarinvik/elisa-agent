@@ -94,8 +94,16 @@ class GroundPlanner:
                  specialization_fuel: int | None = None,
                  max_specialization_bytes: int = DEFAULT_SPECIALIZATION_BYTES,
                  _probe: bool = False,
-                 _prepared: list[Instance] | JoinedGraph | FirstMap | None = None) -> None:
+                 _prepared: list[Instance] | JoinedGraph | FirstMap | ScopedGrounding | None = None) -> None:
         if not grounded(modules, available, goals):
+            for module in modules:
+                contract = module.manifest.contract
+                missing = contract.variables.difference(*(variables_of(t) for t in contract.inputs))
+                if missing:
+                    names = ", ".join(f"?{name}" for name in sorted(missing))
+                    raise UnsupportedContract(
+                        f"forward grounding cannot determine {names} from the inputs of "
+                        f"{module.manifest.module_id}")
             raise UnsupportedContract(
                 "expected ground, output-determined or finite single-scope contracts")
         # Without complete prices the graph still answers depth and prefix queries.

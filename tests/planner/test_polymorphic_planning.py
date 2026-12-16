@@ -123,6 +123,16 @@ def test_polymorphic_planning_equals_planning_with_instances() -> None:
                 assert infer(modules, available, found) == goal
 
 
+def test_mixed_contract_fallback_explains_both_native_searches() -> None:
+    if native.load("planning") is None:
+        pytest.skip("requires native planning")
+    consume = fn("consume", ["box[?a]"], INT, len)
+    empty = fn("empty", [], "box[?b]", list)
+    reason = r"forward grounding cannot determine \?b from the inputs of empty.*map batches require"
+    with pytest.warns(RuntimeWarning, match=reason):
+        assert plan([consume, empty], (TEXT,), INT) is None
+
+
 def test_free_variables_are_determined_by_the_inputs() -> None:
     """A contract whose input variables the goal leaves open is planned through
     pattern goals: its inputs' plans determine them (THEORY §2.2)."""

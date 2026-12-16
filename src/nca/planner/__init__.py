@@ -521,15 +521,18 @@ def _native_shallow(modules: Sequence[Module], available: Sequence[TypeId], goal
         if route is None and complete < fuel:
             raise UnsupportedContract(f"map source needs additional scopes beyond depth {complete}")
         return route
-    except UnsupportedContract:
+    except UnsupportedContract as grounding_error:
         if required:
             raise
-    try:
-        batch = MapBatch(modules, [(available, goal, fuel)])
-    except ValueError as error:
-        raise UnsupportedContract(str(error)) from error
-    batch.run()
-    return batch.result(0)
+        try:
+            batch = MapBatch(modules, [(available, goal, fuel)])
+        except ValueError as error:
+            raise UnsupportedContract(f"{grounding_error}. Map search unavailable ({error})") from error
+        try:
+            batch.run()
+            return batch.result(0)
+        except UnsupportedContract as error:
+            raise UnsupportedContract(f"{grounding_error}. Map search failed ({error})") from error
 
 
 def plan(
