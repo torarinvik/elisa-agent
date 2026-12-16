@@ -172,6 +172,23 @@ extend IndexedPages:
         def read_records(path: cstr, query: RecordQuery, budget: usize, payload_bytes: usize) -> RecordResult error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             try read_record_page(path, query, budget, payload_bytes, false)
 
+        def replay_records_into(path: cstr, query: RecordQuery, rows: mutable view[u64], references: mutable view[u8], payload: mutable view[u8], budget: usize, payload_bytes: usize) -> usize error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+            raise RootError.Conflict if query.reference.len != 0
+            raise RootError.Exhausted if query.limit > rows.len / 2 or query.limit > references.len / 71
+            page: RecordResult =
+                capacity: usize = payload.len if payload.len < payload_bytes else payload_bytes
+                try read_record_page(path, query, budget, capacity, true)
+            # Match object replay validation before touching any caller storage.
+            for row in page.rows:
+                _ = try RecordCodec::decode(row.encoded[:])
+            for index, row in page.rows[:].enumerate() |rows, references, payload, end: mutable usize = 0|:
+                _ = memcpy((&references[index * 71]).cast[mutable void&], (&row.reference[0]).cast[void&], 71)
+                _ = memcpy((&payload[end]).cast[mutable void&], (&row.encoded[0]).cast[void&], row.encoded.count)
+                end += row.encoded.count
+                rows[index * 2] <- row.position
+                rows[index * 2 + 1] <- end.u64()
+            page.rows.count
+
         def replay_records(path: cstr, query: RecordQuery, budget: usize, payload_bytes: usize) -> darray[ReplayRecord] error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             raise RootError.Conflict if query.reference.len != 0
             page: RecordResult = try read_record_page(path, query, budget, payload_bytes, true)

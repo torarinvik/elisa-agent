@@ -97,6 +97,10 @@ def decode_record(body: view[u8]) -> RecordValue error[RootError] can[Abort.Pani
     try RecordCodec::decode(body)
 
 @python_release_gil
+def replay_records_into(path: cstr, query: RecordQuery, rows: mutable view[u64], references: mutable view[u8], payload: mutable view[u8], budget: usize, payload_bytes: usize) -> usize error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+    try IndexedPages::replay_records_into(path, query, rows, references, payload, budget, payload_bytes)
+
+@python_release_gil
 def replay_records(path: cstr, query: RecordQuery, budget: usize, payload_bytes: usize) -> darray[ReplayRecord] error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
     try IndexedPages::replay_records(path, query, budget, payload_bytes)
 
@@ -112,6 +116,7 @@ export pymodule indexed_pages:
     fn append_record
     fn lookup_records
     fn replay_records
+    fn replay_records_into
     fn decode_record
     fn encode_record
     fn record_reference
