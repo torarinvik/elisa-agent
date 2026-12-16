@@ -132,11 +132,10 @@ extend Native:
             0.0 <= proposal.gap and proposal.gap <= grown(explorer, exploration, proposal.exploring)
 
         # Grow the allowance once and pay the gap, when the proposal's expert is asked.
-        def commit(explorer: mutable Explorer, exploration: Exploration, proposal: Proposal) -> Explorer can[Abort.Panic]:
+        def commit(explorer: lmut Explorer, exploration: Exploration, proposal: Proposal) -> void can[Abort.Panic]:
             requires covers(explorer, exploration, proposal)
             explorer.allowances[proposal.exploring] <- grown(explorer, exploration, proposal.exploring) - proposal.gap
             explorer.given_up[proposal.exploring] <- explorer.given_up[proposal.exploring] + proposal.gap
-            explorer
 
         # Whether the expert asked out of turn at `place` is on the way the credit runs.
         def credited(credits: darray[Credit]&, credit: i64, place: i64) -> bool can[Abort.Panic]:

@@ -99,13 +99,12 @@ extend Native:
                     place <- parent
 
         # Remove the first entry of a queue, keeping the rest in queue order.
-        def remove_first(queue: mutable darray[Urgent]) -> darray[Urgent] can[Abort.Panic, Memory.Allocate]:
+        def remove_first(queue: lmut darray[Urgent]) -> void can[Abort.Panic, Memory.Allocate]:
             requires queue.count > 0
             queue[0] <- queue[queue.count - 1]
-            queue.resize(queue.count - 1)
+            queue <- queue.resize(queue.count - 1)
             if queue.count > 0:
                 sift(queue[0:queue.count], 0, queue.count)
-            queue
 
         def heapify(queue: mutable view[Urgent], size: usize) -> void can[Abort.Panic]:
             requires size <= queue.len
@@ -217,20 +216,19 @@ extend Native:
             Progress{cost: 0, calls: 0, choice: -1, length: 0, credit: -1, failure: Failure.None}
 
         # Let a branch wait for its next offer at its own chance times the offer's, for the offer's cost.
-        def enqueue(search: mutable Search, experts: darray[RoutedExpert]&, branch: i64) -> Search can[Memory.Allocate, Abort.Panic]:
+        def enqueue(search: lmut Search, experts: darray[RoutedExpert]&, branch: i64) -> void can[Memory.Allocate, Abort.Panic]:
             _ = |search|
                 entry: Urgent =
                     head: Branch = search.branches[branch]
                     Urgent{urgency: head.chance * search.chances[head.next] / experts[search.offers[head.next]].cost.f64(), index: search.turns.count.i64()}
-                search.queue.push(entry)
-            search.turns.push(branch)
+                search.queue <- search.queue.push(entry)
+            search.turns <- search.turns.push(branch)
             rise(search.queue[0:search.queue.count], search.queue.count - 1)
-            search
 
         # Describe a situation, rank the experts of the branch's group that fit it, likeliest for their
         # cost first, let an exploring group put one of them first, and let the first `offered` of them
         # wait as a new branch.
-        def lead(search: mutable Search, experts: darray[RoutedExpert]&, describer: Loaded, keyring: Keyring, routing: Routing, exploration: Exploration, situation: view[u8], branch: Branch) -> Search can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+        def lead(search: lmut Search, experts: darray[RoutedExpert]&, describer: Loaded, keyring: Keyring, routing: Routing, exploration: Exploration, situation: view[u8], branch: Branch) -> void can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             requires situation.len > 0
             # A description must fill its width with finite numbers.
             described: bool =
@@ -244,16 +242,13 @@ extend Native:
                 proposals: i64 = search.promotions.proposals.count.i64()
                 search <- rank(search, experts, routing, exploration, branch)
                 for index in search.order |search|:
-                    search.offers.push(index)
-                    search.chances.push(search.weights[index])
+                    search.offers <- search.offers.push(index)
+                    search.chances <- search.chances.push(search.weights[index])
                 if search.order.count > 0:
-                    search.branches.push(Branch{chance: branch.chance, situation_type: branch.situation_type, start: branch.start, length: branch.length, group: branch.group, next: first, stop: first + search.order.count.i64(), proposal: proposals if search.promotions.proposals.count.i64() > proposals else -1, credit: branch.credit})
-                    enqueue(search, experts, search.branches.count.i64() - 1)
-                else:
-                    search
+                    search.branches <- search.branches.push(Branch{chance: branch.chance, situation_type: branch.situation_type, start: branch.start, length: branch.length, group: branch.group, next: first, stop: first + search.order.count.i64(), proposal: proposals if search.promotions.proposals.count.i64() > proposals else -1, credit: branch.credit})
+                    search <- enqueue(search, experts, search.branches.count.i64() - 1)
             else:
                 search.progress.failure <- Failure.InvalidResponse
-                search
 
         # The most experts of a group offered in a situation where `waiting` fit it.
         def capped(routing: Routing, waiting: usize) -> usize:
@@ -261,7 +256,7 @@ extend Native:
 
         # Rank the experts of the branch's group that fit its situation, likeliest for their cost first,
         # let an exploring group put one of them first, and keep in `order` those offered.
-        def rank(search: mutable Search, experts: darray[RoutedExpert]&, routing: Routing, exploration: Exploration, branch: Branch) -> Search can[Memory.Allocate, Abort.Panic]:
+        def rank(search: lmut Search, experts: darray[RoutedExpert]&, routing: Routing, exploration: Exploration, branch: Branch) -> void can[Memory.Allocate, Abort.Panic]:
             waiting: usize =
                 for index, expert in experts.enumerate() |search, waiting: mutable usize = 0| -> waiting:
                     if fits(expert, branch.group, branch.situation_type, routing.output_type):
@@ -269,32 +264,29 @@ extend Native:
                         waiting += 1
             heapify(search.ranking[0:search.ranking.count], waiting)
             exploring: i64 = exploring_of(exploration, branch.group)
-            search.order.clear()
+            search.order <- search.order.clear()
             # Exploring weighs the whole order, so all of it is ranked.
             for _ in 0..<(waiting if exploring >= 0 and waiting >= 2 else capped(routing, waiting)) |search, size: mutable usize = waiting|:
-                search.order.push(search.ranking[0].index)
+                search.order <- search.order.push(search.ranking[0].index)
                 size -= 1
                 search.ranking[0] <- search.ranking[size]
                 if size > 0:
                     sift(search.ranking[0:search.ranking.count], 0, size)
             if exploring >= 0 and waiting >= 2:
                 search <- propose(search, experts, exploration, exploring, waiting)
-                search.order.resize(capped(routing, waiting))
-                search
-            else:
-                search
+                search.order <- search.order.resize(capped(routing, waiting))
 
         # Move the entry at `place` to the front, the ones before it one place on.
-        def to_front(order: mutable darray[i64], place: usize) -> darray[i64] can[Abort.Panic]:
+        def to_front(order: lmut darray[i64], place: usize) -> void can[Abort.Panic]:
             requires place < order.count
-            for position in 0..<(place + 1) |order, carried: mutable i64 = order[place]| -> order:
+            for position in 0..<(place + 1) |order, carried: mutable i64 = order[place]|:
                 swapped: i64 = order[position]
                 order[position] <- carried
                 carried <- swapped
 
         # Weigh what asking each expert of the order first would give up against the signals' bonus, and
         # put the one taken first (§87.5); its proposal becomes the search's last.
-        def propose(search: mutable Search, experts: darray[RoutedExpert]&, exploration: Exploration, exploring: i64, size: usize) -> Search can[Memory.Allocate, Abort.Panic]:
+        def propose(search: lmut Search, experts: darray[RoutedExpert]&, exploration: Exploration, exploring: i64, size: usize) -> void can[Memory.Allocate, Abort.Panic]:
             requires size >= 2 and size <= search.order.count
             # The first of the greatest worth, and the greatest worth and bonus, the greater worth among ties.
             top, top_place, best_worth, best_place =
@@ -313,7 +305,7 @@ extend Native:
                 expert: usize = search.order[best_place].usize()
                 total: f64 = bonus(exploration, search.explorer, exploring, expert)
                 for signal in 0..<exploration.kinds.len |search|:
-                    search.promotions.shares.push(part(exploration, search.explorer, exploring, signal, expert) / total if total > 0.0 else 0.0)
+                    search.promotions.shares <- search.promotions.shares.push(part(exploration, search.explorer, exploring, signal, expert) / total if total > 0.0 else 0.0)
             _ = |search|
                 proposal: Proposal =
                     # Where the allowance cannot cover the best, the first of the greatest worth is taken at no cost.
@@ -323,8 +315,7 @@ extend Native:
                             saved += experts[index].cost.f64()
                     Proposal{exploring: exploring, worth: worth, gap: top - worth, saved: saved, cost: experts[search.order[place]].cost.f64(), place: place.i64(), shares: search.promotions.shares.count.i64() - exploration.kinds.len.i64()}
                 search.order <- to_front(search.order, proposal.place.usize())
-                search.promotions.proposals.push(proposal)
-            search
+                search.promotions.proposals <- search.promotions.proposals.push(proposal)
 
         # The libraries opened so far for a batch, the describer's among them, and the host's step, if
         # there is a host.
@@ -355,38 +346,37 @@ extend Native:
                 return invoke(library, carry, message, storage, offset, capacity, prior, prior_length)
             null
 
-        def emptied(search: mutable Search) -> Search can[Memory.Allocate]:
-            search.queue.clear()
-            search.turns.clear()
-            search.branches.clear()
-            search.offers.clear()
-            search.chances.clear()
-            search.situations.clear()
-            search.promotions.proposals.clear()
-            search.promotions.shares.clear()
-            search.promotions.explored.clear()
-            search.promotions.credits.clear()
-            search.promotions.asked.clear()
+        def emptied(search: lmut Search) -> void can[Memory.Allocate]:
+            search.queue <- search.queue.clear()
+            search.turns <- search.turns.clear()
+            search.branches <- search.branches.clear()
+            search.offers <- search.offers.clear()
+            search.chances <- search.chances.clear()
+            search.situations <- search.situations.clear()
+            search.promotions.proposals <- search.promotions.proposals.clear()
+            search.promotions.shares <- search.promotions.shares.clear()
+            search.promotions.explored <- search.promotions.explored.clear()
+            search.promotions.credits <- search.promotions.credits.clear()
+            search.promotions.asked <- search.promotions.asked.clear()
             search.progress <- fresh_progress()
-            search
 
         # Grow the allowance and pay the gap of a branch's proposal as its first offer is asked, and give
         # the credit of the way to the expert asked.
-        def admit(search: mutable Search, exploration: Exploration, branch: Branch) -> Search can[Memory.Allocate, Abort.Panic]:
+        def admit(search: lmut Search, exploration: Exploration, branch: Branch) -> void can[Memory.Allocate, Abort.Panic]:
             if branch.proposal >= 0:
                 proposal: Proposal = search.promotions.proposals[branch.proposal]
                 search.explorer <- commit(search.explorer, exploration, proposal)
                 if proposal.place > 0:
-                    search.promotions.explored.push(branch.proposal)
-                    search.promotions.credits.push(Credit{explored: search.promotions.explored.count.i64() - 1, parent: branch.credit})
-            search
+                    search.promotions.explored <- search.promotions.explored.push(branch.proposal)
+                    search.promotions.credits <- search.promotions.credits.push(Credit{explored: search.promotions.explored.count.i64() - 1, parent: branch.credit})
 
         # Ask the waiting experts, likeliest for their cost first, following where routers lead, until
         # one is believed enough, none waits, or the next would pass a budget.
-        def search_observation(search: mutable Search, asking: mutable Asking, experts: darray[RoutedExpert]&, keyring: Keyring, counts: view[i64], rewards: view[f64], routing: Routing, exploration: Exploration, remaining: i64, observation: view[u8], previous: usize, previous_length: usize, offset: usize, output: mutable view[u8], routed: mutable view[u8]) -> Search can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+        def search_observation(search: lmut Search, asking: mutable Asking, experts: darray[RoutedExpert]&, keyring: Keyring, counts: view[i64], rewards: view[f64], routing: Routing, exploration: Exploration, remaining: i64, observation: view[u8], previous: usize, previous_length: usize, offset: usize, output: mutable view[u8], routed: mutable view[u8]) -> void can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             requires observation.len > 0 and routed.len == routing.situation_capacity.usize()
-            search <- lead(emptied(search), experts, asking.describer, keyring, routing, exploration, observation, Branch{chance: 1.0, situation_type: routing.input_type, start: -1, length: observation.len.i64(), group: 0, next: 0, stop: 0, proposal: -1, credit: -1})
-            while search.queue.count > 0 and search.progress.failure == Failure.None |search, asking, output, routed| -> search:
+            search <- emptied(search)
+            search <- lead(search, experts, asking.describer, keyring, routing, exploration, observation, Branch{chance: 1.0, situation_type: routing.input_type, start: -1, length: observation.len.i64(), group: 0, next: 0, stop: 0, proposal: -1, credit: -1})
+            while search.queue.count > 0 and search.progress.failure == Failure.None |search, asking, output, routed|:
                 branch_index: i64 = |search|
                     head: i64 = search.turns[search.queue[0].index]
                     search.queue <- remove_first(search.queue)
@@ -408,7 +398,7 @@ extend Native:
                     credit: i64 = |search|
                         search <- admit(search, exploration, branch)
                         search.promotions.credits.count.i64() - 1 if branch.proposal >= 0 and search.promotions.proposals[branch.proposal].place > 0 else branch.credit
-                    search.promotions.asked.push(index)
+                    search.promotions.asked <- search.promotions.asked.push(index)
                     if not expert.hosted and asking.loaded[index] == null:
                         asking.loaded[index] <- load(expert.library) can Global{Read,Write}
                     situation: view[u8] = observation if branch.start < 0 else search.situations[branch.start:branch.start + branch.length]
@@ -428,7 +418,7 @@ extend Native:
                             if reply.length > 0:
                                 start: i64 = search.situations.count.i64()
                                 for byte in routed[0:reply.length.usize()] |search|:
-                                    search.situations.push(byte)
+                                    search.situations <- search.situations.push(byte)
                                 search <- lead(search, experts, asking.describer, keyring, routing, exploration, search.situations[start:start + reply.length], Branch{chance: branch.chance * search.chances[branch.next], situation_type: expert.output_type, start: start, length: reply.length, group: expert.leads_to, next: 0, stop: 0, proposal: -1, credit: credit})
                         elif reply.length > 0 and reliability(counts[index], rewards[index]) * reply.confidence >= routing.confidence:
                             search.progress.length <- reply.length
