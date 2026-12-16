@@ -111,11 +111,10 @@ extend Native:
         def oracle_answer(oracle: Loaded, values: darray[darray[u8]]&) -> darray[u8]? can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             length, answer =
                 storage: darray[u8] = joined(values)
-                starts: darray[i64] = bounds(values, true)
-                stops: darray[i64] = bounds(values, false)
+                edges: darray[i64] = port_edges(values)
                 while true |room: mutable i64 = 256, answer: mutable darray[u8] = [], status: mutable i64 = -1| -> (status, answer):
                     answer <- [0.u8() for _ in 0..<room]
-                    status <- oracle.step.call_as[fn(u8&, usize, i64&, usize, i64&, usize, mutable u8&, usize) -> i64](&storage[0], storage.count, &starts[0], values.count, &stops[0], values.count, &answer[0], room.usize()) can[Unsafe.PointerCast, Unsafe.PointerArithmetic]
+                    status <- oracle.step.call_as[fn(u8&, usize, i64&, usize, i64&, usize, mutable u8&, usize) -> i64](&storage[0], storage.count, &edges[0], values.count, &edges[1], values.count, &answer[0], room.usize()) can[Unsafe.PointerCast, Unsafe.PointerArithmetic]
                     break if status >= -1
                     room <- (-2 - status if -2 - status > room else 2 * room)
             return null if length < 0 or length > answer.count.i64()

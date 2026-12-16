@@ -60,13 +60,12 @@ extend Native:
             output: mutable darray[u8] = [0.u8() for _ in 0..<frame.room]
             written: i64 =
                 storage: darray[u8] = joined(arguments)
-                stops: darray[i64] = bounds(arguments, false)
-                starts: darray[i64] = bounds(arguments, true)
+                edges: darray[i64] = port_edges(arguments)
                 chance: mutable f64 = 0.0
                 table: SlotCalls =
                     context: mutable void&? = frame.cast[mutable void&?] can Unsafe.PointerCast
                     SlotCalls{context: context, slots: expert.slots, call: frame_call}
-                expert.step.step.call_as[fn(u8&, usize, i64&, usize, i64&, usize, u8&, usize, mutable u8&, usize, mutable f64&, SlotCalls&) -> i64](&storage[0], storage.count, &starts[0], arguments.count, &stops[0], arguments.count, &storage[0], 0.usize(), &output[0], frame.room.usize(), &chance, &table) can[Unsafe.PointerCast, Unsafe.PointerArithmetic]
+                expert.step.step.call_as[fn(u8&, usize, i64&, usize, i64&, usize, u8&, usize, mutable u8&, usize, mutable f64&, SlotCalls&) -> i64](&storage[0], storage.count, &edges[0], arguments.count, &edges[1], arguments.count, &storage[0], 0.usize(), &output[0], frame.room.usize(), &chance, &table) can[Unsafe.PointerCast, Unsafe.PointerArithmetic]
             [output[index] for index in 0..<written] if written > 0 and written <= frame.room else null
 
         # A slot call from an expert: the frame's route for the slot on the given arguments.
@@ -160,12 +159,11 @@ extend Native:
                         ports.push(goal.answers[example])
                         ports.extend(hint[example])
                 storage: darray[u8] = joined(ports)
-                stops: darray[i64] = bounds(ports, false)
-                starts: darray[i64] = bounds(ports, true)
+                edges: darray[i64] = port_edges(ports)
                 while true |room: mutable i64 = 2 * storage.count.i64() + 64, goals: mutable darray[u8] = [], ends: mutable darray[i64] = [], status: mutable i64 = -1| -> (status, goals, ends):
                     goals <- [0.u8() for _ in 0..<room]
                     ends <- [0 for _ in 0..<(room / 8 + 1)]
-                    status <- witness.step.call_as[fn(u8&, usize, i64&, usize, i64&, usize, mutable u8&, usize, mutable i64&, usize) -> i64](&storage[0], storage.count, &starts[0], ports.count, &stops[0], ports.count, &goals[0], room.usize(), &ends[0], ends.count) can[Unsafe.PointerCast, Unsafe.PointerArithmetic]
+                    status <- witness.step.call_as[fn(u8&, usize, i64&, usize, i64&, usize, mutable u8&, usize, mutable i64&, usize) -> i64](&storage[0], storage.count, &edges[0], ports.count, &edges[1], ports.count, &goals[0], room.usize(), &ends[0], ends.count) can[Unsafe.PointerCast, Unsafe.PointerArithmetic]
                     break if status >= -1
                     room <- (-2 - status if -2 - status > room else 2 * room)
             return null if count < 0

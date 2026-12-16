@@ -5,6 +5,7 @@ import os
 import subprocess
 import sys
 from array import array
+from dataclasses import replace
 from pathlib import Path
 from typing import Never, Sequence
 
@@ -1347,3 +1348,26 @@ def test_native_search_retains_routes_across_growth() -> None:
     assert list(routes) == [-1]
     assert list(offsets) == [0, 1, 1]
     assert list(counts) == [4, 2, 2, 2, 1, 2, 1, 1, 1, 0, 4, 2, 2, 2, 1]
+
+
+@pytest.mark.parametrize("inputs,label,room", [
+    ((), b"*", 1),
+    ((b"\x02",), b"\x03", 1),
+    ((b"ab", b"c", b"def"), b"acd", 3),
+    ((b"ab", b"c", b"def"), b"acd", 2),
+])
+def test_native_search_port_boundaries(port_library: Path, inputs: tuple[bytes, ...], label: bytes, room: int) -> None:
+    kinds = tuple(f"item{index}" for index in range(len(inputs)))
+    declaration = Declaration("sample.ports", kinds, "result")
+    declaration.manifest = replace(declaration.manifest, effects=frozenset())
+    search = NativeEnumeration([declaration], [port_library], declaration.manifest.contract,
+                               types=(*kinds, "result"))
+    values = (*inputs, label)
+    ends = array("q", itertools.accumulate(map(len, values)))
+    route, offsets, counts = search.search(
+        b"".join(values), ends, array("q", [1]), max_size=len(values), max_work=200, value_room=room)
+    # The fixture declines when the output cannot hold one byte per port.
+    expected = [] if room < len(inputs) else [0, *range(-1, -len(values), -1)]
+    assert list(route) == expected
+    assert list(offsets) == [len(expected)]
+    assert counts[-1] == 0

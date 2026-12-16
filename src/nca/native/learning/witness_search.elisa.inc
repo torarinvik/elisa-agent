@@ -263,13 +263,13 @@ extend Native:
         # once there are no more, -1 where it refuses. Room is offered again while it asks for more,
         # and its enumeration state is left as it was until a decomposition is written.
         def proposed(witness: Loaded, resumable: bool, answers: darray[darray[u8]]&, arity: i64, cursor: mutable darray[i64]) -> WitnessProposal can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-            offered(witness, resumable, joined(answers), bounds(answers, true), bounds(answers, false), answers.count.i64(), arity, cursor)
+            offered(witness, resumable, joined(answers), port_edges(answers), answers.count.i64(), arity, cursor)
 
-        def offered(witness: Loaded, resumable: bool, storage: darray[u8]&, starts: darray[i64]&, stops: darray[i64]&, examples: i64, arity: i64, cursor: mutable darray[i64]) -> WitnessProposal can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+        def offered(witness: Loaded, resumable: bool, storage: darray[u8]&, edges: darray[i64]&, examples: i64, arity: i64, cursor: mutable darray[i64]) -> WitnessProposal can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             while true |room: mutable i64 = 2 * storage.count.i64() + 64, goals: mutable darray[u8] = [], ends: mutable darray[i64] = [], status: mutable i64 = -1| -> WitnessProposal{status: status, goals: (split_goals(goals, ends, arity, examples) if status == 0 else []), cursor: cursor}:
                 goals <- [0.u8() for _ in 0..<room]
                 ends <- [0 for _ in 0..<(arity * examples + 1)]
-                status <- witness.step.call_as[fn(u8&, usize, i64&, usize, i64&, usize, mutable i64&, usize, mutable u8&, usize, mutable i64&, usize) -> i64](&storage[0], storage.count, &starts[0], examples.usize(), &stops[0], examples.usize(), &cursor[0], cursor.count, &goals[0], room.usize(), &ends[0], (arity * examples).usize()) can[Unsafe.PointerCast, Unsafe.PointerArithmetic] if resumable else witness.step.call_as[fn(u8&, usize, i64&, usize, i64&, usize, mutable u8&, usize, mutable i64&, usize) -> i64](&storage[0], storage.count, &starts[0], examples.usize(), &stops[0], examples.usize(), &goals[0], room.usize(), &ends[0], (arity * examples).usize()) can[Unsafe.PointerCast, Unsafe.PointerArithmetic]
+                status <- witness.step.call_as[fn(u8&, usize, i64&, usize, i64&, usize, mutable i64&, usize, mutable u8&, usize, mutable i64&, usize) -> i64](&storage[0], storage.count, &edges[0], examples.usize(), &edges[1], examples.usize(), &cursor[0], cursor.count, &goals[0], room.usize(), &ends[0], (arity * examples).usize()) can[Unsafe.PointerCast, Unsafe.PointerArithmetic] if resumable else witness.step.call_as[fn(u8&, usize, i64&, usize, i64&, usize, mutable u8&, usize, mutable i64&, usize) -> i64](&storage[0], storage.count, &edges[0], examples.usize(), &edges[1], examples.usize(), &goals[0], room.usize(), &ends[0], (arity * examples).usize()) can[Unsafe.PointerCast, Unsafe.PointerArithmetic]
                 break if status <= room
                 room <- status
 
@@ -293,10 +293,9 @@ extend Native:
             output: mutable darray[u8] = [0.u8() for _ in 0..<room]
             written: i64 =
                 storage: darray[u8] = joined(arguments)
-                stops: darray[i64] = bounds(arguments, false)
-                starts: darray[i64] = bounds(arguments, true)
+                edges: darray[i64] = port_edges(arguments)
                 chance: mutable f64 = 0.0
-                expert.step.step.call_as[fn(u8&, usize, i64&, usize, i64&, usize, u8&, usize, mutable u8&, usize, mutable f64&) -> i64](&storage[0], storage.count, &starts[0], arguments.count, &stops[0], arguments.count, &storage[0], 0.usize(), &output[0], room, &chance) can[Unsafe.PointerCast, Unsafe.PointerArithmetic]
+                expert.step.step.call_as[fn(u8&, usize, i64&, usize, i64&, usize, u8&, usize, mutable u8&, usize, mutable f64&) -> i64](&storage[0], storage.count, &edges[0], arguments.count, &edges[1], arguments.count, &storage[0], 0.usize(), &output[0], room, &chance) can[Unsafe.PointerCast, Unsafe.PointerArithmetic]
             [output[index] for index in 0..<written] if written >= 0 and written.usize() <= room else null
 
         # A version 1 step's answer on one message, with no previous output.
@@ -311,9 +310,11 @@ extend Native:
             for argument in arguments |storage: mutable darray[u8] = [0]| -> storage:
                 storage.extend(argument)
 
-        # Each argument's first byte in the joined storage (or where it ends), and one spare entry.
-        def bounds(arguments: darray[darray[u8]]&, firsts: bool) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
-            [(0 if index == arguments.count else 1 + (total + arguments[earlier].count.i64() for earlier in 0..<(index if firsts else index + 1) with total: i64 = 0)) for index in 0..<(arguments.count + 1)]
+        # Adjacent ports share an edge. Their starts and stops are overlapping read-only
+        # spans one word apart. Keep both addresses valid even for a nullary invocation.
+        def port_edges(arguments: darray[darray[u8]]&) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
+            for index, argument in arguments.enumerate() |edges: mutable darray[i64] = [1 for _ in 0..<(arguments.count + 2)]| -> edges:
+                edges[index + 1] <- edges[index] + argument.count.i64()
 
     public:
         # The routes of many searches sharing experts, rules and a contract, written one after
