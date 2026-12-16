@@ -315,11 +315,10 @@ extend Native:
 
         # A version 1 step's answer on one message, with no previous output.
         def messaged(step: Loaded, message: darray[u8]&, room: usize) -> darray[u8]? can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            return null if room == 0 or message.count == 0
             output: mutable darray[u8] = [0.u8() for _ in 0..<room]
-            written: i64 =
-                chance: mutable f64 = 0.0
-                step.step.call_as[fn(u8&, usize, u8&, usize, mutable u8&, usize, mutable f64&) -> i64](&message[0], message.count, &message[0], 0.usize(), &output[0], room, &chance) can[Unsafe.PointerCast, Unsafe.PointerArithmetic]
-            [output[index] for index in 0..<written] if written >= 0 and written.usize() <= room else null
+            reply = unary_step(step.step, message[:], &message[0], 0, output[:], 0, room)
+            [byte for byte in output[:reply.length.usize()]] if reply.length >= 0 else null
 
         def joined(arguments: darray[darray[u8]]&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
             for argument in arguments |storage: mutable darray[u8] = [0]| -> storage:

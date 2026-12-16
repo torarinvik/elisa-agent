@@ -1350,6 +1350,20 @@ def test_native_search_retains_routes_across_growth() -> None:
     assert list(counts) == [4, 2, 2, 2, 1, 2, 1, 1, 1, 0, 4, 2, 2, 2, 1]
 
 
+@pytest.mark.parametrize("room", [1, 2])
+def test_native_search_unary_response_bounds(library: Path, room: int) -> None:
+    declaration = Declaration("sample.unary", "source", "result")
+    declaration.manifest = replace(declaration.manifest, effects=frozenset())
+    search = NativeEnumeration([declaration], [library], declaration.manifest.contract,
+                               types=("source", "result"))
+    # The unary fixture reports an oversized answer when the message does not fit.
+    route, offsets, counts = search.search(
+        b"aba", array("q", [2, 3]), array("q", [1]), max_size=2, max_work=200, value_room=room)
+    assert list(route) == ([0, -1] if room == 2 else [])
+    assert list(offsets) == [len(route)]
+    assert counts[-1] == 0
+
+
 @pytest.mark.parametrize("inputs,label,room", [
     ((), b"*", 1),
     ((b"\x02",), b"\x03", 1),

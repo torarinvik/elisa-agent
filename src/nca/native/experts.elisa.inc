@@ -141,28 +141,39 @@ module Native:
             length: i64
             confidence: f64
 
+        # ABI 1 borrows the caller's existing spans for one step. Addresses
+        # must remain valid even for empty spans. Only the output span may change.
+        @inline(always)
+        def unary_step(entry: void&, message: view[u8], previous: u8&, prior_length: usize, output: mutable view[u8], offset: usize, capacity: usize) -> Reply can[Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            requires capacity > 0 and message.len > 0
+            requires offset <= output.len and capacity <= output.len - offset
+            confidence: mutable f64 = 0.0
+            written: i64 = entry.call_as[fn(u8&, usize, u8&, usize, mutable u8&, usize, mutable f64&) -> i64](&message[0], message.len, previous, prior_length, &output[offset], capacity, &confidence) can[Unsafe.PointerCast, Unsafe.PointerArithmetic]
+            Reply{length: written if written >= 0 and written.usize() <= capacity else -1, confidence: confidence}
+
+        @inline(always)
         def invoke(expert: Loaded, carry: view[u8], message: view[u8], storage: mutable view[u8], offset: usize, capacity: usize, prior: usize, prior_length: usize) -> Reply can[Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             requires message.len > 0
             requires capacity > 0
             requires offset <= storage.len and capacity <= storage.len - offset
             requires prior <= offset and prior_length <= offset - prior
-            chance: mutable f64 = 0.0
-            length: i64 =
-                previous: u8& =
-                    if prior_length > 0:
-                        &storage[prior]
-                    elif carry.len > 0:
-                        &carry[0]
-                    else:
-                        &message[0]
-                size: usize = prior_length if prior_length > 0 else carry.len
-                if expert.parameters is fitted:
+            previous: u8& =
+                if prior_length > 0:
+                    &storage[prior]
+                elif carry.len > 0:
+                    &carry[0]
+                else:
+                    &message[0]
+            size: usize = prior_length if prior_length > 0 else carry.len
+            if expert.parameters is fitted:
+                chance: mutable f64 = 0.0
+                length: i64 =
                     # A fitted step takes its parameters first; empty ones point at the message.
                     parameter_bytes: u8& = &fitted[0] if fitted.len > 0 else &message[0]
                     expert.step.call_as[fn(u8&, usize, u8&, usize, u8&, usize, mutable u8&, usize, mutable f64&) -> i64](parameter_bytes, fitted.len, &message[0], message.len, previous, size, &storage[offset], capacity, &chance) can[Unsafe.PointerCast, Unsafe.PointerArithmetic]
-                else:
-                    expert.step.call_as[fn(u8&, usize, u8&, usize, mutable u8&, usize, mutable f64&) -> i64](&message[0], message.len, previous, size, &storage[offset], capacity, &chance) can[Unsafe.PointerCast, Unsafe.PointerArithmetic]
-            Reply{length: length if length >= 0 and length.usize() <= capacity else -1, confidence: chance}
+                Reply{length: length if length >= 0 and length.usize() <= capacity else -1, confidence: chance}
+            else:
+                unary_step(expert.step, message, previous, size, storage, offset, capacity)
 
         struct Traversal:
             cost: i64
