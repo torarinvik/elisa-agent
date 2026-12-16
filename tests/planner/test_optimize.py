@@ -273,6 +273,33 @@ def test_ground_validation_and_refresh() -> None:
         assert list(costs) == list(choices) == [8, 9]
 
 
+@pytest.mark.parametrize("compensated", [False, True])
+def test_native_pricing_preserves_slot_and_argument_semantics(compensated: bool) -> None:
+    from array import array
+
+    from nca import native
+
+    kernel = native.load("planning")
+    if kernel is None:
+        pytest.skip("native planning disabled")
+    # The two unit charges disappear when added separately at this magnitude.
+    large = float(2**53)
+    total = large + 2 if compensated else large
+    costs = array("d", [-9.]) * 16
+    choices = array("q", [-9]) * 32
+    # Rows 3 and 4 sum identical dependencies as slots and arguments.
+    # Row 5 mixes both. Rows 6 and 7 have zero-weight slots, of which
+    # only the latter has a reachable dependency. Vertex 2 has no producer.
+    kernel.solve(bytes(8), [0, 1, 3, 4, 5, 6, 7], [0, 0, 3, 3, 7, 9, 10],
+                 [0, 0, 3, 6, 8, 9, 10], [0, 1, 1, 0, 1, 1, 1, 1, 2, 1],
+                 [large, 1., 0., 0., 0., 0., 0.], [1., 1., 1., 0., 0., 0., 2., 0., 0., 0.],
+                 [0.] * 6 + [3., 0., 0., 0.], [0, 4], 2, compensated, costs, choices)
+    for row, mixed in enumerate((3., 15.)):
+        assert list(costs[8 * row:8 * (row + 1)]) == [large, 1., -1., total, total, mixed, -1., 0.]
+        start = 16 * row + 8
+        assert list(choices[start:start + 8]) == [0, 1, -1, 2, 3, 4, -1, 6]
+
+
 def test_position_obligations_match_reference(monkeypatch: pytest.MonkeyPatch) -> None:
     from nca import native
     from nca.optimize import GroundPlanner, _reference_min
