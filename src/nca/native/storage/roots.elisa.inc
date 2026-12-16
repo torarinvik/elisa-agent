@@ -126,7 +126,7 @@ module StoreRoots:
                 second: StoreRoot? = try decoded(odd, 1)
                 if first is left:
                     if second is right:
-                        raise RootError.Conflict if left.store != right.store
+                        raise RootError.Conflict if left.store != right.store or left.generation == right.generation
                         (try newer(left, right)) if left.generation > right.generation else (try newer(right, left))
                     else:
                         left

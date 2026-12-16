@@ -1,0 +1,17 @@
+include "../../src/nca/native/storage/recovery.elisa.inc"
+
+# The test supplies an immutable image in its private working directory.
+def main() -> i32 can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+    can Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast:
+        catch StoreRecovery::inspect("store"):
+            root:
+                root.generation.i32()
+            error failure:
+                if failure == RootError.Corrupt:
+                    100
+                elif failure == RootError.Unsupported:
+                    101
+                elif failure == RootError.Conflict:
+                    102
+                else:
+                    103

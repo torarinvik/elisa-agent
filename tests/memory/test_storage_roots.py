@@ -24,7 +24,24 @@ def program(tmp_path_factory: pytest.TempPathFactory) -> Path:
     return program
 
 
+def test_stage0_root_recovery(tmp_path: Path) -> None:
+    compiler = os.getenv("ELISACORE_BIN")
+    runtime = os.getenv("ELISA_RUNTIME_OBJ")
+    if not compiler or not runtime:
+        pytest.skip("set ELISACORE_BIN and ELISA_RUNTIME_OBJ for Stage0 recovery")
+    source = Path(__file__).with_name("recovery.elisa")
+    obj = tmp_path / "inspect.o"
+    program = tmp_path / "inspect"
+    subprocess.run([compiler, "-O2", "-emit", "obj", "-o", obj, source], check=True, timeout=25)
+    subprocess.run(["cc", obj, runtime, "-o", program], check=True, timeout=15)
+    check_recovery(tmp_path, [program])
+
+
 def test_native_root_recovery(tmp_path: Path, program: Path) -> None:
+    check_recovery(tmp_path, [program, tmp_path / "store"])
+
+
+def check_recovery(tmp_path: Path, command: list[Path]) -> None:
     path = tmp_path / "store"
     older = b"123456789"
     newer = bytes(range(256)) * 33 + b"tail"
@@ -34,12 +51,13 @@ def test_native_root_recovery(tmp_path: Path, program: Path) -> None:
     def inspect(first: bytes, second: bytes, data: bytes, expected: int) -> None:
         image = first.ljust(4096, b"\0") + second.ljust(4096, b"\0") + data
         path.write_bytes(image)
-        assert subprocess.run([program, path], timeout=5).returncode == expected
+        assert subprocess.run(command, cwd=tmp_path, timeout=5).returncode == expected
         assert path.read_bytes() == image
 
     inspect(even, odd, older + newer + b"unpublished", 3)
     inspect(even, odd[:37], older + newer, 2)
     inspect(even, b"", older, 2)
+    inspect(even, descriptor(5, 8201, newer), older + newer, 102)
     inspect(b"", b"", older, 100)
     inspect(even, odd, older + newer[:-1], 100)
     inspect(even, odd, older + newer[:-1] + b"!", 100)
@@ -55,7 +73,7 @@ def test_native_root_recovery(tmp_path: Path, program: Path) -> None:
         stream.write(b"wrongpage")
         stream.seek(offset)
         stream.write(older)
-    assert subprocess.run([program, path], timeout=5).returncode == 2
+    assert subprocess.run(command, cwd=tmp_path, timeout=5).returncode == 2
 
 
 def test_publish_and_retry(tmp_path: Path, program: Path) -> None:
