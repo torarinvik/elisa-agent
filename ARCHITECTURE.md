@@ -1161,7 +1161,10 @@ until decoding finishes.
 
 When a producer leaves an output variable open and a consumer needs its
 inputs to determine a binding, forward grounding alone can miss witnesses.
-For distinct givens without required positions or callable slots,
+Without required positions or callable slots, installation keeps the first
+occurrence of each given type. If two inputs of an output-determined rule
+can match a duplicated type under one binding, installation defers to
+position-aware planning. Otherwise,
 [`Specialize::pattern_plan`](src/nca/native/planning_parts/pattern_search.elisa.inc)
 searches in increasing depth and installation order. Each selected rule
 receives a fresh variable namespace. A trail records merged roots so

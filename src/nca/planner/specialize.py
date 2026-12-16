@@ -4,14 +4,15 @@ from __future__ import annotations
 
 import sys
 from array import array
+from collections import Counter
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from itertools import islice
 from types import ModuleType
 
 from nca.abi import (
-    App, Binding, Contract, Module, Term, TypeId, Var, canonical_type, elem_type, parse_type, seq_type,
-    type_variables, variables_of,
+    App, Binding, Contract, Module, Term, TypeId, Var, VarName, canonical_type, elem_type, match_type,
+    parse_type, seq_type, type_variables, variables_of,
 )
 
 from nca.planner.terms import Apply, Given, Map, Plan
@@ -531,10 +532,24 @@ class _MapWitnessResults:
         return built[-1] if built else None
 
 
+def _needs_positions(contract: Contract, given: Term) -> bool:
+    """Can one output-determined instance demand this supplied type twice?"""
+    if contract.free or len(contract.inputs) < 2:
+        return False
+    matches: list[dict[VarName, Term]] = []
+    for pattern in contract.inputs:
+        binding: dict[VarName, Term] = {}
+        if match_type(parse_type(pattern), given, binding):
+            if any(all(previous.get(k, v) == v for k, v in binding.items()) for previous in matches):
+                return True
+            matches.append(binding)
+    return False
+
+
 class PatternSearch(_MapWitnessResults):
     """A prepared open-argument query with reusable native search buffers.
 
-    Distinct givens precede producers. A query needing a new map scope
+    First occurrences of givens precede producers. A query needing a new map scope
     reports UnsupportedContract before returning a lower-priority witness.
     """
 
@@ -545,14 +560,19 @@ class PatternSearch(_MapWitnessResults):
                  decision_cells: int = DEFAULT_SPECIALIZATION_BYTES // 8) -> None:
         if not 0 <= workspace_bytes <= sys.maxsize or not 0 <= decision_cells <= sys.maxsize:
             raise ValueError("invalid pattern search budget")
-        if len(set(available)) != len(available) or any(m.manifest.contract.slots for m in modules):
-            raise UnsupportedContract("open arguments need distinct givens and no callable slots")
+        if any(m.manifest.contract.slots for m in modules):
+            raise UnsupportedContract("open arguments cannot bind callable slots")
         if any(variables_of(t) or canonical_type(t) != t for t in (*available, goal)):
             raise UnsupportedContract("pattern search requires canonical ground requests")
         if not hasattr(kernel, "pattern_plan"):
             raise UnsupportedContract("rebuild native planning for open arguments")
+        # Without a position obligation, Given selects the first occurrence.
+        givens = Counter(available)
         program = _Program()
-        for name in available:
+        for name, count in givens.items():
+            if count > 1 and any(_needs_positions(m.manifest.contract, parse_type(name))
+                                 for m in modules):
+                raise UnsupportedContract(f"repeated arguments may require distinct positions of {name}")
             program.register((name,))
         for module in modules:
             program.register(_types(module.manifest.contract))
@@ -561,11 +581,11 @@ class PatternSearch(_MapWitnessResults):
         program.encode(target, parse_type(goal), {})
         self._kernel = kernel
         self._modules = tuple(modules)
-        self._names = program.names[len(available):]
+        self._names = program.names[len(givens):]
         self._catalog = tuple(program.constructors)
         self._count = 1
         arities = array("q", (arity for _, arity in self._catalog))
-        self._columns = (arities, program.tokens, program.ends, len(available), target, sequence)
+        self._columns = (arities, program.tokens, program.ends, len(givens), target, sequence)
         self._cells = decision_cells
         self._limit = workspace_bytes // 8
         self._allocate(min(self._limit, max(512, 16 * len(program.tokens))))

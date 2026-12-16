@@ -123,14 +123,33 @@ def test_polymorphic_planning_equals_planning_with_instances() -> None:
                 assert infer(modules, available, found) == goal
 
 
+def test_mixed_contract_duplicate_givens_keep_first_occurrence() -> None:
+    from nca.planner import _native_shallow
+
+    if native.load("planning") is None:
+        pytest.skip("requires native planning")
+    consume = fn("consume", ["box[?a]", "?a"], INT, len)
+    empty = fn("empty", [], "box[?b]", list)
+    # Matching either input alone is possible, but they require different a.
+    other = fn("other", ["?a", "box[?a]"], "other[?a]", list)
+    modules = [consume, empty, other]
+    available = ("box[x]", TEXT, "box[x]", TEXT)
+    expected = _shallow(ProducerIndex(modules), len(modules), available, INT, 3)
+    assert isinstance(expected, Apply)
+    assert expected.args[1] == Given("box[x]")
+    assert _native_shallow(modules, available, INT, 3, frozenset()) == expected
+    assert _native_shallow([consume, empty], (), INT, 3, frozenset()) is None
+
+
 def test_mixed_contract_fallback_explains_both_native_searches() -> None:
     if native.load("planning") is None:
         pytest.skip("requires native planning")
     consume = fn("consume", ["box[?a]"], INT, len)
     empty = fn("empty", [], "box[?b]", list)
-    reason = r"forward grounding cannot determine \?b from the inputs of empty.*distinct givens"
+    pair = fn("pair", ["?a", "?a"], "pair[?a]", list)
+    reason = r"forward grounding cannot determine \?b from the inputs of empty.*distinct positions"
     with pytest.warns(RuntimeWarning, match=reason):
-        assert plan([consume, empty], (TEXT, TEXT), INT) is None
+        assert plan([consume, empty, pair], (TEXT, TEXT), INT) is None
 
 
 def test_pattern_search_reuses_buffers_and_rolls_back_failed_equations() -> None:
@@ -180,7 +199,8 @@ def test_pattern_search_validates_even_unvisited_declarations() -> None:
         assert list(result) == [19] * 8
 
 
-def test_mixed_patterns_match_reference_in_installation_order() -> None:
+@pytest.mark.parametrize("available", [(TEXT,), (TEXT, TEXT)])
+def test_mixed_patterns_match_reference_in_installation_order(available: tuple[str, ...]) -> None:
     from nca.planner.specialize import PatternSearch
 
     kernel = native.load("planning")
@@ -194,9 +214,9 @@ def test_mixed_patterns_match_reference_in_installation_order() -> None:
     for _ in range(64):
         modules = [consume, empty, *[p for p in producers if rng.integers(2)]]
         rng.shuffle(modules)
-        search = PatternSearch(kernel, modules, (TEXT,), INT)
+        search = PatternSearch(kernel, modules, available, INT)
         for depth in (1, 2, 3):
-            expected = _shallow(ProducerIndex(modules), len(modules), (TEXT,), INT, depth)
+            expected = _shallow(ProducerIndex(modules), len(modules), available, INT, depth)
             search.run(depth)
             assert search.result(0) == expected
 
