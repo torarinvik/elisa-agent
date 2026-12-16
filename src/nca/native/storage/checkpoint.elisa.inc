@@ -55,12 +55,14 @@ module IndexedPages:
                     draft.total += leaf.count
                 else:
                     for item in leaf.items[0:leaf.count] |draft|:
-                        try consumed(draft, layout, changes, item)
+                        draft <- try consumed(draft, layout, changes, item)
             while draft.next < changes.count |draft|:
-                try inserted(draft, layout, changes[draft.next])
+                draft <- try inserted(draft, layout, changes[draft.next])
             raise RootError.Conflict if draft.offset != layout.location
             if draft.blocks.count < draft.firsts.count:
-                sealed(draft, layout, draft.total % DirectoryBlocks::Capacity)
+                remaining = draft.total % DirectoryBlocks::Capacity
+                raise RootError.Corrupt if remaining == 0
+                draft.blocks <- draft.blocks.push(sealed(&draft.record, layout, remaining))
             if draft.record.count == 16 + draft.total * 40:
                 draft
             else:
@@ -98,33 +100,34 @@ module IndexedPages:
             change: PageChange = changes[next]
             DirectoryBlocks::before(last, change.channel, change.address) and (not change.expire_before or last.channel != change.channel)
 
-        def consumed(draft: mutable CheckpointDraft&, layout: CheckpointLayout, changes: darray[PageChange]&, item: PageExtent) -> void error[RootError] can[Memory.Allocate, Abort.Panic]:
+        def consumed(draft: lmut CheckpointDraft, layout: CheckpointLayout, changes: darray[PageChange]&, item: PageExtent) -> void error[RootError] can[Memory.Allocate, Abort.Panic]:
             while draft.next < changes.count |draft|:
                 change: PageChange = changes[draft.next]
                 if DirectoryBlocks::before(item, change.channel, change.address):
                     return if change.expire_before and item.channel == change.channel
                     break
-                try inserted(draft, layout, change)
+                draft <- try inserted(draft, layout, change)
                 return if item.channel == change.channel and item.address == change.address
-            try appended(draft, layout, item)
+            draft <- try appended(draft, layout, item)
 
-        def inserted(draft: mutable CheckpointDraft&, layout: CheckpointLayout, change: PageChange) -> void error[RootError] can[Memory.Allocate, Abort.Panic]:
+        def inserted(draft: lmut CheckpointDraft, layout: CheckpointLayout, change: PageChange) -> void error[RootError] can[Memory.Allocate, Abort.Panic]:
             raise RootError.Conflict if change.bytes.len.u64() > layout.location - draft.offset
             item: PageExtent = PageExtent{channel: change.channel, address: change.address, offset: draft.offset, length: change.bytes.len.u64(), checksum: StoreRoots::checksum(change.bytes)}
             draft.offset += change.bytes.len.u64()
             draft.next += 1
-            try appended(draft, layout, item)
+            draft <- try appended(draft, layout, item)
 
-        def appended(draft: mutable CheckpointDraft&, layout: CheckpointLayout, item: PageExtent) -> void error[RootError] can[Memory.Allocate, Abort.Panic]:
+        def appended(draft: lmut CheckpointDraft, layout: CheckpointLayout, item: PageExtent) -> void error[RootError] can[Memory.Allocate, Abort.Panic]:
             raise RootError.Exhausted if draft.total >= layout.capacity
             if draft.total % DirectoryBlocks::Capacity == 0:
                 draft.firsts <- draft.firsts.push(item)
             draft.record <- DirectoryBlocks::appended(draft.record, item)
             draft.total += 1
-            sealed(draft, layout, DirectoryBlocks::Capacity) if draft.total % DirectoryBlocks::Capacity == 0
+            if draft.total % DirectoryBlocks::Capacity == 0:
+                draft.blocks <- draft.blocks.push(sealed(&draft.record, layout, DirectoryBlocks::Capacity))
 
-        def sealed(draft: mutable CheckpointDraft&, layout: CheckpointLayout, count: usize) -> void can[Memory.Allocate, Abort.Panic]:
+        def sealed(record: darray[u8]&, layout: CheckpointLayout, count: usize) -> IndexBlock can[Abort.Panic]:
             requires count > 0 and count <= DirectoryBlocks::Capacity
-            first: usize = draft.record.count - 40 * count
-            checksum: u64 = StoreRoots::checksum(draft.record[first:draft.record.count])
-            draft.blocks.push(IndexBlock{count: count, offset: layout.location + first.u64(), checksum: checksum})
+            first: usize = record.count - 40 * count
+            checksum: u64 = StoreRoots::checksum(record[first:record.count])
+            IndexBlock{count: count, offset: layout.location + first.u64(), checksum: checksum}
