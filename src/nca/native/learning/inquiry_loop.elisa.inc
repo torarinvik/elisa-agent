@@ -15,6 +15,11 @@ it needs when `room` is short. With `chosen` the index of an offer it returns 1 
 offer is good, 0 when it is bad and -1 on failure. Action numbers and codes are non-negative.
 """
 
+# The learner sees offers and verdicts. The library handler supplies the ABI's choice flag.
+effect InquiryWorld:
+    def offers(step: i64, rows: mutable view[i64]) -> i64
+    def verdict(step: i64, chosen: i64) -> i64
+
 module InquiryLoop:
     public:
         struct Inquirer:
@@ -41,16 +46,25 @@ module InquiryLoop:
             actions: mutable view[i64]
             verdicts: mutable view[u8]
 
+        handler static LibraryWorld(entry: void&) for InquiryWorld:
+            def offers(step: i64, rows: mutable view[i64]) -> i64:
+                entry.call_as[fn(i64, i64, mutable i64&, usize) -> i64](step, -1, &rows[0], rows.len) can[Unsafe.PointerCast, Unsafe.PointerArithmetic]
+
+            def verdict(step: i64, chosen: i64) -> i64:
+                # The ABI requires a valid address even when there are no output rows.
+                unused: mutable i64 = 0
+                entry.call_as[fn(i64, i64, mutable i64&, usize) -> i64](step, chosen, &unused, 0) can[Unsafe.PointerCast, Unsafe.PointerArithmetic]
+
         const WorldEnded: i64 = -1
 
         # Runs the learner for one step per entry of `steps`, from the first `length` probes
         # of `view` held, and returns how many the view holds at the end; the steps run
         # before the world ended are filled in and their count returned beside it.
-        def run(world: void&, settings: Inquirer&, seed: u64, view: mutable view[i64], length: usize, steps: mutable ChosenSteps&) -> (held: usize, taken: usize) error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+        def run(settings: Inquirer&, seed: u64, view: mutable view[i64], length: usize, steps: mutable ChosenSteps&) -> (held: usize, taken: usize) error[EpisodeError] can[Memory.Allocate, Abort.Panic, InquiryWorld]:
             for step in 0..<steps.verdicts.len |view, steps, held: mutable usize = length, taken: mutable usize = 0, state: mutable Inquiring = fresh(settings, length, seed)| -> (held, taken):
-                offers: Offered = try offered(world, step.i64(), settings.probes)
+                offers: Offered = try offered(step.i64(), settings.probes)
                 break if offers.count == 0
-                state <- try stepped(world, settings, state, view[0..<held], offers, step, steps)
+                state <- try stepped(settings, state, view[0..<held], offers, step, steps)
                 held, state <- try grow(settings, state, view, held)
                 taken <- step + 1
 
@@ -60,7 +74,7 @@ module InquiryLoop:
         actions: darray[i64]
         codes: darray[i64]
 
-    # The learner's judgements, its counts over the view and its scratch.
+    # The learner's judgements, and its counts over the view.
     struct Inquiring:
         codes: mutable darray[i64]
         actions: mutable darray[i64]
@@ -68,7 +82,6 @@ module InquiryLoop:
         numbers: mutable darray[i64]
         counted: mutable RelevanceCounts
         offers: mutable darray[f64]
-        scratch: mutable darray[i64]
         random: mutable u64
         # Each numbered action's group (the action it joined, or itself) and turn.
         frames: mutable darray[i64]
@@ -94,14 +107,14 @@ module InquiryLoop:
     const FirstSlots: usize = 64
 
     def fresh(settings: Inquirer&, width: usize, seed: u64) -> Inquiring can[Memory.Allocate, Abort.Panic]:
-        Inquiring{codes: [], actions: [], good: [], numbers: [], counted: empty_counts(settings, width), offers: [0.0 for _ in 0..<settings.probes], scratch: [0], random: seed, frames: [], same: [], pivots: [], realigned: false, told: false}
+        Inquiring{codes: [], actions: [], good: [], numbers: [], counted: empty_counts(settings, width), offers: [0.0 for _ in 0..<settings.probes], random: seed, frames: [], same: [], pivots: [], realigned: false, told: false}
 
     # One step: the offer chosen, the world's verdict on it written into `steps`, and the
     # learner with the judgement kept.
-    def stepped(world: void&, settings: Inquirer&, given: Inquiring, view: view[i64], offers: Offered&, step: usize, steps: mutable ChosenSteps&) -> Inquiring error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+    def stepped(settings: Inquirer&, given: Inquiring, view: view[i64], offers: Offered&, step: usize, steps: mutable ChosenSteps&) -> Inquiring error[EpisodeError] can[Memory.Allocate, Abort.Panic, InquiryWorld]:
         state: mutable Inquiring = given
         chosen: usize = choice(settings, state, view, offers)
-        verdict: i64 = world.call_as[fn(i64, i64, mutable i64&, usize) -> i64](step.i64(), chosen.i64(), &state.scratch[0], 0) can[Unsafe.PointerCast, Unsafe.PointerArithmetic]
+        verdict: i64 = InquiryWorld.verdict(step.i64(), chosen.i64())
         raise EpisodeError.InvalidResponse if verdict != 0 and verdict != 1
         steps.actions[step] <- offers.actions[chosen]
         steps.verdicts[step] <- verdict.u8()
@@ -202,11 +215,11 @@ module InquiryLoop:
         RelevanceCounts{alive: [], predicted: [], contradicted: [], right: [], weight: [], keys: [-1 for _ in 0..<FirstSlots * (2 + settings.largest.usize())], counts: [0 for _ in 0..<2 * FirstSlots], used: [0]}
 
     # The world's offers for `step`, asking again with more room when it needs it.
-    def offered(world: void&, step: i64, probes: usize) -> Offered error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+    def offered(step: i64, probes: usize) -> Offered error[EpisodeError] can[Memory.Allocate, Abort.Panic, InquiryWorld]:
         count, rows =
             while true |room: mutable usize = 8 * (1 + probes), rows: mutable darray[i64] = [], status: mutable i64 = 0| -> (status, rows):
                 rows <- [0 for _ in 0..<room]
-                status <- world.call_as[fn(i64, i64, mutable i64&, usize) -> i64](step, -1, &rows[0], room) can[Unsafe.PointerCast, Unsafe.PointerArithmetic]
+                status <- InquiryWorld.offers(step, rows[:])
                 break if status >= -1
                 room <- ((-2 - status).usize() if (-2 - status).usize() > room else 2 * room)
         return Offered{count: 0, actions: [], codes: []} if count == WorldEnded
@@ -402,4 +415,5 @@ extend Native:
             world: Loaded =
                 found: Loaded? = load(try library_path(path), "nca_world_v1") can Global{Read,Write}
                 get found else raise EpisodeError.Unavailable
-            try InquiryLoop::run(world.step, settings, seed, view, length, steps)
+            can InquiryWorld with InquiryLoop::LibraryWorld(world.step):
+                try InquiryLoop::run(settings, seed, view, length, steps)
