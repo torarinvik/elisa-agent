@@ -55,18 +55,19 @@ extend Native:
                 starts.push(cursor)
                 cursor <- route_end(experts, route, cursor)
 
+        handler static SlottedWitnessPorts(entry: void&, table: SlotCalls&) for WitnessPorts:
+            def apply(storage: view[u8], edges: view[i64], output: mutable view[u8]) -> i64:
+                count: usize = edges.len - 2
+                chance: mutable f64 = 0.0
+                entry.call_as[fn(u8&, usize, i64&, usize, i64&, usize, u8&, usize, mutable u8&, usize, mutable f64&, SlotCalls&) -> i64](&storage[0], storage.len, &edges[0], count, &edges[1], count, &storage[0], 0.usize(), &output[0], output.len, &chance, table) can[Unsafe.PointerCast, Unsafe.PointerArithmetic]
+
         # A version 3 step's answer on `arguments`, its slots answered through the frame.
         def slot_stepped(expert: SearchExpert&, arguments: darray[darray[u8]]&, frame: mutable SlotFrame&) -> darray[u8]? can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-            output: mutable darray[u8] = [0.u8() for _ in 0..<frame.room]
-            written: i64 =
-                storage: darray[u8] = joined(arguments)
-                edges: darray[i64] = port_edges(arguments)
-                chance: mutable f64 = 0.0
-                table: SlotCalls =
-                    context: mutable void&? = frame.cast[mutable void&?] can Unsafe.PointerCast
-                    SlotCalls{context: context, slots: expert.slots, call: frame_call}
-                expert.step.step.call_as[fn(u8&, usize, i64&, usize, i64&, usize, u8&, usize, mutable u8&, usize, mutable f64&, SlotCalls&) -> i64](&storage[0], storage.count, &edges[0], arguments.count, &edges[1], arguments.count, &storage[0], 0.usize(), &output[0], frame.room.usize(), &chance, &table) can[Unsafe.PointerCast, Unsafe.PointerArithmetic]
-            [output[index] for index in 0..<written] if written > 0 and written <= frame.room else null
+            table: SlotCalls =
+                context: mutable void&? = frame.cast[mutable void&?] can Unsafe.PointerCast
+                SlotCalls{context: context, slots: expert.slots, call: frame_call}
+            can WitnessPorts with SlottedWitnessPorts(expert.step.step, &table):
+                port_answer(arguments, frame.room.usize(), false)
 
         # A slot call from an expert: the frame's route for the slot on the given arguments.
         def frame_call(context: mutable void&?, slot: i64, storage: view[u8], starts: view[i64], stops: view[i64], output: mutable view[u8], confidence: mutable f64&) -> i64 can[Abort.Panic, Memory.Allocate]:
