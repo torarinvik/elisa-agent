@@ -14,6 +14,7 @@ error PlanningError:
 module Planning:
     public:
         def validate(count: usize, outputs: view[i64], splits: view[i64], ends: view[i64], inputs: view[i64], prices: view[f64], fixed: view[f64], rates: view[f64]) -> void error[PlanningError] can[Abort.Panic]:
+            ensure inputs.len == fixed.len and inputs.len == rates.len
             raise PlanningError.InvalidGraph if count == 0 or outputs.len != splits.len or outputs.len != ends.len or outputs.len != prices.len
             raise PlanningError.InvalidGraph if inputs.len != fixed.len or inputs.len != rates.len
             for vertex in inputs:
@@ -52,6 +53,7 @@ module Planning:
     private:
         @inline(always)
         def layer(schedule: view[i64], depth: usize, given: view[u8], outputs: view[i64], splits: view[i64], ends: view[i64], inputs: view[i64], prices: view[f64], fixed: view[f64], rates: view[f64], length: f64, compensated: bool, previous: view[f64], current: mutable view[f64], choices: mutable view[i64]) -> void error[PlanningError] can[Abort.Panic]:
+            requires inputs.len == fixed.len and inputs.len == rates.len
             requires previous.len == current.len and (choices.len == 0 or choices.len == current.len) and given.len == current.len
             for vertex in 0..<given.len |current, choices|:
                 current[vertex] <- 0.0 if given[vertex] != 0 else -1.0
@@ -80,6 +82,7 @@ module Planning:
 
         @inline(always)
         def relax(schedule: view[i64], given: view[u8], outputs: view[i64], splits: view[i64], ends: view[i64], inputs: view[i64], prices: view[f64], fixed: view[f64], rates: view[f64], length: f64, fuel: i64, compensated: bool, costs: mutable view[f64], scratch: mutable view[f64], choices: mutable view[i64]) -> void error[PlanningError] can[Abort.Panic]:
+            requires inputs.len == fixed.len and inputs.len == rates.len
             requires given.len == costs.len and given.len == scratch.len and fuel >= 0
             for vertex in 0..<given.len |costs|:
                 costs[vertex] <- -1.0
