@@ -16,7 +16,10 @@ def added(number: u8) -> Requested::Progress can[Requests, Abort.Panic, Memory.A
     return Requested::abstained() if not inner.answered
     outer: RequestReply = Requests.ask(1, [[number], inner.value])
     return Requested::abstained() if not outer.answered or outer.value.count != 1
-    Requested::answered([inner.value[0] + outer.value[0]], inner.confidence * outer.confidence)
+    # Revisit the same provider after the host has resumed this invocation.
+    again: RequestReply = Requests.ask(0, [[number]])
+    return Requested::abstained() if not again.answered or again.value.count != 1 or again.value[0] != inner.value[0]
+    Requested::answered([again.value[0] + outer.value[0]], inner.confidence * outer.confidence)
 
 def started(number: u8) -> Requested::Progress can[Abort.Panic, Memory.Allocate]:
     can Requests with Requested::Suspended():

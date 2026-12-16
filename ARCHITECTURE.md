@@ -373,7 +373,12 @@ ever suspended through another library's frames. Such a library exports
 [`native/requests/nested_requests.elisa.inc`](src/nca/native/requests/nested_requests.elisa.inc)
 serves the questions from the installed experts, to any depth, within a
 budget and a limit on how often one expert may wait in a chain (Theorem
-14.21). What no expert may answer goes to the effect `Outside`, which the
+14.21). Each inquiry counts the waiting invocations of each registered
+expert once on entry and updates that count on descent and return. A
+suspended inquiry retains its own counters. Sibling calls can reuse an
+expert once it returns. Checking the limit takes constant time per candidate,
+with one counter per registered expert and a continuation frame per level.
+What no expert may answer goes to the effect `Outside`, which the
 caller handles at once or suspends with every expert that waits. The
 recorded exchanges run an expert again without the others (Theorem 14.19).
 The theorems are of the `Prog` model; `tests/native/requests` checks the

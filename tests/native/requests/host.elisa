@@ -42,10 +42,21 @@ def immediate(askers: darray[NestedRequests::Asker], bounds: NestedRequests::Lim
         outcome: NestedRequests::Served = NestedRequests::served(askers, bounds, signature(2), ports(number), [], NestedRequests::unused())
         return 1000 * outcome.ledger.spent + outcome.ledger.exchanges.count.i64() * 10000000 + (outcome.reply.value[0].i64() if outcome.reply.answered else 999)
 
+# An inquiry already in progress passes its waiting experts to the host.
+def inherited(askers: darray[NestedRequests::Asker]) -> bool can[Abort.Panic, Memory.Allocate]:
+    can Outside with Nobody():
+        capped: NestedRequests::Served =
+            chain: darray[i64] = [0, 1, 0]
+            NestedRequests::served(askers, limits(10, 2), signature(2), ports(0), chain, NestedRequests::unused())
+        allowed: NestedRequests::Served =
+            chain: darray[i64] = [0, 1]
+            NestedRequests::served(askers, limits(10, 3), signature(2), ports(1), chain, NestedRequests::unused())
+        return not capped.reply.answered and capped.ledger.spent == 0 and allowed.reply.answered and allowed.ledger.spent == 2 and allowed.ledger.exchanges.count == 1 and allowed.ledger.exchanges[0].depth == 2
+
 # The sum for NUMBER, where the caller answers VALUE only after everything has returned to it.
 def delayed(askers: darray[NestedRequests::Asker], pair: RequestLibrary, number: u8, value: u8) -> i64 can[Abort.Panic, Memory.Allocate]:
     asked, rest =
-        standing: NestedRequests::Standing = NestedRequests::inquired(askers, limits(100, 100), signature(3), ports(number))
+        standing: NestedRequests::Standing = NestedRequests::inquired(askers, limits(100, number.i64() + 1), signature(3), ports(number))
         (standing.output == 4 and standing.ports.count == 2 and standing.ports[0][0] == number and standing.ports[1][0] == number, move standing.rest)
     if move rest is waiting:
         final: NestedRequests::Standing = Effects::resume(move waiting, told(true, value))
@@ -72,8 +83,9 @@ def repeats(again: NestedRequests::Replayed, reply: RequestReply) -> bool:
 
 # Gives up an inquiry that waits for the caller.
 def given_up(askers: darray[NestedRequests::Asker]) -> void can[Abort.Panic, Memory.Allocate]:
-    standing: NestedRequests::Standing = NestedRequests::inquired(askers, limits(100, 100), signature(3), ports(3))
-    rest: Effects::Resume[RequestReply, NestedRequests::Standing]? = move standing.rest
+    rest: Effects::Resume[RequestReply, NestedRequests::Standing]? =
+        standing: NestedRequests::Standing = NestedRequests::inquired(askers, limits(100, 100), signature(3), ports(3))
+        move standing.rest
     if move rest is waiting:
         Effects::cancel(move waiting)
 
@@ -96,11 +108,15 @@ def served_rightly(askers: darray[NestedRequests::Asker], pair: RequestLibrary, 
     return 6 if immediate(askers, limits(3, 100), 5) != 30003999
     # An expert may wait twice, so the third invocation of it is not allowed.
     return 7 if immediate(askers, limits(100, 2), 5) != 20002999
+    # At the limit, the same counter must be available to the next sibling
+    # after the outside reply resumes the parent.
     return 8 if delayed(askers, pair, 4, 20) != 24
     # Its invocation, the faithful replay and the one dropped where it diverged.
     return 9 if endings(pair_handle) != 3
     given_up(askers)
     return 10 if endings(pair_handle) != 4
+    return 12 if not inherited(askers)
+    return 13 if immediate(askers, limits(129, 129), 128) != 1280129128
     for _ in 0..<1000:
         return 11 if immediate(askers, limits(100, 100), 5) != 50006005
         given_up(askers)
