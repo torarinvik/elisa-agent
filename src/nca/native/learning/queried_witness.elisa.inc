@@ -67,12 +67,16 @@ extend Native:
         # The slot examples a query witness gives for the goal and hint, each `width` parts,
         # where it gives a decomposition of that shape. The state then holds the answers given.
         def queried_examples(context: SearchContext&, entering: Solved, witness: RequestLibrary, rule: SearchRule&, goal: Goal&, hint: darray[darray[darray[u8]]]&, width: usize) -> (solved: Solved, examples: darray[darray[darray[u8]]]?) can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-            ports: darray[darray[u8]] = query_ports(goal, hint, rule)
-            asks: bool = any task in entering.state.shared.questions.tasks where same_goal(task, goal)
-            return (entering, step_examples(unlabelled_reply(witness, ports), width)) if context.oracle == null or not asks
-            oracle: Loaded = get context.oracle else return (entering, null)
             solved: mutable Solved = entering
-            reply: RequestReply = labelled_reply(witness, ports, oracle, context.query_limit, &solved.state.shared.questions)
+            reply: RequestReply = |solved|
+                ports: darray[darray[u8]] = query_ports(goal, hint, rule)
+                if context.oracle is oracle:
+                    if any task in solved.state.shared.questions.tasks where same_goal(task, goal):
+                        labelled_reply(witness, ports, oracle, context.query_limit, &solved.state.shared.questions)
+                    else:
+                        unlabelled_reply(witness, ports)
+                else:
+                    unlabelled_reply(witness, ports)
             (solved, step_examples(reply, width))
 
         def unlabelled_reply(witness: RequestLibrary, ports: darray[darray[u8]]) -> RequestReply can[Memory.Allocate, Abort.Panic]:
@@ -102,8 +106,7 @@ extend Native:
         # The slot examples of a witness's answer; none where it gave none or wrote another shape.
         def step_examples(reply: RequestReply, width: usize) -> darray[darray[darray[u8]]]? can[Memory.Allocate, Abort.Panic]:
             return null if not reply.answered
-            items: darray[darray[u8]] = sequence_parts(reply.value, 0, reply.value.count.i64())
-            examples: darray[darray[darray[u8]]] = [sequence_parts(item, 0, item.count.i64()) for item in items]
+            examples: darray[darray[darray[u8]]] = [sequence_parts(item, 0, item.count.i64()) for item in sequence_parts(reply.value, 0, reply.value.count.i64())]
             return null if examples.count == 0 or any example in examples where example.count != width
             examples
 

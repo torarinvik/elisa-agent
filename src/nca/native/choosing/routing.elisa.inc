@@ -217,11 +217,11 @@ extend Native:
 
         # Let a branch wait for its next offer at its own chance times the offer's, for the offer's cost.
         def enqueue(search: lmut Search, experts: darray[RoutedExpert]&, branch: i64) -> void can[Memory.Allocate, Abort.Panic]:
-            _ = |search|
+            search.queue <-
                 entry: Urgent =
                     head: Branch = search.branches[branch]
                     Urgent{urgency: head.chance * search.chances[head.next] / experts[search.offers[head.next]].cost.f64(), index: search.turns.count.i64()}
-                search.queue <- search.queue.push(entry)
+                search.queue.push(entry)
             search.turns <- search.turns.push(branch)
             rise(search.queue[0:search.queue.count], search.queue.count - 1)
 
@@ -306,7 +306,7 @@ extend Native:
                 total: f64 = bonus(exploration, search.explorer, exploring, expert)
                 for signal in 0..<exploration.kinds.len |search|:
                     search.promotions.shares <- search.promotions.shares.push(part(exploration, search.explorer, exploring, signal, expert) / total if total > 0.0 else 0.0)
-            _ = |search|
+            search.promotions.proposals <- |search|
                 proposal: Proposal =
                     # Where the allowance cannot cover the best, the first of the greatest worth is taken at no cost.
                     place, worth = (top_place, top) if top - best_worth > grown(search.explorer, exploration, exploring) else (best_place, best_worth)
@@ -315,7 +315,7 @@ extend Native:
                             saved += experts[index].cost.f64()
                     Proposal{exploring: exploring, worth: worth, gap: top - worth, saved: saved, cost: experts[search.order[place]].cost.f64(), place: place.i64(), shares: search.promotions.shares.count.i64() - exploration.kinds.len.i64()}
                 search.order <- to_front(search.order, proposal.place.usize())
-                search.promotions.proposals <- search.promotions.proposals.push(proposal)
+                search.promotions.proposals.push(proposal)
 
         # The libraries opened so far for a batch, the describer's among them, and the host's step, if
         # there is a host.
