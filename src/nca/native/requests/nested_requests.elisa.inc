@@ -60,12 +60,13 @@ module NestedRequests:
                 Standing{served: Served{reply: ForeignRequests::refused(), ledger: unused()}, output: output, ports: ports, rest: move rest}
 
         # Starts an inquiry that stands still at each question for outside.
-        def inquired(askers: darray[Asker], limits: Limits, signature: Signature, ports: darray[darray[u8]]) -> Standing can[Abort.Panic, Memory.Allocate]:
-            can Outside with Awaited():
-                return concluding(askers, limits, signature, ports)
+        def inquired(askers: darray[Asker], limits: Limits, signature: Signature, ports: darray[darray[u8]]) -> Standing can[RequestStorage]:
+            can RequestStorage:
+                can Outside with Awaited():
+                    return concluding(askers, limits, signature, ports)
 
-        def concluding(askers: darray[Asker], limits: Limits, signature: Signature, ports: darray[darray[u8]]) -> Standing can[Outside, Abort.Panic, Memory.Allocate]:
-            outcome: Served = served(askers, limits, signature, ports, [], unused())
+        def concluding(askers: darray[Asker], limits: Limits, signature: Signature, ports: darray[darray[u8]]) -> Standing can[Outside, RequestStorage]:
+            outcome: Served = served(askers, limits, signature, ports, [], unused()) can RequestStorage
             Standing{served: outcome, output: 0, ports: [], rest: null}
 
         def unused() -> Ledger:
@@ -78,37 +79,39 @@ module NestedRequests:
 
         # Runs one expert again on PORTS from the replies it was given before: the exchanges of
         # EXCHANGES at DEPTH, in order. No other expert runs.
-        def replayed(library: RequestLibrary, ports: darray[darray[u8]], exchanges: darray[Exchange]&, depth: i64) -> Replayed can[Abort.Panic, Memory.Allocate]:
-            heard, faithful =
-                for exchange in exchanges |heard: mutable Heard = ForeignRequests::begun(library, ports), faithful: mutable bool = true| -> (heard, faithful):
-                    continue if exchange.depth != depth or not faithful
-                    faithful <- heard.state == TurnState.Asking and heard.turn.request == exchange.request and same_ports(heard.ports, exchange.ports)
-                    heard <- ForeignRequests::resumed(library, heard.turn, exchange.reply) if faithful
-            if heard.state == TurnState.Asking:
-                ForeignRequests::dropped(library, heard.turn)
-                return Replayed{reply: ForeignRequests::refused(), faithful: false}
-            Replayed{reply: ForeignRequests::concluded(heard), faithful: faithful}
+        def replayed(library: RequestLibrary, ports: darray[darray[u8]], exchanges: darray[Exchange]&, depth: i64) -> Replayed can[RequestStorage]:
+            can RequestStorage:
+                heard, faithful =
+                    for exchange in exchanges |heard: mutable Heard = ForeignRequests::begun(library, ports), faithful: mutable bool = true| -> (heard, faithful):
+                        continue if exchange.depth != depth or not faithful
+                        faithful <- heard.state == TurnState.Asking and heard.turn.request == exchange.request and same_ports(heard.ports, exchange.ports)
+                        heard <- ForeignRequests::resumed(library, heard.turn, exchange.reply) if faithful
+                if heard.state == TurnState.Asking:
+                    ForeignRequests::dropped(library, heard.turn)
+                    return Replayed{reply: ForeignRequests::refused(), faithful: false}
+                Replayed{reply: ForeignRequests::concluded(heard), faithful: faithful}
 
         # Answers PORTS with the cheapest expert that gives SIGNATURE, is not already waiting as
         # often as it may, and can be paid, or else from outside. CHAIN names the waiting experts.
-        def served(askers: darray[Asker]&, limits: Limits, signature: Signature, ports: darray[darray[u8]], chain: darray[i64], ledger: Ledger) -> Served can[Outside, Abort.Panic, Memory.Allocate]:
+        def served(askers: darray[Asker]&, limits: Limits, signature: Signature, ports: darray[darray[u8]], chain: darray[i64], ledger: Ledger) -> Served can[Outside, RequestStorage]:
             counts: mutable darray[i64] =
                 for link in chain |counts: mutable darray[i64] = [0.i64() for _ in 0..<askers.count]| -> counts:
                     counts[link] <- counts[link] + 1 if link >= 0 and link < askers.count.i64()
-            serving(askers, limits, signature, ports, counts[:], chain.count.i64(), ledger)
+            serving(askers, limits, signature, ports, counts[:], chain.count.i64(), ledger) can RequestStorage
 
     private:
         # Each inquiry owns its counts. A sibling can use the same expert again
         # as soon as its previous invocation returns, including after suspension.
-        def serving(askers: darray[Asker]&, limits: Limits, signature: Signature, ports: darray[darray[u8]], counts: mutable view[i64], depth: i64, ledger: Ledger) -> Served can[Outside, Abort.Panic, Memory.Allocate]:
-            chosen: i64 = eligible(askers, limits, signature, counts, ledger.spent)
-            return Served{reply: Outside.ask(signature.output, ports), ledger: ledger} if chosen < 0
-            conversed(askers, limits, chosen, ports, counts, depth, ledger)
+        def serving(askers: darray[Asker]&, limits: Limits, signature: Signature, ports: darray[darray[u8]], counts: mutable view[i64], depth: i64, ledger: Ledger) -> Served can[Outside, RequestStorage]:
+            can RequestStorage:
+                chosen: i64 = eligible(askers, limits, signature, counts, ledger.spent)
+                return Served{reply: Outside.ask(signature.output, ports), ledger: ledger} if chosen < 0
+                conversed(askers, limits, chosen, ports, counts, depth, ledger)
 
         def eligible(askers: darray[Asker]&, limits: Limits, signature: Signature&, counts: view[i64], spent: i64) -> i64 can[Abort.Panic]:
             for asker in askers |index: mutable i64 = 0, chosen: mutable i64 = -1| -> chosen:
                 chosen <-
-                    fits: bool = same_signature(asker.answers, signature) and counts[index] < limits.occurrences and asker.cost <= limits.budget - spent
+                    fits: bool = (same_signature(asker.answers, signature) can Abort.Panic) and counts[index] < limits.occurrences and asker.cost <= limits.budget - spent
                     index if fits and (chosen < 0 or asker.cost < askers[chosen].cost) else chosen
                 index += 1
 
@@ -116,30 +119,31 @@ module NestedRequests:
             left.output == right.output and left.inputs.count == right.inputs.count and all index in 0..<left.inputs.count where left.inputs[index] == right.inputs[index]
 
         # Runs expert CHOSEN on PORTS, serving what it asks until it answers.
-        def conversed(askers: darray[Asker]&, limits: Limits, chosen: i64, ports: darray[darray[u8]], counts: mutable view[i64], depth: i64, ledger: Ledger) -> Served can[Outside, Abort.Panic, Memory.Allocate]:
-            counts[chosen] <- counts[chosen] + 1
-            defer block:
-                counts[chosen] <- counts[chosen] - 1
-            # Take the child's history before appending the parent's exchange.
-            # The loop owns the growing array and returns its final header.
-            reply, spent, exchanges =
-                library: RequestLibrary = askers[chosen].library
-                while heard.state == TurnState.Asking |heard: mutable Heard = ForeignRequests::begun(library, ports), spent: i64 = ledger.spent + askers[chosen].cost, exchanges: mutable darray[Exchange] = ledger.exchanges| -> (ForeignRequests::concluded(heard), spent, exchanges):
-                    answer: Served = replied(askers, limits, chosen, heard, counts, depth + 1, Ledger{spent: spent, exchanges: exchanges})
-                    spent <- answer.ledger.spent
-                    exchanges <- answer.ledger.exchanges
-                    exchanges <- exchanges.push(Exchange{depth: depth, asker: chosen, request: heard.turn.request, ports: heard.ports, reply: answer.reply})
-                    heard <- ForeignRequests::resumed(library, heard.turn, answer.reply)
-            Served{reply: reply, ledger: Ledger{spent: spent, exchanges: exchanges}}
+        def conversed(askers: darray[Asker]&, limits: Limits, chosen: i64, ports: darray[darray[u8]], counts: mutable view[i64], depth: i64, ledger: Ledger) -> Served can[Outside, RequestStorage]:
+            can RequestStorage:
+                counts[chosen] <- counts[chosen] + 1
+                defer block:
+                    counts[chosen] <- counts[chosen] - 1
+                # Take the child's history before appending the parent's exchange.
+                # The loop owns the growing array and returns its final header.
+                reply, spent, exchanges =
+                    library: RequestLibrary = askers[chosen].library
+                    while heard.state == TurnState.Asking |heard: mutable Heard = ForeignRequests::begun(library, ports), spent: i64 = ledger.spent + askers[chosen].cost, exchanges: mutable darray[Exchange] = ledger.exchanges| -> (ForeignRequests::concluded(heard), spent, exchanges):
+                        answer: Served = replied(askers, limits, chosen, heard, counts, depth + 1, Ledger{spent: spent, exchanges: exchanges})
+                        spent <- answer.ledger.spent
+                        exchanges <- answer.ledger.exchanges
+                        exchanges <- exchanges.push(Exchange{depth: depth, asker: chosen, request: heard.turn.request, ports: heard.ports, reply: answer.reply})
+                        heard <- ForeignRequests::resumed(library, heard.turn, answer.reply)
+                Served{reply: reply, ledger: Ledger{spent: spent, exchanges: exchanges}}
 
         # Serves the question expert CHOSEN waits with. Where serving it is given up, so is the
         # expert's invocation.
-        def replied(askers: darray[Asker]&, limits: Limits, chosen: i64, heard: Heard, counts: mutable view[i64], depth: i64, ledger: Ledger) -> Served can[Outside, Abort.Panic, Memory.Allocate]:
+        def replied(askers: darray[Asker]&, limits: Limits, chosen: i64, heard: Heard, counts: mutable view[i64], depth: i64, ledger: Ledger) -> Served can[Outside, RequestStorage]:
             return Served{reply: ForeignRequests::refused(), ledger: ledger} if not declared(askers[chosen], heard.turn.request)
             waits: mutable bool = true
             defer block:
                 ForeignRequests::dropped(askers[chosen].library, heard.turn) if waits
-            answer: Served = serving(askers, limits, askers[chosen].asks[heard.turn.request], heard.ports, counts, depth, ledger)
+            answer: Served = serving(askers, limits, askers[chosen].asks[heard.turn.request], heard.ports, counts, depth, ledger) can RequestStorage
             waits <- false
             answer
 

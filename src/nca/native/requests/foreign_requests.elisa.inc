@@ -10,6 +10,9 @@ question is answered. Questions are put through the effect `Outside`, which the 
 handles at once or suspends.
 """
 
+# Caller-owned copies of request ports cross the library boundary.
+alias RequestStorage = Abort.Panic, Memory.Allocate, Memory.Release
+
 effect Outside:
     # Asks whoever started the inquiry for an answer of type OUTPUT to PORTS.
     def ask(output: i64, ports: darray[darray[u8]]) -> RequestReply
@@ -50,7 +53,7 @@ module ForeignRequests:
             RequestLibrary{begin: begin, resume: resume, cancel: cancel}
 
         # Starts an invocation on PORTS.
-        def begun(library: RequestLibrary, ports: darray[darray[u8]]&) -> Heard can[Abort.Panic, Memory.Allocate]:
+        def begun(library: RequestLibrary, ports: darray[darray[u8]]&) -> Heard can[RequestStorage]:
             bytes, starts, stops =
                 for port in ports |bytes: mutable darray[u8] = [], starts: mutable darray[i64] = [], stops: mutable darray[i64] = []| -> (bytes, starts, stops):
                     starts.push(bytes.count.i64())
@@ -65,10 +68,10 @@ module ForeignRequests:
                     nowhere: i64 = 0
                     entry: void& = library.begin.cast[void&]
                     entry.call_as[fn(u8&, usize, i64&, usize, i64&, usize, mutable RequestTurn&, TurnReceiver&) -> i64]((&bytes[0] if bytes.count > 0 else &empty), bytes.count, (&starts[0] if starts.count > 0 else &nowhere), starts.count, (&stops[0] if stops.count > 0 else &nowhere), stops.count, &turn, &receiver)
-                return checked_turn(library, state, turn, delivery)
+                return checked_turn(library, state, turn, delivery) can RequestStorage
 
         # Brings REPLY to the invocation TICKET names.
-        def resumed(library: RequestLibrary, ticket: RequestTurn, reply: RequestReply&) -> Heard can[Abort.Panic, Memory.Allocate]:
+        def resumed(library: RequestLibrary, ticket: RequestTurn, reply: RequestReply&) -> Heard can[RequestStorage]:
             turn: mutable RequestTurn = RequestTurn{request: 0, confidence: 0.0, cell: 0, generation: 0}
             delivery: mutable Delivery = Delivery{receipt: Receipt.Pending, block: 0, ports: 0}
             trusted Unsafe.PointerCast, Unsafe.PointerArithmetic:
@@ -77,7 +80,7 @@ module ForeignRequests:
                     empty: u8 = 0
                     entry: void& = library.resume.cast[void&]
                     entry.call_as[fn(u64, u64, u8&, usize, i64, f64, mutable RequestTurn&, TurnReceiver&) -> i64](ticket.cell, ticket.generation, (&reply.value[0] if reply.value.count > 0 else &empty), reply.value.count, (TurnState.Answered.i64() if reply.answered else TurnState.Abstained.i64()), reply.confidence, &turn, &receiver)
-                return checked_turn(library, state, turn, delivery)
+                return checked_turn(library, state, turn, delivery) can RequestStorage
 
         # Discards the invocation TICKET names.
         def dropped(library: RequestLibrary, ticket: RequestTurn) -> void:
@@ -86,10 +89,11 @@ module ForeignRequests:
 
         # Runs one expert on PORTS to its end, putting each of its questions outside as output
         # type the request it names.
-        def conversed(library: RequestLibrary, ports: darray[darray[u8]]) -> RequestReply can[Outside, Abort.Panic, Memory.Allocate]:
-            while heard.state == TurnState.Asking |heard: mutable Heard = begun(library, ports)| -> concluded(heard):
-                reply: RequestReply = outside_reply(library, heard)
-                heard <- resumed(library, heard.turn, reply)
+        def conversed(library: RequestLibrary, ports: darray[darray[u8]]) -> RequestReply can[Outside, RequestStorage]:
+            can RequestStorage:
+                while heard.state == TurnState.Asking |heard: mutable Heard = begun(library, ports)| -> concluded(heard):
+                    reply: RequestReply = outside_reply(library, heard) can Outside
+                    heard <- resumed(library, heard.turn, reply)
 
         # What an invocation that asks no more came to.
         def concluded(heard: Heard&) -> RequestReply can[Abort.Panic, Memory.Allocate]:
@@ -102,7 +106,7 @@ module ForeignRequests:
     private:
         # Decode the integer only at the library boundary. A rejected question
         # still owns a suspended computation that its library must release.
-        def checked_turn(library: RequestLibrary, code: i64, turn: RequestTurn, delivery: Delivery) -> Heard can[Abort.Panic, Memory.Allocate]:
+        def checked_turn(library: RequestLibrary, code: i64, turn: RequestTurn, delivery: Delivery) -> Heard can[RequestStorage]:
             state: TurnState =
                 if delivery.receipt != Receipt.Received:
                     dropped(library, turn) if code == TurnState.Asking.i64()
@@ -115,7 +119,7 @@ module ForeignRequests:
                     TurnState.Abstained
                 else:
                     TurnState.Failed
-            Heard{state: state, turn: turn, ports: unpacked(delivery, state)}
+            Heard{state: state, turn: turn, ports: unpacked(delivery, state) can RequestStorage}
 
         # The reply from outside to the question HEARD. Where the caller gives up instead, so is
         # the invocation that waits.
@@ -148,14 +152,14 @@ module ForeignRequests:
             trusted Unsafe.RawExtern, Unsafe.PointerCast, Unsafe.PointerArithmetic:
                 place: mutable void& = get context else return
                 delivery: mutable Delivery& = place.cast[mutable Delivery&]
-                if delivery.receipt != Receipt.Pending or not partitioned(bytes.len, ends):
+                if delivery.receipt != Receipt.Pending or not (partitioned(bytes.len, ends) can Abort.Panic):
                     delivery.receipt <- Receipt.Invalid
                     return
                 if ends.len == 0:
                     delivery.receipt <- Receipt.Received
                     return
                 delivery.receipt <- Receipt.Invalid
-                block: mutable heap void& = get malloc(ends.len * EndBytes + bytes.len) else return
+                block: mutable heap void& = get (malloc(ends.len * EndBytes + bytes.len) can Memory.Allocate) else return
                 laid: mutable i64& = block.cast[mutable i64&]
                 for index, end in ends.enumerate() |laid|:
                     laid[index] <- end
@@ -167,15 +171,15 @@ module ForeignRequests:
                 delivery.ports <- ends.len
 
         # The ports of DELIVERY, whose memory is given back.
-        def unpacked(delivery: Delivery, state: TurnState) -> darray[darray[u8]] can[Abort.Panic, Memory.Allocate]:
+        def unpacked(delivery: Delivery, state: TurnState) -> darray[darray[u8]] can[RequestStorage]:
             return [] if delivery.block == 0
             trusted Unsafe.RawExtern, Unsafe.PointerCast, Unsafe.PointerArithmetic:
                 if state == TurnState.Failed:
-                    free(delivery.block.cast[heap void&])
+                    free(delivery.block.cast[heap void&]) can Memory.Release
                     return []
                 ends: i64& = delivery.block.cast[i64&]
                 bytes: u8& = (delivery.block + (delivery.ports * EndBytes).uintptr()).cast[u8&]
                 ports: darray[darray[u8]] = [[bytes[index] for index in (ends[port - 1] if port > 0 else 0)..<ends[port]] for port in 0..<delivery.ports]
-                free(delivery.block.cast[heap void&])
+                free(delivery.block.cast[heap void&]) can Memory.Release
                 return ports
 

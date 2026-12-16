@@ -37,3 +37,15 @@ def test_experts_ask_each_other_without_python(toolchain: tuple[Path, Path], exp
     # Freed memory is overwritten, so a reply that did not outlive its sender is seen.
     environment = {**os.environ, "MallocScribble": "1", "MALLOC_PERTURB_": "85"}
     subprocess.run([program], cwd=experts, env=environment, check=True, timeout=20)
+
+
+def test_request_host_permission_grants(tmp_path: Path) -> None:
+    """Stage0 checks local grants separately from each function's declared effects."""
+    compiler = os.environ.get("ELISACORE_BIN")
+    if not compiler:
+        pytest.skip("set ELISACORE_BIN to check the request host with Stage0")
+    result = subprocess.run([compiler, "-O2", "-emit", "obj", "-o", tmp_path / "host.o", HERE / "host.elisa"],
+                            check=True, capture_output=True, text=True, timeout=30)
+    diagnostics = result.stdout + result.stderr
+    assert "no explicit local effect grant" not in diagnostics, diagnostics
+    assert "redundantly" not in diagnostics, diagnostics
