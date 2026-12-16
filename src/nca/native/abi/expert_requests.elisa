@@ -42,7 +42,7 @@ module Requested:
         # An invocation's answer, or the question it is suspended at.
         linear struct Progress:
             private:
-                state: i64
+                state: TurnState
                 request: i64
                 ports: darray[darray[u8]]
                 confidence: f64
@@ -67,16 +67,16 @@ module Requested:
         def given(progress: Progress, turn: mutable RequestTurn&, receiver: TurnReceiver&) -> i64 can[Abort.Panic, Memory.Allocate]:
             turn <- RequestTurn{request: progress.request, confidence: progress.confidence, cell: 0, generation: 0}
             delivered(receiver, progress.ports)
-            state: i64 = progress.state
+            state: TurnState = progress.state
             kept: bool = parked(move progress.rest, turn) can Global{Read,Write}
-            state if kept else TurnState.Failed
+            state.i64() if kept else TurnState.Failed.i64()
 
         # Goes on with the computation a ticket names.
         def resumed(cell: u64, generation: u64, reply: view[u8], outcome: i64, confidence: f64, turn: mutable RequestTurn&, receiver: TurnReceiver&) -> i64 can[Abort.Panic, Memory.Allocate]:
             progress: Progress =
                 rest: Effects::Resume[RequestReply, Progress]? = Parking::claim[RequestReply, Progress](Parking::Ticket{cell: cell, generation: generation}) can Global{Read,Write}
                 if move rest is suspended:
-                    Effects::resume(move suspended, RequestReply{answered: outcome == TurnState.Answered, value: [byte for byte in reply], confidence: confidence})
+                    Effects::resume(move suspended, RequestReply{answered: outcome == TurnState.Answered.i64(), value: [byte for byte in reply], confidence: confidence})
                 else:
                     failed()
             given(move progress, turn, receiver) can Global{Read,Write}

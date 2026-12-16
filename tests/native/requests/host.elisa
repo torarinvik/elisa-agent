@@ -95,10 +95,27 @@ def endings(handle: void&) -> i64:
         nothing: i64 = 0
         return entry.call_as[fn(i64) -> i64](nothing)
 
+def sampled(library: RequestLibrary, sample: u8) -> Heard can[Abort.Panic, Memory.Allocate]:
+    inputs: darray[darray[u8]] = ports(sample)
+    ForeignRequests::begun(library, inputs)
+
+def deliveries(handle: void&) -> bool can[Abort.Panic, Memory.Allocate]:
+    library: RequestLibrary = get ForeignRequests::entries(handle, "sample_turn") else return false
+    before: i64 = endings(handle)
+    valid: bool =
+        empty: RequestReply =
+            heard: Heard = sampled(library, 0)
+            ForeignRequests::concluded(heard)
+        empty.answered and empty.value.count == 0 and empty.confidence == 0.0
+    # The duplicate delivery came from a suspended invocation. Its cleanup ran once.
+    valid and (all sample in 1..<8 where sampled(library, sample.u8()).state == TurnState.Failed) and endings(handle) == before + 1
+
 def checked(first: void&, second: void&) -> i64 can[Abort.Panic, Memory.Allocate]:
-    counter: RequestLibrary = get ForeignRequests::entries(first) else return 2
-    pair: RequestLibrary = get ForeignRequests::entries(second) else return 3
-    served_rightly(experts(counter, pair), pair, second)
+    result: i64 =
+        counter: RequestLibrary = get ForeignRequests::entries(first) else return 2
+        pair: RequestLibrary = get ForeignRequests::entries(second) else return 3
+        served_rightly(experts(counter, pair), pair, second)
+    result if result != 0 else (0 if deliveries(second) else 14)
 
 def served_rightly(askers: darray[NestedRequests::Asker], pair: RequestLibrary, pair_handle: void&) -> i64 can[Abort.Panic, Memory.Allocate]:
     return 4 if immediate(askers, limits(100, 100), 0) != 1000

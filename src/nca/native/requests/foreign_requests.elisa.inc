@@ -22,15 +22,20 @@ struct RequestLibrary:
 
 # An expert's turn, as its library left it.
 struct Heard:
-    state: mutable i64
+    state: mutable TurnState
     turn: mutable RequestTurn
     ports: mutable darray[darray[u8]]
 
-# Ports a library handed over, copied out of it into memory of the caller's: their bytes, then
-# where each ends.
+# Distinguish a zero-port delivery from an omitted or repeated delivery.
+const enum Receipt of i64:
+    Pending = 0
+    Received = 1
+    Invalid = 2
+
+# Caller-owned copy of the port ends followed by the payload.
 struct Delivery:
+    receipt: mutable Receipt
     block: mutable uintptr
-    bytes: mutable usize
     ports: mutable usize
 
 module ForeignRequests:
@@ -52,7 +57,7 @@ module ForeignRequests:
                     bytes.extend(port)
                     stops.push(bytes.count.i64())
             turn: mutable RequestTurn = RequestTurn{request: 0, confidence: 0.0, cell: 0, generation: 0}
-            delivery: mutable Delivery = Delivery{block: 0, bytes: 0, ports: 0}
+            delivery: mutable Delivery = Delivery{receipt: Receipt.Pending, block: 0, ports: 0}
             trusted Unsafe.PointerCast, Unsafe.PointerArithmetic:
                 state: i64 = |turn, delivery|
                     receiver: TurnReceiver = receiver_of(&delivery)
@@ -60,19 +65,19 @@ module ForeignRequests:
                     nowhere: i64 = 0
                     entry: void& = library.begin.cast[void&]
                     entry.call_as[fn(u8&, usize, i64&, usize, i64&, usize, mutable RequestTurn&, TurnReceiver&) -> i64]((&bytes[0] if bytes.count > 0 else &empty), bytes.count, (&starts[0] if starts.count > 0 else &nowhere), starts.count, (&stops[0] if stops.count > 0 else &nowhere), stops.count, &turn, &receiver)
-                return Heard{state: state, turn: turn, ports: unpacked(delivery)}
+                return checked_turn(library, state, turn, delivery)
 
         # Brings REPLY to the invocation TICKET names.
         def resumed(library: RequestLibrary, ticket: RequestTurn, reply: RequestReply&) -> Heard can[Abort.Panic, Memory.Allocate]:
             turn: mutable RequestTurn = RequestTurn{request: 0, confidence: 0.0, cell: 0, generation: 0}
-            delivery: mutable Delivery = Delivery{block: 0, bytes: 0, ports: 0}
+            delivery: mutable Delivery = Delivery{receipt: Receipt.Pending, block: 0, ports: 0}
             trusted Unsafe.PointerCast, Unsafe.PointerArithmetic:
                 state: i64 = |turn, delivery|
                     receiver: TurnReceiver = receiver_of(&delivery)
                     empty: u8 = 0
                     entry: void& = library.resume.cast[void&]
-                    entry.call_as[fn(u64, u64, u8&, usize, i64, f64, mutable RequestTurn&, TurnReceiver&) -> i64](ticket.cell, ticket.generation, (&reply.value[0] if reply.value.count > 0 else &empty), reply.value.count, (TurnState.Answered if reply.answered else TurnState.Abstained), reply.confidence, &turn, &receiver)
-                return Heard{state: state, turn: turn, ports: unpacked(delivery)}
+                    entry.call_as[fn(u64, u64, u8&, usize, i64, f64, mutable RequestTurn&, TurnReceiver&) -> i64](ticket.cell, ticket.generation, (&reply.value[0] if reply.value.count > 0 else &empty), reply.value.count, (TurnState.Answered.i64() if reply.answered else TurnState.Abstained.i64()), reply.confidence, &turn, &receiver)
+                return checked_turn(library, state, turn, delivery)
 
         # Discards the invocation TICKET names.
         def dropped(library: RequestLibrary, ticket: RequestTurn) -> void:
@@ -95,6 +100,23 @@ module ForeignRequests:
             RequestReply{answered: false, value: [], confidence: 0.0}
 
     private:
+        # Decode the integer only at the library boundary. A rejected question
+        # still owns a suspended computation that its library must release.
+        def checked_turn(library: RequestLibrary, code: i64, turn: RequestTurn, delivery: Delivery) -> Heard can[Abort.Panic, Memory.Allocate]:
+            state: TurnState =
+                if delivery.receipt != Receipt.Received:
+                    dropped(library, turn) if code == TurnState.Asking.i64()
+                    TurnState.Failed
+                elif code == TurnState.Asking.i64():
+                    TurnState.Asking
+                elif code == TurnState.Answered.i64() and delivery.ports == 1 and turn.confidence >= 0.0 and turn.confidence <= 1.0:
+                    TurnState.Answered
+                elif code == TurnState.Abstained.i64() and delivery.ports == 0:
+                    TurnState.Abstained
+                else:
+                    TurnState.Failed
+            Heard{state: state, turn: turn, ports: unpacked(delivery, state)}
+
         # The reply from outside to the question HEARD. Where the caller gives up instead, so is
         # the invocation that waits.
         def outside_reply(library: RequestLibrary, heard: Heard) -> RequestReply can[Outside, Abort.Panic, Memory.Allocate]:
@@ -108,7 +130,6 @@ module ForeignRequests:
         const EndBytes: usize = 8
 
         def address_of(symbol: void&?) -> uintptr:
-            return 0 if symbol == null
             trusted Unsafe.PointerCast:
                 return (get symbol else return 0).cast[uintptr]
 
@@ -116,13 +137,24 @@ module ForeignRequests:
             trusted Unsafe.PointerCast:
                 return TurnReceiver{context: delivery.cast[mutable void&?], receive: received}
 
-        # Copies what a library hands over, which it frees once it has returned. Without memory
-        # for the copy nothing is delivered, and the turn has no ports.
+        # Require exactly one complete partition. Repeated ends denote empty ports.
+        def partitioned(size: usize, ends: view[i64]) -> bool can[Abort.Panic]:
+            return size == 0 if ends.len == 0
+            ends[ends.len - 1] == size.i64() and all index in 0..<ends.len where ends[index] >= (ends[index - 1] if index > 0 else 0)
+
+        # Copy while the library still owns the data. A zero-port question is
+        # a successful delivery even though it needs no allocation.
         def received(context: mutable void&?, bytes: view[u8], ends: view[i64]) -> void can[Abort.Panic, Memory.Allocate]:
             trusted Unsafe.RawExtern, Unsafe.PointerCast, Unsafe.PointerArithmetic:
                 place: mutable void& = get context else return
                 delivery: mutable Delivery& = place.cast[mutable Delivery&]
-                return if delivery.block != 0 or ends.len == 0
+                if delivery.receipt != Receipt.Pending or not partitioned(bytes.len, ends):
+                    delivery.receipt <- Receipt.Invalid
+                    return
+                if ends.len == 0:
+                    delivery.receipt <- Receipt.Received
+                    return
+                delivery.receipt <- Receipt.Invalid
                 block: mutable heap void& = get malloc(ends.len * EndBytes + bytes.len) else return
                 laid: mutable i64& = block.cast[mutable i64&]
                 for index, end in ends.enumerate() |laid|:
@@ -131,13 +163,16 @@ module ForeignRequests:
                 for index, byte in bytes.enumerate() |copied|:
                     copied[index] <- byte
                 delivery.block <- block.cast[uintptr]
-                delivery.bytes <- bytes.len
+                delivery.receipt <- Receipt.Received
                 delivery.ports <- ends.len
 
         # The ports of DELIVERY, whose memory is given back.
-        def unpacked(delivery: Delivery) -> darray[darray[u8]] can[Abort.Panic, Memory.Allocate]:
+        def unpacked(delivery: Delivery, state: TurnState) -> darray[darray[u8]] can[Abort.Panic, Memory.Allocate]:
             return [] if delivery.block == 0
             trusted Unsafe.RawExtern, Unsafe.PointerCast, Unsafe.PointerArithmetic:
+                if state == TurnState.Failed:
+                    free(delivery.block.cast[heap void&])
+                    return []
                 ends: i64& = delivery.block.cast[i64&]
                 bytes: u8& = (delivery.block + (delivery.ports * EndBytes).uintptr()).cast[u8&]
                 ports: darray[darray[u8]] = [[bytes[index] for index in (ends[port - 1] if port > 0 else 0)..<ends[port]] for port in 0..<delivery.ports]

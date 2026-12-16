@@ -369,7 +369,11 @@ and goes on with the reply. Its handler suspends the computation inside the
 expert's own library and gives the caller a one-shot ticket, so nothing is
 ever suspended through another library's frames. Such a library exports
 `nca_request_begin_v1`, `nca_request_resume_v1` and
-`nca_request_cancel_v1`.
+`nca_request_cancel_v1`. The host decodes the integer status into
+`TurnState` at the library boundary. It requires one delivery whose port
+ends partition all supplied bytes in order. An answer has exactly one
+port and confidence in [0, 1]. A malformed question is cancelled before
+routing, so its suspended invocation can release its resources.
 [`native/requests/nested_requests.elisa.inc`](src/nca/native/requests/nested_requests.elisa.inc)
 serves the questions from the installed experts, to any depth, within a
 budget and a limit on how often one expert may wait in a chain (Theorem
