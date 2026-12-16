@@ -58,7 +58,8 @@ module Tables:
                         matched.push(try match_of(&discovery, &expert))
                 types: Types =
                     for expert in matched |types: mutable Types = Types{names: [], ends: []}| -> types:
-                        types <- with_type(with_type(types, expert.input_type[0:expert.input_type.count]), expert.output_type[0:expert.output_type.count])
+                        add_type(types, expert.input_type[0:expert.input_type.count])
+                        add_type(types, expert.output_type[0:expert.output_type.count])
                 routing: Routing =
                     terms: RunTerms = configuration.terms
                     Routing{input_type: id_of(&types, terms.input_type), output_type: id_of(&types, terms.output_type), budget: terms.budget, step_budget: terms.step_budget, confidence: terms.confidence, capacity: terms.capacity, situation_capacity: terms.capacity if terms.situation_capacity == -1 else terms.situation_capacity, sharpness: configuration.sharpness, width: configuration.width, offered: terms.offered}
@@ -136,11 +137,10 @@ module Tables:
         def same_bytes(left: view[u8], right: view[u8]) -> bool can[Abort.Panic]:
             left.len == right.len and (equal and left[place] == byte for place, byte in right.enumerate() with equal: bool = true)
 
-        def with_type(types: mutable Types, name: view[u8]) -> Types can[Abort.Panic, Memory.Allocate]:
-            if id_of(&types, name) < 0:
+        def add_type(types: mutable Types&, name: view[u8]) -> void can[Abort.Panic, Memory.Allocate]:
+            if id_of(types, name) < 0:
                 types.names.extend([byte for byte in name])
                 types.ends.push(types.names.count.i64())
-            types
 
         def fixed(configuration: RunnerConfiguration&) -> Fixed can[Abort.Panic, Memory.Allocate]:
             parameters: darray[f64] =

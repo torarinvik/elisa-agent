@@ -34,21 +34,25 @@ module WordTables:
             while table.slots[slot] >= 0 and not holds_at(table, table.slots[slot], key, words) |slot: mutable usize = first_slot(key, table.slots.count)| -> table.slots[slot]:
                 slot <- (slot + 1) & (table.slots.count - 1)
 
-        # The table with `words` in it.
-        def interned(table: mutable WordTable, words: view[i64]) -> WordTable can[Memory.Allocate, Abort.Panic]:
-            if find(&table, words) >= 0:
-                table
+        # The number of `words`, added to the table when it lacks them.
+        def intern(table: mutable WordTable&, words: view[i64]) -> i64 can[Memory.Allocate, Abort.Panic]:
+            known: i64 = find(table, words)
+            if known >= 0:
+                known
             else:
-                appended(table, words)
+                append(table, words)
+                count(table) - 1
 
-        # The table with `words` as the new entry numbered `count(table)`; the table must lack
-        # them.
-        def appended(table: mutable WordTable, words: view[i64]) -> WordTable can[Memory.Allocate, Abort.Panic]:
+        # Adds `words` to the table as the new entry numbered `count(table)`; the table must
+        # lack them.
+        def append(table: mutable WordTable&, words: view[i64]) -> void can[Memory.Allocate, Abort.Panic]:
             table.words.extend(words)
             table.starts.push(table.words.count.i64())
             table.hashes.push(hash(words))
-            table.slots <- rehashed(table.hashes[0:table.hashes.count], 2 * table.slots.count) if 2 * table.hashes.count > table.slots.count else place(table.slots, table.hashes[table.hashes.count - 1], count(&table) - 1)
-            table
+            if 2 * table.hashes.count > table.slots.count:
+                table.slots <- rehashed(table.hashes[0:table.hashes.count], 2 * table.slots.count)
+            else:
+                table.slots[free_slot(table.slots[0:table.slots.count], table.hashes[table.hashes.count - 1])] <- count(table) - 1
 
         def hash(words: view[i64]) -> u64:
             ((value ^ word.u64()) * FnvPrime for word in words with value: u64 = FnvOffset)

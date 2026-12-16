@@ -84,14 +84,13 @@ extend ScopedBatch:
                 starts.push(cursor)
                 cursor <- cursor + try node_size(plan, cursor)
 
-        # The parts with one more body, the last, rooted at `root` over the givens `words`, each
-        # ending at `ends`.
-        def with_body(parts: mutable ProgramParts, root: i64, words: view[i64], ends: view[i64]) -> ProgramParts can[Memory.Allocate, Abort.Panic]:
+        # Adds one more body, the last, to the parts, rooted at `root` over the givens `words`,
+        # each ending at `ends`.
+        def add_body(parts: mutable ProgramParts&, root: i64, words: view[i64], ends: view[i64]) -> void can[Memory.Allocate, Abort.Panic]:
             parts.given_ends.extend([parts.given_words.count.i64() + end for end in ends])
             parts.given_words.extend(words)
             parts.body_ends.push(parts.given_ends.count.i64())
             parts.roots.push(root)
-            parts
 
         # Whether given `given` of the parts has the type `words`.
         def holds_type(parts: ProgramParts&, given: i64, words: view[i64]) -> bool can[Abort.Panic]:
@@ -143,16 +142,17 @@ extend ScopedBatch:
             argued.codes.push(library.calls[rule])
             for slot, child in children[0:slots].enumerate() |argued| -> argued:
                 words, ends = try Specialize::slot_givens(library.arities, library.slots, rule, slot.i64(), record)
-                argued <- with_body(argued, child, words[0:words.count], ends[0:ends.count])
+                add_body(argued, child, words[0:words.count], ends[0:ends.count])
                 argued.codes.push(argued.roots.count.i64() - 1)
 
         # The program of one plan over the request's givens `givens`.
         def program_of(library: SlottedLibrary, givens: view[i64], plan: view[i64]) -> darray[i64] error[PlanningError] can[Memory.Allocate, Abort.Panic]:
             parts: ProgramParts =
                 starts: darray[i64] = try node_starts(plan)
-                opened: mutable ProgramParts =
+                opened: mutable ProgramParts = ProgramParts{roots: [], body_ends: [], given_words: [], given_ends: [], codes: [], limits: []}
+                _ = |opened|
                     ends: darray[i64] = try Specialize::term_ends(library.arities, givens)
-                    with_body(ProgramParts{roots: [], body_ends: [], given_words: [], given_ends: [], codes: [], limits: []}, plan[plan.len - 1], givens, ends[0:ends.count])
+                    add_body(opened, plan[plan.len - 1], givens, ends[0:ends.count])
                 while compiled < opened.roots.count.i64() |compiled: mutable i64 = 0, opened| -> opened:
                     opened <- try emitted(plan, starts[0:starts.count], library, opened.roots[compiled], compiled, opened)
                     opened.limits.push(opened.codes.count.i64())

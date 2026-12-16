@@ -146,135 +146,111 @@ extend Specialize:
         def empty_catalog() -> ScopeCatalog can[Memory.Allocate]:
             ScopeCatalog{types: WordTables::empty(), scopes: WordTables::empty(), scope_types: [], scope_ends: []}
 
-        # The catalog with the terms of `patterns` under an instance's bindings numbered as
-        # types; their numbers in order; and their words back to back.
-        def numbered_terms(arities: view[i64], patterns: view[i64], spans: view[i64], grounded: view[i64], catalog: mutable ScopeCatalog) -> (catalog: ScopeCatalog, numbers: darray[i64], key: darray[i64]) error[PlanningError] can[Memory.Allocate, Abort.Panic]:
-            while cursor < patterns.len.i64() |cursor: mutable i64 = 0, catalog, numbers: mutable darray[i64] = [], key: mutable darray[i64] = []| -> (catalog, numbers, key):
+        # Numbers the terms of `patterns` under an instance's bindings as types of the catalog;
+        # gives their numbers in order and their words back to back.
+        def number_terms(arities: view[i64], patterns: view[i64], spans: view[i64], grounded: view[i64], catalog: mutable ScopeCatalog&) -> (numbers: darray[i64], key: darray[i64]) error[PlanningError] can[Memory.Allocate, Abort.Panic]:
+            while cursor < patterns.len.i64() |cursor: mutable i64 = 0, catalog, numbers: mutable darray[i64] = [], key: mutable darray[i64] = []| -> (numbers, key):
                 stop: i64 = try end_of(patterns, arities, cursor)
                 _ = |catalog, numbers, key|
                     term: darray[i64] = try slot_key(patterns[cursor:stop], spans, grounded)
-                    catalog.types <- WordTables::interned(catalog.types, term[0:term.count])
-                    numbers.push(WordTables::find(&catalog.types, term[0:term.count]))
+                    numbers.push(WordTables::intern(catalog.types, term[0:term.count]))
                     key.extend(term[0:term.count])
                 cursor <- stop
 
-        # The catalog with the one term of `pattern` numbered, and its number.
-        def single_term(arities: view[i64], pattern: view[i64], spans: view[i64], grounded: view[i64], catalog: mutable ScopeCatalog) -> (catalog: ScopeCatalog, number: i64) error[PlanningError] can[Memory.Allocate, Abort.Panic]:
-            numbered, numbers, _ = try numbered_terms(arities, pattern, spans, grounded, catalog)
+        # Numbers the one term of `pattern` in the catalog and gives its number.
+        def number_term(arities: view[i64], pattern: view[i64], spans: view[i64], grounded: view[i64], catalog: mutable ScopeCatalog&) -> i64 error[PlanningError] can[Memory.Allocate, Abort.Panic]:
+            numbers, _ = try number_terms(arities, pattern, spans, grounded, catalog)
             raise PlanningError.InvalidGraph if numbers.count != 1
-            (numbered, numbers[0])
+            numbers[0]
 
-        # The catalog with the scope `key` holding `members`, unless it has that scope.
-        def with_scope(catalog: mutable ScopeCatalog, key: view[i64], members: view[i64]) -> ScopeCatalog can[Memory.Allocate, Abort.Panic]:
-            if WordTables::find(&catalog.scopes, key) >= 0:
-                catalog
+        # Adds the scope `key` holding `members` to the catalog unless it has it; gives the
+        # scope's number.
+        def add_scope(catalog: mutable ScopeCatalog&, key: view[i64], members: view[i64]) -> i64 can[Memory.Allocate, Abort.Panic]:
+            known: i64 = WordTables::find(&catalog.scopes, key)
+            if known >= 0:
+                known
             else:
-                catalog.scopes <- WordTables::appended(catalog.scopes, key)
+                WordTables::append(catalog.scopes, key)
                 catalog.scope_types.extend(members)
                 catalog.scope_ends.push(catalog.scope_types.count.i64())
-                catalog
+                WordTables::count(&catalog.scopes) - 1
 
-        # The catalog with the scope a slot's input patterns open, and that scope's number.
-        def slot_scope(arities: view[i64], patterns: view[i64], spans: view[i64], grounded: view[i64], catalog: mutable ScopeCatalog) -> (catalog: ScopeCatalog, scope: i64) error[PlanningError] can[Memory.Allocate, Abort.Panic]:
-            numbered, members, key = try numbered_terms(arities, patterns, spans, grounded, catalog)
-            scoped: ScopeCatalog = with_scope(numbered, key[0:key.count], members[0:members.count])
-            number: i64 = WordTables::find(&scoped.scopes, key[0:key.count])
-            (scoped, number)
+        # Adds the scope a slot's input patterns open to the catalog and gives its number.
+        def slot_scope(arities: view[i64], patterns: view[i64], spans: view[i64], grounded: view[i64], catalog: mutable ScopeCatalog&) -> i64 error[PlanningError] can[Memory.Allocate, Abort.Panic]:
+            members, key = try number_terms(arities, patterns, spans, grounded, catalog)
+            add_scope(catalog, key[0:key.count], members[0:members.count])
 
         # The bounds of a rule's output pattern and of its input patterns in `program`.
         def rule_bounds(arities: view[i64], program: view[i64], ends: view[i64], rule: i64) -> (start: i64, split: i64, stop: i64) error[PlanningError] can[Abort.Panic]:
             start: i64 = ends[rule - 1] if rule > 0 else 0
             (start, try end_of(program, arities, start), ends[rule])
 
-        # The catalog with an instance's output numbered, and the output's number.
-        def with_output(arities: view[i64], program: view[i64], ends: view[i64], grounded: view[i64], start: i64, catalog: mutable ScopeCatalog) -> (catalog: ScopeCatalog, output: i64) error[PlanningError] can[Memory.Allocate, Abort.Panic]:
+        # Numbers an instance's output in the catalog and gives its number.
+        def number_output(arities: view[i64], program: view[i64], ends: view[i64], grounded: view[i64], start: i64, catalog: mutable ScopeCatalog&) -> i64 error[PlanningError] can[Memory.Allocate, Abort.Panic]:
             spans: darray[i64] = binding_spans(grounded, start)
             start_of_rule, split, _ = try rule_bounds(arities, program, ends, grounded[start + 1])
-            try single_term(arities, program[start_of_rule:split], spans[0:spans.count], grounded, catalog)
+            try number_term(arities, program[start_of_rule:split], spans[0:spans.count], grounded, catalog)
 
-        # The instance types with one more instance's inputs.
-        def with_arguments(instances: mutable InstanceTypes, arguments: view[i64]) -> InstanceTypes can[Memory.Allocate]:
-            instances.inputs.extend(arguments)
-            instances.input_ends.push(instances.inputs.count.i64())
-            instances
-
-        # The instance types with one more slot of the current instance.
-        def with_slot(instances: mutable InstanceTypes, scope: i64, target: i64) -> InstanceTypes can[Memory.Allocate]:
-            instances.slot_scopes.push(scope)
-            instances.slot_targets.push(target)
-            instances
-
-        # The instance types with the current instance's slots closed.
-        def with_slot_end(instances: mutable InstanceTypes) -> InstanceTypes can[Memory.Allocate]:
-            instances.slot_ends.push(instances.slot_scopes.count.i64())
-            instances
-
-        # The catalog and instance types with an instance's inputs numbered.
-        def with_inputs(arities: view[i64], program: view[i64], ends: view[i64], rule: i64, spans: view[i64], grounded: view[i64], catalog: mutable ScopeCatalog, instances: mutable InstanceTypes) -> (catalog: ScopeCatalog, instances: InstanceTypes) error[PlanningError] can[Memory.Allocate, Abort.Panic]:
+        # Numbers an instance's inputs in the catalog and adds them to the instance types.
+        def add_inputs(arities: view[i64], program: view[i64], ends: view[i64], rule: i64, spans: view[i64], grounded: view[i64], catalog: mutable ScopeCatalog&, instances: mutable InstanceTypes&) -> void error[PlanningError] can[Memory.Allocate, Abort.Panic]:
             _, split, stop = try rule_bounds(arities, program, ends, rule)
-            numbered, arguments, _ = try numbered_terms(arities, program[split:stop], spans, grounded, catalog)
-            (numbered, with_arguments(instances, arguments[0:arguments.count]))
+            arguments, _ = try number_terms(arities, program[split:stop], spans, grounded, catalog)
+            instances.inputs.extend(arguments[0:arguments.count])
+            instances.input_ends.push(instances.inputs.count.i64())
 
-        # The catalog and instance types with an instance's slot scopes and targets numbered.
-        def with_slots(arities: view[i64], slots: SlotPatterns, rule: i64, spans: view[i64], grounded: view[i64], catalog: mutable ScopeCatalog, instances: mutable InstanceTypes) -> (catalog: ScopeCatalog, instances: InstanceTypes) error[PlanningError] can[Memory.Allocate, Abort.Panic]:
-            numbered, filled =
-                first_slot: i64 = slots.rule_slots[rule - 1] if rule > 0 else 0
-                for slot in first_slot..<slots.rule_slots[rule] |catalog, instances| -> (catalog, instances):
-                    rebind catalog, opened: i64 =
-                        try slot_scope(arities, span_of(slots.inputs, slots.input_ends, slot), spans, grounded, catalog)
-                    rebind catalog, target: i64 =
-                        try single_term(arities, span_of(slots.targets, slots.target_ends, slot), spans, grounded, catalog)
-                    instances <- with_slot(instances, opened, target)
-            (numbered, with_slot_end(filled))
+        # Numbers an instance's slot scopes and targets in the catalog and adds them to the
+        # instance types.
+        def add_slots(arities: view[i64], slots: SlotPatterns, rule: i64, spans: view[i64], grounded: view[i64], catalog: mutable ScopeCatalog&, instances: mutable InstanceTypes&) -> void error[PlanningError] can[Memory.Allocate, Abort.Panic]:
+            first_slot: i64 = slots.rule_slots[rule - 1] if rule > 0 else 0
+            for slot in first_slot..<slots.rule_slots[rule] |catalog, instances|:
+                instances.slot_scopes.push(try slot_scope(arities, span_of(slots.inputs, slots.input_ends, slot), spans, grounded, catalog))
+                instances.slot_targets.push(try number_term(arities, span_of(slots.targets, slots.target_ends, slot), spans, grounded, catalog))
+            instances.slot_ends.push(instances.slot_scopes.count.i64())
 
-        # The catalog and instance types with an instance's inputs and slots numbered.
-        def with_instance(arities: view[i64], slots: SlotPatterns, program: view[i64], ends: view[i64], grounded: view[i64], start: i64, catalog: mutable ScopeCatalog, instances: mutable InstanceTypes) -> (catalog: ScopeCatalog, instances: InstanceTypes) error[PlanningError] can[Memory.Allocate, Abort.Panic]:
+        # Numbers an instance's inputs and slots in the catalog and adds them to the instance
+        # types.
+        def add_instance(arities: view[i64], slots: SlotPatterns, program: view[i64], ends: view[i64], grounded: view[i64], start: i64, catalog: mutable ScopeCatalog&, instances: mutable InstanceTypes&) -> void error[PlanningError] can[Memory.Allocate, Abort.Panic]:
             rule: i64 = grounded[start + 1]
             spans: darray[i64] = binding_spans(grounded, start)
-            rebind catalog, instances =
-                try with_inputs(arities, program, ends, rule, spans[0:spans.count], grounded, catalog, instances)
-            try with_slots(arities, slots, rule, spans[0:spans.count], grounded, catalog, instances)
+            try add_inputs(arities, program, ends, rule, spans[0:spans.count], grounded, catalog, instances)
+            try add_slots(arities, slots, rule, spans[0:spans.count], grounded, catalog, instances)
 
-        # The catalog with the element of a sequence type numbered, and of its element's, each
-        # a scope alone.
-        def with_element_chain(catalog: mutable ScopeCatalog, number: i64, sequence: i64) -> ScopeCatalog can[Memory.Allocate, Abort.Panic]:
-            while term.count > 0 and term[0] == sequence |term: mutable darray[i64] = [word for word in WordTables::entry(&catalog.types, number)], catalog| -> catalog:
+        # Adds the element of a sequence type to the catalog, and its element's, each as a type
+        # and as a scope holding it alone.
+        def add_element_chain(catalog: mutable ScopeCatalog&, number: i64, sequence: i64) -> void can[Memory.Allocate, Abort.Panic]:
+            while term.count > 0 and term[0] == sequence |term: mutable darray[i64] = [word for word in WordTables::entry(&catalog.types, number)], catalog|:
                 element: darray[i64] = [word for word in term[1:term.count]]
-                catalog <- with_element_scope(catalog, element[0:element.count])
+                members: darray[i64] = [WordTables::intern(catalog.types, element[0:element.count])]
+                _ = add_scope(catalog, element[0:element.count], members[0:1])
                 term <- element
 
-        # The catalog with `element` numbered as a type and as a scope holding it alone.
-        def with_element_scope(catalog: mutable ScopeCatalog, element: view[i64]) -> ScopeCatalog can[Memory.Allocate, Abort.Panic]:
-            catalog.types <- WordTables::interned(catalog.types, element)
-            members: darray[i64] = [WordTables::find(&catalog.types, element)]
-            with_scope(catalog, element, members[0:1])
+        # Adds the elements of every sequence type to the catalog.
+        def add_elements(catalog: mutable ScopeCatalog&, sequence: i64) -> void can[Memory.Allocate, Abort.Panic]:
+            for number in 0..<(WordTables::count(&catalog.types) if sequence >= 0 else 0) |catalog|:
+                add_element_chain(catalog, number, sequence)
 
-        # The catalog with the elements of every sequence type numbered.
-        def with_elements(catalog: mutable ScopeCatalog, sequence: i64) -> ScopeCatalog can[Memory.Allocate, Abort.Panic]:
-            for number in 0..<(WordTables::count(&catalog.types) if sequence >= 0 else 0) |catalog| -> catalog:
-                catalog <- with_element_chain(catalog, number, sequence)
-
-        # The catalog with the givens' types and their scope, and whether the givens are distinct.
-        def root_scoped(arities: view[i64], available: view[i64], grounded: view[i64]) -> (catalog: ScopeCatalog, distinct_givens: bool) error[PlanningError] can[Memory.Allocate, Abort.Panic]:
+        # Adds the givens' types and their scope to the catalog; gives whether the givens are
+        # distinct.
+        def add_root_scope(arities: view[i64], available: view[i64], grounded: view[i64], catalog: mutable ScopeCatalog&) -> bool error[PlanningError] can[Memory.Allocate, Abort.Panic]:
             # Ground patterns bind no variables: their bindings are an empty view.
-            rooted, givens, root_key = try numbered_terms(arities, available, grounded[0:0], grounded, empty_catalog())
-            (with_scope(rooted, root_key[0:root_key.count], givens[0:givens.count]), distinct(givens[0:givens.count]))
+            givens, root_key = try number_terms(arities, available, grounded[0:0], grounded, catalog)
+            _ = add_scope(catalog, root_key[0:root_key.count], givens[0:givens.count])
+            distinct(givens[0:givens.count])
 
         # The givens' types and scope, then the goals', every output, and each instance's
         # inputs and slots in turn, then the sequences' elements (see the start of this file).
         def numbered_instances(arities: view[i64], program: view[i64], ends: view[i64], slots: SlotPatterns, sequence: i64, available: view[i64], goals: view[i64], grounded: view[i64], order: view[i64]) -> NumberedInstances error[PlanningError] can[Memory.Allocate, Abort.Panic]:
-            rooted, distinct_givens = try root_scoped(arities, available, grounded)
-            aimed, goal_types, _ = try numbered_terms(arities, goals, grounded[0:0], grounded, rooted)
-            produced, outputs =
-                for start in order |catalog: mutable ScopeCatalog = aimed, outputs: mutable darray[i64] = []| -> (catalog, outputs):
-                    rebind catalog, output: i64 =
-                        try with_output(arities, program, ends, grounded, start, catalog)
-                    outputs.push(output)
-            typed, instances =
-                for start in order |catalog: mutable ScopeCatalog = produced, instances: mutable InstanceTypes = InstanceTypes{outputs: outputs, input_ends: [], inputs: [], slot_ends: [], slot_scopes: [], slot_targets: []}| -> (catalog, instances):
-                    rebind catalog, instances =
-                        try with_instance(arities, slots, program, ends, grounded, start, catalog, instances)
-            NumberedInstances{catalog: with_elements(typed, sequence), goals: goal_types, instances: instances, distinct_givens: distinct_givens}
+            catalog: mutable ScopeCatalog = empty_catalog()
+            distinct_givens: bool = try add_root_scope(arities, available, grounded, catalog)
+            goal_types, _ = try number_terms(arities, goals, grounded[0:0], grounded, catalog)
+            outputs: darray[i64] =
+                for start in order |catalog, outputs: mutable darray[i64] = []| -> outputs:
+                    outputs.push(try number_output(arities, program, ends, grounded, start, catalog))
+            instances: InstanceTypes =
+                for start in order |catalog, instances: mutable InstanceTypes = InstanceTypes{outputs: outputs, input_ends: [], inputs: [], slot_ends: [], slot_scopes: [], slot_targets: []}| -> instances:
+                    try add_instance(arities, slots, program, ends, grounded, start, catalog, instances)
+            add_elements(catalog, sequence)
+            NumberedInstances{catalog: catalog, goals: goal_types, instances: instances, distinct_givens: distinct_givens}
 
         # A row (type, element, element's scope) per sequence type, and each type's row or -1.
         def sequence_rows(catalog: ScopeCatalog&, sequence: i64) -> (rows: darray[i64], row_of: darray[i64]) can[Memory.Allocate, Abort.Panic]:
@@ -365,7 +341,7 @@ extend Specialize:
             any place in 0..<arguments.len where supplied[arguments[place]] and holds(arguments[place + 1:arguments.len], arguments[place])
 
         # The given bitmap: each scope's types, and which types some scope supplies.
-        def marked_givens(catalog: ScopeCatalog&, given: mutable view[u8]) -> (given: view[u8], supplied: darray[bool]) can[Memory.Allocate, Abort.Panic]:
+        def marked_givens(catalog: ScopeCatalog&, given: mutable view[u8]) -> (given: mutable view[u8], supplied: darray[bool]) can[Memory.Allocate, Abort.Panic]:
             types: i64 = WordTables::count(&catalog.types)
             scopes: i64 = WordTables::count(&catalog.scopes)
             # The bitmap may still hold an earlier request's marks.
@@ -387,17 +363,17 @@ extend Specialize:
             LayoutOffsets{words: words, goals: goal_start, instances: goal_start + goals, scopes: scope_start, givens: given_start}
 
         # The layout with `values` written from `at` on.
-        def copied(layout: mutable view[i64], at: i64, values: view[i64]) -> view[i64] can[Abort.Panic]:
+        def copied(layout: mutable view[i64], at: i64, values: view[i64]) -> mutable view[i64] can[Abort.Panic]:
             for place, value in values.enumerate() |layout| -> layout:
                 layout[at + place.i64()] <- value
 
         # The layout with each instance's rule plus one written from `at` on.
-        def with_rules(layout: mutable view[i64], at: i64, order: view[i64], grounded: view[i64]) -> view[i64] can[Abort.Panic]:
+        def with_rules(layout: mutable view[i64], at: i64, order: view[i64], grounded: view[i64]) -> mutable view[i64] can[Abort.Panic]:
             for place, start in order.enumerate() |layout| -> layout:
                 layout[at + place.i64()] <- grounded[start + 1] + 1
 
         # The layout with every scope's givens written from `at` on, as absolute vertices.
-        def with_givens(layout: mutable view[i64], at: i64, catalog: ScopeCatalog&) -> view[i64] can[Abort.Panic]:
+        def with_givens(layout: mutable view[i64], at: i64, catalog: ScopeCatalog&) -> mutable view[i64] can[Abort.Panic]:
             types: i64 = WordTables::count(&catalog.types)
             for place, member in catalog.scope_types.enumerate() |layout, scope: mutable i64 = 0| -> layout:
                 while place.i64() >= catalog.scope_ends[scope] |scope|:
@@ -405,7 +381,7 @@ extend Specialize:
                 layout[at + place.i64()] <- scope * types + member
 
         # Writes the layout (see the start of this file).
-        def written_layout(catalog: ScopeCatalog&, goals: view[i64], order: view[i64], grounded: view[i64], layout: mutable view[i64]) -> view[i64] error[PlanningError] can[Abort.Panic]:
+        def written_layout(catalog: ScopeCatalog&, goals: view[i64], order: view[i64], grounded: view[i64], layout: mutable view[i64]) -> mutable view[i64] error[PlanningError] can[Abort.Panic]:
             offsets: LayoutOffsets = try layout_offsets(catalog, goals.len.i64(), order.len.i64(), layout.len.i64())
             layout <- copied(layout, 0, catalog.types.starts[0:catalog.types.starts.count])
             layout <- copied(layout, offsets.words, catalog.types.words[0:catalog.types.words.count])

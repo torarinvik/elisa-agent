@@ -82,15 +82,15 @@ def branches(path: cstr) -> i32 error[RootError] can[Blocking.IO, Memory.Allocat
     points: PageLookup[2] = [PageLookup{channel: 1, address: 0}, PageLookup{channel: 2, address: 1}]
     left, right = |tree|
         data: u8[3] = [10, 20, 30]
-        tree <- try PageBranches::write(tree, original, points[0], data[0:1])
+        try PageBranches::write(tree, original, points[0], data[0:1])
         sibling = |tree|
             shared: PageTip = PageBranches::tip(&tree)
-            tree <- try PageBranches::write(tree, shared, points[0], data[1:2])
+            try PageBranches::write(tree, shared, points[0], data[1:2])
             sibling: PageTip = PageBranches::tip(&tree)
-            tree <- try PageBranches::write(tree, shared, points[1], data[2:3])
+            try PageBranches::write(tree, shared, points[1], data[2:3])
             sibling if (try branch_value(&tree, shared, points[0])) == 10 else original
         current: PageTip = PageBranches::tip(&tree)
-        tree <- try PageBranches::write(tree, current, points[1], data[0:0])
+        try PageBranches::write(tree, current, points[1], data[0:0])
         (sibling, current)
     return 3 if (try branch_value(&tree, left, points[1])) != -1
     return 4 if (try branch_value(&tree, right, points[0])) != 10
@@ -132,9 +132,10 @@ def branches(path: cstr) -> i32 error[RootError] can[Blocking.IO, Memory.Allocat
                 _: false
                 error failure: failure == RootError.Conflict
         cleared: RetainedBranches =
-            updated: PageTree =
+            updated: mutable PageTree = kept.tree
+            _ = |updated|
                 value: u8[1] = [31]
-                try PageBranches::write(kept.tree, kept.tips[0], points[1], value[0:1])
+                try PageBranches::write(updated, kept.tips[0], points[1], value[0:1])
             return 22 if (try branch_value(&updated, PageBranches::tip(&updated), points[1])) != 31
             try PageBranches::retain(updated, roots[0:0], 11)
         if not conflict or not stale:
