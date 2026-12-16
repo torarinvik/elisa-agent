@@ -3,6 +3,7 @@
 module Shallow:
     private:
         def validate(given: view[u8], outputs: view[i64], ends: view[i64], inputs: view[i64], goal: i64, fuel: i64) -> void error[PlanningError] can[Abort.Panic]:
+            ensure fuel >= 0
             raise PlanningError.InvalidGraph if fuel < 0 or goal < 0 or goal.usize() >= given.len or outputs.len != ends.len
             for vertex in inputs:
                 raise PlanningError.InvalidGraph if vertex < 0 or vertex.usize() >= given.len
@@ -18,6 +19,7 @@ module Shallow:
 
         def search(generations: view[i64], limit: i64, given: view[u8], outputs: view[i64], ends: view[i64], inputs: view[i64], goal: i64, fuel: i64, arrivals: mutable view[i64]) -> i64 can[Abort.Panic]:
             requires arrivals.len == given.len and fuel >= 0
+            ensure result >= 0
             return 0 if fuel == 0
             for vertex, present in given.enumerate() |arrivals|:
                 arrivals[vertex] <- 1 if present != 0 else 0
@@ -54,6 +56,7 @@ module Shallow:
 
         def earliest(generations: view[i64], given: view[u8], outputs: view[i64], ends: view[i64], inputs: view[i64], goal: i64, fuel: i64, left: mutable view[i64], right: mutable view[i64]) -> i64 can[Abort.Panic]:
             requires given.len == left.len and given.len == right.len
+            requires generations.len == outputs.len
             return -1 if fuel == 0
             for vertex, present in given.enumerate() |left|:
                 left[vertex] <- 0 if present != 0 else -1
@@ -72,9 +75,11 @@ module Shallow:
             left[goal] if fuel % 2 == 1 else right[goal]
 
         def check_generations(generations: view[i64], outputs: view[i64]) -> void error[PlanningError] can[Abort.Panic]:
+            ensure generations.len == outputs.len
             raise PlanningError.InvalidGraph if generations.len != outputs.len or (any value in generations where value < 0)
 
         def witness(generations: view[i64], limit: i64, schedule: view[i64], given: view[u8], outputs: view[i64], ends: view[i64], inputs: view[i64], goal: i64, fuel: i64, cells: i64) -> darray[i64] error[PlanningError] can[Abort.Panic, Memory.Allocate]:
+            requires fuel >= 0
             raise PlanningError.InvalidWorkspace if cells < 0
             arrivals: mutable darray[i64] = [0 for _ in given]
             depth: i64 = search(generations, limit, given, outputs, ends, inputs, goal, fuel, arrivals[0:arrivals.count])
@@ -105,6 +110,7 @@ module Shallow:
             Witness::extract(given, outputs, ends, inputs, choices[0:choices.count], inputs[0:0], inputs[0:0], inputs[0:0], 0, (depth - 1) * given.len.i64() + goal, goal)
 
         def first_prefix(generations: view[i64], given: view[u8], outputs: view[i64], ends: view[i64], inputs: view[i64], goal: i64, fuel: i64) -> i64 can[Abort.Panic, Memory.Allocate]:
+            requires generations.len == outputs.len
             left: mutable darray[i64] = [0 for _ in given]
             right: mutable darray[i64] = [0 for _ in given]
             earliest(generations, given, outputs, ends, inputs, goal, fuel, left[0:left.count], right[0:right.count])
