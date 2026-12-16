@@ -120,11 +120,17 @@ module NestedRequests:
             counts[chosen] <- counts[chosen] + 1
             defer block:
                 counts[chosen] <- counts[chosen] - 1
-            library: RequestLibrary = askers[chosen].library
-            while heard.state == TurnState.Asking |heard: mutable Heard = ForeignRequests::begun(library, ports), used: mutable Ledger = Ledger{spent: ledger.spent + askers[chosen].cost, exchanges: ledger.exchanges}| -> Served{reply: ForeignRequests::concluded(heard), ledger: used}:
-                answer: Served = replied(askers, limits, chosen, heard, counts, depth + 1, used)
-                used <- recorded(answer.ledger, Exchange{depth: depth, asker: chosen, request: heard.turn.request, ports: heard.ports, reply: answer.reply})
-                heard <- ForeignRequests::resumed(library, heard.turn, answer.reply)
+            # Take the child's history before appending the parent's exchange.
+            # The loop owns the growing array and returns its final header.
+            reply, spent, exchanges =
+                library: RequestLibrary = askers[chosen].library
+                while heard.state == TurnState.Asking |heard: mutable Heard = ForeignRequests::begun(library, ports), spent: i64 = ledger.spent + askers[chosen].cost, exchanges: mutable darray[Exchange] = ledger.exchanges| -> (ForeignRequests::concluded(heard), spent, exchanges):
+                    answer: Served = replied(askers, limits, chosen, heard, counts, depth + 1, Ledger{spent: spent, exchanges: exchanges})
+                    spent <- answer.ledger.spent
+                    exchanges <- answer.ledger.exchanges
+                    exchanges <- exchanges.push(Exchange{depth: depth, asker: chosen, request: heard.turn.request, ports: heard.ports, reply: answer.reply})
+                    heard <- ForeignRequests::resumed(library, heard.turn, answer.reply)
+            Served{reply: reply, ledger: Ledger{spent: spent, exchanges: exchanges}}
 
         # Serves the question expert CHOSEN waits with. Where serving it is given up, so is the
         # expert's invocation.
@@ -140,10 +146,6 @@ module NestedRequests:
         # Whether the expert's contract has the request it put; no other is served.
         def declared(asker: Asker&, request: i64) -> bool:
             request >= 0 and request < asker.asks.count.i64()
-
-        def recorded(ledger: Ledger, exchange: Exchange) -> Ledger can[Memory.Allocate]:
-            exchanges: mutable darray[Exchange] = ledger.exchanges
-            Ledger{spent: ledger.spent, exchanges: exchanges.push(exchange)}
 
         def same_ports(left: darray[darray[u8]]&, right: darray[darray[u8]]&) -> bool can[Abort.Panic]:
             left.count == right.count and all port in 0..<left.count where left[port].count == right[port].count and (all index in 0..<left[port].count where left[port][index] == right[port][index])

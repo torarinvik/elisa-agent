@@ -384,7 +384,10 @@ expert once it returns. Checking the limit takes constant time per candidate,
 with one counter per registered expert and a continuation frame per level.
 What no expert may answer goes to the effect `Outside`, which the
 caller handles at once or suspends with every expert that waits. The
-recorded exchanges run an expert again without the others (Theorem 14.19).
+request loop carries the cumulative cost and exchange array forward from
+each child before appending the parent's exchange. Continuing with a
+previous ledger preserves its entries and charges against the same budget.
+The recorded exchanges run an expert again without the others (Theorem 14.19).
 The theorems are of the `Prog` model; `tests/native/requests` checks the
 implementation with two libraries that ask each other, without CPython.
 

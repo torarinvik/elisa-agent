@@ -53,6 +53,18 @@ def inherited(askers: darray[NestedRequests::Asker]) -> bool can[Abort.Panic, Me
             NestedRequests::served(askers, limits(10, 3), signature(2), ports(1), chain, NestedRequests::unused())
         return not capped.reply.answered and capped.ledger.spent == 0 and allowed.reply.answered and allowed.ledger.spent == 2 and allowed.ledger.exchanges.count == 1 and allowed.ledger.exchanges[0].depth == 2
 
+# A second inquiry takes over the first one's spending and grows its history.
+def continued(askers: darray[NestedRequests::Asker]) -> bool can[Abort.Panic, Memory.Allocate]:
+    can Outside with Nobody():
+        combined: NestedRequests::Served =
+            first: NestedRequests::Served = NestedRequests::served(askers, limits(3, 3), signature(2), ports(2), [], NestedRequests::unused())
+            NestedRequests::served(askers, limits(36, 33), signature(2), ports(32), [], first.ledger)
+        return false if not combined.reply.answered or combined.ledger.spent != 36 or combined.ledger.exchanges.count != 34
+        return all index in 0..<34 where ordered(combined.ledger.exchanges[index], (index if index < 2 else index - 2).i64(), (2 if index < 2 else 32))
+
+def ordered(exchange: NestedRequests::Exchange&, offset: i64, length: i64) -> bool can[Abort.Panic]:
+    exchange.depth == length - offset - 1 and exchange.reply.answered and exchange.reply.value[0].i64() == offset and exchange.ports[0][0].i64() == offset
+
 # The sum for NUMBER, where the caller answers VALUE only after everything has returned to it.
 def delayed(askers: darray[NestedRequests::Asker], pair: RequestLibrary, number: u8, value: u8) -> i64 can[Abort.Panic, Memory.Allocate]:
     asked, rest =
@@ -133,6 +145,7 @@ def served_rightly(askers: darray[NestedRequests::Asker], pair: RequestLibrary, 
     given_up(askers)
     return 10 if endings(pair_handle) != 4
     return 12 if not inherited(askers)
+    return 15 if not continued(askers)
     return 13 if immediate(askers, limits(129, 129), 128) != 1280129128
     for _ in 0..<1000:
         return 11 if immediate(askers, limits(100, 100), 5) != 50006005
