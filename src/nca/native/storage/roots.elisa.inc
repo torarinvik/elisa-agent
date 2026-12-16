@@ -111,12 +111,19 @@ module StoreRoots:
 
     public:
         def encode(root: StoreRoot) -> darray[u8] error[RootError] can[Abort.Panic, Memory.Allocate]:
+            record = try descriptor(root)
+            [byte for byte in record]
+
+        # Publication needs exactly one descriptor, independent of the manifest size.
+        def descriptor(root: StoreRoot) -> u8[64] error[RootError] can[Abort.Panic]:
             raise RootError.Corrupt if not valid(root)
-            prefix: darray[u8] =
+            record: mutable u8[64] =
                 words: u64[7] = [Magic, root.store, root.generation, root.transaction, root.offset, root.length, root.checksum]
-                for word in words |record: mutable darray[u8] = []| -> record:
-                    record <- append_word(record, word)
-            append_word(prefix, checksum(prefix[0:prefix.count]))
+                for index, word in words.enumerate() |bytes: mutable u8[64] = []| -> bytes:
+                    for shift in 0..<8 |bytes|:
+                        bytes[index * 8 + shift] <- word_byte(word, shift.usize())
+            for shift in 0..<8 |record, digest: u64 = checksum(record[0:56])| -> record:
+                record[56 + shift] <- word_byte(digest, shift.usize())
 
         # Only a torn or absent slot may be skipped. An intact newer descriptor
         # pointing outside the file is evidence of lost data, not an older commit.
@@ -146,6 +153,10 @@ module StoreRoots:
         def valid(root: StoreRoot) -> bool:
             root.store != 0 and root.transaction != 0 and root.offset >= DataStart and root.offset <= LargestOffset and root.length > 0 and root.length <= LargestOffset - root.offset
 
+        def word_byte(value: u64, shift: usize) -> u8:
+            requires shift < 8
+            ((value >> (8 * shift).u64()) & 255).u8()
+
         def newer(candidate: StoreRoot, previous: StoreRoot) -> StoreRoot error[RootError]:
             requires candidate.generation > previous.generation
             raise RootError.Conflict if candidate.generation - previous.generation != 1 or candidate.transaction == previous.transaction
@@ -154,7 +165,7 @@ module StoreRoots:
     public:
         def append_word(record: mutable darray[u8], value: u64) -> darray[u8] can[Abort.Panic, Memory.Allocate]:
             for shift in 0..<8 |record| -> record:
-                record.push(((value >> (8 * shift).u64()) & 255).u8())
+                record.push(word_byte(value, shift.usize()))
 
         def read_word(bytes: view[u8], at: usize) -> u64 can[Abort.Panic]:
             requires bytes.len >= 8 and at <= bytes.len - 8

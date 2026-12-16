@@ -24,17 +24,30 @@ def program(tmp_path_factory: pytest.TempPathFactory) -> Path:
     return program
 
 
-def test_stage0_root_recovery(tmp_path: Path) -> None:
+def stage0_program(tmp_path: Path, name: str) -> Path:
     compiler = os.getenv("ELISACORE_BIN")
     runtime = os.getenv("ELISA_RUNTIME_OBJ")
     if not compiler or not runtime:
-        pytest.skip("set ELISACORE_BIN and ELISA_RUNTIME_OBJ for Stage0 recovery")
-    source = Path(__file__).with_name("recovery.elisa")
-    obj = tmp_path / "inspect.o"
-    program = tmp_path / "inspect"
+        pytest.skip("set ELISACORE_BIN and ELISA_RUNTIME_OBJ for Stage0 storage")
+    source = Path(__file__).with_name(name + ".elisa")
+    obj = tmp_path / (name + ".o")
+    program = tmp_path / name
     subprocess.run([compiler, "-O2", "-emit", "obj", "-o", obj, source], check=True, timeout=25)
     subprocess.run(["cc", obj, runtime, "-o", program], check=True, timeout=15)
-    check_recovery(tmp_path, [program])
+    return program
+
+
+def test_stage0_root_recovery(tmp_path: Path) -> None:
+    check_recovery(tmp_path, [stage0_program(tmp_path, "recovery")])
+
+
+def test_stage0_publication_and_retry(tmp_path: Path) -> None:
+    program = stage0_program(tmp_path, "publication")
+    subprocess.run([program], cwd=tmp_path, timeout=5, check=True)
+    initial, update = bytes([1, 2, 3]), bytes([4, 5])
+    even = descriptor(0, 8192, initial)
+    odd = descriptor(1, 8192 + len(initial), update)
+    assert (tmp_path / "store").read_bytes() == even.ljust(4096, b"\0") + odd.ljust(4096, b"\0") + initial + update
 
 
 def test_native_root_recovery(tmp_path: Path, program: Path) -> None:

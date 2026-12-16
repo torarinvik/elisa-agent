@@ -1,0 +1,20 @@
+include "../../src/nca/native/storage/publication.elisa.inc"
+
+def publish() -> bool error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+    second, retry =
+        request: Publication =
+            first: StoreRoot =
+                initial: u8[3] = [1, 2, 3]
+                try StorePublication::commit("store", Publication{store: 42, previous: null, transaction: 10}, initial[:])
+            Publication{store: first.store, previous: first.generation, transaction: 11}
+        update: u8[2] = [4, 5]
+        (try StorePublication::commit("store", request, update[:]), try StorePublication::commit("store", request, update[:]))
+    second.generation == 1 and retry.generation == second.generation and retry.offset == second.offset
+
+def main() -> i32 can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+    can Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast:
+        catch publish():
+            valid:
+                0 if valid else 1
+            error failure:
+                2

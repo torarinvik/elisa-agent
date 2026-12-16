@@ -1,5 +1,6 @@
 include "std:collections.elisa"
 include "./publication.elisa.inc"
+using StoreRoots::append_word
 
 struct PageExtent:
     channel: u64

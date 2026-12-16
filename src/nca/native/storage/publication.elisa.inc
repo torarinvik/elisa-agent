@@ -38,6 +38,7 @@ module StorePublication:
 
     private:
         def create_exclusive(path: cstr, request: Publication, start: u64, data: view[u8], manifest: view[u8]) -> StoreRoot error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+            requires manifest.len > 0
             name: mutable darray[u8] = PosixFile::temporary_name(path)
             target: mutable heap void& = get PosixFile::create_temporary(name[0:name.count]) else raise RootError.Storage
             temporary: cstr = (&name[0]).cast[cstr]
@@ -52,9 +53,10 @@ module StorePublication:
                     raise failure
 
         def publish(stream: mutable void&, request: Publication, start: u64, data: view[u8], manifest: view[u8]) -> StoreRoot error[RootError] can[Blocking.IO, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            requires manifest.len > 0
             raise RootError.Storage if not PosixFile::lock_exclusive(stream)
-            root: StoreRoot =
-                generation: u64 =
+            root: StoreRoot = |stream|
+                generation: u64 = |stream|
                     if request.previous is expected:
                         current: StoreRoot = try StoreRecovery::read_root(stream)
                         raise RootError.Conflict if current.store != request.store
@@ -91,8 +93,8 @@ module StorePublication:
         # The caller holds the exclusive lock and has synchronized every
         # referenced byte. A descriptor write failure has an uncertain outcome.
         def install(stream: mutable void&, root: StoreRoot) -> void error[RootError] can[Blocking.IO, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
-            record: darray[u8] = try StoreRoots::encode(root)
-            raise RootError.Uncertain if not persisted(stream, (root.generation % 2) * StoreRoots::SlotBytes, record[0:record.count])
+            record: u8[64] = try StoreRoots::descriptor(root)
+            raise RootError.Uncertain if not persisted(stream, (root.generation % 2) * StoreRoots::SlotBytes, record[0:64])
 
     private:
         # CRC equality alone cannot establish an idempotent retry.
