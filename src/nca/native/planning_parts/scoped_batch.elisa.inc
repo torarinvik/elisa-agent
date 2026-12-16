@@ -137,6 +137,7 @@ module ScopedBatch:
                 PlanningError.ResourceLimit: 4
                 PlanningError.RequiresScope: 5
                 PlanningError.Unsupported: 6
+                PlanningError.DecisionLimit: 7
 
         # The request's scoped graph in `buffers`, which grow until it fits or reach the limits.
         def installed(library: ScopedLibrary, givens: view[i64], goal: view[i64], limits: BatchLimits, buffers: mutable InstallBuffers) -> (buffers: InstallBuffers, layout: ScopedLayout) error[PlanningError] can[Memory.Allocate, Abort.Panic]:

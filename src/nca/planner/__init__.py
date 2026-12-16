@@ -43,6 +43,7 @@ from nca.planner.specialize import (
     MapBatch as MapBatch,
     MapPlanner as MapPlanner,
     map_witness,
+    PatternSearch,
     specialize as _specialize,
 )
 from nca.planner.terms import (
@@ -524,6 +525,13 @@ def _native_shallow(modules: Sequence[Module], available: Sequence[TypeId], goal
     except UnsupportedContract as grounding_error:
         if required:
             raise
+        if any(m.manifest.contract.free for m in modules):
+            try:
+                search = PatternSearch(kernel, modules, available, goal)
+                search.run(fuel)
+                return search.result(0)
+            except UnsupportedContract as error:
+                raise UnsupportedContract(f"{grounding_error}. Pattern search unavailable ({error})") from error
         try:
             batch = MapBatch(modules, [(available, goal, fuel)])
         except ValueError as error:

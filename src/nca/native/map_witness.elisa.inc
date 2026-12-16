@@ -161,10 +161,22 @@ extend Specialize:
                                     found <- prior
                                     break
                     parents.push(first)
-            while pending.count > 0 |pending: mutable darray[i64] = [0, left.len.i64()], links|:
-                b: i64 = representative(links[0:links.count], pending.pop())
-                a: i64 = representative(links[0:links.count], pending.pop())
+            unused: mutable i64[1] = []
+            if try equate(tokens, arities, 0, left.len.i64(), links[0:links.count], unused[0:0]):
+                try finite_terms(tokens, arities, links[0:links.count])
+            else:
+                false
+
+        # Each equation changes only roots. Recording those roots is enough
+        # to undo a failed choice, including partial constructor matches.
+        def equate(tokens: view[i64], arities: view[i64], left: i64, right: i64, links: mutable view[i64], trail: mutable view[i64]) -> bool error[PlanningError] can[Memory.Allocate, Abort.Panic]:
+            while pending.count > 0 |pending: mutable darray[i64] = [left, right], links, trail| -> true:
+                b: i64 = representative(links[0:links.len], pending.pop())
+                a: i64 = representative(links[0:links.len], pending.pop())
                 continue if a == b
+                if trail.len > 0:
+                    trail[0] += 1
+                    trail[trail[0]] <- a if tokens[a] < 0 else b
                 if tokens[a] < 0:
                     links[a] <- b
                 elif tokens[b] < 0:
@@ -176,10 +188,12 @@ extend Specialize:
                         pending.push(x).push(y)
                         x <- try end_of(tokens, arities, x)
                         y <- try end_of(tokens, arities, y)
+
+        def finite_terms(tokens: view[i64], arities: view[i64], links: view[i64]) -> bool error[PlanningError] can[Memory.Allocate, Abort.Panic]:
             # Occurs check. A constructor is finite once all its children
             # are finite. A fixed point with unresolved roots is a cycle.
             finite: mutable darray[bool] = [false for _ in 0..<tokens.len]
-            while changed |changed: mutable bool = true, finite| -> false:
+            while changed |changed: mutable bool = true, finite| -> all index in 0..<tokens.len where links[index] != index.i64() or finite[index]:
                 changed <- false
                 for index, token in tokens.enumerate() |finite, changed|:
                     continue if links[index] != index or finite[index]
@@ -188,14 +202,13 @@ extend Specialize:
                             true
                         else:
                             for _ in 0..<arities[token] |child: mutable i64 = index + 1, known: mutable bool = true| -> known:
-                                if not finite[representative(links[0:links.count], child)]:
+                                if not finite[representative(links[0:links.len], child)]:
                                     known <- false
                                     break
                                 child <- try end_of(tokens, arities, child)
                     if ready:
                         finite[index] <- true
                         changed <- true
-                return true if finite[representative(links[0:links.count], 0)]
 
         def polymorphic_cover(term: view[i64], arities: view[i64], program: view[i64], ends: view[i64]) -> bool error[PlanningError] can[Memory.Allocate, Abort.Panic]:
             packed_term: darray[i64] =

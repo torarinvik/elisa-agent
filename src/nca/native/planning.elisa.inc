@@ -9,6 +9,7 @@ error PlanningError:
     RequiresScope
     # The plan uses what its target cannot run.
     Unsupported
+    DecisionLimit
 
 module Planning:
     public:

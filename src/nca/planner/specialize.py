@@ -531,6 +531,73 @@ class _MapWitnessResults:
         return built[-1] if built else None
 
 
+class PatternSearch(_MapWitnessResults):
+    """A prepared open-argument query with reusable native search buffers.
+
+    Distinct givens precede producers. A query needing a new map scope
+    reports UnsupportedContract before returning a lower-priority witness.
+    """
+
+    _scratch_columns = 3
+
+    def __init__(self, kernel: ModuleType, modules: Sequence[Module], available: Sequence[TypeId],
+                 goal: TypeId, *, workspace_bytes: int = DEFAULT_SPECIALIZATION_BYTES,
+                 decision_cells: int = DEFAULT_SPECIALIZATION_BYTES // 8) -> None:
+        if not 0 <= workspace_bytes <= sys.maxsize or not 0 <= decision_cells <= sys.maxsize:
+            raise ValueError("invalid pattern search budget")
+        if len(set(available)) != len(available) or any(m.manifest.contract.slots for m in modules):
+            raise UnsupportedContract("open arguments need distinct givens and no callable slots")
+        if any(variables_of(t) or canonical_type(t) != t for t in (*available, goal)):
+            raise UnsupportedContract("pattern search requires canonical ground requests")
+        if not hasattr(kernel, "pattern_plan"):
+            raise UnsupportedContract("rebuild native planning for open arguments")
+        program = _Program()
+        for name in available:
+            program.register((name,))
+        for module in modules:
+            program.register(_types(module.manifest.contract))
+        sequence = program.constructors.setdefault(("seq", 1), len(program.constructors))
+        target = array("q")
+        program.encode(target, parse_type(goal), {})
+        self._kernel = kernel
+        self._modules = tuple(modules)
+        self._names = program.names[len(available):]
+        self._catalog = tuple(program.constructors)
+        self._count = 1
+        arities = array("q", (arity for _, arity in self._catalog))
+        self._columns = (arities, program.tokens, program.ends, len(available), target, sequence)
+        self._cells = decision_cells
+        self._limit = workspace_bytes // 8
+        self._allocate(min(self._limit, max(512, 16 * len(program.tokens))))
+
+    def run(self, fuel: int) -> memoryview:
+        """Borrow a child-first witness until the next call, empty if unreachable."""
+        self._ready = False
+        if not 0 < fuel <= sys.maxsize:
+            raise ValueError("pattern search requires positive depth")
+        while True:
+            terms, links, trail = self._scratch
+            if len(trail) < 2:
+                raise MemoryError("pattern search needs a larger workspace")
+            try:
+                self._kernel.pattern_plan(*self._columns, fuel, self._cells,
+                                          memoryview(terms)[:-1], memoryview(links)[:-1],
+                                          trail, self._result)
+            except self._kernel.PlanningError as error:
+                if error.code == 7:
+                    raise MemoryError("pattern search exceeds decision budget") from error
+                if error.code == 5:
+                    raise UnsupportedContract("open arguments require scoped map expansion") from error
+                if error.code != 4:
+                    raise
+                if self._words >= self._limit:
+                    raise MemoryError("pattern search exceeds workspace") from error
+                self._allocate(min(self._limit, 2 * self._words))
+            else:
+                self._ready = True
+                return self.witness(0)
+
+
 class MapBatch(_MapWitnessResults):
     """Plan independent ground queries with native source discovery and search.
 

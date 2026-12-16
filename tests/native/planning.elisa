@@ -4,6 +4,7 @@ include "../../src/nca/native/specialize.elisa.inc"
 include "../../src/nca/native/witness.elisa.inc"
 include "../../src/nca/native/shallow.elisa.inc"
 include "../../src/nca/native/map_witness.elisa.inc"
+include "../../src/nca/native/planning_parts/pattern_search.elisa.inc"
 include "../../src/nca/native/positions.elisa.inc"
 include "../../src/nca/native/scopes.elisa.inc"
 include "../../src/nca/native/route_risk.elisa.inc"
@@ -194,6 +195,24 @@ extend Specialize:
                     status
                 error failure:
                     104
+
+# The first producer of the repeated argument leaves its element open.
+# Only the second sibling supplies a ground binding for both applications.
+def sibling_binding() -> i32 can[Memory.Allocate, Abort.Panic]:
+    arities: i64[3] = [0, 0, 1]
+    program: i64[11] = [0, 1, 2, -1, 2, -1, 2, -1, 2, 0, 0]
+    ends: i64[4] = [1, 6, 8, 11]
+    target: i64[1] = [1]
+    terms: mutable i64[32] = []
+    links: mutable i64[32] = []
+    trail: mutable i64[33] = []
+    result: mutable i64[18] = []
+    catch Specialize::pattern_plan(arities[0:3], program[0:11], ends[0:4], 1, target[0:1], 2, 3, 128, terms[0:32], links[0:32], trail[0:33], result[0:18]):
+        used:
+            expected: i64[18] = [18, -1, 0, 1, 0, 2, 1, 0, 1, 0, 1, 0, 0, 2, 1, 0, 2, 1]
+            0 if used == 18 and WordTables::equal(result[0:18], expected[0:18]) else 106
+        error failure:
+            107
 
 def ordered_open_sources() -> i32 can[Memory.Allocate, Abort.Panic]:
     # The unwrap of box[seq[a]] precedes the map producing seq[box[b]].
@@ -585,6 +604,7 @@ def main() -> i32 can[Memory.Allocate, Abort.Panic]:
         .and_then(batched_maps)
         .and_then(nested_map_witness)
         .and_then(Specialize::check_term_bounds)
+        .and_then(sibling_binding)
         .and_then(Specialize::check_open_patterns)
         .and_then(ordered_open_sources)
         .and_then(indexed_map_requests)

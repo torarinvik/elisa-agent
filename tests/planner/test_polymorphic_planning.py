@@ -128,11 +128,80 @@ def test_mixed_contract_fallback_explains_both_native_searches() -> None:
         pytest.skip("requires native planning")
     consume = fn("consume", ["box[?a]"], INT, len)
     empty = fn("empty", [], "box[?b]", list)
-    reason = r"forward grounding cannot determine \?b from the inputs of empty.*map batches require"
+    reason = r"forward grounding cannot determine \?b from the inputs of empty.*distinct givens"
     with pytest.warns(RuntimeWarning, match=reason):
-        assert plan([consume, empty], (TEXT,), INT) is None
+        assert plan([consume, empty], (TEXT, TEXT), INT) is None
 
 
+def test_pattern_search_reuses_buffers_and_rolls_back_failed_equations() -> None:
+    from nca.planner.specialize import PatternSearch, UnsupportedContract
+
+    kernel = native.load("planning")
+    if kernel is None:
+        pytest.skip("requires native planning")
+    consume = fn("consume", ["pair[?a,?a]", "box[?a]"], INT, len)
+    cyclic = fn("cycle", [], "pair[?x,box[?x]]", list)
+    generic = fn("generic", [], "pair[?b,?b]", list)
+    wrong = fn("wrong", [], "pair[x,y]", list)
+    last = fn("last", [TEXT], "box[box[x]]", list)
+    modules = [consume, cyclic, wrong, generic, last]
+    search = PatternSearch(kernel, modules, (TEXT,), INT)
+    assert not search.run(2)
+    assert search.result(0) is None
+    expected = _shallow(ProducerIndex(modules), len(modules), (TEXT,), INT, 3)
+    assert isinstance(expected, Apply) and expected.binding == (("a", "box[x]"),)
+    assert search.run(3)
+    assert search.result(0) == expected
+    assert not search.run(2)
+    with pytest.raises(MemoryError, match="decision budget"):
+        PatternSearch(kernel, modules, (TEXT,), INT, decision_cells=1).run(3)
+    with pytest.raises(MemoryError, match="workspace"):
+        PatternSearch(kernel, modules, (TEXT,), INT, workspace_bytes=64).run(3)
+    with pytest.raises(UnsupportedContract, match="scoped map"):
+        PatternSearch(kernel, [], ("seq[x]",), "seq[y]").run(2)
+
+
+def test_pattern_search_validates_even_unvisited_declarations() -> None:
+    from array import array
+
+    kernel = native.load("planning")
+    if kernel is None:
+        pytest.skip("requires native planning")
+    # The first given already solves the goal. A truncated constructor,
+    # skipped variable number or open given must still invalidate the program.
+    for program, ends, givens in [([0, 1], [1, 2], 1), ([0, -2], [1, 2], 1),
+                                  ([0, -1], [1, 2], 2), ([0, 0], [2], 1)]:
+        result = array("q", [19]) * 8
+        with pytest.raises(kernel.PlanningError) as failure:
+            kernel.pattern_plan([0, 1], program, ends, givens, [0], 1, 3, 20,
+                                array("q", [0]) * 8, array("q", [0]) * 8,
+                                array("q", [0]) * 9, result)
+        assert failure.value.code == 1
+        assert list(result) == [19] * 8
+
+
+def test_mixed_patterns_match_reference_in_installation_order() -> None:
+    from nca.planner.specialize import PatternSearch
+
+    kernel = native.load("planning")
+    if kernel is None:
+        pytest.skip("requires native planning")
+    rng = np.random.default_rng(253)
+    consume = fn("consume", ["box[?a]", "box[?a]"], INT, len)
+    empty = fn("empty", [], "box[?a]", list)
+    producers = [fn("left", [TEXT], "box[x]", list), fn("right", [], "box[y]", list),
+                 fn("wrap", ["?x"], "box[?x]", list), fn("pair", [], "box[pair[x,y]]", list)]
+    for _ in range(64):
+        modules = [consume, empty, *[p for p in producers if rng.integers(2)]]
+        rng.shuffle(modules)
+        search = PatternSearch(kernel, modules, (TEXT,), INT)
+        for depth in (1, 2, 3):
+            expected = _shallow(ProducerIndex(modules), len(modules), (TEXT,), INT, depth)
+            search.run(depth)
+            assert search.result(0) == expected
+
+
+@pytest.mark.filterwarnings("error:plan is using Python search")
 def test_free_variables_are_determined_by_the_inputs() -> None:
     """A contract whose input variables the goal leaves open is planned through
     pattern goals: its inputs' plans determine them (THEORY §2.2)."""

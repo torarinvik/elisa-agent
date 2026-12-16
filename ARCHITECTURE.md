@@ -1159,6 +1159,26 @@ maps, distinguished by arity. The Python adapter decodes the selected
 bindings, map elements and givens. Pool and records must remain live
 until decoding finishes.
 
+When a producer leaves an output variable open and a consumer needs its
+inputs to determine a binding, forward grounding alone can miss witnesses.
+For distinct givens without required positions or callable slots,
+[`Specialize::pattern_plan`](src/nca/native/planning_parts/pattern_search.elisa.inc)
+searches in increasing depth and installation order. Each selected rule
+receives a fresh variable namespace. A trail records merged roots so
+backtracking restores the preceding siblings' bindings. Only a finite,
+fully determined substitution yields a witness. Reverse preorder writes
+children before their parent and preserves argument positions.
+
+The program starts with one ground term per given, then one output followed
+by the inputs per declaration. The result starts with its exclusive end
+offset, followed by the same node records as map search. An end of one is
+a completed miss. A possible map expansion at a sequence goal reports
+`RequiresScope` before trying a lower-priority alternative. The adapter
+reports this fallback explicitly. `DecisionLimit` counts candidate visits
+across depths and stops the search. Only exhaustion of the packed buffers
+triggers a retry with more workspace. The workspace limit covers the supplied
+buffers. Native rule metadata and temporary search stacks are additional.
+
 [`nca.planner.MapBatch`](src/nca/planner/specialize.py) packs independent
 (givens, single goal, positive depth) requests against a fixed library
 without slots or required positions. Both the inputs and the output
