@@ -64,7 +64,7 @@ module WordTables:
         def first_slot(key: u64, slots: usize) -> usize:
             (key & (slots.u64() - 1)).usize()
 
-        def holds_at(table: WordTable&, number: i64, key: u64, words: view[i64]) -> bool can[Abort.Panic]:
+        def holds_at[@storage](table: WordTable& @storage, number: i64, key: u64, words: view[i64]) -> bool can[Abort.Panic]:
             table.hashes[number] == key and equal(entry(table, number), words)
 
         # The slots with entry `number`, hashed to `key`, in the first free slot from its own.

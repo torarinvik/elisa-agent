@@ -174,6 +174,20 @@ extend Specialize:
             103 if (try compatible(repeated[0:3], conflict[0:5], arities[0:4])) else 0
 
     public:
+        def check_term_bounds() -> i32 can[Abort.Panic]:
+            arities: i64[4] = [0, 2, -1, 9223372036854775807]
+            tokens: i64[8] = [1, 0, -1, 2, 3, 4, 1, 1]
+            starts: i64[10] = [-1, 0, 2, 3, 4, 5, 6, 7, 8, 9223372036854775807]
+            for start in starts |status: mutable i32 = 0| -> status:
+                correct: bool =
+                    expected: bool = start == 0 or start == 2
+                    catch end_of(tokens[0:8], arities[0:4], start):
+                        stop: expected and stop == 3
+                        error failure: not expected and failure == PlanningError.InvalidGraph
+                if not correct:
+                    status <- 105
+                    break
+
         def check_open_patterns() -> i32 can[Memory.Allocate, Abort.Panic]:
             catch open_patterns():
                 status:
@@ -570,6 +584,7 @@ def main() -> i32 can[Memory.Allocate, Abort.Panic]:
         .and_then(selected_map)
         .and_then(batched_maps)
         .and_then(nested_map_witness)
+        .and_then(Specialize::check_term_bounds)
         .and_then(Specialize::check_open_patterns)
         .and_then(ordered_open_sources)
         .and_then(indexed_map_requests)

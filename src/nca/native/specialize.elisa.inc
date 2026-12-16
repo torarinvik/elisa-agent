@@ -51,19 +51,18 @@ module Specialize:
         def equal(left: view[i64], right: view[i64]) -> bool can[Abort.Panic]:
             WordTables::equal(left, right)
 
-        # A single open slot is replaced by the children of each constructor.
+        # Each constructor extends the minimum term length by its arity.
+        # Checking the remaining capacity before addition also bounds the cursor.
         def end_of(tokens: view[i64], arities: view[i64], start: i64) -> i64 error[PlanningError] can[Abort.Panic]:
-            requires start >= 0
-            while pending > 0 |position: mutable i64 = start, pending: mutable i64 = 1| -> position:
-                raise PlanningError.InvalidGraph if position.usize() >= tokens.len
+            raise PlanningError.InvalidGraph if start < 0 or start.usize() >= tokens.len
+            while position < stop |position: mutable usize = start.usize(), stop: mutable usize = start.usize() + 1| -> stop.i64():
                 token: i64 = tokens[position]
                 position += 1
-                pending <- pending - 1
                 if token >= 0:
                     raise PlanningError.InvalidGraph if token.usize() >= arities.len
-                    raise PlanningError.InvalidGraph if arities[token] < 0 or arities[token] > tokens.len.i64() - position
-                    pending += arities[token]
-                    raise PlanningError.InvalidGraph if pending > tokens.len.i64() - position
+                    children: i64 = arities[token]
+                    raise PlanningError.InvalidGraph if children < 0 or children.usize() > tokens.len - stop
+                    stop += children.usize()
 
         def width_after(pattern: view[i64], bound: i64) -> i64 error[PlanningError] can[Abort.Panic]:
             for token in pattern |count: mutable i64 = bound| -> count:

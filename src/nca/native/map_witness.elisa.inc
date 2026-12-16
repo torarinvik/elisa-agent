@@ -174,7 +174,6 @@ extend Specialize:
                     links[b] <- a
                     for _ in 0..<arities[tokens[a]] |x: mutable i64 = a + 1, y: mutable i64 = b + 1, pending|:
                         pending.push(x).push(y)
-                        assert(x >= 0 and y >= 0)
                         x <- try end_of(tokens, arities, x)
                         y <- try end_of(tokens, arities, y)
             # Occurs check. A constructor is finite once all its children
@@ -192,7 +191,6 @@ extend Specialize:
                                 if not finite[representative(links[0:links.count], child)]:
                                     known <- false
                                     break
-                                assert(child >= 0)
                                 child <- try end_of(tokens, arities, child)
                     if ready:
                         finite[index] <- true
