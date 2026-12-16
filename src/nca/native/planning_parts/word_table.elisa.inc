@@ -24,7 +24,7 @@ module WordTables:
         def count(table: WordTable&) -> i64:
             table.hashes.count.i64()
 
-        def entry(table: WordTable&, number: i64) -> view[i64] can[Abort.Panic]:
+        def entry[@storage](table: WordTable& @storage, number: i64) -> view[i64] @storage can[Abort.Panic]:
             requires number >= 0 and number < count(table)
             table.words[table.starts[number]:table.starts[number + 1]]
 

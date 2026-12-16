@@ -296,10 +296,9 @@ extend Specialize:
                             for rule, origin in graph.origins.enumerate() |alternatives|:
                                 continue if origin >= 0
                                 vertex: i64 = graph.outputs[rule]
-                                chosen: i64 =
-                                    winner: i64 = choices[base + vertex]
-                                    continue if winner < 0 or rule == winner or graph.origins[winner] >= 0
-                                    graph.inputs[graph.ends[winner] - 1]
+                                winner: i64 = choices[base + vertex]
+                                continue if winner < 0 or rule == winner or graph.origins[winner] >= 0
+                                chosen: i64 = graph.inputs[graph.ends[winner] - 1]
                                 end: i64 = graph.ends[rule]
                                 candidate: i64 = graph.inputs[end - 1]
                                 if ranks[candidate].lower <= ranks[chosen].upper and ready(graph.inputs[end - 2:end], arrival[0:arrival.count], depth):
