@@ -9,6 +9,7 @@ module RouteRisk:
         # Nonnegative sources are earlier rows (the internals of exports).
         # -1 is structural, -2 is unknown, and -3-i names evidence column i.
         def validate(width: i64, sources: view[i64], splits: view[i64], ends: view[i64], inputs: view[i64], fixed: view[f64], rates: view[f64], roots: view[i64]) -> void error[PlanningError] can[Abort.Panic]:
+            ensure inputs.len == fixed.len and inputs.len == rates.len
             raise PlanningError.InvalidGraph if width < 0 or sources.len != splits.len or sources.len != ends.len
             raise PlanningError.InvalidGraph if inputs.len != fixed.len or inputs.len != rates.len
             for root in roots:
@@ -35,6 +36,7 @@ module RouteRisk:
                 1.0 if column == basis else 0.0
 
         def fill(sources: view[i64], splits: view[i64], ends: view[i64], inputs: view[i64], fixed: view[f64], rates: view[f64], length: i64, bounds: view[f64], basis: i64, compensated: bool, values: mutable view[f64]) -> void error[PlanningError] can[Abort.Panic]:
+            requires inputs.len == fixed.len and inputs.len == rates.len
             requires sources.len == values.len and length >= 0
             for row, source in sources.enumerate() |values, start: mutable i64 = 0|:
                 values[row] <-
