@@ -119,32 +119,52 @@ extend IndexedPages:
 
         def read_into(path: cstr, points: darray[PageLookup]&, ends: mutable view[i64], output: mutable view[u8], budget: usize) -> PageReceipt error[RootError] can[Global.Read, Global.Write, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             raise RootError.Exhausted if points.count > ends.len
+            requested = LookupKeys::structured(points) can[Global.Read, Global.Write, Memory.Allocate, Abort.Panic]
+            try read_requests(path, &requested, ends, output, budget) can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]
+
+        def read_encoded_into(path: cstr, pairs: view[u64], ends: mutable view[i64], output: mutable view[u8], budget: usize) -> PageReceipt error[RootError] can[Global.Read, Global.Write, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+            raise RootError.Conflict if pairs.len % 2 != 0
+            raise RootError.Exhausted if pairs.len / 2 > ends.len
+            requested = LookupKeys::encoded(pairs) can[Global.Read, Global.Write, Memory.Allocate, Abort.Panic]
+            try read_requests(path, &requested, ends, output, budget) can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]
+
+    private:
+        def read_requests(path: cstr, requested: LookupIndex&, ends: mutable view[i64], output: mutable view[u8], budget: usize) -> PageReceipt error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             stream: mutable heap void& = get fopen(path.cast[u8&], "rb") else raise RootError.Storage
             defer block:
                 _ = fclose(stream)
-            requested: LookupIndex = LookupKeys::indexed(points) can Global{Read,Write}
-            scan: DirectoryScan = try read_directory(stream, budget, DirectoryMode.Exact, &requested)
+            scan: DirectoryScan = try read_directory(stream, budget, DirectoryMode.Exact, requested)
             directory: PageDirectory = scan.directory
-            positions, total =
-                for point in points |positions: mutable darray[i64] = [], total: mutable usize = 0| -> (positions, total):
-                    if IndexedPages::latest(&directory, point.channel, point.address) is item and item.address == point.address:
-                        raise RootError.Exhausted if item.length > (output.len - total).u64()
-                        total <- total + item.length.usize()
-                        positions.push(total.i64())
+            # Resolve once against this snapshot. Only publish ends after every
+            # extent has passed its checksum, including repeated and empty pages.
+            matches, total =
+                for request in requested.links |matches: mutable darray[usize?] = [], total: mutable usize = 0| -> (matches, total):
+                    limit = upper_bound(&directory.entries, request.point.channel, request.point.address)
+                    if limit > 0 and directory.entries[limit - 1].channel == request.point.channel and directory.entries[limit - 1].address == request.point.address:
+                        total <-
+                            length = directory.entries[limit - 1].length
+                            raise RootError.Exhausted if length > (output.len - total).u64()
+                            total + length.usize()
+                        matches.push(limit - 1)
                     else:
-                        positions.push(-1)
+                        matches.push(null)
             payload: darray[u8] =
-                for point in points |data: mutable darray[u8] = [0 for _ in 0..<total], offset: mutable usize = 0, stream| -> data:
-                    if IndexedPages::latest(&directory, point.channel, point.address) is item and item.address == point.address:
+                for match_index in matches |data: mutable darray[u8] = [0 for _ in 0..<total], offset: mutable usize = 0, stream| -> data:
+                    if match_index is place:
+                        item = directory.entries[place]
                         try fill(stream, item, data[offset:offset + item.length.usize()])
                         offset <- offset + item.length.usize()
-            for index, position in positions.enumerate() |ends|:
-                ends[index] <- position
+            for index, match_index in matches.enumerate() |ends, cursor: mutable i64 = 0|:
+                ends[index] <- |cursor|
+                    if match_index is place:
+                        cursor <- cursor + directory.entries[place].length.i64()
+                        cursor
+                    else:
+                        -1
             for index, byte in payload.enumerate() |output|:
                 output[index] <- byte
             PageReceipts::counted(&directory, scan.total)
 
-    private:
         def read_directory(stream: mutable void&, budget: usize, mode: DirectoryMode, requested: LookupIndex&) -> DirectoryScan error[RootError] can[Blocking.IO, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             header: DirectoryHeader = try opened_header(stream, budget)
             index: DirectoryIndex = try DirectoryBlocks::read(stream, header, budget, mode, requested)

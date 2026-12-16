@@ -93,16 +93,23 @@ def test_retry_checks_predecessor_manifest(store: IndexedStore, tmp_path: Path) 
 def test_read_failure_preserves_output(store: IndexedStore, tmp_path: Path) -> None:
     store.create(1, 2, [dict(channel=1, address=i, bytes=b"abc") for i in range(2)])
     points: list[PageLookup] = [dict(channel=1, address=i) for i in range(2)]
+    pairs = array("Q", [1, 0, 1, 1])
     ends = array("q", [9, 9])
     data = bytearray(b"------")
     with pytest.raises(BufferError):
         store.read_into(points, ends, memoryview(data)[:5])
+    assert data == b"------" and ends.tolist() == [9, 9]
+    with pytest.raises(BufferError):
+        store.read_encoded_into(pairs, ends, memoryview(data)[:5])
     assert data == b"------" and ends.tolist() == [9, 9]
     with (tmp_path / "store").open("r+b") as stream:
         stream.seek(8195)
         stream.write(b"!")
     with pytest.raises(ValueError, match="damaged"):
         store.read_into(points, ends, data)
+    assert data == b"------" and ends.tolist() == [9, 9]
+    with pytest.raises(ValueError, match="damaged"):
+        store.read_encoded_into(pairs, ends, data)
     assert data == b"------" and ends.tolist() == [9, 9]
 
 

@@ -22,12 +22,35 @@ module LookupKeys:
         def hash(channel: u64, address: u64) -> u64:
             ctx_hash_u64(channel) ^ address
 
+        effect Requests:
+            def point(index: usize) -> PageLookup
+
+        handler static Structured(points: darray[PageLookup]&) for Requests:
+            def point(index: usize) -> PageLookup:
+                points[index]
+
+        handler static Packed(pairs: view[u64]) for Requests:
+            def point(index: usize) -> PageLookup:
+                PageLookup{channel: pairs[2 * index], address: pairs[2 * index + 1]}
+
+        # Links retain request order even when keys collide or repeat.
+        def indexed(count: usize) -> LookupIndex can[Requests, Memory.Allocate, Abort.Panic, Global.Read, Global.Write]:
+            for index in 0..<count |heads: mutable dict[u64, usize] = {}, links: mutable darray[LookupChain] = []| -> LookupIndex{heads: heads, links: links}:
+                request: (point: PageLookup, key: u64) =
+                    point = Requests.point(index)
+                    (point, hash(point.channel, point.address))
+                links.push(LookupChain{point: request.point, earlier: get heads[request.key] else 0})
+                heads <- heads.put(request.key, links.count) can Global{Read,Write}
+
     public:
-        def indexed(points: darray[PageLookup]&) -> LookupIndex can[Memory.Allocate, Abort.Panic, Global.Read, Global.Write]:
-            for point in points |heads: mutable dict[u64, usize] = {}, links: mutable darray[LookupChain] = []| -> LookupIndex{heads: heads, links: links}:
-                key: u64 = hash(point.channel, point.address)
-                links.push(LookupChain{point: point, earlier: get heads[key] else 0})
-                heads <- heads.put(key, links.count) can Global{Read,Write}
+        def structured(points: darray[PageLookup]&) -> LookupIndex can[Memory.Allocate, Abort.Panic, Global.Read, Global.Write]:
+            can Requests with Structured(points):
+                return indexed(points.count) can[Global.Read, Global.Write, Memory.Allocate, Abort.Panic]
+
+        def encoded(pairs: view[u64]) -> LookupIndex can[Memory.Allocate, Abort.Panic, Global.Read, Global.Write]:
+            requires pairs.len % 2 == 0
+            can Requests with Packed(pairs):
+                return indexed(pairs.len / 2) can[Global.Read, Global.Write, Memory.Allocate, Abort.Panic]
 
         def contains(requested: LookupIndex&, item: PageExtent) -> bool can[Abort.Panic]:
             return false if requested.links.count == 0
