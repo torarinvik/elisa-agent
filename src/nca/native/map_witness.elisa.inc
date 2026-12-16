@@ -137,8 +137,68 @@ extend Specialize:
                                 break
                 ranks.push(rank)
 
-        # Matching an output against the open input, treating the input
-        # variables as leaves, suffices to show their patterns unify.
+        def representative(links: view[i64], index: i64) -> i64 can[Abort.Panic]:
+            while links[root] != root |root: mutable i64 = index| -> root:
+                root <- links[root]
+
+        # Collapse equal subterms. Each successful merge removes a root,
+        # even when the equations describe a cyclic (infinite) type.
+        def compatible(left: view[i64], right: view[i64], arities: view[i64]) -> bool error[PlanningError] can[Memory.Allocate, Abort.Panic]:
+            words: mutable darray[i64] = []
+            words.extend(left)
+            words.extend(right)
+            tokens: view[i64] = words[0:words.count]
+            # Each declaration has its own variable namespace.
+            links: mutable darray[i64] =
+                for index, token in tokens.enumerate() |parents: mutable darray[i64] = []| -> parents:
+                    first: i64 =
+                        if token >= 0:
+                            index
+                        else:
+                            start: i64 = 0 if index < left.len.i64() else left.len.i64()
+                            for prior in start..<index |found: mutable i64 = index| -> found:
+                                if tokens[prior] == token:
+                                    found <- prior
+                                    break
+                    parents.push(first)
+            while pending.count > 0 |pending: mutable darray[i64] = [0, left.len.i64()], links|:
+                b: i64 = representative(links[0:links.count], pending.pop())
+                a: i64 = representative(links[0:links.count], pending.pop())
+                continue if a == b
+                if tokens[a] < 0:
+                    links[a] <- b
+                elif tokens[b] < 0:
+                    links[b] <- a
+                else:
+                    return false if tokens[a] != tokens[b]
+                    links[b] <- a
+                    for _ in 0..<arities[tokens[a]] |x: mutable i64 = a + 1, y: mutable i64 = b + 1, pending|:
+                        pending.push(x).push(y)
+                        assert(x >= 0 and y >= 0)
+                        x <- try end_of(tokens, arities, x)
+                        y <- try end_of(tokens, arities, y)
+            # Occurs check. A constructor is finite once all its children
+            # are finite. A fixed point with unresolved roots is a cycle.
+            finite: mutable darray[bool] = [false for _ in 0..<tokens.len]
+            while changed |changed: mutable bool = true, finite| -> false:
+                changed <- false
+                for index, token in tokens.enumerate() |finite, changed|:
+                    continue if links[index] != index or finite[index]
+                    ready: bool =
+                        if token < 0:
+                            true
+                        else:
+                            for _ in 0..<arities[token] |child: mutable i64 = index + 1, known: mutable bool = true| -> known:
+                                if not finite[representative(links[0:links.count], child)]:
+                                    known <- false
+                                    break
+                                assert(child >= 0)
+                                child <- try end_of(tokens, arities, child)
+                    if ready:
+                        finite[index] <- true
+                        changed <- true
+                return true if finite[representative(links[0:links.count], 0)]
+
         def polymorphic_cover(term: view[i64], arities: view[i64], program: view[i64], ends: view[i64]) -> bool error[PlanningError] can[Memory.Allocate, Abort.Panic]:
             packed_term: darray[i64] =
                 entry: mutable darray[i64] = [term.len.i64() + 1]
@@ -152,7 +212,7 @@ extend Specialize:
                             cells: i64 = 2 * (try width_after(output, 0))
                             if cells > 0:
                                 bindings: mutable darray[i64] = [0 for _ in 0..<cells]
-                                try matches(output, packed_term[0:packed_term.count], 0, 0, arities, bindings[0:bindings.count])
+                                (try matches(output, packed_term[0:packed_term.count], 0, 0, arities, bindings[0:bindings.count])) or (try compatible(term, output, arities))
                             else:
                                 false
                         else:

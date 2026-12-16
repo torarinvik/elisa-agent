@@ -159,6 +159,28 @@ def nested_map_witness() -> i32 can[Memory.Allocate, Abort.Panic]:
         error failure:
             98
 
+extend Specialize:
+    private:
+        def open_patterns() -> i32 error[PlanningError] can[Memory.Allocate, Abort.Panic]:
+            # Pair(x, x) meets Pair(Box(y), Box(value)), but cannot
+            # meet Pair(y, Box(y)) without an infinite substitution.
+            arities: i64[4] = [0, 1, 2, 0]
+            repeated: i64[3] = [2, -1, -1]
+            nested: i64[5] = [2, 1, -1, 1, 0]
+            cyclic: i64[4] = [2, -1, 1, -1]
+            conflict: i64[5] = [2, 1, 0, 1, 3]
+            return 101 if not (try compatible(repeated[0:3], nested[0:5], arities[0:4]))
+            return 102 if try compatible(repeated[0:3], cyclic[0:4], arities[0:4])
+            103 if (try compatible(repeated[0:3], conflict[0:5], arities[0:4])) else 0
+
+    public:
+        def check_open_patterns() -> i32 can[Memory.Allocate, Abort.Panic]:
+            catch open_patterns():
+                status:
+                    status
+                error failure:
+                    104
+
 def ordered_open_sources() -> i32 can[Memory.Allocate, Abort.Panic]:
     # The unwrap of box[seq[a]] precedes the map producing seq[box[b]].
     arities: i64[4] = [0, 0, 1, 1]
@@ -548,6 +570,7 @@ def main() -> i32 can[Memory.Allocate, Abort.Panic]:
         .and_then(selected_map)
         .and_then(batched_maps)
         .and_then(nested_map_witness)
+        .and_then(Specialize::check_open_patterns)
         .and_then(ordered_open_sources)
         .and_then(indexed_map_requests)
         .and_then(nested_reach)
