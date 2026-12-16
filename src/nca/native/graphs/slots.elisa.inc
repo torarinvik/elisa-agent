@@ -107,18 +107,16 @@ extend Native:
             bodies
 
         # ABI 3 is ABI 2 with the expert's slot calls; the spans follow `invoke_ports`.
+        @inline(always)
         def invoke_with_slots(expert: Loaded, local: bool, arena: view[u8], starts: view[i64], stops: view[i64], previous: view[u8], storage: mutable view[u8], offset: i64, capacity: i64, table: SlotCalls&) -> Reply can[Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             requires offset >= 0 and capacity > 0 and capacity <= storage.len.i64() - offset
-            confidence: mutable f64 = 0.0
-            placeholder: i64 = 0
-            length: i64 =
-                prior: u8& = &previous[0] if previous.len > 0 else &storage[offset]
-                bytes: u8& = &arena[0] if not local and arena.len > 0 else &storage[0]
-                size: usize = offset.usize() if local else arena.len
-                first: i64& = &starts[0] if starts.len > 0 else &placeholder
-                last: i64& = &stops[0] if stops.len > 0 else &placeholder
-                expert.step.call_as[fn(u8&, usize, i64&, usize, i64&, usize, u8&, usize, mutable u8&, usize, mutable f64&, SlotCalls&) -> i64](bytes, size, first, starts.len, last, stops.len, prior, previous.len, &storage[offset], capacity.usize(), &confidence, table) can[Unsafe.PointerCast, Unsafe.PointerArithmetic]
-            Reply{length: length if length >= 0 and length <= capacity else -1, confidence: confidence}
+            can ExpertPorts with SlottedPorts(expert.step, table):
+                inputs: view[u8] = storage[:offset] if local else arena
+                port_step(inputs, starts, stops, previous, storage[offset:offset + capacity])
+
+        handler static SlottedPorts(entry: void&, table: SlotCalls&) for ExpertPorts:
+            def apply(bytes: u8&, size: usize, first: i64&, last: i64&, count: usize, prior: u8&, prior_length: usize, output: mutable u8&, capacity: usize, confidence: mutable f64&) -> i64:
+                entry.call_as[fn(u8&, usize, i64&, usize, i64&, usize, u8&, usize, mutable u8&, usize, mutable f64&, SlotCalls&) -> i64](bytes, size, first, count, last, count, prior, prior_length, output, capacity, confidence, table) can[Unsafe.PointerCast, Unsafe.PointerArithmetic]
 
         def entry_point(abi: i32) -> cstr:
             "nca_step_v1" if abi == 1 else ("nca_step_v2" if abi == 2 else "nca_step_v3")

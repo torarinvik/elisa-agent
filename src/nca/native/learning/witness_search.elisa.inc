@@ -17,9 +17,6 @@ A route is written in preorder: `-1 - p` for its goal's scope input p, or an exp
 the universe index of each of its variables in sorted name order, then the routes of its
 inputs; the enumeration writes its routes the same way.
 """
-effect WitnessPorts:
-    def apply(storage: view[u8], edges: view[i64], output: mutable view[u8]) -> i64
-
 extend Native:
     private:
         # Where a rule is tried: without inputs, applied to inputs, or decomposed by a witness.
@@ -293,23 +290,18 @@ extend Native:
         def stepped(expert: SearchExpert&, arguments: darray[darray[u8]]&, room: usize) -> darray[u8]? can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             return messaged(expert.step, arguments[0], room) if not expert.ported and arguments.count == 1
             return null if not expert.ported
-            can WitnessPorts with PlainWitnessPorts(expert.step.step):
+            can ExpertPorts with PlainPorts(expert.step.step):
                 port_answer(arguments, room, true)
 
-        handler static PlainWitnessPorts(entry: void&) for WitnessPorts:
-            def apply(storage: view[u8], edges: view[i64], output: mutable view[u8]) -> i64:
-                count: usize = edges.len - 2
-                chance: mutable f64 = 0.0
-                entry.call_as[fn(u8&, usize, i64&, usize, i64&, usize, u8&, usize, mutable u8&, usize, mutable f64&) -> i64](&storage[0], storage.len, &edges[0], count, &edges[1], count, &storage[0], 0.usize(), &output[0], output.len, &chance) can[Unsafe.PointerCast, Unsafe.PointerArithmetic]
-
         # ABI 2 permits an empty answer. A slot step must supply at least one byte.
-        def port_answer(arguments: darray[darray[u8]]&, room: usize, accepts_empty: bool) -> darray[u8]? can[Memory.Allocate, Abort.Panic, WitnessPorts]:
+        def port_answer(arguments: darray[darray[u8]]&, room: usize, accepts_empty: bool) -> darray[u8]? can[Memory.Allocate, Abort.Panic, ExpertPorts]:
             return null if room == 0
             output: mutable darray[u8] = [0.u8() for _ in 0..<room]
             written: i64 =
                 storage = joined(arguments)
                 edges = port_edges(arguments)
-                WitnessPorts.apply(storage[:], edges[:], output[:])
+                confidence: mutable f64 = 0.0
+                ExpertPorts.apply(&storage[0], storage.count, &edges[0], &edges[1], arguments.count, &storage[0], 0.usize(), &output[0], output.count, &confidence)
             return null if written < 0 or written.usize() > room or (not accepts_empty and written == 0)
             [byte for byte in output[:written.usize()]]
 
