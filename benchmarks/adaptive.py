@@ -111,15 +111,19 @@ def _simulations(*, encoded: bool) -> Callable[[], int]:
     trace, final_state, posterior = _simulate_reference(reference, step, leaf, contexts, initial, actual)
     assert _simulate_reference(reference, step, leaf, contexts, initial, actual) == (trace, final_state, posterior)
 
+    depths, actions, values, observations, rewards = zip(*trace, strict=True)
+
     def run() -> int:
         result = (planner.simulate_encoded(contexts, mass, 0) if encoded
                   else planner.simulate(contexts, initial, actual))
         decisions = result.decisions
-        for index, (depth, action, value, observation, reward) in enumerate(trace):
-            if (decisions.depths[index], decisions.action(index), result.observation(index),
-                    result.rewards[index]) != (depth, action, observation, reward):
-                raise RuntimeError("closed-loop decisions or observations disagree with the reference")
-            if abs(decisions.values[index] - value) > 1e-12:
+        chosen = tuple(map(decisions.action_labels.__getitem__, decisions.action_codes))
+        seen = tuple(map(result.observation_labels.__getitem__, result.observation_codes))
+        if (tuple(decisions.depths) != depths or chosen != actions
+                or seen != observations or tuple(result.rewards) != rewards):
+            raise RuntimeError("closed-loop decisions or observations disagree with the reference")
+        for found, expected in zip(decisions.values, values, strict=True):
+            if not abs(found - expected) <= 1e-12:
                 raise RuntimeError("closed-loop value disagrees with the reference")
         final = result.belief()
         if (result.last_state != final_state or final.keys() != posterior.keys()

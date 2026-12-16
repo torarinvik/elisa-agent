@@ -2,7 +2,7 @@ include "../../src/nca/native/adaptive.elisa.inc"
 
 extern fabs(x: f64) -> f64
 
-def audited_visits() -> i32 can[Memory.Allocate, Abort.Panic]:
+def audited_visits() -> i32 can[AdaptivePlanning::Interaction, Memory.Allocate, Abort.Panic]:
     depths: i64[3] = [0, 1, 2]
     costs: f64[3] = [0.0, 0.04, 0.08]
     contexts: i64[2] = [0, 0]
@@ -24,7 +24,7 @@ def audited_visits() -> i32 can[Memory.Allocate, Abort.Panic]:
         error failure:
             4
 
-def simulated_visits() -> i32 can[Memory.Allocate, Abort.Panic]:
+def simulated_visits() -> i32 can[AdaptivePlanning::Interaction, Memory.Allocate, Abort.Panic]:
     depths: i64[3] = [0, 1, 2]
     costs: f64[3] = [0.0, 0.02, 0.04]
     contexts: i64[3] = [0, 0, 0]
@@ -46,8 +46,8 @@ def simulated_visits() -> i32 can[Memory.Allocate, Abort.Panic]:
         error failure:
             8
 
-def and_then(status: i32, check: fn() -> i32 can[Memory.Allocate, Abort.Panic]) -> i32 can[Memory.Allocate, Abort.Panic]:
+def and_then(status: i32, check: fn() -> i32 can[AdaptivePlanning::Interaction, Memory.Allocate, Abort.Panic]) -> i32 can[AdaptivePlanning::Interaction, Memory.Allocate, Abort.Panic]:
     check() if status == 0 else status
 
-def main() -> i32 can[Memory.Allocate, Abort.Panic]:
+def main() -> i32 can[AdaptivePlanning::Interaction, Memory.Allocate, Abort.Panic]:
     audited_visits().and_then(simulated_visits)

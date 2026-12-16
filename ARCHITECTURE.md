@@ -2210,6 +2210,13 @@ and periodic deep audits. The labeled path includes packing audits
 and allocating the output buffer. The encoded path receives those
 arrays directly and reuses the output buffer.
 
+`AdaptivePlanning` uses one episode loop for supplied beliefs and closed-loop
+simulation. Static handlers for `Feedback` select a belief row and receive
+the chosen action. Only the simulated handler advances the hidden state
+and conditions the posterior. Both paths publish visit counts and losses
+after the entire episode succeeds. The public `Interaction` permission
+covers either handler.
+
 `adaptive:visits --kernel adaptive` includes labeled beliefs,
 context selection, contingent search and deep audits in each call.
 `adaptive:encoded_visits --kernel adaptive` uses context codes and

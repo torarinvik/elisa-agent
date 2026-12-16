@@ -245,6 +245,8 @@ WORKLOADS: tuple[tuple[str, str, str, tuple[str, ...], tuple[str, ...]], ...] = 
     ("evaluation", "learning.testing:streamed_evaluating", "episodes", ("--entry", "score_windows"), ("EXPERT", "JUDGE")),
     ("routing", "choosing:routed", "episodes", ("--entry", "run_routed"),
      ("DESCRIBER", "EXPERT", "HESITANT", "ROUTER")),
+    ("adaptive planning, encoded", "adaptive:encoded_visits", "adaptive", (), ()),
+    ("simulation, encoded", "adaptive:encoded_simulations", "adaptive", ("--entry", "simulate"), ()),
     ("simulation", "adaptive:simulations", "adaptive", ("--entry", "simulate"), ()),
     ("causal inference", "causal:encoded_queries", "causal", ("--entry", "infer_into"), ()),
     ("causal learning", "causal:encoded_learning", "causal", ("--entry", "observe_structures"), ()),
@@ -323,7 +325,7 @@ def main() -> int:
         parser.error("the selected kernel has one timed entry")
     # The entries of each kernel that names its own; the planning kernel has those no other names.
     owned = {"episodes": (*episode_entries, "replay", "record_answers", "consolidate_selected", "consolidate_fitted", "compact_parameters", "sample", "loss_test", "loss_tests", "acquire_fitted", "score"), "causal": causal_entries, "branching": branching_entries,
-             "residency": ("replay", "lessons"), "adaptive": ("simulate",), "decoding": ("decode_many",),
+             "residency": ("replay", "lessons"), "adaptive": ("run", "simulate"), "decoding": ("decode_many",),
              "indexed_pages": ("read_encoded_into", "read_into", "update", "update_encoded", "write_frames_encoded", "advance_encoded", "read_working_into"),
              "page_journal": ("write", "write_encoded", "advance_encoded", "read_into", "read_cached_into",
                               "read_working_into")}

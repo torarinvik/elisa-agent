@@ -44,14 +44,10 @@ module AdaptivePlanning:
                             raise AdaptiveError.InvalidEpisode
 
         def check(depths: view[i64], costs: view[f64], rate: f64, settle: i64, period: i64, contexts: view[i64], visits: view[i64], losses: view[f64]) -> void error[AdaptiveError] can[Memory.Allocate, Abort.Panic]:
-            _ = catch AdaptiveHorizon::validate_model(depths, costs, rate, settle, period, visits, losses):
-                valid:
-                    0
-                error failure:
-                    raise AdaptiveError.InvalidEpisode
-            _ = catch AdaptiveHorizon::validate_contexts(contexts, visits):
-                valid:
-                    0
+            try AdaptiveHorizon::validate_model(depths, costs, rate, settle, period, visits, losses) else raise AdaptiveError.InvalidEpisode
+            catch AdaptiveHorizon::validate_contexts(contexts, visits):
+                _:
+                    return
                 error failure:
                     if failure == HorizonError.CounterExhausted:
                         raise AdaptiveError.CounterExhausted
@@ -70,12 +66,10 @@ module AdaptivePlanning:
                             shallow: BranchOptions = try evaluate(actions, outcomes, ends, targets, observations, chances, rewards, leaves, belief, depth, remaining, discount, false)
                             remaining -= shallow.decision.steps
                             values.push(deep[shallow.decision.action])
-                _ = catch AdaptiveHorizon::validate_values(best, values[0:values.count]):
-                    valid:
-                        0
-                    error failure:
-                        raise AdaptiveError.InvalidEpisode
-                AdaptiveHorizon::update(best, values[0:values.count], rate, row)
+                measured = values[0:values.count]
+                try AdaptiveHorizon::validate_values(best, measured) else raise AdaptiveError.InvalidEpisode
+                raise AdaptiveError.InvalidEpisode if measured.len != row.len
+                AdaptiveHorizon::update(best, measured, rate, row)
                 remaining
             budget - remaining
 
@@ -100,21 +94,43 @@ module AdaptivePlanning:
                         cumulative += chances[edge]
                         break if draw < cumulative
 
-    public:
-        # Each visit chooses a horizon and plans from the supplied belief.
-        # A deepest visit also measures all shallower choices at the
-        # deepest horizon. The budget covers all searches for one visit.
-        def run(depths: view[i64], costs: view[f64], rate: f64, settle: i64, period: i64, contexts: view[i64], beliefs: view[f64], visits: mutable view[i64], losses: mutable view[f64], reflex: i64, budget: i64, actions: i64, outcomes: i64, ends: view[i64], targets: view[i64], observations: view[i64], chances: view[f64], rewards: view[f64], leaves: view[f64], discount: f64) -> AdaptiveEpisode error[AdaptiveError] can[Memory.Allocate, Abort.Panic]:
-            try check(depths, costs, rate, settle, period, contexts, visits, losses)
-            raise AdaptiveError.InvalidEpisode if leaves.len == 0 or beliefs.len % leaves.len != 0 or beliefs.len / leaves.len != contexts.len
-            raise AdaptiveError.InvalidEpisode if depths[0] < 0 or reflex < 0 or reflex >= actions or budget < 1
+        struct SimulationState:
+            actual: mutable i64
+            shown: mutable darray[i64]
+            paid: mutable darray[f64]
+
+        effect Feedback:
+            def prior(index: usize) -> view[f64]
+            def observe(index: usize, action: i64) -> void error[AdaptiveError]
+
+        handler static Supplied(beliefs: view[f64], width: usize) for Feedback:
+            def prior(index: usize) -> view[f64]:
+                beliefs[index * width:(index + 1) * width]
+
+            def observe(index: usize, action: i64) -> void error[AdaptiveError]:
+                pass
+
+        handler static Simulated(state: mutable SimulationState&, workspace: mutable view[f64], draws: view[f64], actions: i64, ends: view[i64], targets: view[i64], observations: view[i64], chances: view[f64], rewards: view[f64]) for Feedback:
+            def prior(index: usize) -> view[f64]:
+                workspace[0:workspace.len / 2]
+
+            def observe(index: usize, action: i64) -> void error[AdaptiveError]:
+                edge = draw_edge(state.actual * actions + action, draws[index] if ends.len > 0 else 0.0, ends, chances)
+                try BranchSearch::revise(actions, action, observations[edge], ends, targets, observations, chances, workspace) else raise AdaptiveError.InvalidEpisode
+                state.shown.push(observations[edge])
+                state.paid.push(rewards[edge])
+                state.actual <- targets[edge]
+
+        # Publish counters and losses only after every plan and observation succeeds.
+        def episode(depths: view[i64], costs: view[f64], rate: f64, settle: i64, period: i64, contexts: view[i64], visits: mutable view[i64], losses: mutable view[f64], reflex: i64, budget: i64, actions: i64, outcomes: i64, ends: view[i64], targets: view[i64], observations: view[i64], chances: view[f64], rewards: view[f64], leaves: view[f64], discount: f64) -> AdaptiveEpisode error[AdaptiveError] can[Feedback, Memory.Allocate, Abort.Panic]:
             picks, selected, values, steps, next_visits, next_losses =
                 for index, context in contexts.enumerate() |picks: mutable darray[i64] = [], selected: mutable darray[i64] = [], values: mutable darray[f64] = [], steps: mutable darray[i64] = [], next_visits: mutable darray[i64] = [count for count in visits], next_losses: mutable darray[f64] = [loss for loss in losses]| -> (picks, selected, values, steps, next_visits, next_losses):
                     _ = |picks, selected, values, steps, next_losses|
                         planned: AdaptiveVisit = |next_losses|
                             start: i64 = context * depths.len.i64()
-                            belief: view[f64] = beliefs[index * leaves.len.i64():(index + 1) * leaves.len.i64()]
+                            belief: view[f64] = Feedback.prior(index.usize())
                             try visit(depths, costs, rate, settle, period, next_visits[context], next_losses[start:start + depths.len.i64()], belief, reflex, budget, actions, outcomes, ends, targets, observations, chances, rewards, leaves, discount)
+                        try Feedback.observe(index.usize(), planned.action)
                         picks.push(planned.action)
                         selected.push(planned.depth)
                         values.push(planned.value)
@@ -126,39 +142,33 @@ module AdaptivePlanning:
                 losses[index] <- loss
             AdaptiveEpisode{actions: picks, depths: selected, values: values, steps: steps}
 
+    public:
+        permission Interaction:
+            includes Feedback
+
+        # Each visit chooses a horizon and plans from the supplied belief.
+        # A deepest visit also measures all shallower choices at the
+        # deepest horizon. The budget covers all searches for one visit.
+        def run(depths: view[i64], costs: view[f64], rate: f64, settle: i64, period: i64, contexts: view[i64], beliefs: view[f64], visits: mutable view[i64], losses: mutable view[f64], reflex: i64, budget: i64, actions: i64, outcomes: i64, ends: view[i64], targets: view[i64], observations: view[i64], chances: view[f64], rewards: view[f64], leaves: view[f64], discount: f64) -> AdaptiveEpisode error[AdaptiveError] can[Interaction, Memory.Allocate, Abort.Panic]:
+            try check(depths, costs, rate, settle, period, contexts, visits, losses)
+            raise AdaptiveError.InvalidEpisode if leaves.len == 0 or beliefs.len % leaves.len != 0 or beliefs.len / leaves.len != contexts.len
+            raise AdaptiveError.InvalidEpisode if depths[0] < 0 or reflex < 0 or reflex >= actions or budget < 1
+            can Feedback as Interaction:
+                can Feedback with Supplied(beliefs, leaves.len):
+                    return try episode(depths, costs, rate, settle, period, contexts, visits, losses, reflex, budget, actions, outcomes, ends, targets, observations, chances, rewards, leaves, discount)
+
         # Simulate a finite closed-loop episode from an installed hidden
         # state. The host supplies reproducible draws in [0,1).
-        def simulate(depths: view[i64], costs: view[f64], rate: f64, settle: i64, period: i64, contexts: view[i64], belief: view[f64], actual: i64, draws: view[f64], visits: mutable view[i64], losses: mutable view[f64], reflex: i64, budget: i64, actions: i64, outcomes: i64, ends: view[i64], targets: view[i64], observations: view[i64], chances: view[f64], rewards: view[f64], leaves: view[f64], discount: f64) -> AdaptiveSimulation error[AdaptiveError] can[Memory.Allocate, Abort.Panic]:
+        def simulate(depths: view[i64], costs: view[f64], rate: f64, settle: i64, period: i64, contexts: view[i64], belief: view[f64], actual: i64, draws: view[f64], visits: mutable view[i64], losses: mutable view[f64], reflex: i64, budget: i64, actions: i64, outcomes: i64, ends: view[i64], targets: view[i64], observations: view[i64], chances: view[f64], rewards: view[f64], leaves: view[f64], discount: f64) -> AdaptiveSimulation error[AdaptiveError] can[Interaction, Memory.Allocate, Abort.Panic]:
             try check(depths, costs, rate, settle, period, contexts, visits, losses)
             raise AdaptiveError.InvalidEpisode if belief.len != leaves.len or belief.len.i64() >= 576460752303423487 or actual < 0 or actual >= belief.len.i64() or not (belief[actual] > 0.0)
             raise AdaptiveError.InvalidEpisode if depths[0] < 0 or reflex < 0 or reflex >= actions or budget < 1
             raise AdaptiveError.InvalidEpisode if draws.len != contexts.len and (ends.len > 0 or draws.len != 0)
             raise AdaptiveError.InvalidEpisode if any draw in draws where not (draw >= 0.0 and draw < 1.0)
             raise AdaptiveError.InvalidEpisode if any mass in belief where not (mass >= 0.0 and mass - mass == 0.0)
-            states: i64 = belief.len.i64()
-            picks, selected, values, steps, shown, paid, final_state, workspace, next_visits, next_losses =
-                for index, context in contexts.enumerate() |picks: mutable darray[i64] = [], selected: mutable darray[i64] = [], values: mutable darray[f64] = [], steps: mutable darray[i64] = [], shown: mutable darray[i64] = [], paid: mutable darray[f64] = [], state: mutable i64 = actual, workspace: mutable darray[f64] = [belief[i] if i < states else 0.0 for i in 0..<(2 * states)], next_visits: mutable darray[i64] = [count for count in visits], next_losses: mutable darray[f64] = [loss for loss in losses]| -> (picks, selected, values, steps, shown, paid, state, workspace, next_visits, next_losses):
-                    state <- |workspace, picks, selected, values, steps, shown, paid, next_losses|
-                        edge, action = |picks, selected, values, steps, next_losses|
-                            planned: AdaptiveVisit = |next_losses|
-                                start: i64 = context * depths.len.i64()
-                                try visit(depths, costs, rate, settle, period, next_visits[context], next_losses[start:start + depths.len.i64()], workspace[0:states], reflex, budget, actions, outcomes, ends, targets, observations, chances, rewards, leaves, discount)
-                            picks.push(planned.action)
-                            selected.push(planned.depth)
-                            values.push(planned.value)
-                            steps.push(planned.charged)
-                            (draw_edge(state * actions + planned.action, draws[index] if ends.len > 0 else 0.0, ends, chances), planned.action)
-                        _ = catch BranchSearch::revise(actions, action, observations[edge], ends, targets, observations, chances, workspace[0:workspace.count]):
-                            valid:
-                                0
-                            error failure:
-                                raise AdaptiveError.InvalidEpisode
-                        shown.push(observations[edge])
-                        paid.push(rewards[edge])
-                        targets[edge]
-                    next_visits[context] += 1
-            for context, count in next_visits.enumerate() |visits|:
-                visits[context] <- count
-            for index, loss in next_losses.enumerate() |losses|:
-                losses[index] <- loss
-            AdaptiveSimulation{actions: picks, depths: selected, values: values, steps: steps, observations: shown, rewards: paid, last_state: final_state, final_belief: [weight for weight in workspace[0:states]]}
+            state: mutable SimulationState = SimulationState{actual: actual, shown: [], paid: []}
+            workspace: mutable darray[f64] = [belief[i] if i < belief.len else 0.0 for i in 0..<(2 * belief.len)]
+            can Feedback as Interaction:
+                can Feedback with Simulated(&state, workspace[0:workspace.count], draws, actions, ends, targets, observations, chances, rewards):
+                    result: AdaptiveEpisode = try episode(depths, costs, rate, settle, period, contexts, visits, losses, reflex, budget, actions, outcomes, ends, targets, observations, chances, rewards, leaves, discount)
+                    return AdaptiveSimulation{actions: result.actions, depths: result.depths, values: result.values, steps: result.steps, observations: state.shown, rewards: state.paid, last_state: state.actual, final_belief: [weight for weight in workspace[0:belief.len]]}

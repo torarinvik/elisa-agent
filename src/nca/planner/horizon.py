@@ -240,7 +240,7 @@ class AdaptivePlanner(Generic[Action, Observation]):
                  draws: Sequence[float] = (), budget: int = 100_000) -> AdaptiveSimulation[Action, Observation]:
         """Plan, act in the installed model and condition on each realized observation."""
         try:
-            codes = array("q", (self._horizons._contexts[context] for context in contexts))
+            codes = array("q", map(self._horizons._contexts.__getitem__, contexts))
             state = self._model._pairs[actual]
         except KeyError as error:
             raise ValueError("unknown planning context or hidden state") from error

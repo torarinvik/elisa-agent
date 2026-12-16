@@ -295,12 +295,7 @@ module BranchSearch:
         def revise(actions: i64, action: i64, seen: i64, ends: view[i64], targets: view[i64], observations: view[i64], probabilities: view[f64], workspace: mutable view[f64]) -> void error[BranchError] can[Abort.Panic]:
             states: i64 = workspace.len.i64() / 2
             if ends.len > 0:
-                _ = |workspace|
-                    chance: BranchMass = try stochastic_child(states, 0, actions, action, seen, ends, targets, observations, probabilities, workspace)
-                    if chance.probability < 0.0:
-                        raise BranchError.InvalidBelief
-                    else:
-                        chance.probability
+                raise BranchError.InvalidBelief if (try stochastic_child(states, 0, actions, action, seen, ends, targets, observations, probabilities, workspace)).probability < 0.0
                 for index in 0..<states |workspace|:
                     workspace[index] <- workspace[states + index]
             else:

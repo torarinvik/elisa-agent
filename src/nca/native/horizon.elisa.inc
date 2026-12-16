@@ -89,15 +89,22 @@ module AdaptiveHorizon:
                 selected[step] <- choose(depths, costs, losses[base:base + width], visits[context], settle, check)
                 visits[context] += 1
                 if audit < audit_steps.len.i64() and audit_steps[audit] == step:
-                    update(best[audit], values[audit * width:(audit + 1) * width], rate, losses[base:base + width])
+                    _ = |losses|
+                        measured = values[audit * width:(audit + 1) * width]
+                        row: mutable view[f64] = losses[base:base + width]
+                        raise HorizonError.InvalidEpisode if measured.len != row.len
+                        update(best[audit], measured, rate, row)
                     audit += 1
 
         def judge(context: i64, best: f64, values: view[f64], rate: f64, losses: mutable view[f64]) -> void error[HorizonError] can[Abort.Panic]:
-            width: i64 = values.len.i64()
-            raise HorizonError.InvalidModel if width < 1 or losses.len.i64() % width != 0 or context < 0 or context >= losses.len.i64() / width
-            raise HorizonError.InvalidModel if not (rate > 0.0 and rate <= 1.0)
-            base: i64 = context * width
-            for loss in losses[base:base + width]:
+            row: mutable view[f64] = |losses|
+                width = values.len.i64()
+                raise HorizonError.InvalidModel if width < 1 or losses.len.i64() % width != 0 or context < 0 or context >= losses.len.i64() / width
+                raise HorizonError.InvalidModel if not (rate > 0.0 and rate <= 1.0)
+                base = context * width
+                losses[base:base + width]
+            raise HorizonError.InvalidModel if values.len != row.len
+            for loss in row:
                 raise HorizonError.InvalidModel if not ((loss >= 0.0 and finite(loss)) or loss == -1.0)
             try validate_values(best, values)
-            update(best, values, rate, losses[base:base + width])
+            update(best, values, rate, row)

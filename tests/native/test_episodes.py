@@ -29,6 +29,26 @@ def compile_object(source: str, directory: Path) -> Path:
     return target
 
 
+@pytest.mark.parametrize("source", ["branching", "horizon", "adaptive"])
+@pytest.mark.parametrize("stage", [0, 1])
+def test_native_planner(tmp_path: Path, source: str, stage: int) -> None:
+    runtime = os.environ.get("ELISA_RUNTIME_OBJ")
+    if not runtime:
+        pytest.skip("set ELISA_RUNTIME_OBJ for the standalone planner")
+    if stage == 0:
+        compiler = os.environ.get("ELISACORE_BIN")
+        if not compiler:
+            pytest.skip("set ELISACORE_BIN for the Stage0 planner")
+        obj = tmp_path / (source + ".o")
+        subprocess.run([compiler, "-O2", "-fstrict-fp", "-emit", "obj", "-o", obj, HERE / (source + ".elisa")],
+                       check=True, timeout=20)
+    else:
+        obj = compile_object(source, tmp_path)
+    program = tmp_path / source
+    subprocess.run(["cc", obj, runtime, "-lm", "-o", program], check=True, timeout=10)
+    subprocess.run([program], cwd=tmp_path, check=True, timeout=5)
+
+
 @pytest.fixture(scope="module")
 def library(tmp_path_factory: pytest.TempPathFactory) -> Path:
     directory = tmp_path_factory.mktemp("experts")
