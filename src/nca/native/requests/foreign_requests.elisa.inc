@@ -63,7 +63,7 @@ module ForeignRequests:
                 return Heard{state: state, turn: turn, ports: unpacked(delivery)}
 
         # Brings REPLY to the invocation TICKET names.
-        def resumed(library: RequestLibrary, ticket: RequestTurn, reply: RequestReply) -> Heard can[Abort.Panic, Memory.Allocate]:
+        def resumed(library: RequestLibrary, ticket: RequestTurn, reply: RequestReply&) -> Heard can[Abort.Panic, Memory.Allocate]:
             turn: mutable RequestTurn = RequestTurn{request: 0, confidence: 0.0, cell: 0, generation: 0}
             delivery: mutable Delivery = Delivery{block: 0, bytes: 0, ports: 0}
             trusted Unsafe.PointerCast, Unsafe.PointerArithmetic:
@@ -83,7 +83,8 @@ module ForeignRequests:
         # type the request it names.
         def conversed(library: RequestLibrary, ports: darray[darray[u8]]) -> RequestReply can[Outside, Abort.Panic, Memory.Allocate]:
             while heard.state == TurnState.Asking |heard: mutable Heard = begun(library, ports)| -> concluded(heard):
-                heard <- resumed(library, heard.turn, outside_reply(library, heard))
+                reply: RequestReply = outside_reply(library, heard)
+                heard <- resumed(library, heard.turn, reply)
 
         # What an invocation that asks no more came to.
         def concluded(heard: Heard&) -> RequestReply can[Abort.Panic, Memory.Allocate]:

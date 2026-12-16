@@ -171,16 +171,19 @@ extend Native:
         def retained(space: EnumerationSpace&, entering: EnumerationState, route: darray[i64], output: i64, size: i64, pattern: i64, children: darray[i64]&) -> EnumerationState can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             started: EnumerationState = counted(charged(entering))
             return started if started.exhausted
-            for example in 0..<space.labels.count |state: mutable EnumerationState = started, values: mutable darray[darray[u8]] = [], failed: mutable bool = false| -> (kept_if_new(space, state, route, output, size, values) if not failed and not state.exhausted else state):
-                state <- charged(state)
-                break if state.exhausted
-                state.evaluations <- state.evaluations + 1
-                value: darray[u8]? =
-                    arguments: darray[darray[u8]] = [state.kept[child.usize()].values[example] for child in children]
-                    space.inputs[example][(-1 - route[0]).usize()] if pattern < 0 else stepped(space.experts[space.patterns[pattern.usize()].expert.usize()], arguments, space.value_room.usize())
-                failed <- value == null
-                break if failed
-                values.push(get value else [])
+            evaluated, results, failed_attempt =
+                for example in 0..<space.labels.count |state: mutable EnumerationState = started, values: mutable darray[darray[u8]] = [], failed: mutable bool = false| -> (state, values, failed):
+                    state <- charged(state)
+                    break if state.exhausted
+                    state.evaluations <- state.evaluations + 1
+                    value: darray[u8]? =
+                        arguments: darray[darray[u8]] = [state.kept[child.usize()].values[example] for child in children]
+                        space.inputs[example][(-1 - route[0]).usize()] if pattern < 0 else stepped(space.experts[space.patterns[pattern.usize()].expert.usize()], arguments, space.value_room.usize())
+                    failed <- value == null
+                    break if failed
+                    values.push(get value else [])
+            return evaluated if failed_attempt or evaluated.exhausted
+            kept_if_new(space, evaluated, route, output, size, results)
 
         def counted(state: mutable EnumerationState) -> EnumerationState:
             state.candidates <- state.candidates + (0 if state.exhausted else 1)
@@ -189,11 +192,21 @@ extend Native:
         def kept_if_new(space: EnumerationSpace&, entering: EnumerationState, route: darray[i64], output: i64, size: i64, values: darray[darray[u8]]) -> EnumerationState can[Memory.Allocate, Abort.Panic]:
             return entering if any index in entering.classes[output.usize()] where all example in 0..<values.count where same_bytes(entering.kept[index.usize()].values[example], values[example])
             state: mutable EnumerationState = entering
-            state.classes[output.usize()].push(state.kept.count.i64())
-            state.layers[size.usize()][output.usize()].push(state.kept.count.i64())
+            keep(&state, output.usize(), size.usize(), Kept{kind: output, route: route, values: values})
             state.found <- route if output == space.target and all example in 0..<values.count where same_bytes(values[example], space.labels[example]) else []
-            state.kept.push(Kept{kind: output, route: route, values: values})
             state
+
+        # Both indexes grow in the same region as the candidate they identify.
+        def keep[@owner](state: mutable EnumerationState& @owner, output: usize, size: usize, candidate: Kept) -> void can[Memory.Allocate, Abort.Panic]:
+            state.classes[output] <-
+                members: mutable darray[i64] @owner = state.classes[output]
+                members.push(state.kept.count.i64())
+                members
+            state.layers[size][output] <-
+                members: mutable darray[i64] @owner = state.layers[size][output]
+                members.push(state.kept.count.i64())
+                members
+            state.kept.push(candidate)
 
         # Every size up to `largest`: the scope's inputs at size one, then each pattern.
         def enumerated(space: EnumerationSpace&, entering: EnumerationState, largest: i64) -> EnumerationState can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:

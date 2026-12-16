@@ -13,6 +13,7 @@ import pytest
 from nca import native
 from nca.abi import Contract, Manifest as RuleManifest
 from nca.episodes import Expert, GraphSession, Packed, PlannedSession, PortExpert, PreparedChain, PreparedComputedMap, PreparedGraph, PreparedSequenceMap, Result, Session, Workspace
+from nca.learning.native_search import NativeEnumeration, NativeWitnessLibrary
 
 HERE = Path(__file__).parent
 
@@ -1321,3 +1322,28 @@ def test_stream_commits_only_successful_batches(library: Path) -> None:
     assert final.value(0) == b"\x60" and final.value(1) == b"\x04"
     assert final.value(2) is None
     assert stream.spent == 4 and session.evidence(0) == (4, 3.)
+
+
+def test_native_search_retains_routes_across_growth() -> None:
+    if native.load("episodes") is None:
+        pytest.skip("requires the native episodes extension")
+    contract = Contract(("item",) * 64, "item")
+    values = b"".join(bytes(range(64)) + bytes([label]) for label in (63, 0, 100))
+    ends = array("q", range(1, len(values) + 1))
+    targets = array("q", [1, 2, 3])
+    enumeration = NativeEnumeration([], [], contract, types=["item"])
+    witnesses = NativeWitnessLibrary([], [], contract, types=["item"], fallback_size=1, fallback_work=128)
+
+    # Start without output space to force a retry after growing the per-type buckets.
+    routes, offsets, counts = enumeration.search(
+        values, ends, targets, max_size=1, max_work=128, value_room=1, room=0)
+    assert list(routes) == [-64, -1]
+    assert list(offsets) == [1, 2, 2]
+    assert list(counts) == [128, 64, 64, 64, 0, 2, 1, 1, 1, 0, 128, 64, 64, 64, 0]
+    assert witnesses.search(values, ends, targets, depth=2, expansions=100, room=0) == (routes, offsets)
+
+    routes, offsets, counts = enumeration.search(
+        values, ends, targets, max_size=1, max_work=4, value_room=1, room=0)
+    assert list(routes) == [-1]
+    assert list(offsets) == [0, 1, 1]
+    assert list(counts) == [4, 2, 2, 2, 1, 2, 1, 1, 1, 0, 4, 2, 2, 2, 1]

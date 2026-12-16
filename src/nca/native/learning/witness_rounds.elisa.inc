@@ -58,12 +58,6 @@ extend Native:
         def failed_before(shared: SharedWork&, goal: Goal&, allowed: i64) -> bool can[Abort.Panic]:
             any failure in shared.failed where failure.allowed >= allowed and same_goal(failure.goal, goal)
 
-        # The shared work after a fallback that spent `work`, remembering a failure.
-        def fallback_spent(shared: mutable SharedWork, goal: Goal&, allowed: i64, work: i64, failed: bool) -> SharedWork can[Memory.Allocate, Abort.Panic]:
-            shared.work <- shared.work + work
-            shared.failed.push(FailedFallback{goal: Goal{scope: [kind for kind in goal.scope], inputs: [[[byte for byte in value] for value in example] for example in goal.inputs], output: goal.output, answers: [[byte for byte in answer] for answer in goal.answers]}, allowed: allowed}) if failed
-            shared
-
         # The hint values of each type in `kinds`, charged one unit for each candidate on each
         # example the first time a goal's scope needs them; none past the work limit.
         def charged_hints(context: SearchContext&, entering: Solved, goal: Goal&, kinds: darray[i64]&) -> Charged can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:

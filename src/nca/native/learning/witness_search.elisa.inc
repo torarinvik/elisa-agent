@@ -102,12 +102,15 @@ extend Native:
         # A goal's route with `fuel` levels left, threading `entering`'s state; never stopped, as a
         # failed goal does not abandon its parent.
         def solve(context: SearchContext&, entering: Solved, goal: Goal, fuel: i64) -> Solved can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-            started: Solved = spent(Solved{state: entering.state, route: [], stopped: false})
+            started: mutable Solved = spent(Solved{state: entering.state, route: [], stopped: false})
             return Solved{state: started.state, route: [], stopped: false} if fuel <= 0 or started.stopped
             if recalled(started.state, goal, fuel) is route:
                 return Solved{state: started.state, route: route, stopped: false}
             return started if any pending in started.state.active where same_goal(pending, goal)
-            finished(searched(context, entered(started, goal), goal, fuel), goal, fuel)
+            started <- entered(started, goal)
+            result: mutable Solved = searched(context, started, goal, fuel)
+            result <- finished(result, goal, fuel)
+            result
 
         # The route remembered for the goal at this fuel, if any.
         def recalled(state: SearchState&, goal: Goal&, fuel: i64) -> darray[i64]? can[Memory.Allocate, Abort.Panic]:
@@ -119,14 +122,13 @@ extend Native:
             found: i64 = (found if found >= 0 or goal.scope[position] != goal.output or not all example in 0..<goal.answers.count where same_bytes(goal.inputs[example][position], goal.answers[example]) else position.i64() for position in 0..<goal.scope.count with found: i64 = -1)
             found if found >= 0 else null
 
-        def entered(solved: mutable Solved, goal: Goal) -> Solved can[Memory.Allocate]:
+        def entered(solved: lmut Solved, goal: Goal) -> void can[Memory.Allocate]:
             solved.state.active <- solved.state.active.push(goal)
-            solved
 
-        def finished(solved: mutable Solved, goal: Goal, fuel: i64) -> Solved can[Memory.Allocate, Abort.Panic]:
+        def finished(solved: lmut Solved, goal: Goal, fuel: i64) -> void can[Memory.Allocate, Abort.Panic]:
             _ = solved.state.active.pop()
             solved.state.memo <- solved.state.memo.push(Remembered{goal: goal, fuel: fuel, route: solved.route}) if solved.route.count > 0 else solved.state.memo
-            Solved{state: solved.state, route: solved.route, stopped: false}
+            solved.stopped <- false
 
         # One expansion spent, or the outcome stopped where none is left.
         def spent(solved: mutable Solved) -> Solved:
@@ -138,7 +140,7 @@ extend Native:
         def searched(context: SearchContext&, entering: Solved, goal: Goal, fuel: i64) -> Solved can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             if given_input(goal) is given:
                 return Solved{state: entering.state, route: [-1 - given], stopped: false}
-            decomposed: Solved =
+            decomposed: mutable Solved =
                 applied: Solved =
                     constant: Solved = phase(context, entering, goal, fuel, ConstantPhase)
                     return constant if constant.route.count > 0 or constant.stopped
@@ -146,19 +148,23 @@ extend Native:
                 return applied if applied.route.count > 0 or applied.stopped
                 phase(context, applied, goal, fuel, DecomposedPhase)
             return decomposed if decomposed.route.count > 0 or decomposed.stopped or context.fallback_size == 0
-            fallen_back(context, decomposed, goal)
+            decomposed <- fallen_back(context, decomposed, goal)
+            decomposed
 
         # The enumeration's route for the goal, empty where it finds none or its work runs out.
         # It may spend the fallback cap or the shared work left, whichever is less, and is not
         # run again on a goal where it failed with as much; its work is shared work.
-        def fallen_back(context: SearchContext&, entering: mutable Solved, goal: Goal&) -> Solved can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-            return entering if fallback_allowance(entering.state.shared) <= 0 or goal.answers.count == 0 or goal.output >= context.fallback.universe.count.i64() or (any kind in goal.scope where kind >= context.fallback.universe.count.i64()) or failed_before(entering.state.shared, goal, fallback_allowance(entering.state.shared))
+        def fallen_back(context: SearchContext&, entering: lmut Solved, goal: Goal&) -> void can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            return if fallback_allowance(entering.state.shared) <= 0 or goal.answers.count == 0 or goal.output >= context.fallback.universe.count.i64() or (any kind in goal.scope where kind >= context.fallback.universe.count.i64()) or failed_before(entering.state.shared, goal, fallback_allowance(entering.state.shared))
             outcome: (allowed: i64, work: i64, route: darray[i64]) =
                 allowed: i64 = fallback_allowance(entering.state.shared)
                 found: (work: i64, route: darray[i64]) = fallback_route(context, goal, allowed)
                 (allowed, found.work, found.route)
-            entering.state.shared <- fallback_spent(entering.state.shared, goal, outcome.allowed, outcome.work, outcome.route.count == 0)
-            Solved{state: entering.state, route: outcome.route, stopped: false}
+            entering.state.shared.work <- entering.state.shared.work + outcome.work
+            if outcome.route.count == 0:
+                entering.state.shared.failed <- entering.state.shared.failed.push(FailedFallback{goal: Goal{scope: [kind for kind in goal.scope], inputs: [[[byte for byte in value] for value in example] for example in goal.inputs], output: goal.output, answers: [[byte for byte in answer] for answer in goal.answers]}, allowed: outcome.allowed})
+            entering.route <- outcome.route
+            entering.stopped <- false
 
         # The enumeration's work and route for the goal, empty where it finds none or its work
         # runs out. Its tables live in this function's arena, freed when it returns, so a

@@ -38,10 +38,10 @@ extend Native:
         for known in questions.answered:
             return told(known.answer) if same_parts(known.inputs, inputs)
         return ForeignRequests::refused() if closed or questions.labels >= limit
-        answer: darray[u8]? = oracle_answer(oracle, inputs)
-        if answer is label:
+        if oracle_answer(oracle, inputs) is label:
             questions.labels <- questions.labels + 1
-            questions.answered.push(Answered{inputs: inputs, answer: label})
+            # The cache outlives the foreign turn. Retain only inputs we paid to label.
+            questions.answered.push(Answered{inputs: [[byte for byte in part] for part in inputs], answer: label})
             return told(label)
         closed <- true
         ForeignRequests::refused()
