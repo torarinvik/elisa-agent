@@ -124,7 +124,7 @@ module Positions:
                             if active.count == 0:
                                 [0]
                             else:
-                                Assignments::order(arity, active.count.i64(), targets.len.i64() - rules)
+                                try Assignments::order(arity, active.count.i64(), targets.len.i64() - rules) else raise PlanningError.InvalidGraph
                         raise PlanningError.ResourceLimit if codes.count == 0 or codes.count.i64() > targets.len.i64() - rules
                         for code in codes |size, rules, ports, heads, links, stops, claims, vertices, targets, origins, boundaries, children, generations|:
                             raise PlanningError.ResourceLimit if ends[rule] - start > children.len.i64() - ports

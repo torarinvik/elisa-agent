@@ -91,7 +91,7 @@ module Requirements:
                 arity: i64 = ends[rule] - splits[rule]
                 for subset in 1..<(extra.vertices / types + 1) |outputs, splits, ends, inputs, prices, fixed, rates, origins, next, port|:
                     active: darray[i64] = [bit for bit in powers if (subset / bit) % 2 == 1]
-                    codes: darray[i64] = Assignments::order(arity, active.count.i64(), extra.rules)
+                    codes: darray[i64] = try Assignments::order(arity, active.count.i64(), extra.rules) else raise PlanningError.InvalidGraph
                     raise PlanningError.InvalidGraph if codes.count == 0
                     for code in codes |outputs, splits, ends, inputs, prices, fixed, rates, origins, next, port|:
                         origins[next - base.rules] <- rule

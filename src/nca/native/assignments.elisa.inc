@@ -1,15 +1,31 @@
+const MAX_BUCKET_CELLS: i64 = 9223372036854775807 / 8
+
+error BucketError:
+    InvalidRange
+    InvalidKey
+
 # Stable counting sort of indices for bounded, nonnegative keys.
 module StableBuckets:
+    private:
+        @inline(always)
+        def increment(bins: mutable view[i64], key: usize) -> void can[Abort.Panic]:
+            requires key < bins.len
+            bins[key] <- bins[key] + 1
+
     public:
-        def order(keys: view[i64], maximum: i64) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
-            requires maximum >= 0 and maximum < 9223372036854775807
-            requires all key in keys where key >= 0 and key <= maximum
+        def order(keys: view[i64], maximum: i64) -> darray[i64] error[BucketError] can[Memory.Allocate, Abort.Panic]:
+            # Both the offsets and the permutation store i64 cells.
+            raise BucketError.InvalidRange if maximum < 0 or maximum >= MAX_BUCKET_CELLS or keys.len > MAX_BUCKET_CELLS
             offsets: mutable darray[i64] =
-                counts: darray[i64] =
+                counts: mutable darray[i64] =
                     for load in keys |bins: mutable darray[i64] = [0 for _ in 0..<(maximum + 1)]| -> bins:
-                        bins[load] <- bins[load] + 1
-                for count in counts |cursor: mutable i64 = 0, starts: mutable darray[i64] = []| -> starts:
-                    starts.push(cursor)
+                        key: usize = load.usize()
+                        raise BucketError.InvalidKey if key >= bins.count
+                        increment(bins[0:bins.count], key)
+                # Replace each count with the start of its run.
+                for bucket in 0..<counts.count |cursor: mutable i64 = 0, counts| -> counts:
+                    count: i64 = counts[bucket]
+                    counts[bucket] <- cursor
                     cursor += count
             for load in keys |offsets, index: mutable i64 = 0, result: mutable darray[i64] = [0 for _ in 0..<keys.len]| -> result:
                 result[offsets[load]] <- index
@@ -24,19 +40,21 @@ module Assignments:
             count: i64
 
     public:
-        def order(arity: i64, size: i64, limit: i64) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
+        def order(arity: i64, size: i64, limit: i64) -> darray[i64] error[BucketError] can[Memory.Allocate, Abort.Panic]:
             return [] if arity < 1 or size < 1 or limit < 1
             return [0] if arity == 1
             # For arity >= 2, 63 positions already exceed any i64 limit.
             return [] if size >= 63
             if size == 1:
                 return [] if arity > limit
+                raise BucketError.InvalidRange if arity > MAX_BUCKET_CELLS
                 return [code for code in 0..<arity]
             peaks: darray[i64] =
                 total: i64 =
                     for _ in 0..<size |value: mutable i64 = 1| -> value:
                         return [] if value > limit / arity
                         value <- value * arity
+                raise BucketError.InvalidRange if total > MAX_BUCKET_CELLS
                 # Stamp counters by code to avoid clearing arity cells per
                 # assignment. At least two digits imply arity² <= total.
                 for code in 0..<total |loads: mutable darray[Load] = [Load{code: -1, count: 0} for _ in 0..<arity], peaks: mutable darray[i64] = [0 for _ in 0..<total]| -> peaks:

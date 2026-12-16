@@ -256,7 +256,7 @@ module Specialize:
                     raise PlanningError.InvalidGraph if token < 0 and -1 - token >= widths[size] / 2
                 order: darray[i64] =
                     keys: darray[i64] = [readiness(program[stops[i]:stops[i + 1]]) for i in 0..<size]
-                    StableBuckets::order(keys[0:keys.count], widths[size] / 2)
+                    try StableBuckets::order(keys[0:keys.count], widths[size] / 2) else raise PlanningError.InvalidGraph
                 choices: mutable darray[i64] = [0 for _ in 0..<size]
                 while depth >= 0 |depth: mutable i64 = 0, choices, records, written, bindings, pool, used|:
                     if depth == size:

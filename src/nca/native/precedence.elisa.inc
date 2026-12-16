@@ -13,7 +13,7 @@ module Precedence:
 
         # Stable least-significant-key passes. Distinct instances of the
         # same declaration first differ at a port introducing a binding.
-        def sorted_rules(groups: view[i64], ends: view[i64], inputs: view[i64], ranks: view[i64], absent: i64, arity: i64) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
+        def sorted_rules(groups: view[i64], ends: view[i64], inputs: view[i64], ranks: view[i64], absent: i64, arity: i64) -> darray[i64] error[PlanningError] can[Memory.Allocate, Abort.Panic]:
             while port >= 0 |port: mutable i64 = arity, order: mutable darray[i64] = [i.i64() for i in 0..<groups.len]| -> order:
                 port <- port - 1
                 order <-
@@ -27,7 +27,7 @@ module Precedence:
                                         start: i64 = ends[rule - 1] if rule > 0 else 0
                                         ranks[inputs[start + port]] if port < ends[rule] - start else absent
                                 keys.push(key)
-                        StableBuckets::order(keys[0:keys.count], absent)
+                        try StableBuckets::order(keys[0:keys.count], absent) else raise PlanningError.InvalidGraph
                     [order[i] for i in permutation]
 
         # The base graph determines eligibility, even when a rule has
@@ -66,7 +66,7 @@ module Precedence:
             absent: i64 = given.len.i64() + outputs.len.i64()
             for depth in 0..<(schedule.len / width) |schedule, prior: mutable darray[i64] = [absent for _ in given]| -> (schedule.len / width).i64():
                 prior <- |schedule|
-                    order: darray[i64] = sorted_rules(groups[0:groups.count], ends, inputs, prior[0:prior.count], absent, arity)
+                    order: darray[i64] = try sorted_rules(groups[0:groups.count], ends, inputs, prior[0:prior.count], absent, arity)
                     if projected:
                         # Stable grouping preserves assignment order within
                         # each instance, including noncontiguous variants.
@@ -76,7 +76,7 @@ module Precedence:
                                     for position, rule in order.enumerate() |inverse: mutable darray[i64] = [0 for _ in outputs]| -> inverse:
                                         inverse[rule] <- position
                                 [inverse[origin] for origin in variants]
-                            StableBuckets::order(keys[0:keys.count], outputs.len.i64() - 1)
+                            try StableBuckets::order(keys[0:keys.count], outputs.len.i64() - 1) else raise PlanningError.InvalidGraph
                         for index, rule in permutation.enumerate() |schedule|:
                             schedule[depth * width + index.usize()] <- rule
                     else:
