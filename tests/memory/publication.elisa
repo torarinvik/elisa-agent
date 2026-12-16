@@ -1,5 +1,19 @@
 include "../../src/nca/native/storage/publication.elisa.inc"
 
+# Until the temporary file is linked, even an uncertain flush has a
+# definite outcome for the destination.
+handler static Interrupted for WriteGeneration:
+    def write_generation(target: mutable void&) -> StoreRoot error[RootError]:
+        raise RootError.Uncertain
+
+def discarded() -> bool can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+    can WriteGeneration with Interrupted:
+        catch StorePublication::create_exclusive("discarded"):
+            _:
+                return false
+            error failure:
+                return failure == RootError.Storage
+
 def publish() -> bool error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
     second, retry =
         request: Publication =
@@ -13,6 +27,7 @@ def publish() -> bool error[RootError] can[Blocking.IO, Memory.Allocate, Memory.
 
 def main() -> i32 can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
     can Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast:
+        return 3 if not discarded()
         catch publish():
             valid:
                 0 if valid else 1

@@ -3096,15 +3096,20 @@ materialize the entry array.
 The source file grows monotonically. `IndexedStore.compact_to` holds a
 shared lock, checks the expected receipt and admits the exact output
 size before copying the latest generation. It verifies live payloads in
-64 KiB chunks and writes a flat directory one leaf at a time. A private
-sibling file is synchronized before publication by exclusive hard link.
+64 KiB chunks and writes a flat directory one leaf at a time.
+
+Creation and compaction use static handlers for `WriteGeneration`.
+Each writer synchronizes the contents of a private sibling file.
+`StorePublication.create_exclusive` owns the file, closes it before linking
+it exclusively and removes the temporary name. A writer failure before
+the link leaves the destination unchanged, even on an uncertain flush.
 A crash can leave a temporary sibling. Failed cleanup or directory sync
 after publication makes the outcome uncertain. Inspect before retrying.
 The copy preserves store identity and has only one recovery root. Quiesce
 writers across copy and cutover, keep one authoritative copy and retain
 the old path until its snapshot readers finish.
-This is a storage path for routed batches. The Python store, working
-memory and page journal still use SQLite.
+The public record store and indexed working memory use this native storage
+path. The legacy store and comparison journal use SQLite.
 
 For explicit offline conversion use
 `nca.memory.legacy.import_sqlite(source, destination, workspace=private_path)`

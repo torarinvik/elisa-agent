@@ -14,20 +14,15 @@ extend IndexedPages:
             raise RootError.Conflict if expected.store != header.root.store or expected.generation != header.root.generation or expected.transaction != header.root.transaction or expected.clock != header.clock
             layout: CompactLayout = try measured(source, header, budget, output_bytes)
             raise RootError.Conflict if expected.entries != layout.entries
-            name: mutable darray[u8] = PosixFile::temporary_name(destination)
-            target: mutable heap void& = get PosixFile::create_temporary(name[0:name.count]) else raise RootError.Storage
-            temporary: cstr = (&name[0]).cast[cstr]
-            catch relocated(source, target, header, layout):
-                _:
-                    try StorePublication::link_closed(temporary, destination, fclose(target) == 0)
-                    expected
-                error failure:
-                    _ = fclose(target)
-                    _ = remove_file(temporary)
-                    raise RootError.Storage if failure == RootError.Uncertain
-                    raise failure
+            can WriteGeneration with CompactGeneration(source, header, layout):
+                _ = try StorePublication::create_exclusive(destination)
+                return expected
 
     private:
+        handler static CompactGeneration(source: mutable void&, header: DirectoryHeader, layout: CompactLayout) for WriteGeneration:
+            def write_generation(target: mutable void&) -> StoreRoot error[RootError]:
+                return relocated(source, target, header, layout) can[Blocking.IO, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]
+
         # Reserve the exact directory length before creating any output.
         def measured(source: mutable void&, header: DirectoryHeader, budget: usize, output_bytes: u64) -> CompactLayout error[RootError] can[Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
             requires budget >= 16
@@ -44,13 +39,14 @@ extend IndexedPages:
                     raise RootError.Exhausted if item.length > available - offset
                     offset += item.length
 
-        def relocated(source: mutable void&, target: mutable void&, header: DirectoryHeader, layout: CompactLayout) -> void error[RootError] can[Blocking.IO, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+        def relocated(source: mutable void&, target: mutable void&, header: DirectoryHeader, layout: CompactLayout) -> StoreRoot error[RootError] can[Blocking.IO, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             raise RootError.Storage if not PosixFile::lock_exclusive(target)
             root: StoreRoot = |source, target|
                 checksum: u64 = try copied_directory(source, target, header, layout)
                 StoreRoot{store: header.root.store, generation: header.root.generation, transaction: header.root.transaction, offset: layout.manifest, length: 16 + 40 * layout.entries.u64(), checksum: checksum}
             raise RootError.Storage if not PosixFile::synchronize(target)
             try StorePublication::install(target, root)
+            root
 
         def copied_directory(source: mutable void&, target: mutable void&, header: DirectoryHeader, layout: CompactLayout) -> u64 error[RootError] can[Blocking.IO, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             checksum, copied, total = |source, target|

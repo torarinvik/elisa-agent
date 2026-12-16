@@ -41,9 +41,21 @@ def test_stage0_root_recovery(tmp_path: Path) -> None:
     check_recovery(tmp_path, [stage0_program(tmp_path, "recovery")])
 
 
-def test_stage0_publication_and_retry(tmp_path: Path) -> None:
-    program = stage0_program(tmp_path, "publication")
+@pytest.mark.parametrize("stage", [0, 1])
+def test_publication_cleanup_and_retry(tmp_path: Path, stage: int) -> None:
+    if stage == 0:
+        program = stage0_program(tmp_path, "publication")
+    else:
+        compiler = os.getenv("ELISA_STAGE1")
+        if not compiler or not os.getenv("ELISA_RUNTIME_OBJ"):
+            pytest.skip("set ELISA_STAGE1 and ELISA_RUNTIME_OBJ for native publication")
+        program = tmp_path / "publication"
+        source = Path(__file__).with_name("publication.elisa")
+        subprocess.run([compiler, "-Wnever-leak=strict", "-O2", "-emit", "exe", "-o", program, source],
+                       check=True, timeout=25)
+    before = set(tmp_path.iterdir())
     subprocess.run([program], cwd=tmp_path, timeout=5, check=True)
+    assert set(tmp_path.iterdir()) - before == {tmp_path / "store"}
     initial, update = bytes([1, 2, 3]), bytes([4, 5])
     even = descriptor(0, 8192, initial)
     odd = descriptor(1, 8192 + len(initial), update)

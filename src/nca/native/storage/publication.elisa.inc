@@ -7,7 +7,18 @@ struct Publication:
     previous: u64?
     transaction: u64
 
+# Writers synchronize their contents before returning. The publisher owns
+# the temporary file and is solely responsible for making it visible.
+effect WriteGeneration:
+    def write_generation(target: mutable void&) -> StoreRoot error[RootError]
+
 module StorePublication:
+    private:
+        handler static InitialGeneration(request: Publication, start: u64, data: view[u8], manifest: view[u8]) for WriteGeneration:
+            def write_generation(target: mutable void&) -> StoreRoot error[RootError]:
+                raise RootError.Conflict if manifest.len == 0
+                return publish(target, request, start, data, manifest) can[Blocking.IO, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]
+
     public:
         def commit(path: cstr, request: Publication, manifest: view[u8]) -> StoreRoot error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             try commit_extents(path, request, 0, manifest[0:0], manifest)
@@ -17,7 +28,8 @@ module StorePublication:
         def commit_extents(path: cstr, request: Publication, start: u64, data: view[u8], manifest: view[u8]) -> StoreRoot error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             raise RootError.Conflict if request.store == 0 or request.transaction == 0 or manifest.len == 0
             if request.previous == null:
-                return try create_exclusive(path, request, start, data, manifest)
+                can WriteGeneration with InitialGeneration(request, start, data, manifest):
+                    return try create_exclusive(path)
             stream: mutable heap void& = get fopen(path.cast[u8&], "r+b") else raise RootError.Storage
             catch publish(stream, request, start, data, manifest):
                 root:
@@ -27,6 +39,21 @@ module StorePublication:
                     _ = fclose(stream)
                     raise failure
 
+        def create_exclusive(path: cstr) -> StoreRoot error[RootError] can[WriteGeneration, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+            name: mutable darray[u8] = PosixFile::temporary_name(path)
+            target: mutable heap void& = get PosixFile::create_temporary(name[0:name.count]) else raise RootError.Storage
+            temporary: cstr = (&name[0]).cast[cstr]
+            catch WriteGeneration.write_generation(target):
+                root:
+                    try link_closed(temporary, path, fclose(target) == 0)
+                    root
+                error failure:
+                    _ = fclose(target)
+                    _ = remove_file(temporary)
+                    raise RootError.Storage if failure == RootError.Uncertain
+                    raise failure
+
+    private:
         # Only fully synchronized, closed files become visible to readers.
         def link_closed(temporary: cstr, destination: cstr, closed: bool) -> void error[RootError] can[Blocking.IO, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             published: bool = closed and PosixFile::link_exclusive(temporary, destination)
@@ -35,22 +62,6 @@ module StorePublication:
                 raise RootError.Storage
             elif not PosixFile::synchronize_parent(destination) or not removed:
                 raise RootError.Uncertain
-
-    private:
-        def create_exclusive(path: cstr, request: Publication, start: u64, data: view[u8], manifest: view[u8]) -> StoreRoot error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
-            requires manifest.len > 0
-            name: mutable darray[u8] = PosixFile::temporary_name(path)
-            target: mutable heap void& = get PosixFile::create_temporary(name[0:name.count]) else raise RootError.Storage
-            temporary: cstr = (&name[0]).cast[cstr]
-            catch publish(target, request, start, data, manifest):
-                root:
-                    try StorePublication::link_closed(temporary, path, fclose(target) == 0)
-                    root
-                error failure:
-                    _ = fclose(target)
-                    _ = remove_file(temporary)
-                    raise RootError.Storage if failure == RootError.Uncertain
-                    raise failure
 
         def publish(stream: mutable void&, request: Publication, start: u64, data: view[u8], manifest: view[u8]) -> StoreRoot error[RootError] can[Blocking.IO, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             requires manifest.len > 0
