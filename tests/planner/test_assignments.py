@@ -42,3 +42,21 @@ def test_large_and_single_argument_cases_keep_unbounded_semantics() -> None:
     assert terms._assignment_table.cache_info().currsize == 0
     many = frozenset(range(10000))
     assert list(assignments(many, 1)) == [(many,)]
+
+
+def test_native_assignment_loads_and_capacity() -> None:
+    kernel = terms._ASSIGNMENT_NATIVE
+    if kernel is None:
+        pytest.skip("native assignment kernel unavailable or disabled")
+    for arity, size in [(2, 11), (3, 6), (8, 3), (32, 2), (65, 1)]:
+        total = arity ** size
+        choices = product(range(arity), repeat=size)
+        ranked = sorted(enumerate(choices), key=lambda pair: max(
+            pair[1].count(digit) for digit in range(arity)))
+        expected = [code for code, _ in ranked]
+        assert kernel.order(arity, size, total) == expected
+        assert kernel.order(arity, size, total - 1) == []
+    maximum = 2**63 - 1
+    assert kernel.order(2, 63, maximum) == []
+    assert kernel.order(maximum, 2, maximum) == []
+    assert kernel.order(1, maximum, 1) == [0]

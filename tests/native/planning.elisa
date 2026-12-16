@@ -476,6 +476,14 @@ def batch_search() -> i32 can[Memory.Allocate, Abort.Panic]:
         error failure:
             82
 
+def assignment_order() -> i32 can[Memory.Allocate, Abort.Panic]:
+    return 152 if Assignments::order(2, 3, 7).count != 0
+    return 153 if Assignments::order(2, 63, 9223372036854775807).count != 0
+    # Three binary digits put both constant assignments last.
+    expected: i64[8] = [1, 2, 3, 4, 5, 6, 0, 7]
+    codes: darray[i64] = Assignments::order(2, 3, 8)
+    151 if codes.count != 8 or (any index in 0..<8 where codes[index] != expected[index]) else 0
+
 # Two ways to reach vertex 2. The first needs vertex 1 as a callable
 # and vertex 0 as an argument. The second is a constant producer.
 def position_search() -> i32 can[Memory.Allocate, Abort.Panic]:
@@ -617,6 +625,7 @@ def main() -> i32 can[Memory.Allocate, Abort.Panic]:
         .and_then(joined)
         .and_then(ordered_search)
         .and_then(batch_search)
+        .and_then(assignment_order)
         .and_then(position_search)
         .and_then(stable_search)
         .and_then(shallow_search)

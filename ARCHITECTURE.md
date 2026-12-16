@@ -940,8 +940,15 @@ Installed native-only methods raise instead.
 When a rule repeats a supplied type, [Positions::expand](src/nca/native/positions.elisa.inc)
 pairs each scoped type with its ordered position requirements. Starting
 from all root targets, it interns child states and distributes the union
-of inherited and local requirements in stable assignment order. Slots
-restart with empty requirements. An unconstrained free pattern preserves
+of inherited and local requirements in stable assignment order.
+[Assignments::order](src/nca/native/assignments.elisa.inc) ranks each assignment
+by its busiest argument, preserving lexical order within ties. For multiple
+positions it decodes each digit once. A counter per argument records the
+last assignment that used it, so starting a new assignment needs no reset
+pass. The counter array has at most the square root of the number of
+assignments. A single position already has lexical order.
+
+Slots restart with empty requirements. An unconstrained free pattern preserves
 the arguments determined by pattern search. An output-determined
 producer closed inside a pattern follows the ordinary repeated-position
 rule. The installed graph retains

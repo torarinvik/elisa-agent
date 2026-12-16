@@ -19,25 +19,34 @@ module StableBuckets:
 # Stable base-arity assignments in increasing maximum load, then lexical order.
 module Assignments:
     private:
-        def peak(code: i64, arity: i64, size: i64) -> i64 can[Abort.Panic]:
-            requires arity > 1 and size > 0 and code >= 0
-            # Count equal digits without a histogram proportional to the arity.
-            for _ in 0..<size |rest: mutable i64 = code, best: mutable i64 = 0| -> best:
-                repetitions: i64 =
-                    for _ in 0..<size |other: mutable i64 = code, hits: mutable i64 = 0| -> hits:
-                        hits += 1 if rest % arity == other % arity
-                        other <- other / arity
-                rest <- rest / arity
-                best <- repetitions if repetitions > best
+        struct Load:
+            code: i64
+            count: i64
 
     public:
         def order(arity: i64, size: i64, limit: i64) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
             return [] if arity < 1 or size < 1 or limit < 1
             return [0] if arity == 1
+            # For arity >= 2, 63 positions already exceed any i64 limit.
+            return [] if size >= 63
+            if size == 1:
+                return [] if arity > limit
+                return [code for code in 0..<arity]
             peaks: darray[i64] =
                 total: i64 =
                     for _ in 0..<size |value: mutable i64 = 1| -> value:
                         return [] if value > limit / arity
                         value <- value * arity
-                [peak(code, arity, size) for code in 0..<total]
+                # Stamp counters by code to avoid clearing arity cells per
+                # assignment. At least two digits imply arity² <= total.
+                for code in 0..<total |loads: mutable darray[Load] = [Load{code: -1, count: 0} for _ in 0..<arity], peaks: mutable darray[i64] = [0 for _ in 0..<total]| -> peaks:
+                    peaks[code] <- |loads|
+                        for _ in 0..<size |rest: mutable i64 = code, best: mutable i64 = 0, loads| -> best:
+                            digit: i64 = rest % arity
+                            rest <- rest / arity
+                            count: i64 =
+                                previous: Load = loads[digit]
+                                previous.count + 1 if previous.code == code else 1
+                            best <- count if count > best
+                            loads[digit] <- Load{code: code, count: count}
             StableBuckets::order(peaks[0:peaks.count], size)
