@@ -211,6 +211,44 @@ def test_eviction_output_is_bounded_and_matches_owned_result(store: IndexedStore
     assert list(owned) == [len(second.encode()) + 71]
 
 
+def test_encoded_eviction_validates_page_before_removal(store: IndexedStore) -> None:
+    from array import array
+
+    store.create_channels(1, 1, capacity_bytes=5000)
+    channel = store.records(read_effect="read", write_effect="write")
+    items = [MemoryRecord("item", bytes([i]), "source", i) for i in range(2)]
+    with expert_scope(BOTH):
+        channel.append_many(items)
+    keys = b"".join(item.ref.encode() for item in items)
+    before = store.inspect()
+    for references, flags in ((keys[:-1], bytes(2)), (keys, bytes(1)), (keys, bytes([0, 2]))):
+        with pytest.raises(store._kernel.RootError) as failure:
+            store._kernel.evict_encoded_into(store._path, b"records", 13, references, flags,
+                                              1, False, array("Q", [0, 0]), store._budget, 4096)
+        assert failure.value.code == 1 and store.inspect() == before
+
+
+def test_repeated_eviction_rechecks_protection_order_and_authority(store: IndexedStore) -> None:
+    store.create_channels(1, 1, capacity_bytes=5000)
+    channel = store.records(read_effect="read", write_effect="write")
+    items = [MemoryRecord("item", bytes([i]), "source", i) for i in range(2)]
+    first, second = refs = [item.ref for item in items]
+    with expert_scope(BOTH):
+        for guard, expected in ((first, second), (first, second), (second, first)):
+            channel.append_many(items)
+            removed: list[str] = []
+            _, kept = channel.evict_ordered_into(refs, frozenset({guard}), removed, forced=False, needed=1)
+            assert removed == [expected]
+            assert kept == ((first,) if guard == first else ())
+        for order in (refs, refs[::-1]):
+            channel.append_many(items)
+            removed = []
+            channel.evict_ordered_into(order, frozenset(), removed, forced=True, needed=1)
+            assert removed == order[:1]
+    with pytest.raises(EffectDenied):
+        channel.evict_ordered_into(refs[::-1], frozenset(), [], forced=True, needed=1)
+
+
 def test_bound_append_snapshots_inputs_and_rechecks_authority(store: IndexedStore) -> None:
     store.create_channels(1, 1, capacity_bytes=5000)
     channel = store.records(read_effect="read", write_effect="write")

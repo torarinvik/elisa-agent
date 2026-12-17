@@ -123,6 +123,17 @@ def append_records(path: cstr, name: view[u8], transaction: u64, values: darray[
     try IndexedPages::append_records(path, name, transaction, &values, budget, payload_bytes)
 
 @python_release_gil
+def evict_encoded_into(path: cstr, name: view[u8], transaction: u64, references: view[u8], protection: view[u8], needed: u64, forced: bool, charges: mutable view[u64], budget: usize, payload_bytes: usize) -> usize error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+    raise RootError.Corrupt if references.len % 71 != 0 or references.len / 71 != protection.len
+    requests: darray[EvictionRequest] =
+        for index, flag in protection.enumerate() |rows: mutable darray[EvictionRequest] = []| -> rows:
+            raise RootError.Corrupt if flag > 1
+            rows <-
+                reference: darray[u8] = [byte for byte in references[71 * index:71 * index + 71]]
+                rows.push(EvictionRequest{reference: reference, protected: flag != 0})
+    try IndexedPages::evict_records_into(path, name, transaction, &requests, needed, forced, charges, budget, payload_bytes)
+
+@python_release_gil
 def evict_records_into(path: cstr, name: view[u8], transaction: u64, requests: darray[EvictionRequest], needed: u64, forced: bool, charges: mutable view[u64], budget: usize, payload_bytes: usize) -> usize error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
     try IndexedPages::evict_records_into(path, name, transaction, &requests, needed, forced, charges, budget, payload_bytes)
 
@@ -146,6 +157,7 @@ export pymodule indexed_pages:
     fn bind_records
     fn append_bound_records
     fn append_records
+    fn evict_encoded_into
     fn evict_records_into
     fn evict_records
     fn replace_records

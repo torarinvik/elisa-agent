@@ -320,14 +320,24 @@ class IndexedRecords:
             require_effect(self.write_effect)
             if self._closed:
                 raise RuntimeError("record channel is closed")
-            requests = [{"reference": ref.encode(), "protected": ref in guard} for ref in window]
+            # Only pack fixed-width keys. Other inputs must still fail at
+            # their own position, after any preceding durable removals.
+            packed = all(len(ref) == 71 and ref.isascii() for ref in window)
             maximum = (1 << 64) - 1
             target = maximum if needed is None else min(needed - freed, maximum)
             charges = array("Q", [0]) * len(window)
             try:
-                processed = self.store._kernel.evict_records_into(
-                    self.store._path, self.channel.encode(), randbits(63) or 1, requests,
-                    target, forced, charges, self.store._budget, self._budget)
+                if packed:
+                    flags = bytes(map(guard.__contains__, window)) if guard else bytes(len(window))
+                    processed = self.store._kernel.evict_encoded_into(
+                        self.store._path, self.channel.encode(), randbits(63) or 1,
+                        "".join(window).encode("ascii"), flags, target, forced, charges,
+                        self.store._budget, self._budget)
+                else:
+                    requests = [{"reference": ref.encode(), "protected": ref in guard} for ref in window]
+                    processed = self.store._kernel.evict_records_into(
+                        self.store._path, self.channel.encode(), randbits(63) or 1, requests,
+                        target, forced, charges, self.store._budget, self._budget)
             except self.store._kernel.RootError as error:
                 removed.extend(ref for ref, charge in zip(window, charges, strict=True) if charge)
                 self.store._raise(error.code)

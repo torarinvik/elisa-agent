@@ -3550,7 +3550,11 @@ Forced eviction validates the same evidence and skips constructing the
 guard. Both deduplicate candidates in request order. Backends can provide
 the `evict_ordered_into` capability.
 `IndexedRecords` submits up to 128 candidates per call and carries the
-remaining byte target across calls. Static Elisa handlers select ordinary
+remaining byte target across calls. Fixed-width ASCII keys travel as a
+contiguous byte string with one protection byte per key. Elisa validates
+the entire frame and flags before removal. Other key shapes use individual
+request fields to preserve the position of a missing key and the effects
+of earlier commits. Static Elisa handlers select ordinary
 protection or forced withdrawal. Both policies retain parents of live
 children and use the same checked removal operation. The result covers
 the processed prefix, with a zero charge for each kept record. A missing
