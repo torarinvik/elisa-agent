@@ -165,15 +165,22 @@ class NativeSampledGate:
                 continue
             start = self.replay.cases
             self.replay._retain_prepared(route, batch)
-            for index, reference in enumerate(batch.references, start):
-                self._records[index] = reference
-                previous = self._by_record.get(reference)
-                if previous is None:
-                    self._by_record[reference] = index
-                elif isinstance(previous, int):
-                    self._by_record[reference] = {self.replay.owner(previous): previous, route: index}
-                else:
-                    previous[route] = index
+            # At 32 cases the saved lookups outweigh creating two new dictionaries.
+            if not self._records and len(batch.references) >= 32:
+                # Preparation guarantees distinct references. Invert the ordered
+                # index once, sharing case numbers even beyond small integers.
+                self._records = dict(enumerate(batch.references, start))
+                self._by_record = dict(zip(self._records.values(), self._records, strict=True))
+            else:
+                for index, reference in enumerate(batch.references, start):
+                    self._records[index] = reference
+                    previous = self._by_record.get(reference)
+                    if previous is None:
+                        self._by_record[reference] = index
+                    elif isinstance(previous, int):
+                        self._by_record[reference] = {self.replay.owner(previous): previous, route: index}
+                    else:
+                        previous[route] = index
             self._ensure_membership()
             self._admit(route, array("q", [0]) * len(batch.references), self._pool_suffix)
 
