@@ -52,10 +52,12 @@ class NativeSampledGate:
         if not (0 < tolerance < 1 and 0 < confidence < 1):
             raise ValueError("tolerance and confidence must lie in (0, 1)")
         module = native.load("episodes")
-        if module is None or not hasattr(module, "sample") or not hasattr(module, "pool_cases"):
-            raise RuntimeError("native sampled admission requires a compiled episodes extension with sample and pool_cases")
+        entries = ("sample", "pool_cases", "withdraw_cases")
+        if module is None or not all(hasattr(module, name) for name in entries):
+            raise RuntimeError(f"native sampled admission requires episodes with {', '.join(entries)}")
         self._sample = module.sample
         self._pool_cases = module.pool_cases
+        self._withdraw_cases = module.withdraw_cases
         self._episode_error = module.EpisodeError
         self.replay, self.tolerance, self.confidence = replay, tolerance, confidence
         self._sampling = dict(capacity=replay.capacity, confidence=replay.confidence, tolerance=tolerance,
@@ -75,8 +77,7 @@ class NativeSampledGate:
         """How many decisions have drawn cases."""
         return self._positions[-1]
 
-    def add(self, route: int, cases: Sequence[int]) -> None:
-        """Shuffle retained cases of a route and place them behind its unused cases."""
+    def _batch(self, route: int, cases: Sequence[int]) -> array[int]:
         if type(route) is not int or not 0 <= route < len(self.replay):
             raise IndexError("no route has this index")
         # Copy caller indices before compacting. The native entry validates
@@ -95,6 +96,11 @@ class NativeSampledGate:
         missing = (self.replay.cases + 7) // 8 - len(self._membership)
         if missing > 0:
             self._membership.extend(bytes(missing))
+        return batch
+
+    def add(self, route: int, cases: Sequence[int]) -> None:
+        """Shuffle retained cases of a route and place them behind its unused cases."""
+        batch = self._batch(route, cases)
         try:
             count = self._pool_cases(route, self.replay._owners, self._membership, batch, self._state)
         except self._episode_error as error:
@@ -103,6 +109,25 @@ class NativeSampledGate:
         self._pools[route].extend(batch)
         self._known.add(route)
         self._stale |= bool(count)
+
+    def withdraw(self, route: int, cases: Sequence[int]) -> int:
+        """Remove cases from this gate and return the number of unused cases lost.
+
+        A previously drawn index stays retired. An unused index may be added
+        again explicitly. The underlying replay and its records are unchanged.
+        """
+        batch = self._batch(route, cases)
+        pool = self._pools[route]
+        before = len(pool) - self._positions[route]
+        try:
+            kept = self._withdraw_cases(route, self.replay._owners, self._membership, pool,
+                                        self._positions, batch)
+        except self._episode_error as error:
+            raise ValueError("a pooled case is a retained case of its route") from error
+        if kept != len(pool):
+            del pool[kept:]
+            self._stale = True
+        return before - (len(pool) - self._positions[route])
 
     def add_attested(self, memory: MemoryBackend, retained: Sequence[Attestation], issuers: Issuers,
                      routes: Mapping[str, int], case: Callable[[MemoryRecord], tuple[bytes, bytes]]) -> None:

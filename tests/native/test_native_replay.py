@@ -547,3 +547,52 @@ def test_rejected_admission_preserves_shuffle_and_membership() -> None:
         with pytest.raises(episodes.EpisodeError):
             episodes.pool_cases(0, owners, membership, batch, state)
         assert (state, membership, batch) == before
+
+
+def test_native_withdrawal_preserves_order_and_retires_draws(libraries: dict[str, Path]) -> None:
+    replay = NativeReplay(capacity=3, max_cases=32)
+    route = replay.route(replay.library(libraries["expert"]))
+    cases = [replay.retain(route, bytes([i, 9]), bytes([i]), passed=True) for i in range(24)]
+    gate = NativeSampledGate(replay, tolerance=0.5, confidence=0.5, seed=3)
+    gate.add(route, cases)
+    proposal = {route: replay.current(route)}
+    assert gate.decide(proposal).accepted
+    drawn = gate.drawn(route)
+    unused = gate.unused(route)
+    first = min(unused)
+    batch = array("q", [drawn[0], first, first])
+    assert gate.withdraw(route, batch) == 1
+    assert list(batch) == [drawn[0], first, first]
+    assert gate.decisions == 1 and gate.drawn(route) == drawn[1:]
+    assert gate.unused(route) == unused - {first}
+    assert gate.withdraw(route, batch) == 0
+    gate.add(route, batch)
+    assert gate.unused(route) == unused
+    assert gate.withdraw(route, sorted(unused)) == len(unused)
+    assert not gate.decide(proposal).accepted
+    assert gate.decisions == 1
+
+
+def test_native_withdrawal_rejects_bad_route_membership_before_writing() -> None:
+    episodes = native.load("episodes")
+    assert episodes is not None
+    owners = array("q", [0, 0, 1])
+    for invalid in (-1, 2, 3):
+        positions = array("q", [1, 0, 4])
+        pool = array("q", [1, 0])
+        membership = bytearray([7])
+        with pytest.raises(episodes.EpisodeError):
+            episodes.withdraw_cases(0, owners, membership, pool, positions, array("q", [1, 0, invalid]))
+        assert list(positions) == [1, 0, 4] and list(pool) == [1, 0] and membership == bytes([7])
+
+
+@pytest.mark.parametrize(("indices", "bits"), [([1, 1], 2), ([0, 1], 1)])
+def test_native_withdrawal_cannot_clear_a_draw_by_malformed_pool(indices: list[int], bits: int) -> None:
+    episodes = native.load("episodes")
+    assert episodes is not None
+    positions = array("q", [1, 7])
+    pool = array("q", indices)
+    membership = bytearray([bits])
+    with pytest.raises(episodes.EpisodeError):
+        episodes.withdraw_cases(0, array("q", [0, 0]), membership, pool, positions, array("q", [1]))
+    assert list(positions) == [1, 7] and list(pool) == indices and membership == bytes([bits])

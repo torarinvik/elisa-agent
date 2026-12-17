@@ -187,6 +187,9 @@ def sample_order(state: mutable view[u32], order: mutable view[i64]) -> bool can
         order[index] <- index.i64()
     Grouping::shuffle(state, order)
 
+def withdraw_cases(route: i64, owners: view[i64], membership: mutable view[u8], cases: mutable view[i64], positions: mutable view[i64], removed: view[i64]) -> usize error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
+    Native::withdraw_cases(route, owners, membership, cases, positions, removed)
+
 def pool_cases(route: i64, owners: view[i64], membership: mutable view[u8], cases: mutable view[i64], state: mutable view[u32]) -> usize error[EpisodeError] can[Abort.Panic]:
     Native::pool_cases(route, owners, membership, cases, state)
 
@@ -471,6 +474,7 @@ export pymodule episodes:
     fn compact_parameters
     fn admit_cases
     fn sample_order
+    fn withdraw_cases
     fn pool_cases
     fn sample
     fn loss_test

@@ -820,6 +820,14 @@ and supplies the initial seeded MT19937 state once per gate.
 Elisa Learn's `Grouping::shuffle` on just the fresh prefix. Duplicate
 requests and rejected batches consume no draws. The packed route arrays
 are concatenated only when the decision batch needs an updated pool.
+`NativeSampledGate.withdraw` calls `Native::withdraw_cases` with one route's
+case indices. It validates ownership, membership, uniqueness and cursor
+bounds before compacting the pool in draw order. It keeps the membership
+bits of withdrawn draws and clears only those of withdrawn unused cases.
+Only the latter can be admitted again by index. Withdrawal leaves the
+decision counter, shuffle stream and underlying replay unchanged. Scratch
+space costs one bit per retained case. These implementation properties
+are checked by tests, including malformed pools and retries.
 For opaque record references, the host gate asks `episodes.sample_order`
 to shuffle indices with the same Learn stream, then appends the referenced
 pairs in that order. Empty and singleton additions consume no draws.

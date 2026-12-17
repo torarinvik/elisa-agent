@@ -212,6 +212,42 @@ extend Native:
                 verdicts[VerdictColumns * decision + column] <- row[column]
 
     public:
+        # Withdraw from one route without recycling a draw. Positions ends
+        # with the decision count, which withdrawal must never change.
+        def withdraw_cases(route: i64, owners: view[i64], membership: mutable view[u8], cases: mutable view[i64], positions: mutable view[i64], removed: view[i64]) -> usize error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
+            raise EpisodeError.InvalidObservation if route < 0 or positions.len < 2 or route.usize() >= positions.len - 1
+            raise EpisodeError.InvalidObservation if membership.len < (owners.len + 7) / 8
+            drawn: i64 = positions[route]
+            raise EpisodeError.InvalidObservation if drawn < 0 or drawn.usize() > cases.len
+            # Validate uniqueness before compaction. A repeated drawn case
+            # in the unused suffix would otherwise clear its retirement bit.
+            remaining: mutable darray[u8] =
+                for case in cases |mask: mutable darray[u8] = [0.u8() for _ in 0..<((owners.len + 7) / 8)]| -> mask:
+                    raise EpisodeError.InvalidObservation if case < 0 or case.usize() >= owners.len or owners[case] != route
+                    slot: usize = case.usize() / 8
+                    bit: u8 = 1.u8() << (case.usize() % 8).u8()
+                    raise EpisodeError.InvalidObservation if (membership[slot] & bit) == 0 or (mask[slot] & bit) != 0
+                    mask[slot] <- mask[slot] | bit
+            for case in removed |remaining|:
+                raise EpisodeError.InvalidObservation if case < 0 or case.usize() >= owners.len or owners[case] != route
+                slot: usize = case.usize() / 8
+                bit: u8 = 1.u8() << (case.usize() % 8).u8()
+                remaining[slot] <- remaining[slot] ^ (remaining[slot] & bit)
+            for index in 0..<cases.len |cases, membership, positions, kept: mutable usize = 0| -> kept:
+                kept <- |cases, membership, positions|
+                    case: i64 = cases[index]
+                    slot: usize = case.usize() / 8
+                    bit: u8 = 1.u8() << (case.usize() % 8).u8()
+                    if (remaining[slot] & bit) != 0:
+                        cases[kept] <- case
+                        kept + 1
+                    else:
+                        if index < drawn:
+                            positions[route] -= 1
+                        else:
+                            membership[slot] <- membership[slot] ^ bit
+                        kept
+
         # One bit per retained case, kept after drawing. Validate every owner
         # before changing either buffer. Compact unseen cases in input order.
         def admit_cases(route: i64, owners: view[i64], membership: mutable view[u8], cases: mutable view[i64]) -> usize error[EpisodeError] can[Abort.Panic]:
