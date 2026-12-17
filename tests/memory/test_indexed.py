@@ -358,7 +358,7 @@ def test_compact_live_generation(store: IndexedStore, tmp_path: Path) -> None:
     current = source.update(first, 11, [
         dict(channel=1, address=200, bytes=large),
         dict(channel=2, address=1, bytes=b"", expire_before=True),
-    ], clock=8)
+    ], clock=0x0102030405060708)
     with path.open("ab") as stream:
         stream.write(b"unpublished")
     original = path.read_bytes()
@@ -377,7 +377,7 @@ def test_compact_live_generation(store: IndexedStore, tmp_path: Path) -> None:
     manifest = image[8192 + 200 + len(large):]
     assert image[:4096] == bytes(4096)
     assert image[4096:4160] == descriptor(1, 8192 + 200 + len(large), manifest)
-    assert manifest[:16] == b"NCAPAGE\x01" + struct.pack("<Q", 8)
+    assert manifest[:16] == b"NCAPAGE\x01" + bytes(range(8, 0, -1))
     with pytest.raises(OSError):
         source.compact_to(target, current)
     with pytest.raises(OSError):
@@ -391,7 +391,7 @@ def test_compact_live_generation(store: IndexedStore, tmp_path: Path) -> None:
     assert compact.read_into(points, ends, output) == current
     assert output == bytes(range(200)) + large
     assert ends[-2:].tolist() == [-1, len(output)]
-    assert compact.update(current, 12, [], clock=9)["generation"] == 2
+    assert compact.update(current, 12, [], clock=current["clock"] + 1)["generation"] == 2
     assert source.inspect() == current and path.read_bytes() == original
 
 

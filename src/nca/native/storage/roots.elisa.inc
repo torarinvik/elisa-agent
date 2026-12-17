@@ -153,16 +153,16 @@ module StoreRoots:
         def valid(root: StoreRoot) -> bool:
             root.store != 0 and root.transaction != 0 and root.offset >= DataStart and root.offset <= LargestOffset and root.length > 0 and root.length <= LargestOffset - root.offset
 
-        def word_byte(value: u64, shift: usize) -> u8:
-            requires shift < 8
-            ((value >> (8 * shift).u64()) & 255).u8()
-
         def newer(candidate: StoreRoot, previous: StoreRoot) -> StoreRoot error[RootError]:
             requires candidate.generation > previous.generation
             raise RootError.Conflict if candidate.generation - previous.generation != 1 or candidate.transaction == previous.transaction
             candidate
 
     public:
+        def word_byte(value: u64, shift: usize) -> u8:
+            requires shift < 8
+            ((value >> (8 * shift).u64()) & 255).u8()
+
         def append_word(record: mutable darray[u8], value: u64) -> darray[u8] can[Abort.Panic, Memory.Allocate]:
             for shift in 0..<8 |record| -> record:
                 record.push(word_byte(value, shift.usize()))

@@ -51,7 +51,10 @@ extend IndexedPages:
         def copied_directory(source: mutable void&, target: mutable void&, header: DirectoryHeader, layout: CompactLayout) -> u64 error[RootError] can[Blocking.IO, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             checksum, copied, total = |source, target|
                 initial: u64 = |target|
-                    prefix: darray[u8] = StoreRoots::append_word([], DirectoryBlocks::Flat).append_word(header.clock)
+                    prefix: u8[16] =
+                        for shift in 0..<8 |bytes: mutable u8[16] = []| -> bytes:
+                            bytes[shift] <- StoreRoots::word_byte(DirectoryBlocks::Flat, shift.usize())
+                            bytes[8 + shift] <- StoreRoots::word_byte(header.clock, shift.usize())
                     try placed(target, layout.manifest, prefix[0:16])
                     StoreRoots::checksum(prefix[0:16])
                 while cursor < header.root.length |cursor: mutable u64 = 16, window: mutable DirectoryWindow = DirectoryWindow{start: 0, bytes: []}, previous: mutable PageExtent? = null, entries: mutable usize = 0, offset: mutable u64 = StoreRoots::DataStart, checksum: mutable u64 = initial, buffer: mutable u8[65536] = [], source, target| -> (checksum, offset, entries):
@@ -68,7 +71,7 @@ extend IndexedPages:
                             offset += item.length
                             for field, word in words.enumerate() |bytes|:
                                 for shift in 0..<8 |bytes|:
-                                    bytes[40 * index + 8 * field + shift] <- ((word >> (8 * shift).u64()) & 255).u8()
+                                    bytes[40 * index + 8 * field + shift] <- StoreRoots::word_byte(word, shift.usize())
                         try placed(target, layout.manifest + 16 + 40 * entries.u64(), bytes[0:40 * leaf.count])
                         StoreRoots::checksum(bytes[0:40 * leaf.count], checksum)
                     entries += leaf.count
