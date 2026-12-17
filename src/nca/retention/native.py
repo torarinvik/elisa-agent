@@ -153,8 +153,6 @@ class NativeReplay:
         if module is None or not hasattr(module, "replay") or not hasattr(module, "pack_retained"):
             raise RuntimeError("native replay requires a compiled episodes extension with replay and pack_retained")
         self._pack_retained = module.pack_retained
-        self._pack_slice = getattr(module, "pack_retained_slice", None)
-        self._episode_error = module.EpisodeError
         self._replay, self._record = module.replay, getattr(module, "record_answers", None)
         self._select = getattr(module, "consolidate_selected", None)
         self._fit, self._compact = getattr(module, "consolidate_fitted", None), getattr(module, "compact_parameters", None)
@@ -248,25 +246,13 @@ class NativeReplay:
         for route, batch in self._prepare_attested(memory, retained, issuers, routes, case, {}).items():
             self._retain_prepared(route, batch)
 
-    def _pack_column(self, rows: Sequence[bytes], start: int, part: slice | None) -> tuple[bytes, array[int]]:
-        ends = array("q", [0]) * len(rows)
-        if not rows:
-            return b"", ends
-        if part is None:
-            return self._pack_retained(rows, start, ends), ends
-        if self._pack_slice is None:
-            raise RuntimeError("payload slices require an episodes extension with pack_retained_slice")
-        try:
-            return self._pack_slice(rows, part.start or 0, part.stop or (1 << 63) - 1, start, ends), ends
-        except self._episode_error as error:
-            raise ValueError("a retained case has an input and a label") from error
-
-    def _pack_page(self, inputs: Sequence[bytes], labels: Sequence[bytes], input_start: int, label_start: int,
-                   input_part: slice | None = None, label_part: slice | None = None) -> _Columns:
-        data, input_ends = self._pack_column(inputs, input_start, input_part)
-        if labels is inputs and input_start == label_start and input_part == label_part:
+    def _pack_page(self, inputs: Sequence[bytes], labels: Sequence[bytes], input_start: int, label_start: int) -> _Columns:
+        input_ends = array("q", [0]) * len(inputs)
+        data = self._pack_retained(inputs, input_start, input_ends)
+        if labels is inputs and input_start == label_start:
             return _Columns(data, input_ends, data, input_ends)
-        targets, label_ends = self._pack_column(labels, label_start, label_part)
+        label_ends = array("q", [0]) * len(labels)
+        targets = self._pack_retained(labels, label_start, label_ends)
         return _Columns(data, input_ends, targets, label_ends)
 
     def _retain_prepared(self, route: int, batch: _Prepared) -> None:
@@ -328,8 +314,10 @@ class NativeReplay:
             pages: list[_Columns] = []
             if references and type(case) is PayloadSlices and isinstance(memory, IndexedRecords):
                 baseline_bits = bytearray("".join(unseen.values()), "ascii").translate(_BASELINE_BYTES)
-                for rows in memory.payload_pages(references):
-                    page = self._pack_page(rows, rows, input_start, label_start, case.input, case.label)
+                for columns in memory._payload_columns(references, case.input, case.label, input_start, label_start):
+                    if columns is None:
+                        raise ValueError("a retained case has an input and a label")
+                    page = _Columns(*columns)
                     pages.append(page)
                     input_start += len(page.inputs)
                     label_start += len(page.labels)

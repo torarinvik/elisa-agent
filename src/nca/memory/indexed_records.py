@@ -199,6 +199,48 @@ class IndexedRecords:
             yield page
             self._check_reader()
 
+    def _payload_columns(self, references: tuple[Ref, ...], left: slice, right: slice, left_start: int,
+                         right_start: int) -> Iterator[tuple[bytes, array[int], bytes, array[int]] | None]:
+        """Project two nonempty windows per record. None denotes an empty selection."""
+        self._check_reader()
+        kernel = self.store._kernel
+        if not hasattr(kernel, "lookup_columns"):
+            raise RuntimeError("payload projections require a rebuilt indexed_pages extension")
+        maximum = (1 << 63) - 1
+        first = dict(first=left.start or 0, stop=left.stop or maximum, start=left_start)
+        second = dict(first=right.start or 0, stop=right.stop or maximum, start=right_start)
+        start, window = 0, len(references)
+        while start < len(references):
+            keys = references[start:start + window]
+            requested = keys if all(type(key) is str for key in keys) else tuple(key.encode() for key in keys)
+            shared = first == second
+            left_ends = array("q", [0]) * len(keys)
+            right_ends = array("q") if shared else array("q", [0]) * len(keys)
+            try:
+                page = kernel.lookup_columns(self.store._path, self.channel.encode(), requested,
+                                             first, second, left_ends, right_ends, self.store._budget, self._budget)
+            except kernel.RootError as error:
+                self.store._raise(error.code)
+                raise
+            if page["empty"]:
+                yield None
+                return
+            window = page["count"]
+            if window:
+                del left_ends[window:]
+                if shared:
+                    right_ends = left_ends
+                else:
+                    del right_ends[window:]
+                first["start"], second["start"] = left_ends[-1], right_ends[-1]
+                yield page["left"], left_ends, page["left"] if shared else page["right"], right_ends
+                self._check_reader()
+                start += window
+            if page["missing"]:
+                raise KeyError(references[start])
+            if not window:
+                raise RuntimeError("native record lookup made no progress")
+
     @overload
     def _lookup_pages(self, references: Sequence[Ref], *, payloads: Literal[True]) -> Iterator[Sequence[bytes]]: ...
 

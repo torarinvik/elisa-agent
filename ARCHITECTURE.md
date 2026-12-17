@@ -3740,9 +3740,14 @@ The `indexed record sliced forced eviction` control uses
 More generally, `PayloadSlices(slice(None, n), slice(n, None))` selects
 a prefix and the remaining bytes. Bounds are nonnegative, stop is
 exclusive and clipped to the payload, and stride must be one.
-`IndexedRecords.payload_pages` checks read access on each resume and
-delivers bounded pages to `Native::pack_retained_slice`. Elisa borrows
-the selected ranges and packs them without a Python callback per row.
+For indexed records, `IndexedPages::lookup_columns` verifies a bounded
+page and packs both ranges in the same call. Both columns must fit before
+Elisa writes either set of cumulative offsets into the caller's buffers.
+Equal ranges at equal offsets share the left column. Python receives
+packed bytes and checks read access again on each resume. The sliced
+eviction control measures seven native calls per batch, including this
+lookup, gate creation, evidence validation, admission, withdrawal,
+eviction and replenishment.
 Other stores use the converter on individual records. Empty ranges fail
 before any route publishes new cases. Different pages may see different
 commits, as with ordered reads.

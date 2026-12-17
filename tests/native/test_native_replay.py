@@ -855,6 +855,7 @@ def test_retained_slices_across_pages_and_routes(
                                     payload_bytes=max(len(item.encode()) for item in records))
         assert [len(page) for page in store.payload_pages(refs)] == [1] * 4
         monkeypatch.setattr(PayloadSlices, "__call__", lambda *_: pytest.fail("per-record conversion"))
+        monkeypatch.setattr(IndexedRecords, "payload_pages", lambda *_: pytest.fail("unpacked payload page"))
     replay.retain_attested(store, claims, {"lab"}, routes, PayloadSlices(slice(None, 2), slice(2, None)))
     for index, item in enumerate(records):
         scalar.retain(index // 2, item.payload[:2], item.payload[2:], passed=index % 2 == 0)

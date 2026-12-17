@@ -888,3 +888,38 @@ def test_ordered_lookup_matches_scalar_reference_encoding(store: IndexedStore) -
         keys = (first.ref, Reference(first.ref))
         assert list(channel.get_many(keys)) == [channel.get(key) for key in keys] == [first, second]
         assert list(channel.get_payloads(keys)) == [first.payload, second.payload]
+        page, = channel._payload_columns(keys, slice(None), slice(None), 5, 5)
+        assert page is not None
+        assert page[0] == page[2] == first.payload + second.payload
+        assert list(page[1]) == list(page[3]) == [6, 7]
+
+
+def test_column_preflight_preserves_offsets_and_missing_prefix(store: IndexedStore) -> None:
+    from array import array
+
+    store.create_channels(1, 1, capacity_bytes=5000)
+    channel = store.records(read_effect="read", write_effect="write")
+    with expert_scope(BOTH):
+        keys = tuple(channel.append(MemoryRecord("item", data, "source", i))
+                     for i, data in enumerate((b"abc", b"d")))
+        pages = channel._payload_columns((*keys, "missing"), slice(None), slice(None), 0, 3)
+        page = next(pages)
+        assert page is not None and page[0] == page[2] == b"abcd"
+        assert list(page[1]) == [3, 4] and list(page[3]) == [6, 7]
+        with pytest.raises(KeyError, match="missing"):
+            next(pages)
+        denied = channel._payload_columns(keys, slice(None), slice(None), 0, 0)
+        next(denied)
+    with pytest.raises(EffectDenied):
+        next(denied)
+
+    left, right = array("q", [-1, -1]), array("q", [-2, -2])
+    full = dict(first=0, stop=3, start=0)
+    for target, capacity in ((dict(full, start=2**63 - 4), right), (dict(full, start=1), array("q", [-2]))):
+        with pytest.raises(store._kernel.RootError):
+            store._kernel.lookup_columns(store._path, b"records", keys, full, target,
+                                         left, capacity, store._budget, 4096)
+        assert list(left) == [-1, -1] and list(capacity) == [-2] * len(capacity)
+    result = store._kernel.lookup_columns(store._path, b"records", keys, full, dict(full, first=1),
+                                          left, right, store._budget, 4096)
+    assert result["empty"] and list(left) == [-1, -1] and list(right) == [-2, -2]
