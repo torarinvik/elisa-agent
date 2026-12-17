@@ -573,6 +573,25 @@ def test_native_withdrawal_preserves_order_and_retires_draws(libraries: dict[str
     assert gate.decisions == 1
 
 
+@pytest.mark.parametrize("retire", [False, True])
+@pytest.mark.parametrize("removed", [(0, 2, 3, 1, 4), (2, 3, 3, 4), (), (4, 4, 4, 4)])
+def test_withdrawal_separates_drawn_unused_and_absent_cases(retire: bool, removed: tuple[int, ...]) -> None:
+    episodes = native.load("episodes")
+    assert episodes is not None
+    # The first two have been drawn. Case 4 was previously withdrawn unused.
+    initial = (0, 2, 3, 1)
+    pool = array("q", initial)
+    positions = array("q", [2, 9])
+    membership = bytearray([15])
+    kept = episodes.withdraw_cases(0, array("q", [0] * 5), membership, pool, positions, array("q", removed), retire)
+    expected = [case for case in initial if case not in removed]
+    assert kept == len(expected)
+    assert list(pool[:kept]) == expected
+    assert list(positions) == [sum(case not in removed for case in initial[:2]), 9]
+    marked = set(initial) | set(removed) if retire else set(initial[:2]) | set(expected)
+    assert membership == bytes([sum(1 << index for index in marked)])
+
+
 def test_native_withdrawal_rejects_bad_route_membership_before_writing() -> None:
     episodes = native.load("episodes")
     assert episodes is not None

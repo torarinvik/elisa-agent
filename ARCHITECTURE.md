@@ -828,9 +828,13 @@ through static `CaseSource` handlers. The packed route arrays
 are concatenated only when the decision batch needs an updated pool.
 `NativeSampledGate.withdraw` calls `Native::withdraw_cases` with one route's
 case indices. It validates ownership, membership, uniqueness and cursor
-bounds before compacting the pool in draw order. It keeps the membership
-bits of withdrawn draws and clears only those of withdrawn unused cases.
-Only the latter can be admitted again by index. Withdrawal leaves the
+bounds before compacting the pool in draw order. Static `Withdrawal`
+handlers specialize the same compaction loop for the drawn prefix and
+the unused suffix. `Retired` preserves membership for draws and durable
+deletions. `Reusable` clears only temporarily withdrawn unused cases,
+which can then be admitted again by index. The retained draw count
+becomes the new cursor. A fully removed pool skips compaction once its
+validated mask is empty. Withdrawal leaves the
 decision counter, shuffle stream and underlying replay unchanged. Scratch
 space costs one bit per retained case. These implementation properties
 are checked by tests, including malformed pools and retries.

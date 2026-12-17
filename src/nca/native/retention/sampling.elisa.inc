@@ -249,6 +249,31 @@ extend Native:
             _ = Grouping::shuffle(state, cases[0:count])
             count
 
+        effect Withdrawal:
+            def keep(membership: mutable view[u8], slot: usize, bit: u8, present: u8) -> bool
+
+        handler static Reusable() for Withdrawal:
+            def keep(membership: mutable view[u8], slot: usize, bit: u8, present: u8) -> bool:
+                # The pool was validated, so only a removed bit can change.
+                membership[slot] <- membership[slot] ^ (bit ^ present)
+                present != 0
+
+        handler static Retired() for Withdrawal:
+            def keep(membership: mutable view[u8], slot: usize, bit: u8, present: u8) -> bool:
+                present != 0
+
+        # Preserve order and the untouched tail. For a removed case the
+        # destination is its own slot, which has not been overwritten.
+        def compact_pool(membership: mutable view[u8], cases: mutable view[i64], remaining: view[u8], first: usize, stop: usize, start: usize) -> usize can[Withdrawal, Abort.Panic]:
+            for index in first..<stop |cases, membership, kept: mutable usize = start| -> kept:
+                keep: bool = |membership|
+                    slot, bit =
+                        case: usize = cases[index].usize()
+                        (case / 8, 1.u8() << (case % 8).u8())
+                    Withdrawal.keep(membership, slot, bit, remaining[slot] & bit)
+                cases[kept if keep else index] <- cases[index]
+                kept += 1 if keep else 0
+
     public:
         # Withdraw from one route without recycling a draw. Positions ends
         # with the decision count, which withdrawal must never change.
@@ -261,35 +286,39 @@ extend Native:
             # in the unused suffix would otherwise clear its retirement bit.
             remaining: mutable darray[u8] =
                 for case in cases |mask: mutable darray[u8] = [0.u8() for _ in 0..<((owners.len + 7) / 8)]| -> mask:
-                    raise EpisodeError.InvalidObservation if case < 0 or case.usize() >= owners.len or owners[case] != route
+                    raise EpisodeError.InvalidObservation if case < 0 or case.usize() >= owners.len or owners[case.usize()] != route
                     slot: usize = case.usize() / 8
                     bit: u8 = 1.u8() << (case.usize() % 8).u8()
-                    raise EpisodeError.InvalidObservation if (membership[slot] & bit) == 0 or (mask[slot] & bit) != 0
+                    # Every marked bit is a member. Their difference is the set still eligible.
+                    raise EpisodeError.InvalidObservation if ((membership[slot] ^ mask[slot]) & bit) == 0
                     mask[slot] <- mask[slot] | bit
+            return cases.len if removed.len == 0
             for case in removed |remaining|:
-                raise EpisodeError.InvalidObservation if case < 0 or case.usize() >= owners.len or owners[case] != route
+                raise EpisodeError.InvalidObservation if case < 0 or case.usize() >= owners.len or owners[case.usize()] != route
                 slot: usize = case.usize() / 8
                 bit: u8 = 1.u8() << (case.usize() % 8).u8()
-                remaining[slot] <- remaining[slot] ^ (remaining[slot] & bit)
+                remaining[slot] <- remaining[slot] & (255.u8() ^ bit)
             # Durable deletion retires even a case withdrawn earlier while
             # unused. Publish retirement only after all owners are checked.
             if retire:
                 for case in removed |membership|:
-                    membership[case / 8] <- membership[case / 8] | (1.u8() << (case % 8).u8())
-            for index in 0..<cases.len |cases, membership, positions, kept: mutable usize = 0| -> kept:
-                kept <- |cases, membership, positions|
-                    case: i64 = cases[index]
-                    slot: usize = case.usize() / 8
-                    bit: u8 = 1.u8() << (case.usize() % 8).u8()
-                    if (remaining[slot] & bit) != 0:
-                        cases[kept] <- case
-                        kept + 1
-                    else:
-                        if index < drawn:
-                            positions[route] -= 1
-                        elif not retire:
-                            membership[slot] <- membership[slot] ^ bit
-                        kept
+                    membership[case.usize() / 8] <- membership[case.usize() / 8] | (1.u8() << (case.usize() % 8).u8())
+            # A whole-pool withdrawal needs no compaction. Repeated requests
+            # can inflate the count, so confirm coverage in the validated mask.
+            if removed.len >= cases.len and not (any byte in remaining where byte != 0):
+                if not retire:
+                    for case in cases[drawn.usize():] |membership|:
+                        membership[case.usize() / 8] <- membership[case.usize() / 8] ^ (1.u8() << (case.usize() % 8).u8())
+                positions[route] <- 0
+                return 0
+            can Withdrawal with Retired():
+                positions[route] <- compact_pool(membership, cases, remaining[:], 0, drawn.usize(), 0).i64()
+            kept: usize = positions[route].usize()
+            if retire:
+                can Withdrawal with Retired():
+                    return compact_pool(membership, cases, remaining[:], drawn.usize(), cases.len, kept)
+            can Withdrawal with Reusable():
+                return compact_pool(membership, cases, remaining[:], drawn.usize(), cases.len, kept)
 
         def admit_cases(route: i64, owners: view[i64], membership: mutable view[u8], cases: mutable view[i64]) -> usize error[EpisodeError] can[Abort.Panic]:
             can CaseSource with ExplicitCases():
