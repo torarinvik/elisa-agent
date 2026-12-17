@@ -25,18 +25,18 @@ class _TransitionRows(Generic[S]):
 
 
 def _transitions(columns: Mapping[A, int], model: Model[S, A],
-                 layers: dict[int, list[S]], horizon: int) -> _TransitionRows[S]:
+                 layers: dict[int, list[S]] | list[list[S]], horizon: int) -> _TransitionRows[S]:
     """Snapshot each callback input once, without probing past depth zero."""
     graph = _TransitionRows[S](array("q"), array("q"), array("d"), {}, set())
     pending: list[S] = []
     # A closed frontier can skip straight to the next observation. Dense
     # paths always have a root at every depth and need no extra schedule.
-    starts = sorted(layers, reverse=True) if len(layers) < horizon else [horizon]
+    starts = sorted(layers, reverse=True) if isinstance(layers, dict) and len(layers) < horizon else [horizon]
     for start in starts:
-        if start not in layers:
+        if isinstance(layers, dict) and start not in layers:
             continue
         for left in range(start, 0, -1):
-            observed = layers.pop(left, ())
+            observed = layers.pop() if isinstance(layers, list) else layers.pop(left, ())
             if not pending and not observed:
                 break
             for state in observed:
@@ -77,19 +77,18 @@ class InverseBatch(Generic[S, A]):
         self._initial = array("d", [0.]) * width
         columns = {action: i for i, action in enumerate(dict.fromkeys(actions))}
         self._actions = len(columns)
-        horizon = max((len(moves) for _, moves in paths), default=0)
+        boundaries = array("q", [0]) * len(paths)
+        horizon = 0
         if query is not None:
             if paths or query[1] < 1:
                 raise ValueError("a policy query needs a positive horizon and no observations")
             horizon = query[1]
-        layers: dict[int, list[S]] = {horizon: [query[0]]} if query else {}
-        for states, moves in paths:
-            if len(states) != len(moves) + 1:
+            graph = _transitions(columns, model, {horizon: [query[0]]}, horizon)
+        else:
+            layers: list[list[S]] = []
+            if kernel.install_paths(paths, layers, boundaries) < 0:
                 raise ValueError("a path has one state more than it has moves")
-            for index in range(len(moves)):
-                layers.setdefault(len(moves) - index, []).append(states[index])
-
-        graph = _transitions(columns, model, layers, horizon)
+            graph = _transitions(columns, model, layers, len(layers))
         self._targets, self._chances, self._ends = graph.targets, graph.chances, graph.ends
         self._root = graph.ids[query[0]] if query else -1
         self._features = array("d") if graph.ids else self._initial
@@ -100,17 +99,20 @@ class InverseBatch(Generic[S, A]):
             self._features.extend(row)
         self._bases = {state: index * self._actions for state, index in graph.ids.items()}
         self._columns = columns
-        self._choices, self._boundaries = self._pack(paths)
+        self._choices, self._boundaries = self._pack(paths, boundaries)
         self._query_limits = array("q", [0]) * (horizon if query else 0)
 
-    def _pack(self, paths: Sequence[tuple[Sequence[S], Sequence[A]]]) -> tuple[array[int], array[int]]:
-        if len(paths) == 0:
+    def _pack(self, paths: Sequence[tuple[Sequence[S], Sequence[A]]],
+              boundaries: array[int] | None = None) -> tuple[array[int], array[int]]:
+        if boundaries is None:
+            boundaries = array("q", [0]) * len(paths)
+            if self._kernel.measure_paths(paths, boundaries) < 0:
+                raise ValueError("a path has one state more than it has moves")
+        if not boundaries:
+            if len(paths):
+                raise ValueError("path count changed during installation")
             return array("q"), array("q", [0])
-        boundaries = array("q", [0]) * len(paths)
-        count = self._kernel.measure_paths(paths, boundaries)
-        if count < 0:
-            raise ValueError("a path has one state more than it has moves")
-        choices = array("q", [0]) * count
+        choices = array("q", [0]) * boundaries[-1]
         if not self._kernel.encode_paths(paths, self._bases, self._columns, choices, boundaries):
             raise ValueError("path lengths changed during encoding")
         return choices, boundaries

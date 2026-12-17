@@ -299,6 +299,39 @@ def test_installed_fit_is_isolated_and_queries_only_reachable_rows() -> None:
         batch.evaluate([1., 2.])
 
 
+def test_inverse_installation_groups_roots_by_depth_and_skips_terminal_states() -> None:
+    from nca import native
+
+    kernel = native.load("planning")
+    if kernel is None:
+        pytest.skip("requires the native planning extension")
+
+    paths = [([1, 2, 3], ["a", "a"]), ([4], []),
+             ([5, 6, 7, 8], ["a"] * 3), ([9, 10], ["a"])]
+    layers: list[list[int]] = []
+    ends = array("q", [0]) * len(paths)
+    assert kernel.install_paths(paths, layers, ends) == 6
+    assert layers == [[2, 7, 9], [1, 6], [5]]
+    assert ends == array("q", [2, 2, 5, 6])
+    assert kernel.install_paths(paths, layers, ends) < 0
+    assert kernel.install_paths(paths, [], array("q", [0])) < 0
+    assert kernel.install_paths([([0], ["a"])], [], array("q", [0])) < 0
+
+
+def test_inverse_installation_rechecks_path_lengths_after_callbacks() -> None:
+    paths = [([0, 1], ["a"]), ([1, 2], ["a"])]
+
+    def transition(state: int, action: str) -> dict[int, float]:
+        paths[:] = [([0], []), ([1, 1, 2], ["a", "a"])]
+        return {state: 1.}
+
+    learner: MaximumEntropy[int, str] = MaximumEntropy(("a",), transition, lambda _: [1.], spread=1.)
+    if learner.backend != "elisa":
+        pytest.skip("requires the native planning extension")
+    with pytest.raises(ValueError, match="path lengths changed"):
+        learner.prepare(paths)
+
+
 def test_inverse_path_handlers_validate_each_boundary_and_preserve_lookup_errors() -> None:
     from nca import native
 

@@ -274,7 +274,38 @@ def encode_paths(paths: py::Object, bases: py::Object, columns: py::Object, choi
         can ObservedPath with StorePaths(bases, columns, choices, boundaries):
             return visit_paths(paths, boundaries.len) == choices.len.i64()
 
+extern PyList_New(size: isize) -> py::Object?
+extern PyList_Size(items: py::Object) -> isize
+extern PyList_Append(items: py::Object, item: py::Object) -> i32
+
+# A path visits every positive depth through its length. Keep a dense
+# list of roots, in path order within each depth, excluding terminal states.
+handler static InstallPaths(layers: py::Object, boundaries: mutable view[i64]) for ObservedPath:
+    def accept(position: usize, states: py::Object, moves: py::Object, start: usize, stop: usize) -> bool:
+        for depth in PyList_Size(layers)..<(stop - start).isize():
+            layer: py::Object = get PyList_New(0) else return false
+            defer block:
+                Py_DecRef(layer)
+            return false if PyList_Append(layers, layer) != 0
+        for index in start..<stop:
+            state: py::Object = get PySequence_GetItem(states, (index - start).isize()) else return false
+            defer block:
+                Py_DecRef(state)
+            layer: py::Object = get PySequence_GetItem(layers, (stop - index - 1).isize()) else return false
+            defer block:
+                Py_DecRef(layer)
+            return false if PyList_Append(layer, state) != 0
+        boundaries[position] <- stop.i64()
+        true
+
+def install_paths(paths: py::Object, layers: py::Object, boundaries: mutable view[i64]) -> i64 can[Abort.Panic]:
+    return -1 if PyList_Size(layers) != 0
+    can ObservedPath as PathInput:
+        can ObservedPath with InstallPaths(layers, boundaries):
+            return visit_paths(paths, boundaries.len)
+
 export pymodule planning:
+    fn install_paths
     fn measure_paths
     fn encode_paths
     fn encode_observations

@@ -2166,13 +2166,15 @@ Use `python benchmarks/episode_cpu.py planning:changing_inverse --kernel plannin
 to alternate two sets of observations on one installed model. Substitute
 `planning:installed_inverse` for fixed evidence or `planning:inverse`
 to include fresh callback installation. Each batch checks all weights
-after 100 training rounds. The Python binding uses two static handlers
-for `ObservedPath`. Measurement writes cumulative path lengths, then
-encoding rechecks each boundary before filling the caller's choice buffer.
-The standalone `Inverse::paths` consumes those two integer views directly.
-Ten 48-batch samples charged both conversion calls to time outside
-`inverse_paths`. Median shares were 0.08% installed, 0.25% changing and
-2.02% fresh. Fresh callback installation still exceeds the allowance.
+after 100 training rounds. The Python binding uses three static handlers
+for `ObservedPath`. Installation groups decision states by remaining
+depth and records cumulative path lengths in the same pass. Replacement
+paths only need measurement. Encoding rechecks every boundary after
+model callbacks and fills the caller's choice buffer. The standalone
+`Inverse::paths` consumes the two integer views directly.
+In 12 samples of 64 batches, charging the entire conversion to time
+outside `inverse_paths`, median shares were 0.09% installed, 0.29%
+changing and 1.80% fresh. Fresh installation still exceeds the allowance.
 
 Use `python benchmarks/episode_cpu.py planning:watching --kernel planning --entry infer_goals_into`
 to check posterior weights from 768 observations on an installed model.
