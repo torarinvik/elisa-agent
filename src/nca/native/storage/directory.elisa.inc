@@ -224,13 +224,14 @@ extend IndexedPages:
 
         # Each unsigned row is (channel, address, cumulative payload end,
         # expire-before flag). The publisher can borrow the entire payload.
+        def create_encoded(path: cstr, identity: u64, transaction: u64, clock: u64, rows: view[u64], payload: view[u8], budget: usize) -> PageDirectory error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+            request: Publication = Publication{store: identity, previous: null, transaction: transaction}
+            try write_encoded(path, request, clock, StoreRoots::DataStart, [], [], rows, payload, budget)
+
         def update_encoded(path: cstr, directory: PageDirectory&, transaction: u64, clock: u64, rows: view[u64], payload: view[u8], budget: usize) -> PageDirectory error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             raise RootError.Conflict if clock < directory.clock
-            entries: darray[PageExtent] =
-                changes: darray[PageChange] = try unpacked(rows, payload, budget)
-                try merged(directory.entries, directory.end_offset, &changes, budget)
             request: Publication = Publication{store: directory.root.store, previous: directory.root.generation, transaction: transaction}
-            try publish(path, request, clock, directory.end_offset, directory.entries, directory.blocks, entries, payload)
+            try write_encoded(path, request, clock, directory.end_offset, directory.entries, directory.blocks, rows, payload, budget)
 
         def advance_encoded(path: cstr, snapshot: PageSnapshot&, transaction: u64, clock: u64, rows: view[u64], payload: view[u8], budget: usize) -> PageSnapshot error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             try apply_encoded(path, CheckpointVersion{store: snapshot.root.store, generation: snapshot.root.generation, expected: snapshot.root}, transaction, clock, rows, payload, budget)
@@ -240,6 +241,12 @@ extend IndexedPages:
             try commit(path, version, transaction, clock, &changes, payload, budget)
 
     private:
+        def write_encoded(path: cstr, request: Publication, clock: u64, start: u64, old: darray[PageExtent], previous: darray[IndexBlock], rows: view[u64], payload: view[u8], budget: usize) -> PageDirectory error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+            entries: darray[PageExtent] =
+                changes: darray[PageChange] = try unpacked(rows, payload, budget)
+                try merged(old, start, &changes, budget)
+            try publish(path, request, clock, start, old, previous, entries, payload)
+
         def unpacked(rows: view[u64], payload: view[u8], budget: usize) -> darray[PageChange] error[RootError] can[Memory.Allocate, Abort.Panic]:
             raise RootError.Conflict if rows.len % 4 != 0
             raise RootError.Exhausted if budget < 16 or rows.len / 4 > (budget - 16) / 40

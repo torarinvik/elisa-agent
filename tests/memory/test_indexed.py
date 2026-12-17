@@ -130,12 +130,24 @@ def test_packed_points(store: IndexedStore) -> None:
     assert ends.tolist() == [3, -1, 6, 7] and data == b"abcabc-"
 
 
+def test_packed_creation_is_exclusive_and_budgeted(tmp_path: Path, store: IndexedStore) -> None:
+    rows = array("Q", [1, 0, 0, 0, 1, 1, 1, 0, 1, 2, 2, 0, 1, 3, 3, 0])
+    with pytest.raises(BufferError):
+        store.create_encoded(1, 1, rows, b"abc")
+    assert not (tmp_path / "store").exists()
+    first = store.create_encoded(1, 1, memoryview(rows)[:12], memoryview(b"ab"))
+    with pytest.raises(OSError):
+        store.create_encoded(2, 2, array("Q"), b"")
+    assert store.inspect() == first
+
+
 def test_packed_commits_match_structured(tmp_path: Path, store: IndexedStore) -> None:
     reference = IndexedStore(tmp_path / "reference")
     initial: list[PageChange] = [dict(channel=1, address=0, bytes=b"old"),
                                  dict(channel=2, address=2, bytes=b"keep")]
-    first = store.create(1, 1, initial)
-    assert reference.create(1, 1, initial) == first
+    first = store.create_encoded(1, 1, array("Q", [1, 0, 3, 0, 2, 2, 7, 0]), b"oldkeep", clock=3)
+    assert reference.create(1, 1, initial, clock=3) == first
+    assert (tmp_path / "store").read_bytes() == (tmp_path / "reference").read_bytes()
     changes: list[PageChange] = [dict(channel=1, address=1, bytes=b"", expire_before=True),
                                  dict(channel=1, address=2, bytes=b"one\0two")]
     rows = array("Q", [1, 1, 0, 1, 1, 2, 7, 0])
@@ -158,7 +170,10 @@ def test_packed_commits_match_structured(tmp_path: Path, store: IndexedStore) ->
 ])
 def test_malformed_packed_writes_leave_store_unchanged(
         tmp_path: Path, store: IndexedStore, metadata: list[int]) -> None:
-    first = store.create(1, 1, [])
+    with pytest.raises(StoreConflict):
+        store.create_encoded(1, 1, array("Q", metadata), b"x")
+    assert not (tmp_path / "store").exists()
+    first = store.create_encoded(1, 1, array("Q"), b"")
     before = (tmp_path / "store").read_bytes()
     with pytest.raises(StoreConflict):
         store.update_encoded(first, 2, array("Q", metadata), b"x")

@@ -135,6 +135,17 @@ class IndexedStore:
             raise
         return result
 
+    def create_encoded(self, identity: int, transaction: int, rows: array[int] | memoryview,
+                       payload: bytes | memoryview, *, clock: int = 0) -> PageReceipt:
+        """Create exclusively using the packed row and payload format of update_encoded."""
+        try:
+            result: PageReceipt = self._kernel.create_encoded(
+                self._path, identity, transaction, clock, rows, payload, self._budget)
+        except self._kernel.RootError as error:
+            self._raise(error.code)
+            raise
+        return result
+
     def inspect(self) -> PageReceipt:
         """Read the most recent committed directory without loading page bodies."""
         try:

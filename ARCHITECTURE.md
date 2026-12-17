@@ -629,7 +629,9 @@ receipt = store.update(previous, previous["transaction"] + 1, [
 ])
 ```
 
-For sustained writes use `update_encoded(previous, transaction, rows, payload,
+Create a store directly from packed pages with
+`create_encoded(identity, transaction, rows, payload, clock=...)`. For
+subsequent writes use `update_encoded(previous, transaction, rows, payload,
 clock=...)`. Each row in the unsigned 64-bit buffer contains channel,
 address, cumulative payload end and a 0/1 expiry flag. Sort strictly by
 channel and address. Only the first row in a channel may request expiry

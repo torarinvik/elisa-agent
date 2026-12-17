@@ -380,12 +380,15 @@ def _indexed_writes(packed: bool) -> tuple[Callable[[], int], Callable[[], None]
     directory = TemporaryDirectory()
     store = IndexedStore(Path(directory.name) / "indexed")
     points = [(channel, index) for channel in range(3) for index in range(256)]
-    rows: list[list[PageChange]] = [
-        [dict(channel=c, address=i, bytes=bytes([(i + c + phase) % 256]) * 128)
-         for c, i in points] for phase in range(2)]
-    payloads = [b"".join(row["bytes"] for row in batch) for batch in rows]
+    payloads = [b"".join(bytes([(i + c + phase) % 256]) * 128 for c, i in points) for phase in range(2)]
     metadata = array("Q", (value for k, (c, i) in enumerate(points, 1) for value in (c, i, k * 128, 0)))
-    receipt = store.create(1, 1, rows[0])
+    if packed:
+        receipt = store.create_encoded(1, 1, metadata, payloads[0])
+    else:
+        rows: list[list[PageChange]] = [
+            [dict(channel=c, address=i, bytes=payload[k * 128:(k + 1) * 128])
+             for k, (c, i) in enumerate(points)] for payload in payloads]
+        receipt = store.create(1, 1, rows[0])
     pairs = array("Q", (value for point in points for value in point))
     ends = array("q", [0]) * len(points)
     data = bytearray(len(points) * 128)
