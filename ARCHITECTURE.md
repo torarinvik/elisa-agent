@@ -2413,8 +2413,14 @@ to check posterior weights from 768 observations on an installed model.
 `planning:changing_watching` encodes labeled moves on every batch, and
 `planning:fresh_watching` also includes callback discovery and valuation.
 The binding uses two static handlers for the same observation traversal.
-Installation collects roots in observation order at each occupied depth
-before calling the model. Encoding writes each state-action offset
+For Python callback models, `discover_observations` collects roots in
+observation order, sorts only occupied horizons in Elisa and discovers
+transitions in the same call. Static `TransitionRoots` handlers supply
+sparse observation groups and ordered path groups to one traversal.
+The sparse handler keeps Python labels alive in private lists while
+callbacks run. Each fresh batch makes four extension calls for discovery,
+valuation, encoding and filtering. Only the filter receives native CPU
+credit in the benchmark. Encoding writes each state-action offset
 and horizon into a contiguous request buffer. Each public `encode` result
 belongs to its caller. For changing labeled moves, `posterior_into` keeps
 one idle buffer for reuse when the observation count matches. A nested

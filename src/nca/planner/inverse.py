@@ -7,7 +7,6 @@ from collections import deque
 from collections.abc import Callable, Hashable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from functools import cached_property
-from types import ModuleType
 from typing import Generic, TypeVar
 
 from nca import native
@@ -23,19 +22,10 @@ class _TransitionRows(_TransitionBuffers, Generic[S]):
     ids: dict[S, int]
     reached: set[S]
 
-
-def _transitions(kernel: ModuleType, columns: Mapping[A, int], model: Model[S, A],
-                 layers: dict[int, list[S]] | list[list[S]]) -> _TransitionRows[S]:
-    """Snapshot each callback input once, without probing past depth zero."""
-    graph = _TransitionRows[S](array("q"), array("q"), array("d"), {}, set())
-    actions = tuple(columns)
-    depths = array("q", sorted(depth for depth in layers if depth > 0)) if isinstance(layers, dict) else array("q")
-    groups = tuple(layers[d] for d in depths) if isinstance(layers, dict) else tuple(layers)
-    if not kernel.discover_transitions(groups, depths, actions, model, graph.ids, graph.reached, graph.publish):
-        raise ValueError("invalid transition row")
-    terminal = max(1, len(graph.ids)) * len(columns) - len(graph.ends)
-    graph.ends.extend(array("q", [len(graph.targets)]) * terminal)
-    return graph
+    def complete(self, width: int) -> None:
+        """Add empty rows for states reached only at depth zero."""
+        terminal = max(1, len(self.ids)) * width - len(self.ends)
+        self.ends.extend(array("q", [len(self.targets)]) * terminal)
 
 
 class InverseBatch(Generic[S, A]):
@@ -59,12 +49,17 @@ class InverseBatch(Generic[S, A]):
             if paths or query[1] < 1:
                 raise ValueError("a policy query needs a positive horizon and no observations")
             horizon = query[1]
-            graph = _transitions(kernel, columns, model, {horizon: [query[0]]})
+            layers = [[query[0]]]
         else:
-            layers: list[list[S]] = []
+            layers = []
             if kernel.install_paths(paths, layers, boundaries) < 0:
                 raise ValueError("a path has one state more than it has moves")
-            graph = _transitions(kernel, columns, model, layers)
+        graph = _TransitionRows[S](array("q"), array("q"), array("d"), {}, set())
+        depths = array("q", [horizon]) if query is not None else array("q")
+        if not kernel.discover_transitions(tuple(layers), depths, tuple(columns), model,
+                                           graph.ids, graph.reached, graph.publish):
+            raise ValueError("invalid transition row")
+        graph.complete(self._actions)
         self._targets, self._chances, self._ends = graph.targets, graph.chances, graph.ends
         self._root = graph.ids[query[0]] if query else -1
         self._features = self._initial * len(graph.ids) if graph.ids else self._initial
@@ -146,10 +141,15 @@ class GoalBatch(Generic[G, S, A]):
         self._priors = array("d", goals.values())
         self._sureness, self._along = sureness, along
         self._columns = {action: i for i, action in enumerate(dict.fromkeys(actions))}
-        layers: dict[int, list[S]] = {}
-        if not kernel.group_observations(events, len(events), layers):
+        graph = _TransitionRows[S](array("q"), array("q"), array("d"), {}, set())
+        try:
+            valid = kernel.discover_observations(events, len(events), tuple(self._columns), model,
+                                                 graph.ids, graph.reached, graph.publish)
+        except kernel.PlanningError as error:
+            raise ValueError("invalid transition row") from error
+        if not valid:
             raise ValueError("a move needs a state, action and at least one step left")
-        graph = _transitions(kernel, self._columns, model, layers)
+        graph.complete(len(self._columns))
         self._targets, self._chances, self._ends = graph.targets, graph.chances, graph.ends
         self._values = array("d", [0.]) * (max(1, len(graph.ids)) * len(self._keys))
         if graph.ids and not kernel.goal_values(tuple(graph.ids), self._keys, graph.reached,

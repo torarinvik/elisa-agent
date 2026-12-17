@@ -58,7 +58,7 @@ uint64_t episode_calls(unsigned index) { return calls[index]; }
 # their crossings while charging their entire CPU cost to the host.
 PLANNING_BOUNDARIES = {
     "planning:changing_watching": ("encode_observations",),
-    "planning:fresh_watching": ("group_observations", "discover_transitions", "goal_values", "encode_observations"),
+    "planning:fresh_watching": ("discover_observations", "goal_values", "encode_observations"),
     "planning:changing_inverse": ("measure_paths", "encode_paths"),
     "planning:inverse": ("install_paths", "discover_transitions", "inverse_features", "encode_paths"),
 }

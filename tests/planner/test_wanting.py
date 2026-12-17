@@ -301,7 +301,6 @@ def test_transition_discovery_numbers_shared_successors_once_and_keeps_zero_mass
 
 def test_sparse_transition_discovery_skips_closed_depths_and_stops_at_zero() -> None:
     from nca import native
-    from nca.planner.inverse import _transitions
 
     kernel = native.load("planning")
     if kernel is None:
@@ -312,10 +311,11 @@ def test_sparse_transition_discovery_skips_closed_depths_and_stops_at_zero() -> 
         calls.append(state)
         return {min(state + 1, 4): 1.}
 
-    graph = _transitions(kernel, {"move": 0}, move, {1: [0], 10**9: [3]})
+    watcher = Watching({1: 1.}, ["move"], move, reached, sureness=1.)
+    batch = watcher.prepare([(0, "move", 1), (3, "move", 10**9)])
     assert calls == [3, 4, 0]
-    assert graph.ids == {3: 0, 4: 1, 0: 2, 1: 3}
-    assert list(graph.ends) == [1, 2, 3, 3]
+    assert batch._ids == {3: 0, 4: 1, 0: 2, 1: 3}
+    assert list(batch._ends) == [1, 2, 3, 3]
 
 
 def test_goal_valuation_skips_unreached_and_disabled_pairs_and_stops_on_error() -> None:
@@ -361,6 +361,36 @@ def test_observation_grouping_preserves_order_and_checks_depth_before_discovery(
         watching.prepare([(2, "stay", 1), (1, "left", 0)])
     with pytest.raises(OverflowError):
         watching.prepare([(2, "stay", 1 << 63)])
+
+
+def test_sparse_discovery_retains_roots_across_callbacks_and_propagates_errors() -> None:
+    from nca import native
+
+    kernel = native.load("planning")
+    if kernel is None:
+        pytest.skip("requires the native planning extension")
+    events = [(4, "move", 1), (7, "move", 1 << 40), (2, "move", 1)]
+    calls: list[int] = []
+    published: list[list[int]] = []
+
+    def publish(ends: memoryview, targets: memoryview, chances: memoryview) -> bool:
+        published.append(ends.tolist())
+        return True
+
+    def move(state: int, action: str) -> dict[int, float]:
+        events.clear()
+        calls.append(state)
+        return {state: 1.}
+
+    def fail(state: int, action: str) -> dict[int, float]:
+        raise LookupError("missing transition")
+
+    with pytest.raises(LookupError, match="missing transition"):
+        kernel.discover_observations(events, 3, ("move",), fail, {}, set(), publish)
+    assert not published
+    assert kernel.discover_observations(events, 3, ("move",), move, {}, set(), publish)
+    assert calls == [7, 4, 2]
+    assert published == [[1, 2, 3]]
 
 
 def test_sparse_observation_depths_resume_discovery_without_expanding_terminal_states() -> None:
