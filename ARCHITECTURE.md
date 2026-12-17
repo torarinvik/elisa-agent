@@ -2545,7 +2545,10 @@ six byte budgets against explicit eviction simulations.
 256-entry cap across budgets. `ResidencyReplay` uses reversed last-touch
 positions to sum the inclusive recency prefix. When the optional
 `resident_entries` limit can bind, a second tree counts distinct pages
-in that prefix, including pages of size zero.
+in that prefix, including pages of size zero. Each move updates both
+Fenwick paths only below their first common ancestor. In reverse time,
+the first ancestor of the new slot reaching the old slot already covers
+both, so its byte and entry totals stay unchanged.
 `residency:labeled --kernel residency` additionally translates the
 Python `Access` objects on each call. The packed trace passes the CPU gate.
 The per-call labeled conversion exceeds the allowance.

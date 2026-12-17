@@ -69,6 +69,22 @@ def test_replay_cold_reads_empty_inputs_and_zero_byte_pages(residency: ModuleTyp
     assert ResidencyReplay({zero: 0, large: 8}, ()).run_encoded(trace) == ResidencyReport(5, ())
 
 
+@pytest.mark.parametrize("length", [7, 8, 9, 15, 16, 17, 31, 32, 33])
+def test_repeated_touches_across_tree_boundaries(residency: ModuleType, length: int) -> None:
+    # Moving the large page must never temporarily count it twice. The
+    # zero-byte page can still displace it under the entry limit.
+    largest = 2**63 - 1
+    sizes = {("page", 0): largest, ("page", 1): 0}
+    trace = array("q", ([~0, 0, 0, ~1, 0, 1] * length)[:length])
+    reads = sum(token >= 0 for token in trace)
+    for entries in (1, 2):
+        replay = ResidencyReplay(sizes, (largest, largest - 1), resident_entries=entries)
+        displaced = sum(token >= 0 and token != (prior if prior >= 0 else ~prior)
+                        for prior, token in zip(trace, trace[1:]))
+        full_budget_misses = displaced if entries == 1 else 0
+        assert replay.run_encoded(trace) == ResidencyReport(reads, (full_budget_misses, reads))
+
+
 def test_replay_keeps_full_width_byte_accounting(residency: ModuleType) -> None:
     largest = 2**63 - 1
     replay = ResidencyReplay({("page", 0): largest - 2, ("page", 1): 2},

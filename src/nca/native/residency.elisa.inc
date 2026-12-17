@@ -18,18 +18,19 @@ module Residency:
                 bytes += tree[index]
                 index -= index & (-index)
 
-        def add(tree: mutable view[i64], start: i64, change: i64) -> void can[Abort.Panic]:
-            requires start > 0 and start < tree.len
-            # Each visited cell covers the slot at start.
-            while index < tree.len |tree, index: mutable i64 = start|:
-                tree[index] <- tree[index] + change
-                index += index & (-index)
-
         def relocate(tree: mutable view[i64], before: i64, position: i64, amount: i64) -> void can[Abort.Panic]:
-            requires before >= 0 and before < tree.len and position > 0 and position < tree.len
+            requires position > 0 and position < tree.len and (before == 0 or (position < before and before < tree.len))
+            # Reverse time puts the new slot before the old one. The first
+            # ancestor covering both has zero net change, as do its parents.
+            common: i64 =
+                limit = before if before > 0 else tree.len.i64()
+                while index < limit |tree, index: mutable i64 = position| -> index:
+                    tree[index] <- tree[index] + amount
+                    index += index & (-index)
             if before > 0:
-                add(tree, before, -amount)
-            add(tree, position, amount)
+                while index < common and index < tree.len |tree, index: mutable i64 = before|:
+                    tree[index] <- tree[index] - amount
+                    index += index & (-index)
 
         def smaller(budgets: view[i64], bytes: i64) -> i64 can[Abort.Panic]:
             first, _ =
