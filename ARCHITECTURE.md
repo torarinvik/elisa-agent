@@ -2052,6 +2052,9 @@ a native learner (the learner ABI of `consolidate_fitted`) in one Elisa call
 the cutoff as `decision_cutoff` does before drawing anything, draws the
 training cases from the stream, has the learner fit them, and tests the
 fitted version on the fresh cases after them with the loss test's own loop.
+The learner borrows the training bytes. At the start of a stream it also
+borrows both offset tables. Later windows rebase only their own offsets
+to the start of each borrowed byte span.
 It is `CertifiedAcquirer` with one stage, a fixed-size test and the learner
 as fitter, and `tests/native/test_native_acquisition.py` checks over random
 streams, error rates and sizes that both admit the same decisions, draw the

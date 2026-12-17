@@ -247,3 +247,16 @@ def test_shared_first_decision_rule_preserves_inconclusive_counts(
         assert decision.parameters is None and decision.calls == 0
         assert batch.levels[index] == batch.levels[0] > 0
         assert batch.counters[7 * index + 6] == batch.counters[6]
+
+
+def test_prefix_and_later_fits_use_only_their_own_packed_window(libraries: dict[str, Path]) -> None:
+    keys = (17, 231)
+    stream = FreshCases((bytes([i]) + bytes(i % 5), bytes([i ^ key]))
+                        for key in keys for i in range(203))
+    acquirer = NativeAcquirer(libraries["learner"], train=3, tolerance=0.1, confidence=0.1,
+                              validation_cases=200, capacity=2)
+    for index, key in enumerate(keys, 1):
+        decision = acquirer(stream)
+        assert decision.parameters == bytes([key])
+        assert decision.errors == 0 and decision.labels == 203
+        assert stream.position == acquirer.labels == index * 203

@@ -54,24 +54,33 @@ extend Native:
             raise EpisodeError.ResourceLimit if cutoff == -2 or cutoff >= plan.cases
             AcquisitionRule{cases: plan.cases, cutoff: cutoff, level: level[0]}
 
-        # The ends of `count` packed pieces from `first` on, counted from the first piece's start.
-        def rebased(ends: view[i64], first: usize, count: usize) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
-            requires first + count <= ends.len
-            base: i64 = ends[first - 1] if first > 0 else 0
-            [ends[first + index] - base for index in 0..<count]
+        # An indexed comprehension gives the compiler the exact allocation size.
+        def relative_ends(ends: view[i64], base: i64) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
+            [ends[index] - base for index in 0..<ends.len]
 
-        # The bytes of `count` packed pieces from `first` on.
-        def pieces(payload: view[u8], ends: view[i64], first: usize, count: usize) -> view[u8] can[Abort.Panic]:
-            requires count > 0 and first + count <= ends.len
-            payload[(ends[first - 1].usize() if first > 0 else 0):ends[first + count - 1].usize()]
-
-        # The learner's fit of the training cases into `parameters`, as `fitted_bytes` gives it.
+        # The learner sees offsets relative to the training window. A prefix already
+        # has that representation, including every freshly sourced training batch.
         def fitted_training(examining: Examining, cases: LabelledCases, first: usize, count: usize, parameters: mutable view[u8]) -> i64 error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            raise EpisodeError.InvalidObservation if count == 0 or first > cases.input_ends.len or count > cases.input_ends.len - first or cases.label_ends.len != cases.input_ends.len
+            input_ends, label_ends =
+                stop: usize = first + count
+                (cases.input_ends[first:stop], cases.label_ends[first:stop])
+            input_stop: usize = input_ends[count - 1].usize()
+            label_stop: usize = label_ends[count - 1].usize()
+            if first == 0:
+                try fit_packed(examining, cases.inputs[0:input_stop], input_ends, cases.labels[0:label_stop], label_ends, parameters) can Global{Read,Write}
+            else:
+                input_start: i64 = cases.input_ends[first - 1]
+                label_start: i64 = cases.label_ends[first - 1]
+                relative_inputs: darray[i64] = relative_ends(input_ends, input_start)
+                relative_labels: darray[i64] = relative_ends(label_ends, label_start)
+                try fit_packed(examining, cases.inputs[input_start.usize():input_stop], relative_inputs[:], cases.labels[label_start.usize():label_stop], relative_labels[:], parameters) can Global{Read,Write}
+
+        def fit_packed(examining: Examining, inputs: view[u8], input_ends: view[i64], labels: view[u8], label_ends: view[i64], parameters: mutable view[u8]) -> i64 error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            raise EpisodeError.InvalidObservation if inputs.len == 0 or input_ends.len == 0 or label_ends.len != input_ends.len
             fit: i64 = |parameters|
-                input_ends: darray[i64] = rebased(cases.input_ends, first, count)
-                label_ends: darray[i64] = rebased(cases.label_ends, first, count)
                 if (load(try library_path(examining.expert), "nca_fit_v1") can Global{Read,Write}) is learner:
-                    fitted_bytes(learner, pieces(cases.inputs, cases.input_ends, first, count), input_ends[0:input_ends.count], pieces(cases.labels, cases.label_ends, first, count), label_ends[0:label_ends.count], parameters)
+                    fitted_bytes(learner, inputs, input_ends, labels, label_ends, parameters)
                 else:
                     -2
             closed: bool = settled() can Global{Read,Write}
