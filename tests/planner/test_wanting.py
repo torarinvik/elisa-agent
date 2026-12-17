@@ -299,6 +299,33 @@ def test_installed_fit_is_isolated_and_queries_only_reachable_rows() -> None:
         batch.evaluate([1., 2.])
 
 
+def test_inverse_path_handlers_validate_each_boundary_and_preserve_lookup_errors() -> None:
+    from nca import native
+
+    kernel = native.load("planning")
+    if kernel is None:
+        pytest.skip("requires the native planning extension")
+
+    paths = [([2], []), ([2, 1, 0], ["left", "left"])]
+    ends = array("q", [0, 0])
+    choices = array("q", [0, 0])
+    bases, columns = {2: 6, 1: 3}, {"left": 1}
+    assert kernel.measure_paths(paths, ends) == 2
+    assert ends == array("q", [0, 2])
+    assert kernel.encode_paths(paths, bases, columns, choices, ends)
+    assert choices == array("q", [7, 4])
+    # The total still fits, but the observations now belong to different paths.
+    changed = [([2, 1], ["left"]), ([1, 0], ["left"])]
+    assert not kernel.encode_paths(changed, bases, columns, choices, ends)
+    assert not kernel.encode_paths(paths, bases, columns, array("q", [0]), ends)
+    assert kernel.measure_paths(paths, array("q", [0])) < 0
+    assert kernel.measure_paths([([2], ["left"])], array("q", [0])) < 0
+    for rows, actions, missing in [({}, columns, 2), (bases, {}, "left")]:
+        with pytest.raises(KeyError) as error:
+            kernel.encode_paths(paths, rows, actions, choices, ends)
+        assert error.value.args == (missing,)
+
+
 def test_empty_evidence_and_deep_native_horizons() -> None:
     learner: MaximumEntropy[int, int] = MaximumEntropy((0,), lambda state, _: {state: 1.}, lambda _: [1.], spread=2.)
     assert learner.likelihood([3.], []) == 0.

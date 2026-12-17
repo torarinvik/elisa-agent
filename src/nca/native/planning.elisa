@@ -205,7 +205,78 @@ def encode_observations(events: py::Object, bases: py::Object, columns: py::Obje
         return false
     PyErr_Occurred() == null
 
+extern PySequence_Size(sequence: py::Object) -> isize
+extern PySequence_GetItem(sequence: py::Object, index: isize) -> py::Object?
+
+# Hold each item across label lookup, which can run arbitrary Python code.
+def indexed_label(sequence: py::Object, index: isize, mapping: py::Object) -> i64:
+    item: py::Object = get PySequence_GetItem(sequence, index) else return -1
+    defer block:
+        Py_DecRef(item)
+    label_number(mapping, item)
+
+# Sizing records the ends of the paths. Filling rechecks those ends in
+# case a Python sequence changed while the caller allocated the buffer.
+effect ObservedPath:
+    def accept(position: usize, states: py::Object, moves: py::Object, start: usize, stop: usize) -> bool
+
+handler static MeasurePaths(boundaries: mutable view[i64]) for ObservedPath:
+    def accept(position: usize, states: py::Object, moves: py::Object, start: usize, stop: usize) -> bool:
+        boundaries[position] <- stop.i64()
+        true
+
+handler static StorePaths(bases: py::Object, columns: py::Object, choices: mutable view[i64], boundaries: view[i64]) for ObservedPath:
+    def accept(position: usize, states: py::Object, moves: py::Object, start: usize, stop: usize) -> bool:
+        return false if stop > choices.len or stop.i64() != boundaries[position]
+        for index in start..<stop |choices|:
+            choices[index] <-
+                row: i64 = indexed_label(states, (index - start).isize(), bases)
+                return false if row < 0
+                column: i64 = indexed_label(moves, (index - start).isize(), columns)
+                return false if column < 0 or row > 9223372036854775807 - column
+                row + column
+        true
+
+def visit_paths(paths: py::Object, count: usize) -> i64 can[ObservedPath, Abort.Panic]:
+    return -1 if PySequence_Size(paths) != count.isize()
+    written: usize =
+        for position in 0..<count |start: mutable usize = 0| -> start:
+            path: py::Object =
+                item: py::Object = get PySequence_GetItem(paths, position.isize()) else return -1
+                defer block:
+                    Py_DecRef(item)
+                get PySequence_Tuple(item) else return -1
+            defer block:
+                Py_DecRef(path)
+            return -1 if PyTuple_Size(path) != 2
+            states: py::Object = get PyTuple_GetItem(path, 0) else return -1
+            moves: py::Object = get PyTuple_GetItem(path, 1) else return -1
+            start <-
+                stop: usize =
+                    length: isize = PySequence_Size(moves)
+                    return -1 if length < 0 or length.usize() > (9223372036854775807 / 8) - start
+                    return -1 if PySequence_Size(states) != length + 1
+                    start + length.usize()
+                return -1 if not ObservedPath.accept(position, states, moves, start, stop)
+                stop
+    written.i64()
+
+permission PathInput:
+    includes ObservedPath
+
+def measure_paths(paths: py::Object, boundaries: mutable view[i64]) -> i64 can[Abort.Panic]:
+    can ObservedPath as PathInput:
+        can ObservedPath with MeasurePaths(boundaries):
+            return visit_paths(paths, boundaries.len)
+
+def encode_paths(paths: py::Object, bases: py::Object, columns: py::Object, choices: mutable view[i64], boundaries: view[i64]) -> bool can[Abort.Panic]:
+    can ObservedPath as PathInput:
+        can ObservedPath with StorePaths(bases, columns, choices, boundaries):
+            return visit_paths(paths, boundaries.len) == choices.len.i64()
+
 export pymodule planning:
+    fn measure_paths
+    fn encode_paths
     fn encode_observations
     fn meaningful_choice
     fn infer_goals

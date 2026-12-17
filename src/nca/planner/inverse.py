@@ -103,19 +103,20 @@ class InverseBatch(Generic[S, A]):
         self._choices, self._boundaries = self._pack(paths)
         self._query_limits = array("q", [0]) * (horizon if query else 0)
 
-    def _pack(self, paths: Sequence[tuple[Sequence[S], Sequence[A]]]) -> tuple[list[int], list[int]]:
-        bases, columns = self._bases, self._columns
-        choices: list[int] = []
-        boundaries: list[int] = []
-        for states, moves in paths:
-            if len(states) != len(moves) + 1:
-                raise ValueError("a path has one state more than it has moves")
-            choices.extend([bases[states[i]] + columns[action] for i, action in enumerate(moves)])
-            boundaries.append(len(choices))
-        return choices, boundaries or [0]
+    def _pack(self, paths: Sequence[tuple[Sequence[S], Sequence[A]]]) -> tuple[array[int], array[int]]:
+        if len(paths) == 0:
+            return array("q"), array("q", [0])
+        boundaries = array("q", [0]) * len(paths)
+        count = self._kernel.measure_paths(paths, boundaries)
+        if count < 0:
+            raise ValueError("a path has one state more than it has moves")
+        choices = array("q", [0]) * count
+        if not self._kernel.encode_paths(paths, self._bases, self._columns, choices, boundaries):
+            raise ValueError("path lengths changed during encoding")
+        return choices, boundaries
 
     def _run(self, weights: Sequence[float], rate: float, rounds: int,
-             evidence: tuple[list[int], list[int]] | None = None) -> list[float]:
+             evidence: tuple[array[int], array[int]] | None = None) -> list[float]:
         if len(weights) != self._width:
             raise ValueError("weight vector must match the installed feature width")
         try:
