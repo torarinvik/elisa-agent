@@ -3883,12 +3883,13 @@ For standalone raw pages, `PageBranches` opens one immutable indexed
 snapshot. Call `PageBranches::open_tree[Owner]` with a distinct nominal
 type for each independent owner. Trees, revisions, retained branches and
 tips carry this type parameter without adding fields to the file format.
-Stage0 checks the owner of a tip against the tree at a read. Stage1
-can defer a mismatched pair to LLVM verification, so callers cannot
-rely on an early diagnostic there. The host keeps the path stable and
-assigns each live tree a distinct nonzero scope, including trees opened
-with the same owner type. A copied tip shares its ancestry. Writes append
-a revision and its bytes without I/O. Reads walk ancestors newest first,
+Both compilers check the owner of a tip against the tree at a qualified
+read before code generation. The storage tests check the diagnostic and
+verify that neither compiler emits an object for a mismatched pair.
+The host keeps the path stable and assigns each live tree a distinct
+nonzero scope, including trees opened with the same owner type.
+A copied tip shares its ancestry. Writes append a revision and its bytes
+without I/O. Reads walk ancestors newest first,
 then consult the base. Dropping a tip leaves its revisions charged until
 compaction or tree release. At a quiescent boundary the host passes
 `retain` every live tip, including pins, pending transactions and
