@@ -2172,9 +2172,13 @@ depth and records cumulative path lengths in the same pass. Replacement
 paths only need measurement. Encoding rechecks every boundary after
 model callbacks and fills the caller's choice buffer. The standalone
 `Inverse::paths` consumes the two integer views directly.
-In 12 samples of 64 batches, charging the entire conversion to time
-outside `inverse_paths`, median shares were 0.09% installed, 0.29%
-changing and 1.80% fresh. Fresh installation still exceeds the allowance.
+The path and observation encoders reuse the discovery IDs. Each checks
+that a complete action row fits in a signed 64-bit offset before adding
+the action column. No second state dictionary is needed.
+Charging the entire conversion to time outside `inverse_paths`, median
+shares were 0.09% installed (12 samples of 64 batches), 0.45% changing
+and 1.91% fresh (20 samples of 96 batches each). Fresh installation
+still exceeds the allowance.
 
 Use `python benchmarks/episode_cpu.py planning:watching --kernel planning --entry infer_goals_into`
 to check posterior weights from 768 observations on an installed model.
@@ -2185,13 +2189,13 @@ to check posterior weights from 768 observations on an installed model.
 `planning:fresh_watching` also includes callback discovery and valuation.
 The binding uses two static handlers for the same observation traversal.
 Installation collects roots in observation order at each occupied depth
-before calling the model. Encoding writes installed state offsets, action
-columns and horizons into a contiguous request buffer. The standalone
+before calling the model. Encoding writes each state-action offset
+and horizon into a contiguous request buffer. The standalone
 filter consumes that buffer without Python. Charge the entire conversion,
 including Python object lookups, to time outside `infer_goals_into`.
 Twenty 192-batch samples gave median outside CPU shares of 0.31% installed,
-0.34% encoded and 7.36% with changing labels. Fresh installation used
-31.29% in twenty 96-batch samples. Both labeled paths exceed the allowance.
+and 0.34% encoded. In twenty 96-batch samples each, changing labels used
+7.01% and fresh installation used 30.63%. Both exceed the allowance.
 
 Use `python benchmarks/episode_cpu.py planning:choice --kernel planning --entry meaningful_choice`
 to alternate the initial state over three installed models and check all

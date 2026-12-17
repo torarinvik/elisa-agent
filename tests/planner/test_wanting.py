@@ -195,11 +195,15 @@ def test_observation_buffer_rejects_incomplete_and_extra_records() -> None:
     output = array("q", [0, 0])
     event = (2, "stay", 1)
     for records in ([], [event, event], [(2, "stay")], [(*event, 3)]):
-        assert not kernel.encode_observations(records, {2: 0}, {"stay": 1}, output)
-    assert not kernel.encode_observations([event], {2: 0}, {"stay": 1}, array("q", [0]))
-    assert not kernel.encode_observations([event], {2: (1 << 63) - 1}, {"stay": 1}, output)
-    assert kernel.encode_observations([event], {2: 0}, {"stay": 1}, output)
+        assert not kernel.encode_observations(records, {2: 0}, {"stay": 1}, 2, output)
+    assert not kernel.encode_observations([event], {2: 0}, {"stay": 1}, 2, array("q", [0]))
+    assert not kernel.encode_observations([event], {2: (1 << 63) - 1}, {"stay": 1}, 2, output)
+    assert kernel.encode_observations([event], {2: 0}, {"stay": 1}, 2, output)
     assert output == array("q", [1, 1])
+    for row, column, width in [(1, 0, 0), (1, 2, 2), (1 << 62, 0, 2), ((1 << 63) // 3, 2, 3)]:
+        assert not kernel.encode_observations([event], {2: row}, {"stay": column}, width, output)
+    assert kernel.encode_observations([event], {2: (1 << 62) - 1}, {"stay": 1}, 2, output)
+    assert output[0] == (1 << 63) - 1
 
 
 def test_transition_discovery_numbers_shared_successors_once_and_keeps_zero_mass() -> None:
@@ -430,20 +434,25 @@ def test_inverse_path_handlers_validate_each_boundary_and_preserve_lookup_errors
     paths = [([2], []), ([2, 1, 0], ["left", "left"])]
     ends = array("q", [0, 0])
     choices = array("q", [0, 0])
-    bases, columns = {2: 6, 1: 3}, {"left": 1}
+    ids, columns = {2: 2, 1: 1}, {"left": 1}
     assert kernel.measure_paths(paths, ends) == 2
     assert ends == array("q", [0, 2])
-    assert kernel.encode_paths(paths, bases, columns, choices, ends)
+    assert kernel.encode_paths(paths, ids, columns, 3, choices, ends)
     assert choices == array("q", [7, 4])
+    # Even an early column is invalid if the complete action row cannot fit.
+    partial = {2: (1 << 63) // 3, 1: 1}
+    assert not kernel.encode_paths(paths, partial, columns, 3, choices, ends)
+    assert not kernel.encode_paths(paths, ids, columns, 0, choices, ends)
+    assert not kernel.encode_paths(paths, ids, {"left": 3}, 3, choices, ends)
     # The total still fits, but the observations now belong to different paths.
     changed = [([2, 1], ["left"]), ([1, 0], ["left"])]
-    assert not kernel.encode_paths(changed, bases, columns, choices, ends)
-    assert not kernel.encode_paths(paths, bases, columns, array("q", [0]), ends)
+    assert not kernel.encode_paths(changed, ids, columns, 3, choices, ends)
+    assert not kernel.encode_paths(paths, ids, columns, 3, array("q", [0]), ends)
     assert kernel.measure_paths(paths, array("q", [0])) < 0
     assert kernel.measure_paths([([2], ["left"])], array("q", [0])) < 0
-    for rows, actions, missing in [({}, columns, 2), (bases, {}, "left")]:
+    for rows, actions, missing in [({}, columns, 2), (ids, {}, "left")]:
         with pytest.raises(KeyError) as error:
-            kernel.encode_paths(paths, rows, actions, choices, ends)
+            kernel.encode_paths(paths, rows, actions, 3, choices, ends)
         assert error.value.args == (missing,)
 
 

@@ -206,18 +206,23 @@ handler static GroupObservations(layers: py::Object) for Observation:
             Py_DecRef(layer)
         PyList_Append(layer, state) == 0
 
-handler static StoreObservations(bases: py::Object, columns: py::Object, output: mutable view[i64]) for Observation:
+# A state must have room for every action in its row. Compute the bound
+# once per batch, even when the caller supplies a malformed state ID.
+def last_transition_row(width: i64) -> i64:
+    (9223372036854775807 - (width - 1)) / width
+
+handler static StoreObservations(ids: py::Object, columns: py::Object, width: i64, last_row: i64, output: mutable view[i64]) for Observation:
     def accept(index: usize, event: py::Object) -> bool:
         output[2 * index] <-
             row: i64 =
                 state: py::Object = get PyTuple_GetItem(event, 0) else return false
-                label_number(bases, state)
-            return false if row < 0
+                label_number(ids, state)
+            return false if row < 0 or row > last_row
             column: i64 =
                 action: py::Object = get PyTuple_GetItem(event, 1) else return false
                 label_number(columns, action)
-            return false if column < 0 or row > 9223372036854775807 - column
-            row + column
+            return false if column < 0 or column >= width
+            row * width + column
         output[2 * index + 1] <-
             left: i64 =
                 horizon: py::Object = get PyTuple_GetItem(event, 2) else return false
@@ -254,10 +259,10 @@ def group_observations(events: py::Object, count: i64, layers: py::Object) -> bo
         can Observation with GroupObservations(layers):
             return visit_observations(events, count.usize())
 
-def encode_observations(events: py::Object, bases: py::Object, columns: py::Object, output: mutable view[i64]) -> bool can[Abort.Panic]:
-    return false if output.len % 2 != 0
+def encode_observations(events: py::Object, ids: py::Object, columns: py::Object, width: i64, output: mutable view[i64]) -> bool can[Abort.Panic]:
+    return false if width <= 0 or output.len % 2 != 0
     can Observation as ObservationInput:
-        can Observation with StoreObservations(bases, columns, output):
+        can Observation with StoreObservations(ids, columns, width, last_transition_row(width), output):
             return visit_observations(events, output.len / 2)
 
 extern PySequence_Size(sequence: py::Object) -> isize
@@ -280,16 +285,16 @@ handler static MeasurePaths(boundaries: mutable view[i64]) for ObservedPath:
         boundaries[position] <- stop.i64()
         true
 
-handler static StorePaths(bases: py::Object, columns: py::Object, choices: mutable view[i64], boundaries: view[i64]) for ObservedPath:
+handler static StorePaths(ids: py::Object, columns: py::Object, width: i64, last_row: i64, choices: mutable view[i64], boundaries: view[i64]) for ObservedPath:
     def accept(position: usize, states: py::Object, moves: py::Object, start: usize, stop: usize) -> bool:
         return false if stop > choices.len or stop.i64() != boundaries[position]
         for index in start..<stop |choices|:
             choices[index] <-
-                row: i64 = indexed_label(states, (index - start).isize(), bases)
-                return false if row < 0
+                row: i64 = indexed_label(states, (index - start).isize(), ids)
+                return false if row < 0 or row > last_row
                 column: i64 = indexed_label(moves, (index - start).isize(), columns)
-                return false if column < 0 or row > 9223372036854775807 - column
-                row + column
+                return false if column < 0 or column >= width
+                row * width + column
         true
 
 def visit_paths(paths: py::Object, count: usize) -> i64 can[ObservedPath, Abort.Panic]:
@@ -324,9 +329,10 @@ def measure_paths(paths: py::Object, boundaries: mutable view[i64]) -> i64 can[A
         can ObservedPath with MeasurePaths(boundaries):
             return visit_paths(paths, boundaries.len)
 
-def encode_paths(paths: py::Object, bases: py::Object, columns: py::Object, choices: mutable view[i64], boundaries: view[i64]) -> bool can[Abort.Panic]:
+def encode_paths(paths: py::Object, ids: py::Object, columns: py::Object, width: i64, choices: mutable view[i64], boundaries: view[i64]) -> bool can[Abort.Panic]:
+    return false if width <= 0
     can ObservedPath as PathInput:
-        can ObservedPath with StorePaths(bases, columns, choices, boundaries):
+        can ObservedPath with StorePaths(ids, columns, width, last_transition_row(width), choices, boundaries):
             return visit_paths(paths, boundaries.len) == choices.len.i64()
 
 extern PyList_Size(items: py::Object) -> isize

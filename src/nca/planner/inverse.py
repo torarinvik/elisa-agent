@@ -71,7 +71,7 @@ class InverseBatch(Generic[S, A]):
             if len(row) != width:
                 raise ValueError("feature width must match the weight vector")
             self._features.extend(row)
-        self._bases = {state: index * self._actions for state, index in graph.ids.items()}
+        self._ids = graph.ids
         self._columns = columns
         self._choices, self._boundaries = self._pack(paths, boundaries)
         self._query_limits = array("q", [0]) * (horizon if query else 0)
@@ -87,7 +87,7 @@ class InverseBatch(Generic[S, A]):
                 raise ValueError("path count changed during installation")
             return array("q"), array("q", [0])
         choices = array("q", [0]) * boundaries[-1]
-        if not self._kernel.encode_paths(paths, self._bases, self._columns, choices, boundaries):
+        if not self._kernel.encode_paths(paths, self._ids, self._columns, len(self._columns), choices, boundaries):
             raise ValueError("path lengths changed during encoding")
         return choices, boundaries
 
@@ -156,7 +156,7 @@ class GoalBatch(Generic[G, S, A]):
         if graph.ids and not kernel.goal_values(tuple(graph.ids), self._keys, graph.reached,
                                                self._priors, value, self._values):
             raise ValueError("invalid goal valuation dimensions")
-        self._bases = {state: index * len(self._columns) for state, index in graph.ids.items()}
+        self._ids = graph.ids
         self._requests = self.encode(events)
 
     def encode(self, events: Sequence[tuple[S, A, int]]) -> array[int]:
@@ -164,7 +164,7 @@ class GoalBatch(Generic[G, S, A]):
         source gives them already encoded."""
         records = events if isinstance(events, (list, tuple)) else tuple(events)
         requests = array("q", [0]) * (2 * len(records))
-        if not self._kernel.encode_observations(records, self._bases, self._columns, requests):
+        if not self._kernel.encode_observations(records, self._ids, self._columns, len(self._columns), requests):
             raise ValueError("each observation needs a state, action and remaining horizon")
         return requests
 
