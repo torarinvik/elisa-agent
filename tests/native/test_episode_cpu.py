@@ -39,6 +39,7 @@ def test_inverse_and_storage_controls_require_native_execution() -> None:
     assert result.returncode == 1
     for provider in ("planning:installed_inverse", "planning:changing_inverse", "planning:inverse",
                      "page_journal:indexed_changes", "page_journal:record_eviction",
+                     "page_journal:fixed_eviction", "page_journal:fixed_forced_eviction",
                      "page_journal:forced_eviction", "page_journal:record_turnover"):
         rows = [row for row in result.stdout.splitlines() if f"`{provider}`" in row]
         assert len(rows) == 1

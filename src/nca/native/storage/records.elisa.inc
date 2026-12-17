@@ -228,6 +228,11 @@ struct RecordAppend:
     position: u64
     reference: darray[u8]
 
+struct EncodedRecords:
+    ends: darray[u64]
+    references: darray[u8]
+    payload: darray[u8]
+
 struct RecordReplacement:
     previous: darray[u8]
     value: RecordValue
@@ -376,7 +381,7 @@ extend IndexedPages:
                             current: PageReceipt = try inspect(path, budget)
                             0.u64() if current.store == frame.directory.root.store and current.generation > frame.directory.root.generation else raise failure
 
-        def validate_removal(body: view[u8]) -> void error[RootError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+        def validate_record(body: view[u8]) -> void error[RootError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             value: RecordValue = try RecordCodec::decode(body)
             return if value.supersedes.count == 0
             for parent in value.parents:
@@ -447,7 +452,7 @@ extend IndexedPages:
                     return 0 if snapshot.rows.count == 0
                     row: RecordRow& = &snapshot.rows[0]
                     body: view[u8] = row.encoded[:]
-                    try validate_removal(body)
+                    try validate_record(body)
                     change: RecordChange = RecordChange{name: name, reference: reference, encoded: body, remove: row.position}
                     raise RootError.Conflict if transaction == snapshot.receipt.transaction
                     catch change_record(path, snapshot.receipt, transaction, change, budget, payload_bytes):
@@ -470,6 +475,40 @@ extend IndexedPages:
         def append_records(path: cstr, name: view[u8], transaction: u64, values: darray[RecordValue]&, budget: usize, payload_bytes: usize) -> darray[RecordAppend] error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             raise RootError.Conflict if transaction == 0 or values.count.u64() > 0xffffffffffffffff - transaction
             [try append_record(path, name, transaction + index.u64(), &value, budget, payload_bytes) for index, value in values[:].enumerate()]
+
+        def bind_records(values: darray[RecordValue]&, payload_bytes: usize) -> EncodedRecords error[RootError] can[Abort.Panic, Memory.Allocate]:
+            raise RootError.Exhausted if values.count > 0x7fffffffffffffff / 71
+            ends, references, payload =
+                for value in values[:] |ends: mutable darray[u64] = [], references: mutable darray[u8] = [], payload: mutable darray[u8] = []| -> (ends, references, payload):
+                    _ =
+                        encoded: darray[u8] = try RecordCodec::encode(&value, payload_bytes)
+                        raise RootError.Exhausted if encoded.count > 0x7fffffffffffffff - payload.count
+                        digest: darray[u8] = try record_reference(encoded[:])
+                        references.extend(digest[:])
+                        payload.extend(encoded[:])
+                    ends <- ends.push(payload.count.u64())
+            EncodedRecords{ends: ends, references: references, payload: payload}
+
+        # Validate the entire framing before the first publication. Contents
+        # and dependencies are checked at the individual admission boundary.
+        def append_bound_records(path: cstr, name: view[u8], transaction: u64, ends: view[u64], references: view[u8], payload: view[u8], budget: usize, payload_bytes: usize) -> darray[u64] error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+            raise RootError.Conflict if transaction == 0 or ends.len.u64() > 0xffffffffffffffff - transaction
+            raise RootError.Corrupt if references.len % 71 != 0 or references.len / 71 != ends.len
+            final: u64 =
+                for boundary in ends |previous: mutable u64 = 0| -> previous:
+                    raise RootError.Corrupt if boundary <= previous or boundary > payload.len.u64()
+                    raise RootError.Exhausted if boundary - previous > payload_bytes.u64()
+                    previous <- boundary
+            raise RootError.Corrupt if final != payload.len.u64()
+            for index, boundary in ends.enumerate() |start: mutable usize = 0, positions: mutable darray[u64] = []| -> positions:
+                positions <-
+                    body: view[u8] = payload[start:boundary.usize()]
+                    reference: view[u8] = references[71 * index:71 * index + 71]
+                    try verify_identity(body, reference)
+                    try validate_record(body)
+                    change: RecordChange = RecordChange{name: name, reference: reference, encoded: body, remove: 0}
+                    positions.push(try admit_record(path, transaction + index.u64(), change, budget, payload_bytes))
+                start <- boundary.usize()
 
         # Preserve the publication and failure boundary of every individual
         # remove and append. A short result identifies the first absent key.

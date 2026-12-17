@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from array import array
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
 from secrets import randbits
 from typing import TypedDict
@@ -240,6 +240,33 @@ class IndexedRecords:
             self.store._raise(error.code)
             raise
         return tuple((row["position"], row["reference"].decode("ascii")) for row in results)
+
+    def bind_append(self, records: Sequence[MemoryRecord]) -> Callable[[], tuple[tuple[int, Ref], ...]]:
+        """Encode fixed inputs once. Each call verifies and admits them against the live store."""
+        try:
+            batch = self.store._kernel.bind_records([_value(item) for item in records], self._budget)
+        except self.store._kernel.RootError as error:
+            self.store._raise(error.code)
+            raise
+        ends = array("Q", batch["ends"])
+        keys: bytes = batch["references"]
+        payload: bytes = batch["payload"]
+        references = tuple(keys[i:i + 71].decode("ascii") for i in range(0, len(keys), 71))
+
+        def append() -> tuple[tuple[int, Ref], ...]:
+            require_effect(self.write_effect)
+            if self._closed:
+                raise RuntimeError("record channel is closed")
+            try:
+                positions = self.store._kernel.append_bound_records(
+                    self.store._path, self.channel.encode(), randbits(63) or 1, ends, keys, payload,
+                    self.store._budget, self._budget)
+            except self.store._kernel.RootError as error:
+                self.store._raise(error.code)
+                raise
+            return tuple(zip(positions, references, strict=True))
+
+        return append
 
     def replace_many(self, requests: Sequence[tuple[Ref, MemoryRecord]]) -> tuple[tuple[int, int, Ref], ...]:
         """Remove then append in order, returning released bytes, position and reference.

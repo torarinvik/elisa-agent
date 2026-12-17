@@ -111,6 +111,14 @@ def lookup_records(path: cstr, name: view[u8], references: darray[darray[u8]], b
     try IndexedPages::lookup_records(path, name, &references, budget, payload_bytes) can Global{Read,Write}
 
 @python_release_gil
+def bind_records(values: darray[RecordValue], payload_bytes: usize) -> EncodedRecords error[RootError] can[Abort.Panic, Memory.Allocate]:
+    try IndexedPages::bind_records(&values, payload_bytes)
+
+@python_release_gil
+def append_bound_records(path: cstr, name: view[u8], transaction: u64, ends: view[u64], references: view[u8], payload: view[u8], budget: usize, payload_bytes: usize) -> darray[u64] error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+    try IndexedPages::append_bound_records(path, name, transaction, ends, references, payload, budget, payload_bytes)
+
+@python_release_gil
 def append_records(path: cstr, name: view[u8], transaction: u64, values: darray[RecordValue], budget: usize, payload_bytes: usize) -> darray[RecordAppend] error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
     try IndexedPages::append_records(path, name, transaction, &values, budget, payload_bytes)
 
@@ -135,6 +143,8 @@ def append_record(path: cstr, name: view[u8], transaction: u64, value: RecordVal
     try IndexedPages::append_record(path, name, transaction, &value, budget, payload_bytes)
 
 export pymodule indexed_pages:
+    fn bind_records
+    fn append_bound_records
     fn append_records
     fn evict_records_into
     fn evict_records

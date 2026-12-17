@@ -211,6 +211,69 @@ def test_eviction_output_is_bounded_and_matches_owned_result(store: IndexedStore
     assert list(owned) == [len(second.encode()) + 71]
 
 
+def test_bound_append_snapshots_inputs_and_rechecks_authority(store: IndexedStore) -> None:
+    store.create_channels(1, 1, capacity_bytes=5000)
+    channel = store.records(read_effect="read", write_effect="write")
+    item = MemoryRecord("item", b"original", "source", 1)
+    records = [item]
+    append = channel.bind_append(records)
+    records.clear()
+    with pytest.raises(EffectDenied):
+        append()
+    with expert_scope(BOTH):
+        assert append() == ((1, item.ref),)
+        assert append() == ((1, item.ref),)
+        channel.remove(item.ref)
+        assert append() == ((2, item.ref),)
+    channel.close()
+    with expert_scope(BOTH), pytest.raises(RuntimeError, match="closed"):
+        append()
+
+
+def test_bound_admission_rechecks_links_and_capacity(store: IndexedStore) -> None:
+    parent = MemoryRecord("item", b"first", "source", 1)
+    child = MemoryRecord("item", b"next", "source", 2, parents=(parent.ref,))
+    capacity = sum(len(item.encode()) + 71 for item in (parent, child))
+    store.create_channels(1, 1, capacity_bytes=capacity)
+    channel = store.records(read_effect="read", write_effect="write")
+    append = channel.bind_append([child, child])
+    with expert_scope(BOTH):
+        assert channel.bind_append([])() == ()
+        with pytest.raises(ValueError, match="parent"):
+            append()
+        channel.append(parent)
+        assert append() == ((2, child.ref), (2, child.ref))
+        channel.remove(child.ref)
+        channel.append(MemoryRecord("item", b"filler", "source", 3))
+        with pytest.raises(MemoryFull):
+            append()
+
+
+def test_bound_frame_checks_boundaries_and_digest_before_publication(store: IndexedStore) -> None:
+    from array import array
+
+    store.create_channels(1, 1, capacity_bytes=5000)
+    records(store)
+    original = MemoryRecord("item", b"payload", "source", 1)
+    body = original.encode()
+    key = original.ref.encode()
+    before = store.inspect()
+    kernel = store._kernel
+    transaction = 10 if before["transaction"] != 10 else 11
+    for ends, keys, data, code in [
+        ([len(body), len(body)], key * 2, body * 2, 1),
+        ([len(body) + 1], key, body, 1),
+        ([len(body)], key[:-1], body, 1),
+        ([len(body)], key, body + b"x", 1),
+        ([len(body)], key, body.replace(b"source", b"edited"), 10),
+    ]:
+        with pytest.raises(kernel.RootError) as error:
+            kernel.append_bound_records(store._path, b"records", transaction, array("Q", ends),
+                                        keys, data, store._budget, 4096)
+        assert error.value.code == code
+        assert store.inspect() == before
+
+
 def test_ordered_admission_preserves_duplicates_and_prior_commits(store: IndexedStore) -> None:
     store.create_channels(1, 1, capacity_bytes=5000)
     channel = store.records(read_effect="read", write_effect="write")

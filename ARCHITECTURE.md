@@ -3577,6 +3577,20 @@ all 64 records in one retained evaluation, forces removal of the first 36,
 checks the affected route and withdrawal count, then re-admits the records
 and revalidates the evidence in the sampler inside the timed batch.
 
+The two `indexed record fixed` controls prepare immutable inputs once.
+`IndexedRecords.bind_append` packs the record bodies and references in
+Elisa. Each invocation checks write permission and channel state, validates
+the frame before publication, then checks each digest, record, dependency
+and capacity against the live store in order. A later failure can leave
+an admitted prefix. `SampledGate.bind_add` snapshots the claims and validates
+the baseline once. It checks current issuer trust, conflicts and freshness
+on every invocation. Rebind when inputs change.
+
+Withdrawal retires each previously drawn reference for that route for the
+gate's lifetime. Re-admission cannot make it fresh. The gate retains one
+identifier per such pair, without its outcome or record body. Unused cases
+can return through trusted admission.
+
 For standalone raw pages, `PageBranches` opens one immutable indexed
 snapshot. The host keeps its path stable and assigns each live tree a
 distinct nonzero scope. A copied tip shares its ancestry. Writes append

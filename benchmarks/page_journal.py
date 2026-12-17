@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from array import array
 from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 from random import Random
 from tempfile import TemporaryDirectory
@@ -326,7 +327,7 @@ def forced_eviction() -> tuple[Callable[[], int], Callable[[], None]]:
     return record_eviction(forced=True)
 
 
-def record_eviction(*, forced: bool = False) -> tuple[Callable[[], int], Callable[[], None]]:
+def record_eviction(*, forced: bool = False, fixed: bool = False) -> tuple[Callable[[], int], Callable[[], None]]:
     """Evict an ordered prefix with pending evidence, then replenish it."""
     from nca.effects import expert_scope
     from nca.memory import IndexedStore, MemoryRecord
@@ -358,6 +359,10 @@ def record_eviction(*, forced: bool = False) -> tuple[Callable[[], int], Callabl
     target = sum(charges[i] for i in selected)
     expected = tuple(references[i] for i in selected)
     additions = [items[i] for i in selected]
+    append = channel.bind_append(additions) if fixed else partial(channel.append_many, additions)
+    replenish = None
+    if sampler is not None:
+        replenish = sampler.bind_add(claims) if fixed else partial(sampler.add, claims)
     requested = references + references
     cursor = len(items)
 
@@ -368,11 +373,11 @@ def record_eviction(*, forced: bool = False) -> tuple[Callable[[], int], Callabl
                            catalog=catalog, sampler=sampler)
             if result.freed != target or result.kept != kept or result.removed != expected:
                 raise RuntimeError("eviction changed the protected set or byte boundary")
-            rows = channel.append_many(additions)
-            if sampler is not None:
+            rows = append()
+            if replenish is not None:
                 if result.withdrawn != {"root": len(selected)} or result.unprotected != ("root",):
                     raise RuntimeError("forced eviction did not withdraw the selected evidence")
-                sampler.add(claims)
+                replenish()
         for (position, reference), original in zip(rows, expected, strict=True):
             cursor += 1
             if position != cursor or reference != original:
@@ -392,6 +397,10 @@ def record_eviction(*, forced: bool = False) -> tuple[Callable[[], int], Callabl
                     raise RuntimeError("eviction changed a retained record")
 
     return run, check
+
+
+fixed_eviction = partial(record_eviction, fixed=True)
+fixed_forced_eviction = partial(record_eviction, fixed=True, forced=True)
 
 
 def record_turnover_scalar() -> tuple[Callable[[], int], Callable[[], None]]:
