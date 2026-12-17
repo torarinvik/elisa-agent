@@ -244,10 +244,56 @@ module Native:
         def advance_witness(state: mutable view[i64], carry: mutable view[u8], given: view[i64], witness: view[i64], intermediate_capacity: i64, experts: darray[Expert], confirmed: mutable view[i64], paid: mutable view[f64], episode: Episode, observations: darray[darray[u8]], payload: view[u8], ends: view[i64], feedback: view[f64], output: mutable view[u8], lengths: mutable view[i64], choices: mutable view[i64]) -> Outcome error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             advance_selected(state, carry, false, true, given, witness, intermediate_capacity, experts, confirmed, paid, episode, observations, payload, ends, feedback, output, lengths, choices) can Global{Read,Write}
 
+        # Validate all global boundaries before opening an expert or writing
+        # evidence. Each batch borrows its original offsets without rebasing.
+        def advance_batches(given: view[i64], witness: view[i64], intermediate_capacity: i64, experts: darray[Expert], confirmed: mutable view[i64], paid: mutable view[f64], episode: Episode, payload: view[u8], ends: view[i64], batch_ends: view[i64], feedback: view[f64], output: mutable view[u8], lengths: mutable view[i64], choices: mutable view[i64], counters: mutable view[i64]) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            raise EpisodeError.InvalidContract if counters.len != 3 * batch_ends.len or episode.capacity <= 0
+            try check_packed(payload, ends)
+            raise EpisodeError.InvalidObservation if (batch_ends[batch_ends.len - 1] if batch_ends.len > 0 else 0) != ends.len.i64()
+            for stop in batch_ends |previous: mutable i64 = 0|:
+                raise EpisodeError.InvalidObservation if stop <= previous or stop.usize() > ends.len
+                previous <- stop
+            capacity: usize = episode.capacity.usize()
+            raise EpisodeError.InvalidObservation if feedback.len != ends.len or lengths.len != ends.len or choices.len != ends.len or ends.len > output.len / capacity or output.len != ends.len * capacity
+            for batch, stop in batch_ends.enumerate() |confirmed, paid, output, lengths, choices, counters, first: mutable usize = 0|:
+                region batch_scratch:
+                    last: usize = stop.usize()
+                    state: mutable i64[1] = []
+                    carry: mutable u8[1] = []
+                    can ObservationSource with PackedObservations(payload, ends, first):
+                        outcome: Outcome = try advance_borrowed(state[0:0], carry[0:0], false, true, given, witness, intermediate_capacity, experts, confirmed, paid, episode, feedback[first:last], output[first * capacity:last * capacity], lengths[first:last], choices[first:last]) can Global{Read,Write}
+                        Outcomes::written(outcome, counters[3 * batch:3 * batch + 3])
+                    first <- last
+
     private:
+        effect ObservationSource:
+            def observation(position: usize) -> view[u8]
+
+        handler static PackedObservations(payload: view[u8], ends: view[i64], first: usize) for ObservationSource:
+            def observation(position: usize) -> view[u8]:
+                index: usize = first + position
+                start: usize = ends[index - 1].usize() if index > 0 else 0
+                payload[start:ends[index].usize()]
+
+        handler static SeparateObservations(messages: view[darray[u8]]) for ObservationSource:
+            def observation(position: usize) -> view[u8]:
+                messages[position][:]
+
+        def advance_selected(state: mutable view[i64], carry: mutable view[u8], minimum_cost: bool, from_witness: bool, given: view[i64], witness: view[i64], intermediate_capacity: i64, experts: darray[Expert], confirmed: mutable view[i64], paid: mutable view[f64], episode: Episode, observations: darray[darray[u8]], payload: view[u8], ends: view[i64], feedback: view[f64], output: mutable view[u8], lengths: mutable view[i64], choices: mutable view[i64]) -> Outcome error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            raise EpisodeError.InvalidObservation if observations.count != 0 and ends.len != 0
+            try check_packed(payload, ends)
+            raise EpisodeError.InvalidObservation if feedback.len != observations.count + ends.len
+            if ends.len > 0:
+                can ObservationSource with PackedObservations(payload, ends, 0):
+                    return try advance_borrowed(state, carry, minimum_cost, from_witness, given, witness, intermediate_capacity, experts, confirmed, paid, episode, feedback, output, lengths, choices) can Global{Read,Write}
+            for observation in observations:
+                raise EpisodeError.InvalidObservation if observation.count == 0
+            can ObservationSource with SeparateObservations(observations[:]):
+                return try advance_borrowed(state, carry, minimum_cost, from_witness, given, witness, intermediate_capacity, experts, confirmed, paid, episode, feedback, output, lengths, choices) can Global{Read,Write}
+
         # Empty buffers denote an independent batch. A stream keeps its cumulative
         # spend and the length of the last accepted value in the two state cells.
-        def advance_selected(state: mutable view[i64], carry: mutable view[u8], minimum_cost: bool, from_witness: bool, given: view[i64], witness: view[i64], intermediate_capacity: i64, experts: darray[Expert], confirmed: mutable view[i64], paid: mutable view[f64], episode: Episode, observations: darray[darray[u8]], payload: view[u8], ends: view[i64], feedback: view[f64], output: mutable view[u8], lengths: mutable view[i64], choices: mutable view[i64]) -> Outcome error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+        def advance_borrowed(state: mutable view[i64], carry: mutable view[u8], minimum_cost: bool, from_witness: bool, given: view[i64], witness: view[i64], intermediate_capacity: i64, experts: darray[Expert], confirmed: mutable view[i64], paid: mutable view[f64], episode: Episode, feedback: view[f64], output: mutable view[u8], lengths: mutable view[i64], choices: mutable view[i64]) -> Outcome error[EpisodeError] can[ObservationSource, Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             raise EpisodeError.InvalidContract if state.len != 0 and state.len != 2
             if state.len == 2:
                 raise EpisodeError.InvalidContract if carry.len.i64() != episode.capacity
@@ -255,18 +301,7 @@ module Native:
                 raise EpisodeError.InvalidContract if state[1] < 0 or state[1].usize() > carry.len
             raise EpisodeError.InvalidContract if episode.capacity <= 0 or intermediate_capacity <= 0
             raise EpisodeError.InvalidContract if not (episode.confidence >= 0.0 and episode.confidence <= 1.0)
-            raise EpisodeError.InvalidObservation if observations.count != 0 and ends.len != 0
-            # End offsets delimit nonempty adjacent spans. Validate all spans before
-            # loading any expert or deriving pointers into borrowed storage.
-            raise EpisodeError.InvalidObservation if ends.len == 0 and payload.len != 0
-            raise EpisodeError.InvalidObservation if ends.len > 0 and ends[ends.len - 1] != payload.len.i64()
-            for stop in ends |start: mutable i64 = 0|:
-                raise EpisodeError.InvalidObservation if stop <= start or stop.usize() > payload.len
-                start <- stop
-            raise EpisodeError.InvalidObservation if feedback.len > output.len / episode.capacity.usize()
-            raise EpisodeError.InvalidObservation if feedback.len != observations.count + ends.len or choices.len != feedback.len or lengths.len != feedback.len
-            for observation in observations:
-                raise EpisodeError.InvalidObservation if observation.count == 0
+            raise EpisodeError.InvalidObservation if feedback.len > output.len / episode.capacity.usize() or choices.len != feedback.len or lengths.len != feedback.len
             try check_evidence(confirmed, paid, experts.count, feedback)
             route: Route =
                 if from_witness:
@@ -297,12 +332,7 @@ module Native:
                             choices[position] <- -1
                             continue if route.cost < 0 or route.cost > remaining - spent
                             offset: usize = position * episode.capacity.usize()
-                            observation: view[u8] =
-                                if ends.len > 0:
-                                    start: usize = ends[position - 1].usize() if position > 0 else 0
-                                    payload[start:ends[position].usize()]
-                                else:
-                                    observations[position][0:observations[position].count]
+                            observation: view[u8] = ObservationSource.observation(position)
                             if from_witness and route.indices.count == 0:
                                 if observation.len > episode.capacity.usize():
                                     failed <- Failure.InvalidResponse

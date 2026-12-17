@@ -24,8 +24,10 @@ def compile_object(source: str, directory: Path) -> Path:
     if not compiler:
         pytest.skip("set ELISA_STAGE1 to run the native integration tests")
     target = directory / (source + ".o")
+    # The standalone graph includes both the planner and the graph runtime.
+    timeout = 30 if source == "graph" else 20
     subprocess.run([compiler, *native.compile_flags(), "-emit", "obj",
-                    "-o", target, HERE / (source + ".elisa")], check=True, timeout=20)
+                    "-o", target, HERE / (source + ".elisa")], check=True, timeout=timeout)
     return target
 
 
@@ -408,6 +410,40 @@ def test_prepared_batches_in_one_call_match_successive_runs(library: Path) -> No
     assert other.evidence(0) == one.evidence(0)
     with pytest.raises(ValueError, match="does not fit"):
         batched.run_batches(Packed(b"xy", array("q", [1, 2])), array("q", [2]), [-1., -1.], workspace)
+
+
+@pytest.mark.skipif(os.getenv("NCA_NATIVE") == "0", reason="native execution disabled")
+def test_borrowed_batches_validate_before_evidence_and_reuse_counters(library: Path) -> None:
+    session = PlannedSession([(Declaration("direct", "a", "c"), Expert(library, "a", "c", 1))], ["a", "c"])
+    handle = session.planner.type_handle
+    session.planner.run(array("q", [handle("a")]), array("q", [1, handle("c"), 2]))
+    chain = session.prepare(0, steps=2, input_type="a", output_type="c", capacity=1, budget=2, confidence=1.)
+    workspace = Workspace(4, 1)
+    workspace._storage[:] = b"????"
+    counters = array("q", [99]) * 6
+    payload = memoryview(b"_abcd_")[1:-1]
+    schedule = memoryview(array("q", [0, 2, 4]))[1:].toreadonly()
+    feedback = array("d", [1.0]) * 4
+    episodes = native.load("episodes")
+    assert episodes is not None
+    for offsets in ([1, 2, 3, 5], [1, 2, 3, -1], [1, 2, 3, 3], [1, 2, 2, 4]):
+        with pytest.raises(episodes.EpisodeError):
+            chain.run_batches(Packed(payload, array("q", offsets)), schedule, feedback, workspace,
+                              counters=counters)
+        assert session.evidence(0) == (0, 0.0)
+        assert workspace._storage == b"????" and list(counters) == [99] * 6
+    ends = array("q", [1, 2, 3, 4])
+    packed = Packed(payload, memoryview(ends).toreadonly())
+    with pytest.raises(episodes.EpisodeError):
+        chain.run_batches(packed, array("q"), feedback, workspace)
+    with pytest.raises(episodes.EpisodeError):
+        chain.run_batches(packed, schedule, feedback, workspace, counters=array("q", [0]))
+    with pytest.raises(ValueError, match="shares memory"):
+        chain.run_batches(Packed(payload, memoryview(counters)[:4]), schedule, feedback, workspace,
+                          counters=counters)
+    assert session.evidence(0) == (0, 0.0)
+    assert chain.run_batches(packed, schedule, feedback, workspace, counters=counters) is counters
+    assert list(counters) == [2, 2, 2] * 2 and session.evidence(0) == (4, 4.0)
 
 
 @pytest.mark.skipif(os.getenv("NCA_NATIVE") == "0", reason="native execution disabled")

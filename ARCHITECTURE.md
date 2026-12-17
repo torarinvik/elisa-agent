@@ -537,6 +537,8 @@ compare partitions of a deterministic episode and exercise late failures.
 For sustained execution, pass `Packed(data, ends)` in place of individual
 byte strings. Use an `array("q")` of strictly increasing exclusive end
 offsets covering the entire byte buffer and an `array("d")` for feedback.
+Contiguous byte and signed 64-bit offset views can be read-only. Keep
+their storage stable for the duration of each synchronous call.
 An optional `workspace=Workspace(steps, capacity)` reuses output buffers
 for batches of the same size. Reuse invalidates previous results and views
 from that workspace, including after a failed attempt. Only reported lengths
@@ -2124,8 +2126,15 @@ allowance.
 
 `PreparedChain.run_batches` (`run_prepared_witness_batches`) runs consecutive independent
 batches in one call, each with its own budget and counters, as successive `run` calls
-would. With 256-observation batches (`execution.streams:batched_witness_execution`, 16 a
-crossing) it reads 1.3–1.5%, 0.68–0.81% at 32 a crossing and 0.37–0.48% at 64. What is
+would. Pass a disjoint `array("q")` as `counters=` to reuse three slots per
+batch. `Native::advance_batches` validates global payload and batch boundaries
+before any expert execution. The static `ObservationSource` handlers borrow
+either individual messages or slices at the original absolute offsets.
+No batch needs a rebased offset array. Feedback and expert failures remain
+batch-local and can follow completed batches.
+
+Earlier measurements with 256-observation batches (`execution.streams:batched_witness_execution`, 16 a
+crossing) gave 1.3–1.5%, 0.68–0.81% at 32 a crossing and 0.37–0.48% at 64. What is
 outside stays near 1 µs a crossing whatever it carries, 0.26 µs of it the gate's two
 thread-clock reads (128 ns each on macOS), so a crossing meets the allowance once it hands
 Elisa about 0.1 ms of work.

@@ -123,7 +123,7 @@ def build(directory: Path, kernel: str, entries: list[str], *, source: Path | No
     environment = dict(os.environ, ELISA_STAGE1_PIC="1")
     for mode, target in [("obj", obj), ("pymodule-c", wrapper)]:
         subprocess.run([compiler, "-O2", *native.compile_flags(), "-emit", mode,
-                        "-o", target, source], env=environment, check=True, timeout=120 if external or kernel in ("planning", "indexed_pages") else 25)
+                        "-o", target, source], env=environment, check=True, timeout=120 if external or kernel in ("planning", "indexed_pages", "episodes") else 25)
     if external or kernel in ("planning", "page_journal"):
         localize_collections(obj, Path(runtime))
     wrapper.write_text(instrument(wrapper.read_text(), kernel, entries))
@@ -276,6 +276,8 @@ WORKLOADS: tuple[tuple[str, str, str, tuple[str, ...], tuple[str, ...]], ...] = 
     ("causal learning", "causal:encoded_learning", "causal", ("--entry", "observe_structures"), ()),
     ("forecasting", "forecasting:encoded_episodes", "forecasting", (), ()),
     ("decoding", "inference.decoding:batched", "decoding", (), ()),
+    ("batched witness execution", "execution.streams:batched_witness_execution", "episodes",
+     ("--entry", "run_prepared_witness_batches"), ("EXPERT",)),
     ("expert execution", "execution.streams:sequence_execution", "episodes", ("--entry", "run_sequence_map"),
      ("PORT_EXPERT",)),
     ("live judging", "learning.inquiry:judging", "episodes", ("--entry", "inquire"), ("WORLD",)),

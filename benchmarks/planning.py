@@ -752,6 +752,7 @@ def witness_execution(scale: int = 1, prepared: bool = False,
     stream_feedback = array("d", [-1.]) * (steps * batches)
     stream_ends = array("q", range(steps, steps * batches + 1, steps))
     stream_workspace = Workspace(steps * batches, 1)
+    stream_counters = array("q", [0]) * (3 * batches)
 
     latest: list[Any] = [None]
     chain = session.prepare(0, steps=steps, input_type="source", output_type="target", capacity=1,
@@ -759,7 +760,8 @@ def witness_execution(scale: int = 1, prepared: bool = False,
 
     def run() -> int:
         if batches > 1:
-            latest[0] = chain.run_batches(stream, stream_ends, stream_feedback, stream_workspace)
+            latest[0] = chain.run_batches(stream, stream_ends, stream_feedback, stream_workspace,
+                                          counters=stream_counters)
             return steps * batches
         if prepared:
             latest[0] = chain.run(observations, feedback)

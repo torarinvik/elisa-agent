@@ -6,7 +6,7 @@ import os
 from array import array
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Callable, Iterable, NamedTuple, Sequence, TypeVar
+from typing import TYPE_CHECKING, Callable, Iterable, NamedTuple, Sequence, TypedDict, TypeVar
 
 from nca import native
 from nca.abi import Module, TypeId, seq_type
@@ -113,10 +113,13 @@ class Route:
 
 @dataclass(frozen=True, slots=True)
 class Packed:
-    """Borrow adjacent observations delimited by exclusive, increasing byte offsets."""
+    """Borrow contiguous bytes and signed 64-bit exclusive ends during a call.
 
-    data: bytes | bytearray
-    ends: array[int]
+    Views may be read-only. Keep both inputs stable and disjoint from outputs.
+    """
+
+    data: bytes | bytearray | memoryview
+    ends: array[int] | memoryview
 
 
 class Result(NamedTuple):
@@ -160,6 +163,14 @@ class Workspace:
             raise ValueError("workspace does not fit this batch")
 
 
+class _Episode(TypedDict):
+    input_type: int
+    output_type: int
+    budget: int
+    capacity: int
+    confidence: float
+
+
 class Session:
     """Preserve native evidence buffers between independent episodes in registration order."""
 
@@ -188,7 +199,7 @@ class Session:
         # The kernel leaves each batch's spend, attempts and acceptances here.
         self._counters = array("q", [0, 0, 0])
         # The episode record of the latest batch, reused while its terms stay the same.
-        self._episode: tuple[tuple[object, ...], dict[str, object]] | None = None
+        self._episode: tuple[tuple[object, ...], _Episode] | None = None
 
     def _type(self, name: str) -> int:
         return self._types.setdefault(name, len(self._types)) if name else -1
@@ -202,14 +213,14 @@ class Session:
         return source, target
 
     def _record(self, input_type: str, output_type: str, capacity: int, budget: int,
-                confidence: float) -> dict[str, object]:
+                confidence: float) -> _Episode:
         terms = (input_type, output_type, capacity, budget, confidence)
         if self._episode is None or self._episode[0] != terms:
             self._episode = terms, self._new_record(*terms)
         return self._episode[1]
 
     def _new_record(self, input_type: str, output_type: str, capacity: int, budget: int,
-                    confidence: float) -> dict[str, object]:
+                    confidence: float) -> _Episode:
         source, target = self._handles(input_type, output_type)
         return dict(input_type=source, output_type=target, capacity=capacity, budget=budget,
                     confidence=confidence)
@@ -327,8 +338,6 @@ class PlannedSession:
                 intermediate_capacity: int | None = None) -> PreparedChain:
         """Snapshot one witness of the latest planner batch and its terms for repeated batches."""
         session = self._session
-        if session._run_prepared_witness is None:
-            raise RuntimeError("Prepared witnesses require an episodes extension with run_prepared_witness")
         if steps < 0 or capacity <= 0:
             raise ValueError("expected nonnegative steps and positive capacity")
         if workspace is None:
@@ -351,7 +360,7 @@ class PreparedChain:
     describe the latest batch and share the workspace's buffers.
     """
 
-    def __init__(self, session: Session, given: array[int], witness: array[int], episode: dict[str, object],
+    def __init__(self, session: Session, given: array[int], witness: array[int], episode: _Episode,
                  capacity: int, intermediate: int, workspace: Workspace) -> None:
         self._session = session
         self._given = given
@@ -367,6 +376,8 @@ class PreparedChain:
                               episode["capacity"], intermediate, len(given)))
         program.extend(given)
         program.extend(witness)
+        if session._run_prepared_witness is None:
+            raise RuntimeError("prepared witness execution is unavailable")
         self._call = session._run_prepared_witness
         self._run_batches = session._run_prepared_witness_batches
         self._before = (program, episode["confidence"], session._paths, session._columns,
@@ -380,20 +391,25 @@ class PreparedChain:
         spent, attempts, accepted = counters
         return Result(spent, attempts, accepted, choices, lengths, self._capacity, storage)
 
-    def run_batches(self, observations: Packed, batch_ends: array[int], feedback: Sequence[float],
-                    workspace: Workspace) -> array[int]:
+    def run_batches(self, observations: Packed, batch_ends: array[int] | memoryview, feedback: Sequence[float],
+                    workspace: Workspace, *, counters: array[int] | None = None) -> array[int]:
         """Run consecutive independent batches in one native call, as repeated ``run`` calls would.
 
         ``batch_ends`` are cumulative observation counts. Each batch has its own budget, and
         evidence from one batch is seen by the next. Returns each batch's spent, attempts and
         accepted counts; the outputs of every batch are left in ``workspace``, which must fit
-        all the observations.
+        all the observations. Supply a disjoint signed 64-bit counter array
+        with three entries per batch to reuse it across calls.
         """
+        if self._run_batches is None:
+            raise RuntimeError("batched witness execution is unavailable")
         steps = len(observations.ends)
         workspace._check(steps, self._capacity)
-        counters = array("q", [0]) * (3 * len(batch_ends))
+        if counters is None:
+            counters = array("q", [0]) * (3 * len(batch_ends))
         self._run_batches(*self._before, observations.data,
                           observations.ends, batch_ends, feedback,
+                          workspace._storage if len(workspace._storage) == steps * self._capacity else
                           memoryview(workspace._storage)[:steps * self._capacity], workspace._lengths,
                           workspace._choices, counters)
         return counters
