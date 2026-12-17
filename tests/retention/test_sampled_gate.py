@@ -3,6 +3,7 @@
 import math
 from collections.abc import Iterator
 from pathlib import Path
+from typing import cast
 
 import pytest
 
@@ -116,6 +117,52 @@ def test_losses_see_each_drawn_case_with_its_baseline(memory: Memory) -> None:
     assert not decision.accepted
 
 
+def test_readding_withdrawn_evidence_never_recycles_a_draw(memory: Memory) -> None:
+    store, refs = memory
+    claims = (retained("old", refs[:60], (True,) * 60),)
+    sampled = gate(store, claims)
+    decision = sampled.decide(["old"], lambda identity, record, baseline: False)
+    drawn = decision.routes[0].records
+    unused = sampled.unused("old")
+    assert sampled.withdraw(refs) == {"old": len(unused)}
+    assert sampled.drawn("old") == ()
+    sampled.add(claims)
+    assert sampled.unused("old") == unused
+    assert sampled.unused("old").isdisjoint(drawn)
+
+
+def test_bound_admission_preserves_freshness_and_rechecks_trust(memory: Memory) -> None:
+    store, refs = memory
+    issuers = {"lab"}
+    sampled = SampledGate(store, (), issuers, tolerance=0.5, confidence=0.5, seed=7, max_cases=100)
+    claim = retained("old", refs[:60], (True,) * 60)
+    admit = sampled.bind_add((claim,))
+    records = claim.claim["records"]
+    assert isinstance(records, list)
+    records.clear()
+    admit()
+    assert sampled.remaining("old") == 60
+    sampled.decide(["old"], lambda identity, record, baseline: False)
+    unused = sampled.unused("old")
+    sampled.withdraw(refs)
+    issuers.clear()
+    with pytest.raises(ValueError, match="trusted"):
+        admit()
+    assert sampled.remaining("old") == 0
+    issuers.add("lab")
+    admit()
+    assert sampled.unused("old") == unused
+
+
+def test_bound_admission_rechecks_new_conflicts(memory: Memory) -> None:
+    store, refs = memory
+    sampled = gate(store, ())
+    admit = sampled.bind_add((retained("old", refs[:1], (True,)),))
+    sampled.add((retained("old", refs[:1], (False,)),))
+    with pytest.raises(ValueError, match="disagree"):
+        admit()
+
+
 def test_added_cases_queue_behind_the_cursor_and_conflicts_fail(memory: Memory) -> None:
     store, refs = memory
     sampled = gate(store, (retained("old", refs[:60], (True,) * 60),))
@@ -153,7 +200,7 @@ def test_sample_size_covers_extreme_binary64_levels_and_exact_ceiling(
         context.prec = 160
         for tolerance, level in pairs:
             cases = required_cases(tolerance, level)
-            upper = kernel(level) if native else math.nextafter(-math.log(level), math.inf)
+            upper = kernel(level) if native and kernel is not None else math.nextafter(-math.log(level), math.inf)
             exact = -Decimal.from_float(level).ln()
             assert Decimal.from_float(upper) >= exact
             # log_upper_ceil_size: exact binary ratios avoid rounded products.
@@ -211,7 +258,7 @@ def test_decision_levels_never_round_above_the_exact_spending_share() -> None:
 @pytest.mark.parametrize("index", [-1, True, False, 1.5, "1", None])
 def test_decision_indices_must_be_nonnegative_integers(index: object) -> None:
     with pytest.raises(ValueError, match="index"):
-        decision_level(0.05, index)
+        decision_level(0.05, cast(int, index))
 
 
 def test_sampled_routes_use_conservative_family_allocation(

@@ -18,10 +18,11 @@ from __future__ import annotations
 
 import math
 import random
+from copy import deepcopy
 from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
 
-from nca.evidence import Issuers
+from nca.evidence import Issuers, trusted
 from nca.memory import MemoryBackend, MemoryRecord
 from nca.native import load
 from nca.objects import Attestation, Ref
@@ -103,21 +104,43 @@ class SampledGate:
         self._random = random.Random(seed)
         self._pools: dict[str, list[tuple[Ref, str]]] = {}
         self._cursors: dict[str, int] = {}
+        # A withdrawn draw is no longer in the pool, but it cannot be
+        # made fresh again by re-admitting the same retained evaluation.
+        self._retired: dict[str, set[Ref]] = {}
         self._decisions = 0
         self.add(retained)
 
     def add(self, retained: Sequence[Attestation]) -> None:
         """Append unseen trusted cases, shuffled, behind each route's cursor."""
-        for identity, baseline in baselines(retained, self._issuers,
-                                            max_cases=self._max_cases).items():
+        self._admit(baselines(retained, self._issuers, max_cases=self._max_cases))
+
+    def bind_add(self, retained: Sequence[Attestation]) -> Callable[[], None]:
+        """Bind a fixed evidence snapshot for repeated admission after withdrawal.
+
+        Recheck the current trust policy, pool conflicts and freshness on every
+        call. Changes to the source claims require a new binding.
+        """
+        snapshot = tuple(deepcopy(item) for item in retained)
+        validated = baselines(snapshot, self._issuers, max_cases=self._max_cases)
+
+        def admit() -> None:
+            if not all(trusted(item, self._issuers) for item in snapshot):
+                raise ValueError("replay requires trusted evaluation attestations")
+            self._admit(validated)
+
+        return admit
+
+    def _admit(self, validated: dict[str, dict[Ref, str]]) -> None:
+        for identity, baseline in validated.items():
             pool = self._pools.setdefault(identity, [])
             known = dict(pool)
+            retired = self._retired.get(identity)
             fresh = []
             for reference, bit in baseline.items():
                 if reference in known:
                     if known[reference] != bit:
                         raise ValueError("trusted retained outcomes disagree")
-                else:
+                elif not retired or reference not in retired:
                     fresh.append((reference, bit))
             self._random.shuffle(fresh)
             pool.extend(fresh)
@@ -146,7 +169,12 @@ class SampledGate:
         lost: dict[str, int] = {}
         for identity, pool in self._pools.items():
             cursor = self._cursors[identity]
-            drawn = [case for case in pool[:cursor] if case[0] not in gone]
+            drawn = []
+            for case in pool[:cursor]:
+                if case[0] in gone:
+                    self._retired.setdefault(identity, set()).add(case[0])
+                else:
+                    drawn.append(case)
             unused = [case for case in pool[cursor:] if case[0] not in gone]
             if len(drawn) + len(unused) != len(pool):
                 if len(unused) != len(pool) - cursor:
