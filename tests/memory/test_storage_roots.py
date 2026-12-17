@@ -8,41 +8,46 @@ from pathlib import Path
 
 import pytest
 
+from standalone_runtime import embedded_runtime
 from storage_format import checksum, descriptor
 
 
+@pytest.fixture(scope="module", params=["-O0", "-O2"])
+def level(request: pytest.FixtureRequest) -> str:
+    return str(request.param)
+
+
 @pytest.fixture(scope="module")
-def stage0(tmp_path_factory: pytest.TempPathFactory) -> Path:
+def stage0(tmp_path_factory: pytest.TempPathFactory, level: str) -> Path:
     program = tmp_path_factory.mktemp("storage") / "inspect"
     source = Path(__file__).parents[1] / "native/storage_roots.elisa"
     compiler = os.getenv("ELISACORE_BIN")
-    root = os.getenv("ELISA_STAGE0_SOURCE_ROOT")
-    if not compiler or not root:
-        pytest.skip("set ELISACORE_BIN and ELISA_STAGE0_SOURCE_ROOT for Stage0 storage")
+    if not compiler:
+        pytest.skip("set ELISACORE_BIN for Stage0 storage")
+    runtime = embedded_runtime(program.parent, level)
     obj = program.with_suffix(".o")
-    subprocess.run([compiler, "-O2", "-emit", "obj", "-o", obj, source], check=True, timeout=25)
-    # The driver includes the collection and string runtimes directly.
-    hooks = Path(root) / "runtime" / "profile_hooks.c"
-    subprocess.run(["cc", obj, hooks, "-lm", "-o", program], check=True, timeout=15)
+    subprocess.run([compiler, level, "-emit", "obj", "-o", obj, source], check=True, timeout=25)
+    subprocess.run(["cc", obj, runtime, "-lm", "-o", program], check=True, timeout=15)
     subprocess.run([program], check=True, timeout=5)
     return program
 
 
 @pytest.fixture(scope="module")
-def stage1(tmp_path_factory: pytest.TempPathFactory) -> Path:
+def stage1(tmp_path_factory: pytest.TempPathFactory, level: str) -> Path:
     program = tmp_path_factory.mktemp("storage") / "inspect"
     source = Path(__file__).parents[1] / "native/storage_roots.elisa"
     compiler = os.getenv("ELISA_STAGE1")
     if not compiler or not os.getenv("ELISA_RUNTIME_OBJ"):
         pytest.skip("set ELISA_STAGE1 and ELISA_RUNTIME_OBJ for native recovery tests")
-    subprocess.run([compiler, "-Wnever-leak=strict", "-emit", "exe", "-o", program, source],
+    subprocess.run([compiler, level, "-Wnever-leak=strict", "-emit", "exe", "-o", program, source],
                    check=True, timeout=25)
     subprocess.run([program], check=True, timeout=5)
     return program
 
 
 @pytest.fixture(scope="module", params=["stage0", "stage1"])
-def program(request: pytest.FixtureRequest) -> Path:
+def program(request: pytest.FixtureRequest, level: str) -> Path:
+    # Both dynamically selected fixtures depend on the same optimization level.
     return Path(request.getfixturevalue(request.param))
 
 

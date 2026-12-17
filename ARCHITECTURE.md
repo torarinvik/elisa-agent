@@ -2506,9 +2506,11 @@ errors propagate to the caller. Run
 to include discovery in each batch starting from signed integer triples.
 This measurement excludes Python tuple conversion and Python callbacks.
 
-The standalone test uses
-`ELISA_STAGE0_SOURCE_ROOT` pointing to the Stage0 compiler directory for
-the profiler hooks when linking its embedded collection runtime.
+The standalone planner tests run branching, horizon, adaptive, goal-model
+and integrated planning programs at `-O0` and `-O2` on both compilers.
+For Stage0 programs with an embedded collection runtime, set
+`ELISA_STAGE0_SOURCE_ROOT` to the compiler directory for the optimized
+profiler hooks and `ELISA_RUNTIME_OBJ` for debug runtime helpers.
 
 Use `python benchmarks/episode_cpu.py planning:choice --kernel planning --entry meaningful_choice`
 to alternate the initial state over three installed models and check all
@@ -3526,8 +3528,11 @@ retain requested extents. All three use the same validation loop.
 Run `tests/memory/test_storage_roots.py` with `ELISACORE_BIN` and
 `ELISA_STAGE0_SOURCE_ROOT` (the compiler directory containing
 `runtime/profile_hooks.c`) for Stage0, and `ELISA_STAGE1` and
-`ELISA_RUNTIME_OBJ` for Stage1. The tests inspect both published generations
-independently of the native reader, including root and manifest checksums.
+`ELISA_RUNTIME_OBJ` for Stage1. Stage0 debug builds also use
+`ELISA_RUNTIME_OBJ`. The storage inspection drivers run at `-O0` and
+`-O2`, checking publication in both directions between compilers. The
+tests inspect both published generations independently of the native
+reader, including root and manifest checksums.
 
 The runner limits both stored and expanded directories to 64 MiB and individual page
 reads to 1 GiB. These limits exclude transient allocations and runtime

@@ -2,12 +2,12 @@
 
 import os
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
 
 from nca import native
+from standalone_runtime import embedded_runtime
 
 HERE = Path(__file__).parent
 
@@ -34,19 +34,10 @@ def test_experts_ask_each_other_without_python(
     compiler, runtime = toolchain
     flags = native.compile_flags()
     if stage == 0:
-        root, binary = os.getenv("ELISA_STAGE0_SOURCE_ROOT"), os.getenv("ELISACORE_BIN")
-        if not root or not binary:
-            pytest.skip("set ELISACORE_BIN and ELISA_STAGE0_SOURCE_ROOT to run the Stage0 host")
-        compiler, flags = Path(binary), ()
-        if level == "-O0":
-            # The debug host contains its own arena but still references runtime
-            # formatting helpers. A shared library keeps the two arenas separate.
-            library = experts / "libelisacore.so"
-            shared = "-dynamiclib" if sys.platform == "darwin" else "-shared"
-            subprocess.run(["cc", shared, runtime, "-lm", "-o", library], check=True, timeout=10)
-            runtime = library
-        else:
-            runtime = Path(root) / "runtime" / "profile_hooks.c"
+        binary = os.getenv("ELISACORE_BIN")
+        if not binary:
+            pytest.skip("set ELISACORE_BIN to run the Stage0 host")
+        compiler, runtime, flags = Path(binary), embedded_runtime(experts, level), ()
     obj, program = experts / f"host{stage}{level}.o", experts / f"host{stage}{level}"
     subprocess.run([compiler, *flags, level, "-emit", "obj", "-o", obj, HERE / "host.elisa"],
                    check=True, timeout=60)

@@ -15,6 +15,7 @@ from nca import native
 from nca.abi import Contract, Manifest as RuleManifest
 from nca.episodes import Expert, GraphSession, Packed, PlannedSession, PortExpert, PreparedChain, PreparedComputedMap, PreparedGraph, PreparedSequenceMap, Result, Session, Workspace
 from nca.learning.native_search import NativeEnumeration, NativeWitnessLibrary
+from standalone_runtime import embedded_runtime
 
 HERE = Path(__file__).parent
 
@@ -31,29 +32,25 @@ def compile_object(source: str, directory: Path) -> Path:
     return target
 
 
-@pytest.mark.parametrize("source", ["branching", "horizon", "adaptive", "goal_model"])
+@pytest.mark.parametrize("source", ["branching", "horizon", "adaptive", "goal_model", "planning"])
 @pytest.mark.parametrize("stage", [0, 1])
-def test_native_planner(tmp_path: Path, source: str, stage: int) -> None:
-    if stage == 0 and source == "goal_model":
-        # This fixture includes the full collection runtime. Stage0 needs
-        # only its standalone profiler hooks, not a second runtime.
-        root = os.environ.get("ELISA_STAGE0_SOURCE_ROOT")
-        if not root:
-            pytest.skip("set ELISA_STAGE0_SOURCE_ROOT to the Stage0 compiler source directory")
-        runtime = str(Path(root) / "runtime" / "profile_hooks.c")
+@pytest.mark.parametrize("level", ["-O0", "-O2"])
+def test_native_planner(tmp_path: Path, source: str, stage: int, level: str) -> None:
+    variable = "ELISACORE_BIN" if stage == 0 else "ELISA_STAGE1"
+    compiler = os.getenv(variable)
+    if not compiler:
+        pytest.skip(f"set {variable} for the standalone planner")
+    if stage == 0 and source in ("goal_model", "planning"):
+        runtime = embedded_runtime(tmp_path, level)
     else:
-        runtime = os.environ.get("ELISA_RUNTIME_OBJ", "")
-        if not runtime:
+        installed = os.getenv("ELISA_RUNTIME_OBJ")
+        if not installed:
             pytest.skip("set ELISA_RUNTIME_OBJ for the standalone planner")
-    if stage == 0:
-        compiler = os.environ.get("ELISACORE_BIN")
-        if not compiler:
-            pytest.skip("set ELISACORE_BIN for the Stage0 planner")
-        obj = tmp_path / (source + ".o")
-        subprocess.run([compiler, "-O2", "-fstrict-fp", "-emit", "obj", "-o", obj, HERE / (source + ".elisa")],
-                       check=True, timeout=20)
-    else:
-        obj = compile_object(source, tmp_path)
+        runtime = Path(installed)
+    flags = ("-fstrict-fp",) if stage == 0 else native.compile_flags()
+    obj = tmp_path / (source + ".o")
+    subprocess.run([compiler, *flags, level, "-emit", "obj", "-o", obj, HERE / (source + ".elisa")],
+                   check=True, timeout=30)
     program = tmp_path / source
     subprocess.run(["cc", obj, runtime, "-lm", "-o", program], check=True, timeout=10)
     subprocess.run([program], cwd=tmp_path, check=True, timeout=5)
@@ -69,8 +66,8 @@ def library(tmp_path_factory: pytest.TempPathFactory) -> Path:
     return target
 
 
-@pytest.mark.parametrize("source", ["standalone", "planning"])
-def test_standalone(library: Path, source: str) -> None:
+def test_standalone(library: Path) -> None:
+    source = "standalone"
     runtime = os.environ.get("ELISA_RUNTIME_OBJ")
     if not runtime:
         pytest.skip("set ELISA_RUNTIME_OBJ to link the standalone test")
