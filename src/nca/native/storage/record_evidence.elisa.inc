@@ -3,9 +3,7 @@ include "std:sha256.elisa"
 extend IndexedPages:
     public:
         def record_reference(encoded: view[u8]) -> darray[u8] error[RootError] can[Abort.Panic, Memory.Allocate]:
-            owned: mutable darray[u8] = []
-            owned <- owned.extend((try reference_bytes(encoded))[:])
-            owned
+            (try reference_bytes(encoded))[:].clone()
 
         def valid_record_evidence(references: view[u8], outcomes: view[u8], expected: view[u8]) -> bool error[RootError] can[Abort.Panic, Memory.Allocate]:
             return false if references.len % 71 != 0 or references.len / 71 != outcomes.len
