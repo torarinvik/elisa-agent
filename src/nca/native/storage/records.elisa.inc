@@ -332,6 +332,11 @@ struct RecordReplacementResult:
     position: u64
     reference: darray[u8]
 
+struct EvictionSummary:
+    processed: usize
+    removed: usize
+    released: u64
+
 struct EvictionCandidate:
     reference: view[u8]
     protected: bool
@@ -515,10 +520,10 @@ extend IndexedPages:
 
         # A zero charge is a kept record. End before a missing reference so
         # the caller can identify it from the length of the processed prefix.
-        def evict_prefix(path: cstr, name: view[u8], transaction: u64, count: usize, needed: u64, charges: mutable view[u64], budget: usize, payload_bytes: usize) -> usize error[RootError] can[EvictionSource, RecordProtection, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
-            for index in 0..<count |charges, remaining: mutable u64 = needed| -> count:
-                return index if remaining == 0
-                charges[index] <- |remaining|
+        def evict_prefix(path: cstr, name: view[u8], transaction: u64, count: usize, needed: u64, charges: mutable view[u64], budget: usize, payload_bytes: usize) -> EvictionSummary error[RootError] can[EvictionSource, RecordProtection, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+            for index in 0..<count |charges, removed: mutable usize = 0, total: mutable u64 = 0| -> EvictionSummary{processed: count, removed: removed, released: total}:
+                return EvictionSummary{processed: index, removed: removed, released: total} if total >= needed
+                charges[index] <- |total, removed|
                     request: EvictionCandidate = EvictionSource.candidate(index)
                     charge: u64 =
                         if RecordProtection.keep(request.protected):
@@ -526,18 +531,21 @@ extend IndexedPages:
                         else:
                             catch remove_record(path, name, request.reference, transaction + index.u64(), budget, payload_bytes):
                                 released:
-                                    return index if released == 0
+                                    return EvictionSummary{processed: index, removed: removed, released: total} if released == 0
                                     released
                                 error failure:
                                     # Match the backend's recoverable invalid-record outcomes.
                                     raise failure if not (failure == RootError.RetainedParent or failure == RootError.Corrupt or failure == RootError.Unsupported or failure == RootError.MissingParent or failure == RootError.DigestMismatch or failure == RootError.SupersessionType)
                                     0.u64()
-                    remaining <- remaining - charge if charge < remaining else 0
+                    # A last removal can exceed the target. Saturate only the
+                    # summary, leaving every individual charge exact.
+                    total <- total + charge if charge <= 0xffffffffffffffff - total else 0xffffffffffffffff
+                    removed += 1 if charge != 0 else 0
                     charge
 
         # A positive charge is written only after publication succeeds.
         # On error the caller can still reconcile earlier committed removals.
-        def evict_candidates(path: cstr, name: view[u8], transaction: u64, count: usize, needed: u64, forced: bool, charges: mutable view[u64], budget: usize, payload_bytes: usize) -> usize error[RootError] can[EvictionSource, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+        def evict_candidates(path: cstr, name: view[u8], transaction: u64, count: usize, needed: u64, forced: bool, charges: mutable view[u64], budget: usize, payload_bytes: usize) -> EvictionSummary error[RootError] can[EvictionSource, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             raise RootError.Conflict if transaction == 0 or count.u64() > 0xffffffffffffffff - transaction
             raise RootError.Exhausted if charges.len < count
             for index in 0..<count |charges|:
@@ -555,9 +563,12 @@ extend IndexedPages:
     public:
         def evict_records_into(path: cstr, name: view[u8], transaction: u64, requests: darray[EvictionRequest]&, needed: u64, forced: bool, charges: mutable view[u64], budget: usize, payload_bytes: usize) -> usize error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             can EvictionSource with StructuredCandidates(requests):
-                return try evict_candidates(path, name, transaction, requests.count, needed, forced, charges, budget, payload_bytes)
+                return (try evict_candidates(path, name, transaction, requests.count, needed, forced, charges, budget, payload_bytes)).processed
 
         def evict_text_into(path: cstr, name: view[u8], transaction: u64, references: darray[sview]&, protection: view[u8], needed: u64, forced: bool, charges: mutable view[u64], budget: usize, payload_bytes: usize) -> usize error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+            (try evict_text_summary(path, name, transaction, references, protection, needed, forced, charges, budget, payload_bytes)).processed
+
+        def evict_text_summary(path: cstr, name: view[u8], transaction: u64, references: darray[sview]&, protection: view[u8], needed: u64, forced: bool, charges: mutable view[u64], budget: usize, payload_bytes: usize) -> EvictionSummary error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             raise RootError.Corrupt if references.count != protection.len
             try validate_protection(protection)
             can EvictionSource with TextCandidates(references, protection):
@@ -567,7 +578,7 @@ extend IndexedPages:
             raise RootError.Corrupt if references.len % 71 != 0 or references.len / 71 != protection.len
             try validate_protection(protection)
             can EvictionSource with PackedCandidates(references, protection):
-                return try evict_candidates(path, name, transaction, protection.len, needed, forced, charges, budget, payload_bytes)
+                return (try evict_candidates(path, name, transaction, protection.len, needed, forced, charges, budget, payload_bytes)).processed
 
         def evict_records(path: cstr, name: view[u8], transaction: u64, requests: darray[EvictionRequest]&, needed: u64, forced: bool, budget: usize, payload_bytes: usize) -> darray[u64] error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             charges: mutable darray[u64] = [0 for _ in requests[:]]

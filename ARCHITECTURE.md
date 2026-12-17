@@ -3656,7 +3656,12 @@ children and use the same checked removal operation. The result covers
 the processed prefix, with a zero charge for each kept record. A missing
 key stops processing and raises `KeyError` after any prior commits. These
 are independent publications. Elisa writes positive charges into a bounded
-caller buffer only for confirmed deletions. The retention layer withdraws
+caller buffer only for confirmed deletions. For text references,
+`evict_text_summary` returns counts of processed and removed records and
+the bytes released, including any excess over the target. The total
+saturates at the maximum u64. Python sums the exact charges at that
+boundary. When all processed records were removed, the caller takes the
+whole prefix without inspecting individual charges. The retention layer withdraws
 those records from the sampler even if a later candidate fails. An uncertain
 publication still requires inspection. A successful forced eviction also
 reports the affected routes.

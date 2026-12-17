@@ -213,7 +213,29 @@ def test_eviction_output_is_bounded_and_matches_owned_result(store: IndexedStore
     assert list(owned) == [len(second.encode()) + 71]
 
 
-@pytest.mark.parametrize("source", ["packed", "structured", "text"])
+@pytest.mark.parametrize("target, processed", [(0, 0), (1, 1), (2**64 - 1, 2)])
+def test_eviction_summary_counts_actual_bytes_and_stops_at_target(
+        store: IndexedStore, target: int, processed: int) -> None:
+    from array import array
+
+    store.create_channels(1, 1, capacity_bytes=5000)
+    channel = store.records(read_effect="read", write_effect="write")
+    items = [MemoryRecord("item", bytes([i]), "source", i) for i in range(2)]
+    with expert_scope(BOTH):
+        channel.append_many(items)
+    charges = array("Q", [99, 99, 99])
+    transaction = 13 if store.inspect()["transaction"] != 13 else 14
+    summary = store._kernel.evict_text_summary(
+        store._path, b"records", transaction, [item.ref for item in items],
+        bytes(2), target, False, charges, store._budget, 4096)
+    actual = [len(item.encode()) + 71 for item in items[:processed]]
+    assert summary == {"processed": processed, "removed": processed, "released": sum(actual)}
+    assert list(charges) == actual + [0] * (2 - processed) + [99]
+    with expert_scope(BOTH):
+        assert channel.usage() == (sum(len(item.encode()) + 71 for item in items[processed:]), 2 - processed)
+
+
+@pytest.mark.parametrize("source", ["packed", "structured", "text", "summary"])
 @pytest.mark.parametrize("forced", [False, True])
 def test_eviction_sources_stop_before_missing_and_preserve_output_tail(
         store: IndexedStore, source: str, forced: bool) -> None:
@@ -229,7 +251,13 @@ def test_eviction_sources_stop_before_missing_and_preserve_output_tail(
     charges = array("Q", [99]) * 5
     kernel = store._kernel
     transaction = 13 if store.inspect()["transaction"] != 13 else 14
-    if source == "text":
+    if source == "summary":
+        summary = kernel.evict_text_summary(store._path, b"records", transaction, [item.ref for item in items],
+                                            flags, 5000, forced, charges, store._budget, 4096)
+        count = summary["processed"]
+        assert summary["removed"] == 1 + int(forced)
+        assert summary["released"] == sum(charges[:count])
+    elif source == "text":
         references = [item.ref for item in items]
         count = kernel.evict_text_into(store._path, b"records", transaction, references,
                                        flags, 5000, forced, charges, store._budget, 4096)

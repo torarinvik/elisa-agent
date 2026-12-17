@@ -369,10 +369,15 @@ class IndexedRecords:
             try:
                 if plain:
                     flags = bytes(map(guard.__contains__, window)) if guard else bytes(len(window))
-                    processed = self.store._kernel.evict_text_into(
+                    summary = self.store._kernel.evict_text_summary(
                         self.store._path, self.channel.encode(), randbits(63) or 1,
                         window, flags, target, forced, charges,
                         self.store._budget, self._budget)
+                    processed = summary["processed"]
+                    released = summary["released"]
+                    if released == maximum:
+                        released = sum(charges)
+                    all_removed = summary["removed"] == processed
                 else:
                     # Fixed-width subclasses previously travelled through str.join,
                     # which uses their underlying text even with an encode override.
@@ -382,13 +387,17 @@ class IndexedRecords:
                     processed = self.store._kernel.evict_records_into(
                         self.store._path, self.channel.encode(), randbits(63) or 1, requests,
                         target, forced, charges, self.store._budget, self._budget)
+                    released = sum(charges)
+                    all_removed = False
             except self.store._kernel.RootError as error:
                 removed.extend(ref for ref, charge in zip(window, charges, strict=True) if charge)
                 self.store._raise(error.code)
                 raise
-            released = sum(charges)
-            for index in range(processed):
-                (removed if charges[index] else kept).append(window[index])
+            if all_removed:
+                removed.extend(window[:processed])
+            else:
+                for index in range(processed):
+                    (removed if charges[index] else kept).append(window[index])
             if processed < len(window) and released < target:
                 raise KeyError(window[processed])
             freed += released
