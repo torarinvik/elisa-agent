@@ -483,6 +483,7 @@ export pymodule episodes:
     fn compact_parameters
     fn admit_cases
     fn seed_shuffle = Grouping::seed_shuffle
+    fn seed_shuffle_words = Grouping::seed_shuffle_words
     fn sample_order
     fn pack_retained
     fn pack_retained_slice

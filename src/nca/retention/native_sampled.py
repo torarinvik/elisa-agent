@@ -6,6 +6,7 @@ many are retained.
 from __future__ import annotations
 
 import random
+import sys
 from array import array
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
@@ -52,7 +53,7 @@ class NativeSampledGate:
         if not (0 < tolerance < 1 and 0 < confidence < 1):
             raise ValueError("tolerance and confidence must lie in (0, 1)")
         module = native.load("episodes")
-        entries = ("seed_shuffle", "sample", "pool_cases", "pool_suffix", "withdraw_cases")
+        entries = ("seed_shuffle", "seed_shuffle_words", "sample", "pool_cases", "pool_suffix", "withdraw_cases")
         if module is None or not all(hasattr(module, name) for name in entries):
             raise RuntimeError(f"native sampled admission requires episodes with {', '.join(entries)}")
         self._sample = module.sample
@@ -63,12 +64,21 @@ class NativeSampledGate:
         self.replay, self.tolerance, self.confidence = replay, tolerance, confidence
         self._sampling = dict(capacity=replay.capacity, confidence=replay.confidence, tolerance=tolerance,
                               risk=confidence)
-        if type(seed) is int and abs(seed).bit_length() <= 64:
+        if type(seed) is int:
+            magnitude = abs(seed)
+            bits = magnitude.bit_length()
             self._state = array("I", [0]) * 625
-            if not module.seed_shuffle(abs(seed), self._state):
+            if bits <= 64:
+                seeded = module.seed_shuffle(magnitude, self._state)
+            else:
+                key = array("I", magnitude.to_bytes(4 * ((bits + 31) // 32), "little"))
+                if sys.byteorder != "little":
+                    key.byteswap()
+                seeded = module.seed_shuffle_words(key, self._state)
+            if not seeded:
                 raise RuntimeError("invalid shuffle state layout")
         else:
-            # Preserve Python's other seed formats, including arbitrarily wide integers.
+            # Preserve Python's other seed formats, including integer subclasses.
             self._state = array("I", random.Random(seed).getstate()[1])
         self._pools: list[array[int]] = []
         self._known: set[int] = set()
