@@ -328,7 +328,8 @@ def forced_eviction() -> tuple[Callable[[], int], Callable[[], None]]:
     return record_eviction(forced=True)
 
 
-def record_eviction(*, forced: bool = False, fixed: bool = False) -> tuple[Callable[[], int], Callable[[], None]]:
+def record_eviction(*, forced: bool = False, fixed: bool = False,
+                    native_gate: bool = False) -> tuple[Callable[[], int], Callable[[], None]]:
     """Evict an ordered prefix with pending evidence, then replenish it."""
     from nca.effects import expert_scope
     from nca.memory import IndexedStore, MemoryRecord
@@ -337,6 +338,11 @@ def record_eviction(*, forced: bool = False, fixed: bool = False) -> tuple[Calla
     from nca.retention.eviction import evict
     from nca.retention.routes import ProtectedRoute, RouteCatalog
     from nca.retention.sampled import SampledGate
+    from nca.retention.native import NativeReplay
+    from nca.retention.native_sampled import NativeSampledGate
+
+    if native_gate and (not forced or fixed):
+        raise ValueError("native gate reconstruction requires fresh forced eviction")
 
     directory = TemporaryDirectory()
     store = IndexedStore(Path(directory.name) / "records")
@@ -356,7 +362,8 @@ def record_eviction(*, forced: bool = False, fixed: bool = False) -> tuple[Calla
         route = ProtectedRoute("root", ("item",), Given("item", 0), lambda item: ((), item), lambda a, b: a == b)
         claims = (evaluation("root", benchmark(references), [True] * len(items), "host", records=references),)
         catalog = RouteCatalog((route,), claims)
-        sampler = SampledGate(channel, claims, {"host"}, tolerance=0.5, confidence=0.5, seed=2, max_cases=len(items))
+        if not native_gate:
+            sampler = SampledGate(channel, claims, {"host"}, tolerance=0.5, confidence=0.5, seed=2, max_cases=len(items))
     target = sum(charges[i] for i in selected)
     expected = tuple(references[i] for i in selected)
     additions = [items[i] for i in selected]
@@ -370,10 +377,24 @@ def record_eviction(*, forced: bool = False, fixed: bool = False) -> tuple[Calla
     def run() -> int:
         nonlocal cursor
         with expert_scope(effects):
+            # Deletion retires case indices permanently. Include loading and
+            # validating the next independent gate in the measured batch.
+            gate = None
+            if native_gate:
+                replay = NativeReplay(capacity=128, max_cases=len(items))
+                # No proposals run during eviction. Only route ownership is needed.
+                owner = replay.route(replay.library(Path(directory.name) / "unused.so"))
+                gate = NativeSampledGate(replay, tolerance=0.5, confidence=0.5, seed=2)
+                gate.add_attested(channel, claims, {"host"}, {"root": owner}, lambda r: (r.payload, r.payload))
             result = evict(channel, requested, pending=pending, needed=target, forced=forced,
-                           catalog=catalog, sampler=sampler)
+                           catalog=catalog, sampler=gate if gate is not None else sampler)
             if result.freed != target or result.kept != kept or result.removed != expected:
                 raise RuntimeError("eviction changed the protected set or byte boundary")
+            if gate is not None:
+                if result.withdrawn != {"0": len(selected)} or result.unprotected != ("root",):
+                    raise RuntimeError("incorrect native withdrawal report")
+                if gate.unused(owner) != frozenset(range(len(selected), len(items))):
+                    raise RuntimeError("native eviction changed the surviving cases")
             rows = append()
             if replenish is not None:
                 if result.withdrawn != {"root": len(selected)} or result.unprotected != ("root",):
@@ -400,6 +421,7 @@ def record_eviction(*, forced: bool = False, fixed: bool = False) -> tuple[Calla
     return run, check
 
 
+native_forced_eviction = partial(record_eviction, forced=True, native_gate=True)
 fixed_eviction = partial(record_eviction, fixed=True)
 fixed_forced_eviction = partial(record_eviction, fixed=True, forced=True)
 

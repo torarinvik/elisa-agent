@@ -3662,6 +3662,14 @@ or sampled gate. The separate `indexed record forced eviction` control names
 all 64 records in one retained evaluation, forces removal of the first 36,
 checks the affected route and withdrawal count, then re-admits the records
 and revalidates the evidence in the sampler inside the timed batch.
+The `indexed record native forced eviction` control constructs an
+independent native gate per batch because deletion permanently retires
+indices. It includes reading the 64 attested records, converting their
+payloads to replay cases, admitting them, retiring the first 36 and
+restoring the durable records. It verifies the surviving indices and
+the route loss report. It runs no candidate decisions or expert calls.
+This measures reconstruction as well as eviction, so timings are not
+directly comparable to updating a persistent host gate.
 Issuing and replaying a record-backed evaluation share one validator.
 The host snapshots the key sequence and checks issuer trust, route
 identity, duplicate keys, conflicts and case limits. It passes plain
