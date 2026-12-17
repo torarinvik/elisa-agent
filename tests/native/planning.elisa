@@ -512,6 +512,27 @@ def bucket_order() -> i32 can[Memory.Allocate, Abort.Panic]:
     expected: i64[5] = [1, 4, 3, 0, 2]
     160 if order.count != 5 or (any i in 0..<5 where order[i] != expected[i]) else 0
 
+handler static RecordArguments(arguments: mutable view[i64]) for Assignments::Placement:
+    def place(index: usize, argument: i64) -> void:
+        arguments[index] <- argument
+
+def assignment_digits() -> i32 can[Assignments::Destination, Abort.Panic]:
+    arguments: mutable i64[3] = []
+    can Assignments::Placement as Assignments::Destination:
+        can Assignments::Placement with RecordArguments(arguments[0:3]):
+            # 19 in base three is 201. Assignment zero on no arguments is empty.
+            _ = try Assignments::decode(3, 19, 3) else return 175
+            _ = try Assignments::decode(0, 0, 0) else return 176
+            return 177 if arguments[0] != 2 or arguments[1] != 0 or arguments[2] != 1
+            invalid: bool =
+                catch Assignments::decode(0, 0, 1):
+                    value: false
+                    error failure: failure == BucketError.InvalidRange
+            return 178 if not invalid
+            return catch Assignments::decode(3, 27, 3):
+                value: 179
+                error failure: 0 if failure == BucketError.InvalidKey else 180
+
 def assignment_order() -> i32 can[Memory.Allocate, Abort.Panic]:
     return 152 if (try Assignments::order(2, 3, 7) else return 154).count != 0
     return 153 if (try Assignments::order(2, 63, 9223372036854775807) else return 154).count != 0
@@ -667,10 +688,10 @@ def believed_choice() -> i32 can[Memory.Allocate, Abort.Panic]:
         error failure:
             86
 
-def and_then(status: i32, check: fn() -> i32 can[Planning::SearchOutput, ScopeInput, Inverse::EvidenceInput, Memory.Allocate, Abort.Panic]) -> i32 can[Planning::SearchOutput, ScopeInput, Inverse::EvidenceInput, Memory.Allocate, Abort.Panic]:
+def and_then(status: i32, check: fn() -> i32 can[Assignments::Destination, Planning::SearchOutput, ScopeInput, Inverse::EvidenceInput, Memory.Allocate, Abort.Panic]) -> i32 can[Assignments::Destination, Planning::SearchOutput, ScopeInput, Inverse::EvidenceInput, Memory.Allocate, Abort.Panic]:
     check() if status == 0 else status
 
-def main() -> i32 can[Planning::SearchOutput, ScopeInput, Inverse::EvidenceInput, Memory.Allocate, Abort.Panic]:
+def main() -> i32 can[Assignments::Destination, Planning::SearchOutput, ScopeInput, Inverse::EvidenceInput, Memory.Allocate, Abort.Panic]:
     (minimum_cost()
         .and_then(forward_search)
         .and_then(first_map)
@@ -694,6 +715,7 @@ def main() -> i32 can[Planning::SearchOutput, ScopeInput, Inverse::EvidenceInput
         .and_then(batch_search)
         .and_then(bucket_order)
         .and_then(assignment_order)
+        .and_then(assignment_digits)
         .and_then(position_search)
         .and_then(stable_search)
         .and_then(shallow_search)

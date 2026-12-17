@@ -948,6 +948,15 @@ last assignment that used it, so starting a new assignment needs no reset
 pass. The counter array has at most the square root of the number of
 assignments. A single position already has lexical order.
 
+During expansion, `Assignments::decode` visits the digits of each ordered
+code once, from the last obligation to the first. Its static `Placement`
+handler determines where each digit goes. Position search records argument
+indices and collects the matching positions in their original order using
+one reusable buffer per rule. A single argument borrows the entire list
+without partitioning. Requirement expansion copies each rule and
+applies each assigned bit directly to the destination argument. Callable
+dependencies stay outside this view. Discard partial output on error.
+
 Slots restart with empty requirements. An unconstrained free pattern preserves
 the arguments determined by pattern search. An output-determined
 producer closed inside a pattern follows the ordinary repeated-position

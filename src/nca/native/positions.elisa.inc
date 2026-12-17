@@ -18,16 +18,16 @@ module Positions:
                         if earlier < count:
                             result.push(position)
 
-        def assigned(active: view[i64], code: i64, arity: i64, argument: i64) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
-            requires arity > 0 and code >= 0
-            # Decode the most significant digit first, retaining available order.
-            divisor: i64 =
-                for _ in 1..<active.len.i64() |factor: mutable i64 = 1| -> factor:
-                    factor <- factor * arity
-            for position in active |result: mutable darray[i64] = [], scale: mutable i64 = divisor| -> result:
-                if (code / scale) % arity == argument:
-                    result.push(position)
-                scale <- scale / arity
+        handler static Arguments(digits: mutable view[i64]) for Assignments::Placement:
+            def place(index: usize, argument: i64) -> void:
+                digits[index] <- argument
+
+        def assigned(active: view[i64], digits: view[i64], argument: i64, wanted: mutable view[i64]) -> usize can[Abort.Panic]:
+            requires active.len == digits.len and active.len == wanted.len
+            for index, digit in digits.enumerate() |wanted, used: mutable usize = 0| -> used:
+                if digit == argument:
+                    wanted[used] <- active[index]
+                    used += 1
 
         def intern(vertex: i64, wanted: view[i64], size: i64, heads: mutable view[i64], links: mutable view[i64], stops: mutable view[i64], claims: mutable view[i64], vertices: mutable view[i64]) -> i64 error[PlanningError] can[Abort.Panic]:
             requires size > 0 and size.usize() <= vertices.len and links.len == vertices.len and stops.len == vertices.len
@@ -126,17 +126,30 @@ module Positions:
                             else:
                                 try Assignments::order(arity, active.count.i64(), targets.len.i64() - rules) else raise PlanningError.InvalidGraph
                         raise PlanningError.ResourceLimit if codes.count == 0 or codes.count.i64() > targets.len.i64() - rules
-                        for code in codes |size, rules, ports, heads, links, stops, claims, vertices, targets, origins, boundaries, children, generations|:
+                        # A single argument inherits the entire ordered list.
+                        partition: bool = arity > 1 and active.count > 0
+                        digits: mutable darray[i64] = [0 for _ in active if partition]
+                        wanted: mutable darray[i64] = [0 for _ in active if partition]
+                        for code in codes |digits, wanted, size, rules, ports, heads, links, stops, claims, vertices, targets, origins, boundaries, children, generations|:
+                            if partition:
+                                can Assignments::Placement as Assignments::Destination:
+                                    can Assignments::Placement with Arguments(digits[0:digits.count]):
+                                        _ = try Assignments::decode(arity, code, active.count) else raise PlanningError.InvalidGraph
                             raise PlanningError.ResourceLimit if ends[rule] - start > children.len.i64() - ports
-                            for port in start..<ends[rule] |size, ports, heads, links, stops, claims, vertices, children|:
-                                children[ports] <- |size, heads, links, stops, claims, vertices|
-                                    node: i64 = |heads, links, stops, claims, vertices|
-                                        wanted: darray[i64] =
-                                            if port < splits[rule] or active.count == 0:
-                                                []
+                            for port in start..<ends[rule] |wanted, size, ports, heads, links, stops, claims, vertices, children|:
+                                children[ports] <- |wanted, size, heads, links, stops, claims, vertices|
+                                    node: i64 = |wanted, heads, links, stops, claims, vertices|
+                                        obligations_for_port: view[i64] =
+                                            if port < splits[rule]:
+                                                active[0:0]
+                                            elif not partition:
+                                                active[0:active.count]
                                             else:
-                                                assigned(active[0:active.count], code, arity, port - splits[rule])
-                                        try intern(inputs[port], wanted[0:wanted.count], size, heads[0:heads.count], links[0:links.count], stops[0:stops.count], claims, vertices)
+                                                raise PlanningError.InvalidWorkspace if digits.count != active.count or wanted.count != active.count
+                                                count: usize = assigned(active[0:active.count], digits[0:digits.count], port - splits[rule], wanted[0:wanted.count])
+                                                wanted[0:count]
+                                        raise PlanningError.InvalidWorkspace if size <= 0 or size.usize() > vertices.len or links.count != vertices.len or stops.count != vertices.len
+                                        try intern(inputs[port], obligations_for_port, size, heads[0:heads.count], links[0:links.count], stops[0:stops.count], claims, vertices)
                                     size += 1 if node == size
                                     node
                                 ports += 1

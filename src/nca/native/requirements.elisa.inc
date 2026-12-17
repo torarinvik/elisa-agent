@@ -19,13 +19,16 @@ module Requirements:
         def constrained(vertex: i64, mask: i64, types: i64, base: i64) -> i64:
             vertex if mask == 0 else base + (mask - 1) * types + vertex
 
-        # Least significant code digit corresponds to the last required position.
-        def share(powers: view[i64], code: i64, arity: i64, argument: i64) -> i64 can[Abort.Panic]:
-            requires arity > 0
-            for index in 0..<powers.len |rest: mutable i64 = code, mask: mutable i64 = 0| -> mask:
-                if rest % arity == argument:
-                    mask += powers[powers.len - 1 - index]
-                rest <- rest / arity
+        # Original argument vertices are below types. The first obligation
+        # moves a vertex into the suffix, later bits add whole type blocks.
+        handler static Constrain(powers: view[i64], arguments: mutable view[i64], types: i64, base: i64) for Assignments::Placement:
+            def place(index: usize, argument: i64) -> void:
+                arguments[argument] <-
+                    vertex: i64 = arguments[argument]
+                    if vertex < types:
+                        constrained(vertex, powers[index], types, base)
+                    else:
+                        vertex + powers[index] * types
 
     public:
         # Each required input either stays out of the subset or goes to
@@ -45,8 +48,10 @@ module Requirements:
                 types * subsets
             for rule in 0..<outputs.len |remaining: mutable i64 = limit - vertices, rules: mutable i64 = 0, ports: mutable i64 = 0, first: mutable i64 = 0| -> Expansion{vertices: vertices, rules: rules, ports: ports}:
                 if outputs[rule] < types:
-                    raise PlanningError.ResourceLimit if ends[rule] - splits[rule] == 9223372036854775807
-                    copies: i64 = try variants(ends[rule] - splits[rule] + 1, count, limit)
+                    copies: i64 =
+                        arity: i64 = ends[rule] - splits[rule]
+                        raise PlanningError.ResourceLimit if arity < 0 or arity == 9223372036854775807
+                        try variants(arity + 1, count, limit)
                     raise PlanningError.ResourceLimit if copies > remaining / 40
                     remaining <- remaining - 40 * copies
                     rules += copies
@@ -80,18 +85,23 @@ module Requirements:
                 given[index] <- 0
             # Multiple obligations cannot be discharged without a branching rule.
             return base.vertices if required.len > 1 and extra.vertices == types
-            powers: darray[i64] =
-                for vertex in required |given, bit: mutable i64 = 1, bits: mutable darray[i64] = []| -> bits:
-                    given[constrained(vertex, bit, types, base.vertices)] <- 1
-                    bits.push(bit)
-                    bit <- bit * 2
-            for rule in 0..<base.rules |outputs, splits, ends, inputs, prices, fixed, rates, origins, next: mutable i64 = base.rules, port: mutable i64 = base.ports| -> given.len.i64() - types:
+            for vertex in required |given, bit: mutable i64 = 1|:
+                given[constrained(vertex, bit, types, base.vertices)] <- 1
+                bit <- bit * 2
+            active: mutable darray[i64] = [0 for _ in required]
+            for rule in 0..<base.rules |active, outputs, splits, ends, inputs, prices, fixed, rates, origins, next: mutable i64 = base.rules, port: mutable i64 = base.ports| -> given.len.i64() - types:
                 continue if outputs[rule] >= types or ends[rule] == splits[rule]
                 start: i64 = ends[rule - 1] if rule > 0 else 0
                 arity: i64 = ends[rule] - splits[rule]
-                for subset in 1..<(extra.vertices / types + 1) |outputs, splits, ends, inputs, prices, fixed, rates, origins, next, port|:
-                    active: darray[i64] = [bit for bit in powers if (subset / bit) % 2 == 1]
-                    codes: darray[i64] = try Assignments::order(arity, active.count.i64(), extra.rules) else raise PlanningError.InvalidGraph
+                for subset in 1..<(extra.vertices / types + 1) |active, outputs, splits, ends, inputs, prices, fixed, rates, origins, next, port|:
+                    count: usize =
+                        while rest > 0 |active, rest: mutable i64 = subset, bit: mutable i64 = 1, used: mutable usize = 0| -> used:
+                            if rest % 2 == 1:
+                                active[used] <- bit
+                                used += 1
+                            rest <- rest / 2
+                            bit <- bit * 2
+                    codes: darray[i64] = try Assignments::order(arity, count.i64(), extra.rules) else raise PlanningError.InvalidGraph
                     raise PlanningError.InvalidGraph if codes.count == 0
                     for code in codes |outputs, splits, ends, inputs, prices, fixed, rates, origins, next, port|:
                         origins[next - base.rules] <- rule
@@ -99,14 +109,12 @@ module Requirements:
                         prices[next] <- prices[rule]
                         splits[next] <- port + (splits[rule] - start)
                         for source in start..<ends[rule] |inputs, fixed, rates, port|:
-                            inputs[port] <-
-                                if source < splits[rule]:
-                                    inputs[source]
-                                else:
-                                    mask: i64 = share(active[0:active.count], code, arity, source - splits[rule])
-                                    constrained(inputs[source], mask, types, base.vertices)
+                            inputs[port] <- inputs[source]
                             fixed[port] <- fixed[source]
                             rates[port] <- rates[source]
                             port += 1
+                        can Assignments::Placement as Assignments::Destination:
+                            can Assignments::Placement with Constrain(active[0:count], inputs[splits[next]:port], types, base.vertices):
+                                _ = try Assignments::decode(arity, code, count) else raise PlanningError.InvalidGraph
                         ends[next] <- port
                         next += 1
