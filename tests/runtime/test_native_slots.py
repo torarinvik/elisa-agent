@@ -14,7 +14,7 @@ from nca.abi import Calls, Contract, Manifest
 from nca.episodes import Packed, PortExpert, Workspace
 from nca.planner import Apply, Given, Map, Plan
 from nca.planner.scoped_batch import ScopedPlans, scoped_shallow
-from nca.runtime.slots import SlotPrograms, SlotRoute
+from nca.runtime.slots import SlotPrograms, SlotRoute, SlotWorkspace
 
 SOURCES = Path(__file__).parents[1] / "native"
 pytestmark = pytest.mark.skipif(os.getenv("NCA_NATIVE") == "0", reason="native execution disabled")
@@ -25,6 +25,9 @@ class Declaration:
 
     def __init__(self, name: str, contract: Contract) -> None:
         self.manifest = Manifest(f"test.{name}", "1", contract, calls=tuple(Calls(2., 1.) for _ in contract.slots))
+
+    def invoke(self, *inputs: object) -> object:
+        raise AssertionError("slotted execution must use the native expert")
 
 
 FLIP = Declaration("flip", Contract(("x",), "x"))
@@ -319,6 +322,28 @@ def test_request_indices_do_not_wrap_twice(implementations: dict[str, PortExpert
             programs.run(index, observation, steps=1, capacity=8, budget=100, confidence=0.)
         with pytest.raises(IndexError):
             batch[index]
+
+
+def test_planned_workspace_reuse_across_plans_and_budgets(implementations: dict[str, PortExpert]) -> None:
+    workspace = SlotWorkspace(2, 2, 4)
+    observations = [packed([b"\x05", b"\x04"])] * 2
+    plans, calls = planned(implementations, REQUESTS[:2])
+    first = SlotPrograms(plans, calls).run_all(observations, steps=2, capacity=4, budget=100,
+                                               confidence=0., workspace=workspace)
+    saved = first[0]
+    assert saved is not None and saved.accepted == 2
+    plans, calls = planned(implementations, (REQUESTS[2], REQUESTS[4]))
+    programs = SlotPrograms(plans, calls)
+    second = programs.run_all(observations, steps=2, capacity=4, budget=0, confidence=0., workspace=workspace)
+    assert second[1] is None
+    stopped = second[0]
+    assert stopped is not None and (stopped.spent, stopped.attempts, stopped.accepted) == (0, 0, 0)
+    assert list(stopped.choices) == [-1, -1]
+    assert stopped.value(0) is None and stopped.value(1) is None
+    assert saved.value(0) is not None and saved.value(1) is not None
+    for wrong in (SlotWorkspace(1, 4, 4), SlotWorkspace(2, 3, 4), SlotWorkspace(2, 2, 5)):
+        with pytest.raises(ValueError, match="workspace"):
+            programs.run_all(observations, steps=2, capacity=4, budget=1, confidence=0., workspace=wrong)
 
 
 def test_a_planned_batch_runs_in_one_call_as_its_programs_do_alone(

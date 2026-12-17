@@ -25,7 +25,7 @@ from nca.abi import Calls, Contract, Manifest
 from nca.episodes import Packed, PortExpert, Result, Workspace
 from nca.planner import Apply, Given
 from nca.planner.scoped_batch import ScopedRequests, scoped_shallow
-from nca.runtime.slots import SlotBatch, SlotCalls, SlotObservations, SlotPrograms, SlotRoute
+from nca.runtime.slots import SlotBatch, SlotCalls, SlotObservations, SlotPrograms, SlotRoute, SlotWorkspace
 
 STEPS = 4096
 PLANNED_REQUESTS = ((("a",), "box[a]"), (("b",), "box[b]"), (("a",), "c"), (("b", "a"), "box[a]"))
@@ -36,6 +36,9 @@ PLANNED_STEPS = 256
 class _Declaration:
     def __init__(self, name: str, contract: Contract) -> None:
         self.manifest = Manifest(f"bench.{name}", "1", contract, calls=tuple(Calls(2., 1.) for _ in contract.slots))
+
+    def invoke(self, *inputs: object) -> object:
+        raise AssertionError("slotted execution must use the native expert")
 
 
 def choosing() -> tuple[Callable[[], int], Callable[[], None]]:
@@ -83,12 +86,13 @@ def planned() -> tuple[Callable[[], int], Callable[[], None]]:
     packed_requests = ScopedRequests(modules, requests)
     calls = SlotCalls(modules, implementations)
     observations = SlotObservations([packs[len(available)] for available, _ in requests])
+    workspace = SlotWorkspace(PLANNED_BATCH, PLANNED_STEPS, 4)
     latest: list[SlotBatch] = []
 
     def run() -> int:
         plans = scoped_shallow(kernel, modules, packed_requests, fuel=4, specialization_fuel=4)
         latest[:] = [SlotPrograms(plans, calls).run_all(observations, steps=PLANNED_STEPS, capacity=4,
-                                                        budget=1 << 40, confidence=0.)]
+                                                        budget=1 << 40, confidence=0., workspace=workspace)]
         return PLANNED_BATCH * PLANNED_STEPS
 
     def check() -> None:

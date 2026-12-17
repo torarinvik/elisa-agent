@@ -221,6 +221,20 @@ class SlotObservations:
         return len(self.payload_ends)
 
 
+class SlotWorkspace:
+    """Reusable output buffers for a fixed batch shape. Reuse invalidates the previous
+    SlotBatch. Individual Result objects already read from it remain independent.
+    Only the bytes selected by Result.value are defined.
+    """
+
+    def __init__(self, requests: int, steps: int, capacity: int) -> None:
+        _counts(requests, steps, capacity)
+        self._shape = requests, steps, capacity
+        self._outputs = Workspace(steps * requests, capacity)
+        self._rows = array("q", range(steps, steps * requests + 1, steps)) if steps else array("q", [0]) * requests
+        self._counters = array("q", [0]) * (3 * requests)
+
+
 class SlotPrograms:
     """The plans of a planned batch, compiled in Elisa for the native slotted runtime.
 
@@ -272,12 +286,14 @@ class SlotPrograms:
                     budget, confidence, intermediate_capacity, workspace)
 
     def run_all(self, observations: SlotObservations | Sequence[Packed], *, steps: int, capacity: int,
-                budget: int, confidence: float, intermediate_capacity: int | None = None) -> SlotBatch:
+                budget: int, confidence: float, intermediate_capacity: int | None = None,
+                workspace: SlotWorkspace | None = None) -> SlotBatch:
         """Run every request's program in one Elisa call, request i on its ``steps``
         observations, each from its own ``budget``; the experts load once for the batch.
         Observations used again are best packed once as `SlotObservations`. A request
         without a plan runs nothing. Raises as `program` does for a request whose plan
-        failed, before anything runs."""
+        failed, before anything runs. Supply a matching `SlotWorkspace` to reuse output
+        buffers across batches, even when the plans change."""
         if not isinstance(observations, SlotObservations):
             observations = SlotObservations(observations)
         if len(observations) != len(self):
@@ -288,14 +304,16 @@ class SlotPrograms:
             for index in range(len(self)):
                 self._span(index)
         count = len(self)
-        rows = array("q", range(steps, steps * count + 1, steps)) if steps else array("q", [0]) * count
-        workspace = Workspace(steps * count, capacity)
-        counters = array("q", [0]) * (3 * count)
+        if workspace is None:
+            workspace = SlotWorkspace(count, steps, capacity)
+        elif workspace._shape != (count, steps, capacity):
+            raise ValueError("slot workspace must match the request count, steps and capacity")
+        outputs, counters = workspace._outputs, workspace._counters
         self._run_all(self._words, self._ends, self._paths, self._columns, array("q", (budget, capacity, intermediate)),
                       confidence, observations.payload, observations.payload_ends, observations.ends,
-                      observations.observation_ends, rows, workspace._storage, workspace._lengths,
-                      workspace._choices, counters)
-        return SlotBatch(self._ends, steps, capacity, workspace, counters)
+                      observations.observation_ends, workspace._rows, outputs._storage, outputs._lengths,
+                      outputs._choices, counters)
+        return SlotBatch(self._ends, steps, capacity, outputs, counters)
 
 
 class SlotBatch(Sequence[Result | None]):

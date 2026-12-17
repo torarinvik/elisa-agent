@@ -1399,7 +1399,12 @@ took 2.6 ms and 0.05–0.07% of the process CPU was outside Elisa;
 `grounding.scopes:installation` times the single-request planner.
 `ScopedRequests` packs requests once for batches planned again.
 `execution.slots:planned` plans 64 requests, compiles their plans and runs
-each program on 256 observations, every batch anew: three calls a batch.
+each program on 256 observations, every batch anew in three native calls.
+For repeated batches, `SlotPrograms.run_all` accepts a `SlotWorkspace` with
+the same request count, step count and output capacity. It reuses row
+boundaries, counters and output buffers across different plans. Read
+results before reusing the workspace. Each extracted `Result` owns its
+copy, and only the spans returned by `value` contain defined output.
 
 [Specialize::expand](src/nca/native/specialize.elisa.inc) takes prefix terms.
 A nonnegative token indexes a constructor and its arity. Negative tokens
