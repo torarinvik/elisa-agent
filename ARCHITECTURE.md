@@ -801,15 +801,20 @@ it (five samples of 256, 13 December 2026).
 sampled admission (§43.7) in Elisa (`sample`,
 `src/nca/native/retention/sampling.elisa.inc`). Each route's pool holds its
 cases in draw order, every added batch shuffled with the gate's seed.
-The host checks ownership and queues a retained index at most once per
-gate, including after a draw. Within an attested batch, names resolving
+`Native::admit_cases` validates every index against the retained owners
+before writing either buffer. It compacts fresh indices into the request
+prefix in first-seen order. The gate keeps one membership bit per retained
+case, including after a draw. The Python API copies the caller's request
+and shuffles only that fresh prefix with the existing seeded generator.
+Within an attested batch, names resolving
 to the same native route share one outcome per record. The sampled gate
 also checks earlier admissions and charges only new pairs against remaining
 replay capacity. Each incoming batch is itself bounded by the replay's
 case limit before resolving aliases. Record reads and conversions finish
-before any case is retained. These are host admission checks. Direct
-callers of the Elisa sampling kernel must supply unique, correctly owned
-case indices.
+before any case is retained. The host handles those attestation checks.
+Direct Elisa callers must keep a zero-initialized membership buffer per
+gate and replay, preserving existing bits as the replay grows. Supply
+only admitted indices to `sample`, which reads just the cases it draws.
 
 A decision computes its case count `m` as `SampledGate` does: the budget
 `δ/((k+1)(k+2))` of decision `k` and its share per changed route rounded

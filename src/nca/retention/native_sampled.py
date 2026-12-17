@@ -52,16 +52,18 @@ class NativeSampledGate:
         if not (0 < tolerance < 1 and 0 < confidence < 1):
             raise ValueError("tolerance and confidence must lie in (0, 1)")
         module = native.load("episodes")
-        if module is None or not hasattr(module, "sample"):
-            raise RuntimeError("native sampled admission requires a compiled episodes extension with sample")
+        if module is None or not hasattr(module, "sample") or not hasattr(module, "admit_cases"):
+            raise RuntimeError("native sampled admission requires a compiled episodes extension with sample and admit_cases")
         self._sample = module.sample
+        self._admit_cases = module.admit_cases
+        self._episode_error = module.EpisodeError
         self.replay, self.tolerance, self.confidence = replay, tolerance, confidence
         self._sampling = dict(capacity=replay.capacity, confidence=replay.confidence, tolerance=tolerance,
                               risk=confidence)
         self._random = random.Random(seed)
         self._pools: list[list[int]] = []
         self._known: set[int] = set()
-        self._pooled: set[int] = set()
+        self._membership = bytearray()
         self._attested: dict[tuple[int, Ref], str] = {}
         self._records: dict[int, Ref] = {}
         self._positions = array("q", [0])
@@ -77,18 +79,30 @@ class NativeSampledGate:
         """Shuffle retained cases of a route and place them behind its unused cases."""
         if type(route) is not int or not 0 <= route < len(self.replay):
             raise IndexError("no route has this index")
-        fresh = []
-        seen: set[int] = set()
-        for index in cases:
-            if type(index) is not int or not 0 <= index < self.replay.cases or self.replay.owner(index) != route:
+        # Copy caller indices before compacting. The native entry validates
+        # the entire batch before marking any of the gate's membership bits.
+        if type(cases) is array and cases.typecode == "q":
+            batch = cases[:]
+        else:
+            indices = tuple(cases)
+            if not all(type(index) is int for index in indices):
                 raise ValueError("a pooled case is a retained case of its route")
-            if index not in self._pooled and index not in seen:
-                seen.add(index)
-                fresh.append(index)
+            try:
+                batch = array("q", indices)
+            except OverflowError as error:
+                raise ValueError("a pooled case is a retained case of its route") from error
         self._grow()
+        missing = (self.replay.cases + 7) // 8 - len(self._membership)
+        if missing > 0:
+            self._membership.extend(bytes(missing))
+        try:
+            count = self._admit_cases(route, self.replay._owners, self._membership, batch)
+        except self._episode_error as error:
+            raise ValueError("a pooled case is a retained case of its route") from error
+        del batch[count:]
+        fresh = batch.tolist()
         self._random.shuffle(fresh)
         self._pools[route].extend(fresh)
-        self._pooled.update(fresh)
         self._known.add(route)
         self._stale |= bool(fresh)
 

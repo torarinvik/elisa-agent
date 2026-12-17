@@ -61,5 +61,37 @@ def sampled_decisions() -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerC
     else:
         0 if outcomes[4] == 1 and outcomes[5] == 0 and outcomes[6] == 0 and outcomes[7] == 0 else 5
 
+def checked_admission() -> i32 can[Abort.Panic]:
+    owners: i64[10] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 1]
+    membership: mutable u8[2] = []
+    cases: mutable i64[5] = [8, 7, 8, 0, 9]
+    _ = |membership, cases|
+        rejected: bool =
+            catch Native::admit_cases(0, owners[:], membership[:], cases[:]):
+                count:
+                    false
+                error failure:
+                    failure == EpisodeError.InvalidObservation
+        return 6 if not rejected or membership[0] != 0 or membership[1] != 0
+    _ = |membership, cases|
+        added: usize =
+            catch Native::admit_cases(0, owners[:], membership[:], cases[0:4]):
+                count:
+                    count
+                error failure:
+                    return 7
+        return 8 if added != 3 or cases[0] != 8 or cases[1] != 7 or cases[2] != 0
+    catch Native::admit_cases(0, owners[:], membership[:], cases[0:3]):
+        count:
+            0 if count == 0 else 9
+        error failure:
+            10
+
+
+def and_then(status: i32, check: fn() -> i32 can[Abort.Panic]) -> i32 can[Abort.Panic]:
+    check() if status == 0 else status
+
+
 def main() -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-    sampled_decisions() can Global{Read,Write}
+    status: i32 = sampled_decisions() can Global{Read,Write}
+    status.and_then(checked_admission)

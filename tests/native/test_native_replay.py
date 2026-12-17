@@ -465,3 +465,42 @@ def test_pool_admission_checks_aliases_by_route(store: MemoryBackend, tmp_path: 
     with pytest.raises(ValueError, match="disagree"):
         gate.add_attested(store, [conflict], {"lab"}, routes, case_of)
     assert replay.cases == gate.remaining(route) == 1
+
+
+def test_native_pool_checks_all_owners_before_compacting() -> None:
+    episodes = native.load("episodes")
+    assert episodes is not None
+    owners = array("q", [0] * 17 + [1])
+    for invalid in (-1, 17, 18):
+        cases = array("q", [16, 0, 8, invalid])
+        membership = bytearray([0, 1, 0])
+        with pytest.raises(episodes.EpisodeError):
+            episodes.admit_cases(0, owners, membership, cases)
+        assert list(cases) == [16, 0, 8, invalid]
+        assert membership == bytes([0, 1, 0])
+    cases = array("q", [16, 0, 16, 8, 7, 15, 7])
+    with pytest.raises(episodes.EpisodeError):
+        episodes.admit_cases(0, owners, bytearray(2), cases)
+    assert episodes.admit_cases(0, owners, membership, cases) == 4
+    assert list(cases[:4]) == [16, 0, 7, 15]
+    assert membership == bytes([129, 129, 1])
+    assert episodes.admit_cases(0, owners, membership, cases) == 0
+
+
+def test_pool_growth_preserves_membership_and_input(tmp_path: Path) -> None:
+    replay = NativeReplay(capacity=3, max_cases=40)
+    route = replay.route(replay.library(tmp_path / "unused.so"))
+    gate = NativeSampledGate(replay, tolerance=0.5, confidence=0.5, seed=3)
+    for size in (1, 8, 9, 17, 40):
+        while replay.cases < size:
+            replay.retain(route, b"x", b"y", passed=True)
+        candidates = list(range(size)) * 2
+        packed = array("q", candidates)
+        gate.add(route, packed)
+        gate.add(route, candidates)
+        assert list(packed) == candidates == list(range(size)) * 2
+        assert gate.remaining(route) == size
+    for invalid in (True, -1, 1 << 80, 40):
+        with pytest.raises(ValueError, match="pooled case"):
+            gate.add(route, [invalid])
+    assert gate.remaining(route) == 40

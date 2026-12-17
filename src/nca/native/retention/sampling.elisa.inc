@@ -211,6 +211,24 @@ extend Native:
                 verdicts[VerdictColumns * decision + column] <- row[column]
 
     public:
+        # One bit per retained case, kept after drawing. Validate every owner
+        # before changing either buffer. Compact unseen cases in input order.
+        def admit_cases(route: i64, owners: view[i64], membership: mutable view[u8], cases: mutable view[i64]) -> usize error[EpisodeError] can[Abort.Panic]:
+            raise EpisodeError.InvalidObservation if route < 0 or membership.len < (owners.len + 7) / 8
+            for case in cases:
+                raise EpisodeError.InvalidObservation if case < 0 or case.usize() >= owners.len or owners[case.usize()] != route
+            for index in 0..<cases.len |membership, cases, admitted: mutable usize = 0| -> admitted:
+                admitted <- |membership, cases|
+                    case: i64 = cases[index]
+                    slot: usize = case.usize() / 8
+                    bit: u8 = 1.u8() << (case.usize() % 8).u8()
+                    if (membership[slot] & bit) == 0:
+                        membership[slot] <- membership[slot] | bit
+                        cases[admitted] <- case
+                        admitted + 1
+                    else:
+                        admitted
+
         # Decide proposals in order by sampled admission, the libraries opened once for all of them.
         # `candidates` holds a row for each decision, each route's candidate library or -1; `positions`
         # each route's next unused place in its pool, then the decisions made. Each decision writes a
