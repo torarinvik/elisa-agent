@@ -77,6 +77,9 @@ def branch_value[Owner](tree: PageTree[Owner]&, tip: PageTip[Owner], point: Page
     return -1 if not result.present
     result.bytes[0].i32() if result.bytes.count == 1 else -2
 
+struct RetainedOwner:
+    identity: u64
+
 struct BranchOwner:
     identity: u64
 
@@ -125,23 +128,23 @@ def branches(path: cstr) -> i32 error[RootError] can[Blocking.IO, Memory.Allocat
                 _: false
                 error failure: failure == RootError.Conflict
         roots: PageTip[BranchOwner][3] = [right, original, right]
-        kept: RetainedBranches[BranchOwner] = try PageBranches::retain(tree, roots[0:3], 10)
+        kept: RetainedBranches[RetainedOwner] = try PageBranches::retain_as[BranchOwner, RetainedOwner](tree, roots[0:3], 10)
         return 15 if kept.tree.payload.count != 2 or kept.tree.revisions.count != 2
         return 16 if kept.tips.count != 3 or kept.tips[0].node != 2 or kept.tips[1].node != 0 or kept.tips[2].node != 2
         return 17 if (try branch_value(&kept.tree, kept.tips[0], points[1])) != 30
         return 18 if (try branch_value(&kept.tree, kept.tips[2], points[0])) != 10
         return 19 if (try branch_value(&kept.tree, kept.tips[1], points[0])) != 42
-        stale: bool =
-            catch branch_value(&kept.tree, left, points[1]):
-                _: false
-                error failure: failure == RootError.Conflict
-        cleared: RetainedBranches[BranchOwner] =
-            updated: mutable PageTree[BranchOwner] = kept.tree
+        cleared: RetainedBranches[RetainedOwner] =
+            updated: mutable PageTree[RetainedOwner] = kept.tree
             _ = |updated|
                 value: u8[1] = [31]
                 try PageBranches::write(&updated, kept.tips[0], points[1], value[0:1])
             return 22 if (try branch_value(&updated, PageBranches::tip(&updated), points[1])) != 31
-            try PageBranches::retain(updated, roots[0:0], 11)
+            try PageBranches::retain(updated, kept.tips[0:0], 11)
+        stale: bool =
+            catch branch_value(&cleared.tree, kept.tips[1], points[1]):
+                _: false
+                error failure: failure == RootError.Conflict
         if not conflict or not stale:
             20
         elif cleared.tips.count != 0 or cleared.tree.revisions.count != 0 or cleared.tree.payload.count != 0:

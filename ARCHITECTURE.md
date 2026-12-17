@@ -3895,9 +3895,12 @@ A copied tip shares its ancestry. Writes append a revision and its bytes
 without I/O. Reads walk ancestors newest first,
 then consult the base. Dropping a tip leaves its revisions charged until
 compaction or tree release. At a quiescent boundary the host passes
-`retain` every live tip, including pins, pending transactions and
-continuations, with a fresh, increasing scope. It marks parent chains
-and copies each reachable revision once in insertion order, preserving
+every live tip, including pins, pending transactions and continuations,
+with a fresh, increasing scope. Use `retain_as[Previous, Current]` with
+distinct owner types to prevent old tips from being used on the compacted
+tree. For repeated compaction in a loop, `retain` keeps the owner type
+and checks the runtime scope. Both forms mark parent chains
+and copy each reachable revision once in insertion order, preserving
 the original snapshot. The returned tips replace the inputs in order.
 Omitted tips cannot be recovered. The host is responsible for complete
 root enumeration. Byte and revision limits bound logical edits. Peak

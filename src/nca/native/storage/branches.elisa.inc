@@ -14,7 +14,7 @@ struct PageRevision[Owner]:
     end: usize
 
 struct PageTree[Owner]:
-    scope: mutable u64
+    scope: u64
     path: cstr
     base: PageSnapshot
     revisions: mutable darray[PageRevision[Owner]]
@@ -55,7 +55,12 @@ module PageBranches:
         # At a quiescent boundary supply every live tip, including pins and
         # continuations. Return replacement tips in caller order. The new
         # scope prevents an old node number from aliasing a retained edit.
-        def retain[Owner](tree: mutable PageTree[Owner], roots: view[PageTip[Owner]], scope: u64) -> RetainedBranches[Owner] error[RootError] can[Abort.Panic, Memory.Allocate, Memory.Release]:
+        def retain[Owner](tree: PageTree[Owner], roots: view[PageTip[Owner]], scope: u64) -> RetainedBranches[Owner] error[RootError] can[Abort.Panic, Memory.Allocate, Memory.Release]:
+            try retain_as[Owner, Owner](tree, roots, scope)
+
+        # Distinct generations prevent pre-compaction tips from naming
+        # renumbered nodes. Repeated sites still need the scope check.
+        def retain_as[Owner, Next](tree: PageTree[Owner], roots: view[PageTip[Owner]], scope: u64) -> RetainedBranches[Next] error[RootError] can[Abort.Panic, Memory.Allocate, Memory.Release]:
             raise RootError.Conflict if scope <= tree.scope
             mapping: mutable darray[usize] =
                 for root in roots |marked: mutable darray[usize] = [0 for _ in 0..<(tree.revisions.count + 1)]| -> marked:
@@ -67,17 +72,18 @@ module PageBranches:
                             raise RootError.Corrupt if parent.scope != tree.scope or parent.node >= node
                             parent.node
             revisions, payload = |mapping|
-                for index, item in tree.revisions.enumerate() |revisions: mutable darray[PageRevision[Owner]] = [], payload: mutable darray[u8] = [], mapping| -> (revisions, payload):
+                for index, item in tree.revisions.enumerate() |revisions: mutable darray[PageRevision[Next]] = [], payload: mutable darray[u8] = [], mapping| -> (revisions, payload):
                     if mapping[index + 1] != 0:
                         revisions <-
-                            parent: PageTip[Owner] = PageTip[Owner]{scope: scope, node: mapping[item.parent.node]}
-                            revisions.push(PageRevision[Owner]{parent: parent, point: item.point, start: payload.count, end: payload.count + (item.end - item.start)})
+                            parent: PageTip[Next] = PageTip[Next]{scope: scope, node: mapping[item.parent.node]}
+                            revisions.push(PageRevision[Next]{parent: parent, point: item.point, start: payload.count, end: payload.count + (item.end - item.start)})
                         payload <- payload.extend(tree.payload[item.start:item.end])
                         mapping[index + 1] <- revisions.count
-            tree.revisions <- revisions
-            tree.payload <- payload
-            tree.scope <- scope
-            RetainedBranches[Owner]{tree: tree, tips: [PageTip[Owner]{scope: scope, node: mapping[root.node]} for root in roots]}
+            compacted: PageTree[Next] = PageTree[Next]{
+                scope: scope, path: tree.path, base: tree.base, revisions: revisions, payload: payload,
+                directory_bytes: tree.directory_bytes, private_bytes: tree.private_bytes, revision_limit: tree.revision_limit
+            }
+            RetainedBranches[Next]{tree: compacted, tips: [PageTip[Next]{scope: scope, node: mapping[root.node]} for root in roots]}
 
         def read[Owner](tree: PageTree[Owner]&, branch: PageTip[Owner], point: PageLookup, budget: usize) -> BranchRead error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             if (try revision(tree, branch, point)) is item:

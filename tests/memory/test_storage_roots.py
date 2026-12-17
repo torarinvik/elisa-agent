@@ -248,14 +248,14 @@ def test_short_interior_directory_run(tmp_path: Path, program: Path) -> None:
 
 
 @pytest.mark.parametrize("variable", ["ELISACORE_BIN", "ELISA_STAGE1"])
-@pytest.mark.parametrize("fresh", [False, True], ids=["named", "fresh"])
-def test_rejects_foreign_branch_tip(tmp_path: Path, variable: str, fresh: bool) -> None:
+@pytest.mark.parametrize("owner", ["named", "fresh", "compacted"])
+def test_rejects_foreign_branch_tip(tmp_path: Path, variable: str, owner: str) -> None:
     compiler = os.getenv(variable)
     if not compiler:
         pytest.skip(f"set {variable} for branch ownership checks")
     branches = Path(__file__).parents[2] / "src/nca/native/storage/branches.elisa.inc"
     source = tmp_path / "crossed.elisa"
-    if fresh:
+    if owner == "fresh":
         body = """
 def crossed(path: cstr, point: PageLookup) -> BranchRead error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
     left = try PageBranches::open_tree[fresh](path, 9, 8192, 3, 4)
@@ -271,6 +271,16 @@ struct LeftOwner:
 struct RightOwner:
     identity: u64
 
+"""
+        if owner == "compacted":
+            body += """
+def crossed(tree: PageTree[LeftOwner], tip: PageTip[LeftOwner], point: PageLookup) -> BranchRead error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+    roots: PageTip[LeftOwner][1] = [tip]
+    kept: RetainedBranches[RightOwner] = try PageBranches::retain_as[LeftOwner, RightOwner](tree, roots[:], 2)
+    try PageBranches::read(&kept.tree, tip, point, 1)
+"""
+        else:
+            body += """
 def crossed(tip: PageTip[LeftOwner], tree: PageTree[RightOwner]&, point: PageLookup) -> BranchRead error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
     try PageBranches::read(tree, tip, point, 1)
 """
@@ -279,7 +289,7 @@ def crossed(tip: PageTip[LeftOwner], tree: PageTree[RightOwner]&, point: PageLoo
     result = subprocess.run([compiler, "-emit", "obj", "-o", obj, source], capture_output=True,
                             text=True, timeout=25)
     assert result.returncode != 0 and not obj.exists()
-    if fresh:
+    if owner == "fresh":
         mismatch = "expects PageTip[$fresh@" if variable == "ELISACORE_BIN" else "expects $fresh@"
         assert "got PageTip[$fresh@" in result.stderr or "got $fresh@" in result.stderr
     else:
@@ -287,7 +297,7 @@ def crossed(tip: PageTip[LeftOwner], tree: PageTree[RightOwner]&, point: PageLoo
                     else "expects RightOwner, got LeftOwner")
     assert f'argument 2 to "PageBranches.read" {mismatch}' in result.stderr
     assert "LLVM" not in result.stderr
-    if fresh:
+    if owner == "fresh":
         source.write_text(source.read_text().replace("tip(&left)", "tip(&right)"))
         subprocess.run([compiler, "-emit", "obj", "-o", obj, source], check=True, timeout=25)
         assert obj.stat().st_size > 0
