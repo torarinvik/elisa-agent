@@ -10,7 +10,7 @@ import pytest
 
 from nca import native
 from nca.effects import effect_scope, expert_scope
-from nca.memory import Codec, IndexedStore, MemoryFull, MemoryRecord, Store, StoreConflict, WorkingMemory
+from nca.memory import Codec, Guarded, IndexedStore, MemoryFull, MemoryRecord, Recent, Store, StoreConflict, WorkingMemory
 
 JSON = Codec(lambda item: json.dumps(item).encode(), json.loads)
 BOTH = frozenset({"read", "write"})
@@ -388,6 +388,26 @@ def test_native_working_memory_reopens_without_sqlite(tmp_path: Path, monkeypatc
     assert reopened.newest("seen", b"") is None
     with pytest.raises(KeyError):
         reopened.at("seen", 0)
+
+
+def test_empty_host_cache_preserves_scratch_and_policy_clocks(tmp_path: Path) -> None:
+    store = indexed_store(tmp_path)
+    memory = WorkingMemory({"seen": 3}, store=store, codecs={"seen": JSON}, resident_bytes=0)
+    memory.scratch.note("short", 1, life=2)
+    memory.scratch.note("long", 2, life=3)
+    assert memory.advance_encoded(array("q", [1, -1] * 2), b"12") == 2
+    assert "short" not in memory.scratch and memory.scratch.read("long") == 2
+
+    guard = Guarded(Recent(), window=2)
+    memory.keeping = guard
+    assert memory.at("seen", 1) == 2
+    assert memory.paging.resident_entries == 0
+    assert memory.advance_encoded(array("q", [-1, -1]), b"") == 3
+    assert "long" not in memory.scratch and guard.misses == [1.0, 1.0]
+    assert memory.advance_encoded(array("q", [-1, -1] * 2), b"") == 5
+    assert guard.misses == [0.25, 0.25]
+    with pytest.raises(KeyError):
+        memory.at("seen", 1)
 
 
 def test_shared_native_store_tracks_record_changes_and_rejects_clock_drift(tmp_path: Path) -> None:

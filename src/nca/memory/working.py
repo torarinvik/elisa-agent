@@ -268,6 +268,11 @@ class WorkingMemory:
     def _finish_advance(self, following: int) -> int:
         previous, self.step = self.step, following
         self.scratch.advance(following)
+        # The store already expired paged history. A guard still has its
+        # own shadow pages and clock, even when the live cache is empty.
+        if (len(self._codecs) == len(self._held) and not self._resident and not self._read
+                and not isinstance(self.keeping, Guarded)):
+            return following
         if following > previous + 1:
             keys = list(self._resident)
             if isinstance(self.keeping, Guarded):

@@ -208,7 +208,7 @@ def indexed_working_points() -> Callable[[], int]:
     return point_reads(16_384, 768, 2_837, indexed=True, working=True)
 
 
-def indexed_working_steps() -> Callable[[], int]:
+def indexed_working_steps() -> tuple[Callable[[], int], Callable[[], None]]:
     return working_steps(indexed=True)
 
 
@@ -216,11 +216,11 @@ def shared_working_points() -> Callable[[], int]:
     return point_reads(16_384, 768, 2_837, indexed=True, working=True, shared=True)
 
 
-def shared_working_steps() -> Callable[[], int]:
+def shared_working_steps() -> tuple[Callable[[], int], Callable[[], None]]:
     return working_steps(shared=True)
 
 
-def working_steps(*, indexed: bool = False, shared: bool = False) -> Callable[[], int]:
+def working_steps(*, indexed: bool = False, shared: bool = False) -> tuple[Callable[[], int], Callable[[], None]]:
     """Advance live working memory with three encoded channels per step."""
     directory = TemporaryDirectory()
     from nca.memory import IndexedStore
@@ -244,16 +244,32 @@ def working_steps(*, indexed: bool = False, shared: bool = False) -> Callable[[]
             raise RuntimeError(f"wrong working-memory clock in {directory.name}")
         return BATCH
 
+    def check() -> None:
+        # A full batch repeats the 256-value cycle. Check absolute
+        # addresses too, so a stale generation cannot match on bytes.
+        if isinstance(store, IndexedStore):
+            snapshot = store.read_channel(CHANNELS[0], payload=False)
+            usage = (snapshot["used"], snapshot["capacity"])
+        else:
+            usage = store.usage()
+        if usage != ((WINDOW - 1) * len(CHANNELS) * 130, CAPACITY):
+            raise RuntimeError("incorrect retained working-memory usage")
+        for index, name in enumerate(CHANNELS):
+            if isinstance(store, IndexedStore):
+                rows = [(row["address"], row["bytes"]) for row in store.read_channel(name)["rows"]]
+            else:
+                rows = store.read(name, 0, memory.step)
+            expected = [(step, bytes([(step + index) % 256]) * 128)
+                        for step in range(memory.step - WINDOW + 1, memory.step)]
+            if rows != expected:
+                raise RuntimeError(f"incorrect retained history for {name}")
+
     run()
-    if isinstance(store, IndexedStore):
-        snapshot = store.read_channel(CHANNELS[0], payload=False)
-        usage = (snapshot["used"], snapshot["capacity"])
-    else:
-        usage = store.usage()
-    assert usage == ((WINDOW - 1) * len(CHANNELS) * 130, CAPACITY)
+    check()
     for index, name in enumerate(CHANNELS):
-        assert memory.at(name, BATCH - 1) == bytes([(BATCH - 1 + index) % 256]) * 128
-    return run
+        if memory.at(name, BATCH - 1) != bytes([(BATCH - 1 + index) % 256]) * 128:
+            raise RuntimeError(f"working memory could not retrieve the latest page for {name}")
+    return run, check
 
 
 def long_history() -> Callable[[], int]:
