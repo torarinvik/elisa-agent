@@ -131,6 +131,10 @@ def append_records(path: cstr, name: view[u8], transaction: u64, values: darray[
     try IndexedPages::append_records(path, name, transaction, &values, budget, payload_bytes)
 
 @python_release_gil
+def evict_text_into(path: cstr, name: view[u8], transaction: u64, references: darray[sview], protection: view[u8], needed: u64, forced: bool, charges: mutable view[u64], budget: usize, payload_bytes: usize) -> usize error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+    try IndexedPages::evict_text_into(path, name, transaction, &references, protection, needed, forced, charges, budget, payload_bytes)
+
+@python_release_gil
 def evict_encoded_into(path: cstr, name: view[u8], transaction: u64, references: view[u8], protection: view[u8], needed: u64, forced: bool, charges: mutable view[u64], budget: usize, payload_bytes: usize) -> usize error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
     try IndexedPages::evict_encoded_into(path, name, transaction, references, protection, needed, forced, charges, budget, payload_bytes)
 
@@ -158,6 +162,7 @@ export pymodule indexed_pages:
     fn bind_records
     fn append_bound_records
     fn append_records
+    fn evict_text_into
     fn evict_encoded_into
     fn evict_records_into
     fn evict_records

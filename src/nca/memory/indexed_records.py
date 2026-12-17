@@ -320,21 +320,25 @@ class IndexedRecords:
             require_effect(self.write_effect)
             if self._closed:
                 raise RuntimeError("record channel is closed")
-            # Only pack fixed-width keys. Other inputs must still fail at
-            # their own position, after any preceding durable removals.
-            packed = all(len(ref) == 71 and ref.isascii() for ref in window)
+            # Borrow each UTF-8 key with its own length. Keep custom encoders
+            # on the structured path for nonstandard reference objects.
+            plain = all(type(ref) is str for ref in window)
             maximum = (1 << 64) - 1
             target = maximum if needed is None else min(needed - freed, maximum)
             charges = array("Q", [0]) * len(window)
             try:
-                if packed:
+                if plain:
                     flags = bytes(map(guard.__contains__, window)) if guard else bytes(len(window))
-                    processed = self.store._kernel.evict_encoded_into(
+                    processed = self.store._kernel.evict_text_into(
                         self.store._path, self.channel.encode(), randbits(63) or 1,
-                        "".join(window).encode("ascii"), flags, target, forced, charges,
+                        window, flags, target, forced, charges,
                         self.store._budget, self._budget)
                 else:
-                    requests = [{"reference": ref.encode(), "protected": ref in guard} for ref in window]
+                    # Fixed-width subclasses previously travelled through str.join,
+                    # which uses their underlying text even with an encode override.
+                    fixed = all(len(ref) == 71 and ref.isascii() for ref in window)
+                    requests = [{"reference": str.encode(ref) if fixed else ref.encode(),
+                                 "protected": ref in guard} for ref in window]
                     processed = self.store._kernel.evict_records_into(
                         self.store._path, self.channel.encode(), randbits(63) or 1, requests,
                         target, forced, charges, self.store._budget, self._budget)

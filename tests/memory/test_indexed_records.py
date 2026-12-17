@@ -211,10 +211,10 @@ def test_eviction_output_is_bounded_and_matches_owned_result(store: IndexedStore
     assert list(owned) == [len(second.encode()) + 71]
 
 
-@pytest.mark.parametrize("packed", [False, True])
+@pytest.mark.parametrize("source", ["packed", "structured", "text"])
 @pytest.mark.parametrize("forced", [False, True])
 def test_eviction_sources_stop_before_missing_and_preserve_output_tail(
-        store: IndexedStore, packed: bool, forced: bool) -> None:
+        store: IndexedStore, source: str, forced: bool) -> None:
     from array import array
 
     store.create_channels(1, 1, capacity_bytes=5000)
@@ -227,7 +227,11 @@ def test_eviction_sources_stop_before_missing_and_preserve_output_tail(
     charges = array("Q", [99]) * 5
     kernel = store._kernel
     transaction = 13 if store.inspect()["transaction"] != 13 else 14
-    if packed:
+    if source == "text":
+        references = [item.ref for item in items]
+        count = kernel.evict_text_into(store._path, b"records", transaction, references,
+                                       flags, 5000, forced, charges, store._budget, 4096)
+    elif source == "packed":
         count = kernel.evict_encoded_into(store._path, b"records", transaction, b"".join(keys),
                                           flags, 5000, forced, charges, store._budget, 4096)
     else:
@@ -252,11 +256,49 @@ def test_encoded_eviction_validates_page_before_removal(store: IndexedStore) -> 
         channel.append_many(items)
     keys = b"".join(item.ref.encode() for item in items)
     before = store.inspect()
+    for invalid in (bytes(1), bytes([0, 2])):
+        with pytest.raises(store._kernel.RootError) as failure:
+            store._kernel.evict_text_into(store._path, b"records", 13, [item.ref for item in items],
+                                          invalid, 1, False, array("Q", [0, 0]), store._budget, 4096)
+        assert failure.value.code == 1 and store.inspect() == before
     for references, flags in ((keys[:-1], bytes(2)), (keys, bytes(1)), (keys, bytes([0, 2]))):
         with pytest.raises(store._kernel.RootError) as failure:
             store._kernel.evict_encoded_into(store._path, b"records", 13, references, flags,
                                               1, False, array("Q", [0, 0]), store._budget, 4096)
         assert failure.value.code == 1 and store.inspect() == before
+
+
+@pytest.mark.parametrize("missing", ["", "é" * 35, "x\x00y", "🧩" * 18])
+def test_borrowed_eviction_stops_at_missing_text_after_published_prefix(
+        store: IndexedStore, missing: str) -> None:
+    store.create_channels(1, 1, capacity_bytes=5000)
+    channel = store.records(read_effect="read", write_effect="write")
+    first, second = (MemoryRecord("item", bytes([i]), "source", i) for i in range(2))
+    with expert_scope(BOTH):
+        channel.append_many([first, second])
+        removed: list[str] = []
+        with pytest.raises(KeyError) as failure:
+            channel.evict_ordered_into([first.ref, missing, second.ref], frozenset(), removed,
+                                       forced=True, needed=None)
+        assert failure.value.args == (missing,)
+        assert removed == [first.ref]
+        assert [ref for _, ref, _ in channel.replay(limit=3)] == [second.ref]
+
+
+def test_fixed_eviction_does_not_redirect_a_string_subclass(store: IndexedStore) -> None:
+    store.create_channels(1, 1, capacity_bytes=5000)
+    channel = store.records(read_effect="read", write_effect="write")
+    first, second = (MemoryRecord("item", bytes([i]), "source", i) for i in range(2))
+
+    class Reference(str):
+        def encode(self, encoding: str = "utf-8", errors: str = "strict") -> bytes:
+            return second.ref.encode(encoding, errors)
+
+    with expert_scope(BOTH):
+        channel.append_many([first, second])
+        removed, _, _ = channel.evict_ordered([Reference(first.ref)], frozenset(), forced=True, needed=1)
+        assert removed == (first.ref,)
+        assert [ref for _, ref, _ in channel.replay(limit=3)] == [second.ref]
 
 
 def test_repeated_eviction_rechecks_protection_order_and_authority(store: IndexedStore) -> None:

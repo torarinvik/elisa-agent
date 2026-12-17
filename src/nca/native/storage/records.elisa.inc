@@ -450,6 +450,10 @@ extend IndexedPages:
             def candidate(index: usize) -> EvictionCandidate:
                 EvictionCandidate{reference: requests[index].reference[:], protected: requests[index].protected}
 
+        handler static TextCandidates(references: darray[sview]&, protection: view[u8]) for EvictionSource:
+            def candidate(index: usize) -> EvictionCandidate:
+                EvictionCandidate{reference: references[index], protected: protection[index] != 0}
+
         handler static PackedCandidates(references: view[u8], protection: view[u8]) for EvictionSource:
             def candidate(index: usize) -> EvictionCandidate:
                 EvictionCandidate{reference: references[71 * index:71 * index + 71], protected: protection[index] != 0}
@@ -501,15 +505,24 @@ extend IndexedPages:
             can RecordProtection with PreserveEvidence():
                 return try evict_prefix(path, name, transaction, count, needed, charges, budget, payload_bytes)
 
+        def validate_protection(protection: view[u8]) -> void error[RootError] can[Abort.Panic]:
+            for flag in protection:
+                raise RootError.Corrupt if flag > 1
+
     public:
         def evict_records_into(path: cstr, name: view[u8], transaction: u64, requests: darray[EvictionRequest]&, needed: u64, forced: bool, charges: mutable view[u64], budget: usize, payload_bytes: usize) -> usize error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             can EvictionSource with StructuredCandidates(requests):
                 return try evict_candidates(path, name, transaction, requests.count, needed, forced, charges, budget, payload_bytes)
 
+        def evict_text_into(path: cstr, name: view[u8], transaction: u64, references: darray[sview]&, protection: view[u8], needed: u64, forced: bool, charges: mutable view[u64], budget: usize, payload_bytes: usize) -> usize error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+            raise RootError.Corrupt if references.count != protection.len
+            try validate_protection(protection)
+            can EvictionSource with TextCandidates(references, protection):
+                return try evict_candidates(path, name, transaction, protection.len, needed, forced, charges, budget, payload_bytes)
+
         def evict_encoded_into(path: cstr, name: view[u8], transaction: u64, references: view[u8], protection: view[u8], needed: u64, forced: bool, charges: mutable view[u64], budget: usize, payload_bytes: usize) -> usize error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             raise RootError.Corrupt if references.len % 71 != 0 or references.len / 71 != protection.len
-            for flag in protection:
-                raise RootError.Corrupt if flag > 1
+            try validate_protection(protection)
             can EvictionSource with PackedCandidates(references, protection):
                 return try evict_candidates(path, name, transaction, protection.len, needed, forced, charges, budget, payload_bytes)
 
