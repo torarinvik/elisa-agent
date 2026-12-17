@@ -3685,6 +3685,15 @@ canonical decoding as `get_many`. Elisa checks supersession membership
 and returns only the payloads. Other backends pass each record's payload
 to the same converter. Callers needing any metadata pass a record
 converter as usual.
+
+For both converters, the host completes the callbacks before admitting
+cases. For each nonempty route, Elisa packs the input and label columns
+with two calls to `Native::pack_retained`. Each call validates the column
+length, nonempty rows and signed 64-bit cumulative offsets before writing
+any offsets. The host appends both packed results and preserves the
+record-to-case mapping. The CPU controls count both calls and charge
+argument conversion, result copying and callbacks to the host.
+
 Issuing and replaying a record-backed evaluation share one validator.
 The host snapshots the key sequence and checks issuer trust, route
 identity, duplicate keys, conflicts and case limits. It passes plain

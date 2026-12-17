@@ -266,6 +266,18 @@ extend Native:
                 verdicts[ReplayVerdictColumns * proposal + column] <- row[column]
 
     public:
+        # Preflight the whole column before publishing any cumulative offsets.
+        def pack_retained(rows: darray[view[u8]]&, start: i64, ends: mutable view[i64]) -> darray[u8] error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
+            raise EpisodeError.InvalidContract if start < 0 or rows.count != ends.len
+            size: usize =
+                for row in rows |total: usize = 0| -> total:
+                    raise EpisodeError.InvalidContract if row.len == 0 or row.len > (9223372036854775807 - start).usize() - total
+                    total += row.len
+            empty: darray[u8] = []
+            for index, row in rows.enumerate() |ends, data: mutable darray[u8] = empty.reserve(size)| -> data:
+                data <- data.extend(row)
+                ends[index] <- start + data.count.i64()
+
         # Replay proposals in order, the libraries opened once for all of them. `candidates` holds a
         # row for each proposal, each route's candidate library or -1. Each proposal writes a row of
         # `verdicts` (1 if accepted, its cases, its calls), a row of `tallies` (each route's losses and

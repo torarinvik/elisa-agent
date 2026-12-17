@@ -95,6 +95,13 @@ def attested_records(memory: MemoryBackend, baseline: Mapping[Ref, str]) -> Iter
             yield reference, bit, memory.get(reference)
 
 
+class _Prepared(NamedTuple):
+    references: tuple[Ref, ...]
+    inputs: list[bytes]
+    labels: list[bytes]
+    baseline: bytearray
+
+
 class NativeReplay:
     """Retained cases of native routes, replayed in Elisa for each proposal.
 
@@ -108,8 +115,9 @@ class NativeReplay:
         if not (math.isfinite(confidence) and 0.0 <= confidence <= 1.0):
             raise ValueError("the confidence asked for is a chance")
         module = native.load("episodes")
-        if module is None or not hasattr(module, "replay"):
-            raise RuntimeError("native replay requires a compiled episodes extension with replay")
+        if module is None or not hasattr(module, "replay") or not hasattr(module, "pack_retained"):
+            raise RuntimeError("native replay requires a compiled episodes extension with replay and pack_retained")
+        self._pack_retained = module.pack_retained
         self._replay, self._record = module.replay, getattr(module, "record_answers", None)
         self._select = getattr(module, "consolidate_selected", None)
         self._fit, self._compact = getattr(module, "consolidate_fitted", None), getattr(module, "compact_parameters", None)
@@ -203,27 +211,29 @@ class NativeReplay:
         for route, batch in self._prepare_attested(memory, retained, issuers, routes, case, {}).items():
             self._retain_prepared(route, batch)
 
-    def _retain_prepared(self, route: int, batch: Sequence[tuple[Ref, str, bytes, bytes]]) -> None:
-        """Append one validated route from _prepare_attested without rechecking each case."""
-        count = len(batch)
+    def _retain_prepared(self, route: int, batch: _Prepared) -> None:
+        """Pack both validated columns before publishing the new route indices."""
+        count = len(batch.references)
         if not count:
             return
+        input_ends = array("q", [0]) * count
+        label_ends = array("q", [0]) * count
+        inputs = self._pack_retained(batch.inputs, len(self._inputs), input_ends)
+        labels = self._pack_retained(batch.labels, len(self._labels), label_ends)
+        self._inputs += inputs
+        self._labels += labels
+        self._input_ends.extend(input_ends)
+        self._label_ends.extend(label_ends)
+        self._baseline.extend(batch.baseline)
         self._owners.extend(array("q", [route]) * count)
         self._known.extend(bytes([_UNKNOWN]) * count)
         self._outcomes.extend(bytes(count))
-        inputs, labels = self._inputs, self._labels
-        for _, bit, data, label in batch:
-            inputs += data
-            labels += label
-            self._input_ends.append(len(inputs))
-            self._label_ends.append(len(labels))
-            self._baseline.append(bit == "1")
 
     def _prepare_attested(
         self, memory: MemoryBackend, retained: Sequence[Attestation], issuers: Issuers,
         routes: Mapping[str, int], case: Callable[[MemoryRecord], tuple[bytes, bytes]],
         by_record: Mapping[Ref, Mapping[int, int]],
-    ) -> dict[int, list[tuple[Ref, str, bytes, bytes]]]:
+    ) -> dict[int, _Prepared]:
         """Resolve owners, conflicts, capacity and payloads before retaining any case."""
         start = self.cases
         pending: dict[int, dict[Ref, str]] = {}
@@ -253,18 +263,19 @@ class NativeReplay:
                     raise ValueError("trusted retained outcomes disagree")
 
         # Finish all user conversions before publishing any replay index.
-        prepared: dict[int, list[tuple[Ref, str, bytes, bytes]]] = {}
+        prepared: dict[int, _Prepared] = {}
         for route, unseen in pending.items():
-            batch = prepared[route] = []
+            batch = prepared[route] = _Prepared(tuple(unseen), [], [], bytearray())
             if type(case) is PayloadCase and isinstance(memory, IndexedRecords):
-                converted: Iterator[tuple[bytes, bytes]] = map(case.convert, memory.get_payloads(tuple(unseen)))
+                converted: Iterator[tuple[bytes, bytes]] = map(case.convert, memory.get_payloads(batch.references))
             else:
                 converted = (case(record) for _, _, record in attested_records(memory, unseen))
-            for (reference, bit), (data, label) in zip(unseen.items(), converted, strict=True):
+            for bit, (data, label) in zip(unseen.values(), converted, strict=True):
                 if not data or not label:
                     raise ValueError("a retained case has an input and a label")
-                batch.append((reference, bit, data if type(data) is bytes else bytes(memoryview(data)),
-                              label if type(label) is bytes else bytes(memoryview(label))))
+                batch.inputs.append(data if type(data) is bytes else bytes(memoryview(data)))
+                batch.labels.append(label if type(label) is bytes else bytes(memoryview(label)))
+                batch.baseline.append(bit == "1")
         if self.cases != start:
             raise RuntimeError("replay changed during case conversion")
         return prepared

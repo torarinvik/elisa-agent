@@ -690,6 +690,20 @@ def test_attested_batch_matches_scalar_after_existing_case(store: MemoryBackend,
     assert batch._outcomes == scalar._outcomes
 
 
+def test_native_retained_column_checks_before_publishing_offsets() -> None:
+    episodes = native.load("episodes")
+    assert episodes is not None
+    ends = array("q", [-1, -1])
+    maximum = 2**63 - 1
+    for rows, start in (([b"a"], 0), ([b"a", b""], 0), ([b"a", b"b"], -1), ([b"a", b"b"], maximum - 1)):
+        with pytest.raises(episodes.EpisodeError):
+            episodes.pack_retained(rows, start, ends)
+        assert list(ends) == [-1, -1]
+    assert episodes.pack_retained([b"a", b"\x00b"], maximum - 3, ends) == b"a\x00b"
+    assert list(ends) == [maximum - 2, maximum]
+    assert episodes.pack_retained([], 0, array("q")) == b""
+
+
 def test_native_suffix_matches_explicit_admission_with_overlap() -> None:
     episodes = native.load("episodes")
     assert episodes is not None
