@@ -16,24 +16,57 @@ effect ScopeQuery:
     def check(row: usize) -> void error[PlanningError]
     def evaluate(row: usize, given: view[u8]) -> void error[PlanningError]
 
+effect ScopeEncoding:
+    def stride(columns: usize) -> usize
+    def unpack(masks: view[u8], first: usize, optional: view[i64], given: mutable view[u8]) -> void error[PlanningError]
+
 permission ScopeInput:
     includes ScopeQuery
+    includes ScopeEncoding
 
-def visit_scopes(base: view[u8], optional: view[i64], masks: view[u8], rows: usize) -> i64 error[PlanningError] can[ScopeQuery, Memory.Allocate, Abort.Panic]:
-    raise PlanningError.InvalidWorkspace if optional.len == 0 or masks.len % optional.len != 0 or masks.len / optional.len != rows
+handler static ByteMask() for ScopeEncoding:
+    def stride(columns: usize) -> usize:
+        columns
+
+    def unpack(masks: view[u8], first: usize, optional: view[i64], given: mutable view[u8]) -> void error[PlanningError]:
+        for column, vertex in optional.enumerate() |given|:
+            given[vertex] <-
+                value: u8 = masks[first + column.usize()]
+                raise PlanningError.InvalidGraph if value > 1
+                value
+
+# Rows begin at byte boundaries. Unused high bits must be zero.
+handler static PackedMask() for ScopeEncoding:
+    def stride(columns: usize) -> usize:
+        columns / 8 + (0 if columns % 8 == 0 else 1)
+
+    def unpack(masks: view[u8], first: usize, optional: view[i64], given: mutable view[u8]) -> void error[PlanningError]:
+        if optional.len % 8 != 0:
+            raise PlanningError.InvalidGraph if (masks[first + optional.len / 8] >> (optional.len % 8).u8()) != 0
+        for column, vertex in optional.enumerate() |given|:
+            given[vertex] <- (masks[first + column.usize() / 8] >> (column % 8).u8()) & 1
+
+def visit_encoded_scopes(base: view[u8], optional: view[i64], masks: view[u8], rows: usize) -> i64 error[PlanningError] can[ScopeQuery, ScopeEncoding, Memory.Allocate, Abort.Panic]:
+    stride: usize = ScopeEncoding.stride(optional.len)
+    raise PlanningError.InvalidWorkspace if optional.len == 0 or stride == 0 or masks.len % stride != 0 or masks.len / stride != rows
     given: mutable darray[u8] = [value for value in base]
     for vertex in optional |given|:
         raise PlanningError.InvalidGraph if vertex < 0 or vertex.usize() >= base.len or given[vertex] == 0
         given[vertex] <- 0
-    for row in 0..<rows |given|:
+    for row in 0..<rows |given| -> rows.i64():
         try ScopeQuery.check(row)
-        for column, vertex in optional.enumerate() |given|:
-            given[vertex] <-
-                value: u8 = masks[row * optional.len + column.usize()]
-                raise PlanningError.InvalidGraph if value > 1
-                value
+        try ScopeEncoding.unpack(masks, row * stride, optional, given[0:given.count])
         try ScopeQuery.evaluate(row, given[0:given.count])
-    rows.i64()
+
+@inline(always)
+def visit_scopes(base: view[u8], optional: view[i64], masks: view[u8], rows: usize, bit_packed: bool = false) -> i64 error[PlanningError] can[ScopeQuery, ScopeInput, Memory.Allocate, Abort.Panic]:
+    can ScopeEncoding as ScopeInput:
+        if bit_packed:
+            can ScopeEncoding with PackedMask():
+                return try visit_encoded_scopes(base, optional, masks, rows)
+        else:
+            can ScopeEncoding with ByteMask():
+                return try visit_encoded_scopes(base, optional, masks, rows)
 
 module Planning:
     public:
@@ -181,9 +214,10 @@ module Planning:
                 result[row] <- costs[target]
 
     public:
-        # One byte per optional input in each row. Constant givens in
+        # Each row uses bytes or packed bits per input. Fixed givens in
         # other scopes are preserved. A failed batch has no valid prices.
-        def scoped(base: view[u8], optional: view[i64], masks: view[u8], outputs: view[i64], splits: view[i64], ends: view[i64], inputs: view[i64], prices: view[f64], fixed: view[f64], rates: view[f64], lengths: view[i64], fuel: i64, compensated: bool, target: i64, result: mutable view[f64]) -> i64 error[PlanningError] can[Memory.Allocate, Abort.Panic]:
+        @inline(always)
+        def scoped(base: view[u8], optional: view[i64], masks: view[u8], outputs: view[i64], splits: view[i64], ends: view[i64], inputs: view[i64], prices: view[f64], fixed: view[f64], rates: view[f64], lengths: view[i64], fuel: i64, compensated: bool, target: i64, result: mutable view[f64], bit_packed: bool = false) -> i64 error[PlanningError] can[Memory.Allocate, Abort.Panic]:
             try validate(base.len, outputs, splits, ends, inputs, prices, fixed, rates)
             raise PlanningError.InvalidGraph if target < 0 or target.usize() >= base.len
             raise PlanningError.InvalidWorkspace if fuel < 0 or result.len != lengths.len or optional.len == 0
@@ -191,7 +225,7 @@ module Planning:
             scratch: mutable darray[f64] = [0.0 for _ in base]
             can ScopeQuery as ScopeInput:
                 can ScopeQuery with ScopePrices(outputs, splits, ends, inputs, prices, fixed, rates, lengths, fuel, compensated, target, costs[0:costs.count], scratch[0:scratch.count], result):
-                    return try visit_scopes(base, optional, masks, result.len)
+                    return try visit_scopes(base, optional, masks, result.len, bit_packed)
 
 include "./requirements.elisa.inc"
 include "./precedence.elisa.inc"

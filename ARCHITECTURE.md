@@ -2157,10 +2157,25 @@ preserves fixed givens and replaces every optional bit on each row. Static
 row length before reading its mask and uses `PricesOnly` for the inner search.
 Only the earliest-prefix search needs a second arrival buffer.
 
+`GroundPlanner.scoped_prices(..., packed=True)` accepts byte-aligned rows
+of bits in installation order. Input zero uses the low bit of the first
+byte, input eight the low bit of the second. Unused high bits must be zero.
+The default remains one byte per input. Static `ScopeEncoding` handlers
+write directly into the reusable givens array. Neither encoding needs a
+second matrix of expanded masks. A rejected batch has no valid results.
+
 Use `planning:changing_inputs` and `planning:all_subsets` with
 `--kernel planning --entry scoped` to measure pricing on prepared masks.
 These include result allocation and comparison. They exclude installation
 and mask creation and also currently exceed the allowance.
+
+For a sustained stream, compare `planning:independent_inputs --kernel planning
+--entry scoped` with `planning:packed_inputs --kernel planning --entry
+scoped_packed`. Both price every independent subset of 16 installed
+inputs in one call, including result allocation, serialization and a
+byte-for-byte comparison against the expected prices. Both start with
+prepared masks and lengths. The eight-row and paired-subset controls
+above measure the smaller batches separately.
 Use `planning:constrained` to require all three input positions and
 `planning:prices` for the same requests without decision storage.
 The depth-bounded solver selects a static `Decisions` handler per query.

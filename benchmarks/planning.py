@@ -204,6 +204,35 @@ def _masked(subsets: tuple[int, ...]) -> Callable[[], int]:
     return run
 
 
+def independent_inputs() -> Callable[[], int]:
+    """Price every independent subset of the sixteen inputs as byte masks."""
+    return _independent_inputs(False)
+
+
+def packed_inputs() -> Callable[[], int]:
+    """The same independent scopes with one bit per installed input."""
+    return _independent_inputs(True)
+
+
+def _independent_inputs(packed: bool) -> Callable[[], int]:
+    available = tuple(f"{name}[t{i}]" for name in ("x", "y") for i in range(8))
+    planner = GroundPlanner(_joins(), available, goals=("goal",), specialization_fuel=3)
+    rows = range(1 << len(available))
+    lengths = array("q", [1]) * len(rows)
+    masks = (b"".join(bits.to_bytes(2, "little") for bits in rows) if packed else
+             bytes((bits >> i) & 1 for bits in rows for i in range(len(available))))
+    # Exactly one join and one finish are necessary and sufficient for any matched pair.
+    expected = array("d", (2. if bits & (bits >> 8) else -1. for bits in rows)).tobytes()
+
+    def run() -> int:
+        prices = planner.scoped_prices(masks, lengths, "goal", fuel=3, packed=packed)
+        if prices.tobytes() != expected:
+            raise RuntimeError("incorrect prices for independent inputs")
+        return len(lengths)
+
+    return run
+
+
 def _competitors() -> list[Module]:
     rules: list[tuple[tuple[str, ...], str, float]] = [(("x[?a]",), "goal", 1.)]
     rules.extend((("source",), f"x[t{i}]", 0.) for i in range(32))

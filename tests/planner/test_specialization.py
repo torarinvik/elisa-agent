@@ -193,6 +193,7 @@ def test_changing_givens_price_all_subsets_without_stale_rules() -> None:
             answer = _reference_min(modules, scope, "goal", length, fuel)
             expected.append(-1. if answer is None else answer[1])
         assert planner.scoped_prices(b"".join(rows), lengths, "goal", fuel=fuel) == expected
+        assert planner.scoped_prices(bytes(range(64)), lengths, "goal", fuel=fuel, packed=True) == expected
     assert planner.solve([1], fuel=1).cost(0, "goal") == 0.
 
 
@@ -212,6 +213,28 @@ def test_scoped_prices_preserve_fixed_slot_inputs_and_validate_rows() -> None:
                   GroundPlanner([], ("seq[a]",)), GroundPlanner([], ("a",), required=frozenset({0}))):
         with pytest.raises(ValueError, match="independent"):
             other.scoped_prices(b"\1", [1], "a")
+
+
+@pytest.mark.parametrize("width", [1, 7, 8, 9, 16, 17, 65])
+def test_packed_scope_boundaries(width: int) -> None:
+    available = tuple(f"v{i}" for i in range(width))
+    goal = available[-1]
+    planner = GroundPlanner([], available, goals=(goal,))
+    stride = (width + 7) // 8
+    high = (1 << (width - 1)).to_bytes(stride, "little")
+    masks = bytes(stride) + high + bytes(stride)
+    assert planner.scoped_prices(memoryview(masks), [0, 1, 2], goal, packed=True) == array("d", [-1., 0., -1.])
+    assert planner.scoped_prices(b"", [], goal, packed=True) == array("d")
+    kernel = native.load("planning")
+    assert kernel is not None
+    for invalid in (masks[:-1], masks + b"\0"):
+        with pytest.raises(kernel.PlanningError) as failure:
+            planner.scoped_prices(invalid, [0, 1, 2], goal, packed=True)
+        assert failure.value.code == 2
+    if width % 8:
+        with pytest.raises(kernel.PlanningError) as failure:
+            planner.scoped_prices((1 << width).to_bytes(stride, "little"), [1], goal, packed=True)
+        assert failure.value.code == 1
 
 
 def test_joined_graph_decodes_only_inspected_bindings(monkeypatch: pytest.MonkeyPatch) -> None:

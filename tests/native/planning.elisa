@@ -59,6 +59,25 @@ def changing_inputs() -> i32 can[Memory.Allocate, Abort.Panic]:
         error failure:
             18
 
+# Input eight is in the low bit of the second byte. The first eight
+# inputs cannot supply this rule, even when all of them are present.
+def packed_scopes() -> i32 can[Memory.Allocate, Abort.Panic]:
+    base: u8[10] = [1, 1, 1, 1, 1, 1, 1, 1, 1, 0]
+    optional: i64[9] = [0, 1, 2, 3, 4, 5, 6, 7, 8]
+    masks: u8[6] = [255, 0, 0, 1, 0, 0]
+    outputs: i64[1] = [9]
+    inputs: i64[1] = [8]
+    splits: i64[1] = [0]
+    ends: i64[1] = [1]
+    prices: f64[1] = [2.0]
+    lengths: i64[3] = [0, 1, 2]
+    result: mutable f64[3] = []
+    catch Planning::scoped(base[0:10], optional[0:9], masks[0:6], outputs[0:1], splits[0:1], ends[0:1], inputs[0:1], prices[0:1], prices[0:1], prices[0:1], lengths[0:3], 2, true, 9, result[0:3], true):
+        count:
+            0 if count == 3 and result[0] == -1.0 and result[1] == 2.0 and result[2] == -1.0 else 184
+        error failure:
+            185
+
 # Two nested sequences require two independent element scopes.
 def nested_reach() -> i32 can[Memory.Allocate, Abort.Panic]:
     arities: i64[3] = [0, 0, 1]
@@ -744,6 +763,7 @@ def main() -> i32 can[Assignments::Destination, Planning::SearchOutput, ScopeInp
         .and_then(route_charges)
         .and_then(scoped_template)
         .and_then(changing_inputs)
+        .and_then(packed_scopes)
         .and_then(stochastic_fit)
         .and_then(rare_goal_evidence)
         .and_then(labeled_goal_evidence)

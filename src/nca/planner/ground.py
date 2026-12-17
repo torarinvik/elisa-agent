@@ -588,10 +588,12 @@ class GroundPlanner:
         return result
 
     def scoped_prices(self, masks: bytes | bytearray | memoryview, lengths: Sequence[int],
-                      goal: TypeId, *, fuel: int = 8) -> array[float]:
+                      goal: TypeId, *, fuel: int = 8, packed: bool = False) -> array[float]:
         """Price a stream of subsets of the installed inputs in a single native call.
 
-        Each row has one byte (0 or 1) per input in installation order.
+        By default each row has one byte (0 or 1) per installed input.
+        With packed=True, input i occupies bit i % 8 of byte i // 8.
+        Each row starts on a byte boundary with unused high bits zero.
         A missing plan costs -1. Requires distinct nonempty inputs, no maps
         or position requirements and no slot sharing the root scope.
         """
@@ -600,9 +602,10 @@ class GroundPlanner:
         if not self._optional:
             raise ValueError("expected independent, distinct optional inputs")
         result = array("d", [0.]) * len(lengths)
-        self._scoped(self._given, self._optional, masks, self._outputs, self._splits,
-                     self._ends, self._inputs, self._prices, self._fixed, self._rates,
-                     lengths, fuel, sys.version_info >= (3, 12), self._targets[goal], result)
+        price = self._kernel.scoped_packed if packed else self._scoped
+        price(self._given, self._optional, masks, self._outputs, self._splits,
+              self._ends, self._inputs, self._prices, self._fixed, self._rates,
+              lengths, fuel, sys.version_info >= (3, 12), self._targets[goal], result)
         return result
 
     @cached_property
