@@ -1841,7 +1841,10 @@ verification, not part of the workload, so the gate checks one batch before
 and one after each timed sample, outside the timed batches and before the
 native calls are counted, and reports the check's CPU. The gate expects one call to
 each selected entry per batch unless `--calls-per-batch` specifies another
-exact count per entry. Repeat `--entry` to time multiple operations.
+exact count per entry. For periodic entries such as
+`--with stats:decision_cutoffs:1/16`, use at least 16 batches so each
+sample observes the entry. A full 32 batches must include exactly two
+calls. A partial period can round the expected count up or down. Repeat `--entry` to time multiple operations.
 Planning builds use `llvm-nm` and `llvm-objcopy` on PATH or the paths in
 `ELISA_LLVM_NM` and `ELISA_LLVM_OBJCOPY` to match the extension linker.
 Keep recurring preparation inside the callable. Use separate providers for

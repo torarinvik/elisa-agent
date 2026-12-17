@@ -55,3 +55,36 @@ def test_failed_process_cannot_pass_with_compliant_samples(monkeypatch: pytest.M
     monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: failed)
     assert workloads(["planning:installed_inverse"]) == 1
     assert "cleanup failed" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(("batches", "calls", "valid"), [
+    (16, 0, False), (16, 1, True), (32, 1, False), (32, 2, True), (32, 3, False),
+    (17, 1, True), (17, 2, True), (17, 3, False), (15, 0, False),
+])
+def test_periodic_native_entry_counts(batches: int, calls: int, valid: bool) -> None:
+    from fractions import Fraction
+
+    script = Path(__file__).resolve().parents[2] / "benchmarks" / "episode_cpu.py"
+    measure = runpy.run_path(str(script))["measure"]
+
+    class Clock:
+        elapsed = 0
+
+        def episode_elapsed(self) -> int:
+            return self.elapsed
+
+        def episode_calls(self, index: int) -> int:
+            return (batches if index == 0 else calls) if self.elapsed > 1 else 0
+
+    clock = Clock()
+
+    def run() -> int:
+        clock.elapsed += 1
+        return 1
+
+    arguments = (run, None, clock, batches, ["loss_test", "decision_cutoffs"], [1, Fraction(1, 16)])
+    if valid:
+        assert measure(*arguments)["crossings"] == batches + calls
+    else:
+        with pytest.raises(RuntimeError, match="unexpected native call counts"):
+            measure(*arguments)

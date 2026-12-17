@@ -179,7 +179,7 @@ def checked(run: Callable[[], int], check: Callable[[], None] | None) -> int:
 
 
 def measure(run: Callable[[], int], check: Callable[[], None] | None, clock: Any, batches: int,
-            entries: list[str], calls_per_batch: list[float]) -> dict[str, int | float]:
+            entries: list[str], calls_per_batch: list[int | Fraction]) -> dict[str, int | float]:
     checking = checked(run, check)
     before = clock.episode_elapsed()
     calls = [clock.episode_calls(i) for i in range(len(entries))]
@@ -195,8 +195,9 @@ def measure(run: Callable[[], int], check: Callable[[], None] | None, clock: Any
     wall = time.perf_counter_ns() - start
     inside = clock.episode_elapsed() - before
     counts = {name: clock.episode_calls(i) - calls[i] for i, name in enumerate(entries)}
-    # An entry called once for several batches (a table filled ahead) may fall one call either side.
-    if any(count != batches * expected if expected == int(expected) else abs(count - batches * expected) > 1
+    # Periodic refills can round up or down only for a partial period.
+    # Every timed entry must actually run inside the measured interval.
+    if any(count < 1 or abs(count - batches * expected) >= 1
            for count, expected in zip(counts.values(), calls_per_batch, strict=True)):
         raise RuntimeError(f"unexpected native call counts {counts}")
     if not 0 < inside <= total:
@@ -392,14 +393,16 @@ def main() -> int:
     if len(calls) != len(entries) or min(calls) < 1:
         parser.error("expected a positive call count for each entry")
     others: dict[str, list[str]] = {}
-    other_calls: dict[str, list[float]] = {}
+    other_calls: dict[str, list[Fraction]] = {}
     for other in args.others:
         kernel, name, count = other.split(":")
         share = Fraction(count)
         if kernel == args.kernel or name in others.setdefault(kernel, []) or share <= 0:
             parser.error("name each other kernel's entry once, with a positive call count or share such as 1/16")
         others[kernel].append(name)
-        other_calls.setdefault(kernel, []).append(float(share))
+        if args.batches * share < 1:
+            parser.error(f"increase --batches to measure at least one call to {kernel}:{name}")
+        other_calls.setdefault(kernel, []).append(share)
     if args.batches < 2 or args.samples < 2:
         parser.error("use at least two batches and samples")
     if os.getenv("NCA_NATIVE") == "0":
@@ -430,7 +433,7 @@ def main() -> int:
         rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
         compliant = all(sample["outside_percent"] <= 1.0 for sample in samples)
         print(json.dumps(dict(provider=args.provider, kernel=args.kernel, entry=entries[0] if len(entries) == 1 else entries,
-                              calls_per_batch=dict(zip(entries, calls, strict=True)),
+                              calls_per_batch=dict(zip(entries, map(float, calls), strict=True)),
                               samples=samples, python_peak_bytes=peak,
                               process_peak_bytes=rss * unit,
                               first_batch_peak_increase_bytes=(first_peak - prepared) * unit,
