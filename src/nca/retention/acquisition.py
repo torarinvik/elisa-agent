@@ -78,12 +78,6 @@ def _equal(output: Any, label: Any) -> bool:
     return bool(output == label)
 
 
-def _builders(fitted: Module | Ranked | None) -> tuple[Callable[[], Module | None], ...]:
-    if isinstance(fitted, Ranked):
-        return fitted.builders
-    return () if fitted is None else (lambda: fitted,)
-
-
 def _invoke(module: Module, contract: Contract, key: Any) -> Any:
     return invoke_scoped(module, key) if len(contract.inputs) == 1 else invoke_scoped(module, *key)
 
@@ -190,26 +184,28 @@ class CertifiedAcquirer:
                     self.history.remember(key, ticket, self.screen.last)
                 return None
         for stage, size in enumerate(self.stages):
-            remaining = max(0, size - len(training))
-            if remaining:
+            remaining = size - len(training)
+            if remaining > 0:
                 drawn = self.sample(contract, remaining)
                 if drawn is not None:
                     self.labels += len(drawn)
                     training.extend(drawn)
                 if drawn is None or len(drawn) != remaining:
                     return None
-            examples = training[:size]
+            examples = training if len(training) == size else training[:size]
             fitted = self.fit(contract, [k for k, _ in examples], [v for _, v in examples])
-            builders = _builders(fitted)
-            if not builders:
+            if fitted is None:
                 continue
-            share = level if len(builders) == 1 else family_audit_alpha(level, len(builders))
+            count = len(fitted.builders) if isinstance(fitted, Ranked) else 1
+            if not count:
+                continue
+            share = level if count == 1 else family_audit_alpha(level, count)
             cases, allowance = whole if share == level else validation_plan(
                 self.tolerance, share, self.validation_cases)
             if allowance < 0:
                 return None
-            for build in builders:
-                module = build()
+            for rank in range(count):
+                module = fitted.builders[rank]() if isinstance(fitted, Ranked) else fitted
                 if module is None:
                     continue
                 if module.manifest.contract != contract:
@@ -225,7 +221,7 @@ class CertifiedAcquirer:
         return None
 
     def _test(self, module: Module, contract: Contract, cases: int, allowance: int,
-              retain: int) -> tuple[bool | None, list[tuple[Any, Any]]]:
+              retain: int) -> tuple[bool | None, Sequence[tuple[Any, Any]]]:
         """Freeze this candidate for one fresh test. Retain bounded drawn
         examples for fitting a later candidate only after this test returns."""
         if self.native is not None:
@@ -234,7 +230,9 @@ class CertifiedAcquirer:
                 start = stream.position
                 tested = examiner.draw(stream, cases=cases, max_errors=allowance, batch_limit=self.batch_limit)
                 self.labels += tested.drawn
-                return tested.passed, stream.pairs(start, start + min(retain, tested.whole))
+                if tested.passed is not False or not retain:
+                    return tested.passed, ()
+                return False, stream.pairs(start, start + min(retain, tested.whole))
 
         def draw(count: int) -> Sequence[tuple[Any, Any]] | None:
             held = self.sample(contract, count)
@@ -246,7 +244,7 @@ class CertifiedAcquirer:
             _invoke(module, contract, case[0]), case[1]),
             cases=cases, max_errors=allowance, retain=retain,
             batch_limit=self.batch_limit)
-        return result.passed, list(result.retained)
+        return result.passed, result.retained
 
     def rate(self, module: Module) -> float | None:
         """The certified error rate of an expert this acquirer admitted."""

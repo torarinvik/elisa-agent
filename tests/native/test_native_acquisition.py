@@ -47,6 +47,24 @@ class Native:
         return self._stream
 
 
+def test_admitted_validation_cases_are_never_decoded_for_training(libraries: dict[str, Path]) -> None:
+    decoded = []
+
+    def decode(key: bytes, label: bytes) -> tuple[bytes, bytes]:
+        decoded.append(key)
+        return key, label
+
+    stream = FreshCases([(bytes([i, 1]), bytes([i])) for i in range(65)], decode)
+    candidate = Twin("expert")
+    acquire = CertifiedAcquirer(lambda contract, keys, labels: candidate,
+                                lambda contract, count: stream.take(count),
+                                train=4, stages=(1, 4), tolerance=0.2, confidence=0.05,
+                                validation_cases=64, native=Native(libraries, stream))
+    assert acquire(CONTRACT) is candidate
+    assert acquire.labels == stream.position == 65
+    assert decoded == [bytes([0, 1])]
+
+
 @pytest.mark.parametrize("seed", range(20))
 def test_native_tests_admit_as_the_python_tests_do(libraries: dict[str, Path], seed: int) -> None:
     generator = random.Random(seed)

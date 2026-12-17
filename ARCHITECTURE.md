@@ -2013,7 +2013,9 @@ and judge, which answer in about 10 ns together, or fewer of any slower
 expert. `CertifiedAcquirer(native=...)` tests a candidate this way when its
 host supplies an `Examiner` for it and the contract's `FreshCases`: a packed
 stream whose place the training draws and the tests both advance, so no case
-is read twice. `tests/native/test_native_acquisition.py` checks that it
+is read twice. Validation cases stay packed unless a rejection leaves a
+later training stage that can use them. Only its bounded training prefix
+is decoded. `tests/native/test_native_acquisition.py` checks that it
 admits, refuses and spends labels as the Python path does. Fitting,
 screening and the durable history still run as Python orchestration, once a
 decision.
