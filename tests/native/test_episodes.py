@@ -1414,6 +1414,23 @@ def test_native_search_retains_routes_across_growth() -> None:
     assert list(counts) == [4, 2, 2, 2, 1, 2, 1, 1, 1, 0, 4, 2, 2, 2, 1]
 
 
+def test_native_search_deduplicates_only_complete_results_of_the_same_type() -> None:
+    if native.load("episodes") is None:
+        pytest.skip("requires the native episodes extension")
+    contract = Contract(("other", "item", "item", "item", "item"), "item")
+    search = NativeEnumeration([], [], contract, types=["other", "item"])
+    # The first input matches both labels but has the wrong type. The next
+    # three coincide. Only the last input matches on the second example.
+    values = b"aaaaaa" + b"bcccbb"
+    ends = array("q", range(1, len(values) + 1))
+    for budget, expected, counts in ((14, [], [14, 5, 9, 2, 1]), (15, [-5], [15, 5, 10, 3, 0])):
+        routes, offsets, work = search.search(
+            values, ends, array("q", [2]), max_size=1, max_work=budget, value_room=1, room=0)
+        assert list(routes) == expected
+        assert list(offsets) == [len(expected)]
+        assert list(work) == counts
+
+
 @pytest.mark.parametrize("room", [1, 2])
 def test_native_search_unary_response_bounds(library: Path, room: int) -> None:
     declaration = Declaration("sample.unary", "source", "result")

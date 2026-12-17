@@ -179,9 +179,11 @@ extend Native:
                     value: darray[u8]? =
                         arguments: darray[darray[u8]] = [state.kept[child.usize()].values[example] for child in children]
                         space.inputs[example][(-1 - route[0]).usize()] if pattern < 0 else stepped(space.experts[space.patterns[pattern.usize()].expert.usize()], arguments, space.value_room.usize())
-                    failed <- value == null
-                    break if failed
-                    values.push(get value else [])
+                    if value is answer:
+                        values.push(answer)
+                    else:
+                        failed <- true
+                        break
             return evaluated if failed_attempt or evaluated.exhausted
             kept_if_new(space, evaluated, route, output, size, results)
 
@@ -189,24 +191,23 @@ extend Native:
             state.candidates <- state.candidates + (0 if state.exhausted else 1)
             state
 
-        def kept_if_new(space: EnumerationSpace&, entering: EnumerationState, route: darray[i64], output: i64, size: i64, values: darray[darray[u8]]) -> EnumerationState can[Memory.Allocate, Abort.Panic]:
-            return entering if any index in entering.classes[output.usize()] where all example in 0..<values.count where same_bytes(entering.kept[index.usize()].values[example], values[example])
-            state: mutable EnumerationState = entering
-            keep(&state, output.usize(), size.usize(), Kept{kind: output, route: route, values: values})
+        def kept_if_new(space: EnumerationSpace&, state: mutable EnumerationState, route: darray[i64], output: i64, size: i64, values: darray[darray[u8]]) -> EnumerationState can[Memory.Allocate, Abort.Panic]:
+            return state if any index in state.classes[output.usize()] where all example in 0..<values.count where same_bytes(state.kept[index.usize()].values[example], values[example])
+            # Both indexes name the next slot before the candidate is appended.
+            state.classes[output.usize()] <-
+                members: mutable darray[i64] = state.classes[output.usize()]
+                members <- members.push(state.kept.count.i64())
+                members
+            state.layers[size.usize()][output.usize()] <-
+                members: mutable darray[i64] = state.layers[size.usize()][output.usize()]
+                members <- members.push(state.kept.count.i64())
+                members
+            state.kept <-
+                candidates: mutable darray[Kept] = state.kept
+                candidates <- candidates.push(Kept{kind: output, route: route, values: values})
+                candidates
             state.found <- route if output == space.target and all example in 0..<values.count where same_bytes(values[example], space.labels[example]) else []
             state
-
-        # Both indexes grow in the same region as the candidate they identify.
-        def keep[@owner](state: mutable EnumerationState& @owner, output: usize, size: usize, candidate: Kept) -> void can[Memory.Allocate, Abort.Panic]:
-            state.classes[output] <-
-                members: mutable darray[i64] @owner = state.classes[output]
-                members.push(state.kept.count.i64())
-                members
-            state.layers[size][output] <-
-                members: mutable darray[i64] @owner = state.layers[size][output]
-                members.push(state.kept.count.i64())
-                members
-            state.kept.push(candidate)
 
         # Every size up to `largest`: the scope's inputs at size one, then each pattern.
         def enumerated(space: EnumerationSpace&, entering: EnumerationState, largest: i64) -> EnumerationState can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
