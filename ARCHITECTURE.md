@@ -2034,20 +2034,22 @@ checks the bound against exact rational sums and the cutoff against the
 Python bisection; the bound's soundness rests on IEEE rounding of single
 operations, not on a Lean proof.
 
-`learning.testing:acquiring` is a whole decision: four training cases, a
-fit, the plan and a native test of 16,384 fresh cases. A decision's level
-and its test's cutoff are planned in one Elisa call (`stats.decision_cutoff`:
-the confidence shared among the decisions and the stages by exact divisions,
-`audit_share`, the largest binary64 no greater than each quotient by a fused
-remainder, then the cutoff's bisection); `tests/native/test_stats.py` checks
-it against the same steps taken one at a time. A decision took 1.86 s before
-these changes and takes 0.3–0.4 ms now. `episode_cpu.py` times the entries
-of several kernels when the others are named with `--with`; run with
-`--kernel episodes --entry loss_test --with stats:decision_cutoff:1` it
-reports 0.80–0.95% outside Elisa (five samples of 256 decisions) on a
-quiet machine, and 0.98–1.83% in two runs while another session's compiler
-checks held the machine at a load of eight. The acquirer's loop over stages and candidates is still Python, about 3 µs a
-decision.
+`learning.testing:acquiring` measures four training cases, a Python fit,
+the plan and a native test of 16,384 fresh cases. `DecisionPlans` refills
+16 decisions per `stats.decision_cutoffs` call. The downward-rounded
+`audit_share` quotients produce nonincreasing levels. For any shared
+bisection interval, the levels above its midpoint CDF bound form a prefix.
+The prefix takes the upper half and the rest take the lower half, exactly
+as separate scalar searches would. This shares evaluations without assuming
+that numerical CDF bounds increase with the count. The zero-error check
+and the exact-arithmetic fallback for small shares still apply individually.
+`tests/native/test_stats.py` compares table entries with scalar decisions.
+
+Measure both entries with `--kernel episodes --entry loss_test --with
+stats:decision_cutoffs:1/16`. At 32 decisions this accounts for 32 tests
+and two refills. The Python fitter, sampler and candidate loop still
+exceed the CPU budget. The native learner control below measures a
+different interface.
 
 `retention.native_acquisition.NativeAcquirer` takes a whole decision with
 a native learner (the learner ABI of `consolidate_fitted`) in one Elisa call

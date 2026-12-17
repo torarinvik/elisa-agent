@@ -90,6 +90,7 @@ def poisson_binomial_upper(probabilities: view[f64], complements: view[f64], obs
     return 1.0 if observed <= certain
     return 0.0 if observed - certain > active
     return upper_success_tail(probabilities, complements, observed - certain) if observed - certain < active - (observed - certain)
+    assert(active - (observed - certain) >= 0 and complements.len == probabilities.len)
     upper_failure_head(probabilities, complements, active - (observed - certain))
 
 # The chance of at most `width` failures among the events that are not fixed, tracked directly.
@@ -162,6 +163,8 @@ module BinomialBound:
         # The bound for a chance `success` of no failure in one trial, at least the true one.
         def scaled_cdf_above(k: i64, n: i64, success: f64) -> Scaled:
             requires k >= 0 and k < n and success > 0.0 and success < 1.0
+            assert(n >= 0)
+            assert(k >= 0 and k < n)
             none: Scaled = power_above(success, n)
             sum: Scaled = odds_sum_above(k, n, nextafter(nextafter(1.0 - success, 1.0) / success, -log(0.0)))
             settled(Scaled{mantissa: product_above(none.mantissa, sum.mantissa), steps: none.steps + sum.steps})
@@ -174,8 +177,10 @@ module BinomialBound:
         def cdf_above(k: i64, n: i64, rate: f64) -> f64:
             return 1.0 if rate <= 0.0 or k >= n
             return 0.0 if rate >= 1.0 or k < 0
-            return 1.0 if nextafter(1.0 - rate, 1.0) == 1.0
-            chance_above(scaled_cdf_above(k, n, nextafter(1.0 - rate, 1.0)))
+            success: f64 = nextafter(1.0 - rate, 1.0)
+            return 1.0 if not (success > 0.0 and success < 1.0)
+            assert(k >= 0 and k < n and success > 0.0 and success < 1.0)
+            chance_above(scaled_cdf_above(k, n, success))
 
 def binomial_cdf_upper(k: i64, n: i64, rate: f64) -> f64:
     BinomialBound::cdf_above(k, n, rate)
@@ -258,6 +263,15 @@ def audit_share(total: f64, audits: i64) -> f64:
     level: f64 = total / audits.f64()
     nextafter(level, 0.0) if fma(level, audits.f64(), -total) > 0.0 else level
 
+def stage_level(confidence: f64, decisions: i64, stages: i64) -> f64:
+    requires decisions >= 1 and decisions <= 9007199254740992 and stages >= 1 and stages <= 9007199254740992
+    requires confidence >= 1.0e-280 and confidence < 1.0
+    assert(confidence >= 1.0e-280 and confidence < 1.0)
+    share: f64 = audit_share(confidence, decisions)
+    return 0.0 if share < 1.0e-280
+    assert(share >= 1.0e-280 and share < 1.0)
+    audit_share(share, stages)
+
 # A decision's test planned in one call: its share of `confidence` among `decisions`, shared again
 # among `stages`, is written to `level`, and the most errors among `cases` that still certify at
 # that level and `tolerance` is returned, -1 if not even none does. -2 where a share is too near
@@ -266,9 +280,8 @@ def decision_cutoff(confidence: f64, decisions: i64, stages: i64, cases: i64, to
     requires level.len == 1 and cases >= 1
     requires decisions >= 1 and decisions <= 9007199254740992 and stages >= 1 and stages <= 9007199254740992
     requires confidence >= 1.0e-280 and confidence < 1.0 and tolerance > 0.0 and tolerance < 1.0
-    level[0] <-
-        share: f64 = audit_share(confidence, decisions)
-        audit_share(share, stages) if share >= 1.0e-280 else 0.0
+    assert(confidence >= 1.0e-280 and confidence < 1.0)
+    level[0] <- stage_level(confidence, decisions, stages)
     certified_cutoff(cases, level[0], tolerance) if level[0] > 0.0 else -2
 
 # `decision_cutoff` for the decisions `first`, `first + 1` and on, one for each place of `cutoffs`:
@@ -277,5 +290,43 @@ def decision_cutoffs(confidence: f64, first: i64, stages: i64, cases: i64, toler
     requires levels.len == cutoffs.len and cases >= 1 and first >= 0 and first + cutoffs.len.i64() <= 67108864
     requires stages >= 1 and stages <= 9007199254740992
     requires confidence >= 1.0e-280 and confidence < 1.0 and tolerance > 0.0 and tolerance < 1.0
-    for place in 0..<cutoffs.len |levels, cutoffs|:
-        cutoffs[place] <- decision_cutoff(confidence, (first + place.i64() + 1) * (first + place.i64() + 2), stages, cases, tolerance, levels[place..<place + 1])
+    return if cutoffs.len == 0
+    for place in 0..<levels.len |levels|:
+        decisions: i64 = (first + place.i64() + 1) * (first + place.i64() + 2)
+        assert(decisions >= 1 and decisions <= 9007199254740992 and stages >= 1 and stages <= 9007199254740992)
+        assert(confidence >= 1.0e-280 and confidence < 1.0)
+        levels[place] <- stage_level(confidence, decisions, stages)
+    CutoffSearch::batch(levels[:], cutoffs, cases, tolerance)
+
+module CutoffSearch:
+    public:
+        def batch(levels: view[f64], cutoffs: mutable view[i64], cases: i64, tolerance: f64) -> void can[Abort.Panic]:
+            assert(levels.len == cutoffs.len and cases > 0)
+            assert(all index in 1..<levels.len where levels[index] <= levels[index - 1])
+            # Downward-rounded levels decrease with the decision index. Only the
+            # prefix passing the zero-error test enters the bisection.
+            viable: usize = passing(levels, BinomialBound::cdf_above(0, cases, tolerance))
+            for place in viable..<cutoffs.len |cutoffs|:
+                cutoffs[place] <- -2 if levels[place] == 0.0 else -1
+            settle(levels[:viable], cutoffs[:viable], cases, tolerance, 0, cases)
+
+    private:
+        def passing(levels: view[f64], bound: f64) -> usize can[Abort.Panic]:
+            for level in levels |count: mutable usize = 0| -> count:
+                break if not (bound < level)
+                count += 1
+
+        # All members reached the same scalar interval. Split only on
+        # their actual midpoint comparison. No CDF monotonicity is needed.
+        def settle(levels: view[f64], cutoffs: mutable view[i64], cases: i64, tolerance: f64, low: i64, high: i64) -> void can[Abort.Panic]:
+            return if levels.len == 0
+            if high - low == 1:
+                for place in 0..<cutoffs.len |cutoffs|:
+                    cutoffs[place] <- low
+                return
+            middle: i64 = low + (high - low) / 2
+            split: usize = passing(levels, BinomialBound::cdf_above(middle, cases, tolerance))
+            if split > 0:
+                settle(levels[:split], cutoffs[:split], cases, tolerance, middle, high)
+            if split < levels.len:
+                settle(levels[split:], cutoffs[split:], cases, tolerance, low, middle)

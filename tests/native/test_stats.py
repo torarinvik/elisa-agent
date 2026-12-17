@@ -587,3 +587,13 @@ def test_decisions_planned_ahead_are_those_planned_one_at_a_time(seed: int) -> N
         confidence, stages, cases, tolerance = terms
         assert plans.plan(confidence, index, stages, cases, tolerance) == decision_plan(
             confidence, index, stages, cases, tolerance)
+
+
+@pytest.mark.parametrize("confidence, first", [(0.05, 0), (1e-278, 0), (0.99, 2**26 - 64)])
+def test_cutoff_table_preserves_split_boundaries_and_underflow(confidence: float, first: int) -> None:
+    from nca import stats
+    if not hasattr(stats._NATIVE, "decision_cutoffs"):
+        pytest.skip("the statistics kernel is not built")
+    plans = DecisionPlans(ahead=64)
+    for index in range(first, first + 64):
+        assert plans.plan(confidence, index, 3, 600, 0.02) == decision_plan(confidence, index, 3, 600, 0.02)
