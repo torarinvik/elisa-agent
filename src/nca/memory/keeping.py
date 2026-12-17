@@ -265,6 +265,24 @@ class ReadTogether:
         count: int = kernel.prefetch(channels, eligible, rows, misses, output, self.groups.partners)
         return count
 
+    def replay_into(self, channels: array[int] | memoryview, sizes: array[int] | memoryview,
+                    rows: array[int] | memoryview, requests: array[int] | memoryview,
+                    fetched: array[int] | memoryview, *, budget: int, entries: int) -> int:
+        """Replay dependent reads from a cold cache, returning demand hits.
+
+        Supply disjoint signed 64-bit buffers. Dense page codes must increase
+        with address within each channel. All pages are served throughout.
+        Rows are fixed Groups.replay_into rankings. Each request writes zero
+        for a hit, otherwise the number fetched including the demanded page.
+        The simulation accounts for bytes and entries without reading payloads.
+        """
+        kernel = native.load("residency")
+        if kernel is None:
+            raise ImportError("prefetch replay requires the native Elisa extension")
+        hits: int = kernel.replay_prefetch(channels, sizes, rows, requests, fetched,
+                                           self.groups.partners, budget, entries)
+        return hits
+
     def seen(self, step: int, reads: Sequence[Key]) -> None:
         self.groups.together(reads)
 

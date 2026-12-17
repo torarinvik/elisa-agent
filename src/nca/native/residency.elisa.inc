@@ -1,3 +1,6 @@
+include "std:collections.elisa"
+include "./resident_pages.elisa.inc"
+
 error ResidencyError:
     InvalidSize
     InvalidBudget
@@ -338,6 +341,29 @@ module ReadGroups:
             counts <- counts.push(Partner{page: page, count: 1})
             counts
 
+        def admit(cache: lmut ResidentPages, page: PageAddress, size: usize, budget: ResidentBudget) -> void can[Memory.Allocate, Abort.Panic, Global.Read, Global.Write]:
+            span: PageSpan = PageSpan{first: 0, end: size}
+            assert(span.end >= span.first and budget.bytes >= 0 and budget.entries >= 0)
+            cache <- PageResidency::remember(cache, page, span, budget) can Global{Read,Write}
+
+        def insert_peer(selected: mutable darray[i64], peer: i64) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
+            return selected if any existing in selected[:] where existing == peer
+            selected <- selected.push(peer)
+            selected <-
+                while index > 0 and selected[index - 1] > peer |index: mutable i64 = selected.count.i64() - 1, selected| -> selected:
+                    selected[index] <- selected[index - 1]
+                    selected[index - 1] <- peer
+                    index -= 1
+            selected
+
+        def validate_rows(channels: view[i64], rows: view[i64], misses: view[i64], width: i64) -> void error[ResidencyError] can[Abort.Panic]:
+            raise ResidencyError.InvalidBudget if width <= 0
+            raise ResidencyError.InvalidOutput if rows.len.i64() % width != 0 or rows.len.i64() / width != channels.len
+            raise ResidencyError.InvalidPage if any page in misses where page < 0 or page >= channels.len
+            for page in misses:
+                start: i64 = page * width
+                raise ResidencyError.InvalidPage if any peer in rows[start:start + width] where peer < -1 or peer >= channels.len
+
     public:
         # Each output row has partners cells. Page codes are dense, and
         # -1 pads the row after its last qualifying partner.
@@ -375,14 +401,9 @@ module ReadGroups:
         # A row describes one demand miss against a fixed residency snapshot.
         # Validate all inputs before publishing any row, including late misses.
         def prefetch(channels: view[i64], eligible: view[u8], rows: view[i64], misses: view[i64], output: mutable view[i64], width: i64) -> i64 error[ResidencyError] can[Abort.Panic]:
-            raise ResidencyError.InvalidBudget if width <= 0
-            raise ResidencyError.InvalidOutput if rows.len.i64() % width != 0 or rows.len.i64() / width != channels.len
+            try validate_rows(channels, rows, misses, width)
             raise ResidencyError.InvalidOutput if output.len.i64() % width != 0 or output.len.i64() / width != misses.len
             raise ResidencyError.InvalidSize if eligible.len != channels.len
-            raise ResidencyError.InvalidPage if any page in misses where page < 0 or page >= channels.len
-            for page in misses:
-                start: i64 = page * width
-                raise ResidencyError.InvalidPage if any peer in rows[start:start + width] where peer < -1 or peer >= channels.len
             for index, page in misses.enumerate() |output, total: mutable i64 = 0| -> total:
                 total <- |output|
                     used: i64 =
@@ -395,3 +416,31 @@ module ReadGroups:
                     for column in used..<width |output|:
                         output[index.i64() * width + column] <- -1
                     total + used
+
+        # Dense page codes increase with address within each channel.
+        # Fetch against pre-admission membership, then admit oldest first
+        # and move the demanded page to the end, as in WorkingMemory.
+        def replay_prefetch(channels: view[i64], sizes: view[i64], rows: view[i64], requests: view[i64], fetched: mutable view[i64], width: i64, budget: ResidentBudget) -> i64 error[ResidencyError] can[Memory.Allocate, Abort.Panic, Global.Read, Global.Write]:
+            raise ResidencyError.InvalidBudget if budget.bytes < 0 or budget.entries < 0
+            raise ResidencyError.InvalidOutput if fetched.len != requests.len
+            raise ResidencyError.InvalidSize if sizes.len != channels.len
+            try Residency::validate_sizes(sizes)
+            try validate_rows(channels, rows, requests, width)
+            for index, page in requests.enumerate() |cache: mutable ResidentPages = PageResidency::empty(), peers: mutable darray[i64] = [], fetched, hits: mutable i64 = 0| -> hits:
+                fetched[index] <- |cache, peers, hits|
+                    demand: PageAddress = PageAddress{channel: channels[page], address: page}
+                    if PageResidency::touch(cache, demand) is span:
+                        hits += 1
+                        0
+                    else:
+                        peers <- |peers|
+                            start: i64 = page * width
+                            peers.clear()
+                            for peer in rows[start:start + width] |peers| -> peers:
+                                if peer >= 0 and peer != page and channels[peer] == demand.channel:
+                                    if PageResidency::locate(&cache, PageAddress{channel: demand.channel, address: peer}) < 0:
+                                        peers <- insert_peer(peers, peer)
+                        for peer in peers[:] |cache|:
+                            cache <- admit(cache, PageAddress{channel: demand.channel, address: peer}, sizes[peer].usize(), budget) can Global{Read,Write}
+                        cache <- admit(cache, demand, sizes[page].usize(), budget) can Global{Read,Write}
+                        peers.count.i64() + 1

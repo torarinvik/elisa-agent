@@ -15,7 +15,12 @@ def read_groups(steps: view[i64], trace: view[i64], output: mutable view[i64], p
 def prefetch(channels: view[i64], eligible: view[u8], rows: view[i64], misses: view[i64], output: mutable view[i64], width: i64) -> i64 error[ResidencyError] can[Abort.Panic]:
     try ReadGroups::prefetch(channels, eligible, rows, misses, output, width)
 
+@python_release_gil
+def replay_prefetch(channels: view[i64], sizes: view[i64], rows: view[i64], requests: view[i64], fetched: mutable view[i64], width: i64, budget: i64, entries: i64) -> i64 error[ResidencyError] can[Memory.Allocate, Abort.Panic, Global.Read, Global.Write]:
+    try ReadGroups::replay_prefetch(channels, sizes, rows, requests, fetched, width, ResidentBudget{bytes: budget, entries: entries}) can Global{Read,Write}
+
 export pymodule residency:
+    fn replay_prefetch
     fn prefetch
     fn read_groups
     fn lessons

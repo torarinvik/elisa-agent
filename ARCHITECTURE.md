@@ -2498,6 +2498,17 @@ of distinct same-channel partners in rank order, padded with -1.
 selection with interactive reads. Both controls use fixed snapshots.
 They exclude live residency updates and fetching page contents.
 
+`residency:dependent --kernel residency --entry replay_prefetch` checks
+`ReadTogether.replay_into` against an ordered cache on the same requests.
+`ReadGroups::replay_prefetch` uses the indexed store's `PageResidency`
+cache with page lengths and no payloads. Page codes increase with address
+within each channel. On a miss, select distinct same-channel nonresidents
+before any admission, admit them oldest first and promote the demand
+page last. Each output cell counts fetched pages including demand, or
+zero for a hit. Compare demand misses and total fetches separately.
+This cold-cache simulation assumes fixed rankings and served pages.
+It excludes page I/O, pending writes and changes to retention.
+
 Independent policies can include `native/residency.elisa.inc` and run
 `Hindsight::check_trace` before starting a cold cache with `start`.
 Call `touch` in trace order with the ordinal and step. On overflow,

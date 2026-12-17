@@ -26,17 +26,22 @@ def exercise_policy(sizes: view[i64], written: view[i64], steps: view[i64], toke
     try Hindsight::check_trace(written, sizes, steps, tokens, 4, 2)
     cache: mutable Hindsight::Cache =
         for index, token in tokens[0:4].enumerate() |state: mutable Hindsight::Cache = Hindsight::start(3, 2)| -> state:
+            assert(sizes.len == state.pages.count and steps[index] >= 0 and index.i64() >= 0)
             state <- Hindsight::touch(state, sizes, token, steps[index], index.i64())
     # Equal scores evict page 1, touched before page 0 on the same step.
     cache <-
         tied: mutable f32[3] = []
+        assert(sizes.len == cache.pages.count)
         try Hindsight::trim(cache, sizes, tied[0:3], 4, 2)
     return false if cache.bytes != 4 or cache.count != 2 or cache.misses != 2
+    assert(sizes.len == cache.pages.count and steps[4] >= 0)
     cache <- Hindsight::touch(cache, sizes, tokens[4], steps[4], 4)
     records: mutable i64[21] = []
+    assert(written.len == cache.pages.count and records[0:21].len / 7 >= cache.count)
     Hindsight::candidates(&cache, written, records[0:21])
     cache <-
         scores: mutable f32[3] = [3.0, 2.0, 1.0]
+        assert(sizes.len == cache.pages.count)
         try Hindsight::trim(cache, sizes, scores[0:3], 4, 2)
     cache.misses == 3 and cache.bytes == 2 and cache.count == 1 and records[15] == 2 and records[16] == 3 and records[17] == 1
 
@@ -64,7 +69,21 @@ def check_guard() -> bool can[Memory.Allocate, Abort.Panic]:
         error failure:
             false
 
-def main() -> i32 can[Memory.Allocate, Abort.Panic]:
+def check_prefetch() -> bool can[Abort.Panic, Memory.Allocate, Global.Read, Global.Write]:
+    channels: i64[3] = [0, 0, 0]
+    sizes: i64[3] = [1, 1, 1]
+    rows: i64[6] = [2, 1, 0, 0, -1, -1]
+    requests: i64[4] = [0, 2, 0, 1]
+    output: mutable i64[4] = []
+    expected: i64[4] = [3, 0, 0, 1]
+    catch ReadGroups::replay_prefetch(channels[:], sizes[:], rows[:], requests[:], output[:], 2, ResidentBudget{bytes: 2, entries: 2}) can Global{Read,Write}:
+        count:
+            count == 2 and not (any i in 0..<4 where output[i] != expected[i])
+        error failure:
+            false
+
+def main() -> i32 can[Memory.Allocate, Abort.Panic, Global.Read, Global.Write]:
+    return 7 if not (check_prefetch() can Global{Read,Write})
     return 6 if not check_guard()
     return 5 if not check_policy()
     return 3 if not check_lessons()

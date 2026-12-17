@@ -214,3 +214,45 @@ def test_prefetch_validates_before_writing(residency: ModuleType, last: int, pee
         residency.prefetch(array("q", [0, 0]), bytes([1, 1]), array("q", [1, peer]),
                            array("q", [0, last]), output, 1)
     assert list(output) == [99, 99]
+
+
+@pytest.mark.parametrize(("budget", "entries"), [(0, 0), (0, 3), (4, 10), (100, 2), (50, 7)])
+def test_dependent_prefetch_matches_ordered_admission(residency: ModuleType, budget: int, entries: int) -> None:
+    from collections import OrderedDict
+
+    from nca.memory import Groups, ReadTogether
+
+    rng = Random(416)
+    width = 8
+    policy = ReadTogether(Groups(partners=width))
+    for _ in range(20):
+        channels = array("q", (rng.randrange(3) for _ in range(12)))
+        sizes = array("q", (rng.choice((0, 1, 3, 19)) for _ in channels))
+        rows = array("q", (rng.randrange(-1, len(sizes)) for _ in range(width * len(sizes))))
+        requests = array("q", (rng.randrange(len(sizes)) for _ in range(128)))
+        expected = array("q")
+        held: OrderedDict[int, int] = OrderedDict()
+        for page in requests:
+            if page in held:
+                held.move_to_end(page)
+                expected.append(0)
+                continue
+            peers = {peer for peer in rows[page * width:(page + 1) * width]
+                     if peer >= 0 and peer != page and channels[peer] == channels[page] and peer not in held}
+            expected.append(len(peers) + 1)
+            for admitted in [*sorted(peers), page]:
+                held[admitted] = sizes[admitted]
+            while len(held) > entries or sum(held.values()) > budget:
+                held.popitem(last=False)
+        output = array("q", [-1]) * len(requests)
+        assert policy.replay_into(channels, sizes, rows, requests, output,
+                                  budget=budget, entries=entries) == expected.count(0)
+        assert output == expected
+
+
+def test_dependent_prefetch_rejects_invalid_late_row_before_publication(residency: ModuleType) -> None:
+    output = array("q", [-1, -1])
+    with pytest.raises(residency.ResidencyError):
+        residency.replay_prefetch(array("q", [0, 0]), array("q", [1, 2]), array("q", [1, 2]),
+                                  array("q", [0, 1]), output, 1, 3, 2)
+    assert list(output) == [-1, -1]

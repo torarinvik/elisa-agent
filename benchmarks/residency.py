@@ -7,7 +7,7 @@ from array import array
 from collections import OrderedDict
 from collections.abc import Callable, Sequence
 
-from nca.memory.keeping import Access, Key
+from nca.memory.keeping import Access, Key, ReadTogether
 
 
 def fixture() -> tuple[dict[Key, int], tuple[int, ...], list[Access], array[int]]:
@@ -141,11 +141,11 @@ def groups() -> tuple[Callable[[], int], Callable[[], None]]:
     return run, check
 
 
-def prefetch() -> tuple[Callable[[], int], Callable[[], None]]:
-    """Check same-channel reads at a fixed retention and residency boundary."""
+def ranked_pages() -> tuple[ReadTogether, dict[Key, int], array[int], bytes, array[int], array[int]]:
+    """Replay the common history once to freeze rankings for both controls."""
     from itertools import groupby
 
-    from nca.memory import Groups, ReadTogether
+    from nca.memory import Groups
 
     sizes, _, accesses, trace = fixture()
     pages = tuple(sizes)
@@ -158,6 +158,14 @@ def prefetch() -> tuple[Callable[[], int], Callable[[], None]]:
     width = policy.groups.partners
     rows = array("q", [-1]) * (width * len(pages))
     policy.groups.replay_into(array("q", (a.step for a in accesses)), trace, rows)
+    return policy, sizes, channels, eligible, misses, rows
+
+
+def prefetch() -> tuple[Callable[[], int], Callable[[], None]]:
+    """Check same-channel reads at a fixed retention and residency boundary."""
+    policy, sizes, channels, eligible, misses, rows = ranked_pages()
+    pages = tuple(sizes)
+    width = policy.groups.partners
     expected = array("q")
     for page in misses:
         selected = [peer for peer in policy.after(*pages[page]) if peer != page and eligible[peer]]
@@ -174,5 +182,41 @@ def prefetch() -> tuple[Callable[[], int], Callable[[], None]]:
     def check() -> None:
         if output != expected:
             raise RuntimeError("prefetch disagrees with ReadTogether")
+
+    return run, check
+
+
+def dependent() -> tuple[Callable[[], int], Callable[[], None]]:
+    """Check dependent demand reads with oldest-first peer admission."""
+    policy, sizes, channels, _, requests, rows = ranked_pages()
+    pages = tuple(sizes)
+    weights = array("q", sizes.values())
+    budget, entries = 65536, 256
+    held: OrderedDict[int, int] = OrderedDict()
+    used = 0
+    expected = array("q")
+    for page in requests:
+        if page in held:
+            held.move_to_end(page)
+            expected.append(0)
+            continue
+        peers = sorted(peer for peer in policy.after(*pages[page]) if peer not in held)
+        expected.append(1 + len(peers))
+        for fetched in [*peers, page]:
+            held[fetched] = weights[fetched]
+            used += weights[fetched]
+        while used > budget or len(held) > entries:
+            used -= held.popitem(last=False)[1]
+    hits = expected.count(0)
+    output = array("q", [-1]) * len(expected)
+
+    def run() -> int:
+        if policy.replay_into(channels, weights, rows, requests, output, budget=budget, entries=entries) != hits:
+            raise RuntimeError("unexpected demand hit count")
+        return len(requests)
+
+    def check() -> None:
+        if output != expected:
+            raise RuntimeError("dependent prefetch disagrees with ordered eviction")
 
     return run, check

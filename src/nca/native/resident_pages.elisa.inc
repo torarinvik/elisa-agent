@@ -96,6 +96,7 @@ module PageResidency:
             requires cache.oldest >= 0
             slot: i64 = cache.oldest
             page: ResidentPage = cache.pages[slot]
+            assert(slot >= 0 and slot < cache.pages.count)
             cache <- unlink(cache, slot)
             cache.vacant <- cache.vacant.push(slot)
             cache.bytes -= page.span.end - page.span.first
@@ -105,15 +106,23 @@ module PageResidency:
         def empty() -> ResidentPages:
             ResidentPages{index: {}, pages: [], vacant: [], oldest: -1, newest: -1, bytes: 0}
 
-        def touch(cache: lmut ResidentPages, page: PageAddress) -> PageSpan? can[Abort.Panic]:
-            while slot >= 0 |slot: mutable i64 = get cache.index[hash(page)] else -1, cache|:
+        # Membership checks while planning a batch must not promote a page.
+        def locate(cache: ResidentPages&, page: PageAddress) -> i64 can[Abort.Panic]:
+            while slot >= 0 |slot: mutable i64 = get cache.index[hash(page)] else -1|:
                 if cache.pages[slot].address.channel == page.channel and cache.pages[slot].address.address == page.address:
-                    if slot != cache.newest:
-                        cache <- unlink(cache, slot)
-                        cache <- append_recent(cache, slot)
-                    return cache.pages[slot].span
+                    return slot
                 slot <- cache.pages[slot].collision
-            null
+            -1
+
+        def touch(cache: lmut ResidentPages, page: PageAddress) -> PageSpan? can[Abort.Panic]:
+            slot: i64 = locate(cache, page)
+            return null if slot < 0
+            if slot != cache.newest:
+                assert(slot >= 0 and slot < cache.pages.count)
+                cache <- unlink(cache, slot)
+                assert(slot >= 0 and slot < cache.pages.count)
+                cache <- append_recent(cache, slot)
+            cache.pages[slot].span
 
         def remember(cache: lmut ResidentPages, address: PageAddress, span: PageSpan, limit: ResidentBudget) -> void can[Memory.Allocate, Abort.Panic, Global.Read, Global.Write]:
             requires limit.bytes >= 0 and limit.entries >= 0 and span.end >= span.first
@@ -135,6 +144,7 @@ module PageResidency:
                         slot: i64 = cache.vacant.pop() can Global{Read,Write}
                         cache.pages[slot] <- page
                         slot
+                assert(slot >= 0 and slot < cache.pages.count)
                 cache <- append_recent(cache, slot)
                 cache.index <- cache.index.put(key, slot) can Global{Read,Write}
 
@@ -148,5 +158,7 @@ module PageResidency:
                 _ = |payload|
                     first: usize = payload.count
                     payload.resize(first + length)
-                    memcpy((&payload[first]).cast[mutable void&], (&payload[span.first]).cast[void&], length)
+                    # The source ends at or before the old length. Both addresses
+                    # are taken after resize, so neither can be invalidated.
+                    memcpy((&payload[first]).cast[mutable void&], (&payload[span.first]).cast[void&], length) can Unsafe.Alias
                 payload
