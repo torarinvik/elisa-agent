@@ -186,6 +186,84 @@ def test_raw_removal_rechecks_stored_body(store: IndexedStore, tmp_path: Path) -
     assert store.inspect() == receipt
 
 
+def test_removal_keeps_body_in_elisa(store: IndexedStore, monkeypatch: pytest.MonkeyPatch) -> None:
+    store.create_channels(1, 1, capacity_bytes=5000)
+    channel = records(store)
+    record = MemoryRecord("item", b"payload", "ø🎵", -0.0)
+    with expert_scope(BOTH):
+        reference = channel.append(record)
+        for name in ("read_records", "decode_record", "change_record"):
+            monkeypatch.setattr(store._kernel, name, lambda *args: pytest.fail("host record transfer"))
+        assert channel.remove(reference) == len(record.encode()) + 71
+        with pytest.raises(KeyError):
+            channel.remove(reference)
+
+
+@pytest.mark.parametrize(("original", "invalid"), [
+    (b"source", b"bad\xed\xa0\x80"), (b"item", b"it\x00m"), (b"1.0", b"1.1"),
+])
+def test_removal_validates_digest_matched_fields(store: IndexedStore, original: bytes, invalid: bytes) -> None:
+    import hashlib
+
+    store.create_channels(1, 1, capacity_bytes=5000)
+    channel = records(store)
+    record = MemoryRecord("item", b"payload", "source", 2, confidence=1.0)
+    with expert_scope(BOTH):
+        channel.append(record)
+        body = record.encode().replace(original, invalid)
+        reference = "sha256:" + hashlib.sha256(body).hexdigest()
+        store.update(store.inspect(), 20, [
+            dict(channel=1, address=1, bytes=body),
+            dict(channel=2, address=1, bytes=b"\x00" + reference.encode()),
+        ])
+        before = store.inspect()
+        with pytest.raises(ValueError, match="damaged"):
+            channel.remove(reference)
+        assert store.inspect() == before
+
+
+def test_two_removers_release_one_charge(store: IndexedStore) -> None:
+    store.create_channels(1, 1, capacity_bytes=5000)
+    channel = records(store)
+    original = MemoryRecord("item", b"payload", "source", 1)
+    with expert_scope(BOTH):
+        reference = channel.append(original)
+    ready = Barrier(2)
+
+    def remove() -> int:
+        with expert_scope(BOTH):
+            ready.wait(timeout=5)
+            try:
+                return channel.remove(reference)
+            except KeyError:
+                return 0
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = [pool.submit(remove) for _ in range(2)]
+        assert sorted(result.result() for result in results) == [0, len(original.encode()) + 71]
+
+
+def test_removal_checks_superseded_parent_before_publication(store: IndexedStore) -> None:
+    import hashlib
+
+    store.create_channels(1, 1, capacity_bytes=5000)
+    channel = records(store)
+    with expert_scope(BOTH):
+        first = channel.append(MemoryRecord("item", b"first", "source", 1))
+        child = MemoryRecord("item", b"child", "source", 2, (first,), supersedes=first)
+        channel.append(child)
+        body = child.encode().replace(first.encode(), b"sha256:" + b"0" * 64, 1)
+        reference = "sha256:" + hashlib.sha256(body).hexdigest()
+        store.update(store.inspect(), 20, [
+            dict(channel=1, address=2, bytes=body),
+            dict(channel=2, address=2, bytes=b"\x00" + reference.encode()),
+        ])
+        before = store.inspect()
+        with pytest.raises(ValueError, match="damaged"):
+            channel.remove(reference)
+        assert store.inspect() == before
+
+
 def test_native_edit_rechecks_untrusted_digest(store: IndexedStore) -> None:
     initial = store.create_channels(1, 1, capacity_bytes=5000)
     original = MemoryRecord("item", b"a", "source", 1.0)

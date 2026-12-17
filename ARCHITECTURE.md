@@ -3467,7 +3467,11 @@ append publishes one transaction. A publication conflict is retried only
 if the same store has advanced to a newer generation. Uncertain outcomes
 propagate to the caller. Admission charges the body and reference
 against the same capacity as working pages. Elisa checks the parent array of the canonical encoding against existing
-references. Before removal, Elisa reads the stored body, checks its extent
+references. `IndexedPages::remove_record` resolves a reference, verifies
+the digest, decodes the body and checks supersession membership inside
+Elisa. Only the released byte count crosses back to the caller, with zero
+indicating absence. A stale receipt triggers a fresh lookup only if the
+same store advanced. Before publication, Elisa rereads the body, checks its extent
 checksum and compares it byte for byte with the verified request. The same
 buffer, bounded by `payload_bytes`, serves the scan of later bodies for
 dependent records. The same limit applies to individual

@@ -87,7 +87,7 @@ class IndexedRecords:
         self._closed = False
         while True:
             snapshot = self._read()
-            if self._commit(snapshot["receipt"]):
+            if self._ensure_channel(snapshot["receipt"]):
                 break
 
     def close(self) -> None:
@@ -106,8 +106,8 @@ class IndexedRecords:
             raise
         return result
 
-    def _commit(self, receipt: PageReceipt, reference: Ref = "", encoded: bytes = b"", remove: int = 0) -> bool:
-        change = dict(name=self.channel.encode(), reference=reference.encode(), encoded=encoded, remove=remove)
+    def _ensure_channel(self, receipt: PageReceipt) -> bool:
+        change = dict(name=self.channel.encode(), reference=b"", encoded=b"", remove=0)
         try:
             self.store._kernel.change_record(self.store._path, receipt, transaction_id(receipt),
                                              change, self.store._budget, self._budget)
@@ -178,7 +178,8 @@ class IndexedRecords:
             if not window:
                 raise RuntimeError("native record lookup made no progress")
 
-    def _verified(self, reference: Ref) -> tuple[PageReceipt, _Row, MemoryRecord]:
+    def get(self, reference: Ref) -> MemoryRecord:
+        require_effect(self.read_effect)
         if not reference:
             raise KeyError(reference)
         snapshot = self._read(reference)
@@ -190,11 +191,7 @@ class IndexedRecords:
         except self.store._kernel.RootError as error:
             self.store._raise(error.code)
             raise
-        return snapshot["receipt"], row, _record(value)
-
-    def get(self, reference: Ref) -> MemoryRecord:
-        require_effect(self.read_effect)
-        return self._verified(reference)[2]
+        return _record(value)
 
     def append(self, record: MemoryRecord) -> Ref:
         return self.append_position(record)[1]
@@ -217,10 +214,20 @@ class IndexedRecords:
 
     def remove(self, reference: Ref) -> int:
         require_effect(self.write_effect)
-        while True:
-            receipt, row, _ = self._verified(reference)
-            if self._commit(receipt, reference, row["encoded"], row["position"]):
-                return len(row["encoded"]) + len(row["reference"])
+        if not reference:
+            raise KeyError(reference)
+        if self._closed:
+            raise RuntimeError("record channel is closed")
+        try:
+            released: int = self.store._kernel.remove_record(
+                self.store._path, self.channel.encode(), reference.encode(), randbits(64) or 1,
+                self.store._budget, self._budget)
+        except self.store._kernel.RootError as error:
+            self.store._raise(error.code)
+            raise
+        if not released:
+            raise KeyError(reference)
+        return released
 
 
 def record_store(path: str | Path, *, capacity_bytes: int, read_effect: str, write_effect: str,

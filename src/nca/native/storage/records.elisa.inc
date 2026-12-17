@@ -363,7 +363,36 @@ extend IndexedPages:
                             current: PageReceipt = try inspect(path, budget)
                             0.u64() if current.store == frame.directory.root.store and current.generation > frame.directory.root.generation else raise failure
 
+        def validate_removal(body: view[u8]) -> void error[RootError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            value: RecordValue = try RecordCodec::decode(body)
+            return if value.supersedes.count == 0
+            for parent in value.parents:
+                return if same_bytes(parent[0:parent.count], value.supersedes[0:value.supersedes.count])
+            raise RootError.Corrupt
+
     public:
+        # Zero means absent. Every removed record also releases its 71-byte key.
+        def remove_record(path: cstr, name: view[u8], reference: view[u8], transaction: u64, budget: usize, payload_bytes: usize) -> u64 error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+            raise RootError.Conflict if transaction == 0
+            return 0 if reference.len != 71
+            query: RecordQuery = RecordQuery{name: name, reference: reference, after: 0, limit: 1}
+            while released == 0 |released: mutable u64 = 0| -> released:
+                released <-
+                    snapshot: RecordResult = try read_records(path, query, budget, payload_bytes)
+                    return 0 if snapshot.rows.count == 0
+                    row: RecordRow& = &snapshot.rows[0]
+                    body: view[u8] = row.encoded[:]
+                    try validate_removal(body)
+                    change: RecordChange = RecordChange{name: name, reference: reference, encoded: body, remove: row.position}
+                    raise RootError.Conflict if transaction == snapshot.receipt.transaction
+                    catch change_record(path, snapshot.receipt, transaction, change, budget, payload_bytes):
+                        _:
+                            body.len.u64() + reference.len.u64()
+                        error failure:
+                            raise failure if failure != RootError.Conflict
+                            current: PageReceipt = try inspect(path, budget)
+                            0.u64() if current.store == snapshot.receipt.store and current.generation > snapshot.receipt.generation else raise failure
+
         def append_record(path: cstr, name: view[u8], transaction: u64, value: RecordValue&, budget: usize, payload_bytes: usize) -> RecordAppend error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             raise RootError.Conflict if transaction == 0
             position, reference =

@@ -1,3 +1,4 @@
+include "std:utf8.elisa"
 include "../abi/manifest.elisa"
 
 struct RecordSpan:
@@ -61,5 +62,7 @@ module RecordLayout:
                 else:
                     (0.usize(), try after(body, value, "null,\"type\":\""))
             raise RootError.Corrupt if body.len - type_start < 3 or body[body.len - 2] != 34 or body[body.len - 1] != 125
+            raise RootError.Corrupt if not Utf8::valid(body[producer.start:producer.end])
+            raise RootError.Corrupt if any byte in body[type_start:body.len - 2] where byte == 0
             raise RootError.Corrupt if not Manifests::canonical_type(sview((&body[type_start]).cast[cstr], 0, (body.len - type_start - 2).i64()))
             RecordFields{confidence: confidence, observed: observed, payload: payload, producer: producer, parents: parents, parents_end: end, supersedes: supersedes, type_start: type_start}
