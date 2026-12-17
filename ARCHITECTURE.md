@@ -3777,7 +3777,10 @@ Native callers with packed 71-byte keys can use
 `IndexedPages::valid_record_evidence`. Both static handlers use the same
 canonical header for 71-byte keys. The text handler selects the header
 per key by UTF-8 byte length, so mixed widths need no host packing pass.
-Both paths validate the outcome alphabet and hash the ordered keys.
+Both paths validate the outcome alphabet before reserving a `dstr` for
+the framed keys. They hash the ordered bytes and compare a fixed 71-byte
+reference. Verified record reads use the same fixed buffer. Only callers
+requesting an owned reference allocate a separate result.
 Outcomes remain separate from the benchmark identity.
 The fresh forced control counts one native validation and one sample
 permutation per batch in addition to eviction and admission.

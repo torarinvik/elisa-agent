@@ -314,6 +314,18 @@ def test_text_evidence_preserves_utf8_boundaries(refs: tuple[str, ...]) -> None:
         assert not kernel.valid_text_evidence(refs[::-1], bits, digest)
 
 
+def test_record_evidence_checks_every_reference_byte() -> None:
+    kernel = native.load("indexed_pages")
+    if kernel is None:
+        pytest.skip("build indexed_pages for native benchmark validation")
+    refs = ("sha256:" + "0" * 64,)
+    digest = benchmark(refs).encode()
+    for index, byte in enumerate(digest):
+        changed = digest[:index] + bytes([byte ^ 1]) + digest[index + 1:]
+        assert not kernel.valid_text_evidence(refs, b"0", changed)
+        assert not kernel.valid_record_evidence(refs[0].encode(), b"0", changed)
+
+
 def test_text_evidence_uses_native_validation_without_coercing_records(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
