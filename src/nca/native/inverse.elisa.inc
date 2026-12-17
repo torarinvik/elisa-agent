@@ -249,12 +249,12 @@ module Inverse:
                 raise PlanningError.InvalidGraph if index.contains(label)
                 index <- index.put(label, position.i64())
 
-        handler static Roots(events: view[i64]) for Evidence:
+        handler static ActionColumns(events: view[i64], moves: dict[i64, i64]) for Evidence:
             def horizon(event: i64) -> i64:
                 events[3 * event + 2]
 
             def choice(event: i64) -> i64 error[PlanningError]:
-                events[3 * event]
+                get moves[events[3 * event + 1]] else raise PlanningError.InvalidGraph
 
         # Group by horizon once. The filter restores the original chronology
         # when applying the log likelihoods to avoid reordering evidence.
@@ -426,7 +426,6 @@ module Inverse:
 
         def discover(moves: view[i64], events: view[i64], priors: view[f64], sureness: f64, along: bool, grouped: mutable view[i64], indices: view[i64], limits: view[i64]) -> darray[f64] error[PlanningError] can[GoalModel, Memory.Allocate, Abort.Panic]:
             frontier, partial, targets, chances =
-                move_ids: dict[i64, i64] = try label_index(moves)
                 capacity: usize = 576460752303423487 / max(moves.len, priors.len)
                 # New observation roots enter after the preceding layer's successors.
                 # Freeze each frontier before expanding it, leaving terminal rows empty.
@@ -435,9 +434,8 @@ module Inverse:
                         depth: usize = limits.len - 1 - offset
                         for slot in (0 if depth == 0 else limits[depth - 1])..<limits[depth] |frontier, grouped|:
                             grouped[slot] <- |frontier|
-                                row: i64 = try register(&frontier, grouped[slot], false, capacity)
-                                column: i64 = get move_ids[events[3 * indices[slot] + 1]] else raise PlanningError.InvalidGraph
-                                row * moves.len.i64() + column
+                                row: i64 = try register(&frontier, events[3 * indices[slot]], false, capacity)
+                                row * moves.len.i64() + grouped[slot]
                     first <- |frontier, ends, targets, chances|
                         stop: usize = frontier.labels.count
                         for row in first..<stop |frontier, ends, targets, chances|:
@@ -466,8 +464,11 @@ module Inverse:
     public:
         def infer_reachable(moves: view[i64], events: view[i64], priors: view[f64], sureness: f64, along: bool) -> darray[f64] error[PlanningError] can[GoalModel, Memory.Allocate, Abort.Panic]:
             raise PlanningError.InvalidGraph if moves.len == 0 or events.len % 3 != 0
+            # Resolve every action before expanding any state. Discovery fills
+            # in the row offsets in the same buffer as the validated columns.
+            move_ids: dict[i64, i64] = try label_index(moves)
             can Evidence as EvidenceInput:
-                can Evidence with Roots(events):
-                    roots, indices, limits = try group_evidence(events.len.i64() / 3, priors, sureness)
-                    grouped: mutable darray[i64] = roots
+                can Evidence with ActionColumns(events, move_ids):
+                    columns, indices, limits = try group_evidence(events.len.i64() / 3, priors, sureness)
+                    grouped: mutable darray[i64] = columns
                     return try discover(moves, events, priors, sureness, along, grouped[0:grouped.count], indices[0:indices.count], limits[0:limits.count])
