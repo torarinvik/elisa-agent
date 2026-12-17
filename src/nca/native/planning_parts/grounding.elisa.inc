@@ -87,15 +87,15 @@ extend Specialize:
         # Numbers the scope key `words` and, unless this round has its scope, appends the
         # scope with `fuel`.
         def meet(words: view[i64], fuel: i64, state: mutable Grounding&, round: mutable Round&) -> void can[Memory.Allocate, Abort.Panic]:
-            known: i64 = WordTables::find(&state.keys, words)
-            number: i64 = known if known >= 0 else WordTables::count(&state.keys)
-            register(state, words) if known < 0
+            number: i64 = |state|
+                known: i64 = WordTables::find(&state.keys, words)
+                if known >= 0:
+                    known
+                else:
+                    WordTables::append(state.keys, words)
+                    state.first_result.push(-1)
+                    WordTables::count(&state.keys) - 1
             admit(round, number, fuel)
-
-        # Numbers the new scope key `words` next.
-        def register(state: mutable Grounding&, words: view[i64]) -> void can[Memory.Allocate, Abort.Panic]:
-            WordTables::append(state.keys, words)
-            state.first_result.push(-1)
 
         # Appends the scope of key `number` and `fuel` to the round unless it has it.
         def admit(round: mutable Round&, number: i64, fuel: i64) -> void can[Memory.Allocate, Abort.Panic]:
@@ -113,8 +113,9 @@ extend Specialize:
                     raise PlanningError.InvalidGraph if rule < 0 or rule.usize() >= shapes.len
                     (shapes[rule], rule_slots[rule - 1] if rule > 0 else 0, rule_slots[rule])
                 for slot in first_slot..<last_slot |state, round|:
-                    bindings: view[i64] = derived[cursor + 2:cursor + 2 + shape.bindings]
-                    key: darray[i64] = try slot_key(slot_program[(slot_ends[slot - 1] if slot > 0 else 0):slot_ends[slot]], bindings, region)
+                    key: darray[i64] =
+                        bindings: view[i64] = derived[cursor + 2:cursor + 2 + shape.bindings]
+                        try slot_key(slot_program[(slot_ends[slot - 1] if slot > 0 else 0):slot_ends[slot]], bindings, region)
                     meet(key[0:key.count], fuel, state, round)
                 cursor += 2 + shape.bindings + shape.inputs
 
@@ -165,11 +166,12 @@ extend Specialize:
         def keep_results(sequence: i64, pool: view[i64], child: ScopeRow, parent_key: i64, held: WordTable&, state: mutable Grounding&) -> i64 can[Memory.Allocate, Abort.Panic]:
             region: view[i64] = pool[child.pool_start:child.pool_start + child.terms]
             while offset < region.len.i64() |offset: mutable i64 = 0, added: mutable i64 = 0, state| -> added:
-                entry: mutable darray[i64] = [parent_key, sequence]
-                entry.extend(region[offset + 1:region[offset]])
-                if WordTables::find(held, entry[1:entry.count]) < 0 and WordTables::find(&state.results, entry[0:entry.count]) < 0:
-                    keep(state, parent_key, entry[0:entry.count])
-                    added += 1
+                _ = |state, added|
+                    entry: mutable darray[i64] = [parent_key, sequence]
+                    entry <- entry.extend(region[offset + 1:region[offset]])
+                    if WordTables::find(held, entry[1:entry.count]) < 0 and WordTables::find(&state.results, entry[0:entry.count]) < 0:
+                        keep(state, parent_key, entry[0:entry.count])
+                        added += 1
                 offset <- region[offset]
 
         # Keeps the new map result `entry` as the newest of the scope `parent_key`.

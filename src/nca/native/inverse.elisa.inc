@@ -380,12 +380,12 @@ module Inverse:
             raise PlanningError.InvalidGraph if states.len == 0 or moves.len == 0 or events.len % 3 != 0
             raise PlanningError.InvalidCost if priors.len == 0
             raise PlanningError.ResourceLimit if max(moves.len, priors.len) >= 576460752303423487 / states.len
-            state_ids: dict[i64, i64] = try label_index(states)
-            grouped, indices, limits =
-                move_ids: dict[i64, i64] = try label_index(moves)
-                try group_labeled(events, state_ids, move_ids, moves.len.i64(), priors, sureness)
-            ends, targets, chances =
-                for state in states |ends: mutable darray[i64] = [], targets: mutable darray[i64] = [], chances: mutable darray[f64] = []| -> (ends, targets, chances):
+            grouped, indices, limits, ends, targets, chances =
+                state_ids: dict[i64, i64] = try label_index(states)
+                grouped, indices, limits =
+                    move_ids: dict[i64, i64] = try label_index(moves)
+                    try group_labeled(events, state_ids, move_ids, moves.len.i64(), priors, sureness)
+                for state in states |ends: mutable darray[i64] = [], targets: mutable darray[i64] = [], chances: mutable darray[f64] = []| -> (grouped, indices, limits, ends, targets, chances):
                     for action in moves |ends, targets, chances|:
                         _ = |targets, chances|
                             count: usize = try GoalModel.outcomes(state, action)

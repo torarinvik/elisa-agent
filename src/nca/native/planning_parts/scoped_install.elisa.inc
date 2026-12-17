@@ -201,10 +201,11 @@ extend Specialize:
         # Numbers an instance's slot scopes and targets in the catalog and adds them to the
         # instance types.
         def add_slots(arities: view[i64], slots: SlotPatterns, rule: i64, spans: view[i64], grounded: view[i64], catalog: mutable ScopeCatalog&, instances: mutable InstanceTypes&) -> void error[PlanningError] can[Memory.Allocate, Abort.Panic]:
-            first_slot: i64 = slots.rule_slots[rule - 1] if rule > 0 else 0
-            for slot in first_slot..<slots.rule_slots[rule] |catalog, instances|:
-                instances.slot_scopes.push(try slot_scope(arities, span_of(slots.inputs, slots.input_ends, slot), spans, grounded, catalog))
-                instances.slot_targets.push(try number_term(arities, span_of(slots.targets, slots.target_ends, slot), spans, grounded, catalog))
+            _ = |catalog, instances|
+                first_slot: i64 = slots.rule_slots[rule - 1] if rule > 0 else 0
+                for slot in first_slot..<slots.rule_slots[rule] |catalog, instances|:
+                    instances.slot_scopes.push(try slot_scope(arities, span_of(slots.inputs, slots.input_ends, slot), spans, grounded, catalog))
+                    instances.slot_targets.push(try number_term(arities, span_of(slots.targets, slots.target_ends, slot), spans, grounded, catalog))
             instances.slot_ends.push(instances.slot_scopes.count.i64())
 
         # Numbers an instance's inputs and slots in the catalog and adds them to the instance
@@ -220,8 +221,9 @@ extend Specialize:
         def add_element_chain(catalog: mutable ScopeCatalog&, number: i64, sequence: i64) -> void can[Memory.Allocate, Abort.Panic]:
             while term.count > 0 and term[0] == sequence |term: mutable darray[i64] = [word for word in WordTables::entry(&catalog.types, number)], catalog|:
                 element: darray[i64] = [word for word in term[1:term.count]]
-                members: darray[i64] = [WordTables::intern(catalog.types, element[0:element.count])]
-                _ = add_scope(catalog, element[0:element.count], members[0:1])
+                _ = |catalog|
+                    members: darray[i64] = [WordTables::intern(catalog.types, element[0:element.count])]
+                    _ = add_scope(catalog, element[0:element.count], members[0:1])
                 term <- element
 
         # Adds the elements of every sequence type to the catalog.
@@ -243,10 +245,10 @@ extend Specialize:
             catalog: mutable ScopeCatalog = empty_catalog()
             distinct_givens: bool = try add_root_scope(arities, available, grounded, catalog)
             goal_types, _ = try number_terms(arities, goals, grounded[0:0], grounded, catalog)
-            outputs: darray[i64] =
-                for start in order |catalog, outputs: mutable darray[i64] = []| -> outputs:
-                    outputs.push(try number_output(arities, program, ends, grounded, start, catalog))
-            instances: InstanceTypes =
+            instances: InstanceTypes = |catalog|
+                outputs: darray[i64] =
+                    for start in order |catalog, outputs: mutable darray[i64] = []| -> outputs:
+                        outputs.push(try number_output(arities, program, ends, grounded, start, catalog))
                 for start in order |catalog, instances: mutable InstanceTypes = InstanceTypes{outputs: outputs, input_ends: [], inputs: [], slot_ends: [], slot_scopes: [], slot_targets: []}| -> instances:
                     try add_instance(arities, slots, program, ends, grounded, start, catalog, instances)
             add_elements(catalog, sequence)

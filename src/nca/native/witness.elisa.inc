@@ -45,31 +45,32 @@ module Witness:
             while root >= 0 |root: mutable i64 = first, built: mutable dict[i64, i64] = {}, records: mutable darray[i64] = []| -> records:
                 raise PlanningError.InvalidGraph if built.contains(root)
                 _ = try decision(root, target, floor >= 0, given, outputs, rules)
-                pending: mutable darray[i64] = [root]
-                while pending.count > 0 |pending, built, records|:
-                    item: i64 = pending.pop()
-                    node: i64 = item if item >= 0 else -1 - item
-                    continue if built.contains(node)
-                    rule: i64 = -1 - node % width if floor >= 0 and rules[node] < 0 else rules[node]
-                    start: i64 = ends[rule - 1] if rule > 0 else 0
-                    stop: i64 = ends[rule] if rule >= 0 else 0
-                    raise PlanningError.InvalidGraph if start < 0 or stop < start or stop.usize() > inputs.len
-                    if item >= 0 and start < stop:
-                        pending.push(-1 - node)
-                        for port, vertex in inputs[start:stop].enumerate() |pending|:
-                            index: i64 = try child(node, port, vertex, width, floor, starts, children)
-                            _ = try decision(index, vertex, floor >= 0, given, outputs, rules)
-                            pending.push(index)
-                    else:
-                        built <- built.put(node, built.count.i64())
-                        records.push(rule)
-                        records.push(stop - start)
-                        for port, vertex in inputs[start:stop].enumerate() |records|:
-                            ordinal: i64 =
+                _ = |built, records|
+                    pending: mutable darray[i64] = [root]
+                    while pending.count > 0 |pending, built, records|:
+                        item: i64 = pending.pop()
+                        node: i64 = item if item >= 0 else -1 - item
+                        continue if built.contains(node)
+                        rule: i64 = -1 - node % width if floor >= 0 and rules[node] < 0 else rules[node]
+                        start: i64 = ends[rule - 1] if rule > 0 else 0
+                        stop: i64 = ends[rule] if rule >= 0 else 0
+                        raise PlanningError.InvalidGraph if start < 0 or stop < start or stop.usize() > inputs.len
+                        if item >= 0 and start < stop:
+                            pending.push(-1 - node)
+                            for port, vertex in inputs[start:stop].enumerate() |pending|:
                                 index: i64 = try child(node, port, vertex, width, floor, starts, children)
-                                get built[index] else -1
-                            raise PlanningError.InvalidGraph if ordinal < 0
-                            records.push(ordinal)
+                                _ = try decision(index, vertex, floor >= 0, given, outputs, rules)
+                                pending.push(index)
+                        else:
+                            built <- built.put(node, built.count.i64())
+                            records.push(rule)
+                            records.push(stop - start)
+                            for port, vertex in inputs[start:stop].enumerate() |records|:
+                                ordinal: i64 =
+                                    index: i64 = try child(node, port, vertex, width, floor, starts, children)
+                                    get built[index] else -1
+                                raise PlanningError.InvalidGraph if ordinal < 0
+                                records.push(ordinal)
                 _ =
                     result: i64 = get built[root] else -1
                     raise PlanningError.InvalidGraph if result < 0
