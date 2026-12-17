@@ -186,6 +186,31 @@ def test_raw_removal_rechecks_stored_body(store: IndexedStore, tmp_path: Path) -
     assert store.inspect() == receipt
 
 
+def test_eviction_output_is_bounded_and_matches_owned_result(store: IndexedStore) -> None:
+    from array import array
+
+    store.create_channels(1, 1, capacity_bytes=5000)
+    channel = store.records(read_effect="read", write_effect="write")
+    first, second = (MemoryRecord("item", bytes([i]), "source", i) for i in range(2))
+    with expert_scope(BOTH):
+        channel.append_many([first, second])
+    requests = [{"reference": item.ref.encode(), "protected": False} for item in (first, second)]
+    kernel = store._kernel
+    before = store.inspect()
+    transaction = 10 if before["transaction"] != 10 else 11
+    with pytest.raises(kernel.RootError) as error:
+        kernel.evict_records_into(store._path, b"records", transaction, requests, 1, False,
+                                  array("Q", [0]), store._budget, 4096)
+    assert error.value.code == 6 and store.inspect() == before
+    charges = array("Q", [9, 9, 9])
+    count = kernel.evict_records_into(store._path, b"records", transaction, requests, 1, False,
+                                      charges, store._budget, 4096)
+    assert count == 1 and list(charges) == [len(first.encode()) + 71, 0, 9]
+    owned = kernel.evict_records(store._path, b"records", transaction + 2, requests[1:], 1, False,
+                                  store._budget, 4096)
+    assert list(owned) == [len(second.encode()) + 71]
+
+
 def test_ordered_admission_preserves_duplicates_and_prior_commits(store: IndexedStore) -> None:
     store.create_channels(1, 1, capacity_bytes=5000)
     channel = store.records(read_effect="read", write_effect="write")

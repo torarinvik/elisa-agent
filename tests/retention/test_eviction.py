@@ -163,6 +163,52 @@ def test_candidates_prefer_drawn_cases_then_append_order(memory: Memory) -> None
     assert len(result.removed) == 1 and result.removed[0] == drawn[0]
 
 
+def test_inherited_catalog_reuses_immutable_protection(memory: Memory) -> None:
+    _, refs = memory
+    catalog, _ = catalog_and_gate(refs)
+    original = protected(catalog)
+    inherited = RouteCatalog(tuple(catalog.routes.values()), None, _previous=catalog)
+    exposed = catalog.retained[0].claim.get("records")
+    assert isinstance(exposed, list)
+    exposed.clear()
+    assert protected(inherited) is original
+    assert original == frozenset(refs[:20])
+    assert inherited.record_evidence == (("root", refs[:20]),)
+
+
+def test_native_budget_error_withdraws_committed_prefix(tmp_path: Path) -> None:
+    from nca.memory import IndexedStore
+
+    store = IndexedStore(tmp_path / "memory")
+    store.create_channels(1, 1, capacity_bytes=5000)
+    channel = store.records(read_effect="read", write_effect="write")
+    limited = store.records(read_effect="read", write_effect="write", payload_bytes=512)
+    with expert_scope(SCOPE):
+        large = channel.append(MemoryRecord("item", bytes(1024), "source", 0))
+        small = channel.append(MemoryRecord("item", b"x", "source", 1))
+        refs = (small, large)
+        claim = evaluation("root", benchmark(refs), [True, True], "lab", records=refs)
+        gate = SampledGate(limited, (claim,), {"lab"}, tolerance=0.5, confidence=0.5, seed=2,
+                           max_cases=100)
+        with pytest.raises(BufferError):
+            evict(limited, refs, sampler=gate, forced=True)
+        assert gate.unused("root") == {large}
+        assert channel.scan(limit=2) == ((1, large),)
+
+
+def test_forced_failure_withdraws_only_committed_removals(memory: Memory) -> None:
+    store, refs = memory
+    catalog, claims = catalog_and_gate(refs)
+    gate = SampledGate(store, claims, {"lab"}, tolerance=0.5, confidence=0.5, seed=2,
+                       max_cases=100)
+    with pytest.raises(KeyError, match="absent"):
+        evict(store, [refs[0], "absent", refs[1]], catalog=catalog, sampler=gate, forced=True)
+    assert gate.unused("root") == frozenset(refs[1:20])
+    assert store.get(refs[1]).ref == refs[1]
+    with pytest.raises(KeyError):
+        store.get(refs[0])
+
+
 def test_forced_removal_withdraws_evidence_and_reports_it(memory: Memory) -> None:
     """``NCA.withdraw_fresh``: later draws use only remaining unused cases."""
     store, refs = memory

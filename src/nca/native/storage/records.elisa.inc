@@ -397,32 +397,44 @@ extend IndexedPages:
 
         # A zero charge is a kept record. End before a missing reference so
         # the caller can identify it from the length of the processed prefix.
-        def evict_prefix(path: cstr, name: view[u8], transaction: u64, requests: darray[EvictionRequest]&, needed: u64, budget: usize, payload_bytes: usize) -> darray[u64] error[RootError] can[RecordProtection, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
-            for index, request in requests[:].enumerate() |remaining: mutable u64 = needed, charges: mutable darray[u64] = []| -> charges:
-                return charges if remaining == 0
+        def evict_prefix(path: cstr, name: view[u8], transaction: u64, requests: darray[EvictionRequest]&, needed: u64, charges: mutable view[u64], budget: usize, payload_bytes: usize) -> usize error[RootError] can[RecordProtection, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+            for index, request in requests[:].enumerate() |charges, remaining: mutable u64 = needed, processed: mutable usize = 0| -> processed:
+                return processed if remaining == 0
                 charge: u64 =
                     if RecordProtection.keep(request.protected):
                         0
                     else:
                         catch remove_record(path, name, request.reference[:], transaction + index.u64(), budget, payload_bytes):
                             released:
-                                return charges if released == 0
+                                return processed if released == 0
                                 released
                             error failure:
                                 # Match the backend's recoverable invalid-record outcomes.
                                 raise failure if not (failure == RootError.RetainedParent or failure == RootError.Corrupt or failure == RootError.Unsupported or failure == RootError.MissingParent or failure == RootError.DigestMismatch or failure == RootError.SupersessionType)
                                 0.u64()
                 remaining <- remaining - charge if charge < remaining else 0
-                charges <- charges.push(charge)
+                charges[index] <- charge
+                processed += 1
 
     public:
-        def evict_records(path: cstr, name: view[u8], transaction: u64, requests: darray[EvictionRequest]&, needed: u64, forced: bool, budget: usize, payload_bytes: usize) -> darray[u64] error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+        # A positive charge is written only after publication succeeds.
+        # On error the caller can still reconcile earlier committed removals.
+        def evict_records_into(path: cstr, name: view[u8], transaction: u64, requests: darray[EvictionRequest]&, needed: u64, forced: bool, charges: mutable view[u64], budget: usize, payload_bytes: usize) -> usize error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             raise RootError.Conflict if transaction == 0 or requests.count.u64() > 0xffffffffffffffff - transaction
+            raise RootError.Exhausted if charges.len < requests.count
+            for index in 0..<requests.count |charges|:
+                charges[index] <- 0
             if forced:
                 can RecordProtection with WithdrawEvidence():
-                    return try evict_prefix(path, name, transaction, requests, needed, budget, payload_bytes)
+                    return try evict_prefix(path, name, transaction, requests, needed, charges, budget, payload_bytes)
             can RecordProtection with PreserveEvidence():
-                return try evict_prefix(path, name, transaction, requests, needed, budget, payload_bytes)
+                return try evict_prefix(path, name, transaction, requests, needed, charges, budget, payload_bytes)
+
+        def evict_records(path: cstr, name: view[u8], transaction: u64, requests: darray[EvictionRequest]&, needed: u64, forced: bool, budget: usize, payload_bytes: usize) -> darray[u64] error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+            charges: mutable darray[u64] = [0 for _ in requests[:]]
+            processed: usize = try evict_records_into(path, name, transaction, requests, needed, forced, charges[:], budget, payload_bytes)
+            charges <- charges.resize(processed)
+            charges
 
         # Zero means absent. Every removed record also releases its 71-byte key.
         def remove_record(path: cstr, name: view[u8], reference: view[u8], transaction: u64, budget: usize, payload_bytes: usize) -> u64 error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:

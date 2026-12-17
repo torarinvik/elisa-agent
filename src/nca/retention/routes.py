@@ -12,13 +12,14 @@ import json
 import math
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
+from functools import cached_property
 from types import MappingProxyType
 from typing import Any
 
 from nca.abi import Contract, Manifest, Message, Module, TypeId
 from nca.evidence import EVALUATION, Issuers
 from nca.memory import MemoryBackend, MemoryRecord
-from nca.objects import Attestation, canonical, object_from
+from nca.objects import Attestation, Ref, canonical, object_from
 from nca.planner import Apply, Given, Map, Plan, output_type
 from nca.retention import ReplayGate, ReplayResult, replay_gate
 from nca.retention.sampled import SampledDecision, SampledGate
@@ -105,6 +106,7 @@ def _rewrite(plan: Plan, changes: Mapping[int, Module], memo: dict[int, Plan]) -
     for node in _postorder(plan):
         if id(node) in memo:
             continue
+        result: Plan
         if isinstance(node, Given):
             result = node
         elif isinstance(node, Map):
@@ -143,6 +145,44 @@ class GuardedUpdate:
         return self.retained.accepted and self.current.accepted
 
 
+@dataclass(frozen=True)
+class _RetainedEvidence:
+    """Share immutable bytes and their eviction index across inherited catalogs."""
+
+    encoded: tuple[bytes, ...]
+
+    def read(self, index: int) -> Attestation:
+        attestation = object_from(json.loads(self.encoded[index]))
+        if not isinstance(attestation, Attestation) or attestation.kind != EVALUATION:
+            raise ValueError("expected a retained evaluation")
+        return attestation
+
+    @cached_property
+    def records(self) -> tuple[tuple[str, tuple[Ref, ...]], ...]:
+        evidence = []
+        for index in range(len(self.encoded)):
+            attestation = self.read(index)
+            identity = attestation.claim["identity"]
+            records = attestation.claim.get("records")
+            if not isinstance(identity, str):
+                raise ValueError("retained evaluation must name a route")
+            if records is None:
+                continue
+            if not isinstance(records, list):
+                raise ValueError("retained records must be a list")
+            references: list[Ref] = []
+            for reference in records:
+                if not isinstance(reference, str):
+                    raise ValueError("retained record references must be strings")
+                references.append(reference)
+            evidence.append((identity, tuple(references)))
+        return tuple(evidence)
+
+    @cached_property
+    def references(self) -> frozenset[Ref]:
+        return frozenset(ref for _, records in self.records for ref in records)
+
+
 class RouteCatalog:
     """Registered pinned routes, generalized to an immutable multi-root snapshot.
 
@@ -150,6 +190,11 @@ class RouteCatalog:
     implementations. Retained metadata is snapshotted as canonical bytes. Public
     route maps are read-only. Live expert objects must obey version immutability.
     """
+
+    _retained: _RetainedEvidence
+    _metadata: Mapping[int, tuple[Module, Manifest]]
+    _dependencies: Mapping[str, frozenset[int]]
+    _by_anchor: Mapping[str, tuple[int, ...]]
 
     def __init__(
         self,
@@ -200,26 +245,23 @@ class RouteCatalog:
         if retained is None:
             if _previous is None or entries.keys() != _previous.routes.keys():
                 raise ValueError("inherited evidence requires the same previous anchor set")
-            encoded = _previous._retained
+            evidence = _previous._retained
             by_anchor = _previous._by_anchor
         else:
             encoded = tuple(canonical(attestation.data()) for attestation in tuple(retained))
+            evidence = _RetainedEvidence(encoded)
             positions: dict[str, list[int]] = {}
-            for index, data in enumerate(encoded):
-                attestation = object_from(json.loads(data))
-                if (
-                    not isinstance(attestation, Attestation)
-                    or attestation.kind != EVALUATION
-                    or attestation.claim.get("identity") not in entries
-                ):
+            for index in range(len(encoded)):
+                identity = evidence.read(index).claim.get("identity")
+                if not isinstance(identity, str) or identity not in entries:
                     raise ValueError("retained evaluation does not name a registered anchor")
-                positions.setdefault(attestation.claim["identity"], []).append(index)
+                positions.setdefault(identity, []).append(index)
             by_anchor = MappingProxyType(
                 {anchor: tuple(indices) for anchor, indices in positions.items()}
             )
         self._routes = MappingProxyType(entries)
         self._dependents = {key: frozenset(anchors) for key, anchors in dependents.items()}
-        self._retained = encoded
+        self._retained = evidence
         self._by_anchor = by_anchor
         self._dependencies = MappingProxyType(dependencies)
         self._metadata = MappingProxyType(metadata)
@@ -234,7 +276,17 @@ class RouteCatalog:
 
     @property
     def retained(self) -> tuple[Attestation, ...]:
-        return tuple(object_from(json.loads(data)) for data in self._retained)
+        return tuple(self._retained.read(index) for index in range(len(self._retained.encoded)))
+
+    @property
+    def record_evidence(self) -> tuple[tuple[str, tuple[Ref, ...]], ...]:
+        """Attested records in claim order, including repeated anchors."""
+        return self._retained.records
+
+    @property
+    def protected_records(self) -> frozenset[Ref]:
+        """All references named by this snapshot's retained evaluations."""
+        return self._retained.references
 
     def replace(
         self,
@@ -356,7 +408,7 @@ class RouteCatalog:
         self.validate_versions()
         anchors = tuple(anchor for anchor in self.routes if anchor in proposed)
         positions = sorted(index for anchor in anchors for index in self._by_anchor.get(anchor, ()))
-        assertions = tuple(object_from(json.loads(self._retained[index])) for index in positions)
+        assertions = tuple(self._retained.read(index) for index in positions)
         covered = {attestation.claim["identity"] for attestation in assertions}
         if sampler is not None:
             covered = {anchor for anchor in anchors if sampler.knows(anchor)}

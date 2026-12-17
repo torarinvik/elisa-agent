@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from array import array
 from collections.abc import Iterator, Sequence
 from pathlib import Path
 from secrets import randbits
@@ -271,6 +272,12 @@ class IndexedRecords:
         request needs no write authority because it never accesses storage.
         """
         removed: list[Ref] = []
+        freed, kept = self.evict_ordered_into(references, guard, removed, forced=forced, needed=needed)
+        return tuple(removed), freed, kept
+
+    def evict_ordered_into(self, references: Sequence[Ref], guard: frozenset[Ref], removed: list[Ref], *,
+                           forced: bool, needed: int | None) -> tuple[int, tuple[Ref, ...]]:
+        """Append confirmed removals to the caller's list even if a later candidate fails."""
         kept: list[Ref] = []
         freed = 0
         # Bound temporary bindings and native call-arena lifetimes. Each page
@@ -289,20 +296,22 @@ class IndexedRecords:
             requests = [{"reference": ref.encode(), "protected": ref in guard} for ref in window]
             maximum = (1 << 64) - 1
             target = maximum if needed is None else min(needed - freed, maximum)
+            charges = array("Q", [0]) * len(window)
             try:
-                charges = self.store._kernel.evict_records(
+                processed = self.store._kernel.evict_records_into(
                     self.store._path, self.channel.encode(), randbits(63) or 1, requests,
-                    target, forced, self.store._budget, self._budget)
+                    target, forced, charges, self.store._budget, self._budget)
             except self.store._kernel.RootError as error:
+                removed.extend(ref for ref, charge in zip(window, charges, strict=True) if charge)
                 self.store._raise(error.code)
                 raise
             released = sum(charges)
-            if len(charges) < len(window) and released < target:
-                raise KeyError(window[len(charges)])
-            for reference, charge in zip(window, charges, strict=False):
-                (removed if charge else kept).append(reference)
+            for index in range(processed):
+                (removed if charges[index] else kept).append(window[index])
+            if processed < len(window) and released < target:
+                raise KeyError(window[processed])
             freed += released
-        return tuple(removed), freed, tuple(kept)
+        return freed, tuple(kept)
 
     def remove(self, reference: Ref) -> int:
         require_effect(self.write_effect)

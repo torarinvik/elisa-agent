@@ -3542,17 +3542,24 @@ and verifies the logical capacity. The equivalent scalar comparison uses
 This control covers ordered replacements only. Individual reads, replay,
 policy selection and other payload distributions require separate evidence.
 
-For ordered eviction, `retention.eviction` takes one catalog snapshot,
-collects pending and unsampled references, and deduplicates candidates in
-request order. Backends can provide the `evict_ordered` capability.
+For ordered eviction, the route catalog lazily indexes immutable record
+references from the canonical attestations. Inherited snapshots share this
+index. Public attestation reads still produce fresh objects. Ordinary
+eviction combines the catalog references with pending and unused records.
+Forced eviction validates the same evidence and skips constructing the
+guard. Both deduplicate candidates in request order. Backends can provide
+the `evict_ordered_into` capability.
 `IndexedRecords` submits up to 128 candidates per call and carries the
 remaining byte target across calls. Static Elisa handlers select ordinary
 protection or forced withdrawal. Both policies retain parents of live
 children and use the same checked removal operation. The result covers
 the processed prefix, with a zero charge for each kept record. A missing
 key stops processing and raises `KeyError` after any prior commits. These
-are independent publications, not an atomic batch. The retention layer
-updates the sampler and reports affected routes after successful eviction.
+are independent publications. Elisa writes positive charges into a bounded
+caller buffer only for confirmed deletions. The retention layer withdraws
+those records from the sampler even if a later candidate fails. An uncertain
+publication still requires inspection. A successful forced eviction also
+reports the affected routes.
 The Lean protection result describes the policy. Implementation coverage
 comes from tests including pending references, parent checks and forced
 withdrawal.
@@ -3565,7 +3572,10 @@ protects every fourth, and releases the charge of 36 candidates before
 replenishing those same records. The control times both bindings, checks
 the eviction result and new positions, and replays the retained window
 between samples. It exercises pending protection without a route catalog
-or sampled gate.
+or sampled gate. The separate `indexed record forced eviction` control names
+all 64 records in one retained evaluation, forces removal of the first 36,
+checks the affected route and withdrawal count, then re-admits the records
+and revalidates the evidence in the sampler inside the timed batch.
 
 For standalone raw pages, `PageBranches` opens one immutable indexed
 snapshot. The host keeps its path stable and assigns each live tree a
