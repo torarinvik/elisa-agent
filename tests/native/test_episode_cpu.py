@@ -34,6 +34,23 @@ def test_goal_controls_validate_entries_and_refuse_disabled_native_execution() -
         assert "native execution is disabled" in rows[0]
 
 
+def test_acquisition_controls_require_sources_and_native_execution(monkeypatch: pytest.MonkeyPatch) -> None:
+    for library in ("LEARNER", "JUDGE"):
+        monkeypatch.setenv(f"NCA_BENCH_{library}", "unused")
+    monkeypatch.delenv("NCA_BENCH_SOURCE", raising=False)
+    missing = controls("acquisition, native source")
+    assert missing.returncode == 1
+    assert "not run: set NCA_BENCH_SOURCE" in missing.stdout
+
+    monkeypatch.setenv("NCA_BENCH_SOURCE", "unused")
+    disabled = controls("acquisition, native")
+    assert disabled.returncode == 1
+    for provider in ("acquiring_sourced", "acquiring_fitted"):
+        rows = [line for line in disabled.stdout.splitlines() if f"`learning.testing:{provider}`" in line]
+        assert len(rows) == 1
+        assert "native execution is disabled" in rows[0]
+
+
 def test_inverse_and_storage_controls_require_native_execution() -> None:
     result = controls("inverse fit", "read associations", "prefetch selection", "prefetch replay", "dictionary writes", "bound writes", "indexed record")
     assert result.returncode == 1

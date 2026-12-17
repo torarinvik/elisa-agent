@@ -2065,6 +2065,13 @@ learner: 0.38–0.46% outside Elisa at 0.27–0.29 ms a decision, against
 13 December 2026). Screening, durable history, stages and ranked candidates
 are still the Python acquirer's alone.
 
+Run `python benchmarks/episode_cpu.py --workloads "acquisition, native"`
+with `NCA_BENCH_LEARNER`, `NCA_BENCH_JUDGE` and `NCA_BENCH_SOURCE` pointing
+to shared libraries built from `tests/native/{learner,judge,source}.elisa`.
+Each decision uses four training cases and 16,384 validation cases. The
+packed control replays a fixed fixture. The native source advances across
+decisions. Both check parameters, errors, calls, labels and stream position.
+
 A stream may be made natively instead of packed in Python: `CaseSource`
 names a source library exporting `nca_cases_v1`
 (`src/nca/native/retention/sourcing.elisa.inc`), which writes cases
