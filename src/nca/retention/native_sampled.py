@@ -11,7 +11,7 @@ from array import array
 from collections import defaultdict
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
-from itertools import accumulate, chain
+from itertools import accumulate
 
 from nca import native
 from nca.evidence import Issuers
@@ -131,7 +131,11 @@ class NativeSampledGate:
         except self._episode_error as error:
             raise ValueError("a pooled case is a retained case of its route") from error
         del batch[count:]
-        self._pools[route].extend(batch)
+        # Both admission paths supply private storage, even for caller arrays.
+        if self._pools[route]:
+            self._pools[route].extend(batch)
+        elif count:
+            self._pools[route] = batch
         self._known.add(route)
         self._stale |= bool(count)
 
@@ -271,9 +275,14 @@ class NativeSampledGate:
         """
         self._grow()
         if self._stale:
-            packed = array("q")
-            for pool in self._pools:
-                packed.extend(pool)
+            # The native reader borrows the cases for this call. A single
+            # route already has the contiguous layout it expects.
+            if len(self._pools) == 1:
+                packed = self._pools[0]
+            else:
+                packed = array("q")
+                for pool in self._pools:
+                    packed.extend(pool)
             self._pool_record = dict(cases=packed, ends=array("q", accumulate(map(len, self._pools))))
             self._stale = False
         replay = self.replay
@@ -288,5 +297,5 @@ class NativeSampledGate:
         added = len(self.replay) - len(self._pools)
         if added > 0:
             self._pools.extend(array("q") for _ in range(added))
-            self._positions = array("q", chain(self._positions[:-1], [0] * added, self._positions[-1:]))
+            self._positions[-1:-1] = array("q", [0]) * added
             self._stale = True

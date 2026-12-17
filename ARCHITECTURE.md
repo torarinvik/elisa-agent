@@ -830,8 +830,10 @@ Elisa Learn's `Grouping::shuffle` on just the fresh prefix. Duplicate
 requests and rejected batches consume no draws. For newly attested cases,
 `Native::pool_suffix` derives indices from the owner count and output
 length. Both entries specialize the same validation and compaction loop
-through static `CaseSource` handlers. The packed route arrays
-are concatenated only when the decision batch needs an updated pool.
+through static `CaseSource` handlers. An empty pool takes ownership of
+the private shuffled batch. Caller arrays remain independent. A decision
+borrows a single route's pool directly. For multiple routes the gate
+concatenates the arrays only when a decision needs updated pools.
 `NativeSampledGate.withdraw` calls `Native::withdraw_cases` with one route's
 case indices. It validates ownership, membership, uniqueness and cursor
 bounds before compacting the pool in draw order. Static `Withdrawal`

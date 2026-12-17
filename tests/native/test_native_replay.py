@@ -595,6 +595,24 @@ def test_rejected_admission_preserves_shuffle_and_membership() -> None:
         assert (state, membership, batch) == before
 
 
+def test_sampled_pool_growth_preserves_draws_and_caller_storage(libraries: dict[str, Path]) -> None:
+    replay = NativeReplay(capacity=3, max_cases=64)
+    expert = replay.library(libraries["expert"])
+    first = replay.route(expert)
+    gate = NativeSampledGate(replay, tolerance=0.5, confidence=0.5, seed=3)
+    batch = array("q", (replay.retain(first, bytes([i, 9]), bytes([i]), passed=True) for i in range(32)))
+    gate.add(first, batch)
+    del batch[:]
+    assert gate.decide({first: expert}).accepted
+    drawn = gate.drawn(first)
+    second = replay.route(expert)
+    gate.add(second, [replay.retain(second, bytes([i, 9]), bytes([i]), passed=True) for i in range(32)])
+    assert gate.decisions == 1 and gate.drawn(first) == drawn and gate.drawn(second) == ()
+    assert gate.decide({second: expert}).accepted
+    assert gate.decisions == 2 and gate.drawn(first) == drawn
+    assert gate.drawn(second) and set(gate.drawn(second)) <= set(range(32, 64))
+
+
 def test_native_withdrawal_preserves_order_and_retires_draws(libraries: dict[str, Path]) -> None:
     replay = NativeReplay(capacity=3, max_cases=32)
     route = replay.route(replay.library(libraries["expert"]))
