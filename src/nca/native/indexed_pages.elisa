@@ -147,9 +147,15 @@ def bind_records(values: darray[RecordValue], payload_bytes: usize) -> EncodedRe
 def append_bound_records(path: cstr, name: view[u8], transaction: u64, ends: view[u64], references: view[u8], payload: view[u8], budget: usize, payload_bytes: usize) -> darray[u64] error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
     try IndexedPages::append_bound_records(path, name, transaction, ends, references, payload, budget, payload_bytes)
 
+# Keep the Python binding columnar so per-record receipts need no mappings.
+struct RecordReceipts:
+    positions: darray[u64]
+    references: darray[darray[u8]]
+
 @python_release_gil
-def append_records(path: cstr, name: view[u8], transaction: u64, values: darray[RecordInput], budget: usize, payload_bytes: usize) -> darray[RecordAppend] error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
-    try IndexedPages::append_inputs(path, name, transaction, &values, budget, payload_bytes)
+def append_record_columns(path: cstr, name: view[u8], transaction: u64, values: darray[RecordInput], budget: usize, payload_bytes: usize) -> RecordReceipts error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+    rows: darray[RecordAppend] = try IndexedPages::append_inputs(path, name, transaction, &values, budget, payload_bytes)
+    RecordReceipts{positions: [row.position for row in rows], references: [row.reference for row in rows]}
 
 @python_release_gil
 def evict_text_into(path: cstr, name: view[u8], transaction: u64, references: darray[sview], protection: view[u8], needed: u64, forced: bool, charges: mutable view[u64], budget: usize, payload_bytes: usize) -> usize error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
@@ -186,7 +192,7 @@ def append_record(path: cstr, name: view[u8], transaction: u64, value: RecordVal
 export pymodule indexed_pages:
     fn bind_records
     fn append_bound_records
-    fn append_records
+    fn append_record_columns
     fn evict_text_into
     fn evict_text_summary
     fn evict_encoded_into

@@ -352,6 +352,17 @@ def test_repeated_eviction_rechecks_protection_order_and_authority(store: Indexe
         channel.evict_ordered_into(refs[::-1], frozenset(), [], forced=True, needed=1)
 
 
+def test_append_receipts_keep_input_order_across_duplicates(store: IndexedStore) -> None:
+    store.create_channels(1, 1, capacity_bytes=100_000)
+    channel = records(store)
+    items = [MemoryRecord("item", bytes([i]), "source", i) for i in range(64)]
+    order = [*range(64), *reversed(range(64)), 0, 63]
+    with expert_scope(BOTH):
+        receipts = channel.append_many([items[i] for i in order])
+        assert receipts == tuple((i + 1, items[i].ref) for i in order)
+        assert channel.usage()[1] == len(items)
+
+
 def test_batch_encode_failure_precedes_publication(store: IndexedStore) -> None:
     store.create_channels(1, 1, capacity_bytes=5000)
     channel = store.records(read_effect="read", write_effect="write")

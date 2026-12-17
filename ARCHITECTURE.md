@@ -3717,7 +3717,9 @@ The batch binding borrows immutable UTF-8 text and payload bytes for the
 call. It preserves the numeric spelling of the scalar API and invokes
 custom text encoders before any publication. Static handlers select the
 borrowed or owned record source. Both use the same canonical encoder,
-transaction range check and ordered publication loop.
+transaction range check and ordered publication loop. The
+`append_record_columns` binding returns positions and owned reference
+bytes in matching order. Python pairs them into the public receipts.
 Run `python benchmarks/episode_cpu.py --workloads 'indexed record eviction'`
 for the sustained cycle. From 64 live records it requests each key twice,
 protects every fourth, and releases the charge of 36 candidates before

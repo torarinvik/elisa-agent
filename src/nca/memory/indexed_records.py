@@ -325,13 +325,13 @@ class IndexedRecords:
             for item in records
         ]
         try:
-            results = self.store._kernel.append_records(
+            results = self.store._kernel.append_record_columns(
                 self.store._path, self.channel.encode(), randbits(63) or 1, values,
                 self.store._budget, self._budget)
         except self.store._kernel.RootError as error:
             self.store._raise(error.code)
             raise
-        return tuple((row["position"], row["reference"].decode("ascii")) for row in results)
+        return tuple(zip(results["positions"], map(bytes.decode, results["references"]), strict=True))
 
     def bind_append(self, records: Sequence[MemoryRecord]) -> Callable[[], tuple[tuple[int, Ref], ...]]:
         """Encode fixed inputs once. Each call verifies and admits them against the live store."""
