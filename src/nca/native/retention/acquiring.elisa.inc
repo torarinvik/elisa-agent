@@ -54,10 +54,6 @@ extend Native:
             raise EpisodeError.ResourceLimit if cutoff == -2 or cutoff >= plan.cases
             AcquisitionRule{cases: plan.cases, cutoff: cutoff, level: level[0]}
 
-        # An indexed comprehension gives the compiler the exact allocation size.
-        def relative_ends(ends: view[i64], base: i64) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
-            [ends[index] - base for index in 0..<ends.len]
-
         # The learner sees offsets relative to the training window. A prefix already
         # has that representation, including every freshly sourced training batch.
         def fitted_training(examining: Examining, cases: LabelledCases, first: usize, count: usize, parameters: mutable view[u8]) -> i64 error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
@@ -72,8 +68,8 @@ extend Native:
             else:
                 input_start: i64 = cases.input_ends[first - 1]
                 label_start: i64 = cases.label_ends[first - 1]
-                relative_inputs: darray[i64] = relative_ends(input_ends, input_start)
-                relative_labels: darray[i64] = relative_ends(label_ends, label_start)
+                relative_inputs: darray[i64] = [end - input_start for end in input_ends]
+                relative_labels: darray[i64] = [end - label_start for end in label_ends]
                 try fit_packed(examining, cases.inputs[input_start.usize():input_stop], relative_inputs[:], cases.labels[label_start.usize():label_stop], relative_labels[:], parameters) can Global{Read,Write}
 
         def fit_packed(examining: Examining, inputs: view[u8], input_ends: view[i64], labels: view[u8], label_ends: view[i64], parameters: mutable view[u8]) -> i64 error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
