@@ -566,6 +566,18 @@ def test_supersession_verifies_parent_digest_and_budget(store: IndexedStore) -> 
         assert store.inspect() == damaged
 
 
+def test_record_text_budget_counts_encoded_bytes(store: IndexedStore) -> None:
+    parent = MemoryRecord("item", b"", "source", 0).ref
+    child = MemoryRecord("item", b"\xff", "ø\x00🎵", -0.0, (parent,), 0.5, parent)
+    encoded = child.encode()
+    value = store._kernel.decode_record(encoded)
+    for budget in range(len(encoded)):
+        with pytest.raises(store._kernel.RootError) as failure:
+            store._kernel.encode_record(value, budget)
+        assert failure.value.code == 6
+    assert store._kernel.encode_record(value, len(encoded)) == encoded
+
+
 @pytest.mark.parametrize(("observed", "confidence"), [
     (1, None), (1.0, 0), (-0.0, -0.0), (2**64, 1.0), (1e-7, 0.5),
     (10**308, 0.0001), (-10**308, 1e-5), (1e15, 0.0), (1e16, 1.0),
