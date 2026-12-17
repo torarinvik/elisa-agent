@@ -19,6 +19,20 @@ def residency() -> ModuleType:
     return kernel
 
 
+def test_labeled_pages_preserve_interleaved_codes_and_missing_keys(residency: ModuleType) -> None:
+    sizes = {("a", 7): 3, ("b", 7): 8, ("a", 2): 5}
+    log = [Access(i, channel, address, None, False, wrote=i == 0)
+           for i, (channel, address) in enumerate([*sizes, ("a", 7), ("a", 2)])]
+    replay = ResidencyReplay(sizes, (3, 5, 8, 12))
+    expected = replay.run_encoded(array("q", [~0, 1, 2, 0, 2]))
+    assert replay.run(iter(log)) == expected
+    assert ResidencyTrace(sizes, iter(log)).run((3, 5, 8, 12)) == expected
+    for key in (("c", 7), ("b", 2)):
+        with pytest.raises(KeyError) as missing:
+            replay.run([Access(0, *key, None, False)])
+        assert missing.value.args == (key,)
+
+
 @pytest.mark.parametrize("entries", [None, 0, 1, 9, 64])
 def test_replay_matches_durable_working_memory(
         residency: ModuleType, tmp_path: Path, entries: int | None) -> None:

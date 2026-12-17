@@ -19,21 +19,27 @@ class ResidencyReport:
     misses: tuple[int, ...]
 
 
-def _pages(sizes: Mapping[Key, int]) -> tuple[dict[Key, int], array[int]]:
-    pages: dict[Key, int] = {}
+def _pages(sizes: Mapping[Key, int]) -> tuple[dict[str, dict[int, int]], array[int]]:
+    # Assign codes in source order, but avoid constructing a key tuple per access.
+    pages: dict[str, dict[int, int]] = {}
     weights = array("q")
-    for key, size in sizes.items():
+    for (channel, address), size in sizes.items():
         if type(size) is not int or size < 0:
             raise ValueError("page sizes must be nonnegative integer byte counts")
-        pages[key] = len(weights)
+        if channel not in pages:
+            pages[channel] = {}
+        pages[channel][address] = len(weights)
         weights.append(size)
     return pages, weights
 
 
-def _encode(pages: Mapping[Key, int], accesses: Iterable[Access]) -> array[int]:
+def _encode(pages: dict[str, dict[int, int]], accesses: Iterable[Access]) -> array[int]:
     trace = array("q")
     for access in accesses:
-        page = pages[access.channel, access.address]
+        try:
+            page = pages[access.channel][access.address]
+        except KeyError:
+            raise KeyError((access.channel, access.address)) from None
         trace.append(~page if access.wrote else page)
     return trace
 
