@@ -1,3 +1,6 @@
+include "std:elisacore_parse_float.elisa"
+include "std:elisacore_fmt_float.elisa"
+
 # Numeric tokens preserve integer precision and the precise spelling of
 # floating-point values, including signed zero, across host interfaces.
 struct RecordValue:
@@ -11,6 +14,57 @@ struct RecordValue:
 
 module RecordCodec:
     private:
+        # Preserve integers exactly. Only 309-digit magnitudes can straddle
+        # the finite binary64 boundary. The optional sign adds one byte.
+        def canonical_number(text: sview, confidence: bool) -> bool can[Abort.Panic, Memory.Allocate]:
+            return true if text == "true" or text == "false" or text == "0" or text == "1"
+            return confidence if text == "null"
+            value: f64 =
+                integer: bool =
+                    start: i64 = 1 if text[0].u8() == '-' else 0
+                    return false if start == text.len
+                    digits: bool =
+                        for index in start..<text.len |valid: bool = true| -> valid:
+                            byte: u8 = text[index].u8()
+                            valid <- valid and byte >= '0' and byte <= '9'
+                    if digits:
+                        return false if confidence or text[start].u8() == '0' or text.len - start > 309
+                        return true if text.len - start < 309
+                        true
+                    else:
+                        false
+                parsed: F64Parse = f64_parse(text)
+                return false if not parsed.ok or ((f64_to_bits(parsed.value) >> 52) & 2047) == 2047
+                return true if integer
+                parsed.value
+            return false if confidence and (value < 0.0 or value > 1.0)
+            matches_decimal(text, value)
+
+        def matches_decimal(text: sview, value: f64) -> bool can[Abort.Panic, Memory.Allocate]:
+            # Record references hash the shortest decimal spelling, including
+            # signed zero and scientific notation outside exponents -4..15.
+            spelling: darray[u8] =
+                output: mutable darray[u8] = []
+                _ =
+                    magnitude: f64 = -value if value < 0.0 else value
+                    if magnitude >= 1e16 or (magnitude != 0.0 and magnitude < 0.0001):
+                        f64_push_shortest_g(&output, value)
+                    else:
+                        f64_push_shortest_json(&output, value)
+                output
+            return false if spelling.count != text.len.usize()
+            for index, byte in text.enumerate() |same: bool = true| -> same:
+                same <- same and spelling[index.usize()] == byte.u8()
+
+        def check_number(body: view[u8], span: RecordSpan, confidence: bool) -> void error[RootError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            raise RootError.Corrupt if span.start >= span.end or span.end > body.len
+            raise RootError.Corrupt if span.end - span.start > 310
+            # A cstr-backed view may stop at NUL before the record delimiter.
+            for byte in body[span.start:span.end]:
+                raise RootError.Corrupt if byte == 0
+            token: sview = sview((&body[span.start]).cast[cstr], 0, (span.end - span.start).i64())
+            raise RootError.Corrupt if not canonical_number(token, confidence)
+
         def literal(data: mutable darray[u8], text: sview, budget: usize) -> darray[u8] error[RootError] can[Abort.Panic, Memory.Allocate]:
             raise RootError.Exhausted if data.count > budget or text.len.usize() > budget - data.count
             for byte in text |data| -> data:
@@ -143,6 +197,8 @@ module RecordCodec:
     public:
         def decode(body: view[u8]) -> RecordValue error[RootError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             fields: RecordFields = try RecordLayout::read(body)
+            try check_number(body, fields.confidence, true)
+            try check_number(body, fields.observed, false)
             payload: darray[u8] =
                 text: view[u8] = body[fields.payload.start:fields.payload.end]
                 raise RootError.Corrupt if text.len % 2 != 0

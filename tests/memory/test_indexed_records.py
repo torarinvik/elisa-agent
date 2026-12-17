@@ -243,6 +243,7 @@ def test_supersession_verifies_parent_digest_and_budget(store: IndexedStore) -> 
 
 @pytest.mark.parametrize(("observed", "confidence"), [
     (1, None), (1.0, 0), (-0.0, -0.0), (2**64, 1.0), (1e-7, 0.5),
+    (10**308, 0.0001), (-10**308, 1e-5), (1e15, 0.0), (1e16, 1.0),
     (5e-324, 1), (1.7976931348623157e308, None), (True, False),
 ])
 def test_native_codec_identity(store: IndexedStore, monkeypatch: pytest.MonkeyPatch,
@@ -265,6 +266,22 @@ def test_native_codec_identity(store: IndexedStore, monkeypatch: pytest.MonkeyPa
         assert result == record
         assert repr(result.observed_at) == repr(observed)
         assert repr(result.confidence) == repr(confidence)
+
+
+@pytest.mark.parametrize(("field", "token"), [
+    ("observed_at", b""), ("observed_at", b"null"), ("observed_at", b"-0"),
+    ("observed_at", b"01"), ("observed_at", b"1.00"), ("observed_at", b"1e+15"),
+    ("observed_at", b"9" * 309), ("observed_at", b"1e309"), ("observed_at", b"nan"),
+    ("observed_at", b"1.0\x00"), ("confidence", b"-1"), ("confidence", b"2"),
+    ("confidence", b"-5e-324"), ("confidence", b"1.0000000000000002"),
+])
+def test_native_codec_rejects_invalid_numbers(store: IndexedStore, field: str, token: bytes) -> None:
+    body = MemoryRecord("item", b"", "source", 1, confidence=1).encode()
+    key = b'"' + field.encode() + b'":'
+    assert key + b"1," in body
+    with pytest.raises(store._kernel.RootError) as error:
+        store._kernel.decode_record(body.replace(key + b"1,", key + token + b","))
+    assert error.value.code == 1
 
 
 @pytest.mark.parametrize(("original", "invalid"), [
