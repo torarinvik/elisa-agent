@@ -8,7 +8,7 @@ from types import ModuleType
 import pytest
 
 from nca import native
-from nca.memory import Access, Codec, ResidencyReplay, ResidencyReport, Store, WorkingMemory
+from nca.memory import Access, Codec, ResidencyReplay, ResidencyReport, ResidencyTrace, Store, WorkingMemory
 
 
 @pytest.fixture
@@ -109,10 +109,30 @@ def test_native_invalid_trace_leaves_output_untouched(
     assert list(misses) == [-1] * len(budgets)
 
 
+def test_captured_trace_owns_page_order_and_restarts_each_policy(residency: ModuleType) -> None:
+    sizes = {("b", 0): 9, ("a", 0): 1}
+    log = [Access(i, channel, 0, None, False, i == 0) for i, channel in enumerate("baaba")]
+    trace = ResidencyTrace(sizes, iter(log))
+    cases = [((10, 1, 9, 1), None), ((1, 10), 1), ((), 0), ((10,), 0)]
+    expected = [ResidencyReplay(sizes, limits, resident_entries=cap).run(log) for limits, cap in cases]
+    sizes.clear()
+    log.clear()
+    with pytest.raises(ValueError):
+        trace.run([-1])
+    with pytest.raises(ValueError):
+        trace.run([10], resident_entries=-1)
+    for (limits, cap), report in zip(cases * 2, expected * 2, strict=True):
+        assert trace.run(limits, resident_entries=cap) == report
+    with pytest.raises(KeyError):
+        ResidencyTrace({}, [Access(0, "missing", 0, None, False)])
+
+
 def test_replay_requires_native_engine(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("NCA_NATIVE", "0")
     with pytest.raises(ImportError, match="residency"):
         ResidencyReplay({}, ())
+    with pytest.raises(ImportError, match="residency"):
+        ResidencyTrace({}, ())
 
 
 def test_packed_hindsight_matches_log_with_rewrites_and_first_reads(residency: ModuleType) -> None:

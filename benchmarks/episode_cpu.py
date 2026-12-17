@@ -266,6 +266,8 @@ WORKLOADS: tuple[tuple[str, str, str, tuple[str, ...], tuple[str, ...]], ...] = 
     ("working memory, steps", "page_journal:working_steps", "page_journal", ("--entry", "advance_encoded"), ()),
     ("working memory, reads", "page_journal:working_points", "page_journal", ("--entry", "read_working_into"), ()),
     ("residency", "residency:encoded", "residency", (), ()),
+    ("residency, captured", "residency:captured", "residency", ("--entry", "replay"), ()),
+    ("residency, fresh", "residency:fresh", "residency", ("--entry", "replay"), ()),
     ("prefetch replay", "residency:dependent", "residency", ("--entry", "replay_prefetch"), ()),
     ("prefetch selection", "residency:prefetch", "residency", ("--entry", "prefetch"), ()),
     ("read associations", "residency:groups", "residency", ("--entry", "read_groups"), ()),

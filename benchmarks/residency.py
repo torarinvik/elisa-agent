@@ -83,6 +83,43 @@ def bounded() -> Callable[[], int]:
     return _workload(encoded=True, entries=256)
 
 
+def _sweep(*, capture: bool) -> Callable[[], int]:
+    from nca.memory import ResidencyReplay, ResidencyTrace
+
+    sizes, budgets, trace, packed = fixture()
+    snapshot = ResidencyTrace(sizes, trace) if capture else None
+    weights = tuple(sizes.values())
+    reads = sum(token >= 0 for token in packed)
+    policies = ((budgets, None), (budgets[::-1], 256))
+    expected = [tuple(reference(weights, packed, budget, cap) for budget in limits)
+                for limits, cap in policies]
+    index = 0
+
+    def run() -> int:
+        nonlocal index
+        limits, cap = policies[index]
+        if snapshot is None:
+            report = ResidencyReplay(sizes, limits, resident_entries=cap).run(trace)
+        else:
+            report = snapshot.run(limits, resident_entries=cap)
+        if report.misses != expected[index] or report.reads != reads:
+            raise RuntimeError("residency sweep disagrees with explicit eviction")
+        index = 1 - index
+        return len(packed)
+
+    return run
+
+
+def captured() -> Callable[[], int]:
+    """Reconfigure the policy each call against one fixed labeled snapshot."""
+    return _sweep(capture=True)
+
+
+def fresh() -> Callable[[], int]:
+    """Charge the full conversion when both the log and policy are supplied each call."""
+    return _sweep(capture=False)
+
+
 def lessons() -> Callable[[], int]:
     """Extract waits and prior-use histories from the same paging trace."""
     from nca.memory import hindsight, hindsight_into

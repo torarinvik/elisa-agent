@@ -5,6 +5,7 @@ from __future__ import annotations
 from array import array
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from types import ModuleType
 
 from nca import native
 from nca.memory.keeping import Access, Key
@@ -16,6 +17,70 @@ class ResidencyReport:
 
     reads: int
     misses: tuple[int, ...]
+
+
+def _pages(sizes: Mapping[Key, int]) -> tuple[dict[Key, int], array[int]]:
+    pages: dict[Key, int] = {}
+    weights = array("q")
+    for key, size in sizes.items():
+        if type(size) is not int or size < 0:
+            raise ValueError("page sizes must be nonnegative integer byte counts")
+        pages[key] = len(weights)
+        weights.append(size)
+    return pages, weights
+
+
+def _encode(pages: Mapping[Key, int], accesses: Iterable[Access]) -> array[int]:
+    trace = array("q")
+    for access in accesses:
+        page = pages[access.channel, access.address]
+        trace.append(~page if access.wrote else page)
+    return trace
+
+
+def _kernel() -> ModuleType:
+    kernel = native.load("residency")
+    if kernel is None:
+        raise ImportError("residency replay requires the native Elisa extension")
+    return kernel
+
+
+class _Policy:
+    def __init__(self, count: int, budgets: Sequence[int], resident_entries: int | None) -> None:
+        if resident_entries is not None and (type(resident_entries) is not int or resident_entries < 0):
+            raise ValueError("resident_entries must be a nonnegative integer or None")
+        self._entries = count if resident_entries is None else min(resident_entries, count)
+        budget_bytes = tuple(budgets)
+        if any(type(budget) is not int or budget < 0 for budget in budget_bytes):
+            raise ValueError("budgets must be nonnegative integer byte counts")
+        order = sorted(range(len(budget_bytes)), key=budget_bytes.__getitem__)
+        self._positions = tuple(sorted(range(len(order)), key=order.__getitem__))
+        self._budgets = array("q", (budget_bytes[index] for index in order))
+
+    def replay(self, kernel: ModuleType, sizes: array[int], trace: array[int] | memoryview) -> ResidencyReport:
+        misses = array("q", [0]) * len(self._budgets)
+        reads: int = kernel.replay(sizes, trace, self._budgets, misses, self._entries)
+        return ResidencyReport(reads, tuple(misses[index] for index in self._positions))
+
+
+class ResidencyTrace:
+    """Capture one labeled log for repeated sweeps with different residency policies.
+
+    Page codes and their size table stay together. Changes to the source
+    mapping or log after construction do not affect the snapshot.
+    """
+
+    __slots__ = ("_kernel", "_sizes", "_trace")
+
+    def __init__(self, sizes: Mapping[Key, int], accesses: Iterable[Access]) -> None:
+        self._kernel = _kernel()
+        pages, self._sizes = _pages(sizes)
+        self._trace = _encode(pages, accesses)
+
+    def run(self, budgets: Sequence[int], *, resident_entries: int | None = None) -> ResidencyReport:
+        """Start empty and return miss counts in the supplied budget order."""
+        policy = _Policy(len(self._sizes), budgets, resident_entries)
+        return policy.replay(self._kernel, self._sizes, self._trace)
 
 
 class ResidencyReplay:
@@ -31,41 +96,20 @@ class ResidencyReplay:
 
     def __init__(self, sizes: Mapping[Key, int], budgets: Sequence[int], *,
                  resident_entries: int | None = None) -> None:
-        if resident_entries is not None and (type(resident_entries) is not int or resident_entries < 0):
-            raise ValueError("resident_entries must be a nonnegative integer or None")
-        keys = tuple(sizes)
-        self._entries = len(keys) if resident_entries is None else min(resident_entries, len(keys))
-        if any(type(sizes[key]) is not int or sizes[key] < 0 for key in keys):
-            raise ValueError("page sizes must be nonnegative integer byte counts")
-        budget_bytes = tuple(budgets)
-        if any(type(budget) is not int or budget < 0 for budget in budget_bytes):
-            raise ValueError("budgets must be nonnegative integer byte counts")
-        order = sorted(range(len(budget_bytes)), key=budget_bytes.__getitem__)
-        self._positions = tuple(sorted(range(len(order)), key=order.__getitem__))
-        self._pages = {key: index for index, key in enumerate(keys)}
-        self._sizes = array("q", (sizes[key] for key in keys))
-        self._budgets = array("q", (budget_bytes[index] for index in order))
-        kernel = native.load("residency")
-        if kernel is None:
-            raise ImportError("residency replay requires the native Elisa extension")
-        self._kernel = kernel
+        self._pages, self._sizes = _pages(sizes)
+        self._policy = _Policy(len(self._sizes), budgets, resident_entries)
+        self._kernel = _kernel()
 
     def run(self, accesses: Iterable[Access]) -> ResidencyReport:
         """Use the keys and write flags in a log. Recorded hit flags are ignored."""
-        trace = array("q")
-        for access in accesses:
-            page = self._pages[access.channel, access.address]
-            trace.append(~page if access.wrote else page)
-        return self.run_encoded(trace)
+        return self.run_encoded(_encode(self._pages, accesses))
 
     def run_encoded(self, trace: array[int] | memoryview) -> ResidencyReport:
         """Use a contiguous signed 64-bit buffer, with page codes in mapping order.
 
         A read is the zero-based page code. A write is its bitwise complement.
         """
-        misses = array("q", [0]) * len(self._budgets)
-        reads: int = self._kernel.replay(self._sizes, trace, self._budgets, misses, self._entries)
-        return ResidencyReport(reads, tuple(misses[index] for index in self._positions))
+        return self._policy.replay(self._kernel, self._sizes, trace)
 
 
 def hindsight_into(written: array[int] | memoryview, steps: array[int] | memoryview,

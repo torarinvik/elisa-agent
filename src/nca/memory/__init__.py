@@ -29,6 +29,7 @@ from nca.memory.journal import CachedPageReadResult as CachedPageReadResult
 from nca.memory.replay import hindsight_into as hindsight_into
 from nca.memory.replay import ResidencyReplay as ResidencyReplay
 from nca.memory.replay import ResidencyReport as ResidencyReport
+from nca.memory.replay import ResidencyTrace as ResidencyTrace
 from nca.memory.working import Codec as Codec
 from nca.memory.working import Entry as Entry
 from nca.memory.working import Scratchpad as Scratchpad

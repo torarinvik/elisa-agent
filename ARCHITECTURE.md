@@ -2553,6 +2553,17 @@ both, so its byte and entry totals stay unchanged.
 Python `Access` objects on each call. The packed trace passes the CPU gate.
 The per-call labeled conversion exceeds the allowance.
 
+For repeated policy comparisons on one fixed log, capture it once with
+`trace = ResidencyTrace(sizes, accesses)`. Each call to
+`trace.run(budgets, resident_entries=limit)` starts empty. The snapshot
+owns the page sizes and corresponding codes, so reordering or editing the
+original mapping cannot change the meaning of a code. Capture again when
+the log or page sizes change. The `residency:captured` control alternates
+entry limits and budget order, charging policy setup and report creation.
+`residency:fresh` charges label conversion on every call for the same
+policies. Both use `--kernel residency --entry replay` and compare
+against explicit eviction.
+
 `residency:lessons --kernel residency --entry lessons` checks
 `memory.hindsight_into` against the iterable log on the same trace.
 `Hindsight::lessons` validates the packed codes and timestamps before
