@@ -2448,7 +2448,7 @@ Across thirty interleaved 96-batch samples per input format, median
 outside CPU was 0.33% for raw integer triples, 0.28% for encoded offsets
 and 6.82% for Python tuples. Each control starts with data in the stated
 format. Converting tuples to an integer buffer would be additional work.
-Tuple input and fresh installation remain over budget.
+Tuple input and fresh installation with Python callbacks remain over budget.
 
 For a fresh finite model, bind a static `Inverse::GoalModel` handler
 around `Inverse::infer_model`. The caller supplies unique signed state
@@ -2459,6 +2459,34 @@ is legal only when planning does not need it. The handler supplies
 `value(state, goal)` in state order and then prior order. These operations
 can raise `PlanningError` to stop construction. The same native filter
 validates the resulting graph and consumes the chronological evidence.
+
+For a Python caller with an Elisa model, `NativeWatching` snapshots
+configuration once and rebuilds the model on every evidence batch.
+The application imports its own trusted extension. It exports
+`reachable(moves, events, priors, sureness, along, weights)` for discovery
+or `fresh(states, moves, events, priors, sureness, along, weights)` for
+a given state table. Each entry binds the application handler around
+`Inverse::infer_model_into`, selecting `GoalStates.Reachable` or
+`GoalStates.Finite(states)`. The handler receives goal indices in the
+order of the Python mapping. The output is updated only after successful
+inference. The wrapper checks for a compiled entry and `PlanningError`.
+The application is responsible for the extension's behavior.
+
+```python
+from array import array
+from nca.planner.wanting import NativeWatching
+
+def infer(model, goals, moves, events):
+    watcher = NativeWatching(goals, moves, model, sureness=0.35, along=True)
+    weights = array("d", [0.0]) * len(goals)
+    watcher.posterior_into(weights, events)
+    return weights
+```
+
+Reuse the watcher and output for repeated calls. Each input is an
+`array("q")` of chronological state, action and positive horizon triples.
+Pass `states=` with unique integer labels for a known finite state space.
+`posterior(events)` additionally constructs a dictionary for inspection.
 
 [The finite model example](benchmarks/goal_model.elisa) builds the whole
 model on every call. Run `python benchmarks/episode_cpu.py planning:finite_watching --kernel goal_model`

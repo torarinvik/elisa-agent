@@ -1302,7 +1302,7 @@ def reachable_watching() -> Callable[[], int]:
 
 def _watching(*, finite: bool = False, reachable: bool = False, changing: bool = False, encoded: bool = False, labeled: bool = False,
               install_each_time: bool = False) -> Callable[[], int]:
-    from nca.planner.wanting import Watching
+    from nca.planner.wanting import NativeWatching, Watching
 
     moves = (-1, 0, 1, 3)
 
@@ -1333,7 +1333,8 @@ def _watching(*, finite: bool = False, reachable: bool = False, changing: bool =
             kernel = native.load("goal_model")
             if kernel is None:
                 raise RuntimeError("requires the native goal model benchmark")
-            evaluate = kernel.reachable if reachable else kernel.fresh
+            compiled = NativeWatching(dict.fromkeys(range(12), 1.), moves, kernel, sureness=.35, along=True,
+                                      states=range(31) if finite else None)
             labels = [array("q", (item for event in stream for item in event)) for stream in schedules]
             output = array("d", [0.]) * len(references[0])
 
@@ -1341,7 +1342,7 @@ def _watching(*, finite: bool = False, reachable: bool = False, changing: bool =
             nonlocal schedule
             posterior: Iterable[float]
             if native_model:
-                evaluate(labels[schedule], output)
+                compiled.posterior_into(output, labels[schedule])
                 posterior = output
             else:
                 posterior = watcher.prepare(schedules[schedule]).posterior().values()

@@ -19,11 +19,13 @@ def check(destination: i64, probability: f64, cancel: bool, depth: i64) -> bool 
     moves: i64[2] = [8, -3]
     events: i64[3] = [-4, 8, depth]
     priors: f64[2] = [1.0, 1.0]
+    weights: mutable f64[2] = [7.0, 8.0]
     can Inverse::GoalModel with Alternatives(destination, probability, cancel):
-        return catch Inverse::infer_model(states[0:2], moves[0:2], events[0:3], priors[0:2], 1000.0, false):
-            weights:
-                destination == 7 and probability == 1.0 and not cancel and depth == 1 and weights.count == 2 and weights[0] == 0.0 and weights[1] == 1.0
+        return catch Inverse::infer_model_into(Inverse::GoalStates.Finite(states[:]), moves[:], events[:], priors[:], 1000.0, false, weights[:]):
+            _:
+                destination == 7 and probability == 1.0 and not cancel and depth == 1 and weights[0] == 0.0 and weights[1] == 1.0
             error failure:
+                return false if weights[0] != 7.0 or weights[1] != 8.0
                 if cancel:
                     failure == PlanningError.DecisionLimit
                 else:
@@ -64,10 +66,11 @@ def discovery_cancelled() -> bool can[Memory.Allocate, Abort.Panic]:
     moves: i64[2] = [8, -3]
     events: i64[3] = [-4, 8, 1]
     priors: f64[2] = [1.0, 1.0]
+    weights: mutable f64[2] = [7.0, 8.0]
     can Inverse::GoalModel with Alternatives(7, 1.0, true):
-        return catch Inverse::infer_reachable(moves[0:2], events[0:3], priors[0:2], 1.0, false):
-            weights: false
-            error failure: failure == PlanningError.DecisionLimit
+        return catch Inverse::infer_model_into(Inverse::GoalStates.Reachable, moves[:], events[:], priors[:], 1.0, false, weights[:]):
+            _: false
+            error failure: failure == PlanningError.DecisionLimit and weights[0] == 7.0 and weights[1] == 8.0
 
 # Invalid priors must be rejected before the model can consume any work.
 def rejects_prior(prior: f64) -> bool can[Memory.Allocate, Abort.Panic]:

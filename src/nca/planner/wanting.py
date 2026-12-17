@@ -14,8 +14,11 @@ The other, its moves, the model, the goals and the features are the caller's.
 
 from __future__ import annotations
 
+from array import array
 from collections.abc import Callable, Hashable, Iterator, Mapping, Sequence
+from functools import partial
 from math import exp, fsum, isfinite, log
+from types import BuiltinFunctionType, ModuleType
 from typing import Generic, TypeVar
 
 from nca import native
@@ -39,6 +42,63 @@ def _soft(scores: Mapping[A, float]) -> dict[A, float]:
 def _log_chance(scores: Mapping[A, float], action: A) -> float:
     top = max(scores.values())
     return (scores[action] - top) - log(fsum(exp(value - top) for value in scores.values()))
+
+
+class NativeWatching(Generic[G]):
+    """Infer from signed integer triples with an application-supplied Elisa model.
+
+    The goal order defines the zero-based indices passed to the model's
+    valuation handler. Supplying states selects the finite model. Otherwise
+    the handler discovers reachable states from the new evidence each call.
+    """
+
+    def __init__(self, goals: Mapping[G, float], actions: Sequence[int], model: ModuleType, *,
+                 sureness: float, along: bool = False, states: Sequence[int] | None = None) -> None:
+        if not goals or not isfinite(sureness) or sureness < 0:
+            raise ValueError("need goals and finite nonnegative sureness")
+        self._keys = tuple(goals)
+        self._priors = array("d", (goals[key] for key in self._keys))
+        if not any(self._priors) or any(w < 0 or not isfinite(w) for w in self._priors):
+            raise ValueError("planned goals need finite nonnegative weights with positive total")
+        name = "reachable" if states is None else "fresh"
+        operation = getattr(model, name, None)
+        failure = getattr(model, "PlanningError", None)
+        if (not isinstance(model, ModuleType) or not isinstance(operation, BuiltinFunctionType)
+                or operation.__self__ is not model or not isinstance(failure, type)
+                or not issubclass(failure, Exception)):
+            raise TypeError(f"expected an Elisa model exporting {name} and PlanningError")
+        moves = self._labels(actions)
+        self._infer = partial(operation, moves) if states is None else partial(operation, self._labels(states), moves)
+        self._failure = failure
+        self._sureness, self._along = sureness, along
+
+    @staticmethod
+    def _labels(labels: Sequence[int]) -> array[int]:
+        result = array("q")
+        for label in labels:
+            if type(label) is not int:
+                raise TypeError("native model labels must be integers")
+            result.append(label)
+        if not result or len(set(result)) != len(result):
+            raise ValueError("native model labels must be nonempty and unique")
+        return result
+
+    def posterior_into(self, weights: array[float], events: array[int]) -> None:
+        """Replace weights in goal order from flat (state, action, horizon) triples."""
+        if not isinstance(events, array) or events.typecode != "q":
+            raise TypeError("events must be an array of signed 64-bit integers")
+        if not isinstance(weights, array) or weights.typecode != "d":
+            raise TypeError("weights must be an array of doubles")
+        try:
+            self._infer(events, self._priors, self._sureness, self._along, weights)
+        except self._failure as error:
+            raise ValueError(f"native goal inference failed: {error}") from error
+
+    def posterior(self, events: array[int]) -> dict[G, float]:
+        """Return fresh posterior probabilities keyed by the original goals."""
+        weights = array("d", [0.]) * len(self._keys)
+        self.posterior_into(weights, events)
+        return dict(zip(self._keys, weights, strict=True))
 
 
 class Watching(Generic[G, S, A]):

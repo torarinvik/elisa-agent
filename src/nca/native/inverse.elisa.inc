@@ -472,3 +472,19 @@ module Inverse:
                     columns, indices, limits = try group_evidence(events.len.i64() / 3, priors, sureness)
                     grouped: mutable darray[i64] = columns
                     return try discover(moves, events, priors, sureness, along, grouped[0:grouped.count], indices[0:indices.count], limits[0:limits.count])
+
+        enum GoalStates:
+            Finite(labels: view[i64])
+            Reachable
+
+        # Publish only after the handler and filter have both succeeded.
+        def infer_model_into(states: GoalStates, moves: view[i64], events: view[i64], priors: view[f64], sureness: f64, along: bool, weights: mutable view[f64]) -> void error[PlanningError] can[GoalModel, Memory.Allocate, Abort.Panic]:
+            raise PlanningError.InvalidWorkspace if weights.len != priors.len
+            posterior: darray[f64] =
+                match states:
+                    GoalStates.Finite(labels):
+                        try infer_model(labels, moves, events, priors, sureness, along)
+                    GoalStates.Reachable:
+                        try infer_reachable(moves, events, priors, sureness, along)
+            for index, weight in posterior.enumerate() |weights|:
+                weights[index] <- weight
