@@ -479,6 +479,7 @@ export pymodule episodes:
     fn consolidate_fitted
     fn compact_parameters
     fn admit_cases
+    fn seed_shuffle = Grouping::seed_shuffle
     fn sample_order
     fn pack_retained
     fn withdraw_cases

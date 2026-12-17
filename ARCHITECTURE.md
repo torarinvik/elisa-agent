@@ -815,7 +815,10 @@ cases in draw order, every added batch shuffled with the gate's seed.
 before writing either buffer. It compacts fresh indices into the request
 prefix in first-seen order. The gate keeps one membership bit per retained
 case, including after a draw. The Python API copies the caller's request
-and supplies the initial seeded MT19937 state once per gate.
+and allocates the MT19937 state once per gate. Learn's
+`Grouping::seed_shuffle` initializes it for integer seeds whose magnitude
+fits in 64 bits. Larger integers and other Python seed formats use
+`Random` at construction to preserve their exact streams.
 `Native::pool_cases` checks the stream before admission, then calls
 Elisa Learn's `Grouping::shuffle` on just the fresh prefix. Duplicate
 requests and rejected batches consume no draws. For newly attested cases,

@@ -52,7 +52,7 @@ class NativeSampledGate:
         if not (0 < tolerance < 1 and 0 < confidence < 1):
             raise ValueError("tolerance and confidence must lie in (0, 1)")
         module = native.load("episodes")
-        entries = ("sample", "pool_cases", "pool_suffix", "withdraw_cases")
+        entries = ("seed_shuffle", "sample", "pool_cases", "pool_suffix", "withdraw_cases")
         if module is None or not all(hasattr(module, name) for name in entries):
             raise RuntimeError(f"native sampled admission requires episodes with {', '.join(entries)}")
         self._sample = module.sample
@@ -63,7 +63,13 @@ class NativeSampledGate:
         self.replay, self.tolerance, self.confidence = replay, tolerance, confidence
         self._sampling = dict(capacity=replay.capacity, confidence=replay.confidence, tolerance=tolerance,
                               risk=confidence)
-        self._state = array("I", random.Random(seed).getstate()[1])
+        if type(seed) is int and abs(seed).bit_length() <= 64:
+            self._state = array("I", [0]) * 625
+            if not module.seed_shuffle(abs(seed), self._state):
+                raise RuntimeError("invalid shuffle state layout")
+        else:
+            # Preserve Python's other seed formats, including arbitrarily wide integers.
+            self._state = array("I", random.Random(seed).getstate()[1])
         self._pools: list[array[int]] = []
         self._known: set[int] = set()
         self._membership = bytearray()

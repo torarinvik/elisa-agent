@@ -704,6 +704,13 @@ def test_native_retained_column_checks_before_publishing_offsets() -> None:
     assert episodes.pack_retained([], 0, array("q")) == b""
 
 
+@pytest.mark.parametrize("seed", [0, -19, 2**32 - 1, 2**32, 2**64 - 1, -2**64, 2**97 + 3])
+def test_native_gate_initial_shuffle_state(seed: int) -> None:
+    replay = NativeReplay(capacity=1, max_cases=1)
+    gate = NativeSampledGate(replay, tolerance=0.5, confidence=0.5, seed=seed)
+    assert tuple(gate._state) == random.Random(seed).getstate()[1]
+
+
 def test_native_suffix_matches_explicit_admission_with_overlap() -> None:
     episodes = native.load("episodes")
     assert episodes is not None
