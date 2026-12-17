@@ -105,7 +105,24 @@ def check_reads() -> bool can[Memory.Allocate, Abort.Panic, Global.Read, Global.
         error failure:
             false
 
+handler static InterruptedTrace() for Residency::Trace:
+    def token(index: usize) -> i64 error[ResidencyError]:
+        raise ResidencyError.InvalidPage if index == 2
+        0
+
+def check_interrupted_trace() -> bool can[Memory.Allocate, Abort.Panic]:
+    sizes: i64[1] = [8]
+    budgets: i64[2] = [0, 8]
+    misses: mutable i64[2] = [7, 9]
+    can Residency::Trace with InterruptedTrace():
+        catch Residency::replay_trace(sizes[:], 3, budgets[:], misses[:], 1):
+            reads:
+                return false
+            error failure:
+                return misses[0] == 7 and misses[1] == 9
+
 def main() -> i32 can[Memory.Allocate, Abort.Panic, Global.Read, Global.Write]:
+    return 10 if not check_interrupted_trace()
     return 9 if not (check_reads() can Global{Read,Write})
     return 8 if not (check_points() can Global{Read,Write})
     return 7 if not (check_prefetch() can Global{Read,Write})

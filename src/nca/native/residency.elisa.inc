@@ -92,42 +92,62 @@ module Residency:
         def replay_points(points: view[i64], sizes: view[i64], accesses: view[i64], budgets: view[i64], misses: mutable view[i64], entries: i64) -> i64 error[ResidencyError] can[Memory.Allocate, Abort.Panic, Global.Read, Global.Write]:
             raise ResidencyError.InvalidPage if points.len % 2 != 0 or points.len / 2 != sizes.len or accesses.len % 2 != 0
             raise ResidencyError.TraceTooLong if accesses.len / 2 >= 1152921504606846975
-            trace: darray[i64] =
-                directory: ResidentPages =
-                    limit = ResidentBudget{bytes: sizes.len.i64(), entries: sizes.len.i64()}
-                    for index, _ in sizes.enumerate() |pages: mutable ResidentPages = PageResidency::empty()| -> pages:
-                        page = PageAddress{channel: points[2 * index], address: points[2 * index + 1]}
-                        raise ResidencyError.InvalidPage if page.channel < 0 or page.address < 0 or PageResidency::locate(&pages, page) >= 0
-                        pages <- PageResidency::remember(pages, page, PageSpan{first: index, end: index + 1}, limit) can Global{Read,Write}
-                for index in 0..<(accesses.len / 2) |codes: mutable darray[i64] = [0 for _ in 0..<(accesses.len / 2)]| -> codes:
-                    token = accesses[2 * index + 1]
-                    page: i64 =
-                        slot = PageResidency::locate(&directory, PageAddress{channel: accesses[2 * index], address: token if token >= 0 else -(token + 1)})
-                        raise ResidencyError.InvalidPage if slot < 0
-                        directory.pages[slot].span.first.i64()
-                    codes[index] <- page if token >= 0 else -1 - page
-            try replay(sizes, trace[:], budgets, misses, entries)
+            directory: ResidentPages =
+                limit = ResidentBudget{bytes: sizes.len.i64(), entries: sizes.len.i64()}
+                for index, _ in sizes.enumerate() |pages: mutable ResidentPages = PageResidency::empty()| -> pages:
+                    page = PageAddress{channel: points[2 * index], address: points[2 * index + 1]}
+                    raise ResidencyError.InvalidPage if page.channel < 0 or page.address < 0 or PageResidency::locate(&pages, page) >= 0
+                    assert(index < sizes.len and limit.bytes >= 0 and limit.entries >= 0)
+                    pages <- PageResidency::remember(pages, page, PageSpan{first: index, end: index + 1}, limit) can Global{Read,Write}
+            can Trace with JournalTrace(&directory, accesses):
+                trace: darray[i64] = [try Trace.token(index) for index in 0..<(accesses.len / 2)]
+                return try replay(sizes, trace[:], budgets, misses, entries)
 
+        effect Trace:
+            def token(index: usize) -> i64 error[ResidencyError]
+
+    private:
+        handler static JournalTrace(directory: ResidentPages&, accesses: view[i64]) for Trace:
+            def token(index: usize) -> i64 error[ResidencyError]:
+                address = accesses[2 * index + 1]
+                page: i64 =
+                    slot = PageResidency::locate(directory, PageAddress{channel: accesses[2 * index], address: address if address >= 0 else -(address + 1)})
+                    raise ResidencyError.InvalidPage if slot < 0
+                    directory.pages[slot].span.first.i64()
+                page if address >= 0 else -1 - page
+
+        handler static PackedTrace(trace: view[i64]) for Trace:
+            def token(index: usize) -> i64 error[ResidencyError]:
+                trace[index]
+
+    public:
         # Inputs and output occupy disjoint storage. Each read is its page
         # index. A write is the bitwise complement of that index.
         def replay(sizes: view[i64], trace: view[i64], budgets: view[i64], misses: mutable view[i64], entries: i64 = 9223372036854775807) -> i64 error[ResidencyError] can[Memory.Allocate, Abort.Panic]:
+            can Trace with PackedTrace(trace):
+                return try replay_trace(sizes, trace.len, budgets, misses, entries)
+
+        # Resolve each access once. Publish only after every token validates.
+        def replay_trace(sizes: view[i64], count: usize, budgets: view[i64], misses: mutable view[i64], entries: i64) -> i64 error[ResidencyError] can[Trace, Memory.Allocate, Abort.Panic]:
             try validate(sizes, budgets, misses.len.i64())
             # Each working array uses signed 64-bit byte offsets and a sentinel slot.
-            raise ResidencyError.TraceTooLong if trace.len >= 1152921504606846975
+            raise ResidencyError.TraceTooLong if count >= 1152921504606846975
             raise ResidencyError.InvalidBudget if budgets.len >= 1152921504606846975
             raise ResidencyError.InvalidBudget if entries < 0
             stops, reads =
                 # Reverse positions make the most recent touches a prefix.
                 # Only track ranks when the entry limit can bind.
-                slots: i64 = trace.len.i64() + 1
+                slots: i64 = count.i64() + 1
                 ranks: i64 = slots if entries < sizes.len else 0
-                for index, token in trace.enumerate() |tree: mutable darray[i64] = [0 for _ in 0..<slots], counts: mutable darray[i64] = [0 for _ in 0..<ranks], last: mutable darray[i64] = [0 for _ in sizes], stops: mutable darray[i64] = [0 for _ in 0..<(budgets.len.i64() + 1)], reads: mutable i64 = 0| -> (stops, reads):
+                for index in 0..<count |tree: mutable darray[i64] = [0 for _ in 0..<slots], counts: mutable darray[i64] = [0 for _ in 0..<ranks], last: mutable darray[i64] = [0 for _ in sizes], stops: mutable darray[i64] = [0 for _ in 0..<(budgets.len.i64() + 1)], reads: mutable i64 = 0| -> (stops, reads):
+                    token = try Trace.token(index)
                     page: i64 = token if token >= 0 else -(token + 1)
                     raise ResidencyError.InvalidPage if page >= sizes.len
                     last[page] <- |tree, counts, stops, reads|
-                        position: i64 = trace.len.i64() - index.i64()
+                        position: i64 = count.i64() - index.i64()
                         _ = |tree, counts, stops, reads|
                             before: i64 = last[page]
+                            assert(before == 0 or position < before)
                             if token >= 0:
                                 reads += 1
                                 assert(before >= 0 and before < tree[0:tree.count].len)
