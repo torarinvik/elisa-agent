@@ -818,7 +818,10 @@ case, including after a draw. The Python API copies the caller's request
 and supplies the initial seeded MT19937 state once per gate.
 `Native::pool_cases` checks the stream before admission, then calls
 Elisa Learn's `Grouping::shuffle` on just the fresh prefix. Duplicate
-requests and rejected batches consume no draws. The packed route arrays
+requests and rejected batches consume no draws. For newly attested cases,
+`Native::pool_suffix` derives indices from the owner count and output
+length. Both entries specialize the same validation and compaction loop
+through static `CaseSource` handlers. The packed route arrays
 are concatenated only when the decision batch needs an updated pool.
 `NativeSampledGate.withdraw` calls `Native::withdraw_cases` with one route's
 case indices. It validates ownership, membership, uniqueness and cursor

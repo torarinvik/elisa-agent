@@ -46,6 +46,17 @@ struct Pools:
     cases: view[i64]
     ends: view[i64]
 
+effect CaseSource:
+    def at(cases: view[i64], index: usize) -> i64
+
+handler static ExplicitCases() for CaseSource:
+    def at(cases: view[i64], index: usize) -> i64:
+        cases[index]
+
+handler static RecentCases(start: usize) for CaseSource:
+    def at(cases: view[i64], index: usize) -> i64:
+        (start + index).i64()
+
 extend Native:
     private:
         # The largest finite binary64, the direction of upward steps from finite values.
@@ -211,6 +222,33 @@ extend Native:
             for column in 0..<VerdictColumns |verdicts|:
                 verdicts[VerdictColumns * decision + column] <- row[column]
 
+        # One bit per retained case, kept after drawing. Validate every owner
+        # before changing either buffer. Compact unseen cases in input order.
+        def admit_from(route: i64, owners: view[i64], membership: mutable view[u8], cases: mutable view[i64]) -> usize error[EpisodeError] can[CaseSource, Abort.Panic]:
+            raise EpisodeError.InvalidObservation if route < 0 or membership.len < (owners.len + 7) / 8
+            for index in 0..<cases.len:
+                case: i64 = CaseSource.at(cases, index)
+                raise EpisodeError.InvalidObservation if case < 0 or case.usize() >= owners.len or owners[case.usize()] != route
+            for index in 0..<cases.len |membership, cases, admitted: mutable usize = 0| -> admitted:
+                admitted <- |membership, cases|
+                    case: i64 = CaseSource.at(cases, index)
+                    slot: usize = case.usize() / 8
+                    bit: u8 = 1.u8() << (case.usize() % 8).u8()
+                    if (membership[slot] & bit) == 0:
+                        membership[slot] <- membership[slot] | bit
+                        cases[admitted] <- case
+                        admitted + 1
+                    else:
+                        admitted
+
+        # Reject an invalid stream before marking membership. Only new cases
+        # consume draws, so replaying an admission preserves the stream.
+        def pool_from(route: i64, owners: view[i64], membership: mutable view[u8], cases: mutable view[i64], state: mutable view[u32]) -> usize error[EpisodeError] can[CaseSource, Abort.Panic]:
+            raise EpisodeError.InvalidObservation if not Grouping::valid_shuffle(state)
+            count: usize = try admit_from(route, owners, membership, cases)
+            _ = Grouping::shuffle(state, cases[0:count])
+            count
+
     public:
         # Withdraw from one route without recycling a draw. Positions ends
         # with the decision count, which withdrawal must never change.
@@ -253,31 +291,19 @@ extend Native:
                             membership[slot] <- membership[slot] ^ bit
                         kept
 
-        # One bit per retained case, kept after drawing. Validate every owner
-        # before changing either buffer. Compact unseen cases in input order.
         def admit_cases(route: i64, owners: view[i64], membership: mutable view[u8], cases: mutable view[i64]) -> usize error[EpisodeError] can[Abort.Panic]:
-            raise EpisodeError.InvalidObservation if route < 0 or membership.len < (owners.len + 7) / 8
-            for case in cases:
-                raise EpisodeError.InvalidObservation if case < 0 or case.usize() >= owners.len or owners[case.usize()] != route
-            for index in 0..<cases.len |membership, cases, admitted: mutable usize = 0| -> admitted:
-                admitted <- |membership, cases|
-                    case: i64 = cases[index]
-                    slot: usize = case.usize() / 8
-                    bit: u8 = 1.u8() << (case.usize() % 8).u8()
-                    if (membership[slot] & bit) == 0:
-                        membership[slot] <- membership[slot] | bit
-                        cases[admitted] <- case
-                        admitted + 1
-                    else:
-                        admitted
+            can CaseSource with ExplicitCases():
+                return try admit_from(route, owners, membership, cases)
 
-        # Reject an invalid stream before marking membership. Only new cases
-        # consume draws, so replaying an admission preserves the stream.
         def pool_cases(route: i64, owners: view[i64], membership: mutable view[u8], cases: mutable view[i64], state: mutable view[u32]) -> usize error[EpisodeError] can[Abort.Panic]:
-            raise EpisodeError.InvalidObservation if not Grouping::valid_shuffle(state)
-            count: usize = try admit_cases(route, owners, membership, cases)
-            _ = Grouping::shuffle(state, cases[0:count])
-            count
+            can CaseSource with ExplicitCases():
+                return try pool_from(route, owners, membership, cases, state)
+
+        # The output length selects the most recently retained cases.
+        def pool_suffix(route: i64, owners: view[i64], membership: mutable view[u8], cases: mutable view[i64], state: mutable view[u32]) -> usize error[EpisodeError] can[Abort.Panic]:
+            raise EpisodeError.InvalidObservation if cases.len > owners.len
+            can CaseSource with RecentCases(owners.len - cases.len):
+                return try pool_from(route, owners, membership, cases, state)
 
         # Decide proposals in order by sampled admission, the libraries opened once for all of them.
         # `candidates` holds a row for each decision, each route's candidate library or -1; `positions`

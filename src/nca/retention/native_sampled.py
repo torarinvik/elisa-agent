@@ -52,11 +52,12 @@ class NativeSampledGate:
         if not (0 < tolerance < 1 and 0 < confidence < 1):
             raise ValueError("tolerance and confidence must lie in (0, 1)")
         module = native.load("episodes")
-        entries = ("sample", "pool_cases", "withdraw_cases")
+        entries = ("sample", "pool_cases", "pool_suffix", "withdraw_cases")
         if module is None or not all(hasattr(module, name) for name in entries):
             raise RuntimeError(f"native sampled admission requires episodes with {', '.join(entries)}")
         self._sample = module.sample
         self._pool_cases = module.pool_cases
+        self._pool_suffix = module.pool_suffix
         self._withdraw_cases = module.withdraw_cases
         self._episode_error = module.EpisodeError
         self.replay, self.tolerance, self.confidence = replay, tolerance, confidence
@@ -93,17 +94,22 @@ class NativeSampledGate:
                 batch = array("q", indices)
             except OverflowError as error:
                 raise ValueError("a pooled case is a retained case of its route") from error
+        self._ensure_membership()
+        return batch
+
+    def _ensure_membership(self) -> None:
         self._grow()
         missing = (self.replay.cases + 7) // 8 - len(self._membership)
         if missing > 0:
             self._membership.extend(bytes(missing))
-        return batch
 
     def add(self, route: int, cases: Sequence[int]) -> None:
         """Shuffle retained cases of a route and place them behind its unused cases."""
-        batch = self._batch(route, cases)
+        self._admit(route, self._batch(route, cases), self._pool_cases)
+
+    def _admit(self, route: int, batch: array[int], pool: Callable[..., int]) -> None:
         try:
-            count = self._pool_cases(route, self.replay._owners, self._membership, batch, self._state)
+            count = pool(route, self.replay._owners, self._membership, batch, self._state)
         except self._episode_error as error:
             raise ValueError("a pooled case is a retained case of its route") from error
         del batch[count:]
@@ -144,7 +150,8 @@ class NativeSampledGate:
                 self._attested[route, reference] = bit
                 self._records[index] = reference
                 self._by_record.setdefault(reference, {})[route] = index
-            self.add(route, array("q", range(start, self.replay.cases)))
+            self._ensure_membership()
+            self._admit(route, array("q", [0]) * len(batch), self._pool_suffix)
 
     def record_refs(self, *, drawn: bool) -> Iterator[Ref]:
         """Yield only cases with durable provenance, in route and pool order."""

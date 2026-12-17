@@ -688,3 +688,33 @@ def test_attested_batch_matches_scalar_after_existing_case(store: MemoryBackend,
     assert batch._owners == scalar._owners
     assert batch._known == scalar._known
     assert batch._outcomes == scalar._outcomes
+
+
+def test_native_suffix_matches_explicit_admission_with_overlap() -> None:
+    episodes = native.load("episodes")
+    assert episodes is not None
+    owners = array("q", [0] * 5 + [1] * 1600)
+    state = array("I", random.Random(79).getstate()[1])
+    membership = bytearray((len(owners) + 7) // 8)
+    for size in (0, 1, 9, 9, 624, 1600):
+        explicit = array("q", range(len(owners) - size, len(owners)))
+        suffix = array("q", [-1]) * size
+        expected_state, expected_membership = state[:], membership[:]
+        count = episodes.pool_cases(1, owners, expected_membership, explicit, expected_state)
+        assert episodes.pool_suffix(1, owners, membership, suffix, state) == count
+        assert suffix[:count] == explicit[:count]
+        assert (membership, state) == (expected_membership, expected_state)
+
+
+def test_native_suffix_rejects_invalid_batches_before_writing() -> None:
+    episodes = native.load("episodes")
+    assert episodes is not None
+    owners = array("q", [0, 1, 1])
+    initial = array("I", random.Random(7).getstate()[1])
+    for length, capacity, state in ((4, 1, initial), (3, 1, initial), (2, 0, initial), (2, 1, initial[:-1])):
+        output = array("q", [-1]) * length
+        membership = bytearray(capacity)
+        before = output[:], membership[:], state[:]
+        with pytest.raises(episodes.EpisodeError):
+            episodes.pool_suffix(1, owners, membership, output, state)
+        assert (output, membership, state) == before
