@@ -19,42 +19,38 @@ module RecordCodec:
         def canonical_number(text: sview, confidence: bool) -> bool can[Abort.Panic, Memory.Allocate]:
             return true if text == "true" or text == "false" or text == "0" or text == "1"
             return confidence if text == "null"
-            value: f64 =
-                integer: bool =
-                    start: i64 = 1 if text[0].u8() == '-' else 0
-                    return false if start == text.len
-                    digits: bool =
-                        for index in start..<text.len |valid: bool = true| -> valid:
-                            byte: u8 = text[index].u8()
-                            valid <- valid and byte >= '0' and byte <= '9'
-                    if digits:
-                        return false if confidence or text[start].u8() == '0' or text.len - start > 309
-                        return true if text.len - start < 309
-                        true
-                    else:
-                        false
-                parsed: F64Parse = f64_parse(text)
-                return false if not parsed.ok or ((f64_to_bits(parsed.value) >> 52) & 2047) == 2047
-                return true if integer
-                parsed.value
-            return false if confidence and (value < 0.0 or value > 1.0)
-            matches_decimal(text, value)
+            integer: bool =
+                start: i64 = 1 if text[0].u8() == '-' else 0
+                return false if start == text.len
+                if any index in start..<text.len where text[index].u8() < '0' or text[index].u8() > '9':
+                    false
+                else:
+                    return false if confidence or text[start].u8() == '0' or text.len - start > 309
+                    return true if text.len - start < 309
+                    true
+            parsed: F64Parse = f64_parse(text)
+            return false if not parsed.ok or ((f64_to_bits(parsed.value) >> 52) & 2047) == 2047
+            if integer:
+                true
+            else:
+                return false if confidence and (parsed.value < 0.0 or parsed.value > 1.0)
+                matches_decimal(text, parsed.value)
 
         def matches_decimal(text: sview, value: f64) -> bool can[Abort.Panic, Memory.Allocate]:
             # Record references hash the shortest decimal spelling, including
             # signed zero and scientific notation outside exponents -4..15.
             spelling: darray[u8] =
                 output: mutable darray[u8] = []
-                _ =
+                scientific: bool =
                     magnitude: f64 = -value if value < 0.0 else value
-                    if magnitude >= 1e16 or (magnitude != 0.0 and magnitude < 0.0001):
-                        f64_push_shortest_g(&output, value)
-                    else:
-                        f64_push_shortest_json(&output, value)
-                output
-            return false if spelling.count != text.len.usize()
-            for index, byte in text.enumerate() |same: bool = true| -> same:
-                same <- same and spelling[index.usize()] == byte.u8()
+                    magnitude >= 1e16 or (magnitude != 0.0 and magnitude < 0.0001)
+                if scientific:
+                    f64_push_shortest_g(&output, value)
+                    output
+                else:
+                    f64_push_shortest_json(&output, value)
+                    output
+            spelling.as_sview() == text
 
         def check_number(body: view[u8], span: RecordSpan, confidence: bool) -> void error[RootError] can[Abort.Panic, Memory.Allocate]:
             raise RootError.Corrupt if span.start >= span.end or span.end > body.len
@@ -115,7 +111,8 @@ module RecordCodec:
                 prefix: dstr =
                     header: dstr =
                         numbers: dstr =
-                            data: mutable dstr = try append_text([], "{\"confidence\":", budget)
+                            data: mutable dstr = ""
+                            data <- try append_text(data, "{\"confidence\":", budget)
                             data <- try append_text(data, value.confidence.as_sview(), budget)
                             data <- try append_text(data, ",\"observed_at\":", budget)
                             data <- try append_text(data, value.observed_at.as_sview(), budget)
