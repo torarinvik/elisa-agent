@@ -516,24 +516,24 @@ extend IndexedPages:
         # A zero charge is a kept record. End before a missing reference so
         # the caller can identify it from the length of the processed prefix.
         def evict_prefix(path: cstr, name: view[u8], transaction: u64, count: usize, needed: u64, charges: mutable view[u64], budget: usize, payload_bytes: usize) -> usize error[RootError] can[EvictionSource, RecordProtection, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
-            for index in 0..<count |charges, remaining: mutable u64 = needed, processed: mutable usize = 0| -> processed:
-                return processed if remaining == 0
-                request: EvictionCandidate = EvictionSource.candidate(index)
-                charge: u64 =
-                    if RecordProtection.keep(request.protected):
-                        0
-                    else:
-                        catch remove_record(path, name, request.reference, transaction + index.u64(), budget, payload_bytes):
-                            released:
-                                return processed if released == 0
-                                released
-                            error failure:
-                                # Match the backend's recoverable invalid-record outcomes.
-                                raise failure if not (failure == RootError.RetainedParent or failure == RootError.Corrupt or failure == RootError.Unsupported or failure == RootError.MissingParent or failure == RootError.DigestMismatch or failure == RootError.SupersessionType)
-                                0.u64()
-                remaining <- remaining - charge if charge < remaining else 0
-                charges[index] <- charge
-                processed += 1
+            for index in 0..<count |charges, remaining: mutable u64 = needed| -> count:
+                return index if remaining == 0
+                charges[index] <- |remaining|
+                    request: EvictionCandidate = EvictionSource.candidate(index)
+                    charge: u64 =
+                        if RecordProtection.keep(request.protected):
+                            0
+                        else:
+                            catch remove_record(path, name, request.reference, transaction + index.u64(), budget, payload_bytes):
+                                released:
+                                    return index if released == 0
+                                    released
+                                error failure:
+                                    # Match the backend's recoverable invalid-record outcomes.
+                                    raise failure if not (failure == RootError.RetainedParent or failure == RootError.Corrupt or failure == RootError.Unsupported or failure == RootError.MissingParent or failure == RootError.DigestMismatch or failure == RootError.SupersessionType)
+                                    0.u64()
+                    remaining <- remaining - charge if charge < remaining else 0
+                    charge
 
         # A positive charge is written only after publication succeeds.
         # On error the caller can still reconcile earlier committed removals.
