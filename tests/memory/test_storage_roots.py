@@ -11,28 +11,39 @@ import pytest
 from storage_format import checksum, descriptor
 
 
-@pytest.fixture(scope="module", params=[0, 1], ids=["stage0", "stage1"])
-def program(tmp_path_factory: pytest.TempPathFactory, request: pytest.FixtureRequest) -> Path:
+@pytest.fixture(scope="module")
+def stage0(tmp_path_factory: pytest.TempPathFactory) -> Path:
     program = tmp_path_factory.mktemp("storage") / "inspect"
     source = Path(__file__).parents[1] / "native/storage_roots.elisa"
-    if request.param == 0:
-        compiler = os.getenv("ELISACORE_BIN")
-        root = os.getenv("ELISA_STAGE0_SOURCE_ROOT")
-        if not compiler or not root:
-            pytest.skip("set ELISACORE_BIN and ELISA_STAGE0_SOURCE_ROOT for Stage0 storage")
-        obj = program.with_suffix(".o")
-        subprocess.run([compiler, "-O2", "-emit", "obj", "-o", obj, source], check=True, timeout=25)
-        # The driver includes the collection and string runtimes directly.
-        hooks = Path(root) / "runtime" / "profile_hooks.c"
-        subprocess.run(["cc", obj, hooks, "-lm", "-o", program], check=True, timeout=15)
-    else:
-        compiler = os.getenv("ELISA_STAGE1")
-        if not compiler or not os.getenv("ELISA_RUNTIME_OBJ"):
-            pytest.skip("set ELISA_STAGE1 and ELISA_RUNTIME_OBJ for native recovery tests")
-        subprocess.run([compiler, "-Wnever-leak=strict", "-emit", "exe", "-o", program, source],
-                       check=True, timeout=25)
+    compiler = os.getenv("ELISACORE_BIN")
+    root = os.getenv("ELISA_STAGE0_SOURCE_ROOT")
+    if not compiler or not root:
+        pytest.skip("set ELISACORE_BIN and ELISA_STAGE0_SOURCE_ROOT for Stage0 storage")
+    obj = program.with_suffix(".o")
+    subprocess.run([compiler, "-O2", "-emit", "obj", "-o", obj, source], check=True, timeout=25)
+    # The driver includes the collection and string runtimes directly.
+    hooks = Path(root) / "runtime" / "profile_hooks.c"
+    subprocess.run(["cc", obj, hooks, "-lm", "-o", program], check=True, timeout=15)
     subprocess.run([program], check=True, timeout=5)
     return program
+
+
+@pytest.fixture(scope="module")
+def stage1(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    program = tmp_path_factory.mktemp("storage") / "inspect"
+    source = Path(__file__).parents[1] / "native/storage_roots.elisa"
+    compiler = os.getenv("ELISA_STAGE1")
+    if not compiler or not os.getenv("ELISA_RUNTIME_OBJ"):
+        pytest.skip("set ELISA_STAGE1 and ELISA_RUNTIME_OBJ for native recovery tests")
+    subprocess.run([compiler, "-Wnever-leak=strict", "-emit", "exe", "-o", program, source],
+                   check=True, timeout=25)
+    subprocess.run([program], check=True, timeout=5)
+    return program
+
+
+@pytest.fixture(scope="module", params=["stage0", "stage1"])
+def program(request: pytest.FixtureRequest) -> Path:
+    return Path(request.getfixturevalue(request.param))
 
 
 def stage0_program(tmp_path: Path, name: str) -> Path:
@@ -113,37 +124,45 @@ def check_recovery(tmp_path: Path, command: list[Path]) -> None:
 
 
 def test_publish_and_retry(tmp_path: Path, program: Path) -> None:
-    path = tmp_path / "store"
+    check_publication(tmp_path / "store", program, program)
 
-    def commit(operation: str, payload: bytes, status: int) -> None:
+
+def test_cross_compiler_publication(tmp_path: Path, stage0: Path, stage1: Path) -> None:
+    check_publication(tmp_path / "forward", stage0, stage1)
+    check_publication(tmp_path / "reverse", stage1, stage0)
+    assert (tmp_path / "forward").read_bytes() == (tmp_path / "reverse").read_bytes()
+
+
+def check_publication(path: Path, creator: Path, updater: Path) -> None:
+    def commit(program: Path, operation: str, payload: bytes, status: int) -> None:
         assert subprocess.run([program, path, operation, payload], timeout=5).returncode == status
 
-    commit("create", b"origin", 0)
+    commit(creator, "create", b"origin", 0)
     initial = path.read_bytes()
     assert initial == descriptor(0, 8192, b"origin").ljust(8192, b"\0") + b"origin"
-    commit("create", b"replacement", 103)
+    commit(updater, "create", b"replacement", 103)
     assert path.read_bytes() == initial
 
     # A process stopped between flushing the data and publishing its root.
     with path.open("ab") as stream:
         stream.write(b"orphan")
-    assert subprocess.run([program, path], timeout=5).returncode == 0
+    assert subprocess.run([updater, path], timeout=5).returncode == 0
     data = b"x" * 9000
-    commit("first", data, 1)
+    commit(updater, "first", data, 1)
     published = path.read_bytes()
     assert published[4096:4160] == descriptor(1, len(initial) + 6, data)
     assert published[8192:] == b"originorphan" + data
-    commit("first", data, 1)
-    commit("first", b"y" * len(data), 102)
-    commit("rival", b"other", 102)
+    commit(creator, "first", data, 1)
+    commit(creator, "first", b"y" * len(data), 102)
+    commit(creator, "rival", b"other", 102)
     assert path.read_bytes() == published
-    commit("next", b"newest", 2)
+    commit(creator, "next", b"newest", 2)
     latest = path.read_bytes()
     assert latest[:64] == descriptor(2, len(published), b"newest")
     assert latest[64:] == published[64:] + b"newest"
-    commit("first", data, 102)
+    commit(updater, "first", data, 102)
     assert path.read_bytes() == latest
-    assert subprocess.run([program, path], timeout=5).returncode == 2
+    assert subprocess.run([updater, path], timeout=5).returncode == 2
 
 
 def test_competing_publishers(tmp_path: Path, program: Path) -> None:
