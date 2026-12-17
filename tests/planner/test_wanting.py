@@ -185,6 +185,50 @@ def test_observation_encoding_preserves_label_errors_and_integer_limits() -> Non
     assert batch.encode([(2, "stay", 2)]) == array("q", [0, 2])
 
 
+def test_integer_label_stream_tracks_changing_evidence_and_preserves_output_on_failure() -> None:
+    from nca import native
+
+    if native.load("planning") is None:
+        pytest.skip("requires the native planning extension")
+    low, high = -(1 << 63), (1 << 63) - 1
+    watcher = Watching({low: 2., high: 1.}, (11, -7),
+                       lambda state, action: {low if action == 11 else high: 1.},
+                       lambda goal, state: float(goal == state), sureness=.75)
+    events = [(high, 11, 3), (low, -7, 1), (high, -7, 2)]
+    batch = watcher.prepare(events)
+    weights = array("d", [0., 0.])
+    for stream in (events, events[::-1], [], events[1:]):
+        batch.posterior_labels_into(weights, array("q", (v for event in stream for v in event)))
+        assert weights.tolist() == list(batch.posterior(stream).values())
+    for invalid in ([low, 11], [0, 11, 1], [high, 0, 1], [low, -7, 0]):
+        previous = weights[:]
+        with pytest.raises(ValueError, match="invalid labeled"):
+            batch.posterior_labels_into(weights, array("q", invalid))
+        assert weights == previous
+    with pytest.raises(ValueError, match="invalid labeled"):
+        batch.posterior_labels_into(array("d", [1.]), array("q"))
+    text: Watching[int, int, str] = Watching({1: 1.}, ("stay",), lambda state, _: {state: 1.},
+                    lambda goal, state: 1., sureness=1.)
+    with pytest.raises(TypeError, match="integer states and actions"):
+        text.prepare([(0, "stay", 1)]).posterior_labels_into(weights, array("q"))
+
+
+def test_native_label_tables_require_unique_rows_and_columns() -> None:
+    from nca import native
+
+    kernel = native.load("planning")
+    if kernel is None:
+        pytest.skip("requires the native planning extension")
+    output = array("d", [7.])
+    for states, actions in [([1, 1], [3, 4]), ([1, 2], [3, 3]), ([1], [3, 4]), ([1, 2], [])]:
+        with pytest.raises(kernel.PlanningError):
+            kernel.infer_labeled_goals_into(
+                array("q", states), array("q", actions), array("q", [1, 2, 3, 4]),
+                array("q", [0, 1, 0, 1]), array("d", [1.] * 4), array("d", [1., 0.]),
+                array("q", [1, 3, 1]), array("d", [1.]), 1., False, output)
+        assert output[0] == 7.
+
+
 def test_observation_buffer_rejects_incomplete_and_extra_records() -> None:
     from nca import native
 

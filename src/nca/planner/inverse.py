@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 from array import array
-from collections.abc import Callable, Hashable, Mapping, Sequence
+from collections.abc import Callable, Hashable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from functools import cached_property
 from types import ModuleType
 from typing import Generic, TypeVar
 
@@ -170,6 +171,35 @@ class GoalBatch(Generic[G, S, A]):
         weights = array("d", bytes(8 * len(self._keys)))
         self.posterior_into(weights, events)
         return dict(zip(self._keys, weights, strict=True))
+
+    @cached_property
+    def _integer_labels(self) -> tuple[array[int], array[int]]:
+        def labels(keys: Iterable[Hashable]) -> array[int]:
+            result = array("q")
+            for key in keys:
+                if type(key) is not int:
+                    raise TypeError("native label streams require integer states and actions")
+                result.append(key)
+            return result
+
+        return labels(self._ids), labels(self._columns)
+
+    def posterior_labels_into(self, weights: array[float], events: array[int]) -> None:
+        """Filter consecutive (state, action, horizon) triples of signed 64-bit integers.
+
+        State and action labels are the original integers supplied to the model.
+        The stream can change every batch without conversion to Python tuples.
+        """
+        states, actions = self._integer_labels
+        if not states and not events:
+            self.posterior_into(weights)
+            return
+        try:
+            self._kernel.infer_labeled_goals_into(
+                states, actions, self._ends, self._targets, self._chances, self._values,
+                events, self._priors, self._sureness, self._along, weights)
+        except self._kernel.PlanningError as error:
+            raise ValueError(f"invalid labeled evidence or unsupported goal: {error}") from error
 
     def posterior_into(self, weights: array[float],
                        events: Sequence[tuple[S, A, int]] | array[int] | None = None) -> None:

@@ -221,38 +221,65 @@ module Inverse:
                     start <- stop
             solve(actions, ends, targets, chances, features, observations[0:observations.count], limits[0:limits.count], -1, initial, spread, rate, rounds)
 
-        # Each request is (state * actions + move, positive horizon). The
-        # Bellman sweep groups requests by horizon, then the filter consumes
-        # their log likelihoods in the original chronological order.
-        def infer_goals(actions: i64, ends: view[i64], targets: view[i64], chances: view[f64], values: view[f64], requests: view[i64], priors: view[f64], sureness: f64, along: bool) -> darray[f64] error[PlanningError] can[Memory.Allocate, Abort.Panic]:
+    private:
+        effect Evidence:
+            def horizon(event: i64) -> i64
+            def choice(event: i64) -> i64 error[PlanningError]
+
+        handler static Packed(requests: view[i64]) for Evidence:
+            def horizon(event: i64) -> i64:
+                requests[2 * event + 1]
+
+            def choice(event: i64) -> i64 error[PlanningError]:
+                requests[2 * event]
+
+        handler static Labeled(events: view[i64], states: dict[i64, i64], moves: dict[i64, i64], width: i64) for Evidence:
+            def horizon(event: i64) -> i64:
+                events[3 * event + 2]
+
+            def choice(event: i64) -> i64 error[PlanningError]:
+                state: i64 = get states[events[3 * event]] else raise PlanningError.InvalidGraph
+                column: i64 = get moves[events[3 * event + 1]] else raise PlanningError.InvalidGraph
+                state * width + column
+
+        def label_index(labels: view[i64]) -> dict[i64, i64] error[PlanningError] can[Memory.Allocate, Abort.Panic]:
+            for position, label in labels.enumerate() |index: mutable dict[i64, i64] = {}| -> index:
+                raise PlanningError.InvalidGraph if index.contains(label)
+                index <- index.put(label, position.i64())
+
+        # Group by horizon once. The filter restores the original chronology
+        # when applying the log likelihoods to avoid reordering evidence.
+        def read_evidence(actions: i64, ends: view[i64], targets: view[i64], chances: view[f64], values: view[f64], count: i64, priors: view[f64], sureness: f64, along: bool) -> darray[f64] error[PlanningError] can[Evidence, Memory.Allocate, Abort.Panic]:
+            raise PlanningError.InvalidCost if priors.len == 0 or not Stochastic::finite(sureness) or sureness < 0.0 or (any prior in priors where prior < 0.0) or not (any prior in priors where prior > 0.0)
+            raise PlanningError.ResourceLimit if count >= 9223372036854775807 / 16 / priors.len.i64()
+            grouped, indices, limits =
+                offsets: mutable darray[i64] =
+                    sizes: mutable darray[i64] =
+                        horizon: i64 =
+                            for event in 0..<count |longest: mutable i64 = 0| -> longest:
+                                left: i64 = Evidence.horizon(event)
+                                raise PlanningError.InvalidGraph if left < 1
+                                raise PlanningError.ResourceLimit if left > 576460752303423487
+                                longest <- max(longest, left)
+                        for event in 0..<count |sizes: mutable darray[i64] = [0 for _ in 0..<horizon]| -> sizes:
+                            sizes[Evidence.horizon(event) - 1] += 1
+                    StableBuckets::starts(sizes)
+                for event in 0..<count |grouped: mutable darray[i64] = [0 for _ in 0..<count], indices: mutable darray[i64] = [0 for _ in 0..<count], offsets| -> (grouped, indices, offsets):
+                    depth: i64 = Evidence.horizon(event) - 1
+                    indices[offsets[depth]] <- |grouped|
+                        grouped[offsets[depth]] <- try Evidence.choice(event)
+                        event
+                    offsets[depth] += 1
+            try filter_goals(actions, ends, targets, chances, values, grouped[0:grouped.count], indices[0:indices.count], limits[0:limits.count], priors, sureness, along)
+
+        def filter_goals(actions: i64, ends: view[i64], targets: view[i64], chances: view[f64], values: view[f64], grouped: view[i64], indices: view[i64], limits: view[i64], priors: view[f64], sureness: f64, along: bool) -> darray[f64] error[PlanningError] can[Memory.Allocate, Abort.Panic]:
             posterior: mutable darray[f64] =
                 goals: i64 = priors.len.i64()
-                raise PlanningError.InvalidCost if goals == 0 or not Stochastic::finite(sureness) or sureness < 0.0 or (any prior in priors where prior < 0.0) or not (any prior in priors where prior > 0.0)
-                raise PlanningError.InvalidGraph if requests.len.i64() % 2 != 0
-                count: i64 = requests.len.i64() / 2
-                raise PlanningError.ResourceLimit if count >= 9223372036854775807 / 16 / goals
+                count: i64 = grouped.len.i64()
                 likelihoods: darray[f64] =
-                    grouped, indices, limits =
-                        offsets: mutable darray[i64] =
-                            sizes: mutable darray[i64] =
-                                horizon: i64 =
-                                    for event in 0..<count |longest: mutable i64 = 0| -> longest:
-                                        left: i64 = requests[2 * event + 1]
-                                        raise PlanningError.InvalidGraph if left < 1
-                                        raise PlanningError.ResourceLimit if left > 576460752303423487
-                                        longest <- max(longest, left)
-                                for event in 0..<count |sizes: mutable darray[i64] = [0 for _ in 0..<horizon]| -> sizes:
-                                    sizes[requests[2 * event + 1] - 1] += 1
-                            StableBuckets::starts(sizes)
-                        for event in 0..<count |grouped: mutable darray[i64] = [0 for _ in 0..<count], indices: mutable darray[i64] = [0 for _ in 0..<count], offsets| -> (grouped, indices, offsets):
-                            depth: i64 = requests[2 * event + 1] - 1
-                            indices[offsets[depth]] <- |grouped|
-                                grouped[offsets[depth]] <- requests[2 * event]
-                                event
-                            offsets[depth] += 1
-                    states: i64 = try validate(actions, ends, targets, chances, values, grouped[0:grouped.count], limits[0:limits.count], -1, priors)
-                    starts: mutable darray[i64] = [0 for _ in 0..<(limits.count + 1)]
-                    order: darray[i64] = try schedule(actions, ends, targets, grouped[0:grouped.count], limits[0:limits.count], -1, starts[0:starts.count])
+                    states: i64 = try validate(actions, ends, targets, chances, values, grouped, limits, -1, priors)
+                    starts: mutable darray[i64] = [0 for _ in 0..<(limits.len + 1)]
+                    order: darray[i64] = try schedule(actions, ends, targets, grouped, limits, -1, starts[0:starts.count])
                     for goal in 0..<goals |likelihoods: mutable darray[f64] = [0.0 for _ in 0..<(goals * count)], history: mutable darray[f64] = [0.0 for _ in 0..<(2 * states)], scores: mutable darray[f64] = [0.0 for _ in ends], rewards: mutable darray[f64] = [0.0 for _ in 0..<states]| -> likelihoods:
                         if priors[goal] > 0.0:
                             for state in 0..<states |rewards|:
@@ -302,3 +329,24 @@ module Inverse:
                     posterior[goal] <- exp(posterior[goal] - best)
                     sum += posterior[goal]
             [weight / scale for weight in posterior]
+
+    public:
+        permission EvidenceInput:
+            includes Evidence
+
+        # Each request is (state * actions + move, positive horizon).
+        def infer_goals(actions: i64, ends: view[i64], targets: view[i64], chances: view[f64], values: view[f64], requests: view[i64], priors: view[f64], sureness: f64, along: bool) -> darray[f64] error[PlanningError] can[Memory.Allocate, Abort.Panic]:
+            raise PlanningError.InvalidGraph if requests.len % 2 != 0
+            can Evidence as EvidenceInput:
+                can Evidence with Packed(requests):
+                    return try read_evidence(actions, ends, targets, chances, values, requests.len.i64() / 2, priors, sureness, along)
+
+        # Chronological triples of state label, move label and positive horizon.
+        # Label order defines the rows and columns of the transition table.
+        def infer_labeled_goals(states: view[i64], moves: view[i64], ends: view[i64], targets: view[i64], chances: view[f64], values: view[f64], events: view[i64], priors: view[f64], sureness: f64, along: bool) -> darray[f64] error[PlanningError] can[Memory.Allocate, Abort.Panic]:
+            raise PlanningError.InvalidGraph if events.len % 3 != 0 or moves.len == 0 or ends.len % moves.len != 0 or states.len != ends.len / moves.len
+            state_ids: dict[i64, i64] = try label_index(states)
+            move_ids: dict[i64, i64] = try label_index(moves)
+            can Evidence as EvidenceInput:
+                can Evidence with Labeled(events, state_ids, move_ids, moves.len.i64()):
+                    return try read_evidence(moves.len.i64(), ends, targets, chances, values, events.len.i64() / 3, priors, sureness, along)

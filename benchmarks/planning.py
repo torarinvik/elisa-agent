@@ -1200,6 +1200,11 @@ def changing_watching() -> Callable[[], int]:
     return _watching(changing=True)
 
 
+def labeled_watching() -> Callable[[], int]:
+    """Alternate raw integer label streams, including native lookup and grouping."""
+    return _watching(changing=True, labeled=True)
+
+
 def encoded_watching() -> Callable[[], int]:
     """Alternate two streams of moves that arrive already encoded."""
     return _watching(changing=True, encoded=True)
@@ -1210,7 +1215,8 @@ def fresh_watching() -> Callable[[], int]:
     return _watching(install_each_time=True)
 
 
-def _watching(*, changing: bool = False, encoded: bool = False, install_each_time: bool = False) -> Callable[[], int]:
+def _watching(*, changing: bool = False, encoded: bool = False, labeled: bool = False,
+              install_each_time: bool = False) -> Callable[[], int]:
     from nca.planner.wanting import Watching
 
     moves = (-1, 0, 1, 3)
@@ -1253,6 +1259,19 @@ def _watching(*, changing: bool = False, encoded: bool = False, install_each_tim
         if not all(abs(p - q) < 1e-11 for p, q in zip(expected[-1], reference, strict=True)):
             raise RuntimeError("goal posterior disagrees with the sequential reference")
     weights = array("d", expected[0])
+    if labeled:
+        labels = [array("q", (item for event in observations for item in event)) for observations in schedules]
+        current = 0
+
+        def native_labels() -> int:
+            nonlocal current
+            installed.posterior_labels_into(weights, labels[current])
+            if weights != expected[current]:
+                raise RuntimeError("integer label posterior disagrees with tuple input")
+            current = 1 - current
+            return len(schedules[0])
+
+        return native_labels
     streams = [installed.encode(observations) for observations in schedules] if encoded else schedules
     batch = 0
 

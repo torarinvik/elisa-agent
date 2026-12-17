@@ -2197,9 +2197,24 @@ before calling the model. Encoding writes each state-action offset
 and horizon into a contiguous request buffer. The standalone
 filter consumes that buffer without Python. Charge the entire conversion,
 including Python object lookups, to time outside `infer_goals_into`.
-Twenty 192-batch samples gave median outside CPU shares of 0.31% installed,
-and 0.34% encoded. In twenty 96-batch samples each, changing labels used
-7.01% and fresh installation used 30.63%. Both exceed the allowance.
+Installed moves used 0.31% outside CPU in twenty 192-batch samples.
+Fresh installation used 30.63% in twenty 96-batch samples.
+
+For signed 64-bit labels, `GoalBatch.posterior_labels_into` accepts a flat
+buffer of chronological (state label, action label, horizon) triples.
+The standalone `Inverse::infer_labeled_goals` takes the same triples
+and two ordered label tables. Table positions identify the states and
+actions in the model. Labels must be unique within each table. Static
+handlers read packed offsets or resolve integer labels during horizon
+grouping. Both feed the same chronological filter. Label indexing is
+included in the native call. No packed request buffer is needed.
+
+Use `python benchmarks/episode_cpu.py planning:labeled_watching --kernel planning --entry infer_labeled_goals_into`.
+Across thirty interleaved 96-batch samples per input format, median
+outside CPU was 0.33% for raw integer triples, 0.28% for encoded offsets
+and 6.82% for Python tuples. Each control starts with data in the stated
+format. Converting tuples to an integer buffer would be additional work.
+Tuple input and fresh installation remain over budget.
 
 Use `python benchmarks/episode_cpu.py planning:choice --kernel planning --entry meaningful_choice`
 to alternate the initial state over three installed models and check all

@@ -614,6 +614,21 @@ def rare_goal_evidence() -> i32 can[Memory.Allocate, Abort.Panic]:
         error failure:
             84
 
+def labeled_goal_evidence() -> i32 can[Memory.Allocate, Abort.Panic]:
+    states: i64[2] = [-4, 31]
+    actions: i64[2] = [8, -3]
+    ends: i64[4] = [1, 2, 2, 2]
+    targets: i64[2] = [0, 1]
+    chances: f64[2] = [1.0, 1.0]
+    values: f64[4] = [1.0, 0.0, 0.0, 1.0]
+    events: i64[6] = [-4, 8, 1, -4, -3, 1]
+    priors: f64[2] = [1.0, 1.0]
+    catch Inverse::infer_labeled_goals(states[0:2], actions[0:2], ends[0:4], targets[0:2], chances[0:2], values[0:4], events[0:6], priors[0:2], 1000.0, false):
+        weights:
+            0 if weights.count == 2 and weights[0] == 0.5 and weights[1] == 0.5 else 87
+        error failure:
+            88
+
 def believed_choice() -> i32 can[Memory.Allocate, Abort.Panic]:
     ends: i64[12] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
     targets: i64[12] = [0, 1, 0, 1, 0, 1, 0, 1, 1, 0, 1, 0]
@@ -661,4 +676,5 @@ def main() -> i32 can[Memory.Allocate, Abort.Panic]:
         .and_then(changing_inputs)
         .and_then(stochastic_fit)
         .and_then(rare_goal_evidence)
+        .and_then(labeled_goal_evidence)
         .and_then(believed_choice))
