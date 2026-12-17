@@ -1816,6 +1816,14 @@ for the 5% migration milestone. The same option applies to individual
 providers. Both modes report the two ceilings from the same unrounded
 samples. Every sample must meet the selected ceiling. Process failures,
 missing native entries and requested memory limits still gate the run.
+For goal inference and inverse fitting, `crossings` includes the native
+entries that pack changing Python inputs or install a fresh model.
+The JSON report lists these under `host_charged_entries`. Their entire
+CPU time stays outside the timed kernel because they convert Python
+objects or invoke callbacks. The gate verifies each entry count in each
+sample. Crossings count calls from Python into the extension. A callback
+from the extension into Python does not increment that counter.
+
 Each filter must match part of a workload name or provider.
 An empty or unmatched filter stops the command before any control runs.
 Missing `NCA_BENCH_*` libraries and rows outside the allowance fail the

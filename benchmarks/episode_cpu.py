@@ -54,8 +54,19 @@ uint64_t episode_calls(unsigned index) { return calls[index]; }
 """
 
 
-def timed_value_call(source: str, call: str, counted: str) -> str | None:
-    """Time an entry whose wrapper returns the native value in one statement."""
+# These entries can run Python callbacks and convert Python objects. Count
+# their crossings while charging their entire CPU cost to the host.
+PLANNING_BOUNDARIES = {
+    "planning:changing_watching": ("encode_observations",),
+    "planning:fresh_watching": ("group_observations", "discover_transitions", "goal_values", "encode_observations"),
+    "planning:changing_inverse": ("measure_paths", "encode_paths"),
+    "planning:inverse": ("install_paths", "discover_transitions", "inverse_features", "encode_paths"),
+}
+BOUNDARY_ENTRIES = frozenset(name for names in PLANNING_BOUNDARIES.values() for name in names)
+
+
+def instrument_call(source: str, call: str, counted: str, *, boundary: bool) -> str | None:
+    """Count an invocation at its evaluation site and optionally time it."""
     starts = [at for at in range(len(source)) if source.startswith(call, at)
               and not source[source.rindex("\n", 0, at) + 1:at].startswith("extern")]
     if len(starts) != 1:
@@ -65,8 +76,12 @@ def timed_value_call(source: str, call: str, counted: str) -> str | None:
         depth += (source[end] == "(") - (source[end] == ")")
         if depth == 0:
             break
+    else:
+        return None
     line = source.rindex("\n", 0, start) + 1
     invocation = source[start:end + 1]
+    if boundary:
+        return source[:start] + f"({counted}, {invocation})" + source[end + 1:]
     if not source[line:start].strip() and source[end + 1:].startswith(";"):
         # A call that is its own statement, as of a void entry, has no value to keep.
         return (source[:line] + "    uint64_t started = thread_ns();\n" + source[line:end + 2] + counted
@@ -77,10 +92,11 @@ def timed_value_call(source: str, call: str, counted: str) -> str | None:
 
 def instrument(source: str, kernel: str, entries: list[str]) -> str:
     for index, entry in enumerate(entries):
-        counted = f"\n    elapsed += thread_ns() - started; ++calls[{index}];"
         marker = f"int32_t native_status = elisa_pymodule_{kernel}_{entry}("
-        if source.count(marker) != 1:
-            valued = timed_value_call(source, f"elisa_pymodule_{kernel}_{entry}(", counted)
+        boundary = kernel == "planning" and entry in BOUNDARY_ENTRIES
+        counted = f"++calls[{index}]" if boundary else f"\n    elapsed += thread_ns() - started; ++calls[{index}];"
+        if boundary or source.count(marker) != 1:
+            valued = instrument_call(source, f"elisa_pymodule_{kernel}_{entry}(", counted, boundary=boundary)
             if valued is None:
                 raise RuntimeError(f"cannot identify one native invocation for {entry}")
             source = valued
@@ -431,6 +447,9 @@ def main() -> int:
         calls = calls * len(entries)
     if len(calls) != len(entries) or min(calls) < 1:
         parser.error("expected a positive call count for each entry")
+    boundaries = PLANNING_BOUNDARIES.get(args.provider, ()) if args.kernel == "planning" else ()
+    entries = [*entries, *boundaries]
+    calls = [*calls, *([1] * len(boundaries))]
     others: dict[str, list[str]] = {}
     other_calls: dict[str, list[Fraction]] = {}
     for other in args.others:
@@ -472,6 +491,7 @@ def main() -> int:
         rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
         status = cpu_status(samples, args.cpu_budget)
         print(json.dumps(dict(provider=args.provider, kernel=args.kernel, entry=entries[0] if len(entries) == 1 else entries,
+                              host_charged_entries=boundaries,
                               calls_per_batch=dict(zip(entries, map(float, calls), strict=True)),
                               samples=samples, python_peak_bytes=peak,
                               process_peak_bytes=rss * unit,

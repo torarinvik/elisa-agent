@@ -165,3 +165,27 @@ def test_milestone_fails_closed_on_incomplete_or_failed_child(
     child = subprocess.CompletedProcess(["python"], exit_code, json.dumps(report), "")
     monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: child)
     assert workloads(["planning:installed_inverse"], 5) == 1
+
+
+@pytest.mark.parametrize(("provider", "expected"), [
+    ("planning:changing_watching", ("encode_observations",)),
+    ("planning:fresh_watching", ("group_observations", "discover_transitions", "goal_values", "encode_observations")),
+    ("planning:changing_inverse", ("measure_paths", "encode_paths")),
+    ("planning:inverse", ("install_paths", "discover_transitions", "inverse_features", "encode_paths")),
+])
+def test_planning_boundary_calls_are_counted_without_native_credit(provider: str, expected: tuple[str, ...]) -> None:
+    script = Path(__file__).resolve().parents[2] / "benchmarks" / "episode_cpu.py"
+    gate = runpy.run_path(str(script))
+    entries = gate["PLANNING_BOUNDARIES"][provider]
+    assert entries == expected
+    wrapper = "#include <Python.h>\n" + "".join(
+        f"extern int elisa_pymodule_planning_{entry}(int);\n"
+        f"int wrap_{entry}(int x) {{ return elisa_pymodule_planning_{entry}(nested(x)); }}\n"
+        for entry in entries
+    )
+    instrumented = gate["instrument"](wrapper, "planning", list(entries))
+    assert "elapsed +=" not in instrumented
+    for index, entry in enumerate(entries):
+        assert f"return (++calls[{index}], elisa_pymodule_planning_{entry}(nested(x)));" in instrumented
+    with pytest.raises(RuntimeError, match="cannot identify one native invocation"):
+        gate["instrument"](wrapper + wrapper, "planning", list(entries))
