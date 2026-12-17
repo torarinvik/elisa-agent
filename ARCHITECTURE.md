@@ -2084,7 +2084,9 @@ cases and every case the plan's test may draw, then decides as
 `acquire_fitted` does on them, so no case passes through Python, and
 `NativeAcquirer.first_decisions` takes the first decision of many streams of
 one source in one call (`acquire_sourced_many`), each at decision 0's share
-of the confidence. `tests/native/test_native_acquisition.py` checks that a
+of the confidence. The native batch computes this common level and cutoff
+once before visiting the streams. Cases, fitting, validation and evidence
+remain independent per stream. `tests/native/test_native_acquisition.py` checks that a
 sourced decision equals one on the same cases packed in Python and that a
 batched decision equals each stream's own. With the structural expert
 library's program learner and its planted-rule test source, 3,000 first

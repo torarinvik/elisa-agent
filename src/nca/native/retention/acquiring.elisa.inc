@@ -36,13 +36,23 @@ module Acquisition:
         const Declined: i64 = -3
         const NeedsRoom: i64 = -4
 
+# Fixed before drawing any cases. Independent streams sharing a plan use the same rule.
+struct AcquisitionRule:
+    cases: i64
+    cutoff: i64
+    level: f64
+
 extend Native:
     private:
-        def check_acquiring(plan: DecisionPlan, drawing: Drawing, cases: LabelledCases, counters: usize, level: usize) -> void error[EpisodeError] can[Abort.Panic]:
-            raise EpisodeError.InvalidContract if counters != Acquisition::Counters or level != 1
-            raise EpisodeError.InvalidContract if drawing.train < 1 or drawing.batch_limit < 0 or drawing.first < 0 or drawing.first.usize() > cases.input_ends.len
+        def acquisition_rule(plan: DecisionPlan, drawing: Drawing) -> AcquisitionRule error[EpisodeError] can[Abort.Panic]:
+            raise EpisodeError.InvalidContract if drawing.train < 1 or drawing.batch_limit < 0 or drawing.first < 0
             raise EpisodeError.InvalidContract if plan.cases < 1 or plan.decisions < 1 or plan.decisions > LargestExactCount or plan.stages < 1 or plan.stages > LargestExactCount
             raise EpisodeError.InvalidContract if not (plan.confidence >= 1.0e-280 and plan.confidence < 1.0 and plan.tolerance > 0.0 and plan.tolerance < 1.0)
+
+            level: mutable f64[1] = []
+            cutoff: i64 = decision_cutoff(plan.confidence, plan.decisions, plan.stages, plan.cases, plan.tolerance, level[0:1])
+            raise EpisodeError.ResourceLimit if cutoff == -2 or cutoff >= plan.cases
+            AcquisitionRule{cases: plan.cases, cutoff: cutoff, level: level[0]}
 
         # The ends of `count` packed pieces from `first` on, counted from the first piece's start.
         def rebased(ends: view[i64], first: usize, count: usize) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
@@ -71,28 +81,30 @@ extend Native:
             else:
                 raise EpisodeError.ReleaseFailed
 
+        def acquire_planned(examining: Examining, rule: AcquisitionRule, drawing: Drawing, cases: LabelledCases, parameters: mutable view[u8], counters: mutable view[i64], level: mutable view[f64]) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            raise EpisodeError.InvalidContract if counters.len != Acquisition::Counters or level.len != 1 or drawing.first.usize() > cases.input_ends.len
+            try check_examining(examining, cases)
+            level[0] <- rule.level
+            row: i64[7] = |parameters|
+                available: i64 = cases.input_ends.len.i64() - drawing.first
+                if rule.cutoff < 0:
+                    [Acquisition::Unplanned, 0, 0, 0, 0, 0, rule.cutoff]
+                elif available < drawing.train:
+                    [Testing::Inconclusive, available, 0, 0, 0, 0, rule.cutoff]
+                else:
+                    fit: i64 = try fitted_training(examining, cases, drawing.first.usize(), drawing.train.usize(), parameters) can Global{Read,Write}
+                    if fit < 0:
+                        [Acquisition::Declined, drawing.train, 0, 0, 0, 0, rule.cutoff]
+                    elif fit > parameters.len.i64():
+                        [Acquisition::NeedsRoom, drawing.train, 0, 0, 0, fit, rule.cutoff]
+                    else:
+                        tested: i64[5] = try tested(examining, LossTest{cases: rule.cases, max_errors: rule.cutoff, batch_limit: drawing.batch_limit, first: drawing.first + drawing.train}, cases, parameters[0:fit.usize()]) can Global{Read,Write}
+                        [tested[0], drawing.train + tested[1], tested[2], tested[3], tested[4], fit, rule.cutoff]
+            counted(counters, row[0:7])
 
     public:
         # One acquisition decision with the learner at `examining.expert` (see the head of this
         # part). `level` receives the decision's level and `counters` its outcome (Acquisition).
         def acquire_fitted(examining: Examining, plan: DecisionPlan, drawing: Drawing, cases: LabelledCases, parameters: mutable view[u8], counters: mutable view[i64], level: mutable view[f64]) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-            try check_acquiring(plan, drawing, cases, counters.len, level.len)
-            try check_examining(examining, cases)
-            row: i64[7] = |level, parameters|
-                cutoff: i64 = decision_cutoff(plan.confidence, plan.decisions, plan.stages, plan.cases, plan.tolerance, level)
-                raise EpisodeError.ResourceLimit if cutoff == -2 or cutoff >= plan.cases
-                available: i64 = cases.input_ends.len.i64() - drawing.first
-                if cutoff < 0:
-                    [Acquisition::Unplanned, 0, 0, 0, 0, 0, cutoff]
-                elif available < drawing.train:
-                    [Testing::Inconclusive, available, 0, 0, 0, 0, cutoff]
-                else:
-                    fit: i64 = try fitted_training(examining, cases, drawing.first.usize(), drawing.train.usize(), parameters) can Global{Read,Write}
-                    if fit < 0:
-                        [Acquisition::Declined, drawing.train, 0, 0, 0, 0, cutoff]
-                    elif fit > parameters.len.i64():
-                        [Acquisition::NeedsRoom, drawing.train, 0, 0, 0, fit, cutoff]
-                    else:
-                        tested: i64[5] = try tested(examining, LossTest{cases: plan.cases, max_errors: cutoff, batch_limit: drawing.batch_limit, first: drawing.first + drawing.train}, cases, parameters[0:fit.usize()]) can Global{Read,Write}
-                        [tested[0], drawing.train + tested[1], tested[2], tested[3], tested[4], fit, cutoff]
-            counted(counters, row[0:7])
+            rule: AcquisitionRule = try acquisition_rule(plan, drawing)
+            try acquire_planned(examining, rule, drawing, cases, parameters, counters, level) can Global{Read,Write}

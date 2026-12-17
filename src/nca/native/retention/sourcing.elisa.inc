@@ -55,13 +55,17 @@ extend Native:
             last: i64 = ends[ends.len - 1]
             last.usize() if last >= 0 and last.usize() <= room else room
 
+        def acquire_source_with_rule(examining: Examining, rule: AcquisitionRule, drawing: Drawing, source: view[u8], settings: view[u8], parameters: mutable view[u8], counters: mutable view[i64], level: mutable view[f64]) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            raise EpisodeError.InvalidContract if drawing.train < 1 or rule.cases < 1 or rule.cases > LargestExactCount - drawing.train
+            made: SourcedCases = try sourced(source, settings, drawing.first, drawing.train + rule.cases) can Global{Read,Write}
+            try acquire_planned(examining, rule, Drawing{train: drawing.train, batch_limit: drawing.batch_limit, first: 0}, LabelledCases{inputs: made.inputs[0:filled_length(made.input_ends[0:made.input_ends.count], made.inputs.count)], input_ends: made.input_ends[0:made.input_ends.count], labels: made.labels[0:filled_length(made.label_ends[0:made.label_ends.count], made.labels.count)], label_ends: made.label_ends[0:made.label_ends.count]}, parameters, counters, level) can Global{Read,Write}
+
     public:
         # One acquisition decision (acquire_fitted) on the cases the source at `source` makes from
         # `drawing.first` on: the training cases and every case the plan's test may draw.
         def acquire_sourced(examining: Examining, plan: DecisionPlan, drawing: Drawing, source: view[u8], settings: view[u8], parameters: mutable view[u8], counters: mutable view[i64], level: mutable view[f64]) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-            raise EpisodeError.InvalidContract if drawing.train < 1 or plan.cases < 1 or plan.cases > LargestExactCount - drawing.train
-            made: SourcedCases = try sourced(source, settings, drawing.first, drawing.train + plan.cases) can Global{Read,Write}
-            try acquire_fitted(examining, plan, Drawing{train: drawing.train, batch_limit: drawing.batch_limit, first: 0}, LabelledCases{inputs: made.inputs[0:filled_length(made.input_ends[0:made.input_ends.count], made.inputs.count)], input_ends: made.input_ends[0:made.input_ends.count], labels: made.labels[0:filled_length(made.label_ends[0:made.label_ends.count], made.labels.count)], label_ends: made.label_ends[0:made.label_ends.count]}, parameters, counters, level) can Global{Read,Write}
+            rule: AcquisitionRule = try acquisition_rule(plan, drawing)
+            try acquire_source_with_rule(examining, rule, drawing, source, settings, parameters, counters, level) can Global{Read,Write}
 
         # A decision on each of many streams of one source, all with one learner and plan:
         # stream k's settings end at `settings_ends[k]`, its parameters are written to its `room`
@@ -69,8 +73,11 @@ extend Native:
         # learner needs more room says so in its counters (Acquisition::NeedsRoom), as one alone does.
         def acquire_sourced_many(examining: Examining, plan: DecisionPlan, drawing: Drawing, source: view[u8], settings: view[u8], settings_ends: view[i64], room: i64, parameters: mutable view[u8], counters: mutable view[i64], levels: mutable view[f64]) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             raise EpisodeError.InvalidContract if room < 0 or parameters.len.i64() != room * settings_ends.len.i64() or counters.len != Acquisition::Counters * settings_ends.len or levels.len != settings_ends.len
+            if settings_ends.len == 0:
+                return
+            rule: AcquisitionRule = try acquisition_rule(plan, drawing)
             for stream in 0..<settings_ends.len |parameters, counters, levels|:
                 start: usize = settings_ends[stream - 1].usize() if stream > 0 else 0
                 raise EpisodeError.InvalidContract if settings_ends[stream] < start.i64() or settings_ends[stream].usize() > settings.len
-                try acquire_sourced(examining, plan, drawing, source, settings[start:settings_ends[stream].usize()], parameters[(room * stream.i64()).usize():(room * (stream.i64() + 1)).usize()], counters[Acquisition::Counters * stream:Acquisition::Counters * (stream + 1)], levels[stream:stream + 1]) can Global{Read,Write}
+                try acquire_source_with_rule(examining, rule, drawing, source, settings[start:settings_ends[stream].usize()], parameters[(room * stream.i64()).usize():(room * (stream.i64() + 1)).usize()], counters[Acquisition::Counters * stream:Acquisition::Counters * (stream + 1)], levels[stream:stream + 1]) can Global{Read,Write}
 

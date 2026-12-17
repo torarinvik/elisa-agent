@@ -228,3 +228,22 @@ def test_first_decisions_in_one_call_are_each_streams_own(libraries: dict[str, P
         assert batch.acquired(stream) == alone(CaseSource(libraries["source"], bytes([key])))
         assert batch.levels[stream] == alone.level
         assert batch.acquired(stream).parameters == bytes([key])
+
+
+@pytest.mark.parametrize("cases, room, drawn", [(8, 1, 0), (200, 0, 2)])
+def test_shared_first_decision_rule_preserves_inconclusive_counts(
+        libraries: dict[str, Path], cases: int, room: int, drawn: int) -> None:
+    acquirer = NativeAcquirer(libraries["learner"], train=2, tolerance=0.1, confidence=0.1,
+                              validation_cases=cases, capacity=2)
+    source = libraries["source"]
+    assert len(acquirer.first_decisions(source, [], room=room)) == 0
+    streams = [b"a", b"b", b"c"]
+    batch = acquirer.first_decisions(source, streams, room=room)
+    assert len(batch) == len(streams)
+    assert acquirer.decisions == acquirer.labels == 0
+    for index in range(len(streams)):
+        decision = batch.acquired(index)
+        assert decision.admitted is None and decision.labels == drawn
+        assert decision.parameters is None and decision.calls == 0
+        assert batch.levels[index] == batch.levels[0] > 0
+        assert batch.counters[7 * index + 6] == batch.counters[6]
