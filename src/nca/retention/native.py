@@ -222,7 +222,7 @@ class NativeReplay:
     def _prepare_attested(
         self, memory: MemoryBackend, retained: Sequence[Attestation], issuers: Issuers,
         routes: Mapping[str, int], case: Callable[[MemoryRecord], tuple[bytes, bytes]],
-        known_cases: Mapping[tuple[int, Ref], str],
+        by_record: Mapping[Ref, Mapping[int, int]],
     ) -> dict[int, list[tuple[Ref, str, bytes, bytes]]]:
         """Resolve owners, conflicts, capacity and payloads before retaining any case."""
         start = self.cases
@@ -232,9 +232,18 @@ class NativeReplay:
             route = routes[identity]
             if type(route) is not int or not 0 <= route < len(self):
                 raise IndexError("no route has this index")
+            # The first identity for a fresh route already has unique, validated keys.
+            if not by_record and route not in pending:
+                available -= len(baseline)
+                if available < 0:
+                    raise ValueError("retained replay exceeds case budget")
+                pending[route] = baseline
+                continue
             unseen = pending.setdefault(route, {})
             for reference, bit in baseline.items():
-                known = known_cases.get((route, reference), unseen.get(reference))
+                owners = by_record.get(reference)
+                index = owners.get(route) if owners is not None else None
+                known = unseen.get(reference) if index is None else "01"[self._baseline[index]]
                 if known is None:
                     available -= 1
                     if available < 0:

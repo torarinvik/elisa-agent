@@ -67,7 +67,6 @@ class NativeSampledGate:
         self._pools: list[array[int]] = []
         self._known: set[int] = set()
         self._membership = bytearray()
-        self._attested: dict[tuple[int, Ref], str] = {}
         self._records: dict[int, Ref] = {}
         self._by_record: dict[Ref, dict[int, int]] = {}
         self._positions = array("q", [0])
@@ -142,12 +141,13 @@ class NativeSampledGate:
     def add_attested(self, memory: MemoryBackend, retained: Sequence[Attestation], issuers: Issuers,
                      routes: Mapping[str, int], case: Callable[[MemoryRecord], tuple[bytes, bytes]]) -> None:
         """Pool each trusted route/record once, even across aliases and retries."""
-        prepared = self.replay._prepare_attested(memory, retained, issuers, routes, case, self._attested)
+        prepared = self.replay._prepare_attested(memory, retained, issuers, routes, case, self._by_record)
         for route, batch in prepared.items():
+            if not batch and route in self._known:
+                continue
             start = self.replay.cases
             self.replay._retain_prepared(route, batch)
-            for index, (reference, bit, _, _) in enumerate(batch, start):
-                self._attested[route, reference] = bit
+            for index, (reference, _, _, _) in enumerate(batch, start):
                 self._records[index] = reference
                 self._by_record.setdefault(reference, {})[route] = index
             self._ensure_membership()

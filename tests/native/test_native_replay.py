@@ -718,3 +718,23 @@ def test_native_suffix_rejects_invalid_batches_before_writing() -> None:
         with pytest.raises(episodes.EpisodeError):
             episodes.pool_suffix(1, owners, membership, output, state)
         assert (output, membership, state) == before
+
+
+def test_retired_baselines_remain_distinct_across_routes(
+        store: MemoryBackend, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    replay = NativeReplay(capacity=3, max_cases=2)
+    library = replay.library(tmp_path / "unused.so")
+    routes = {name: replay.route(library) for name in ("first", "second")}
+    gate = NativeSampledGate(replay, tolerance=0.5, confidence=0.5, seed=3)
+    refs = (store.append(MemoryRecord("case", b"\x01xy", "source", 0)),)
+    claims = [evaluation(name, benchmark(refs), (passed,), "lab", records=refs)
+              for name, passed in zip(routes, (False, True), strict=True)]
+    gate.add_attested(store, claims, {"lab"}, routes, case_of)
+    assert gate.withdraw_records(frozenset(refs)) == {"0": 1, "1": 1}
+    monkeypatch.setattr(gate, "_pool_suffix", lambda *args: pytest.fail("retry entered native pool"))
+    gate.add_attested(store, claims, {"lab"}, routes, case_of)
+    assert replay.cases == 2 and gate.remaining(0) == gate.remaining(1) == 0
+    for name, passed in zip(routes, (True, False), strict=True):
+        conflict = evaluation(name, benchmark(refs), (passed,), "lab", records=refs)
+        with pytest.raises(ValueError, match="disagree"):
+            gate.add_attested(store, [conflict], {"lab"}, routes, case_of)
