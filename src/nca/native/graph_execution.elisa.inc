@@ -42,7 +42,7 @@ extend Native:
             confidence: mutable f64 = 0.0
             placeholder: i64 = 0
             empty: u8 = 0
-            length: i64 =
+            length: i64 = |storage, confidence|
                 prior: u8& = &previous[0] if previous.len > 0 else &empty
                 bytes: u8& = &arena[0] if arena.len > 0 else &empty
                 size: usize = arena.len

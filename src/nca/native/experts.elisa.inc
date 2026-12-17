@@ -167,7 +167,7 @@ module Native:
             size: usize = prior_length if prior_length > 0 else carry.len
             if expert.parameters is fitted:
                 chance: mutable f64 = 0.0
-                length: i64 =
+                length: i64 = |storage, chance|
                     # A fitted step takes its parameters first; empty ones point at the message.
                     parameter_bytes: u8& = &fitted[0] if fitted.len > 0 else &message[0]
                     expert.step.call_as[fn(u8&, usize, u8&, usize, u8&, usize, mutable u8&, usize, mutable f64&) -> i64](parameter_bytes, fitted.len, &message[0], message.len, previous, size, &storage[offset], capacity, &chance) can[Unsafe.PointerCast, Unsafe.PointerArithmetic]
@@ -344,27 +344,30 @@ module Native:
                                 previous_length <- observation.len
                                 accepted += 1
                                 continue
-                            result: Traversal =
+                            selected: Traversal? = |loaded, output, scratch, alternate|
                                 first: i64 =
                                     if minimum_cost or from_witness:
                                         route.indices[0]
                                     else:
                                         select_expert(experts, counts[0:counts.count], rewards[0:rewards.count], episode, remaining - spent)
-                                continue if first < 0
-                                traverse(carry[0:retained], experts, loaded[0:loaded.count], counts[0:counts.count], rewards[0:rewards.count], route.indices[0:route.indices.count], first, episode.confidence, observation, previous, previous_length, offset, episode.capacity.usize(), output, scratch[0:scratch.count], alternate[0:alternate.count]) can Global{Read,Write}
-                            failed <- result.failure
-                            break if failed != Failure.None
-                            spent += result.cost
-                            attempts += result.calls
-                            choices[position] <- result.choice
-                            if result.length > 0:
-                                lengths[position] <- result.length
-                                previous <- offset
-                                previous_length <- result.length.usize()
-                                accepted += 1
-                                if feedback[position] >= 0.0:
-                                    counts[result.choice] <- counts[result.choice] + 1
-                                    rewards[result.choice] <- rewards[result.choice] + feedback[position]
+                                if first >= 0:
+                                    traverse(carry[0:retained], experts, loaded[0:loaded.count], counts[0:counts.count], rewards[0:rewards.count], route.indices[0:route.indices.count], first, episode.confidence, observation, previous, previous_length, offset, episode.capacity.usize(), output, scratch[0:scratch.count], alternate[0:alternate.count]) can Global{Read,Write}
+                                else:
+                                    null
+                            if selected is result:
+                                failed <- result.failure
+                                break if failed != Failure.None
+                                spent += result.cost
+                                attempts += result.calls
+                                choices[position] <- result.choice
+                                if result.length > 0:
+                                    lengths[position] <- result.length
+                                    previous <- offset
+                                    previous_length <- result.length.usize()
+                                    accepted += 1
+                                    if feedback[position] >= 0.0:
+                                        counts[result.choice] <- counts[result.choice] + 1
+                                        rewards[result.choice] <- rewards[result.choice] + feedback[position]
                     (spent, attempts, accepted, last, size, failed, settled() can Global{Read,Write})
                 raise EpisodeError.Unavailable if failed == Failure.Unavailable
                 raise EpisodeError.InvalidResponse if failed == Failure.InvalidResponse
