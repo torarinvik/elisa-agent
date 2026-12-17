@@ -669,3 +669,22 @@ def test_payload_case_preserves_attestation_order_and_skips_indexed_objects(
     assert seen == [bytes([i]) for i in (2, 0, 1)]
     assert tuple(gate.record(i) for i in range(3)) == refs
     assert gate.remaining(route) == 3
+
+
+def test_attested_batch_matches_scalar_after_existing_case(store: MemoryBackend, tmp_path: Path) -> None:
+    batch, scalar = (NativeReplay(capacity=3, max_cases=4) for _ in range(2))
+    for replay in (batch, scalar):
+        library = replay.library(tmp_path / "unused.so")
+        replay.retain(replay.route(library), b"before", b"x", passed=False)
+        replay.route(library)
+    payloads = (b"a", b"longer", b"bc")
+    bits = (True, False, True)
+    refs = tuple(store.append(MemoryRecord("case", data, "source", i)) for i, data in enumerate(payloads))
+    claim = evaluation("old", benchmark(refs), bits, "lab", records=refs)
+    batch.retain_attested(store, [claim], {"lab"}, {"old": 1}, lambda record: (record.payload, b"ok"))
+    for data, passed in zip(payloads, bits, strict=True):
+        scalar.retain(1, data, b"ok", passed=passed)
+    assert batch._retained == scalar._retained
+    assert batch._owners == scalar._owners
+    assert batch._known == scalar._known
+    assert batch._outcomes == scalar._outcomes

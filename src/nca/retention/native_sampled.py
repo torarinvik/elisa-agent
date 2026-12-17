@@ -138,14 +138,13 @@ class NativeSampledGate:
         """Pool each trusted route/record once, even across aliases and retries."""
         prepared = self.replay._prepare_attested(memory, retained, issuers, routes, case, self._attested)
         for route, batch in prepared.items():
-            fresh = []
-            for reference, bit, data, label in batch:
-                index = self.replay.retain(route, data, label, passed=bit == "1")
-                fresh.append(index)
+            start = self.replay.cases
+            self.replay._retain_prepared(route, batch)
+            for index, (reference, bit, _, _) in enumerate(batch, start):
                 self._attested[route, reference] = bit
                 self._records[index] = reference
                 self._by_record.setdefault(reference, {})[route] = index
-            self.add(route, fresh)
+            self.add(route, array("q", range(start, self.replay.cases)))
 
     def record_refs(self, *, drawn: bool) -> Iterator[Ref]:
         """Yield only cases with durable provenance, in route and pool order."""

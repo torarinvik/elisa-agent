@@ -201,8 +201,23 @@ class NativeReplay:
         """Retain the cases of trusted evaluation attestations, validated as ``replay_gate`` does: ``routes`` names
         the route of each attested identity and ``case`` reads a record's input and label."""
         for route, batch in self._prepare_attested(memory, retained, issuers, routes, case, {}).items():
-            for _, bit, data, label in batch:
-                self.retain(route, data, label, passed=bit == "1")
+            self._retain_prepared(route, batch)
+
+    def _retain_prepared(self, route: int, batch: Sequence[tuple[Ref, str, bytes, bytes]]) -> None:
+        """Append one validated route from _prepare_attested without rechecking each case."""
+        count = len(batch)
+        if not count:
+            return
+        self._owners.extend(array("q", [route]) * count)
+        self._known.extend(bytes([_UNKNOWN]) * count)
+        self._outcomes.extend(bytes(count))
+        inputs, labels = self._inputs, self._labels
+        for _, bit, data, label in batch:
+            inputs += data
+            labels += label
+            self._input_ends.append(len(inputs))
+            self._label_ends.append(len(labels))
+            self._baseline.append(bit == "1")
 
     def _prepare_attested(
         self, memory: MemoryBackend, retained: Sequence[Attestation], issuers: Issuers,
