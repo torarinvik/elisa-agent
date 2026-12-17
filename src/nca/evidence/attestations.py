@@ -2,9 +2,10 @@
 from __future__ import annotations
 
 from collections.abc import Collection, Sequence
-from typing import Any
+from typing import Any, TypeGuard
 
 from nca.cache import Checks, value_digest
+from nca.native import load
 from nca.objects import Attestation, Json, Ref, Store
 from nca.evidence.trust import Trust
 
@@ -36,6 +37,34 @@ def benchmark(samples: Sequence[Any]) -> Ref:
     return found
 
 
+def _packed_keys(records: tuple[object, ...]) -> TypeGuard[tuple[str, ...]]:
+    return all(type(ref) is str and len(ref) == 71 and ref.isascii() for ref in records)
+
+
+def valid_record_evidence(records: tuple[object, ...], bits: str, expected: object) -> TypeGuard[tuple[str, ...]]:
+    """Use the packed digest only when each string has the canonical byte width."""
+    if not records or len(bits) != len(records):
+        return False
+    if not isinstance(expected, str) or not bits.isascii() or not expected.isascii():
+        return False
+    kernel = load("indexed_pages")
+    if kernel is not None:
+        if _packed_keys(records):
+            return bool(kernel.valid_record_evidence(
+                "".join(records).encode("ascii"), bits.encode("ascii"), expected.encode("ascii")))
+        if all(type(ref) is str for ref in records):
+            return bool(kernel.valid_text_evidence(records, bits.encode("ascii"), expected.encode("ascii")))
+        # Match value_digest, including custom encodings on str subclasses.
+        encoded = []
+        for ref in records:
+            if not isinstance(ref, str):
+                return False
+            encoded.append(ref.encode())
+        return bool(kernel.valid_text_evidence(encoded, bits.encode("ascii"), expected.encode("ascii")))
+    return (all(isinstance(ref, str) for ref in records)
+            and all(bit in "01" for bit in bits) and benchmark(records) == expected)
+
+
 def evaluation(identity: str, bench: Ref, outcomes: Sequence[bool],
                issuer: str = "", *, records: Sequence[Ref] | None = None) -> Attestation:
     """An attestation that the expert ``identity`` was right (``True``) or
@@ -44,16 +73,20 @@ def evaluation(identity: str, bench: Ref, outcomes: Sequence[bool],
     Optional ``records`` bind an ordered durable-memory benchmark; payload
     interpretation and truthful correctness remain the issuer's claim."""
     subject = identity.partition("#")[0]
-    claim: dict[str, Json] = {"identity": identity, "benchmark": bench,
-             "outcomes": "".join("1" if o else "0" for o in outcomes)}
-    if records is not None:
+    claim: dict[str, Json] = {"identity": identity, "benchmark": bench}
+    if records is None:
+        claim["outcomes"] = "".join("1" if o else "0" for o in outcomes)
+    else:
         records = tuple(records)
-        if (not records or len(records) != len(outcomes)
-                or any(not isinstance(ref, str) for ref in records)
-                or any(type(outcome) is not bool for outcome in outcomes)
-                or len(set(records)) != len(records)
-                or benchmark(records) != bench):
+        encoded = []
+        for outcome in outcomes:
+            if type(outcome) is not bool:
+                raise ValueError("retained evaluation needs boolean outcomes")
+            encoded.append("1" if outcome else "0")
+        bits = "".join(encoded)
+        if not valid_record_evidence(records, bits, bench) or len(set(records)) != len(records):
             raise ValueError("retained evaluation needs distinct aligned benchmark records")
+        claim["outcomes"] = bits
         claim["records"] = list(records)
     return Attestation(subject, EVALUATION, claim, issuer)
 

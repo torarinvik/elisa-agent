@@ -3613,13 +3613,17 @@ or sampled gate. The separate `indexed record forced eviction` control names
 all 64 records in one retained evaluation, forces removal of the first 36,
 checks the affected route and withdrawal count, then re-admits the records
 and revalidates the evidence in the sampler inside the timed batch.
+Issuing and replaying a record-backed evaluation share one validator.
 For 71-byte ASCII keys, `IndexedPages::valid_record_evidence` checks the
 outcome alphabet and hashes the ordered list using the canonical
 `value_digest` encoding. Outcomes remain separate from the benchmark
 identity. The host snapshots the key sequence and checks issuer trust,
-route identity, duplicate keys, conflicts and case limits. Other string
-widths use the general benchmark encoder. The fresh forced control counts
-one native validation per batch in addition to eviction and admission.
+route identity, duplicate keys, conflicts and case limits. Other strings use
+`IndexedPages::valid_text_evidence`. For string subclasses the host supplies
+the same encoded bytes as `value_digest`. Static handlers frame each key by
+its UTF-8 byte length and share the outcome check and ordered digest.
+The fresh forced control counts one native validation and one sample
+permutation per batch in addition to eviction and admission.
 
 The two `indexed record fixed` controls prepare immutable inputs once.
 `IndexedRecords.bind_append` packs the record bodies and references in

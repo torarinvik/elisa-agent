@@ -207,6 +207,17 @@ def test_retained_evaluation_validates_its_binding() -> None:
             evaluation("route", bench, cast(tuple[bool, ...], bits), "lab", records=refs)
 
 
+def test_retained_evaluation_checks_the_outcomes_it_encodes() -> None:
+    class ChangingOutcomes(list[bool]):
+        def __iter__(self) -> Iterator[bool]:
+            first = self.pop()
+            self.append(True)
+            yield first
+
+    with pytest.raises(ValueError, match="boolean outcomes"):
+        evaluation("route", benchmark(("x",)), ChangingOutcomes([cast(bool, 1)]), records=("x",))
+
+
 def test_single_string_does_not_act_as_substring_issuer_policy(
     memory: tuple[MemoryBackend, tuple[str, ...]],
 ) -> None:
@@ -280,6 +291,69 @@ def test_ordered_native_record_benchmark_matches_canonical_digest(count: int) ->
     assert not kernel.valid_record_evidence(packed, bits[:-1], digest)
     if count > 1:
         assert not kernel.valid_record_evidence(packed[71:] + packed[:71], bits, digest)
+
+
+@pytest.mark.parametrize("refs", [
+    ("",), ("é", "e\u0301", "🧩", "a\x00b"), ("x" * 70, "y" * 72),
+    tuple("å" * width for width in (4, 5, 49, 50, 499, 500)),
+])
+def test_text_evidence_preserves_utf8_boundaries(refs: tuple[str, ...]) -> None:
+    kernel = native.load("indexed_pages")
+    if kernel is None:
+        pytest.skip("build indexed_pages for native benchmark validation")
+    digest = benchmark(refs).encode()
+    bits = b"0" * len(refs)
+    assert kernel.valid_text_evidence(refs, bits, digest)
+    assert not kernel.valid_text_evidence(refs, bits[:-1], digest)
+    assert not kernel.valid_text_evidence(refs, bits[:-1] + b"2", digest)
+    assert not kernel.valid_text_evidence(refs + ("",), bits, digest)
+    assert not kernel.valid_text_evidence(refs, bits, digest[:-1])
+    if len(refs) > 1:
+        assert not kernel.valid_text_evidence(refs[::-1], bits, digest)
+
+
+def test_text_evidence_uses_native_validation_without_coercing_records(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    if native.load("indexed_pages") is None:
+        pytest.skip("build indexed_pages for native benchmark validation")
+    refs = ("é", "a\x00b")
+    digest = benchmark(refs)
+
+    def unexpected_digest(*args: object) -> None:
+        pytest.fail("plain text evidence fell back to Python hashing")
+
+    monkeypatch.setattr("nca.evidence.attestations.benchmark", unexpected_digest)
+    claim = evaluation("route", digest, (True, False), "lab", records=refs)
+    with pytest.raises(ValueError, match="distinct aligned"):
+        evaluation("route", digest, (True, False), "lab", records=refs[::-1])
+    assert baselines([claim], {"lab"}, max_cases=2) == {"route": dict(zip(refs, "10", strict=True))}
+    # The low-level text ABI also accepts UTF-8 bytes, but references must be strings.
+    altered = replace(claim, claim={**claim.claim, "records": [refs[0].encode(), refs[1]]})
+    with pytest.raises(ValueError, match="invalid retained"):
+        baselines([altered], {"lab"}, max_cases=2)
+
+
+def test_native_evidence_uses_canonical_encoding_for_string_subclasses(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    if native.load("indexed_pages") is None:
+        pytest.skip("build indexed_pages for native benchmark validation")
+
+    class Label(str):
+        def encode(self, encoding: str = "utf-8", errors: str = "strict") -> bytes:
+            return self.upper().encode(encoding, errors)
+
+    refs = (Label("a"), "b")
+    digest = benchmark(refs)
+    assert digest == benchmark(("A", "b"))
+
+    def unexpected_digest(*args: object) -> None:
+        pytest.fail("string subclass triggered a Python digest")
+
+    monkeypatch.setattr("nca.evidence.attestations.benchmark", unexpected_digest)
+    claim = evaluation("route", digest, (True, False), records=refs)
+    assert baselines([claim], {""}, max_cases=2) == {"route": {"a": "1", "b": "0"}}
 
 
 def test_baseline_binding_preserves_individual_string_lengths() -> None:

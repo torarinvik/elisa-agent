@@ -9,11 +9,10 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from typing import TypeGuard
 
-from nca.evidence import EVALUATION, Issuers, benchmark, trusted
+from nca.evidence import EVALUATION, Issuers, trusted
+from nca.evidence.attestations import valid_record_evidence
 from nca.memory import MemoryBackend, MemoryRecord
-from nca.native import load
 from nca.objects import Attestation, Ref
 
 
@@ -34,23 +33,6 @@ class ReplayGate:
     @property
     def accepted(self) -> bool:
         return all(route.accepted for route in self.routes)
-
-
-def _packed_keys(records: tuple[object, ...]) -> TypeGuard[tuple[str, ...]]:
-    return all(type(ref) is str and len(ref) == 71 and ref.isascii() for ref in records)
-
-
-def _valid_evidence(records: tuple[object, ...], bits: str, expected: object) -> TypeGuard[tuple[str, ...]]:
-    """Use the packed digest only when each string has the canonical byte width."""
-    if not isinstance(expected, str) or not bits.isascii() or not expected.isascii():
-        return False
-    if _packed_keys(records):
-        kernel = load("indexed_pages")
-        if kernel is not None:
-            return bool(kernel.valid_record_evidence(
-                "".join(records).encode("ascii"), bits.encode("ascii"), expected.encode("ascii")))
-    return (all(isinstance(ref, str) for ref in records)
-            and all(bit in "01" for bit in bits) and benchmark(records) == expected)
 
 
 def baselines(retained: Sequence[Attestation], issuers: Issuers, *,
@@ -74,10 +56,8 @@ def baselines(retained: Sequence[Attestation], issuers: Issuers, *,
             not isinstance(identity, str)
             or not identity
             or identity.partition("#")[0] != attestation.subject
-            or not records
             or not isinstance(bits, str)
-            or len(bits) != len(records)
-            or not _valid_evidence(records, bits, claim.get("benchmark"))
+            or not valid_record_evidence(records, bits, claim.get("benchmark"))
         ):
             raise ValueError("invalid retained evaluation")
         incoming = dict(zip(records, bits, strict=True))
