@@ -190,10 +190,18 @@ class IndexedRecords:
 
     def _lookup_many(self, references: Sequence[Ref], *, payloads: bool) -> Iterator[bytes | MemoryRecord]:
         self._check_reader()
-        lookup = self.store._kernel.lookup_text_payloads if payloads else self.store._kernel.lookup_text_records
+        kernel = self.store._kernel
         start, window = 0, len(references)
         while start < len(references):
-            requested = tuple(references[start:start + window])
+            keys = tuple(references[start:start + window])
+            # Scalar reads call encode(), which a string subclass can override.
+            requested: tuple[str, ...] | tuple[bytes, ...]
+            if all(type(key) is str for key in keys):
+                lookup = kernel.lookup_text_payloads if payloads else kernel.lookup_text_records
+                requested = keys
+            else:
+                lookup = kernel.lookup_payloads if payloads else kernel.lookup_records
+                requested = tuple(key.encode() for key in keys)
             try:
                 page = lookup(
                     self.store._path, self.channel.encode(), requested, self.store._budget, self._budget)

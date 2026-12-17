@@ -837,3 +837,19 @@ def test_text_and_byte_lookup_share_order_and_missing_prefix(store: IndexedStore
         for keys in ((), (ref,), (ref, ref), (ref, ref + "\x00", ref), ("ø", ref), ("",)):
             expected = binary(store._path, b"records", [key.encode() for key in keys], store._budget, 4096)
             assert text(store._path, b"records", keys, store._budget, 4096) == expected
+
+
+def test_ordered_lookup_matches_scalar_reference_encoding(store: IndexedStore) -> None:
+    store.create_channels(1, 1, capacity_bytes=5000)
+    channel = store.records(read_effect="read", write_effect="write")
+    first, second = (MemoryRecord("item", bytes([i]), "source", i) for i in range(2))
+
+    class Reference(str):
+        def encode(self, encoding: str = "utf-8", errors: str = "strict") -> bytes:
+            return second.ref.encode(encoding, errors)
+
+    with expert_scope(BOTH):
+        channel.append_many([first, second])
+        keys = (first.ref, Reference(first.ref))
+        assert list(channel.get_many(keys)) == [channel.get(key) for key in keys] == [first, second]
+        assert list(channel.get_payloads(keys)) == [first.payload, second.payload]
