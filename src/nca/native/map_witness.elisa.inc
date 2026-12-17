@@ -452,18 +452,18 @@ extend Specialize:
 
         # Payloads contain no scratch references. Store each selected
         # binding (or given/map element) as length followed by tokens.
-        def write_term(term: view[i64], result: mutable view[i64], cursor: i64) -> i64 error[PlanningError] can[Abort.Panic]:
-            requires cursor >= 0
-            raise PlanningError.ResourceLimit if result.len.i64() - cursor <= term.len.i64()
+        def write_term(term: view[i64], result: mutable view[i64], cursor: usize) -> usize error[PlanningError] can[Abort.Panic]:
+            raise PlanningError.ResourceLimit if cursor >= result.len or result.len - cursor <= term.len
             result[cursor] <- term.len.i64()
-            for index, token in term.enumerate() |result| -> cursor + 1 + term.len.i64():
+            for index, token in term.enumerate() |result| -> cursor + 1 + term.len:
                 result[cursor + index + 1] <- token
 
         def write_route(nodes: view[i64], pool: view[i64], records: view[i64], layout: view[RuleLayout], result: mutable view[i64], first: i64) -> i64 error[PlanningError] can[Abort.Panic]:
-            while index.usize() < nodes.len |index: mutable i64 = 0, cursor: mutable i64 = first, result| -> cursor:
+            raise PlanningError.InvalidWorkspace if first < 0 or first.usize() > result.len
+            while index.usize() < nodes.len |index: mutable i64 = 0, cursor: mutable usize = first.usize(), result| -> cursor.i64():
                 arity: i64 = nodes[index + 1]
                 break if arity < 0
-                raise PlanningError.ResourceLimit if result.len.i64() - cursor < 2 + arity
+                raise PlanningError.ResourceLimit if result.len - cursor < 2 or result.len - cursor - 2 < arity.usize()
                 result[cursor + 1] <- arity
                 cursor <- |result|
                     origin: i64 = nodes[index]
@@ -473,10 +473,10 @@ extend Specialize:
                         try write_term(pool[offset + (1 if arity == 0 else 2):pool[offset]], result, cursor + 2)
                     else:
                         result[cursor] <- records[origin]
-                        for binding in 0..<(layout[records[origin]].bindings / 2) |position: mutable i64 = cursor + 2, result| -> position:
+                        for binding in 0..<(layout[records[origin]].bindings / 2) |position: mutable usize = cursor + 2, result| -> position:
                             span: i64 = origin + 2 + 2 * binding
                             position <- try write_term(pool[records[span]:records[span + 1]], result, position)
-                raise PlanningError.ResourceLimit if result.len.i64() - cursor < arity
+                raise PlanningError.ResourceLimit if result.len - cursor < arity.usize()
                 for ordinal in nodes[index + 2:index + 2 + arity] |cursor, result|:
                     result[cursor] <- ordinal
                     cursor += 1

@@ -90,6 +90,7 @@ module Inverse:
                     top: f64 = |scores|
                         for action in 0..<actions |scores, maximum: mutable f64 = 0.0| -> maximum:
                             for column in 0..<stride |scores|:
+                                assert(first + action >= 0 and first + action < ends.len.i64() and column >= 0 and column <= width)
                                 scores[action * stride + column] <- conditional(first + action, column, width, ends, targets, chances, features, rewards, history[prior:prior + cells], terminal)
                             maximum <- scores[action * stride] if action == 0 or scores[action * stride] > maximum
                     scale: f64 = |policy|
@@ -173,6 +174,7 @@ module Inverse:
             order: darray[i64] = try schedule(actions, ends, targets, observations, limits, root, starts[0:starts.count])
             for _ in 0..<max(rounds, 1) |weights: mutable darray[f64] = [weight for weight in initial], rewards: mutable darray[f64] = [0.0 for _ in 0..<states], counts: mutable darray[i64] = [0 for _ in ends], history: mutable darray[f64] = [0.0 for _ in 0..<(2 * cells)], scores: mutable darray[f64] = [0.0 for _ in 0..<(actions * stride)], policy: mutable darray[f64] = [0.0 for _ in 0..<actions], gradient: mutable darray[f64] = [0.0 for _ in initial], result: mutable darray[f64] = [0.0 for _ in 0..<(1 + 2 * width + actions)]| -> weights:
                 for state in 0..<states |rewards|:
+                    assert(weights.count == features[state * width:(state + 1) * width].len)
                     rewards[state] <- reward(weights[0:weights.count], features[state * width:(state + 1) * width])
                 for index, weight in weights.enumerate() |gradient|:
                     gradient[index] <- -weight / spread / spread

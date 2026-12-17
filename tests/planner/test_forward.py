@@ -588,6 +588,33 @@ def test_map_planner_grows_native_input_workspace_within_budget() -> None:
         MapPlanner([], ["a"], workspace_bytes=8192).run(givens, bounds)
 
 
+def test_indexed_map_respects_every_route_output_boundary() -> None:
+    kernel = native.load("planning")
+    assert kernel is not None
+    scratch = tuple(array("q", [0]) * 256 for _ in range(5))
+
+    def run(output: memoryview) -> int:
+        return int(kernel.map_indexed_batch(
+            [0, 0, 1, 1], [-1, 2, -1, 1, 0, 3, -1, -1], [3, 5, 8],
+            [2, 3, 0, 3, 1, 0], [3, 5, 6], [0, 2], [1, 1, 3, 2, 2, 1],
+            4096, *scratch, output,
+        ))
+
+    # A nested route followed by a given exercises headers, bindings and child ordinals.
+    reference = array("q", [0]) * 64
+    used = run(memoryview(reference))
+    assert 0 < reference[0] < reference[1] == used
+    for capacity in range(used):
+        output = array("q", [-99]) * (used + 1)
+        with pytest.raises(kernel.PlanningError) as failure:
+            run(memoryview(output)[:capacity])
+        assert failure.value.code == 4
+        assert all(word == -99 for word in output[capacity:])
+    exact = array("q", [0]) * used
+    assert run(memoryview(exact)) == used
+    assert exact == reference[:used]
+
+
 def test_map_planner_rejects_malformed_registered_terms() -> None:
     kernel = native.load("planning")
     assert kernel is not None

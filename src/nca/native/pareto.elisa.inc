@@ -166,6 +166,7 @@ module Pareto:
                             space <-
                                 cost, risk =
                                     split: usize = splits[rule].usize() - first
+                                    assert(split <= selected[first:stop].len and fixed[first:stop].len == selected[first:stop].len and rates[first:stop].len == selected[first:stop].len)
                                     (try objective(prices[rule], costs, selected[first:stop], fixed[first:stop], rates[first:stop], split, length.f64(), compensated), try objective(own_error, risks, selected[first:stop], fixed[first:stop], rates[first:stop], split, length.f64(), compensated))
                                 try insert(outputs[rule], rule.i64(), cost, risk, selected[first:stop], space, heads[0:heads.count], costs, risks, links, rules, starts, children)
                             more <- advance(previous[0:previous.count], inputs[first:stop], links, selected[first:stop])

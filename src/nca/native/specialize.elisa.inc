@@ -198,6 +198,8 @@ module Specialize:
                         targets.push(offset)
                         pool[offset] if offset == used else used
                     start <- stop
+            assert(targets.count == ends.len)
+            assert(used >= 0 and used.usize() <= pool.len)
             enumerate_inputs(arities, program, ends, targets[0:targets.count], used, used, pool, records)
 
     private:
@@ -209,6 +211,7 @@ module Specialize:
             initial: i64 = try seed(available, arities, pool)
             for layer in 0..<fuel |state: mutable Specialization = Specialization{terms: initial, records: 0}, pool, records| -> (state, MapLayer{depth: 0, source: -1, unique: false, given: false}):
                 boundary: i64 = 0 if layer == 0 else state.terms
+                assert(state.terms >= 0 and state.terms.usize() <= pool.len and boundary >= 0 and boundary <= state.terms)
                 state <- try enumerate_inputs(arities, program, ends, ends[0:0], boundary, state.terms, pool, records)
                 # A map needs its source one layer earlier. Inspect only
                 # new top-level terms, including givens on layer zero.
@@ -336,12 +339,14 @@ module Specialize:
             while true |frame: mutable ReachFrame = root, parents: mutable darray[ReachFrame] = [], saved: mutable i64 = 0, first: mutable i64 = -1, single: mutable i64 = fuel, pool, records, cache| -> ReachTrace{result: Reachability{reached: 0, single_depth: 0}, previous: 0, cached: 0}:
                 if frame.depth == frame.fuel or (frame.cursor < 0 and frame.stable):
                     break if parents.count == 0
+                    assert(saved >= 0 and frame.depth > 0)
                     saved <- try remember(pool[frame.base:frame.base + frame.used], frame.depth, frame.stable, head, cache, saved)
                     frame <- parents.pop()
                     continue
                 if frame.cursor < 0:
                     frame.boundary <- 0 if frame.depth == 0 else frame.used
                     frame.used <- |pool, records|
+                        assert(frame.boundary >= 0 and frame.boundary <= frame.used and frame.used.usize() <= pool[frame.base:pool.len].len)
                         step: Specialization = try enumerate_inputs(arities, program, ends, ends[0:0], frame.boundary, frame.used, pool[frame.base:pool.len], records)
                         step.terms
                     # A stationary root is conclusive only if every

@@ -69,6 +69,7 @@ module RouteRisk:
             for query, length in lengths.enumerate() |values: mutable darray[f64] = [0.0 for _ in sources], result, written: mutable i64 = 0| -> written:
                 _ =
                     first: i64 = 0 if bounds.len == width.usize() else query * width
+                    assert(sources.len == values.count and length >= 0)
                     try fill(sources, splits, ends, inputs, fixed, rates, length, bounds[first:first + width], -1, compensated, values[0:values.count])
                 for root in roots |result, written|:
                     result[written] <- values[root]
