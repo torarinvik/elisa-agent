@@ -1,6 +1,7 @@
 """Sampled admission on fresh retained cases (§43.7)."""
 
 import math
+import random
 from collections.abc import Iterator
 from pathlib import Path
 from typing import cast
@@ -36,6 +37,33 @@ def retained(identity: str, refs: tuple[str, ...], bits: tuple[bool, ...]) -> At
 def gate(store: MemoryBackend, claims: tuple[Attestation, ...]) -> SampledGate:
     return SampledGate(store, claims, {"lab"}, tolerance=0.5, confidence=0.5, seed=7,
                        max_cases=1000)
+
+
+@pytest.mark.parametrize("disable_native", [False, True])
+def test_seeded_admission_order_survives_withdrawal_and_replay(
+    monkeypatch: pytest.MonkeyPatch, disable_native: bool,
+) -> None:
+    if disable_native:
+        monkeypatch.setenv("NCA_NATIVE", "0")
+    # Admission orders references without opening a store or reading records.
+    store = cast(MemoryBackend, object())
+    refs = tuple(MemoryRecord("case", str(i).encode(), "source@1", float(i)).ref for i in range(120))
+    stream = random.Random(7)
+    sampled = gate(store, ())
+    expected: list[tuple[str, str]] = []
+    for keys in (refs[:40], refs[:40], refs[40:41], refs[41:], refs):
+        claim = retained("route", keys, (True,) * len(keys))
+        incoming = [(key, "1") for key in keys if (key, "1") not in expected]
+        stream.shuffle(incoming)
+        expected.extend(incoming)
+        sampled.add((claim,))
+        assert sampled._pools["route"] == expected
+    sampled.withdraw(refs[::3])
+    expected = [case for case in expected if case[0] not in refs[::3]]
+    incoming = [(key, "1") for key in refs[::3]]
+    stream.shuffle(incoming)
+    sampled.add((retained("route", refs, (True,) * len(refs)),))
+    assert sampled._pools["route"] == expected + incoming
 
 
 def test_required_cases_preserves_minimal_sizes_on_ordinary_levels() -> None:

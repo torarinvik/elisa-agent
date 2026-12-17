@@ -180,6 +180,13 @@ def compact_parameters(spans: mutable view[i64], arena: mutable view[u8]) -> i64
 def admit_cases(route: i64, owners: view[i64], membership: mutable view[u8], cases: mutable view[i64]) -> usize error[EpisodeError] can[Abort.Panic]:
     Native::admit_cases(route, owners, membership, cases)
 
+# The host gate owns opaque record references. Only their order crosses the boundary.
+def sample_order(state: mutable view[u32], order: mutable view[i64]) -> bool can[Abort.Panic]:
+    return false if not Grouping::valid_shuffle(state)
+    for index in 0..<order.len:
+        order[index] <- index.i64()
+    Grouping::shuffle(state, order)
+
 def pool_cases(route: i64, owners: view[i64], membership: mutable view[u8], cases: mutable view[i64], state: mutable view[u32]) -> usize error[EpisodeError] can[Abort.Panic]:
     Native::pool_cases(route, owners, membership, cases, state)
 
@@ -463,6 +470,7 @@ export pymodule episodes:
     fn consolidate_fitted
     fn compact_parameters
     fn admit_cases
+    fn sample_order
     fn pool_cases
     fn sample
     fn loss_test

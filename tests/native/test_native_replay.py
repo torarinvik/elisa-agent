@@ -519,7 +519,12 @@ def test_pool_shuffle_consumes_only_fresh_draws(seed: int) -> None:
         expected = list(range(start, start + size))
         batch = array("q", [*range(min(start, 5)), *expected, *expected])
         start += size
+        order = array("q", [-1]) * size
+        permutation_state = state[:]
+        assert episodes.sample_order(permutation_state, order)
         reference.shuffle(expected)
+        assert [start - size + index for index in order] == expected
+        assert tuple(permutation_state) == reference.getstate()[1]
         count = episodes.pool_cases(1, owners, membership, batch, state)
         assert count == size and list(batch[:count]) == expected
         assert tuple(state) == reference.getstate()[1]
@@ -536,6 +541,9 @@ def test_rejected_admission_preserves_shuffle_and_membership() -> None:
         membership = bytearray(1)
         batch = array("q", [0, last])
         before = state[:], membership[:], batch[:]
+        if state is not initial:
+            assert not episodes.sample_order(state, batch)
+            assert (state, membership, batch) == before
         with pytest.raises(episodes.EpisodeError):
             episodes.pool_cases(0, owners, membership, batch, state)
         assert (state, membership, batch) == before

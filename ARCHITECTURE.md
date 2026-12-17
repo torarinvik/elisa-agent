@@ -812,6 +812,9 @@ and supplies the initial seeded MT19937 state once per gate.
 Elisa Learn's `Grouping::shuffle` on just the fresh prefix. Duplicate
 requests and rejected batches consume no draws. The packed route arrays
 are concatenated only when the decision batch needs an updated pool.
+For opaque record references, the host gate asks `episodes.sample_order`
+to shuffle indices with the same Learn stream, then appends the referenced
+pairs in that order. Empty and singleton additions consume no draws.
 Within an attested batch, names resolving
 to the same native route share one outcome per record. The sampled gate
 also checks earlier admissions and charges only new pairs against remaining

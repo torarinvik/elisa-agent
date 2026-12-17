@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import math
 import random
+from array import array
 from copy import deepcopy
 from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
@@ -104,7 +105,11 @@ class SampledGate:
         if type(max_cases) is not int or max_cases < 0:
             raise ValueError("case budget must be a nonnegative integer")
         self._live_cases = 0
-        self._random = random.Random(seed)
+        episodes = load("episodes")
+        self._sample_order = episodes.sample_order if episodes is not None else None
+        stream = random.Random(seed)
+        self._random = stream if episodes is None else None
+        self._state = array("I", stream.getstate()[1]) if episodes is not None else array("I")
         self._pools: dict[str, list[tuple[Ref, str]]] = {}
         self._cursors: dict[str, int] = {}
         # A withdrawn draw is no longer in the pool, but it cannot be
@@ -152,8 +157,18 @@ class SampledGate:
                 raise ValueError("retained replay exceeds case budget")
             pending[identity] = fresh
         for identity, fresh in pending.items():
-            self._random.shuffle(fresh)
-            self._pools.setdefault(identity, []).extend(fresh)
+            pool = self._pools.setdefault(identity, [])
+            if len(fresh) < 2:
+                pool.extend(fresh)
+            elif self._sample_order is not None:
+                order = array("q", [0]) * len(fresh)
+                if not self._sample_order(self._state, order):
+                    raise RuntimeError("invalid native sample stream")
+                pool.extend(map(fresh.__getitem__, order))
+            else:
+                assert self._random is not None
+                self._random.shuffle(fresh)
+                pool.extend(fresh)
             self._cursors.setdefault(identity, 0)
         self._live_cases = total
 
