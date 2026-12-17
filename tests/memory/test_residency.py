@@ -109,6 +109,19 @@ def test_native_invalid_trace_leaves_output_untouched(
     assert list(misses) == [-1] * len(budgets)
 
 
+@pytest.mark.parametrize("rows", [
+    [0, 7], [-1, 7, 2], [3, 7, 2], [0, 8, 2], [0, 7, -1],
+    [0, 7, 2, 0, 7, 4], [2, 7, 2, 0, 7, 4],
+    [0, 7, 2, 1, 7, 1], [0, 7, 2, 2, 7, 5],
+])
+def test_read_replay_validates_snapshot_before_output(residency: ModuleType, rows: list[int]) -> None:
+    points = array("q", [0, 7, 1, 7, 0, 7])
+    misses = array("q", [-1])
+    with pytest.raises(residency.ResidencyError):
+        residency.replay_reads(points, array("q", rows), array("q", [8]), misses, 2)
+    assert misses[0] == -1
+
+
 def test_address_replay_uses_both_fields_and_full_width_writes(residency: ModuleType) -> None:
     largest = 2**63 - 1
     sizes = array("q", [1, 0, 9])

@@ -2553,6 +2553,18 @@ both, so its byte and entry totals stay unchanged.
 Python `Access` objects on each call. The packed trace passes the CPU gate.
 The per-call labeled conversion exceeds the allowance.
 
+For a completed point read, pass its original request pairs and the
+populated prefix of its result triples to `Residency::replay_reads`.
+The Python equivalent is
+`replay_reads(points, memoryview(rows)[:3 * result["rows"]], budgets)`.
+Elisa checks request order, address agreement, cumulative byte ends
+and consistent sizes for repeated pages. Supply one snapshot per call.
+The metadata cannot establish that two buffers came from the same read.
+Only returned pages count. Missing requests have no row, and a returned
+pending value is simulated as an ordinary page even if the original
+reader bypassed the cache. The `page_journal:replayed_points` control
+times both the indexed read and the policy comparison.
+
 When a producer already supplies numeric journal points, use
 `Residency::replay_points` or Python's `memory.replay_points`. Supply
 unique (channel index, address) pairs and one byte count per pair in

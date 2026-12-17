@@ -14,7 +14,7 @@ import pytest
 
 from nca import native
 from nca.effects import effect_scope, expert_scope
-from nca.memory import Codec, Guarded, MemoryFull, MemoryRecord, PageFrame, PageJournal, Recent, WorkingMemory
+from nca.memory import Codec, Guarded, MemoryFull, MemoryRecord, PageFrame, PageJournal, Recent, WorkingMemory, replay_reads
 from nca.memory.store import Store
 
 
@@ -345,6 +345,11 @@ def test_snapshot_cache_matches_reference_lru(
     )
     assert result == {"clock": 9, "rows": len(expected_rows) // 3, "bytes": len(expected_payload),
                       "hits": hits, "fetches": len(requests) - hits}
+    if native.load("residency") is not None:
+        returned = memoryview(rows)[:3 * result["rows"]]
+        report = replay_reads(points, returned, [byte_limit], resident_entries=entry_limit)
+        assert report.reads == result["rows"]
+        assert report.misses == (result["rows"] - hits,)
     assert rows == expected_rows + array("q", [-1, -1, -1])
     assert payload == expected_payload + b"!"
 

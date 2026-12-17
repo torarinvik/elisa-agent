@@ -63,6 +63,19 @@ class _Policy:
         return ResidencyReport(reads, tuple(misses[index] for index in self._positions))
 
 
+def replay_reads(points: array[int] | memoryview, rows: array[int] | memoryview,
+                 budgets: Sequence[int], *, resident_entries: int | None = None) -> ResidencyReport:
+    """Simulate cold LRU policies on successful reads from one snapshot.
+
+    Pass the original signed 64-bit request pairs and only the populated
+    (request index, address, cumulative byte end) triples. Missing requests
+    have no row and do not count. Each returned page is an ordinary read,
+    even when the original reader served it from pending state.
+    """
+    policy = _Policy(len(rows) // 3, budgets, resident_entries)
+    return policy.replay(_kernel().replay_reads, points, rows)
+
+
 def replay_points(points: array[int] | memoryview, sizes: array[int] | memoryview,
                   accesses: array[int] | memoryview, budgets: Sequence[int], *,
                   resident_entries: int | None = None) -> ResidencyReport:

@@ -94,7 +94,19 @@ def check_points() -> bool can[Memory.Allocate, Abort.Panic, Global.Read, Global
         error failure:
             false
 
+def check_reads() -> bool can[Memory.Allocate, Abort.Panic, Global.Read, Global.Write]:
+    points: i64[8] = [1, 7, 0, 7, 0, 9, 1, 7]
+    rows: i64[9] = [0, 7, 0, 1, 7, 4, 3, 7, 4]
+    budgets: i64[2] = [0, 4]
+    misses: mutable i64[2] = []
+    catch Residency::replay_reads(points[:], rows[:], budgets[:], misses[:], 2) can Global{Read,Write}:
+        reads:
+            reads == 3 and misses[0] == 3 and misses[1] == 2
+        error failure:
+            false
+
 def main() -> i32 can[Memory.Allocate, Abort.Panic, Global.Read, Global.Write]:
+    return 9 if not (check_reads() can Global{Read,Write})
     return 8 if not (check_points() can Global{Read,Write})
     return 7 if not (check_prefetch() can Global{Read,Write})
     return 6 if not check_guard()

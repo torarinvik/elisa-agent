@@ -10,7 +10,7 @@ from random import Random
 from tempfile import TemporaryDirectory
 from typing import Literal
 
-from nca.memory import Codec, PageFrame, PageJournal, WorkingMemory
+from nca.memory import Codec, PageFrame, PageJournal, WorkingMemory, replay_reads
 from nca.memory import Store as SharedStore
 from nca.memory.store import Store
 
@@ -118,7 +118,8 @@ def encoded_reads() -> Callable[[], int]:
 
 
 def point_reads(resident_bytes: int, resident_entries: int, fetches: int, *,
-                working: bool = False, indexed: bool = False, shared: bool = False) -> Callable[[], int]:
+                working: bool = False, indexed: bool = False, shared: bool = False,
+                replay: bool = False) -> Callable[[], int]:
     directory = TemporaryDirectory()
     path = Path(directory.name) / "memory.sqlite"
     pages = [bytes([address % 256]) * (32 + address % 5 * 24) for address in range(768)]
@@ -172,6 +173,11 @@ def point_reads(resident_bytes: int, resident_entries: int, fetches: int, *,
                                               resident_bytes=resident_bytes, resident_entries=resident_entries)
         else:
             result = memory.read_encoded_into(points, rows, payload, resident_entries=resident_entries)
+        if replay:
+            report = replay_reads(points, memoryview(rows)[:3 * result["rows"]], (resident_bytes, 0),
+                                  resident_entries=resident_entries)
+            if report.reads != count or report.misses != (fetches, count):
+                raise RuntimeError("replayed misses disagree with the indexed reader")
         if result != expected:
             raise RuntimeError(f"unexpected point read counts {result} in {directory.name}")
         return count
@@ -184,6 +190,11 @@ def point_reads(resident_bytes: int, resident_entries: int, fetches: int, *,
 def channel_points() -> Callable[[], int]:
     """Replay the working-memory trace through the indexed snapshot reader."""
     return point_reads(16_384, 768, 2_837, indexed=True)
+
+
+def replayed_points() -> Callable[[], int]:
+    """Read one indexed snapshot and immediately compare two residency budgets."""
+    return point_reads(16_384, 768, 2_837, indexed=True, replay=True)
 
 
 def cached_points() -> Callable[[], int]:

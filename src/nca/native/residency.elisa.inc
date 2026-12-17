@@ -55,6 +55,38 @@ module Residency:
                     raise ResidencyError.InvalidSize if size < 0 or size > 9223372036854775807 - bytes
                     bytes += size
 
+        # A single snapshot has a stable byte length for every returned page.
+        # Missing requests have no row and never enter the resident set.
+        def replay_reads(points: view[i64], rows: view[i64], budgets: view[i64], misses: mutable view[i64], entries: i64) -> i64 error[ResidencyError] can[Memory.Allocate, Abort.Panic, Global.Read, Global.Write]:
+            raise ResidencyError.InvalidPage if points.len % 2 != 0 or rows.len % 3 != 0 or rows.len / 3 > points.len / 2
+            raise ResidencyError.TraceTooLong if rows.len / 3 >= 1152921504606846975
+            sizes, trace =
+                count = rows.len.i64() / 3
+                limit = ResidentBudget{bytes: count, entries: count}
+                for index in 0..<count |directory: mutable ResidentPages = PageResidency::empty(), sizes: mutable darray[i64] = [], codes: mutable darray[i64] = [0 for _ in 0..<count]| -> (sizes, codes):
+                    codes[index] <- |directory, sizes|
+                        page: PageAddress =
+                            request = rows[3 * index]
+                            raise ResidencyError.InvalidPage if request < 0 or request >= points.len / 2 or (index > 0 and request <= rows[3 * index - 3])
+                            PageAddress{channel: points[2 * request], address: points[2 * request + 1]}
+                        raise ResidencyError.InvalidPage if page.channel < 0 or page.address != rows[3 * index + 1]
+                        size: i64 =
+                            start: i64 = 0 if index == 0 else rows[3 * index - 1]
+                            end = rows[3 * index + 2]
+                            raise ResidencyError.InvalidSize if end < start
+                            end - start
+                        slot = PageResidency::locate(&directory, page)
+                        if slot < 0:
+                            next = sizes.count
+                            directory <- PageResidency::remember(directory, page, PageSpan{first: next, end: next + 1}, limit) can Global{Read,Write}
+                            sizes <- sizes.push(size)
+                            next.i64()
+                        else:
+                            found = directory.pages[slot].span.first
+                            raise ResidencyError.InvalidSize if sizes[found] != size
+                            found.i64()
+            try replay(sizes[:], trace[:], budgets, misses, entries)
+
         # Resolve journal points against this batch's size table. Negative
         # addresses in the access log encode writes by bitwise complement.
         def replay_points(points: view[i64], sizes: view[i64], accesses: view[i64], budgets: view[i64], misses: mutable view[i64], entries: i64) -> i64 error[ResidencyError] can[Memory.Allocate, Abort.Panic, Global.Read, Global.Write]:
