@@ -744,10 +744,12 @@ def test_native_retained_column_checks_before_publishing_offsets() -> None:
     assert episodes.pack_retained([b"a", b"\x00b"], maximum - 3, ends) == b"a\x00b"
     assert list(ends) == [maximum - 2, maximum]
     assert episodes.pack_retained([], 0, array("q")) == b""
+    assert episodes.pack_retained_slice([b"abc", b"d\x00"], 1, maximum, maximum - 3, ends) == b"bc\x00"
+    assert list(ends) == [maximum - 1, maximum]
     for first, stop, offset in ((1, 1, 0), (1, 3, 0), (0, 2, maximum - 2)):
         with pytest.raises(episodes.EpisodeError):
             episodes.pack_retained_slice([b"ab", b"c"], first, stop, offset, ends)
-        assert list(ends) == [maximum - 2, maximum]
+        assert list(ends) == [maximum - 1, maximum]
 
 
 @pytest.mark.parametrize("seed", [0, -19, 2**32 - 1, 2**32, 2**64 - 1, -2**64, 2**97 + 3, -(2**19968 + 7)],

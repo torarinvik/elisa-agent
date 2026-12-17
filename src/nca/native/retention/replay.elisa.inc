@@ -265,27 +265,42 @@ extend Native:
             for column in 0..<ReplayVerdictColumns |verdicts|:
                 verdicts[ReplayVerdictColumns * proposal + column] <- row[column]
 
-    public:
-        # Slice borrowed bytes without copying individual rows. Empty selections
-        # are invalid cases and fail the same preflight as unsliced columns.
-        def pack_retained_slice(rows: darray[view[u8]]&, first: usize, stop: usize, start: i64, ends: mutable view[i64]) -> darray[u8] error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
-            raise EpisodeError.InvalidContract if first >= stop or rows.count != ends.len
-            selected: darray[view[u8]] = [row[first:stop] for row in rows]
-            try pack_retained(&selected, start, ends)
+    private:
+        effect RetainedColumn:
+            def select(row: view[u8]) -> view[u8]
 
-        # Preflight the whole column before publishing any cumulative offsets.
-        def pack_retained(rows: darray[view[u8]]&, start: i64, ends: mutable view[i64]) -> darray[u8] error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
+        handler static WholeColumn() for RetainedColumn:
+            def select(row: view[u8]) -> view[u8]:
+                row
+
+        handler static ColumnSlice(first: usize, stop: usize) for RetainedColumn:
+            def select(row: view[u8]) -> view[u8]:
+                row[first:stop]
+
+        # Validate the complete column before publishing any cumulative offsets.
+        def pack_column(rows: darray[view[u8]]&, start: i64, ends: mutable view[i64]) -> darray[u8] error[EpisodeError] can[RetainedColumn, Memory.Allocate, Abort.Panic]:
             raise EpisodeError.InvalidContract if start < 0 or rows.count != ends.len
             data: mutable darray[u8] = []
             data <- |data|
                 size: usize =
-                    for row in rows |total: usize = 0| -> total:
+                    for source in rows |total: usize = 0| -> total:
+                        row = RetainedColumn.select(source)
                         raise EpisodeError.InvalidContract if row.len == 0 or row.len > (9223372036854775807 - start).usize() - total
                         total += row.len
                 data.reserve(size)
             for index, row in rows.enumerate() |ends, data| -> data:
-                data <- data.extend(row)
+                data <- data.extend(RetainedColumn.select(row))
                 ends[index] <- start + data.count.i64()
+
+    public:
+        def pack_retained_slice(rows: darray[view[u8]]&, first: usize, stop: usize, start: i64, ends: mutable view[i64]) -> darray[u8] error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
+            raise EpisodeError.InvalidContract if first >= stop
+            can RetainedColumn with ColumnSlice(first, stop):
+                return try pack_column(rows, start, ends)
+
+        def pack_retained(rows: darray[view[u8]]&, start: i64, ends: mutable view[i64]) -> darray[u8] error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
+            can RetainedColumn with WholeColumn():
+                return try pack_column(rows, start, ends)
 
         # Replay proposals in order, the libraries opened once for all of them. `candidates` holds a
         # row for each proposal, each route's candidate library or -1. Each proposal writes a row of
