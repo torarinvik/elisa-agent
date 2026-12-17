@@ -371,3 +371,27 @@ module ReadGroups:
                     eligible: bool = column < limit and counts[column].count >= least and counts[column].count.f64() >= share * uses.f64()
                     output[page.i64() * partners + column] <- counts[column].page if eligible else -1
                     total += 1 if eligible
+
+        # A row describes one demand miss against a fixed residency snapshot.
+        # Validate all inputs before publishing any row, including late misses.
+        def prefetch(channels: view[i64], eligible: view[u8], rows: view[i64], misses: view[i64], output: mutable view[i64], width: i64) -> i64 error[ResidencyError] can[Abort.Panic]:
+            raise ResidencyError.InvalidBudget if width <= 0
+            raise ResidencyError.InvalidOutput if rows.len.i64() % width != 0 or rows.len.i64() / width != channels.len
+            raise ResidencyError.InvalidOutput if output.len.i64() % width != 0 or output.len.i64() / width != misses.len
+            raise ResidencyError.InvalidSize if eligible.len != channels.len
+            raise ResidencyError.InvalidPage if any page in misses where page < 0 or page >= channels.len
+            for page in misses:
+                start: i64 = page * width
+                raise ResidencyError.InvalidPage if any peer in rows[start:start + width] where peer < -1 or peer >= channels.len
+            for index, page in misses.enumerate() |output, total: mutable i64 = 0| -> total:
+                total <- |output|
+                    used: i64 =
+                        start: i64 = page * width
+                        for peer in rows[start:start + width] |output, used: mutable i64 = 0| -> used:
+                            if peer >= 0 and peer != page and eligible[peer] != 0 and channels[peer] == channels[page]:
+                                if not (any previous in output[index.i64() * width:index.i64() * width + used] where previous == peer):
+                                    output[index.i64() * width + used] <- peer
+                                    used += 1
+                    for column in used..<width |output|:
+                        output[index.i64() * width + column] <- -1
+                    total + used

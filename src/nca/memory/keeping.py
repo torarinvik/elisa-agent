@@ -248,6 +248,23 @@ class ReadTogether:
     def __init__(self, groups: Groups[tuple[str, int]] | None = None) -> None:
         self.groups: Groups[tuple[str, int]] = Groups() if groups is None else groups
 
+    def prefetch_into(self, channels: array[int] | memoryview, eligible: bytes | bytearray | memoryview,
+                      rows: array[int] | memoryview, misses: array[int] | memoryview,
+                      output: array[int] | memoryview) -> int:
+        """Select partners for independent misses against one fixed snapshot.
+
+        Index pages by dense code. Supply a channel ID and a byte per page
+        (nonzero for served, nonresident pages), plus Groups.replay_into rows.
+        Each miss produces one row of groups.partners codes padded with -1.
+        Use disjoint contiguous signed 64-bit buffers except for eligibility.
+        Return the total number selected without updating residency.
+        """
+        kernel = native.load("residency")
+        if kernel is None:
+            raise ImportError("packed prefetch requires the native Elisa extension")
+        count: int = kernel.prefetch(channels, eligible, rows, misses, output, self.groups.partners)
+        return count
+
     def seen(self, step: int, reads: Sequence[Key]) -> None:
         self.groups.together(reads)
 

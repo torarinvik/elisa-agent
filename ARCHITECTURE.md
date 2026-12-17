@@ -2490,8 +2490,13 @@ ordered partner rows from `Groups.replay_into` against online counting.
 `ReadGroups::replay` starts empty, groups reads at equal steps and ignores
 writes. It keeps the visit history for the trace and ranks one surviving
 owner at a time. Reserve one row per page with one cell per partner slot.
-This measures a packed snapshot. Interactive updates and live prefetch
-selection remain separate.
+Use these rows with `ReadTogether.prefetch_into` or directly with
+`ReadGroups::prefetch`. Supply dense channel IDs and an eligibility
+byte per page for served, nonresident entries. Each miss gets one row
+of distinct same-channel partners in rank order, padded with -1.
+`residency:prefetch --kernel residency --entry prefetch` compares the
+selection with interactive reads. Both controls use fixed snapshots.
+They exclude live residency updates and fetching page contents.
 
 Independent policies can include `native/residency.elisa.inc` and run
 `Hindsight::check_trace` before starting a cold cache with `start`.

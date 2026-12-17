@@ -253,6 +253,7 @@ WORKLOADS: tuple[tuple[str, str, str, tuple[str, ...], tuple[str, ...]], ...] = 
     ("working memory, steps", "page_journal:working_steps", "page_journal", ("--entry", "advance_encoded"), ()),
     ("working memory, reads", "page_journal:working_points", "page_journal", ("--entry", "read_working_into"), ()),
     ("residency", "residency:encoded", "residency", (), ()),
+    ("prefetch selection", "residency:prefetch", "residency", ("--entry", "prefetch"), ()),
     ("read associations", "residency:groups", "residency", ("--entry", "read_groups"), ()),
     ("training, trust", "learning.trust:fitting", "episodes", ("--entry", "fit_trust"), ()),
     ("training, interfaces", "learning.acquisition:packed_fit", "episodes", ("--entry", "fit_affine"), ()),
@@ -342,7 +343,7 @@ def main() -> int:
                        "run_sequence_map", "run_computed_map", "run_nested_map", "run_inner_computed_map",
                        "run_graph_maps", "run_routed", "fit_trust", "least_squares", "fit_affine", "apply_affine", "fit_split", "fit_regions", "version_fit", "version_predict", "version_question", "behaviour_classes", "version_narrow", "inquire", "score_windows")
     branching_entries = ("plan", "stochastic_decide", "stochastic_plan")
-    parser.add_argument("--entry", choices=("fresh", "reachable", *episode_entries, *causal_entries, *branching_entries, "replay", "record_answers", "consolidate_selected", "consolidate_fitted", "compact_parameters", "sample", "loss_test", "loss_tests", "acquire_fitted", "score", "lessons", "read_groups", "simulate", "inverse", "inverse_paths", "infer_goals", "infer_goals_into", "infer_labeled_goals_into", "meaningful_choice", "solve", "pareto", "join", "install", "scoped", "scoped_packed",
+    parser.add_argument("--entry", choices=("fresh", "reachable", *episode_entries, *causal_entries, *branching_entries, "replay", "record_answers", "consolidate_selected", "consolidate_fitted", "compact_parameters", "sample", "loss_test", "loss_tests", "acquire_fitted", "score", "lessons", "prefetch", "read_groups", "simulate", "inverse", "inverse_paths", "infer_goals", "infer_goals_into", "infer_labeled_goals_into", "meaningful_choice", "solve", "pareto", "join", "install", "scoped", "scoped_packed",
                                             "ordered_solve", "ordered_pareto", "populate", "write", "write_encoded", "advance_encoded", "update", "update_encoded", "compact_to", "append_bound_records", "valid_record_evidence", "valid_text_evidence", "evict_encoded_into", "evict_text_into", "evict_records_into", "append_records", "remove_record", "append_record", "replace_records", "write_frames_encoded", "read_into", "read_encoded_into", "read_cached_into", "read_working_into",
                                             "forward", "specialize", "ground", "install_scoped", "scoped_shallow", "scoped_slotted", "generations", "positional", "map_witness", "map_batch", "map_indexed_batch", "coverage", "coverage_batch", "witnesses", "ordered_witnesses", "stable", "shallow", "prefixes", "depths", "extract", "risk_prices", "route_bounds"),
                         action="append", help="native operation (repeat for multiple operations)")
@@ -361,7 +362,7 @@ def main() -> int:
         parser.error("the selected kernel has one timed entry")
     # The entries of each kernel that names its own; the planning kernel has those no other names.
     owned = {"goal_model": ("fresh", "reachable"), "episodes": (*episode_entries, "replay", "record_answers", "consolidate_selected", "consolidate_fitted", "compact_parameters", "sample", "loss_test", "loss_tests", "acquire_fitted", "score"), "causal": causal_entries, "branching": branching_entries,
-             "residency": ("replay", "lessons", "read_groups"), "adaptive": ("run", "simulate"), "decoding": ("decode_many",),
+             "residency": ("replay", "lessons", "prefetch", "read_groups"), "adaptive": ("run", "simulate"), "decoding": ("decode_many",),
              "indexed_pages": ("read_encoded_into", "read_into", "update", "update_encoded", "compact_to", "append_bound_records", "valid_record_evidence", "valid_text_evidence", "evict_encoded_into", "evict_text_into", "evict_records_into", "append_records", "remove_record", "append_record", "replace_records", "write_frames_encoded", "advance_encoded", "read_working_into"),
              "page_journal": ("write", "write_encoded", "advance_encoded", "read_into", "read_cached_into",
                               "read_working_into")}

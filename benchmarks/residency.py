@@ -139,3 +139,40 @@ def groups() -> tuple[Callable[[], int], Callable[[], None]]:
             raise RuntimeError("native partner ranking disagrees with the read history")
 
     return run, check
+
+
+def prefetch() -> tuple[Callable[[], int], Callable[[], None]]:
+    """Check same-channel reads at a fixed retention and residency boundary."""
+    from itertools import groupby
+
+    from nca.memory import Groups, ReadTogether
+
+    sizes, _, accesses, trace = fixture()
+    pages = tuple(sizes)
+    channels = array("q", (("events", "notes", "observations").index(channel) for channel, _ in pages))
+    eligible = bytes(page >= len(pages) // 2 and page % 5 != 0 for page in range(len(pages)))
+    misses = array("q", (page for page in trace if page >= 0 and eligible[page]))
+    policy = ReadTogether(Groups(items=2048, least=2, share=0.1))
+    for step, batch in groupby(accesses, key=lambda access: access.step):
+        policy.seen(step, [(a.channel, a.address) for a in batch if not a.wrote])
+    width = policy.groups.partners
+    rows = array("q", [-1]) * (width * len(pages))
+    policy.groups.replay_into(array("q", (a.step for a in accesses)), trace, rows)
+    expected = array("q")
+    for page in misses:
+        selected = [peer for peer in policy.after(*pages[page]) if peer != page and eligible[peer]]
+        expected.extend(selected)
+        expected.extend([-1] * (width - len(selected)))
+    count = len(expected) - expected.count(-1)
+    output = array("q", [-1]) * len(expected)
+
+    def run() -> int:
+        if policy.prefetch_into(channels, eligible, rows, misses, output) != count or count == 0:
+            raise RuntimeError("unexpected number of prefetch candidates")
+        return len(misses)
+
+    def check() -> None:
+        if output != expected:
+            raise RuntimeError("prefetch disagrees with ReadTogether")
+
+    return run, check

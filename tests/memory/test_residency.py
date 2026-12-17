@@ -193,3 +193,24 @@ def test_group_replay_requires_native_execution(monkeypatch: pytest.MonkeyPatch)
     monkeypatch.setenv("NCA_NATIVE", "0")
     with pytest.raises(ImportError, match="native"):
         Groups[int]().replay_into(array("q"), array("q"), array("q"))
+
+
+def test_prefetch_keeps_rank_and_filters_each_miss_independently(residency: ModuleType) -> None:
+    from nca.memory import Groups, ReadTogether
+
+    policy = ReadTogether(Groups(partners=6))
+    channels = array("q", [4, 4, 8, 4, 4])
+    rows = array("q", [0, 3, 2, 3, 4, 1, 3, -1, 0, -1, -1, -1] + [-1] * 18)
+    output = array("q", [99]) * 18
+    assert policy.prefetch_into(channels, bytes([1, 1, 1, 1, 0]), rows,
+                                array("q", [0, 1, 0]), output) == 6
+    assert list(output) == [3, 1, -1, -1, -1, -1, 3, 0, -1, -1, -1, -1, 3, 1, -1, -1, -1, -1]
+
+
+@pytest.mark.parametrize(("last", "peer"), [(-1, 0), (2, 0), (1, -2), (1, 2)])
+def test_prefetch_validates_before_writing(residency: ModuleType, last: int, peer: int) -> None:
+    output = array("q", [99, 99])
+    with pytest.raises(residency.ResidencyError):
+        residency.prefetch(array("q", [0, 0]), bytes([1, 1]), array("q", [1, peer]),
+                           array("q", [0, last]), output, 1)
+    assert list(output) == [99, 99]

@@ -11,7 +11,12 @@ def lessons(written: view[i64], steps: view[i64], trace: view[i64], end: i64, ou
 def read_groups(steps: view[i64], trace: view[i64], output: mutable view[i64], partners: i64, share: f64, least: i64, items: i64, together: i64) -> i64 error[ResidencyError] can[Memory.Allocate, Abort.Panic]:
     try ReadGroups::replay(steps, trace, output, partners, share, least, items, together)
 
+@python_release_gil
+def prefetch(channels: view[i64], eligible: view[u8], rows: view[i64], misses: view[i64], output: mutable view[i64], width: i64) -> i64 error[ResidencyError] can[Abort.Panic]:
+    try ReadGroups::prefetch(channels, eligible, rows, misses, output, width)
+
 export pymodule residency:
+    fn prefetch
     fn read_groups
     fn lessons
     fn replay
