@@ -2291,7 +2291,7 @@ grouping. Both feed the same chronological filter. Label indexing is
 included in the native call. No packed request buffer is needed.
 
 Run `python benchmarks/episode_cpu.py --workloads 'goal inference'` to
-check all five input paths separately. The tuple and fresh controls
+check all six input paths separately. The tuple and fresh controls
 charge conversion and callbacks to the outside budget. To inspect
 individual samples for raw integer triples, run
 `python benchmarks/episode_cpu.py planning:labeled_watching --kernel planning --entry infer_labeled_goals_into`.
@@ -2300,6 +2300,24 @@ outside CPU was 0.33% for raw integer triples, 0.28% for encoded offsets
 and 6.82% for Python tuples. Each control starts with data in the stated
 format. Converting tuples to an integer buffer would be additional work.
 Tuple input and fresh installation remain over budget.
+
+For a fresh finite model, bind a static `Inverse::GoalModel` handler
+around `Inverse::infer_model`. The caller supplies unique signed state
+and action labels, observation triples and priors. For every state and
+action in table order, `outcomes` supplies the row length and `outcome`
+returns a destination label and probability by index. A zero-length row
+is legal only when planning does not need it. The handler supplies
+`value(state, goal)` in state order and then prior order. These operations
+can raise `PlanningError` to stop construction. The same native filter
+validates the resulting graph and consumes the chronological evidence.
+
+[The finite model example](benchmarks/goal_model.elisa) builds the whole
+model on every call. Run `python benchmarks/episode_cpu.py planning:finite_watching --kernel goal_model`
+to measure it. The model receives integer triples directly. Use callback
+discovery when the reachable states are unknown or evaluating every row
+would change the model's semantics. The standalone test uses
+`ELISA_STAGE0_SOURCE_ROOT` pointing to the Stage0 compiler directory for
+the profiler hooks when linking its embedded collection runtime.
 
 Use `python benchmarks/episode_cpu.py planning:choice --kernel planning --entry meaningful_choice`
 to alternate the initial state over three installed models and check all

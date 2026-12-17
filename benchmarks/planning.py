@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from array import array
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from typing import Any
 from dataclasses import dataclass
 from itertools import pairwise
@@ -1288,7 +1288,12 @@ def fresh_watching() -> Callable[[], int]:
     return _watching(install_each_time=True)
 
 
-def _watching(*, changing: bool = False, encoded: bool = False, labeled: bool = False,
+def finite_watching() -> Callable[[], int]:
+    """Rebuild the full finite graph and valuation table in a static handler on each call."""
+    return _watching(finite=True)
+
+
+def _watching(*, finite: bool = False, changing: bool = False, encoded: bool = False, labeled: bool = False,
               install_each_time: bool = False) -> Callable[[], int]:
     from nca.planner.wanting import Watching
 
@@ -1312,14 +1317,30 @@ def _watching(*, changing: bool = False, encoded: bool = False, labeled: bool = 
          .29116308364553206, .3760112536542567, .20234097218311156, .045981061626895414,
          .00872810929601295, .002159206500154447, .0010449791845140652, .001442380500013258),
     ]
-    if install_each_time:
+    if finite or install_each_time:
         schedule = 0
+        if finite:
+            from nca import native
+
+            kernel = native.load("goal_model")
+            if kernel is None:
+                raise RuntimeError("requires the native goal model benchmark")
+            evaluate = kernel.fresh
+            labels = [array("q", (item for event in stream for item in event)) for stream in schedules]
+            output = array("d", [0.]) * len(references[0])
 
         def fresh() -> int:
-            posterior = watcher.prepare(schedules[schedule]).posterior()
-            if not all(abs(p - q) < 1e-11 for p, q in zip(posterior.values(), references[schedule], strict=True)):
+            nonlocal schedule
+            posterior: Iterable[float]
+            if finite:
+                evaluate(labels[schedule], output)
+                posterior = output
+            else:
+                posterior = watcher.prepare(schedules[schedule]).posterior().values()
+            if not all(abs(p - q) < 1e-11 for p, q in zip(posterior, references[schedule], strict=True)):
                 raise RuntimeError("goal posterior disagrees with the sequential reference")
-            return len(schedules[schedule])
+            schedule = 1 - schedule
+            return len(schedules[0])
 
         return fresh
     installed = watcher.prepare(schedules[0])

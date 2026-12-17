@@ -29,12 +29,20 @@ def compile_object(source: str, directory: Path) -> Path:
     return target
 
 
-@pytest.mark.parametrize("source", ["branching", "horizon", "adaptive"])
+@pytest.mark.parametrize("source", ["branching", "horizon", "adaptive", "goal_model"])
 @pytest.mark.parametrize("stage", [0, 1])
 def test_native_planner(tmp_path: Path, source: str, stage: int) -> None:
-    runtime = os.environ.get("ELISA_RUNTIME_OBJ")
-    if not runtime:
-        pytest.skip("set ELISA_RUNTIME_OBJ for the standalone planner")
+    if stage == 0 and source == "goal_model":
+        # This fixture includes the full collection runtime. Stage0 needs
+        # only its standalone profiler hooks, not a second runtime.
+        root = os.environ.get("ELISA_STAGE0_SOURCE_ROOT")
+        if not root:
+            pytest.skip("set ELISA_STAGE0_SOURCE_ROOT to the Stage0 compiler source directory")
+        runtime = str(Path(root) / "runtime" / "profile_hooks.c")
+    else:
+        runtime = os.environ.get("ELISA_RUNTIME_OBJ", "")
+        if not runtime:
+            pytest.skip("set ELISA_RUNTIME_OBJ for the standalone planner")
     if stage == 0:
         compiler = os.environ.get("ELISACORE_BIN")
         if not compiler:

@@ -157,7 +157,8 @@ class Clocks:
 def instrumented(work: Path, kernel: str, entries: list[str]) -> Path:
     """Build one kernel with timed entries and make the workload load that build."""
     work.mkdir(exist_ok=True)
-    library = build(work, kernel, entries)
+    source = Path(__file__).with_name("goal_model.elisa") if kernel == "goal_model" else None
+    library = build(work, kernel, entries, source=source)
     native.__path__.insert(0, str(work))
     extension = native.load(kernel)
     if extension is None or Path(extension.__file__ or "").resolve() != library.resolve():
@@ -216,6 +217,7 @@ WORKLOADS: tuple[tuple[str, str, str, tuple[str, ...], tuple[str, ...]], ...] = 
     ("goal inference, integer labels", "planning:labeled_watching", "planning",
      ("--entry", "infer_labeled_goals_into"), ()),
     ("goal inference, tuples", "planning:changing_watching", "planning", ("--entry", "infer_goals_into"), ()),
+    ("goal inference, finite model", "planning:finite_watching", "goal_model", (), ()),
     ("goal inference, fresh", "planning:fresh_watching", "planning", ("--entry", "infer_goals_into"), ()),
     ("planning with slots", "grounding.scopes:batched", "planning", ("--entry", "scoped_shallow"), ()),
     ("planning and running with slots", "execution.slots:planned", "planning",
@@ -311,7 +313,7 @@ def main() -> int:
         return workloads(sys.argv[2:])
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("provider", help="installed module:factory, or --workloads [NAME ...] for every workload")
-    parser.add_argument("--kernel", choices=("episodes", "planning", "causal", "forecasting", "branching", "horizon", "adaptive", "residency", "page_journal", "indexed_pages", "decoding"), default="episodes")
+    parser.add_argument("--kernel", choices=("episodes", "planning", "goal_model", "causal", "forecasting", "branching", "horizon", "adaptive", "residency", "page_journal", "indexed_pages", "decoding"), default="episodes")
     causal_entries = ("infer_into", "learn_structures", "observe_structures", "structure_telling",
                       "enumerate_structures", "compile_structures")
     episode_entries = ("run", "run_witness", "run_prepared_witness", "run_prepared_witness_batches", "run_graph", "run_prepared_graph", "run_slotted_graph", "run_slotted_programs",
@@ -333,7 +335,7 @@ def main() -> int:
     args = parser.parse_args()
     if args.max_growth_bytes is not None and args.max_growth_bytes < 0:
         parser.error("expected a nonnegative memory growth limit")
-    if args.entry and args.kernel in ("forecasting", "horizon"):
+    if args.entry and args.kernel in ("forecasting", "horizon", "goal_model"):
         parser.error("the selected kernel has one timed entry")
     # The entries of each kernel that names its own; the planning kernel has those no other names.
     owned = {"episodes": (*episode_entries, "replay", "record_answers", "consolidate_selected", "consolidate_fitted", "compact_parameters", "sample", "loss_test", "loss_tests", "acquire_fitted", "score"), "causal": causal_entries, "branching": branching_entries,
@@ -345,7 +347,7 @@ def main() -> int:
     if any(entry not in owned[args.kernel] if args.kernel in owned else entry in claimed
            for entry in args.entry or ()):
         parser.error("entry does not belong to the selected kernel")
-    entries = args.entry or [{"planning": "solve", "episodes": "run", "causal": "infer", "forecasting": "score", "branching": "decide", "horizon": "run", "adaptive": "run", "residency": "replay", "page_journal": "write", "indexed_pages": "read_encoded_into", "decoding": "decode_many"}[args.kernel]]
+    entries = args.entry or [{"planning": "solve", "goal_model": "fresh", "episodes": "run", "causal": "infer", "forecasting": "score", "branching": "decide", "horizon": "run", "adaptive": "run", "residency": "replay", "page_journal": "write", "indexed_pages": "read_encoded_into", "decoding": "decode_many"}[args.kernel]]
     if len(set(entries)) != len(entries):
         parser.error("specify each entry once")
     calls = args.calls_per_batch or [1]

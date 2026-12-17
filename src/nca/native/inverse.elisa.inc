@@ -352,3 +352,37 @@ module Inverse:
             can Evidence as EvidenceInput:
                 can Evidence with Labeled(events, state_ids, move_ids, moves.len.i64()):
                     return try read_evidence(moves.len.i64(), ends, targets, chances, values, events.len.i64() / 3, priors, sureness, along)
+
+        # The caller supplies a finite stationary model. State and action
+        # arguments are labels, goal and outcome positions are zero-based.
+        effect GoalModel:
+            def outcomes(state: i64, action: i64) -> usize error[PlanningError]
+            def outcome(state: i64, action: i64, index: usize) -> (target: i64, chance: f64) error[PlanningError]
+            def value(state: i64, goal: usize) -> f64 error[PlanningError]
+
+        def infer_model(states: view[i64], moves: view[i64], events: view[i64], priors: view[f64], sureness: f64, along: bool) -> darray[f64] error[PlanningError] can[GoalModel, Memory.Allocate, Abort.Panic]:
+            raise PlanningError.InvalidGraph if states.len == 0 or moves.len == 0 or events.len % 3 != 0
+            raise PlanningError.InvalidCost if priors.len == 0
+            raise PlanningError.ResourceLimit if max(moves.len, priors.len) >= 576460752303423487 / states.len
+            state_ids: dict[i64, i64] = try label_index(states)
+            move_ids: dict[i64, i64] = try label_index(moves)
+            ends, targets, chances =
+                for state in states |ends: mutable darray[i64] = [], targets: mutable darray[i64] = [], chances: mutable darray[f64] = []| -> (ends, targets, chances):
+                    for action in moves |ends, targets, chances|:
+                        _ = |targets, chances|
+                            count: usize = try GoalModel.outcomes(state, action)
+                            raise PlanningError.ResourceLimit if count > 576460752303423487 - targets.count
+                            for index in 0..<count |targets, chances|:
+                                label, chance = try GoalModel.outcome(state, action, index)
+                                targets <-
+                                    target: i64 = get state_ids[label] else raise PlanningError.InvalidGraph
+                                    targets.push(target)
+                                chances <- chances.push(chance)
+                        ends <- ends.push(targets.count.i64())
+            values: darray[f64] =
+                for state in states |values: mutable darray[f64] = []| -> values:
+                    for goal in 0..<priors.len |values|:
+                        values <- values.push(try GoalModel.value(state, goal))
+            can Evidence as EvidenceInput:
+                can Evidence with Labeled(events, state_ids, move_ids, moves.len.i64()):
+                    return try read_evidence(moves.len.i64(), ends[0:ends.count], targets[0:targets.count], chances[0:chances.count], values[0:values.count], events.len.i64() / 3, priors, sureness, along)

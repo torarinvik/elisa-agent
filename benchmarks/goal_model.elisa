@@ -1,0 +1,29 @@
+# Same finite world and valuation as planning.fresh_watching.
+include "std:collections.elisa"
+extern log(x: f64) -> f64
+include "../src/nca/native/planning.elisa.inc"
+include "../src/nca/native/inverse.elisa.inc"
+
+handler static Ring(size: i64) for Inverse::GoalModel:
+    def outcomes(state: i64, action: i64) -> usize error[PlanningError]:
+        2
+
+    def outcome(state: i64, action: i64, index: usize) -> (target: i64, chance: f64) error[PlanningError]:
+        ((state + size + action + index.i64()) % size, 0.75 if index == 0 else 0.25)
+
+    def value(state: i64, goal: usize) -> f64 error[PlanningError]:
+        distance: i64 = (goal.i64() + size - state) % size
+        -min(distance, size - distance).f64() / 10.0
+
+def fresh(events: view[i64], weights: mutable view[f64]) -> void error[PlanningError] can[Memory.Allocate, Abort.Panic]:
+    raise PlanningError.InvalidWorkspace if weights.len != 12
+    states: i64[31] = [index.i64() for index in 0..<31]
+    moves: i64[4] = [-1, 0, 1, 3]
+    priors: f64[12] = [1.0 for _ in 0..<12]
+    can Inverse::GoalModel with Ring(31):
+        posterior: darray[f64] = try Inverse::infer_model(states[0:31], moves[0:4], events, priors[0:12], 0.35, true)
+        for index, weight in posterior.enumerate() |weights|:
+            weights[index] <- weight
+
+export pymodule goal_model:
+    fn fresh
