@@ -172,6 +172,11 @@ def test_raw_removal_rechecks_stored_body(store: IndexedStore, tmp_path: Path) -
     damaged = bytearray(path.read_bytes())
     damaged[damaged.index(body)] ^= 1
     path.write_bytes(damaged)
+    with expert_scope(BOTH):
+        reader = store.records(read_effect="read", write_effect="write")
+        assert reader.scan(limit=1) == ((position, reference),)
+        with pytest.raises(ValueError, match="damaged"):
+            reader.replay(limit=1)
     change = dict(name=b"records", reference=reference.encode(), encoded=body, remove=position)
     transaction = 2 if receipt["transaction"] != 2 else 3
     with pytest.raises(store._kernel.RootError) as failure:
@@ -331,7 +336,10 @@ def test_reference_checksum_collision_is_not_identity(store: IndexedStore) -> No
         before = store.inspect()
         with pytest.raises(KeyError):
             channel.get(collision)
-        pending = store.records(read_effect="read", write_effect="write").get_many([first.ref, collision])
+        reader = store.records(read_effect="read", write_effect="write")
+        with pytest.raises(KeyError):
+            list(reader.get_many([collision]))
+        pending = reader.get_many([first.ref, collision])
         assert next(pending) == first
         with pytest.raises(KeyError) as missing:
             next(pending)

@@ -3471,8 +3471,9 @@ references. Before removal, Elisa reads the stored body, checks its extent
 checksum and compares it byte for byte with the verified request. The same
 buffer, bounded by `payload_bytes`, serves the scan of later bodies for
 dependent records. The same limit applies to individual
-bodies on lookup and append. Scans return bounded batches of positions
-and references without loading bodies. For acquisition history,
+bodies on lookup and append. Static handlers select metadata scans or verified replay once per page.
+Scans return bounded batches of positions and references without loading
+bodies. For acquisition history,
 `IndexedRecords.replay` reads one append-ordered page from a single
 directory snapshot. Elisa verifies and decodes each body before returning
 the page. The count limit and aggregate encoded body budget both apply.
@@ -3489,7 +3490,8 @@ Duplicate matches fail. A point lookup does not inspect unrelated
 metadata payloads. Directory workspace is still required.
 
 For exact and sampled retained replay, `IndexedRecords.get_many`
-groups requests by checksum in Elisa and scans one directory per page.
+scans one directory per page. A single request uses direct reference
+lookup. Larger batches group requests by checksum in Elisa.
 Full comparisons distinguish collisions and preserve repeated requests.
 The iterator yields decoded records in request order and raises `KeyError`
 at the first missing reference. Each page has a single snapshot and a
