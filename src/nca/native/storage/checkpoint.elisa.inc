@@ -46,15 +46,15 @@ module IndexedPages:
             while cursor < header.root.length |cursor: mutable u64 = 16, window: mutable DirectoryWindow = DirectoryWindow{start: 0, bytes: []}, remaining: mutable usize = layout.capacity, previous: mutable PageExtent? = null, draft, stream|:
                 leaf: DirectoryLeaf = try DirectoryBlocks::decoded(stream, header, &window, cursor, remaining, previous, true)
                 cursor <- leaf.next
-                remaining <- remaining - leaf.count
-                previous <- leaf.items[leaf.count - 1]
-                if draft.total % DirectoryBlocks::Capacity == 0 and (leaf.count == DirectoryBlocks::Capacity or cursor == header.root.length) and reusable(&leaf, changes, draft.next):
-                    raise RootError.Exhausted if leaf.count > layout.capacity - draft.total
+                remaining <- remaining - leaf.block.count
+                previous <- leaf.items[leaf.block.count - 1]
+                if draft.total % DirectoryBlocks::Capacity == 0 and reusable(&leaf, cursor == header.root.length, changes, draft.next):
+                    raise RootError.Exhausted if leaf.block.count > layout.capacity - draft.total
                     draft.blocks <- draft.blocks.push(leaf.block)
                     draft.firsts <- draft.firsts.push(leaf.items[0])
-                    draft.total += leaf.count
+                    draft.total += leaf.block.count
                 else:
-                    for item in leaf.items[0:leaf.count] |draft|:
+                    for item in leaf.items[0:leaf.block.count] |draft|:
                         draft <- try consumed(draft, layout, changes, item)
             while draft.next < changes.count |draft|:
                 draft <- try inserted(draft, layout, changes[draft.next])
@@ -77,13 +77,14 @@ module IndexedPages:
                 for index in 0..<draft.blocks.count |record: mutable darray[u8] = StoreRoots::append_word([], format).append_word(clock), draft, stream| -> record:
                     block: IndexBlock = draft.blocks[index]
                     shared: bool = block.offset < location
-                    count: usize = DirectoryBlocks::Capacity if index + 1 < draft.blocks.count else draft.total - index * DirectoryBlocks::Capacity
+                    count: usize = block.count
+                    raise RootError.Corrupt if count == 0 or count > DirectoryBlocks::Capacity
                     if blocked:
                         record <- record.append_word(count.u64()).append_word(block.offset if shared else 0).append_word(block.checksum)
                     if not blocked or not shared:
                         draft.blocks[index] <- IndexBlock{count: count, offset: location + record.count.u64(), checksum: block.checksum}
                         if shared:
-                            buffer: u8[4000] = try DirectoryBlocks::verified(stream, block, count)
+                            buffer: u8[4000] = try DirectoryBlocks::verified(stream, block)
                             for byte in buffer[0:40 * count] |record|:
                                 record.push(byte)
                         else:
@@ -92,11 +93,11 @@ module IndexedPages:
                                 record.push(byte)
             draft
 
-        def reusable(leaf: DirectoryLeaf&, changes: darray[PageChange]&, next: usize) -> bool can[Abort.Panic]:
-            requires leaf.count > 0 and leaf.count <= DirectoryBlocks::Capacity
+        def reusable(leaf: DirectoryLeaf&, final_leaf: bool, changes: darray[PageChange]&, next: usize) -> bool can[Abort.Panic]:
+            # Only a terminal block can stay short, and only if no insert follows.
+            return final_leaf and next == changes.count if leaf.block.count != DirectoryBlocks::Capacity
             return true if next == changes.count
-            return false if leaf.count != DirectoryBlocks::Capacity
-            last: PageExtent = leaf.items[leaf.count - 1]
+            last: PageExtent = leaf.items[DirectoryBlocks::Capacity - 1]
             change: PageChange = changes[next]
             DirectoryBlocks::before(last, change.channel, change.address) and (not change.expire_before or last.channel != change.channel)
 

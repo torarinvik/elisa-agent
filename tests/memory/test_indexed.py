@@ -333,6 +333,19 @@ def test_checkpoint_budget_failure_after_shared_prefix(store: IndexedStore, tmp_
     assert updated["entries"] == 200 and updated["generation"] == 1
 
 
+@pytest.mark.parametrize("count", [199, 200, 201])
+def test_append_across_directory_boundary(store: IndexedStore, tmp_path: Path, count: int) -> None:
+    writer = IndexedStore(tmp_path / "append")
+    pages: list[PageChange] = [dict(channel=1, address=i, bytes=b"a") for i in range(count)]
+    first = writer.create(21, 1, pages)
+    updated = writer.update(first, 2, [dict(channel=1, address=count, bytes=b"b")])
+    assert updated["entries"] == count + 1
+    points: list[PageLookup] = [dict(channel=1, address=i) for i in (count - 1, count)]
+    data = bytearray(2)
+    assert writer.read_into(points, array("q", [0, 0]), data) == updated
+    assert data == b"ab"
+
+
 def test_flat_checkpoint_with_single_shared_tail_entry(store: IndexedStore, tmp_path: Path) -> None:
     # Three triples would cost more than the one unchanged entry saves.
     path = tmp_path / "store"

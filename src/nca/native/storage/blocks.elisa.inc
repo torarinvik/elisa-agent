@@ -87,7 +87,6 @@ struct DirectoryWindow:
 struct DirectoryLeaf:
     block: IndexBlock
     next: u64
-    count: usize
     items: PageExtent[100]
 
 struct DirectoryIndex:
@@ -157,10 +156,10 @@ module DirectoryBlocks:
             while cursor < header.root.length |cursor: mutable u64 = 16, window: mutable DirectoryWindow = DirectoryWindow{start: 0, bytes: []}, total: mutable usize = 0, previous: mutable PageExtent? = null, entries: mutable darray[PageExtent] = [], blocks: mutable darray[IndexBlock] = [], stream| -> DirectoryIndex{total: total, entries: entries, blocks: blocks}:
                 leaf: DirectoryLeaf = try decoded(stream, header, &window, cursor, (budget - 16) / 40 - total, previous, keep_blocks)
                 cursor <- leaf.next
-                total += leaf.count
-                previous <- leaf.items[leaf.count - 1]
+                total += leaf.block.count
+                previous <- leaf.items[leaf.block.count - 1]
                 blocks.push(leaf.block) if keep_blocks
-                entries <- Selection.retain(entries, leaf.items[0:leaf.count])
+                entries <- Selection.retain(entries, leaf.items[0:leaf.block.count])
 
     public:
         # Validate the complete leaf before a reader selects entries or a
@@ -205,7 +204,7 @@ module DirectoryBlocks:
                         raise RootError.Corrupt if not before(last, item.channel, item.address)
                     items[index] <- item
                     prior <- item
-            DirectoryLeaf{block: block, next: cursor, count: count.usize(), items: items}
+            DirectoryLeaf{block: block, next: cursor, items: items}
 
         # A sparse snapshot retains each block's first key and CRC. Only
         # the candidate block needs to be read again for a predecessor.
@@ -216,17 +215,17 @@ module DirectoryBlocks:
                 stream: mutable heap void& = get fopen(path.cast[u8&], "rb") else raise RootError.Storage
                 defer block:
                     _ = fclose(stream)
-                try verified(stream, block, count)
+                try verified(stream, block)
             for index in 0..<count |result: mutable PageExtent? = null| -> result:
                 item: PageExtent = try extent(buffer[40 * index:40 * index + 40], limit)
                 break if item.channel > channel or (item.channel == channel and item.address > bound)
                 result <- item if item.channel == channel
 
-        def verified(stream: mutable void&, block: IndexBlock, count: usize) -> u8[4000] error[RootError] can[Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
-            requires count > 0 and count <= Capacity
+        def verified(stream: mutable void&, block: IndexBlock) -> u8[4000] error[RootError] can[Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
+            requires block.count > 0 and block.count <= Capacity
             bytes: mutable u8[4000] = []
-            try filled(stream, block.offset, bytes[0:count * 40])
-            raise RootError.Corrupt if StoreRoots::checksum(bytes[0:count * 40]) != block.checksum
+            try filled(stream, block.offset, bytes[0:block.count * 40])
+            raise RootError.Corrupt if StoreRoots::checksum(bytes[0:block.count * 40]) != block.checksum
             bytes
 
         def before(item: PageExtent, channel: u64, address: u64) -> bool:

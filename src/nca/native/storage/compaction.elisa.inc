@@ -31,11 +31,11 @@ extend IndexedPages:
             while cursor < header.root.length |cursor: mutable u64 = 16, window: mutable DirectoryWindow = DirectoryWindow{start: 0, bytes: []}, previous: mutable PageExtent? = null, entries: mutable usize = 0, offset: mutable u64 = StoreRoots::DataStart, source| -> CompactLayout{manifest: offset, entries: entries}:
                 leaf: DirectoryLeaf = try DirectoryBlocks::decoded(source, header, &window, cursor, (budget - 16) / 40 - entries, previous, false)
                 cursor <- leaf.next
-                previous <- leaf.items[leaf.count - 1]
-                entries += leaf.count
+                previous <- leaf.items[leaf.block.count - 1]
+                entries += leaf.block.count
                 raise RootError.Exhausted if entries.u64() > (limit - 16 - offset) / 40
                 available: u64 = limit - 16 - 40 * entries.u64()
-                for item in leaf.items[0:leaf.count] |offset|:
+                for item in leaf.items[0:leaf.block.count] |offset|:
                     raise RootError.Exhausted if item.length > available - offset
                     offset += item.length
 
@@ -60,11 +60,11 @@ extend IndexedPages:
                 while cursor < header.root.length |cursor: mutable u64 = 16, window: mutable DirectoryWindow = DirectoryWindow{start: 0, bytes: []}, previous: mutable PageExtent? = null, entries: mutable usize = 0, offset: mutable u64 = StoreRoots::DataStart, checksum: mutable u64 = initial, buffer: mutable u8[65536] = [], source, target| -> (checksum, offset, entries):
                     leaf: DirectoryLeaf = try DirectoryBlocks::decoded(source, header, &window, cursor, layout.entries - entries, previous, false)
                     cursor <- leaf.next
-                    previous <- leaf.items[leaf.count - 1]
+                    previous <- leaf.items[leaf.block.count - 1]
                     raise RootError.Storage if fseek(target, offset.isize(), FILEIO_SEEK_SET) != 0
                     checksum <- |source, target, offset, buffer|
                         bytes: mutable u8[4000] = []
-                        for index, item in leaf.items[0:leaf.count].enumerate() |source, target, bytes, offset, buffer|:
+                        for index, item in leaf.items[0:leaf.block.count].enumerate() |source, target, bytes, offset, buffer|:
                             raise RootError.Corrupt if item.length > layout.manifest - offset
                             try copied_page(source, target, item, buffer[0:65536])
                             words: u64[5] = [item.channel, item.address, offset, item.length, item.checksum]
@@ -72,9 +72,9 @@ extend IndexedPages:
                             for field, word in words.enumerate() |bytes|:
                                 for shift in 0..<8 |bytes|:
                                     bytes[40 * index + 8 * field + shift] <- StoreRoots::word_byte(word, shift.usize())
-                        try placed(target, layout.manifest + 16 + 40 * entries.u64(), bytes[0:40 * leaf.count])
-                        StoreRoots::checksum(bytes[0:40 * leaf.count], checksum)
-                    entries += leaf.count
+                        try placed(target, layout.manifest + 16 + 40 * entries.u64(), bytes[0:40 * leaf.block.count])
+                        StoreRoots::checksum(bytes[0:40 * leaf.block.count], checksum)
+                    entries += leaf.block.count
             raise RootError.Corrupt if copied != layout.manifest or total != layout.entries
             checksum
 
