@@ -13,6 +13,15 @@ module StableBuckets:
             bins[key] <- bins[key] + 1
 
     public:
+        # Counts partition an existing sequence. Each cell becomes the
+        # next free index in its run, including empty runs.
+        @inline(always)
+        def starts(counts: mutable darray[i64]) -> darray[i64] can[Abort.Panic]:
+            for bucket in 0..<counts.count |cursor: mutable i64 = 0, counts| -> counts:
+                count: i64 = counts[bucket]
+                counts[bucket] <- cursor
+                cursor += count
+
         def order(keys: view[i64], maximum: i64) -> darray[i64] error[BucketError] can[Memory.Allocate, Abort.Panic]:
             # Both the offsets and the permutation store i64 cells.
             raise BucketError.InvalidRange if maximum < 0 or maximum >= MAX_BUCKET_CELLS or keys.len > MAX_BUCKET_CELLS
@@ -22,11 +31,7 @@ module StableBuckets:
                         key: usize = load.usize()
                         raise BucketError.InvalidKey if key >= bins.count
                         increment(bins[0:bins.count], key)
-                # Replace each count with the start of its run.
-                for bucket in 0..<counts.count |cursor: mutable i64 = 0, counts| -> counts:
-                    count: i64 = counts[bucket]
-                    counts[bucket] <- cursor
-                    cursor += count
+                starts(counts)
             for load in keys |offsets, index: mutable i64 = 0, result: mutable darray[i64] = [0 for _ in 0..<keys.len]| -> result:
                 result[offsets[load]] <- index
                 offsets[load] <- offsets[load] + 1

@@ -121,7 +121,14 @@ def test_watching_scales_opposite_extreme_values(sureness: float) -> None:
 
 
 @pytest.mark.parametrize("along", [False, True])
-def test_installed_goal_inference_matches_sequential_predictions(along: bool) -> None:
+@pytest.mark.parametrize("events", [
+    [(2, "left", 4), (4, "right", 1), (3, "stay", 2), (1, "right", 4)] * 50,
+    # One state with distinct moves, interrupted by another state and horizon.
+    [(2, "left", 4), (2, "right", 4), (1, "stay", 4), (2, "left", 1), (2, "stay", 4)],
+])
+def test_installed_goal_inference_matches_sequential_predictions(
+    along: bool, events: list[tuple[int, str, int]]
+) -> None:
     from nca import native
 
     if native.load("planning") is None:
@@ -132,7 +139,6 @@ def test_installed_goal_inference_matches_sequential_predictions(along: bool) ->
         return {next_state: .75, (next_state + 1) % 5: .25}
 
     watching = Watching({0: 2., 1: 0., 3: 1.}, MOVES, transition, reached, sureness=3., along=along)
-    events = [(2, "left", 4), (4, "right", 1), (3, "stay", 2), (1, "right", 4)] * 50
     alternate = [(state, "stay", left) for state, _, left in events]
     batch = watching.prepare(events)
     for observations, posterior in ((events, batch.posterior()), (alternate, batch.posterior(alternate))):
@@ -246,6 +252,9 @@ def test_native_inverse_rejects_invalid_shapes_mass_and_missing_transitions() ->
     kernel = native.load("planning")
     if kernel is None:
         pytest.skip("requires the native planning extension")
+    for actions in (0, -1):
+        with pytest.raises(kernel.PlanningError):
+            kernel.inverse(actions, [1], [0], [1.], [0.], [0], [1], -1, [0.], 1., .1, 1)
     for ends, targets, chances, observed, limits in [
         ([1], [1], [1.], [0], [1]),
         ([2], [0], [1.], [0], [1]),

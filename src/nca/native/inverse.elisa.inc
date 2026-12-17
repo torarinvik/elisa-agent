@@ -8,6 +8,7 @@ extern exp(x: f64) -> f64
 module Inverse:
     private:
         def validate(actions: i64, ends: view[i64], targets: view[i64], chances: view[f64], features: view[f64], observations: view[i64], limits: view[i64], root: i64, weights: view[f64]) -> i64 error[PlanningError] can[Abort.Panic]:
+            ensure actions > 0
             raise PlanningError.InvalidGraph if actions <= 0 or ends.len == 0 or ends.len.i64() % actions != 0
             states: i64 = ends.len.i64() / actions
             raise PlanningError.InvalidGraph if root < -1 or root >= states or (root >= 0 and limits.len == 0)
@@ -151,11 +152,11 @@ module Inverse:
             else:
                 sureness * worth - sureness * best
 
-        def log_move(scores: view[f64], best: f64, chosen: i64, sureness: f64) -> f64 can[Abort.Panic]:
+        def log_normalizer(scores: view[f64], best: f64, sureness: f64) -> f64 can[Abort.Panic]:
             scale: f64 =
                 for worth in scores |total: mutable f64 = 0.0| -> total:
                     total += exp(centered(worth, best, sureness))
-            centered(scores[chosen], best, sureness) - log(scale)
+            log(scale)
 
     public:
         # limits[k-1] ends the observations with k moves left. A query root
@@ -200,7 +201,7 @@ module Inverse:
         def paths(actions: i64, ends: view[i64], targets: view[i64], chances: view[f64], features: view[f64], choices: view[i64], boundaries: view[i64], initial: view[f64], spread: f64, rate: f64, rounds: i64) -> darray[f64] error[PlanningError] can[Memory.Allocate, Abort.Panic]:
             raise PlanningError.InvalidGraph if boundaries.len == 0 or boundaries[boundaries.len - 1] != choices.len.i64()
             limits: mutable darray[i64] =
-                counts: darray[i64] =
+                counts: mutable darray[i64] =
                     horizon: i64 =
                         for stop in boundaries |start: mutable i64 = 0, longest: mutable i64 = 0| -> longest:
                             raise PlanningError.InvalidGraph if stop < start or stop > choices.len.i64()
@@ -210,9 +211,7 @@ module Inverse:
                         for level in 0..<(stop - start) |sizes|:
                             sizes[level] += 1
                         start <- stop
-                for count in counts |offsets: mutable darray[i64] = [], cursor: mutable i64 = 0| -> offsets:
-                    offsets.push(cursor)
-                    cursor += count
+                StableBuckets::starts(counts)
             observations: darray[i64] = |limits|
                 for stop in boundaries |limits, records: mutable darray[i64] = [0 for _ in choices], start: mutable i64 = 0| -> records:
                     for index in start..<stop |limits, records|:
@@ -233,26 +232,24 @@ module Inverse:
                 count: i64 = requests.len.i64() / 2
                 raise PlanningError.ResourceLimit if count >= 9223372036854775807 / 16 / goals
                 likelihoods: darray[f64] =
-                    limits: mutable darray[i64] =
-                        sizes: darray[i64] =
-                            horizon: i64 =
-                                for event in 0..<count |longest: mutable i64 = 0| -> longest:
-                                    left: i64 = requests[2 * event + 1]
-                                    raise PlanningError.InvalidGraph if left < 1
-                                    raise PlanningError.ResourceLimit if left > 576460752303423487
-                                    longest <- max(longest, left)
-                            for event in 0..<count |sizes: mutable darray[i64] = [0 for _ in 0..<horizon]| -> sizes:
-                                sizes[requests[2 * event + 1] - 1] += 1
-                        for size in sizes |offsets: mutable darray[i64] = [], consumed: mutable i64 = 0| -> offsets:
-                            offsets.push(consumed)
-                            consumed += size
-                    grouped, indices =
-                        for event in 0..<count |grouped: mutable darray[i64] = [0 for _ in 0..<count], indices: mutable darray[i64] = [0 for _ in 0..<count], limits| -> (grouped, indices):
+                    grouped, indices, limits =
+                        offsets: mutable darray[i64] =
+                            sizes: mutable darray[i64] =
+                                horizon: i64 =
+                                    for event in 0..<count |longest: mutable i64 = 0| -> longest:
+                                        left: i64 = requests[2 * event + 1]
+                                        raise PlanningError.InvalidGraph if left < 1
+                                        raise PlanningError.ResourceLimit if left > 576460752303423487
+                                        longest <- max(longest, left)
+                                for event in 0..<count |sizes: mutable darray[i64] = [0 for _ in 0..<horizon]| -> sizes:
+                                    sizes[requests[2 * event + 1] - 1] += 1
+                            StableBuckets::starts(sizes)
+                        for event in 0..<count |grouped: mutable darray[i64] = [0 for _ in 0..<count], indices: mutable darray[i64] = [0 for _ in 0..<count], offsets| -> (grouped, indices, offsets):
                             depth: i64 = requests[2 * event + 1] - 1
-                            indices[limits[depth]] <- |grouped|
-                                grouped[limits[depth]] <- requests[2 * event]
+                            indices[offsets[depth]] <- |grouped|
+                                grouped[offsets[depth]] <- requests[2 * event]
                                 event
-                            limits[depth] += 1
+                            offsets[depth] += 1
                     states: i64 = try validate(actions, ends, targets, chances, values, grouped[0:grouped.count], limits[0:limits.count], -1, priors)
                     starts: mutable darray[i64] = [0 for _ in 0..<(limits.count + 1)]
                     order: darray[i64] = try schedule(actions, ends, targets, grouped[0:grouped.count], limits[0:limits.count], -1, starts[0:starts.count])
@@ -266,16 +263,32 @@ module Inverse:
                                         offset: i64 = (1 - depth % 2) * states
                                         try hard_layer(actions, ends, targets, chances, rewards[0:rewards.count], order[starts[depth + 1]:starts[depth]], history[0:history.count], offset, scores[0:scores.count], along or depth == 0, depth == 0)
                                         offset
+                                    # Once this layer is complete the preceding row is free.
+                                    # Reuse it for normalizers when there are enough observations
+                                    # to pay for evaluating every reachable state.
+                                    spare: i64 = states - layer_base
+                                    reuse: bool = stop - first > starts[depth] - starts[depth + 1]
+                                    if reuse:
+                                        for state in order[starts[depth + 1]:starts[depth]] |history|:
+                                            history[spare + state] <-
+                                                base: i64 = state * actions
+                                                log_normalizer(scores[base:base + actions], history[layer_base + state], sureness)
                                     for entry in first..<stop |likelihoods| -> likelihoods:
                                         row: i64 = grouped[entry]
                                         state: i64 = row / actions
-                                        base: i64 = state * actions
-                                        likelihoods[indices[entry] * goals + goal] <- log_move(scores[base:base + actions], history[layer_base + state], row - base, sureness)
+                                        normalizer: f64 =
+                                            if reuse:
+                                                history[spare + state]
+                                            else:
+                                                base: i64 = state * actions
+                                                log_normalizer(scores[base:base + actions], history[layer_base + state], sureness)
+                                        likelihoods[indices[entry] * goals + goal] <- centered(scores[row], history[layer_base + state], sureness) - normalizer
                                 first <- stop
+                impossible: f64 = log(0.0)
                 weights: mutable darray[f64] = [log(prior) for prior in priors]
                 for event in 0..<count |weights| -> weights:
                     best: f64 = |weights|
-                        for goal in 0..<goals |weights, best: mutable f64 = log(0.0)| -> best:
+                        for goal in 0..<goals |weights, best: mutable f64 = impossible| -> best:
                             weights[goal] <- weights[goal] + likelihoods[event * goals + goal]
                             best <- weights[goal] if weights[goal] > best
                     raise PlanningError.InvalidCost if not Stochastic::finite(best)
