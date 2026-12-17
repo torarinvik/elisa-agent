@@ -322,6 +322,56 @@ def indexed_points() -> tuple[Callable[[], int], Callable[[], None]]:
     return run, check
 
 
+def record_eviction() -> tuple[Callable[[], int], Callable[[], None]]:
+    """Evict an ordered prefix with pending evidence, then replenish it."""
+    from nca.effects import expert_scope
+    from nca.memory import IndexedStore, MemoryRecord
+    from nca.retention.eviction import evict
+
+    directory = TemporaryDirectory()
+    store = IndexedStore(Path(directory.name) / "records")
+    items = [MemoryRecord("item", bytes([i]) * 128, "host", i) for i in range(64)]
+    references = tuple(item.ref for item in items)
+    charges = [len(item.encode()) + len(item.ref) for item in items]
+    store.create_channels(1, 1, capacity_bytes=sum(charges))
+    channel = store.records(read_effect="read", write_effect="write")
+    effects = frozenset({"read", "write"})
+    with expert_scope(effects):
+        channel.append_many(items)
+    pending = references[::4]
+    selected = [i for i in range(48) if i % 4]
+    target = sum(charges[i] for i in selected)
+    expected = tuple(references[i] for i in selected)
+    additions = [items[i] for i in selected]
+    requested = references + references
+    cursor = len(items)
+
+    def run() -> int:
+        nonlocal cursor
+        with expert_scope(effects):
+            result = evict(channel, requested, pending=pending, needed=target)
+            if result.freed != target or result.kept != pending[:12] or result.removed != expected:
+                raise RuntimeError("eviction changed the protected set or byte boundary")
+            rows = channel.append_many(additions)
+        for (position, reference), original in zip(rows, expected, strict=True):
+            cursor += 1
+            if position != cursor or reference != original:
+                raise RuntimeError("replenishment changed a record identity or position")
+        return len(rows)
+
+    def check() -> None:
+        order = [i for i in range(len(items)) if i not in selected] + selected
+        with expert_scope(effects):
+            replay = channel.replay(limit=len(items) + 1)
+            if channel.usage() != (sum(charges), len(items)) or len(replay) != len(items):
+                raise RuntimeError(f"incorrect capacity accounting in {directory.name}")
+            for (_, reference, record), i in zip(replay, order, strict=True):
+                if reference != references[i] or record != items[i]:
+                    raise RuntimeError("eviction changed a retained record")
+
+    return run, check
+
+
 def record_turnover_scalar() -> tuple[Callable[[], int], Callable[[], None]]:
     """Comparison control with two Python calls per replacement."""
     return record_turnover(batched=False)

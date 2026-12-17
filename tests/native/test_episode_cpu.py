@@ -35,10 +35,10 @@ def test_goal_controls_validate_entries_and_refuse_disabled_native_execution() -
 
 
 def test_inverse_and_storage_controls_require_native_execution() -> None:
-    result = controls("inverse fit", "dictionary writes", "indexed record turnover")
+    result = controls("inverse fit", "dictionary writes", "indexed record")
     assert result.returncode == 1
     for provider in ("planning:installed_inverse", "planning:changing_inverse", "planning:inverse",
-                     "page_journal:indexed_changes", "page_journal:record_turnover"):
+                     "page_journal:indexed_changes", "page_journal:record_eviction", "page_journal:record_turnover"):
         rows = [row for row in result.stdout.splitlines() if f"`{provider}`" in row]
         assert len(rows) == 1
         assert "native execution is disabled" in rows[0]
