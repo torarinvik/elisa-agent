@@ -17,17 +17,28 @@ effect Outside:
     # Asks whoever started the inquiry for an answer of type OUTPUT to PORTS.
     def ask(output: i64, ports: darray[darray[u8]]) -> RequestReply
 
-# The request entries of an open library, as addresses: they stay valid until it closes.
-struct RequestLibrary:
-    begin: uintptr
+# Only the originating library can interpret a cell and generation.
+struct RequestActions:
     resume: uintptr
     cancel: uintptr
 
-# An expert's turn, as its library left it.
+struct RequestLibrary:
+    begin: uintptr
+    actions: RequestActions
+
+# The host keeps the callbacks with the ticket until it resumes or cancels.
+# Neither may outlive the library.
+struct RequestTicket:
+    actions: RequestActions
+    cell: u64
+    generation: u64
+
 struct Heard:
-    state: mutable TurnState
-    turn: mutable RequestTurn
-    ports: mutable darray[darray[u8]]
+    state: TurnState
+    request: i64
+    confidence: f64
+    pending: RequestTicket?
+    ports: darray[darray[u8]]
 
 # Distinguish a zero-port delivery from an omitted or repeated delivery.
 const enum Receipt of i64:
@@ -50,7 +61,7 @@ module ForeignRequests:
             resume: uintptr = address_of(lookup_symbol(handle, "nca_request_resume_v1"))
             cancel: uintptr = address_of(lookup_symbol(handle, "nca_request_cancel_v1"))
             return null if begin == 0 or resume == 0 or cancel == 0
-            RequestLibrary{begin: begin, resume: resume, cancel: cancel}
+            RequestLibrary{begin: begin, actions: RequestActions{resume: resume, cancel: cancel}}
 
         # Starts an invocation on PORTS.
         def begun(library: RequestLibrary, ports: darray[darray[u8]]&) -> Heard can[RequestStorage]:
@@ -68,48 +79,52 @@ module ForeignRequests:
                     nowhere: i64 = 0
                     entry: void& = library.begin.cast[void&]
                     entry.call_as[fn(u8&, usize, i64&, usize, i64&, usize, mutable RequestTurn&, TurnReceiver&) -> i64]((&bytes[0] if bytes.count > 0 else &empty), bytes.count, (&starts[0] if starts.count > 0 else &nowhere), starts.count, (&stops[0] if stops.count > 0 else &nowhere), stops.count, &turn, &receiver)
-                return checked_turn(library, state, turn, delivery) can RequestStorage
+                return checked_turn(library.actions, state, turn, delivery) can RequestStorage
 
-        # Brings REPLY to the invocation TICKET names.
-        def resumed(library: RequestLibrary, ticket: RequestTurn, reply: RequestReply&) -> Heard can[RequestStorage]:
+        def resumed(heard: Heard&, reply: RequestReply&) -> Heard can[RequestStorage]:
+            ticket: RequestTicket = get heard.pending else return Heard{state: TurnState.Failed, request: 0, confidence: 0.0, pending: null, ports: []}
             turn: mutable RequestTurn = RequestTurn{request: 0, confidence: 0.0, cell: 0, generation: 0}
             delivery: mutable Delivery = Delivery{receipt: Receipt.Pending, block: 0, ports: 0}
             trusted Unsafe.PointerCast, Unsafe.PointerArithmetic:
                 state: i64 = |turn, delivery|
                     receiver: TurnReceiver = receiver_of(&delivery)
                     empty: u8 = 0
-                    entry: void& = library.resume.cast[void&]
+                    entry: void& = ticket.actions.resume.cast[void&]
                     entry.call_as[fn(u64, u64, u8&, usize, i64, f64, mutable RequestTurn&, TurnReceiver&) -> i64](ticket.cell, ticket.generation, (&reply.value[0] if reply.value.count > 0 else &empty), reply.value.count, (TurnState.Answered.i64() if reply.answered else TurnState.Abstained.i64()), reply.confidence, &turn, &receiver)
-                return checked_turn(library, state, turn, delivery) can RequestStorage
+                return checked_turn(ticket.actions, state, turn, delivery) can RequestStorage
 
-        # Discards the invocation TICKET names.
-        def dropped(library: RequestLibrary, ticket: RequestTurn) -> void:
-            trusted Unsafe.PointerCast, Unsafe.PointerArithmetic:
-                _ = library.cancel.cast[void&].call_as[fn(u64, u64) -> i64](ticket.cell, ticket.generation)
+        def dropped(heard: Heard&) -> void:
+            if heard.pending is ticket:
+                cancel(ticket)
 
         # Runs one expert on PORTS to its end, putting each of its questions outside as output
         # type the request it names.
         def conversed(library: RequestLibrary, ports: darray[darray[u8]]) -> RequestReply can[Outside, RequestStorage]:
             can RequestStorage:
                 while heard.state == TurnState.Asking |heard: mutable Heard = begun(library, ports)| -> concluded(heard):
-                    reply: RequestReply = outside_reply(library, heard) can Outside
-                    heard <- resumed(library, heard.turn, reply)
+                    reply: RequestReply = outside_reply(heard) can Outside
+                    heard <- resumed(heard, reply)
 
         # What an invocation that asks no more came to.
         def concluded(heard: Heard&) -> RequestReply can[Abort.Panic, Memory.Allocate]:
             return refused() if heard.state != TurnState.Answered or heard.ports.count != 1
-            RequestReply{answered: true, value: heard.ports[0], confidence: heard.turn.confidence}
+            RequestReply{answered: true, value: heard.ports[0], confidence: heard.confidence}
 
         def refused() -> RequestReply:
             RequestReply{answered: false, value: [], confidence: 0.0}
 
     private:
+        def cancel(ticket: RequestTicket) -> void:
+            trusted Unsafe.PointerCast, Unsafe.PointerArithmetic:
+                _ = ticket.actions.cancel.cast[void&].call_as[fn(u64, u64) -> i64](ticket.cell, ticket.generation)
+
         # Decode the integer only at the library boundary. A rejected question
         # still owns a suspended computation that its library must release.
-        def checked_turn(library: RequestLibrary, code: i64, turn: RequestTurn, delivery: Delivery) -> Heard can[RequestStorage]:
+        def checked_turn(actions: RequestActions, code: i64, turn: RequestTurn, delivery: Delivery) -> Heard can[RequestStorage]:
+            ticket: RequestTicket = RequestTicket{actions: actions, cell: turn.cell, generation: turn.generation}
             state: TurnState =
                 if delivery.receipt != Receipt.Received:
-                    dropped(library, turn) if code == TurnState.Asking.i64()
+                    cancel(ticket) if code == TurnState.Asking.i64()
                     TurnState.Failed
                 elif code == TurnState.Asking.i64():
                     TurnState.Asking
@@ -119,15 +134,17 @@ module ForeignRequests:
                     TurnState.Abstained
                 else:
                     TurnState.Failed
-            Heard{state: state, turn: turn, ports: unpacked(delivery, state) can RequestStorage}
+            Heard{state: state, request: turn.request, confidence: turn.confidence,
+                  pending: ticket if state == TurnState.Asking else null,
+                  ports: unpacked(delivery, state) can RequestStorage}
 
         # The reply from outside to the question HEARD. Where the caller gives up instead, so is
         # the invocation that waits.
-        def outside_reply(library: RequestLibrary, heard: Heard) -> RequestReply can[Outside, Abort.Panic, Memory.Allocate]:
+        def outside_reply(heard: Heard) -> RequestReply can[Outside, Abort.Panic, Memory.Allocate]:
             waits: mutable bool = true
             defer block:
-                dropped(library, heard.turn) if waits
-            reply: RequestReply = Outside.ask(heard.turn.request, heard.ports)
+                dropped(heard) if waits
+            reply: RequestReply = Outside.ask(heard.request, heard.ports)
             waits <- false
             reply
 

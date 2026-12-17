@@ -370,7 +370,12 @@ expert's own library and gives the caller a one-shot ticket, so nothing is
 ever suspended through another library's frames. Such a library exports
 `nca_request_begin_v1`, `nca_request_resume_v1` and
 `nca_request_cancel_v1`. The host decodes the integer status into
-`TurnState` at the library boundary. It requires one delivery whose port
+`TurnState` at the library boundary. Only a question carries a pending
+ticket. It binds the cell and generation to the originating library's
+resume and cancel entries. Neither operation accepts a second library.
+The provider checks the generation and claims the continuation once,
+including when a caller retries a stale ticket. The host must keep the
+library loaded until all its tickets are settled. It requires one delivery whose port
 ends partition all supplied bytes in order. An answer has exactly one
 port and confidence in [0, 1]. A malformed question is cancelled before
 routing, so its suspended invocation can release its resources.

@@ -84,10 +84,10 @@ module NestedRequests:
                 heard, faithful =
                     for exchange in exchanges |heard: mutable Heard = ForeignRequests::begun(library, ports), faithful: mutable bool = true| -> (heard, faithful):
                         continue if exchange.depth != depth or not faithful
-                        faithful <- heard.state == TurnState.Asking and heard.turn.request == exchange.request and same_ports(heard.ports, exchange.ports)
-                        heard <- ForeignRequests::resumed(library, heard.turn, exchange.reply) if faithful
+                        faithful <- heard.state == TurnState.Asking and heard.request == exchange.request and same_ports(heard.ports, exchange.ports)
+                        heard <- ForeignRequests::resumed(heard, exchange.reply) if faithful
                 if heard.state == TurnState.Asking:
-                    ForeignRequests::dropped(library, heard.turn)
+                    ForeignRequests::dropped(heard)
                     return Replayed{reply: ForeignRequests::refused(), faithful: false}
                 Replayed{reply: ForeignRequests::concluded(heard), faithful: faithful}
 
@@ -132,18 +132,18 @@ module NestedRequests:
                         answer: Served = replied(askers, limits, chosen, heard, counts, depth + 1, Ledger{spent: spent, exchanges: exchanges})
                         spent <- answer.ledger.spent
                         exchanges <- answer.ledger.exchanges
-                        exchanges <- exchanges.push(Exchange{depth: depth, asker: chosen, request: heard.turn.request, ports: heard.ports, reply: answer.reply})
-                        heard <- ForeignRequests::resumed(library, heard.turn, answer.reply)
+                        exchanges <- exchanges.push(Exchange{depth: depth, asker: chosen, request: heard.request, ports: heard.ports, reply: answer.reply})
+                        heard <- ForeignRequests::resumed(heard, answer.reply)
                 Served{reply: reply, ledger: Ledger{spent: spent, exchanges: exchanges}}
 
         # Serves the question expert CHOSEN waits with. Where serving it is given up, so is the
         # expert's invocation.
         def replied(askers: darray[Asker]&, limits: Limits, chosen: i64, heard: Heard, counts: mutable view[i64], depth: i64, ledger: Ledger) -> Served can[Outside, RequestStorage]:
-            return Served{reply: ForeignRequests::refused(), ledger: ledger} if not declared(askers[chosen], heard.turn.request)
+            return Served{reply: ForeignRequests::refused(), ledger: ledger} if not declared(askers[chosen], heard.request)
             waits: mutable bool = true
             defer block:
-                ForeignRequests::dropped(askers[chosen].library, heard.turn) if waits
-            answer: Served = serving(askers, limits, askers[chosen].asks[heard.turn.request], heard.ports, counts, depth, ledger) can RequestStorage
+                ForeignRequests::dropped(heard) if waits
+            answer: Served = serving(askers, limits, askers[chosen].asks[heard.request], heard.ports, counts, depth, ledger) can RequestStorage
             waits <- false
             answer
 

@@ -27,11 +27,19 @@ def experts(toolchain: tuple[Path, Path], tmp_path_factory: pytest.TempPathFacto
     return directory
 
 
-@pytest.mark.parametrize("level", ["-O0", "-O2"])
-def test_experts_ask_each_other_without_python(toolchain: tuple[Path, Path], experts: Path, level: str) -> None:
+@pytest.mark.parametrize(("stage", "level"), [(0, "-O2"), (1, "-O0"), (1, "-O2")])
+def test_experts_ask_each_other_without_python(
+        toolchain: tuple[Path, Path], experts: Path, stage: int, level: str) -> None:
     compiler, runtime = toolchain
-    obj, program = experts / f"host{level}.o", experts / f"host{level}"
-    subprocess.run([compiler, *native.compile_flags(), level, "-emit", "obj", "-o", obj, HERE / "host.elisa"],
+    flags = native.compile_flags()
+    if stage == 0:
+        root, binary = os.getenv("ELISA_STAGE0_SOURCE_ROOT"), os.getenv("ELISACORE_BIN")
+        if not root or not binary:
+            pytest.skip("set ELISACORE_BIN and ELISA_STAGE0_SOURCE_ROOT to run the Stage0 host")
+        # The host includes its own arena and needs only the profiler hooks.
+        compiler, runtime, flags = Path(binary), Path(root) / "runtime" / "profile_hooks.c", ()
+    obj, program = experts / f"host{stage}{level}.o", experts / f"host{stage}{level}"
+    subprocess.run([compiler, *flags, level, "-emit", "obj", "-o", obj, HERE / "host.elisa"],
                    check=True, timeout=60)
     subprocess.run(["cc", obj, runtime, "-ldl", "-lm", "-o", program], check=True, timeout=10)
     # Freed memory is overwritten, so a reply that did not outlive its sender is seen.

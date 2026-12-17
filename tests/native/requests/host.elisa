@@ -130,12 +130,39 @@ def deliveries(handle: void&) -> bool can[RequestStorage]:
         # The duplicate delivery came from a suspended invocation. Its cleanup ran once.
         valid and (all sample in 1..<8 where sampled(library, sample.u8()).state == TurnState.Failed) and endings(handle) == before + 1
 
+# Both libraries are waiting at once. A stale cancellation must not
+# cancel a later generation, and only the pair owns its cleanup.
+def interleaved(counter: RequestLibrary, pair: RequestLibrary, handle: void&) -> bool can[RequestStorage]:
+    can RequestStorage:
+        before: i64 = endings(handle)
+        counting: Heard = sampled(counter, 3)
+        adding: Heard = sampled(pair, 4)
+        return false if counting.state != TurnState.Asking or adding.state != TurnState.Asking
+        next: Heard =
+            reply: RequestReply = told(true, 4)
+            ForeignRequests::resumed(adding, reply)
+        return false if next.state != TurnState.Asking or next.request != 1
+        ForeignRequests::dropped(adding)
+        return false if endings(handle) != before
+        ForeignRequests::dropped(next)
+        ForeignRequests::dropped(next)
+        return false if endings(handle) != before + 1
+        finished: Heard =
+            reply: RequestReply = told(true, 2)
+            ForeignRequests::resumed(counting, reply)
+        answer: RequestReply = ForeignRequests::concluded(finished)
+        return false if not answer.answered or answer.value.count != 1 or answer.value[0] != 3
+        ForeignRequests::dropped(finished)
+        late: RequestReply = told(true, 0)
+        ForeignRequests::resumed(finished, late).state == TurnState.Failed
+
 def checked(first: void&, second: void&) -> i64 can[RequestStorage]:
     can RequestStorage, Outside:
         result: i64 =
             counter: RequestLibrary = get ForeignRequests::entries(first) else return 2
             pair: RequestLibrary = get ForeignRequests::entries(second) else return 3
-            served_rightly(experts(counter, pair), pair, second)
+            status: i64 = served_rightly(experts(counter, pair), pair, second)
+            status if status != 0 or interleaved(counter, pair, second) else 16
         result if result != 0 else (0 if deliveries(second) else 14)
 
 def served_rightly(askers: darray[NestedRequests::Asker], pair: RequestLibrary, pair_handle: void&) -> i64 can[RequestStorage]:
