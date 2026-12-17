@@ -113,37 +113,47 @@ extend ScopedBatch:
                         found += 1
             place if place < count and holds_type(parts, first + place, words) else null
 
-        # The parts with the codes of node `node` in body `body` appended, and a later body for
-        # each slot it fills.
+        enum Emission:
+            Visit(node: i64)
+            Call(at: i64)
+
+        # Applications follow their arguments. Delay opening slot bodies until the
+        # call is emitted, so the first body encountered still gets the first index.
         def emitted(plan: view[i64], starts: view[i64], library: SlottedLibrary, node: i64, body: i64, parts: mutable ProgramParts) -> ProgramParts error[PlanningError] can[Memory.Allocate, Abort.Panic]:
             raise PlanningError.InvalidGraph if node < 0 or node.usize() >= starts.len
-            at: i64 = starts[node]
-            if plan[at] == -1:
-                parts.codes.push(-1 - (get given_place(&parts, body, plan[at + 1], plan[at + 3:at + 3 + plan[at + 2]]) else raise PlanningError.InvalidGraph))
-                parts
-            else:
-                try applied(plan, starts, library, at, body, parts)
-
-        # The parts with the codes of the application at `at` in body `body` appended: its
-        # arguments' codes, its call, and a later body for each slot it fills.
-        def applied(plan: view[i64], starts: view[i64], library: SlottedLibrary, at: i64, body: i64, parts: mutable ProgramParts) -> ProgramParts error[PlanningError] can[Memory.Allocate, Abort.Panic]:
-            requires at >= 0 and at.usize() + 3 <= plan.len
-            rule: i64 = plan[at]
-            raise PlanningError.Unsupported if rule < 0 or rule.usize() >= library.calls.len or library.calls[rule] < 0
-            slots: i64 = plan[at + 1]
-            raise PlanningError.InvalidGraph if slots != try Specialize::slot_count(library.slots, rule)
-            children: view[i64] = plan[at + 3:at + 3 + slots + plan[at + 2]]
-            record: view[i64] =
-                record_at: i64 = at + 3 + children.len.i64()
-                plan[record_at + 1:record_at + 1 + plan[record_at]]
-            argued: mutable ProgramParts =
-                for child in children[slots:children.len] |parts| -> parts:
-                    parts <- try emitted(plan, starts, library, child, body, parts)
-            argued.codes.push(library.calls[rule])
-            for slot, child in children[0:slots].enumerate() |argued| -> argued:
-                words, ends = try Specialize::slot_givens(library.arities, library.slots, rule, slot.i64(), record)
-                add_body(argued, child, words[0:words.count], ends[0:ends.count])
-                argued.codes.push(argued.roots.count.i64() - 1)
+            while pending.count > 0 |pending: mutable darray[Emission] = [Emission.Visit(node)], parts| -> parts:
+                action = pending.pop()
+                if action is Emission.Visit(current):
+                    at = starts[current]
+                    if plan[at] == -1:
+                        parts.codes.push(-1 - (get given_place(&parts, body, plan[at + 1], plan[at + 3:at + 3 + plan[at + 2]]) else raise PlanningError.InvalidGraph))
+                        continue
+                    slots: i64 =
+                        rule = plan[at]
+                        raise PlanningError.Unsupported if rule < 0 or rule.usize() >= library.calls.len or library.calls[rule] < 0
+                        try Specialize::slot_count(library.slots, rule)
+                    raise PlanningError.InvalidGraph if slots != plan[at + 1]
+                    pending <- pending.push(Emission.Call(at))
+                    pending <-
+                        children = plan[at + 3:at + 3 + slots + plan[at + 2]]
+                        # Both slot fillings and arguments must precede their parent.
+                        raise PlanningError.InvalidGraph if any child in children where child < 0 or child >= current
+                        while cursor > slots |cursor: mutable i64 = children.len.i64(), pending| -> pending:
+                            cursor -= 1
+                            pending <- pending.push(Emission.Visit(children[cursor]))
+                elif action is Emission.Call(call_at):
+                    called = plan[call_at]
+                    count = plan[call_at + 1]
+                    parts.codes.push(library.calls[called])
+                    continue if count == 0
+                    record: view[i64] =
+                        record_at = call_at + 3 + count + plan[call_at + 2]
+                        plan[record_at + 1:record_at + 1 + plan[record_at]]
+                    parts <-
+                        for slot, filling in plan[call_at + 3:call_at + 3 + count].enumerate() |assembled: mutable ProgramParts = parts| -> assembled:
+                            words, ends = try Specialize::slot_givens(library.arities, library.slots, called, slot.i64(), record)
+                            add_body(assembled, filling, words[0:words.count], ends[0:ends.count])
+                            assembled.codes.push(assembled.roots.count.i64() - 1)
 
         # The program of one plan over the request's givens `givens`.
         def program_of(library: SlottedLibrary, givens: view[i64], plan: view[i64]) -> darray[i64] error[PlanningError] can[Memory.Allocate, Abort.Panic]:

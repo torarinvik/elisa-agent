@@ -120,6 +120,56 @@ def test_some_random_batches_stop_for_their_budget() -> None:
     assert len(stops) == 40 and 0 < sum(stops) < 40
 
 
+def test_decoded_slot_compilation_uses_an_explicit_stack(implementations: dict[str, PortExpert]) -> None:
+    plan: Plan = Given("x")
+    depth = 2000
+    for _ in range(depth):
+        plan = Apply(CHOOSE, (Given("x"),), (plan, Given("x")))
+    route = SlotRoute(plan, implementations, ("x",))
+    assert route.bodies == 1 + 2 * depth
+    # An odd observation selects the outermost second filling, leaving the deep branch dormant.
+    result = route.run(packed([b"\x05"]), steps=1, capacity=4, budget=2, confidence=1.)
+    assert (result.value(0), result.attempts, result.spent) == (b"\x05", 1, 2)
+
+
+def test_native_slot_compilation_preserves_argument_order_and_repeated_inputs() -> None:
+    kernel = native.load("planning")
+    assert kernel is not None
+    # Given 0, given 1, then a call taking nodes 1, 0, 1.
+    plan = [-1, 0, 1, 0, -1, 1, 1, 0, 0, 0, 3, 1, 0, 1, 0, 2]
+    program = array("q", [0]) * 11
+    ends, statuses = array("q", [0]), array("q", [0])
+    assert kernel.scoped_slotted([0], [], [], [], [], [0], [7], [0, 0], [2], plan, [len(plan)], [0],
+                                 0, program, ends, statuses) == 1
+    assert statuses[0] == 0 and ends[0] == len(program)
+    assert list(program[7:]) == [-2, -1, -2, 7]
+
+
+def test_native_slot_compilation_handles_deep_arguments_and_rejects_back_edges() -> None:
+    kernel = native.load("planning")
+    assert kernel is not None
+    depth = 50_000
+    # One given followed by a chain of unary applications in dependency order.
+    plan = array("q", [-1, 0, 1, 0])
+    for child in range(depth):
+        plan.extend((0, 0, 1, child, 0))
+    plan.append(depth)
+    program = array("q", [0]) * (depth + 8)
+    ends, statuses = array("q", [0]), array("q", [0])
+
+    def compile_plan() -> None:
+        assert kernel.scoped_slotted([0], [], [], [], [], [0], [7], [0], [1], plan, [len(plan)], [0],
+                                     0, program, ends, statuses) == 1
+
+    compile_plan()
+    assert statuses[0] == 0 and ends[0] == len(program)
+    assert list(program[:8]) == [1, 0, 0, 0, 1, depth + 1, 1, -1]
+    assert program[8:] == array("q", [7]) * depth
+    plan[-3] = depth
+    compile_plan()
+    assert statuses[0] == 1 and ends[0] == 0
+
+
 def test_nested_fillings_run_in_later_bodies(implementations: dict[str, PortExpert]) -> None:
     inner = Apply(CHOOSE, (Given("x"),), (Apply(FLIP, (Given("x"),)), Given("x")))
     plan = Apply(CHOOSE, (Given("x"),), (inner, Apply(FLIP, (Given("x"),))))

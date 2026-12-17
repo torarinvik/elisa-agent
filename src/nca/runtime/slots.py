@@ -13,10 +13,10 @@ from __future__ import annotations
 
 from array import array
 from collections.abc import Callable, Mapping, Sequence
-from typing import overload
+from typing import NamedTuple, overload
 
 from nca import native
-from nca.abi import Manifest, Module, TypeId
+from nca.abi import Manifest, Module, Slot, TypeId
 from nca.episodes import Packed, PortExpert, Result, Workspace
 from nca.planner import Apply, Given, Plan
 from nca.planner.scoped_batch import _FAILURES, _RESOURCE_LIMIT, _UNSUPPORTED, ScopedPlans
@@ -68,6 +68,14 @@ def _run(run: Callable[..., None], program: array[int], paths: bytes, columns: a
                   workspace._storage)
 
 
+class _Fillings(NamedTuple):
+    application: Apply
+    slots: tuple[Slot, ...]
+    bodies: list[int]
+    available: tuple[TypeId, ...]
+    codes: array[int]
+
+
 class SlotRoute:
     """A ground plan, maps excepted, compiled for the native slotted runtime.
 
@@ -82,15 +90,14 @@ class SlotRoute:
         self._calls: dict[str, int] = {}
         self._paths = bytearray()
         self._columns = array("q")
-        self._bodies: list[tuple[array[int], int]] = []
         self._implementations = implementations
-        self._body(plan, tuple(inputs))
-        program = array("q", (len(inputs), 0, 0, 0, len(self._bodies)))
+        bodies = self._compile(plan, tuple(inputs))
+        program = array("q", (len(inputs), 0, 0, 0, len(bodies)))
         limit = 0
-        for codes, arity in self._bodies:
+        for codes, arity in bodies:
             limit += len(codes)
             program.extend((limit, arity))
-        for codes, _ in self._bodies:
+        for codes, _ in bodies:
             program.extend(codes)
         self._program = program
         self._paths_bytes = bytes(self._paths)
@@ -103,45 +110,65 @@ class SlotRoute:
     @property
     def bodies(self) -> int:
         """The route's own body and one for each slot filling."""
-        return len(self._bodies)
+        return self._program[4]
 
     def _call(self, node: Apply) -> int:
         manifest = node.module.manifest
-        if manifest.ref not in self._calls:
-            implementation = self._implementations.get(manifest.ref)
+        reference = manifest.ref
+        if reference not in self._calls:
+            implementation = self._implementations.get(reference)
             if implementation is None:
-                raise LookupError(f"no native implementation of {manifest.ref}")
+                raise LookupError(f"no native implementation of {reference}")
             path, *column = _column(manifest, implementation)
             self._paths.extend(path)
             self._columns.extend((len(self._paths), *column))
-            self._calls[manifest.ref] = len(self._calls)
-        return self._calls[manifest.ref]
+            self._calls[reference] = len(self._calls)
+        return self._calls[reference]
 
-    def _body(self, plan: Plan, available: tuple[TypeId, ...]) -> int:
-        index = len(self._bodies)
+    def _compile(self, plan: Plan, inputs: tuple[TypeId, ...]) -> list[tuple[array[int], int]]:
+        """Open fillings depth first, preserving call indices and each body's own inputs."""
         codes: array[int] = array("q")
-        self._bodies.append((codes, len(available)))
-        pending: list[Plan | int] = [plan]
-        emitted: list[int] = []
+        available = inputs
+        bodies = [(codes, len(inputs))]
+        pending: list[Plan | int | _Fillings] = [plan]
         while pending:
             node = pending.pop()
             if isinstance(node, int):
-                emitted.append(node)
+                codes.append(node)
             elif isinstance(node, Given):
                 position = available.index(node.type_id) if node.position is None else node.position
                 if not 0 <= position < len(available) or available[position] != node.type_id:
                     raise ValueError(f"no input {node.type_id} at {node.position}")
-                emitted.append(-1 - position)
-            elif isinstance(node, Apply):
-                fillings = [self._body(filling, tuple(inputs))
-                            for filling, (inputs, _) in zip(node.slots, node.contract.slots, strict=True)]
-                pending.extend(reversed([*fillings]))
-                pending.append(self._call(node))
-                pending.extend(reversed(node.args))
+                codes.append(-1 - position)
             else:
-                raise ValueError("slotted routes run applications and givens; run maps with GraphSession")
-        codes.extend(emitted)
-        return index
+                if isinstance(node, Apply):
+                    application = node
+                    slots = node.contract.slots
+                    if len(node.slots) != len(slots):
+                        raise ValueError("slot count does not match the applied contract")
+                    if not slots:
+                        pending.append(self._call(node))
+                        pending.extend(reversed(node.args))
+                        continue
+                    indices: list[int] = []
+                    node = _Fillings(application, slots, indices, available, codes)
+                elif isinstance(node, _Fillings):
+                    application, slots, indices, available, codes = node
+                else:
+                    raise ValueError("slotted routes run applications and givens; run maps with GraphSession")
+                slot = len(indices)
+                if slot < len(slots):
+                    pending.append(node)
+                    pending.append(application.slots[slot])
+                    indices.append(len(bodies))
+                    available = slots[slot][0]
+                    codes = array("q")
+                    bodies.append((codes, len(available)))
+                else:
+                    pending.extend(reversed(indices))
+                    pending.append(self._call(application))
+                    pending.extend(reversed(application.args))
+        return bodies
 
     def run(self, observations: Packed, *, steps: int, capacity: int, budget: int, confidence: float,
             intermediate_capacity: int | None = None, workspace: Workspace | None = None) -> Result:
@@ -158,7 +185,8 @@ class SlotCalls:
     its choices by those indices. `calls[rule]` is module `rule`'s call, or -1."""
 
     def __init__(self, modules: Sequence[Module], implementations: Mapping[str, PortExpert]) -> None:
-        paths, columns, calls, references = bytearray(), array("q"), array("q"), {}
+        paths, columns, calls = bytearray(), array("q"), array("q")
+        references: dict[str, int] = {}
         for module in modules:
             manifest = module.manifest
             implementation = implementations.get(manifest.ref)

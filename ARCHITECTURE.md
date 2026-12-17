@@ -413,6 +413,12 @@ included, and checks refused programs. `execution.slots:choosing`
 reports 0.19–0.43% outside Elisa at 0.65–0.70 ms for 4,096 observations
 and 10,240 applications.
 
+Both compilers use explicit worklists. The Python adapter opens slot
+fillings depth first. Elisa delays each application until its arguments
+have been emitted and requires every child to precede its parent in the
+encoded plan. Compilation depth therefore depends on available storage.
+During execution, nested ABI 3 callbacks still consume native stack.
+
 Planned batches reach the runtime without decoding a plan.
 [ScopedBatch::slotted](src/nca/native/planning_parts/slotted_programs.elisa.inc)
 compiles every encoded plan of a batch into a program in one call: given
