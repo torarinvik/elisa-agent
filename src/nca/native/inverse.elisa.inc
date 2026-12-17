@@ -259,7 +259,7 @@ module Inverse:
         # Group by horizon once. The filter restores the original chronology
         # when applying the log likelihoods to avoid reordering evidence.
         def group_evidence(count: i64, priors: view[f64], sureness: f64) -> (grouped: darray[i64], indices: darray[i64], limits: darray[i64]) error[PlanningError] can[Evidence, Memory.Allocate, Abort.Panic]:
-            raise PlanningError.InvalidCost if priors.len == 0 or not Stochastic::finite(sureness) or sureness < 0.0 or (any prior in priors where prior < 0.0) or not (any prior in priors where prior > 0.0)
+            raise PlanningError.InvalidCost if priors.len == 0 or not Stochastic::finite(sureness) or sureness < 0.0 or (any prior in priors where not Stochastic::finite(prior) or prior < 0.0) or not (any prior in priors where prior > 0.0)
             raise PlanningError.ResourceLimit if count >= 9223372036854775807 / 16 / priors.len.i64()
             grouped, indices, limits =
                 offsets: mutable darray[i64] =
@@ -280,6 +280,11 @@ module Inverse:
                         event
                     offsets[depth] += 1
             (grouped, indices, limits)
+
+        def group_labeled(events: view[i64], state_ids: dict[i64, i64], move_ids: dict[i64, i64], width: i64, priors: view[f64], sureness: f64) -> (grouped: darray[i64], indices: darray[i64], limits: darray[i64]) error[PlanningError] can[Memory.Allocate, Abort.Panic]:
+            can Evidence as EvidenceInput:
+                can Evidence with Labeled(events, state_ids, move_ids, width):
+                    return try group_evidence(events.len.i64() / 3, priors, sureness)
 
         def read_evidence(actions: i64, ends: view[i64], targets: view[i64], chances: view[f64], values: view[f64], count: i64, priors: view[f64], sureness: f64, along: bool) -> darray[f64] error[PlanningError] can[Evidence, Memory.Allocate, Abort.Panic]:
             grouped, indices, limits = try group_evidence(count, priors, sureness)
@@ -358,11 +363,11 @@ module Inverse:
         # Label order defines the rows and columns of the transition table.
         def infer_labeled_goals(states: view[i64], moves: view[i64], ends: view[i64], targets: view[i64], chances: view[f64], values: view[f64], events: view[i64], priors: view[f64], sureness: f64, along: bool) -> darray[f64] error[PlanningError] can[Memory.Allocate, Abort.Panic]:
             raise PlanningError.InvalidGraph if events.len % 3 != 0 or moves.len == 0 or ends.len % moves.len != 0 or states.len != ends.len / moves.len
-            state_ids: dict[i64, i64] = try label_index(states)
-            move_ids: dict[i64, i64] = try label_index(moves)
-            can Evidence as EvidenceInput:
-                can Evidence with Labeled(events, state_ids, move_ids, moves.len.i64()):
-                    return try read_evidence(moves.len.i64(), ends, targets, chances, values, events.len.i64() / 3, priors, sureness, along)
+            grouped, indices, limits =
+                state_ids: dict[i64, i64] = try label_index(states)
+                move_ids: dict[i64, i64] = try label_index(moves)
+                try group_labeled(events, state_ids, move_ids, moves.len.i64(), priors, sureness)
+            try filter_goals(moves.len.i64(), ends, targets, chances, values, grouped[0:grouped.count], indices[0:indices.count], limits[0:limits.count], priors, sureness, along)
 
         # The caller supplies a finite stationary model. State and action
         # arguments are labels, goal and outcome positions are zero-based.
@@ -376,7 +381,9 @@ module Inverse:
             raise PlanningError.InvalidCost if priors.len == 0
             raise PlanningError.ResourceLimit if max(moves.len, priors.len) >= 576460752303423487 / states.len
             state_ids: dict[i64, i64] = try label_index(states)
-            move_ids: dict[i64, i64] = try label_index(moves)
+            grouped, indices, limits =
+                move_ids: dict[i64, i64] = try label_index(moves)
+                try group_labeled(events, state_ids, move_ids, moves.len.i64(), priors, sureness)
             ends, targets, chances =
                 for state in states |ends: mutable darray[i64] = [], targets: mutable darray[i64] = [], chances: mutable darray[f64] = []| -> (ends, targets, chances):
                     for action in moves |ends, targets, chances|:
@@ -394,9 +401,7 @@ module Inverse:
                 for state in states |values: mutable darray[f64] = []| -> values:
                     for goal in 0..<priors.len |values|:
                         values <- values.push(try GoalModel.value(state, goal))
-            can Evidence as EvidenceInput:
-                can Evidence with Labeled(events, state_ids, move_ids, moves.len.i64()):
-                    return try read_evidence(moves.len.i64(), ends[0:ends.count], targets[0:targets.count], chances[0:chances.count], values[0:values.count], events.len.i64() / 3, priors, sureness, along)
+            try filter_goals(moves.len.i64(), ends[0:ends.count], targets[0:targets.count], chances[0:chances.count], values[0:values.count], grouped[0:grouped.count], indices[0:indices.count], limits[0:limits.count], priors, sureness, along)
 
     private:
         struct Frontier[@owner]:
