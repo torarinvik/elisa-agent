@@ -16,6 +16,7 @@ from __future__ import annotations
 import math
 from array import array
 from collections.abc import Callable, Iterator, Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
@@ -72,6 +73,16 @@ class NativeConsolidation(NamedTuple):
     @property
     def accepted(self) -> bool:
         return self.verdict.accepted
+
+
+@dataclass(frozen=True)
+class PayloadCase:
+    """Convert verified payload bytes to an input and label without needing record metadata."""
+
+    convert: Callable[[bytes], tuple[bytes, bytes]]
+
+    def __call__(self, record: MemoryRecord) -> tuple[bytes, bytes]:
+        return self.convert(record.payload)
 
 
 def attested_records(memory: MemoryBackend, baseline: Mapping[Ref, str]) -> Iterator[tuple[Ref, str, MemoryRecord]]:
@@ -221,8 +232,11 @@ class NativeReplay:
         prepared: dict[int, list[tuple[Ref, str, bytes, bytes]]] = {}
         for route, unseen in pending.items():
             batch = prepared[route] = []
-            for reference, bit, record in attested_records(memory, unseen):
-                data, label = case(record)
+            if type(case) is PayloadCase and isinstance(memory, IndexedRecords):
+                converted: Iterator[tuple[bytes, bytes]] = map(case.convert, memory.get_payloads(tuple(unseen)))
+            else:
+                converted = (case(record) for _, _, record in attested_records(memory, unseen))
+            for (reference, bit), (data, label) in zip(unseen.items(), converted, strict=True):
                 if not data or not label:
                     raise ValueError("a retained case has an input and a label")
                 batch.append((reference, bit, data if type(data) is bytes else bytes(memoryview(data)),

@@ -123,6 +123,8 @@ def test_record_identity_is_checked_independently_of_extent_checksums(store: Ind
         with pytest.raises(ValueError, match="digest"):
             channel.get(reference)
         with pytest.raises(ValueError, match="digest"):
+            list(channel.get_payloads([reference]))
+        with pytest.raises(ValueError, match="digest"):
             list(store.records(read_effect="read", write_effect="write").get_many([reference]))
         with pytest.raises(ValueError, match="digest"):
             store.records(read_effect="read", write_effect="write").replay(limit=1)
@@ -730,11 +732,22 @@ def test_ordered_lookup_pages_check_authority_and_missing_positions(store: Index
         channel.append(second)
         query = [second.ref, second.ref, first.ref, second.ref, first.ref]
         assert list(channel.get_many(query)) == [second, second, first, second, first]
+        assert list(channel.get_payloads(query)) == [b"b", b"b", b"a", b"b", b"a"]
+        partial = channel.get_payloads([first.ref, "missing", second.ref])
+        assert next(partial) == b"a"
+        with pytest.raises(KeyError, match="missing"):
+            next(partial)
+        payloads = channel.get_payloads(query)
+        assert next(payloads) == b"b"
         pending = channel.get_many(query)
         assert next(pending) == second
         limited = store.records(read_effect="read", write_effect="write", payload_bytes=1)
         with pytest.raises(BufferError):
             list(limited.get_many(query))
+        with pytest.raises(BufferError):
+            list(limited.get_payloads(query))
+    with pytest.raises(EffectDenied):
+        next(payloads)
     with pytest.raises(EffectDenied):
         next(pending)
     with expert_scope(BOTH):

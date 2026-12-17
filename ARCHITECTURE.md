@@ -3670,6 +3670,15 @@ restoring the durable records. It verifies the surviving indices and
 the route loss report. It runs no candidate decisions or expert calls.
 This measures reconstruction as well as eviction, so timings are not
 directly comparable to updating a persistent host gate.
+
+The paired `indexed record payload forced eviction` control supplies
+`retention.native.PayloadCase(convert)` when only payload bytes determine
+the input and label. For indexed storage, `IndexedRecords.get_payloads`
+uses the same ordered lookup, page budget, digest verification and
+canonical decoding as `get_many`. Elisa checks supersession membership
+and returns only the payloads. Other backends pass each record's payload
+to the same converter. Callers needing any metadata pass a record
+converter as usual.
 Issuing and replaying a record-backed evaluation share one validator.
 The host snapshots the key sequence and checks issuer trust, route
 identity, duplicate keys, conflicts and case limits. It passes plain

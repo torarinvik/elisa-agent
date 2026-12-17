@@ -6,7 +6,7 @@ from array import array
 from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
 from secrets import randbits
-from typing import TypedDict
+from typing import Literal, TypedDict, overload
 
 from nca.effects import require_effect
 from nca.memory.channels import provision, transaction_id
@@ -176,18 +176,32 @@ class IndexedRecords:
         bytes. A missing reference raises KeyError at its position. A later
         page may see newer commits. Keep the request sequence stable.
         """
+        return self._lookup_many(references, payloads=False)
+
+    def get_payloads(self, references: Sequence[Ref]) -> Iterator[bytes]:
+        """Read verified payloads in get_many order with the same page limits."""
+        return self._lookup_many(references, payloads=True)
+
+    @overload
+    def _lookup_many(self, references: Sequence[Ref], *, payloads: Literal[True]) -> Iterator[bytes]: ...
+
+    @overload
+    def _lookup_many(self, references: Sequence[Ref], *, payloads: Literal[False]) -> Iterator[MemoryRecord]: ...
+
+    def _lookup_many(self, references: Sequence[Ref], *, payloads: bool) -> Iterator[bytes | MemoryRecord]:
         self._check_reader()
+        lookup = self.store._kernel.lookup_payloads if payloads else self.store._kernel.lookup_records
         start, window = 0, len(references)
         while start < len(references):
             requested = [reference.encode() for reference in references[start:start + window]]
             try:
-                page = self.store._kernel.lookup_records(
+                page = lookup(
                     self.store._path, self.channel.encode(), requested, self.store._budget, self._budget)
             except self.store._kernel.RootError as error:
                 self.store._raise(error.code)
                 raise
             for value in page["values"]:
-                yield _record(value)
+                yield value if payloads else _record(value)
                 self._check_reader()
             start += len(page["values"])
             if page["missing"]:

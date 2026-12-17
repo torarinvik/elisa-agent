@@ -329,7 +329,7 @@ def forced_eviction() -> tuple[Callable[[], int], Callable[[], None]]:
 
 
 def record_eviction(*, forced: bool = False, fixed: bool = False,
-                    native_gate: bool = False) -> tuple[Callable[[], int], Callable[[], None]]:
+                    native_gate: Literal["records", "payloads"] | None = None) -> tuple[Callable[[], int], Callable[[], None]]:
     """Evict an ordered prefix with pending evidence, then replenish it."""
     from nca.effects import expert_scope
     from nca.memory import IndexedStore, MemoryRecord
@@ -338,7 +338,7 @@ def record_eviction(*, forced: bool = False, fixed: bool = False,
     from nca.retention.eviction import evict
     from nca.retention.routes import ProtectedRoute, RouteCatalog
     from nca.retention.sampled import SampledGate
-    from nca.retention.native import NativeReplay
+    from nca.retention.native import NativeReplay, PayloadCase
     from nca.retention.native_sampled import NativeSampledGate
 
     if native_gate and (not forced or fixed):
@@ -385,7 +385,10 @@ def record_eviction(*, forced: bool = False, fixed: bool = False,
                 # No proposals run during eviction. Only route ownership is needed.
                 owner = replay.route(replay.library(Path(directory.name) / "unused.so"))
                 gate = NativeSampledGate(replay, tolerance=0.5, confidence=0.5, seed=2)
-                gate.add_attested(channel, claims, {"host"}, {"root": owner}, lambda r: (r.payload, r.payload))
+                if native_gate == "payloads":
+                    gate.add_attested(channel, claims, {"host"}, {"root": owner}, PayloadCase(lambda data: (data, data)))
+                else:
+                    gate.add_attested(channel, claims, {"host"}, {"root": owner}, lambda r: (r.payload, r.payload))
             result = evict(channel, requested, pending=pending, needed=target, forced=forced,
                            catalog=catalog, sampler=gate if gate is not None else sampler)
             if result.freed != target or result.kept != kept or result.removed != expected:
@@ -421,7 +424,8 @@ def record_eviction(*, forced: bool = False, fixed: bool = False,
     return run, check
 
 
-native_forced_eviction = partial(record_eviction, forced=True, native_gate=True)
+native_forced_eviction = partial(record_eviction, forced=True, native_gate="records")
+payload_forced_eviction = partial(record_eviction, forced=True, native_gate="payloads")
 fixed_eviction = partial(record_eviction, fixed=True)
 fixed_forced_eviction = partial(record_eviction, fixed=True, forced=True)
 

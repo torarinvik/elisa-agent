@@ -22,6 +22,10 @@ struct RecordBatch:
     values: darray[RecordValue]
     missing: bool
 
+struct RecordPayloadBatch:
+    values: darray[darray[u8]]
+    missing: bool
+
 struct RecordResult:
     receipt: PageReceipt
     used: u64
@@ -248,6 +252,14 @@ extend IndexedPages:
                 remaining -= used
                 values <- values.push(value)
 
+        # Preserve the same snapshot, canonical decoder and missing prefix.
+        # Only the payload crosses the host boundary.
+        def lookup_payloads(path: cstr, name: view[u8], references: darray[darray[u8]]&, budget: usize, payload_bytes: usize) -> RecordPayloadBatch error[RootError] can[Global.Read, Global.Write, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+            batch: RecordBatch = try lookup_records(path, name, references, budget, payload_bytes) can Global{Read,Write}
+            for value in batch.values |payloads: mutable darray[darray[u8]] = []| -> RecordPayloadBatch{values: payloads, missing: batch.missing}:
+                try validate_metadata(&value)
+                payloads <- payloads.push(value.payload)
+
         def read_records(path: cstr, query: RecordQuery, budget: usize, payload_bytes: usize) -> RecordResult error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             can RecordBodies with MetadataOnly():
                 return try read_record_page(path, query, budget, payload_bytes)
@@ -439,6 +451,10 @@ extend IndexedPages:
 
         def validate_record(body: view[u8]) -> void error[RootError] can[Abort.Panic, Memory.Allocate]:
             value: RecordValue = try RecordCodec::decode(body)
+            try validate_metadata(&value)
+
+        def validate_metadata(value: RecordValue&) -> void error[RootError] can[Abort.Panic]:
+            raise RootError.Corrupt if value.producer.count == 0
             return if value.supersedes.count == 0
             for parent in value.parents:
                 return if same_bytes(parent[0:parent.count], value.supersedes[0:value.supersedes.count])

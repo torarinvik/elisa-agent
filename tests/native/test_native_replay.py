@@ -646,3 +646,26 @@ def test_native_eviction_prefers_drawn_attested_cases(store: MemoryBackend, libr
     gate.add(route, drawn)
     assert not gate.drawn(route) and gate.unused(route).isdisjoint(drawn)
     assert gate.decisions == 1
+
+
+def test_payload_case_preserves_attestation_order_and_skips_indexed_objects(
+        store: MemoryBackend, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from nca.memory import indexed_records
+    from nca.retention.native import PayloadCase
+
+    replay = NativeReplay(capacity=3, max_cases=3)
+    route = replay.route(replay.library(tmp_path / "unused.so"))
+    gate = NativeSampledGate(replay, tolerance=0.5, confidence=0.5, seed=3)
+    refs = tuple(store.append(MemoryRecord("case", bytes([i]), "source", i)) for i in (2, 0, 1))
+    claim = evaluation("old", benchmark(refs), (True, False, True), "lab", records=refs)
+    seen = []
+
+    def convert(payload: bytes) -> tuple[bytes, bytes]:
+        seen.append(payload)
+        return payload, payload
+
+    monkeypatch.setattr(indexed_records, "_record", lambda value: pytest.fail("full record reconstruction"))
+    gate.add_attested(store, [claim], {"lab"}, {"old": route}, PayloadCase(convert))
+    assert seen == [bytes([i]) for i in (2, 0, 1)]
+    assert tuple(gate.record(i) for i in range(3)) == refs
+    assert gate.remaining(route) == 3
