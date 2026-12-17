@@ -178,14 +178,10 @@ class GoalBatch(Generic[G, S, A]):
             raise ValueError("a move needs a state, action and at least one step left")
         graph = _transitions(self._columns, model, layers, max(layers, default=0))
         self._targets, self._chances, self._ends = graph.targets, graph.chances, graph.ends
-        self._values = array("d")
-        active = tuple(weight > 0.0 for weight in self._priors)
-        for state in graph.ids:
-            reached = state in graph.reached
-            self._values.extend(value(goal, state) if reached and enabled else 0.0
-                                for goal, enabled in zip(self._keys, active, strict=True))
-        if not graph.ids:
-            self._values.extend(0.0 for _ in goals)
+        self._values = array("d", [0.]) * (max(1, len(graph.ids)) * len(self._keys))
+        if graph.ids and not kernel.goal_values(tuple(graph.ids), self._keys, graph.reached,
+                                               self._priors, value, self._values):
+            raise ValueError("invalid goal valuation dimensions")
         self._bases = {state: index * len(self._columns) for state, index in graph.ids.items()}
         self._requests = self.encode(events)
 

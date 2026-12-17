@@ -63,6 +63,23 @@ def test_installed_choice_matches_recursive_reference() -> None:
             assert vars(actual) == pytest.approx(vars(expected), abs=1e-12)
 
 
+def test_choice_valuation_visits_every_pair_in_order_even_with_zero_weight() -> None:
+    if native.load("planning") is None:
+        pytest.skip("requires the native planning extension")
+    calls: list[tuple[str, int]] = []
+
+    def value(goal: str, state: int) -> float:
+        calls.append((goal, state))
+        return float(state)
+
+    def world(state: int, action: int) -> dict[int, float]:
+        return {state: 1.}
+
+    ChoiceModel([2, 0, 2], [0], {"first": 0., "second": 1.}, value,
+                alone=world, among=world, held=world, default=0)
+    assert calls == [("first", 2), ("second", 2), ("first", 0), ("second", 0)]
+
+
 def test_installed_choice_keeps_the_first_believed_tie_and_ignores_zero_probability() -> None:
     if native.load("planning") is None:
         pytest.skip("requires the native planning extension")

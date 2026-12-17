@@ -136,7 +136,9 @@ class ChoiceModel(Generic[S, A]):
                         self._targets.append(self._states[target])
                         self._chances.append(chance)
                     self._ends.append(len(self._targets))
-        self._values = array("d", (value(goal, state) for state in self._states for goal in goals))
+        self._values = array("d", [0.]) * (len(self._states) * len(goals))
+        if not kernel.choice_values(tuple(self._states), tuple(goals), value, self._values):
+            raise ValueError("invalid choice valuation dimensions")
         self._weights = array("d", goals.values())
 
     def evaluate(self, start: S, steps: int) -> Choice:

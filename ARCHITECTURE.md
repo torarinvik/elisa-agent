@@ -2190,13 +2190,20 @@ columns and horizons into a contiguous request buffer. The standalone
 filter consumes that buffer without Python. Charge the entire conversion,
 including Python object lookups, to time outside `infer_goals_into`.
 Twenty 192-batch samples gave median outside CPU shares of 0.31% installed,
-0.34% encoded, 7.36% with changing labels and 39.25% with fresh
-installation. Both labeled paths exceed the allowance.
+0.34% encoded and 7.36% with changing labels. Fresh installation used
+35.45% in twenty 96-batch samples. Both labeled paths exceed the allowance.
 
 Use `python benchmarks/episode_cpu.py planning:choice --kernel planning --entry meaningful_choice`
 to alternate the initial state over three installed models and check all
 six choice measures. `planning:fresh_choice` includes rebuilding the three
-models and goal values from Python callbacks on every episode.
+models and goal values from Python callbacks on every episode. Its median
+outside share was 35.74% in twenty 96-batch samples.
+
+Both installers fill a contiguous state-by-goal table in Elisa. Static
+handlers select all pairs for choice and only reached states with positive
+goal priors for inference. Callbacks run in state order, then goal order,
+and stop on the first exception. The measurements charge the whole
+installation, including valuation, to time outside the solver.
 
 Use `python benchmarks/episode_cpu.py causal:queries --kernel causal` to
 alternate batches of observational, interventional, and counterfactual

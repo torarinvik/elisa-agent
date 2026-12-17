@@ -202,6 +202,25 @@ def test_observation_buffer_rejects_incomplete_and_extra_records() -> None:
     assert output == array("q", [1, 1])
 
 
+def test_goal_valuation_skips_unreached_and_disabled_pairs_and_stops_on_error() -> None:
+    from nca import native
+
+    if native.load("planning") is None:
+        pytest.skip("requires the native planning extension")
+    calls: list[tuple[int, int]] = []
+
+    def value(goal: int, state: int) -> float:
+        calls.append((goal, state))
+        if goal == 3:
+            raise LookupError("valuation failed")
+        return float(goal == state)
+
+    watching = Watching({0: 0., 1: 1., 3: 1., 4: 1.}, ["right"], line, value, sureness=1.)
+    with pytest.raises(LookupError, match="valuation failed"):
+        watching.prepare([(1, "right", 2)])
+    assert calls == [(1, 2), (3, 2)]
+
+
 def test_observation_grouping_preserves_order_and_checks_depth_before_discovery() -> None:
     from nca import native
 
