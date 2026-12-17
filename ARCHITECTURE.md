@@ -737,7 +737,11 @@ asked. `replay_encoded` replays a batch of proposals, encoded by `encode` as
 one row of candidate libraries each, in one crossing: each writes its row of
 verdicts and tallies, and with `install` an accepted proposal's candidates
 become current before the next one replays. A failure stops the batch and
-leaves the proposals before it in place; `gate` is a batch of one.
+leaves the proposals before it in place. The batch shares one private
+answer byte per case and four counters per route across proposals.
+Only changed routes publish staged answers, and publication clears the
+counters for the next proposal. A failed proposal never publishes these
+buffers. `gate` is a batch of one.
 `tests/native/test_native_replay.py` compares `gate` with `replay_gate`
 over random routes, judges, confidences, proposals and installs, compares
 batches with proposals replayed one at a time, and checks a failure in the

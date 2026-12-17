@@ -210,32 +210,32 @@ extend Native:
                 unavailable_case()
 
         # The tallies with one case of `route` counted.
-        def tallied(counted: mutable darray[i64], route: usize, baseline_right: bool, current_right: bool, candidate_right: bool) -> darray[i64] can[Abort.Panic]:
+        def tallied(counted: mutable view[i64], route: usize, baseline_right: bool, current_right: bool, candidate_right: bool) -> void can[Abort.Panic]:
             changes: i64[4] = [1 if baseline_right and not candidate_right else 0, 1 if candidate_right and not baseline_right else 0, 1 if current_right and not candidate_right else 0, 1 if candidate_right and not current_right else 0]
-            for column in 0..<TallyColumns |counted| -> counted:
+            for column in 0..<TallyColumns |counted|:
                 counted[TallyColumns * route + column] <- counted[TallyColumns * route + column] + changes[column]
 
-        def within(counted: darray[i64]&, candidates: view[i64], max_losses: i64) -> bool can[Abort.Panic]:
+        def within(counted: view[i64], candidates: view[i64], max_losses: i64) -> bool can[Abort.Panic]:
             for route in 0..<candidates.len |within: mutable bool = true| -> within:
                 within <- within and (candidates[route] < 0 or (counted[TallyColumns * route] <= max_losses and counted[TallyColumns * route + 2] <= max_losses))
 
         # Publish the tallies of a replay that succeeded and what became known of the current versions,
         # the candidates' answers where an accepted proposal is installed, its candidates then becoming
         # the current versions, and give its verdict.
-        def published(verdict: Verdict, install: bool, learned: darray[u8]&, counted: darray[i64]&, candidates: view[i64], owners: view[i64], outcomes: view[u8], routes: mutable view[i64], known: mutable view[u8], tallies: mutable view[i64]) -> Verdict can[Abort.Panic]:
-            for index in 0..<tallies.len |tallies|:
+        def published(verdict: Verdict, install: bool, learned: view[u8], counted: mutable view[i64], candidates: view[i64], owners: view[i64], outcomes: view[u8], routes: mutable view[i64], known: mutable view[u8], tallies: mutable view[i64]) -> Verdict can[Abort.Panic]:
+            for index in 0..<tallies.len |tallies, counted|:
                 tallies[index] <- counted[index]
+                counted[index] <- 0
             for case in 0..<known.len |known|:
-                known[case] <- (RightCase if outcomes[case] == 1 else WrongCase) if verdict.accepted and install and candidates[owners[case]] >= 0 else learned[case]
+                continue if candidates[owners[case]] < 0
+                known[case] <- (RightCase if outcomes[case] == 1 else WrongCase) if verdict.accepted and install else learned[case]
             for route in 0..<candidates.len |routes|:
                 routes[ReplayColumns * route] <- candidates[route] if verdict.accepted and install and candidates[route] >= 0 else routes[ReplayColumns * route]
             verdict
 
         # One proposal: every retained case of a changed route answered by its candidate and current
         # version. What it learns and installs is published only if all of it succeeds.
-        def replayed(libraries: mutable Libraries, routes: mutable view[i64], candidates: view[i64], owners: view[i64], retained: RetainedCases, replaying: Replaying, answer: mutable view[u8], known: mutable view[u8], outcomes: mutable view[u8], tallies: mutable view[i64]) -> Replayed can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-            learned: mutable darray[u8] = [state for state in known]
-            counted: mutable darray[i64] = [0 for _ in tallies]
+        def replayed(libraries: mutable Libraries, routes: mutable view[i64], candidates: view[i64], owners: view[i64], retained: RetainedCases, replaying: Replaying, answer: mutable view[u8], known: mutable view[u8], outcomes: mutable view[u8], tallies: mutable view[i64], learned: mutable view[u8], counted: mutable view[i64]) -> Replayed can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             cases, calls, failure =
                 for case in 0..<owners.len |libraries, learned, outcomes, counted, answer, cases: mutable i64 = 0, calls: mutable i64 = 0, failure: mutable Failure = Failure.None| -> (cases, calls, failure):
                     route: usize = owners[case].usize()
@@ -245,13 +245,14 @@ extend Native:
                     replayed: CaseReplay =
                         input_start: usize = retained.input_ends[case - 1].usize() if case > 0 else 0
                         label_start: usize = retained.label_ends[case - 1].usize() if case > 0 else 0
-                        replay_case(libraries, routes[ReplayColumns * route:ReplayColumns * (route + 1)], candidates[route], learned[case], retained.inputs[input_start:retained.input_ends[case].usize()], retained.labels[label_start:retained.label_ends[case].usize()], answer, replaying.confidence)
+                        replay_case(libraries, routes[ReplayColumns * route:ReplayColumns * (route + 1)], candidates[route], known[case], retained.inputs[input_start:retained.input_ends[case].usize()], retained.labels[label_start:retained.label_ends[case].usize()], answer, replaying.confidence)
                     if not replayed.available or replayed.candidate.verdict < 0 or replayed.current.verdict < 0:
                         failure <- Failure.Unavailable if not replayed.available else Failure.InvalidResponse
                         break
                     outcomes[case] <- replayed.candidate.verdict.u8()
                     learned[case] <- RightCase if replayed.current.verdict == 1 else WrongCase
-                    cases, calls, counted <- (cases + 1, calls + replayed.candidate.calls + replayed.current.calls, tallied(counted, route, retained.baseline[case] == 1, replayed.current.verdict == 1, replayed.candidate.verdict == 1))
+                    cases, calls <- (cases + 1, calls + replayed.candidate.calls + replayed.current.calls)
+                    tallied(counted, route, retained.baseline[case] == 1, replayed.current.verdict == 1, replayed.candidate.verdict == 1)
             if failure == Failure.None:
                 Replayed{libraries: libraries, verdict: published(Verdict{accepted: within(counted, candidates, replaying.max_losses), cases: cases, calls: calls}, replaying.install, learned, counted, candidates, owners, outcomes, routes, known, tallies), failure: failure}
             else:
@@ -315,9 +316,13 @@ extend Native:
             batch, failure, libraries =
                 width: usize = routes.len / ReplayColumns
                 answer: mutable darray[u8] = [0 for _ in 0..<replaying.capacity]
-                for proposal in 0..<candidates.len / width |routes, known, outcomes, tallies, verdicts, answer, libraries: mutable Libraries = unopened(names, versions), batch: mutable ReplayBatch = ReplayBatch{proposals: 0, accepted: 0, cases: 0, calls: 0}, failure: mutable Failure = Failure.None| -> (batch, failure, libraries):
+                # Each proposal overwrites every selected case before publication.
+                # Publication clears the counters. A failure stops the batch.
+                learned: mutable darray[u8] = [0 for _ in known]
+                counted: mutable darray[i64] = [0 for _ in 0..<(TallyColumns * width)]
+                for proposal in 0..<candidates.len / width |routes, known, outcomes, tallies, verdicts, answer, learned, counted, libraries: mutable Libraries = unopened(names, versions), batch: mutable ReplayBatch = ReplayBatch{proposals: 0, accepted: 0, cases: 0, calls: 0}, failure: mutable Failure = Failure.None| -> (batch, failure, libraries):
                     break if failure != Failure.None
-                    step: Replayed = replayed(libraries, routes, candidates[width * proposal:width * (proposal + 1)], owners, retained, replaying, answer[0:answer.count], known, outcomes, tallies[TallyColumns * width * proposal:TallyColumns * width * (proposal + 1)]) can Global{Read,Write}
+                    step: Replayed = replayed(libraries, routes, candidates[width * proposal:width * (proposal + 1)], owners, retained, replaying, answer[0:answer.count], known, outcomes, tallies[TallyColumns * width * proposal:TallyColumns * width * (proposal + 1)], learned[:], counted[:]) can Global{Read,Write}
                     replay_recorded(verdicts, proposal, step.verdict)
                     libraries, batch, failure <- (step.libraries, replay_tallied(batch, step.verdict), step.failure)
             closed: bool = settled() can Global{Read,Write}

@@ -197,6 +197,32 @@ def test_a_failed_proposal_keeps_the_batch_before_it(libraries: dict[str, Path],
     assert known != [replay.known(case) for case in range(replay.cases)]
 
 
+def test_failed_replay_does_not_publish_partial_scratch(libraries: dict[str, Path], tmp_path: Path) -> None:
+    replay = NativeReplay(capacity=3, max_cases=3)
+    expert = replay.library(libraries["expert"])
+    other = replay.library(libraries["hesitant"])
+    missing = replay.library(tmp_path / "missing.so")
+    for _ in range(3):
+        route = replay.route(expert)
+        replay.retain(route, b"ab", b"a", passed=True)
+    # The first proposal commits only route 2. The next processes route 0
+    # before failing on route 1. Neither case may become known.
+    rows = replay.encode([{2: other}, {0: other, 1: missing}, {0: other}])
+    verdicts = array("q", [7] * 9)
+    tallies = array("q", [7] * 36)
+    episodes = native.load("episodes")
+    assert episodes is not None
+    with pytest.raises(episodes.EpisodeError) as failure:
+        replay.replay_encoded(rows, verdicts, tallies, install=True, max_losses=1)
+    assert failure.value.code == 3
+    assert [replay.current(i) for i in range(3)] == [expert, expert, other]
+    assert replay.known(0) is replay.known(1) is None
+    assert replay.known(2) is not None
+    assert list(tallies[:8]) == [0] * 8
+    assert list(tallies[12:]) == [7] * 24
+    assert verdicts[4] == 1 and list(verdicts[6:]) == [7] * 3
+
+
 def test_libraries_stay_open_up_to_the_limit(libraries: dict[str, Path]) -> None:
     replay, index = replayed_routes(libraries, 5)
     proposal = {route: index[1] for route in range(len(replay))}
