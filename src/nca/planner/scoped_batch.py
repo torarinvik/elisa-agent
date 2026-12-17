@@ -81,7 +81,7 @@ class ScopedPlans(Sequence[Plan | None]):
         if isinstance(index, slice):
             return [self[item] for item in range(*index.indices(len(self)))]
         if index < 0:
-            index += len(self)
+            index = range(len(self))[index]
         status = self.statuses[index]
         if status == _RESOURCE_LIMIT:
             raise MemoryError(f"request {index} exceeds its grounding, expansion or decision budget")
@@ -109,7 +109,8 @@ class ScopedPlans(Sequence[Plan | None]):
         return tuple(sorted(bound))
 
     def _decoded(self, start: int, stop: int) -> Plan:
-        words, built, cursor = self._words, [], start
+        words, cursor = self._words, start
+        built: list[Plan] = []
         modules = self._library.modules
         while cursor < stop - 1:
             head = words[cursor]

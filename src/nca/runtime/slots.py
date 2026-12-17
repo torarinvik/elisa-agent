@@ -257,7 +257,7 @@ class SlotPrograms:
 
     def program(self, index: int) -> array[int] | None:
         """Request `index`'s program, or None when it has no plan; failures raise as `run_all`'s do."""
-        start, stop = self._span(index + len(self) if index < 0 else index)
+        start, stop = self._span(range(len(self))[index] if index < 0 else index)
         return self._words[start:stop] if stop > start else None
 
     def run(self, index: int, observations: Packed, *, steps: int, capacity: int, budget: int,
@@ -320,7 +320,7 @@ class SlotBatch(Sequence[Result | None]):
         if isinstance(index, slice):
             return [self[item] for item in range(*index.indices(len(self)))]
         if index < 0:
-            index += len(self)
+            index = range(len(self))[index]
         ends = self._program_ends
         if ends[index] == (ends[index - 1] if index else 0):
             return None

@@ -301,6 +301,26 @@ def test_planned_batches_compile_in_elisa_and_run_as_their_decoded_plans(
     assert ran == 5 and list(programs.statuses).count(6) == 1
 
 
+def test_request_indices_do_not_wrap_twice(implementations: dict[str, PortExpert]) -> None:
+    plans, by_ref = planned(implementations, REQUESTS[:2])
+    programs = SlotPrograms(plans, by_ref)
+    observation = packed([b"\x05"])
+    batch = programs.run_all([observation, observation], steps=1, capacity=8, budget=100, confidence=0.)
+    for index in (-2, -1):
+        assert plans[index] == plans[index + 2]
+        assert programs.program(index) == programs.program(index + 2)
+        assert batch[index] == batch[index + 2]
+    for index in (-3, -4, 2):
+        with pytest.raises(IndexError):
+            plans[index]
+        with pytest.raises(IndexError):
+            programs.program(index)
+        with pytest.raises(IndexError):
+            programs.run(index, observation, steps=1, capacity=8, budget=100, confidence=0.)
+        with pytest.raises(IndexError):
+            batch[index]
+
+
 def test_a_planned_batch_runs_in_one_call_as_its_programs_do_alone(
         implementations: dict[str, PortExpert]) -> None:
     requests = [request for request in REQUESTS if request[1] != "d"]
