@@ -219,6 +219,7 @@ WORKLOADS: tuple[tuple[str, str, str, tuple[str, ...], tuple[str, ...]], ...] = 
     ("named channel steps", "page_journal:channel_steps", "indexed_pages", ("--entry", "advance_encoded"), ()),
     ("named channel points", "page_journal:channel_points", "indexed_pages", ("--entry", "read_working_into"), ()),
     ("indexed pages, writes", "page_journal:indexed_encoded", "indexed_pages", ("--entry", "update_encoded"), ()),
+    ("indexed pages, compaction", "page_journal:indexed_compaction", "indexed_pages", ("--entry", "compact_to"), ()),
     ("indexed pages, reads", "page_journal:indexed_points", "indexed_pages", ("--entry", "read_encoded_into"), ()),
     ("shared working memory, steps", "page_journal:shared_working_steps", "indexed_pages", ("--entry", "advance_encoded"), ()),
     ("shared working memory, reads", "page_journal:shared_working_points", "indexed_pages", ("--entry", "read_working_into"), ()),
@@ -307,7 +308,7 @@ def main() -> int:
                        "run_graph_maps", "run_routed", "fit_trust", "least_squares", "fit_affine", "apply_affine", "fit_split", "fit_regions", "version_fit", "version_predict", "version_question", "behaviour_classes", "version_narrow", "inquire", "score_windows")
     branching_entries = ("plan", "stochastic_decide", "stochastic_plan")
     parser.add_argument("--entry", choices=(*episode_entries, *causal_entries, *branching_entries, "replay", "record_answers", "consolidate_selected", "consolidate_fitted", "compact_parameters", "sample", "loss_test", "loss_tests", "acquire_fitted", "score", "lessons", "simulate", "inverse", "inverse_paths", "infer_goals", "infer_goals_into", "meaningful_choice", "solve", "pareto", "join", "install", "scoped", "scoped_packed",
-                                            "ordered_solve", "ordered_pareto", "populate", "write", "write_encoded", "advance_encoded", "update", "update_encoded", "write_frames_encoded", "read_into", "read_encoded_into", "read_cached_into", "read_working_into",
+                                            "ordered_solve", "ordered_pareto", "populate", "write", "write_encoded", "advance_encoded", "update", "update_encoded", "compact_to", "write_frames_encoded", "read_into", "read_encoded_into", "read_cached_into", "read_working_into",
                                             "forward", "specialize", "ground", "install_scoped", "scoped_shallow", "scoped_slotted", "generations", "positional", "map_witness", "map_batch", "map_indexed_batch", "coverage", "coverage_batch", "witnesses", "ordered_witnesses", "stable", "shallow", "prefixes", "depths", "extract", "risk_prices", "route_bounds"),
                         action="append", help="native operation (repeat for multiple operations)")
     parser.add_argument("--with", dest="others", action="append", default=[], metavar="KERNEL:ENTRY:CALLS",
@@ -326,7 +327,7 @@ def main() -> int:
     # The entries of each kernel that names its own; the planning kernel has those no other names.
     owned = {"episodes": (*episode_entries, "replay", "record_answers", "consolidate_selected", "consolidate_fitted", "compact_parameters", "sample", "loss_test", "loss_tests", "acquire_fitted", "score"), "causal": causal_entries, "branching": branching_entries,
              "residency": ("replay", "lessons"), "adaptive": ("run", "simulate"), "decoding": ("decode_many",),
-             "indexed_pages": ("read_encoded_into", "read_into", "update", "update_encoded", "write_frames_encoded", "advance_encoded", "read_working_into"),
+             "indexed_pages": ("read_encoded_into", "read_into", "update", "update_encoded", "compact_to", "write_frames_encoded", "advance_encoded", "read_working_into"),
              "page_journal": ("write", "write_encoded", "advance_encoded", "read_into", "read_cached_into",
                               "read_working_into")}
     claimed = {entry for names in owned.values() for entry in names}

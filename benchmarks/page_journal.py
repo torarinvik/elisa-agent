@@ -306,6 +306,48 @@ def indexed_points() -> tuple[Callable[[], int], Callable[[], None]]:
     return run, check
 
 
+def indexed_compaction() -> tuple[Callable[[], int], Callable[[], None]]:
+    """Publish a fresh copy of the live generation after expiry and sparse replacement."""
+    from nca.memory import IndexedStore, PageChange
+
+    directory = TemporaryDirectory()
+    source = IndexedStore(Path(directory.name) / "source")
+    pages: list[PageChange] = [
+        dict(channel=1, address=i, bytes=bytes([i % 256]) * 128) for i in range(1124)
+    ]
+    first = source.create(1, 1, pages)
+    current = source.update(first, 2, [
+        dict(channel=1, address=100, bytes=b"x" * 128, expire_before=True),
+        dict(channel=1, address=600, bytes=b"y" * 128),
+    ])
+    live = range(100, 1124)
+    expected = b"".join({100: b"x", 600: b"y"}.get(i, bytes([i % 256])) * 128 for i in live)
+    size = 8192 + len(expected) + 16 + len(live) * 40
+    pairs = array("Q", (word for i in live for word in (1, i)))
+    ends = array("q", [0]) * len(live)
+    boundaries = array("q", range(128, len(expected) + 1, 128))
+    data = bytearray(len(expected))
+    revision = 0
+    destination: Path
+
+    def run() -> int:
+        nonlocal revision, destination
+        revision += 1
+        destination = Path(directory.name) / str(revision)
+        if source.compact_to(destination, current, output_bytes=size) != current:
+            raise RuntimeError("compaction changed the source receipt")
+        return len(live)
+
+    def check() -> None:
+        copy = IndexedStore(destination)
+        if destination.stat().st_size != size or current["entries"] != len(live):
+            raise RuntimeError("compaction retained unexpected history")
+        if copy.read_encoded_into(pairs, ends, data) != current or ends != boundaries or data != expected:
+            raise RuntimeError("compaction changed live pages or boundaries")
+
+    return run, check
+
+
 def indexed_changes() -> tuple[Callable[[], int], Callable[[], None]]:
     """Replace the same three channels using the interactive dictionary API."""
     return _indexed_writes(False)

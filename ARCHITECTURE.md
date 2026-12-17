@@ -638,8 +638,9 @@ equal the payload length. Elisa validates the complete batch and borrows
 the contiguous bytes until publication returns. Hold both buffers stable.
 
 Run `python benchmarks/episode_cpu.py --workloads 'indexed pages'` for
-the packed read and write controls. The write control replaces 256 pages
-in each of three channels per transaction. It assumes packed input.
+the packed read, packed write and compaction controls. The write control
+replaces 256 pages in each of three channels per transaction. It assumes
+packed input.
 The corresponding dictionary control (`page_journal:indexed_changes`
 with `--kernel indexed_pages --entry update`) exceeds the 1% budget.
 
@@ -3264,6 +3265,14 @@ The source file grows monotonically. `IndexedStore.compact_to` holds a
 shared lock, checks the expected receipt and admits the exact output
 size before copying the latest generation. It verifies live payloads in
 64 KiB chunks and writes a flat directory one leaf at a time.
+
+Run `python benchmarks/episode_cpu.py --workloads 'indexed pages, compaction'`
+to measure publication of 1,024 live pages after expiry and replacement.
+Each timed batch selects a fresh destination, compacts the same immutable
+generation, and checks the returned receipt. Outside the timed batches
+the control reopens the copy and checks file size, page boundaries and
+contents. File synchronization is part of elapsed time. The CPU budget
+uses process CPU time, so blocked I/O does not dilute the host share.
 
 Creation and compaction use static handlers for `WriteGeneration`.
 Each writer synchronizes the contents of a private sibling file.
