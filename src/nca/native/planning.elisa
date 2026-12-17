@@ -153,7 +153,60 @@ def infer_goals_into(actions: i64, ends: view[i64], targets: view[i64], chances:
 def meaningful_choice(actions: i64, width: i64, ends: view[i64], targets: view[i64], chances: view[f64], values: view[f64], weights: view[f64], start: i64, steps: i64, default_action: i64) -> darray[f64] error[PlanningError] can[Memory.Allocate, Abort.Panic]:
     AgencyChoice::evaluate(actions, width, ends, targets, chances, values, weights, start, steps, default_action)
 
+extern PyObject_GetIter(events: py::Object) -> py::Object?
+extern PyIter_Next(iterator: py::Object) -> py::Object?
+extern PyTuple_Size(value: py::Object) -> isize
+extern PyTuple_GetItem(value: py::Object, index: isize) -> py::Object?
+extern PySequence_Tuple(value: py::Object) -> py::Object?
+extern PyLong_AsLongLong(value: py::Object) -> i64
+extern PyObject_GetItem(mapping: py::Object, key: py::Object) -> py::Object?
+extern PyErr_Occurred() -> py::Object?
+extern Py_DecRef(value: py::Object) -> void
+
+# Borrow labels from an immutable record. Mapping lookups own their result.
+def label_number(mapping: py::Object, key: py::Object) -> i64:
+    number: py::Object = get PyObject_GetItem(mapping, key) else return -1
+    defer block:
+        Py_DecRef(number)
+    PyLong_AsLongLong(number)
+
+def encode_observations(events: py::Object, bases: py::Object, columns: py::Object, output: mutable view[i64]) -> bool can[Abort.Panic]:
+    return false if output.len % 2 != 0
+    iterator: py::Object = get PyObject_GetIter(events) else return false
+    defer block:
+        Py_DecRef(iterator)
+    for index in 0..<(output.len / 2) |output|:
+        event: py::Object =
+            item: py::Object = get PyIter_Next(iterator) else return false
+            defer block:
+                Py_DecRef(item)
+            get PySequence_Tuple(item) else return false
+        defer block:
+            Py_DecRef(event)
+        return false if PyTuple_Size(event) != 3
+        output[2 * index] <-
+            row: i64 =
+                state: py::Object = get PyTuple_GetItem(event, 0) else return false
+                label_number(bases, state)
+            return false if row < 0
+            column: i64 =
+                action: py::Object = get PyTuple_GetItem(event, 1) else return false
+                label_number(columns, action)
+            return false if column < 0 or row > 9223372036854775807 - column
+            row + column
+        output[2 * index + 1] <-
+            left: i64 =
+                horizon: py::Object = get PyTuple_GetItem(event, 2) else return false
+                PyLong_AsLongLong(horizon)
+            return false if left == -1 and PyErr_Occurred() != null
+            left
+    if PyIter_Next(iterator) is extra:
+        Py_DecRef(extra)
+        return false
+    PyErr_Occurred() == null
+
 export pymodule planning:
+    fn encode_observations
     fn meaningful_choice
     fn infer_goals
     fn infer_goals_into

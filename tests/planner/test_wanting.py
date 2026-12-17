@@ -161,6 +161,47 @@ def test_installed_goal_inference_matches_sequential_predictions(
         batch.posterior_into(array("d", [0.0]))
 
 
+def test_observation_encoding_preserves_label_errors_and_integer_limits() -> None:
+    from nca import native
+
+    if native.load("planning") is None:
+        pytest.skip("requires the native planning extension")
+
+    batch = Watching({1: 1.}, MOVES, line, reached, sureness=1.).prepare([(2, "stay", 2)])
+    for event, missing in [((99, "stay", 2), 99), ((2, "unknown", 2), "unknown")]:
+        with pytest.raises(KeyError) as error:
+            batch.encode([event])
+        assert error.value.args == (missing,)
+    with pytest.raises(OverflowError):
+        batch.encode([(2, "stay", 1 << 63)])
+    assert batch.encode([(2, "stay", -1)])[1] == -1
+
+    class FailedLabel(str):
+        def __hash__(self) -> int:
+            raise RuntimeError("label failure")
+
+    with pytest.raises(RuntimeError, match="label failure"):
+        batch.encode([(2, FailedLabel("stay"), 2)])
+    assert batch.encode([(2, "stay", 2)]) == array("q", [0, 2])
+
+
+def test_observation_buffer_rejects_incomplete_and_extra_records() -> None:
+    from nca import native
+
+    kernel = native.load("planning")
+    if kernel is None:
+        pytest.skip("requires the native planning extension")
+
+    output = array("q", [0, 0])
+    event = (2, "stay", 1)
+    for records in ([], [event, event], [(2, "stay")], [(*event, 3)]):
+        assert not kernel.encode_observations(records, {2: 0}, {"stay": 1}, output)
+    assert not kernel.encode_observations([event], {2: 0}, {"stay": 1}, array("q", [0]))
+    assert not kernel.encode_observations([event], {2: (1 << 63) - 1}, {"stay": 1}, output)
+    assert kernel.encode_observations([event], {2: 0}, {"stay": 1}, output)
+    assert output == array("q", [1, 1])
+
+
 def test_installed_goal_inference_retains_rare_evidence_and_supports_deep_queries() -> None:
     from nca import native
 
