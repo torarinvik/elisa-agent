@@ -172,8 +172,8 @@ def test_a_replay_batch_matches_proposals_one_at_a_time(libraries: dict[str, Pat
     assert together.replay_encoded(rows, verdicts, tallies, max_losses=max_losses, install=install) == sum(
         cases for (_, cases, _), _ in expected)
     width = len(together)
-    for row, (verdict, tally) in enumerate(expected):
-        assert tuple(verdicts[3 * row:3 * row + 3]) == verdict
+    for row, (expected_verdict, tally) in enumerate(expected):
+        assert tuple(verdicts[3 * row:3 * row + 3]) == expected_verdict
         assert [tuple(tallies[4 * (row * width + route):4 * (row * width + route) + 4])
                 for route in range(width)] == tally
     assert [together.current(route) for route in range(width)] == [alone.current(route) for route in range(width)]
@@ -187,7 +187,9 @@ def test_a_failed_proposal_keeps_the_batch_before_it(libraries: dict[str, Path],
     rows = replay.encode([{0: hesitant}, {0: missing}, {0: hesitant}])
     verdicts, tallies = array("q", [7] * 9), array("q", bytes(32 * len(rows)))
     known = [replay.known(case) for case in range(replay.cases)]
-    with pytest.raises(native.load("episodes").EpisodeError) as failure:
+    episodes = native.load("episodes")
+    assert episodes is not None
+    with pytest.raises(episodes.EpisodeError) as failure:
         replay.replay_encoded(rows, verdicts, tallies, install=True, max_losses=1000)
     assert failure.value.code == 3
     assert verdicts[0] == 1 and replay.current(0) == hesitant and tuple(verdicts[6:]) == (7, 7, 7)
@@ -406,3 +408,60 @@ def test_samples_without_python(libraries: dict[str, Path]) -> None:
     subprocess.run(["cc", compile_object("sampling", directory), runtime, "-ldl", "-lm", "-o", program],
                    check=True, timeout=10)
     subprocess.run([program], cwd=directory, check=True, timeout=5)
+
+
+def test_pool_admission_never_recycles_a_case(libraries: dict[str, Path]) -> None:
+    replay = NativeReplay(capacity=3, max_cases=20)
+    route = replay.route(replay.library(libraries["expert"]))
+    cases = [replay.retain(route, bytes([i, 9]), bytes([i]), passed=True) for i in range(20)]
+    gate = NativeSampledGate(replay, tolerance=0.5, confidence=0.5, seed=3)
+    gate.add(route, cases + cases)
+    assert gate.remaining(route) == len(cases)
+    assert gate.decide({route: replay.current(route)}).accepted
+    drawn = gate.drawn(route)
+    gate.add(route, cases)
+    assert drawn and gate.remaining(route) == len(cases) - len(drawn)
+    assert gate.unused(route).isdisjoint(drawn)
+
+
+def test_pool_admission_retries_after_conversion_failure(store: MemoryBackend, tmp_path: Path) -> None:
+    replay = NativeReplay(capacity=3, max_cases=2)
+    route = replay.route(replay.library(tmp_path / "unused.so"))
+    gate = NativeSampledGate(replay, tolerance=0.5, confidence=0.5, seed=3)
+    refs = tuple(store.append(MemoryRecord("case", bytes([1, i, i]), "source", i)) for i in range(2))
+    claim = evaluation("old", benchmark(refs), (True, False), "lab", records=refs)
+    routes = {"old": route}
+
+    def convert(record: MemoryRecord) -> tuple[bytes, bytes]:
+        if record.ref == refs[1]:
+            raise ValueError("conversion failed")
+        return case_of(record)
+
+    with pytest.raises(ValueError, match="conversion failed"):
+        replay.retain_attested(store, [claim], {"lab"}, routes, convert)
+    assert replay.cases == 0
+    with pytest.raises(ValueError, match="conversion failed"):
+        gate.add_attested(store, [claim], {"lab"}, routes, convert)
+    assert replay.cases == 0 and not gate.knows(route)
+    gate.add_attested(store, [claim], {"lab"}, routes, case_of)
+    gate.add_attested(store, [claim], {"lab"}, routes, convert)
+    assert replay.cases == gate.remaining(route) == 2
+    assert {gate.record(i) for i in gate.unused(route)} == set(refs)
+
+
+def test_pool_admission_checks_aliases_by_route(store: MemoryBackend, tmp_path: Path) -> None:
+    replay = NativeReplay(capacity=3, max_cases=2)
+    route = replay.route(replay.library(tmp_path / "unused.so"))
+    gate = NativeSampledGate(replay, tolerance=0.5, confidence=0.5, seed=3)
+    refs = (store.append(MemoryRecord("case", bytes([1, 7, 7]), "source", 0)),)
+    routes = {"a": route, "b": route}
+    first, alias = (evaluation(name, benchmark(refs), (True,), "lab", records=refs) for name in routes)
+    conflict = evaluation("b", benchmark(refs), (False,), "lab", records=refs)
+    with pytest.raises(ValueError, match="disagree"):
+        gate.add_attested(store, [first, conflict], {"lab"}, routes, case_of)
+    assert replay.cases == 0 and not gate.knows(route)
+    gate.add_attested(store, [first, alias], {"lab"}, routes, case_of)
+    assert replay.cases == gate.remaining(route) == 1
+    with pytest.raises(ValueError, match="disagree"):
+        gate.add_attested(store, [conflict], {"lab"}, routes, case_of)
+    assert replay.cases == gate.remaining(route) == 1

@@ -800,8 +800,18 @@ it (five samples of 256, 13 December 2026).
 `retention.native_sampled.NativeSampledGate` decides proposals over the same cases by
 sampled admission (§43.7) in Elisa (`sample`,
 `src/nca/native/retention/sampling.elisa.inc`). Each route's pool holds its
-cases in draw order, every added batch shuffled with the gate's seed. A
-decision computes its case count `m` as `SampledGate` does: the budget
+cases in draw order, every added batch shuffled with the gate's seed.
+The host checks ownership and queues a retained index at most once per
+gate, including after a draw. Within an attested batch, names resolving
+to the same native route share one outcome per record. The sampled gate
+also checks earlier admissions and charges only new pairs against remaining
+replay capacity. Each incoming batch is itself bounded by the replay's
+case limit before resolving aliases. Record reads and conversions finish
+before any case is retained. These are host admission checks. Direct
+callers of the Elisa sampling kernel must supply unique, correctly owned
+case indices.
+
+A decision computes its case count `m` as `SampledGate` does: the budget
 `δ/((k+1)(k+2))` of decision `k` and its share per changed route rounded
 down, and the least `m` covering the outward bound on `-log(level)` divided
 by `-log(1-ε)`, both decided exactly with `fma` residuals. It refuses
@@ -3599,7 +3609,9 @@ an admitted prefix. `SampledGate.bind_add` snapshots the claims and validates
 the baseline once. It checks current issuer trust, conflicts and freshness
 on every invocation. Rebind when inputs change.
 
-Withdrawal retires each previously drawn reference for that route for the
+The Python sampler bounds live route/record pairs across admissions.
+Withdrawal releases those slots. A rejected batch leaves the pools and
+seeded shuffle unchanged. Withdrawal retires each previously drawn reference for that route for the
 gate's lifetime. Re-admission cannot make it fresh. The gate retains one
 identifier per such pair, without its outcome or record body. Unused cases
 can return through trusted admission.

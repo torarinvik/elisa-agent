@@ -15,8 +15,7 @@ from nca import native
 from nca.evidence import Issuers
 from nca.memory import MemoryBackend, MemoryRecord
 from nca.objects import Attestation, Ref
-from nca.retention import baselines
-from nca.retention.native import NativeReplay, attested_records
+from nca.retention.native import NativeReplay
 
 # A sampled decision's index, cases, acceptance and calls.
 _VERDICT_COLUMNS = 4
@@ -62,7 +61,8 @@ class NativeSampledGate:
         self._random = random.Random(seed)
         self._pools: list[list[int]] = []
         self._known: set[int] = set()
-        self._attested: dict[tuple[str, Ref], str] = {}
+        self._pooled: set[int] = set()
+        self._attested: dict[tuple[int, Ref], str] = {}
         self._records: dict[int, Ref] = {}
         self._positions = array("q", [0])
         self._pool_record: dict[str, array[int]] = {}
@@ -75,38 +75,35 @@ class NativeSampledGate:
 
     def add(self, route: int, cases: Sequence[int]) -> None:
         """Shuffle retained cases of a route and place them behind its unused cases."""
-        self._grow()
-        if not 0 <= route < len(self.replay):
+        if type(route) is not int or not 0 <= route < len(self.replay):
             raise IndexError("no route has this index")
-        if not all(type(case) is int and 0 <= case < self.replay.cases and self.replay.owner(case) == route
-                   for case in cases):
-            raise ValueError("a pooled case is a retained case of its route")
-        fresh = list(cases)
+        fresh = []
+        seen: set[int] = set()
+        for index in cases:
+            if type(index) is not int or not 0 <= index < self.replay.cases or self.replay.owner(index) != route:
+                raise ValueError("a pooled case is a retained case of its route")
+            if index not in self._pooled and index not in seen:
+                seen.add(index)
+                fresh.append(index)
+        self._grow()
         self._random.shuffle(fresh)
         self._pools[route].extend(fresh)
+        self._pooled.update(fresh)
         self._known.add(route)
-        self._stale = True
+        self._stale |= bool(fresh)
 
     def add_attested(self, memory: MemoryBackend, retained: Sequence[Attestation], issuers: Issuers,
                      routes: Mapping[str, int], case: Callable[[MemoryRecord], tuple[bytes, bytes]]) -> None:
-        """Retain the unseen cases of trusted evaluation attestations and add them, as ``SampledGate.add`` does:
-        ``routes`` names the route of each attested identity and ``case`` reads a record's input and label."""
-        for identity, baseline in baselines(retained, issuers,
-                                            max_cases=self.replay.max_cases - self.replay.cases).items():
-            unseen = {}
-            for reference, bit in baseline.items():
-                known = self._attested.get((identity, reference))
-                if known is None:
-                    unseen[reference] = bit
-                elif known != bit:
-                    raise ValueError("trusted retained outcomes disagree")
+        """Pool each trusted route/record once, even across aliases and retries."""
+        prepared = self.replay._prepare_attested(memory, retained, issuers, routes, case, self._attested)
+        for route, batch in prepared.items():
             fresh = []
-            for reference, bit, record in attested_records(memory, unseen):
-                input, label = case(record)
-                fresh.append(self.replay.retain(routes[identity], input, label, passed=bit == "1"))
-                self._attested[identity, reference] = bit
-                self._records[fresh[-1]] = reference
-            self.add(routes[identity], fresh)
+            for reference, bit, data, label in batch:
+                index = self.replay.retain(route, data, label, passed=bit == "1")
+                fresh.append(index)
+                self._attested[route, reference] = bit
+                self._records[index] = reference
+            self.add(route, fresh)
 
     def record(self, case: int) -> Ref | None:
         """The attested record a case was retained from, if ``add_attested`` retained it."""

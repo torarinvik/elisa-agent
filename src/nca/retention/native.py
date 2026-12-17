@@ -189,10 +189,47 @@ class NativeReplay:
                         routes: Mapping[str, int], case: Callable[[MemoryRecord], tuple[bytes, bytes]]) -> None:
         """Retain the cases of trusted evaluation attestations, validated as ``replay_gate`` does: ``routes`` names
         the route of each attested identity and ``case`` reads a record's input and label."""
-        for identity, baseline in baselines(retained, issuers, max_cases=self.max_cases - self.cases).items():
-            for _, bit, record in attested_records(memory, baseline):
-                input, label = case(record)
-                self.retain(routes[identity], input, label, passed=bit == "1")
+        for route, batch in self._prepare_attested(memory, retained, issuers, routes, case, {}).items():
+            for _, bit, data, label in batch:
+                self.retain(route, data, label, passed=bit == "1")
+
+    def _prepare_attested(
+        self, memory: MemoryBackend, retained: Sequence[Attestation], issuers: Issuers,
+        routes: Mapping[str, int], case: Callable[[MemoryRecord], tuple[bytes, bytes]],
+        known_cases: Mapping[tuple[int, Ref], str],
+    ) -> dict[int, list[tuple[Ref, str, bytes, bytes]]]:
+        """Resolve owners, conflicts, capacity and payloads before retaining any case."""
+        start = self.cases
+        pending: dict[int, dict[Ref, str]] = {}
+        available = self.max_cases - self.cases
+        for identity, baseline in baselines(retained, issuers, max_cases=self.max_cases).items():
+            route = routes[identity]
+            if type(route) is not int or not 0 <= route < len(self):
+                raise IndexError("no route has this index")
+            unseen = pending.setdefault(route, {})
+            for reference, bit in baseline.items():
+                known = known_cases.get((route, reference), unseen.get(reference))
+                if known is None:
+                    available -= 1
+                    if available < 0:
+                        raise ValueError("retained replay exceeds case budget")
+                    unseen[reference] = bit
+                elif known != bit:
+                    raise ValueError("trusted retained outcomes disagree")
+
+        # Finish all user conversions before publishing any replay index.
+        prepared: dict[int, list[tuple[Ref, str, bytes, bytes]]] = {}
+        for route, unseen in pending.items():
+            batch = prepared[route] = []
+            for reference, bit, record in attested_records(memory, unseen):
+                data, label = case(record)
+                if not data or not label:
+                    raise ValueError("a retained case has an input and a label")
+                batch.append((reference, bit, data if type(data) is bytes else bytes(memoryview(data)),
+                              label if type(label) is bytes else bytes(memoryview(label))))
+        if self.cases != start:
+            raise RuntimeError("replay changed during case conversion")
+        return prepared
 
     def encode(self, proposals: Sequence[Mapping[int, int]]) -> array[int]:
         """Proposals as ``replay_encoded`` reads them: a row for each, each route's candidate library or -1. A row
@@ -454,6 +491,8 @@ class NativeReplay:
         if len(self._arena) - self._arena_used >= needed:
             return
         if len(self._arena) - self._arena_used + self._garbage >= needed:
+            if self._compact is None:
+                raise RuntimeError("parameter compaction requires the native compact_parameters entry")
             self._arena_used, self._garbage = self._compact(self._spans, self._arena), 0
         if len(self._arena) - self._arena_used < needed:
             self._arena.extend(bytes(max(needed - (len(self._arena) - self._arena_used), len(self._arena))))
@@ -461,7 +500,8 @@ class NativeReplay:
     def tally(self, route: int) -> tuple[int, int, int, int]:
         """A route's losses and wins against its retained baseline, then against its current version, in the last
         proposal that changed it."""
-        return tuple(self._tallies[4 * route:4 * route + 4])
+        losses, wins, current_losses, current_wins = self._tallies[4 * route:4 * route + 4]
+        return losses, wins, current_losses, current_wins
 
     def outcome(self, case: int) -> bool:
         """Whether the last candidate to replay a case answered it rightly."""

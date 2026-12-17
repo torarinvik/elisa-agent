@@ -101,6 +101,9 @@ class SampledGate:
             raise ValueError("tolerance and confidence must lie in (0, 1)")
         self.tolerance, self.confidence = tolerance, confidence
         self._memory, self._issuers, self._max_cases = memory, issuers, max_cases
+        if type(max_cases) is not int or max_cases < 0:
+            raise ValueError("case budget must be a nonnegative integer")
+        self._live_cases = 0
         self._random = random.Random(seed)
         self._pools: dict[str, list[tuple[Ref, str]]] = {}
         self._cursors: dict[str, int] = {}
@@ -131,9 +134,11 @@ class SampledGate:
         return admit
 
     def _admit(self, validated: dict[str, dict[Ref, str]]) -> None:
+        # Reject the whole batch before advancing the seeded shuffle.
+        pending = {}
+        total = self._live_cases
         for identity, baseline in validated.items():
-            pool = self._pools.setdefault(identity, [])
-            known = dict(pool)
+            known = dict(self._pools.get(identity, ()))
             retired = self._retired.get(identity)
             fresh = []
             for reference, bit in baseline.items():
@@ -142,9 +147,15 @@ class SampledGate:
                         raise ValueError("trusted retained outcomes disagree")
                 elif not retired or reference not in retired:
                     fresh.append((reference, bit))
+            total += len(fresh)
+            if total > self._max_cases:
+                raise ValueError("retained replay exceeds case budget")
+            pending[identity] = fresh
+        for identity, fresh in pending.items():
             self._random.shuffle(fresh)
-            pool.extend(fresh)
+            self._pools.setdefault(identity, []).extend(fresh)
             self._cursors.setdefault(identity, 0)
+        self._live_cases = total
 
     def knows(self, identity: str) -> bool:
         """Whether trusted retained cases were ever added for ``identity``."""
@@ -179,6 +190,7 @@ class SampledGate:
             if len(drawn) + len(unused) != len(pool):
                 if len(unused) != len(pool) - cursor:
                     lost[identity] = len(pool) - cursor - len(unused)
+                self._live_cases -= len(pool) - len(drawn) - len(unused)
                 self._pools[identity] = drawn + unused
                 self._cursors[identity] = len(drawn)
         return lost

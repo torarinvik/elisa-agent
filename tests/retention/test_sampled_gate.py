@@ -304,3 +304,34 @@ def test_exact_subnormal_stage_share_is_not_discarded() -> None:
                                  confidence=4 * math.ulp(0.0))
     assert acquire(Contract(("source",), "target")) is not None
     assert acquire.labels == 1 + required_cases(0.5, math.ulp(0.0))
+
+
+def test_admission_budget_counts_live_pairs_across_calls(memory: Memory) -> None:
+    store, refs = memory
+    first = retained("a", refs[:2], (True, True))
+    second = retained("b", refs[:1], (False,))
+    sampled = SampledGate(store, (first,), {"lab"}, tolerance=0.5, confidence=0.5, seed=7, max_cases=2)
+    sampled.add((first,))
+    admit = sampled.bind_add((second,))
+    with pytest.raises(ValueError, match="case budget"):
+        admit()
+    assert sampled.identities == ("a",)
+    sampled.withdraw(refs[:1])
+    admit()
+    assert sampled.remaining("a") == sampled.remaining("b") == 1
+
+
+def test_pool_admission_rejects_late_conflict_without_changing_draws(memory: Memory) -> None:
+    store, refs = memory
+    first = retained("a", refs[:1], (True,))
+    other = retained("b", refs[:20], (True,) * 20)
+    conflict = retained("a", refs[:1], (False,))
+    sampled = gate(store, (first,))
+    control = gate(store, (first,))
+    with pytest.raises(ValueError, match="disagree"):
+        sampled.add((other, conflict))
+    assert sampled.identities == control.identities
+    for current in (sampled, control):
+        current.add((other,))
+        current.decide(["b"], lambda *_: False)
+    assert sampled.drawn("b") == control.drawn("b")
