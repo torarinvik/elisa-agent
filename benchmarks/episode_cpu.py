@@ -212,6 +212,9 @@ def measure(run: Callable[[], int], check: Callable[[], None] | None, clock: Any
 # arguments, and the test libraries (tests/native) it reads from the environment.
 WORKLOADS: tuple[tuple[str, str, str, tuple[str, ...], tuple[str, ...]], ...] = (
     ("planning", "planning:batched", "planning", (), ()),
+    ("inverse fit, installed", "planning:installed_inverse", "planning", ("--entry", "inverse_paths"), ()),
+    ("inverse fit, changing", "planning:changing_inverse", "planning", ("--entry", "inverse_paths"), ()),
+    ("inverse fit, fresh", "planning:inverse", "planning", ("--entry", "inverse_paths"), ()),
     ("goal inference, installed", "planning:watching", "planning", ("--entry", "infer_goals_into"), ()),
     ("goal inference, encoded", "planning:encoded_watching", "planning", ("--entry", "infer_goals_into"), ()),
     ("goal inference, integer labels", "planning:labeled_watching", "planning",
@@ -227,6 +230,7 @@ WORKLOADS: tuple[tuple[str, str, str, tuple[str, ...], tuple[str, ...]], ...] = 
     ("named channel frames", "page_journal:channel_frames", "indexed_pages", ("--entry", "write_frames_encoded"), ()),
     ("named channel steps", "page_journal:channel_steps", "indexed_pages", ("--entry", "advance_encoded"), ()),
     ("named channel points", "page_journal:channel_points", "indexed_pages", ("--entry", "read_working_into"), ()),
+    ("indexed pages, dictionary writes", "page_journal:indexed_changes", "indexed_pages", ("--entry", "update"), ()),
     ("indexed pages, writes", "page_journal:indexed_encoded", "indexed_pages", ("--entry", "update_encoded"), ()),
     ("indexed pages, compaction", "page_journal:indexed_compaction", "indexed_pages", ("--entry", "compact_to"), ()),
     ("indexed pages, reads", "page_journal:indexed_points", "indexed_pages", ("--entry", "read_encoded_into"), ()),
@@ -296,16 +300,18 @@ def workloads(selected: list[str]) -> int:
             continue
         start = done.stdout.find("{")
         report = json.loads(done.stdout[start:]) if start >= 0 else None
-        if report is None:
-            reason = (done.stderr.strip().splitlines() or ["no report"])[-1]
+        # A process can print a compliant sample and still fail during cleanup.
+        compliant = report is not None and report["within_budget"] and report.get("within_growth_budget") is not False
+        if report is None or (done.returncode and compliant):
+            reason = (done.stderr.strip().splitlines() or [f"exit {done.returncode}, no successful report"])[-1]
             print(f"| {name} | `{provider}` | failed: {reason[:100]} | | |", flush=True)
             failed += 1
             continue
         shares = [sample["outside_percent"] for sample in report["samples"]]
         batch = sum(sample["mean_batch_ms"] for sample in report["samples"]) / len(shares)
-        failed += not report["within_budget"]
+        failed += not compliant
         print(f"| {name} | `{provider}` | {min(shares):.2f}–{max(shares):.2f}% | {batch:.3f} ms | "
-              f"{'yes' if report['within_budget'] else 'no'} |", flush=True)
+              f"{'yes' if compliant else 'no'} |", flush=True)
     return 1 if failed else 0
 
 

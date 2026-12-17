@@ -638,7 +638,7 @@ equal the payload length. Elisa validates the complete batch and borrows
 the contiguous bytes until publication returns. Hold both buffers stable.
 
 Run `python benchmarks/episode_cpu.py --workloads 'indexed pages'` for
-the packed read, packed write and compaction controls. The write control
+packed reads, packed writes, dictionary writes and compaction. Each write control
 replaces 256 pages in each of three channels per transaction. It assumes
 packed input.
 The corresponding dictionary control (`page_journal:indexed_changes`
@@ -2240,6 +2240,8 @@ in Python. The full comparison exceeds the allowance.
 Use `planning:single --kernel planning --entry populate --entry solve --entry extract`
 to include repeated registration and Python tree
 construction. This path currently exceeds the CPU budget.
+Run `python benchmarks/episode_cpu.py --workloads 'inverse fit'` to check
+fixed paths, replacement paths and fresh installation separately.
 Use `python benchmarks/episode_cpu.py planning:changing_inverse --kernel planning --entry inverse_paths`
 to alternate two sets of observations on one installed model. Substitute
 `planning:installed_inverse` for fixed evidence or `planning:inverse`

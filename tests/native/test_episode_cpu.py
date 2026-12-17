@@ -1,9 +1,12 @@
 """The sustained CPU command must account for every requested observation format."""
 
 import os
+import runpy
 import subprocess
 import sys
 from pathlib import Path
+
+import pytest
 
 
 def controls(*filters: str) -> subprocess.CompletedProcess[str]:
@@ -29,3 +32,24 @@ def test_goal_controls_validate_entries_and_refuse_disabled_native_execution() -
         rows = [row for row in result.stdout.splitlines() if f"`planning:{prefix}watching`" in row]
         assert len(rows) == 1
         assert "native execution is disabled" in rows[0]
+
+
+def test_inverse_and_dictionary_controls_require_native_execution() -> None:
+    result = controls("inverse fit", "dictionary writes")
+    assert result.returncode == 1
+    for provider in ("planning:installed_inverse", "planning:changing_inverse", "planning:inverse",
+                     "page_journal:indexed_changes"):
+        rows = [row for row in result.stdout.splitlines() if f"`{provider}`" in row]
+        assert len(rows) == 1
+        assert "native execution is disabled" in rows[0]
+
+
+def test_failed_process_cannot_pass_with_compliant_samples(monkeypatch: pytest.MonkeyPatch,
+                                                            capsys: pytest.CaptureFixture[str]) -> None:
+    script = Path(__file__).resolve().parents[2] / "benchmarks" / "episode_cpu.py"
+    workloads = runpy.run_path(str(script))["workloads"]
+    report = '{"within_budget": true, "samples": [{"outside_percent": 0.5, "mean_batch_ms": 1}]}'
+    failed = subprocess.CompletedProcess(["python"], 1, report, "cleanup failed")
+    monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: failed)
+    assert workloads(["planning:installed_inverse"]) == 1
+    assert "cleanup failed" in capsys.readouterr().out
