@@ -204,6 +204,50 @@ def _masked(subsets: tuple[int, ...]) -> Callable[[], int]:
     return run
 
 
+def stream_eight() -> Callable[[], int]:
+    return _scope_stream(8, False)
+
+
+def bound_eight() -> Callable[[], int]:
+    return _scope_stream(8, True)
+
+
+def stream_subsets() -> Callable[[], int]:
+    return _scope_stream(256, False)
+
+
+def bound_subsets() -> Callable[[], int]:
+    return _scope_stream(256, True)
+
+
+def _scope_stream(rows: int, bind: bool) -> Callable[[], int]:
+    """Alternate paired and disjoint inputs, copying each incoming frame and exporting every price."""
+    from itertools import cycle
+
+    available = tuple(f"{name}[t{i}]" for name in ("x", "y") for i in range(8))
+    planner = GroundPlanner(_joins(), available, goals=("goal",), specialization_fuel=3)
+    subsets = tuple(range(256)) if rows == 256 else tuple(255 ^ (1 << i) for i in range(8))
+    frames = cycle((
+        (bytes((bits >> (i % 8)) & 1 for bits in subsets for i in range(16)),
+         array("d", (2. if bits else -1. for bits in subsets)).tobytes()),
+        (bytes(((bits >> (i % 8)) & 1) ^ (i // 8) for bits in subsets for i in range(16)),
+         (array("d", [-1.]) * rows).tobytes()),
+    ))
+    masks = memoryview(bytearray(rows * len(available)))
+    lengths = array("q", [1]) * rows
+    query = (planner.bind_scoped_prices(masks, lengths, "goal", fuel=3) if bind else
+             lambda: planner.scoped_prices(masks, lengths, "goal", fuel=3))
+
+    def run() -> int:
+        incoming, expected = next(frames)
+        masks[:] = incoming
+        if query().tobytes() != expected:
+            raise RuntimeError("incorrect streamed prices")
+        return rows
+
+    return run
+
+
 def independent_inputs() -> Callable[[], int]:
     """Price every independent subset of the sixteen inputs as byte masks."""
     return _independent_inputs(False)

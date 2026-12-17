@@ -2169,6 +2169,22 @@ Use `planning:changing_inputs` and `planning:all_subsets` with
 These include result allocation and comparison. They exclude installation
 and mask creation and also currently exceed the allowance.
 
+For fixed-size frames, `refresh = planner.bind_scoped_prices(masks,
+lengths, goal, fuel=3)` binds the graph, goal and buffers once. Update
+the masks and lengths in place, then call `refresh()` to borrow a
+read-only view. The next attempt invalidates the previous prices even
+on failure. Copy the view before refreshing if a snapshot must survive.
+Each call still validates the inputs in Elisa. The binding reuses the
+output array and supports both byte and packed masks.
+
+Compare `planning:stream_eight` with `planning:bound_eight` and
+`planning:stream_subsets` with `planning:bound_subsets` using
+`--kernel planning --entry scoped`. They alternate paired and disjoint
+input frames at the same fixed sizes, including the input copy, native
+call, serialization and comparison of every price. Upstream production
+of the incoming bytes is separate. Small calls can still exceed the CPU
+allowance even with bound buffers.
+
 For a sustained stream, compare `planning:independent_inputs --kernel planning
 --entry scoped` with `planning:packed_inputs --kernel planning --entry
 scoped_packed`. Both price every independent subset of 16 installed

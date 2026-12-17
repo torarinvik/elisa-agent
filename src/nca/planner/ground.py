@@ -597,16 +597,41 @@ class GroundPlanner:
         A missing plan costs -1. Requires distinct nonempty inputs, no maps
         or position requirements and no slot sharing the root scope.
         """
-        self._check_priced()
-        self._check_depth(fuel)
-        if not self._optional:
-            raise ValueError("expected independent, distinct optional inputs")
+        self._check_scopes(fuel)
         result = array("d", [0.]) * len(lengths)
         price = self._kernel.scoped_packed if packed else self._scoped
         price(self._given, self._optional, masks, self._outputs, self._splits,
               self._ends, self._inputs, self._prices, self._fixed, self._rates,
               lengths, fuel, sys.version_info >= (3, 12), self._targets[goal], result)
         return result
+
+    def _check_scopes(self, fuel: int) -> None:
+        self._check_priced()
+        self._check_depth(fuel)
+        if not self._optional:
+            raise ValueError("expected independent, distinct optional inputs")
+
+    def bind_scoped_prices(self, masks: bytes | bytearray | memoryview, lengths: Sequence[int],
+                           goal: TypeId, *, fuel: int = 8, packed: bool = False) -> Callable[[], memoryview]:
+        """Bind a fixed-size input stream and reuse its price storage.
+
+        Update masks and lengths in place between calls. Each call checks the
+        current buffers and returns a read-only view valid until the next
+        attempt, including one that fails. Copy prices to keep a snapshot.
+        """
+        self._check_scopes(fuel)
+        result = array("d", [0.]) * len(lengths)
+        borrowed = memoryview(result).toreadonly()
+        price = self._kernel.scoped_packed if packed else self._scoped
+        search = partial(price, self._given, self._optional, masks, self._outputs, self._splits,
+                         self._ends, self._inputs, self._prices, self._fixed, self._rates,
+                         lengths, fuel, sys.version_info >= (3, 12), self._targets[goal], result)
+
+        def refresh() -> memoryview:
+            search()
+            return borrowed[:]
+
+        return refresh
 
     @cached_property
     def _risk_layout(self) -> tuple[tuple[Module, ...], array[int]]:

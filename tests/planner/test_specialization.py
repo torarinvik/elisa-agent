@@ -215,6 +215,44 @@ def test_scoped_prices_preserve_fixed_slot_inputs_and_validate_rows() -> None:
             other.scoped_prices(b"\1", [1], "a")
 
 
+@pytest.mark.parametrize("packed", [False, True])
+def test_bound_scope_prices_reuse_storage_and_revalidate_inputs(packed: bool) -> None:
+    kernel = native.load("planning")
+    assert kernel is not None
+    module = Declaration(Manifest("call", "1", Contract(("a",), "b", ((("c",), "d"),)),
+                                  1., (Calls(0., 2.),)))
+    fill = Declaration(Manifest("fill", "1", Contract(("c",), "d"), 3.))
+    planner = GroundPlanner([module, fill], ("a",))
+    masks = bytearray([1, 0, 1])
+    lengths = array("q", [1, 2, 3])
+    refresh = planner.bind_scoped_prices(masks, lengths, "b", packed=packed)
+    first = refresh()
+    assert first.readonly and first.tolist() == [7., -1., 19.]
+    storage = first.obj
+    first.release()
+    masks[:] = bytes([0, 1, 1])
+    lengths[2] = 4
+    second = refresh()
+    assert second.obj is storage and second.tolist() == [-1., 13., 25.]
+    masks[2] = 2
+    with pytest.raises(kernel.PlanningError):
+        refresh()
+    masks[2] = 1
+    lengths[2] = -1
+    with pytest.raises(kernel.PlanningError):
+        refresh()
+    lengths.pop()
+    masks.pop()
+    with pytest.raises(kernel.PlanningError):
+        refresh()
+    lengths.append(0)
+    masks.append(1)
+    assert refresh().tolist() == [-1., 13., 1.]
+    assert not planner.bind_scoped_prices(b"", [], "b", packed=packed)()
+    with pytest.raises(ValueError, match="fuel"):
+        planner.bind_scoped_prices(masks, lengths, "b", fuel=-1, packed=packed)
+
+
 @pytest.mark.parametrize("width", [1, 7, 8, 9, 16, 17, 65])
 def test_packed_scope_boundaries(width: int) -> None:
     available = tuple(f"v{i}" for i in range(width))
@@ -225,6 +263,8 @@ def test_packed_scope_boundaries(width: int) -> None:
     masks = bytes(stride) + high + bytes(stride)
     assert planner.scoped_prices(memoryview(masks), [0, 1, 2], goal, packed=True) == array("d", [-1., 0., -1.])
     assert planner.scoped_prices(b"", [], goal, packed=True) == array("d")
+    refresh = planner.bind_scoped_prices(memoryview(masks), [0, 1, 2], goal, packed=True)
+    assert refresh().tolist() == [-1., 0., -1.]
     kernel = native.load("planning")
     assert kernel is not None
     for invalid in (masks[:-1], masks + b"\0"):
