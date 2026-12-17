@@ -2271,7 +2271,10 @@ to check posterior weights from 768 observations on an installed model.
 The binding uses two static handlers for the same observation traversal.
 Installation collects roots in observation order at each occupied depth
 before calling the model. Encoding writes each state-action offset
-and horizon into a contiguous request buffer. The standalone
+and horizon into a contiguous request buffer. Each public `encode` result
+belongs to its caller. For changing labeled moves, `posterior_into` keeps
+one idle buffer for reuse when the observation count matches. A nested
+call during label lookup cannot borrow an active buffer. The standalone
 filter consumes that buffer without Python. Charge the entire conversion,
 including Python object lookups, to time outside `infer_goals_into`.
 Installed moves used 0.31% outside CPU in twenty 192-batch samples.

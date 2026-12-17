@@ -161,6 +161,31 @@ def test_installed_goal_inference_matches_sequential_predictions(
         batch.posterior_into(array("d", [0.0]))
 
 
+def test_nested_goal_observations_keep_independent_encodings() -> None:
+    from nca import native
+
+    if native.load("planning") is None:
+        pytest.skip("requires the native planning extension")
+    events = [(2, "left", 2), (2, "stay", 1)]
+    other = [(2, "right", 2), (2, "right", 1)]
+    batch = Watching({1: 1., 3: 1.}, MOVES, line, reached, sureness=1.).prepare(events)
+    encoded = batch.encode(events)
+    expected = batch.posterior(events)
+    nested = batch.posterior(other)
+    assert expected != nested
+
+    class ReentrantLabel(str):
+        def __hash__(self) -> int:
+            assert batch.posterior(other) == nested
+            return super().__hash__()
+
+    assert batch.posterior([events[0], (2, ReentrantLabel("stay"), 1)]) == expected
+    with pytest.raises(KeyError):
+        batch.posterior([other[0], (2, "missing", 1)])
+    assert batch.posterior(events[:1]) == batch.posterior(batch.encode(events[:1]))
+    assert batch.posterior(encoded) == batch.posterior() == batch.posterior(events) == expected
+
+
 def test_observation_encoding_preserves_label_errors_and_integer_limits() -> None:
     from nca import native
 

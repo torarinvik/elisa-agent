@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from array import array
+from collections import deque
 from collections.abc import Callable, Hashable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from functools import cached_property
@@ -157,11 +158,21 @@ class GoalBatch(Generic[G, S, A]):
         self._ids = graph.ids
         self._requests = self.encode(events)
 
+    @cached_property
+    def _idle(self) -> deque[array[int]]:
+        """At most one idle buffer, allocated only for changing observations."""
+        return deque(maxlen=1)
+
     def encode(self, events: Sequence[tuple[S, A, int]]) -> array[int]:
         """The events as the native filter reads them, for a caller that receives the same moves again or whose
         source gives them already encoded."""
+        return self._encode(events, None)
+
+    def _encode(self, events: Sequence[tuple[S, A, int]], requests: array[int] | None) -> array[int]:
         records = events if isinstance(events, (list, tuple)) else tuple(events)
-        requests = array("q", [0]) * (2 * len(records))
+        size = 2 * len(records)
+        if requests is None or len(requests) != size:
+            requests = array("q", [0]) * size
         if not self._kernel.encode_observations(records, self._ids, self._columns, len(self._columns), requests):
             raise ValueError("each observation needs a state, action and remaining horizon")
         return requests
@@ -205,10 +216,24 @@ class GoalBatch(Generic[G, S, A]):
                        events: Sequence[tuple[S, A, int]] | array[int] | None = None) -> None:
         """Write the goals' posterior weights, in the order of the goals given, into ``weights``, after the installed
         events or those given, labeled or as ``encode`` gives them."""
+        if events is None or isinstance(events, array):
+            self._infer(weights, self._requests if events is None else events)
+            return
+        # Label hashing may re-enter inference. Take exclusive use until the native call returns.
+        try:
+            idle = self._idle.pop()
+        except IndexError:
+            idle = None
+        requests = self._encode(events, idle)
+        try:
+            self._infer(weights, requests)
+        finally:
+            self._idle.append(requests)
+
+    def _infer(self, weights: array[float], requests: array[int]) -> None:
         try:
             self._kernel.infer_goals_into(
                 len(self._columns), self._ends, self._targets, self._chances, self._values,
-                self._requests if events is None else events if isinstance(events, array) else self.encode(events),
-                self._priors, self._sureness, self._along, weights)
+                requests, self._priors, self._sureness, self._along, weights)
         except self._kernel.PlanningError as error:
             raise ValueError(f"invalid goal inference input or no goal supports the evidence: {error}") from error
