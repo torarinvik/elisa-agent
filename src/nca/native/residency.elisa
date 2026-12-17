@@ -7,6 +7,11 @@ def replay(sizes: view[i64], trace: view[i64], budgets: view[i64], misses: mutab
 def lessons(written: view[i64], steps: view[i64], trace: view[i64], end: i64, output: mutable view[i64]) -> i64 error[ResidencyError] can[Memory.Allocate, Abort.Panic]:
     try Hindsight::lessons(written, steps, trace, end, output)
 
+@python_release_gil
+def read_groups(steps: view[i64], trace: view[i64], output: mutable view[i64], partners: i64, share: f64, least: i64, items: i64, together: i64) -> i64 error[ResidencyError] can[Memory.Allocate, Abort.Panic]:
+    try ReadGroups::replay(steps, trace, output, partners, share, least, items, together)
+
 export pymodule residency:
+    fn read_groups
     fn lessons
     fn replay

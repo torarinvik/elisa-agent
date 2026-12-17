@@ -73,14 +73,19 @@ module Residency:
                             before: i64 = last[page]
                             if token >= 0:
                                 reads += 1
+                                assert(before >= 0 and before < tree[0:tree.count].len)
                                 end: i64 =
+                                    if ranks > 0:
+                                        assert(before >= 0 and before < counts[0:counts.count].len)
                                     if before == 0 or (ranks > 0 and prefix_sum(counts[0:counts.count], before) > entries):
                                         budgets.len.i64()
                                     else:
                                         smaller(budgets, prefix_sum(tree[0:tree.count], before))
                                 stops[end] <- stops[end] + 1
                             if ranks > 0:
+                                assert(before >= 0 and before < counts[0:counts.count].len and position > 0 and position < counts[0:counts.count].len)
                                 relocate(counts[0:counts.count], before, position, 1)
+                            assert(before >= 0 and before < tree[0:tree.count].len and position > 0 and position < tree[0:tree.count].len)
                             relocate(tree[0:tree.count], before, position, sizes[page])
                         position
             # A read with stop j missed at every budget strictly below j.
@@ -148,10 +153,12 @@ module Hindsight:
                             seen[page] <- true
                             order.push(page)
                         elif token >= 0:
+                            assert(completed >= 0 and completed < output.len.i64() / 9)
                             record(output, completed, written[page], histories[page], steps[index], true)
                             completed += 1
                         empty() if token < 0 else observed(histories[page], steps[index])
             for page in order |row: mutable i64 = completed, output| -> row:
+                assert(row >= 0 and row < output.len.i64() / 9)
                 record(output, row, written[page], histories[page], end, false)
                 row += 1
 
@@ -204,6 +211,7 @@ extend Hindsight:
         def candidates(cache: Cache&, written: view[i64], output: mutable view[i64]) -> void can[Abort.Panic]:
             requires written.len == cache.pages.count and output.len / 7 >= cache.count
             for index, page in cache.slots[0:cache.count].enumerate() |output|:
+                assert(index.i64() * 7 >= 0 and index.i64() * 7 + 7 <= output.len)
                 describe(output, index.i64() * 7, written[page], cache.pages[page].history)
 
         # Consume one score per candidate. The policy is asked once even
@@ -241,10 +249,12 @@ extend Hindsight:
         def guard(sizes: view[i64], steps: view[i64], trace: view[i64], budget: i64, entries: i64, window: i64, flags: mutable view[u8]) -> void error[ResidencyError] can[Memory.Allocate, Abort.Panic]:
             requires trace.len == steps.len and flags.len == trace.len and entries >= 0 and budget >= 0
             raise ResidencyError.InvalidBudget if window < 1
+            assert(sizes.len.i64() >= 0 and entries >= 0)
             fade: f64 = 1.0 - 1.0 / window.f64()
             for index, token in trace.enumerate() |cache: mutable Cache = start(sizes.len.i64(), entries), scores: mutable darray[f32] = [0.0 for _ in 0..<candidate_capacity(sizes.len.i64(), entries)], candidate: mutable f64 = 0.0, recent: mutable f64 = 0.0, pending: mutable i64 = 0, previous: mutable i64 = 0, flags|:
                 if index > 0 and steps[index] > steps[index - 1]:
                     recent <- |candidate|
+                        assert(steps[index] - steps[index - 1] - 1 >= 0)
                         skipped: f64 = decay(fade, steps[index] - steps[index - 1] - 1)
                         candidate <- (fade * candidate + pending.f64()) * skipped
                         (fade * recent + (cache.misses - previous).f64()) * skipped
@@ -252,7 +262,112 @@ extend Hindsight:
                     pending <- 0
                 pending += flags[index].i64()
                 flags[index] <- 1 if candidate < recent else 0
+                assert(sizes.len == cache.pages.count and steps[index] >= 0 and index.i64() >= 0)
                 cache <- touch(cache, sizes, token, steps[index], index.i64())
                 if cache.bytes > budget or cache.count > entries:
                     # Equal scores leave the exact last-touch ordinal as the tie break.
+                    assert(sizes.len == cache.pages.count and budget >= 0 and entries >= 0)
                     cache <- try trim(cache, sizes, scores[0:cache.count], budget, entries)
+
+# Replay §85.4 in two passes. Only owners still resident at the end need
+# counters. A visit links to the next use of that page before eviction.
+module ReadGroups:
+    private:
+        struct Owner:
+            first: i64
+            last: i64
+
+        struct Visit:
+            page: i64
+            start: i64
+            following: mutable i64
+
+        struct Partner:
+            page: i64
+            count: mutable i64
+
+        # The last visit of each live owner is its position in recency order.
+        # Expire after a whole step so an early read cannot evict another
+        # member of that same step before it has had a chance to move.
+        def history(steps: view[i64], trace: view[i64], pages: i64, items: i64, together: i64) -> (owners: darray[Owner], visits: darray[Visit]) error[ResidencyError] can[Memory.Allocate, Abort.Panic]:
+            for index, token in trace.enumerate() |owners: mutable darray[Owner] = [Owner{first: -1, last: -1} for _ in 0..<pages], visits: mutable darray[Visit] = [], start: mutable i64 = 0, live: mutable i64 = 0, oldest: mutable i64 = 0| -> (owners, visits):
+                raise ResidencyError.InvalidTime if steps[index] < 0 or (index > 0 and steps[index] < steps[index - 1])
+                raise ResidencyError.InvalidPage if (token if token >= 0 else -(token + 1)) >= pages
+                if token >= 0 and visits.count.i64() - start < together and owners[token].last < start:
+                    owners[token] <- |visits, live|
+                        position: i64 = visits.count.i64()
+                        if owners[token].last < 0:
+                            live += 1
+                            Owner{first: position, last: position}
+                        else:
+                            visits[owners[token].last].following <- position
+                            Owner{first: owners[token].first, last: position}
+                    visits <- visits.push(Visit{page: token, start: start, following: -1})
+                if index + 1 == trace.len or steps[index + 1] != steps[index]:
+                    while live > items |oldest, owners, live|:
+                        live <- |owners|
+                            page: i64 = visits[oldest].page
+                            if owners[page].last == oldest:
+                                owners[page] <- Owner{first: -1, last: -1}
+                                live - 1
+                            else:
+                                live
+                        oldest += 1
+                    start <- visits.count.i64()
+
+        # Move the best remaining partner to the front without disturbing
+        # ties. Pruning establishes the new insertion order for later steps.
+        def rank(counts: mutable view[Partner], limit: i64) -> void can[Abort.Panic]:
+            requires limit >= 0 and limit <= counts.len
+            for index in 0..<limit |counts|:
+                best: i64 =
+                    for candidate in (index + 1)..<counts.len.i64() |winner: mutable i64 = index| -> winner:
+                        winner <- candidate if counts[candidate].count > counts[winner].count
+                if best != index:
+                    chosen: Partner = counts[best]
+                    while cursor > index |counts, cursor: mutable i64 = best|:
+                        counts[cursor] <- counts[cursor - 1]
+                        cursor -= 1
+                    counts[index] <- chosen
+
+        def observed(counts: mutable darray[Partner], page: i64) -> darray[Partner] can[Memory.Allocate, Abort.Panic]:
+            for index, partner in counts[:].enumerate():
+                if partner.page == page:
+                    counts[index].count += 1
+                    return counts
+            counts <- counts.push(Partner{page: page, count: 1})
+            counts
+
+    public:
+        # Each output row has partners cells. Page codes are dense, and
+        # -1 pads the row after its last qualifying partner.
+        def replay(steps: view[i64], trace: view[i64], output: mutable view[i64], partners: i64, share: f64, least: i64, items: i64, together: i64) -> i64 error[ResidencyError] can[Memory.Allocate, Abort.Panic]:
+            raise ResidencyError.InvalidBudget if partners <= 0 or least < 0 or items < 0 or together < 0 or not (share >= 0.0 and share <= 1.0)
+            raise ResidencyError.InvalidOutput if output.len.i64() % partners != 0
+            raise ResidencyError.InvalidTime if steps.len != trace.len
+            owners, visits =
+                pages: i64 = output.len.i64() / partners
+                raise ResidencyError.TraceTooLong if trace.len > 0x7fffffffffffffff / 24 or pages > 0x7fffffffffffffff / 16
+                try history(steps, trace, pages, items, together)
+            for page, owner in owners[:].enumerate() |counts: mutable darray[Partner] = [], total: mutable i64 = 0, output| -> total:
+                counts <- counts.clear()
+                uses: i64 =
+                    while position >= 0 |position: mutable i64 = owner.first, uses: mutable i64 = 0, counts| -> uses:
+                        position <- |counts|
+                            current: Visit = visits[position]
+                            while member < visits.count and visits[member].start == current.start |member: mutable i64 = current.start, counts|:
+                                counts <- observed(counts, visits[member].page) if visits[member].page != page
+                                member += 1
+                            current.following
+                        if counts.count.i64() > 4 * partners:
+                            assert(2 * partners >= 0 and 2 * partners <= counts[:].len)
+                            rank(counts[:], 2 * partners)
+                            counts <- counts.resize((2 * partners).usize())
+                        uses += 1
+                limit: i64 = partners if partners < counts.count else counts.count.i64()
+                assert(limit >= 0 and limit <= counts[:].len)
+                rank(counts[:], limit)
+                for column in 0..<partners |output, total|:
+                    eligible: bool = column < limit and counts[column].count >= least and counts[column].count.f64() >= share * uses.f64()
+                    output[page.i64() * partners + column] <- counts[column].page if eligible else -1
+                    total += 1 if eligible

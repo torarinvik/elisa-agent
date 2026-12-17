@@ -108,3 +108,34 @@ def lessons() -> Callable[[], int]:
     if output[:len(expected)] != expected:
         raise RuntimeError("packed paging lessons disagree with the access log")
     return run
+
+
+def groups() -> tuple[Callable[[], int], Callable[[], None]]:
+    """Rank partners in a bounded read history against the interactive policy."""
+    from itertools import groupby
+
+    from nca.memory import Groups
+
+    sizes, _, accesses, trace = fixture()
+    steps = array("q", (access.step for access in accesses))
+    policy: Groups[int] = Groups(items=2048, least=2, share=0.1)
+    for _, step in groupby(zip(steps, trace, strict=True), key=lambda pair: pair[0]):
+        policy.together([page for _, page in step if page >= 0])
+    expected = array("q")
+    for page in range(len(sizes)):
+        row = policy.of(page)
+        expected.extend(row)
+        expected.extend([-1] * (policy.partners - len(row)))
+    links = len(expected) - expected.count(-1)
+    output = array("q", [-1]) * len(expected)
+
+    def run() -> int:
+        if policy.replay_into(steps, trace, output) != links:
+            raise RuntimeError("unexpected number of partners")
+        return len(trace)
+
+    def check() -> None:
+        if output != expected:
+            raise RuntimeError("native partner ranking disagrees with the read history")
+
+    return run, check

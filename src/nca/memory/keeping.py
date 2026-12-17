@@ -8,10 +8,13 @@ accesses into what a ``Keeping`` should have foretold, with no judgement or paym
 """
 from __future__ import annotations
 
+from array import array
 from collections import Counter, OrderedDict
 from collections.abc import Callable, Hashable, Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from typing import Generic, Protocol, TypeVar
+
+from nca import native
 
 #: How many of an entry's latest reads its ``Use`` recalls.
 RECALLED = 4
@@ -198,6 +201,23 @@ class Groups(Generic[Item]):
         self.partners, self.share, self.least, self.items, self.most = partners, share, least, items, together
         self._uses: OrderedDict[Item, int] = OrderedDict()
         self._with: dict[Item, Counter[Item]] = {}
+
+    def replay_into(self, steps: array[int] | memoryview, trace: array[int] | memoryview,
+                    output: array[int] | memoryview) -> int:
+        """Rank partners from an independent trace using this policy's limits.
+
+        Start empty and leave the interactive counters unchanged. Use disjoint
+        contiguous signed 64-bit buffers. Pair each page code with a nonnegative
+        nondecreasing step. As in ResidencyReplay, writes use complemented codes
+        and do not count as reads. Reserve one row of ``partners`` cells per page.
+        The result counts all qualifying entries across rows, padded with -1.
+        """
+        kernel = native.load("residency")
+        if kernel is None:
+            raise ImportError("packed group replay requires the native Elisa extension")
+        count: int = kernel.read_groups(steps, trace, output, self.partners, self.share,
+                                       self.least, self.items, self.most)
+        return count
 
     def together(self, items: Sequence[Item]) -> None:
         """Count items used together. Only the first few of a long run are counted with each other."""

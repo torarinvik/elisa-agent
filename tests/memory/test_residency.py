@@ -135,3 +135,61 @@ def test_hindsight_rejects_invalid_trace_before_writing(
     with pytest.raises(residency.ResidencyError):
         hindsight_into(array("q", [0]), array("q", times), array("q", codes), end, output)
     assert output == array("q", [-1]) * capacity
+
+
+def test_group_replay_matches_online_counts_and_preserves_state(residency: ModuleType) -> None:
+    from nca.memory import Groups
+
+    rng = Random(432)
+    for _ in range(96):
+        pages = rng.randrange(1, 21)
+        width = rng.randrange(1, 6)
+        groups: Groups[int] = Groups(partners=width, items=rng.randrange(24), together=rng.randrange(12),
+                                     least=rng.randrange(4), share=rng.choice((0.0, 0.2, 0.5, 1.0)))
+        steps, trace = array("q"), array("q")
+        for step in range(rng.randrange(30)):
+            row = rng.choices(range(-pages, pages), k=rng.randrange(22))
+            groups.together([token for token in row if token >= 0])
+            steps.extend([step] * len(row))
+            trace.extend(row)
+        expected = [groups.of(page) for page in range(pages)]
+        output = array("q", [99]) * (width * pages)
+        assert groups.replay_into(steps, trace, output) == sum(map(len, expected))
+        for page, row_expected in enumerate(expected):
+            assert groups.of(page) == row_expected
+            assert tuple(output[page * width:(page + 1) * width]) == row_expected + (-1,) * (width - len(row_expected))
+
+
+def test_group_replay_resets_evicted_owners_but_counts_the_entire_step(residency: ModuleType) -> None:
+    from nca.memory import Groups
+
+    groups: Groups[int] = Groups(partners=2, items=2, least=1, share=0.0)
+    groups.together([2, 3])
+    steps = array("q", [0, 0, 1, 1, 2, 2, 2, 2])
+    trace = array("q", [0, 1, 2, 3, 2, 2, 0, 3])
+    output = array("q", [99]) * 8
+    assert groups.replay_into(steps, trace, output) == 4
+    assert output.tolist() == [2, 3, -1, -1, -1, -1, 2, 0]
+    assert groups.of(2) == (3,)
+
+
+@pytest.mark.parametrize(("times", "tokens", "cells"), [
+    ([0], [], 4), ([0, -1], [0, 1], 4), ([2, 1], [1, 0], 4), ([1], [2], 4),
+    ([0, 1], [0, -(2**63)], 4), ([1], [0], 3), ([1], [0], 0),
+])
+def test_group_replay_rejects_malformed_logs_before_output(
+        residency: ModuleType, times: list[int], tokens: list[int], cells: int) -> None:
+    from nca.memory import Groups
+
+    output = array("q", [42]) * cells
+    with pytest.raises(residency.ResidencyError):
+        Groups[int](partners=2).replay_into(array("q", times), array("q", tokens), output)
+    assert output.tolist() == [42] * cells
+
+
+def test_group_replay_requires_native_execution(monkeypatch: pytest.MonkeyPatch) -> None:
+    from nca.memory import Groups
+
+    monkeypatch.setenv("NCA_NATIVE", "0")
+    with pytest.raises(ImportError, match="native"):
+        Groups[int]().replay_into(array("q"), array("q"), array("q"))
