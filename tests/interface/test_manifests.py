@@ -3,6 +3,7 @@
 import os
 import subprocess
 from collections.abc import Iterator
+from itertools import accumulate
 from pathlib import Path
 from types import ModuleType
 
@@ -113,6 +114,20 @@ def test_discovery_skips_other_files_and_refuses_duplicates(folder: Path, kernel
         "example.first@1.0": "a.so"}
     assert {library.name: reason for library, reason in found.refused.items()} == {
         "b.dylib": "Duplicate", "inner.so": "Unopened"}
+
+
+def test_discovery_orders_packed_paths_by_bytes(tmp_path: Path, kernel: ModuleType) -> None:
+    assert not manifests.discovered(tmp_path).refused
+    # More than the insertion-sort threshold, including a complete path prefix.
+    names = ["é.so", "a.so.so", "a.so", "z.dylib", *[f"shared-prefix-{i}.so" for i in range(35)]]
+    for name in reversed(names):
+        (tmp_path / name).mkdir()
+    result = kernel.discover_libraries(native.library_path(tmp_path))
+    paths = sorted(native.library_path(path) for path in tmp_path.iterdir())
+    assert bytes(result["paths"]) == b"".join(paths)
+    assert list(result["path_ends"]) == list(accumulate(map(len, paths)))
+    assert list(result["manifest_ends"]) == [0] * len(paths)
+    assert list(result["refusals"]) == [kernel.ManifestError.variants.index("Unopened") + 1] * len(paths)
 
 
 def test_discovery_of_a_missing_folder(tmp_path: Path, kernel: ModuleType) -> None:

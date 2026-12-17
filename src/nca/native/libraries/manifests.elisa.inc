@@ -11,7 +11,7 @@ module LibraryManifests:
         def written(path: cstr, output: mutable view[u8]) -> i64 error[ManifestError] can[Abort.Panic, Memory.Allocate, Global.Read, Global.Write, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             requires output.len > 0
             handle: void& = get (ResidentLibraries::opened(path) can Global{Read,Write}) else raise ManifestError.Unopened
-            length: i64 =
+            length: i64 = |output|
                 describe: void& = get lookup_symbol(handle, "nca_manifest_v1") else raise ManifestError.Undescribed
                 describe.call_as[fn(mutable u8&, usize) -> i64](&output[0], output.len) can[Unsafe.PointerCast, Unsafe.PointerArithmetic]
             raise ManifestError.Undescribed if length <= 0

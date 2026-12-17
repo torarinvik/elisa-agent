@@ -1,5 +1,6 @@
 # The expert libraries in a folder, found and described without a host language (§93.4).
 include "std:elisacore_directories.elisa"
+include "std:collections.elisa"
 
 # The libraries found in a folder, in the byte order of their paths, each with the checked
 # manifest it exports or the reason it was refused.
@@ -51,27 +52,23 @@ module ExpertRegistry:
                     paths.extend([(folder[position] if position < folder.len else 47 if position == folder.len else name[position - folder.len - 1] if position <= folder.len + name.len else 0) for position in 0..<folder.len + name.len + 2])
                     ends <- ends.push(paths.count.i64())
 
-        # The paths sorted by their bytes.
+        # Sort borrowed path spans while the original packing stays alive.
         def in_name_order(paths: darray[u8]&, ends: darray[i64]&) -> (paths: darray[u8], ends: darray[i64]) can[Abort.Panic, Memory.Allocate]:
-            order: darray[usize] =
-                ranks: darray[usize] = [(earlier + (1 if before(paths, ends, other, index) else 0) for other in 0..<ends.count with earlier: usize = 0) for index in 0..<ends.count]
-                [(found if ranks[candidate] != rank else candidate for candidate in 0..<ends.count with found: usize = 0) for rank in 0..<ends.count]
-            for index in order |sorted: mutable darray[u8] = [], sorted_ends: mutable darray[i64] = []| -> (sorted, sorted_ends):
-                sorted.extend([paths[position] for position in start_of(ends, index)..<ends[index].usize()])
-                sorted_ends <- sorted_ends.push(sorted.count.i64())
+            order: mutable darray[view[u8]] = [paths[start_of(ends, index):end.usize()] for index, end in ends.enumerate()]
+            sort[view[u8]](order, before)
+            for path in order |sorted: mutable darray[u8] = [], sorted_ends: mutable darray[i64] = []| -> (sorted, sorted_ends):
+                sorted.extend(path)
+                sorted_ends.push(sorted.count.i64())
 
         def start_of(ends: darray[i64]&, index: usize) -> usize can[Abort.Panic]:
             (0 if index == 0 else ends[index - 1]).usize()
 
-        # Whether the path at `left` sorts before the path at `right`. Each ends in its only NUL,
-        # so two paths differ no later than the shorter one's NUL, which sorts it first; the
-        # search stops at the first difference and reads no further into either.
-        def before(paths: darray[u8]&, ends: darray[i64]&, left: usize, right: usize) -> bool can[Abort.Panic]:
-            left_start: usize = start_of(ends, left)
-            right_start: usize = start_of(ends, right)
-            length: usize = ends[left].usize() - left_start
-            differs: usize = (found if found < length or paths[left_start + position] == paths[right_start + position] else position for position in 0..<length with found: usize = length)
-            differs < length and paths[left_start + differs] < paths[right_start + differs]
+        def before(left: view[u8], right: view[u8]) -> bool:
+            for index, byte in left.enumerate() |result: mutable bool = left.len < right.len| -> result:
+                break if index >= right.len
+                if byte != right[index]:
+                    result <- byte < right[index]
+                    break
 
         # Each library's manifest, or the code of the reason it was refused.
         def described(paths: darray[u8]&, ends: darray[i64]&) -> (manifests: darray[u8], ends: darray[i64], refusals: darray[i64]) can[Abort.Panic, Memory.Allocate, Global.Read, Global.Write, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
@@ -82,9 +79,10 @@ module ExpertRegistry:
                         manifest:
                             (manifest, 0)
                         error failure:
-                            ([], failure.i64() + 1)
+                            empty: darray[u8] = []
+                            (empty, failure.i64() + 1)
                 _ = ResidentLibraries::settled() can Global{Read,Write}
-                manifests.extend([outcome.manifest[position] for position in 0..<outcome.manifest.count])
+                manifests.extend(outcome.manifest[:])
                 manifest_ends <- manifest_ends.push(manifests.count.i64())
                 refusals <- refusals.push(outcome.refusal)
 
@@ -109,6 +107,7 @@ module ExpertRegistry:
         def manifest_in(path: cstr, room: usize, again: bool) -> darray[u8] error[ManifestError] can[Abort.Panic, Memory.Allocate, Global.Read, Global.Write, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             written: (bytes: darray[u8], length: i64) =
                 bytes: mutable darray[u8] = [0 for _ in 0..<room]
+                raise ManifestError.Undescribed if bytes.count == 0
                 length: i64 = try (LibraryManifests::written(path, bytes[0:bytes.count]) can Global{Read,Write})
                 (bytes, length)
             return [written.bytes[position] for position in 0..<written.length.usize()] if written.length <= room.i64()

@@ -596,8 +596,9 @@ manifest leaves no more libraries open than the limit. A refusal is a
 `read` decodes the checked bytes into an `nca.abi.Manifest` with the entries
 and the step's ABI version. `ExpertRegistry::discovered`
 ([`native/libraries/registry.elisa.inc`](src/nca/native/libraries/registry.elisa.inc))
-finds the libraries in a folder with the standard library's `Directories`,
-reads them in the byte order of their paths, settles the resident table after
+finds libraries with `Directories` and uses the standard library sort on
+borrowed slices of the packed paths. It reads libraries in byte order,
+settles the resident table after
 each, and records a refused library's reason, a second claim of one reference
 included, rather than stopping (§93.4); `discover_libraries` hands the result
 to Python's `discovered`. Python decodes the format a second time, for its own
