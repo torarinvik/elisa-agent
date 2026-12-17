@@ -11,6 +11,7 @@ from typing import TypedDict
 from nca import native
 from nca.memory.indexed import ChannelState
 from nca.memory.records import MemoryFull
+from nca.memory.store import Store as SQLiteStore
 
 
 @dataclass(frozen=True)
@@ -71,6 +72,9 @@ def _frame(frame: PageFrame) -> _Frame:
 class PageJournal:
     """Read and write pages in an existing host-provisioned version 4 store.
 
+    Supplying a SQLite store reuses its file URI and checks the connection
+    at construction. The journal opens its own connection for each batch.
+
     A batch opens one writer transaction. Each frame expires old unpinned
     pages before admitting its writes. If any frame fails, the entire batch
     rolls back, including the clock, expiry and byte charges. Calls require
@@ -80,8 +84,8 @@ class PageJournal:
     borrowed buffers unchanged until a call returns.
     """
 
-    def __init__(self, path: str | Path) -> None:
-        self._path = Path(path).absolute().as_uri()
+    def __init__(self, path: str | Path | SQLiteStore) -> None:
+        self._path = path._journal_uri() if isinstance(path, SQLiteStore) else Path(path).absolute().as_uri()
         kernel = native.load("page_journal")
         if kernel is None:
             raise ImportError("page journaling requires the native Elisa extension")

@@ -233,7 +233,7 @@ class WorkingMemory:
             return self._pages.store.read_working_into(
                 self._pages.receipt, names, channels, points, rows, payload,
                 resident_bytes=available, resident_entries=resident_entries, _shared=isinstance(self._pages, Store))
-        journal = PageJournal(self._pages._journal_path())
+        journal = PageJournal(self._pages)
         return journal._read_working_into(self.step, names, channels, points, rows, payload, available, resident_entries)
 
     def advance_encoded(self, sizes: array[int] | memoryview, payload: bytes | memoryview) -> int:
@@ -259,7 +259,7 @@ class WorkingMemory:
         elif isinstance(self._pages, IndexedChannels):
             following = self._pages.advance_encoded(names, limits, sizes, payload)
         else:
-            journal = PageJournal(self._pages._journal_path())
+            journal = PageJournal(self._pages)
             following = journal.advance_encoded(self.step, names, limits, sizes, payload)
         if following == self.step:
             return self.step

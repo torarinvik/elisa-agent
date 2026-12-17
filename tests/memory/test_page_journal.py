@@ -621,3 +621,32 @@ def test_indexed_steps_match_journal(journal_path: tuple[Path, Store], tmp_path:
         with pytest.raises(StoreConflict):
             store.advance_encoded(receipt, 6, ("a",), array("q", [0]), array("q", lengths), payload)
     assert target.read_bytes() == before
+
+
+def test_repeated_working_reads_recheck_store_and_backend(
+        journal_path: tuple[Path, Store], monkeypatch: pytest.MonkeyPatch) -> None:
+    path, _ = journal_path
+    store = Store(path.with_name("pages #1%.sqlite"), capacity_bytes=16)
+    memory = WorkingMemory({"a": None}, store=store, codecs={"a": Codec(encode_bytes, bytes)}, resident_bytes=0)
+    store.write([("a", 0, b"ok", None)], 0)
+    rows, payload = array("q", [-1]) * 3, bytearray(2)
+
+    def read() -> None:
+        memory.read_encoded_into(array("q", [0, 0]), rows, payload, resident_entries=0)
+        assert payload == b"ok"
+
+    try:
+        read()
+        store._db.execute("BEGIN")
+        with pytest.raises(sqlite3.ProgrammingError, match="transaction"):
+            read()
+        store._db.rollback()
+        with monkeypatch.context() as context:
+            context.setenv("NCA_NATIVE", "0")
+            with pytest.raises(ImportError, match="native"):
+                read()
+        read()
+    finally:
+        store.close()
+    with pytest.raises(sqlite3.ProgrammingError):
+        read()
