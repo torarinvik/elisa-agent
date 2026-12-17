@@ -15,16 +15,16 @@ from nca.memory.records import MemoryRecord
 from nca.objects import Ref
 
 
-def _number_token(value: float | None) -> bytes:
+def _number_token(value: float | None) -> str:
     if value is None:
-        return b"null"
+        return "null"
     if type(value) is int or type(value) is float:
-        return repr(value).encode("ascii")
+        return repr(value)
     if isinstance(value, bool):
-        return b"true" if value else b"false"
+        return "true" if value else "false"
     if isinstance(value, int):
-        return int.__repr__(value).encode("ascii")
-    return float.__repr__(value).encode("ascii")
+        return int.__repr__(value)
+    return float.__repr__(value)
 
 
 def _number_value(token: bytes) -> float:
@@ -35,7 +35,7 @@ def _number_value(token: bytes) -> float:
     if b"." not in token and b"e" not in token:
         return int(token)
     value = float(token)
-    if _number_token(value) != token:
+    if _number_token(value).encode("ascii") != token:
         raise ValueError("noncanonical memory record number")
     return value
 
@@ -59,9 +59,9 @@ def _value(record: MemoryRecord) -> _Value:
     parents = record.parents
     return {
         "type_id": record.type_id.encode(), "payload": record.payload,
-        "producer": record.producer.encode(), "observed_at": _number_token(record.observed_at),
+        "producer": record.producer.encode(), "observed_at": _number_token(record.observed_at).encode("ascii"),
         "parents": [parent.encode() for parent in parents] if parents else (),
-        "confidence": _number_token(record.confidence),
+        "confidence": _number_token(record.confidence).encode("ascii"),
         "supersedes": supersedes.encode() if (supersedes := record.supersedes) else b"",
     }
 
@@ -313,7 +313,17 @@ class IndexedRecords:
         require_effect(self.write_effect)
         if self._closed:
             raise RuntimeError("record channel is closed")
-        values = [_value(item) for item in records]
+        # Borrow plain UTF-8 fields and payloads. Custom encoders retain
+        # their scalar semantics, including failures before publication.
+        values = [
+            {"type_id": item.type_id, "payload": item.payload, "producer": item.producer,
+             "observed_at": _number_token(item.observed_at),
+             "parents": [parent.encode() for parent in item.parents] if item.parents else (),
+             "confidence": _number_token(item.confidence),
+             "supersedes": item.supersedes.encode() if item.supersedes else b""}
+            if type(item.type_id) is str and type(item.producer) is str else _value(item)
+            for item in records
+        ]
         try:
             results = self.store._kernel.append_records(
                 self.store._path, self.channel.encode(), randbits(63) or 1, values,

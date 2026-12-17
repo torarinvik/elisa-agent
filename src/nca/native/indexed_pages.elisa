@@ -148,8 +148,8 @@ def append_bound_records(path: cstr, name: view[u8], transaction: u64, ends: vie
     try IndexedPages::append_bound_records(path, name, transaction, ends, references, payload, budget, payload_bytes)
 
 @python_release_gil
-def append_records(path: cstr, name: view[u8], transaction: u64, values: darray[RecordValue], budget: usize, payload_bytes: usize) -> darray[RecordAppend] error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
-    try IndexedPages::append_records(path, name, transaction, &values, budget, payload_bytes)
+def append_records(path: cstr, name: view[u8], transaction: u64, values: darray[RecordInput], budget: usize, payload_bytes: usize) -> darray[RecordAppend] error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+    try IndexedPages::append_inputs(path, name, transaction, &values, budget, payload_bytes)
 
 @python_release_gil
 def evict_text_into(path: cstr, name: view[u8], transaction: u64, references: darray[sview], protection: view[u8], needed: u64, forced: bool, charges: mutable view[u64], budget: usize, payload_bytes: usize) -> usize error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:

@@ -606,18 +606,44 @@ extend IndexedPages:
                             current: PageReceipt = try inspect(path, budget)
                             0.u64() if current.store == snapshot.receipt.store and current.generation > snapshot.receipt.generation else raise failure
 
-        def append_record(path: cstr, name: view[u8], transaction: u64, value: RecordValue&, budget: usize, payload_bytes: usize) -> RecordAppend error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
-            raise RootError.Conflict if transaction == 0
+    private:
+        effect AppendSource:
+            def encode(index: usize, limit: usize) -> dstr error[RootError]
+
+        handler static OwnedRecords(values: darray[RecordValue]&) for AppendSource:
+            def encode(index: usize, limit: usize) -> dstr error[RootError]:
+                try RecordCodec::encode(&values[index], limit)
+
+        handler static BorrowedRecords(values: darray[RecordInput]&) for AppendSource:
+            def encode(index: usize, limit: usize) -> dstr error[RootError]:
+                try RecordCodec::encode_input(&values[index], limit)
+
+        # Validate the transaction span once. Encode and publish one record
+        # at a time so later errors leave the same durable prefix.
+        def append_batch(path: cstr, name: view[u8], transaction: u64, count: usize, budget: usize, payload_bytes: usize) -> darray[RecordAppend] error[RootError] can[AppendSource, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+            raise RootError.Conflict if transaction == 0 or count.u64() > 0xffffffffffffffff - transaction
+            [try append_encoded_record(path, name, transaction + index.u64(), (try AppendSource.encode(index, payload_bytes))[:], budget, payload_bytes) for index in 0..<count]
+
+        def append_encoded_record(path: cstr, name: view[u8], transaction: u64, encoded: view[u8], budget: usize, payload_bytes: usize) -> RecordAppend error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             position, reference =
-                encoded: darray[u8] = try RecordCodec::encode(value, payload_bytes)
-                digest: darray[u8] = try record_reference(encoded[0:encoded.count])
-                change: RecordChange = RecordChange{name: name, reference: digest[0:digest.count], encoded: encoded[0:encoded.count], remove: 0}
+                digest: darray[u8] = try record_reference(encoded)
+                change: RecordChange = RecordChange{name: name, reference: digest[0:digest.count], encoded: encoded, remove: 0}
                 (try admit_record(path, transaction, change, budget, payload_bytes), digest)
             RecordAppend{position: position, reference: reference}
 
+    public:
+        def append_record(path: cstr, name: view[u8], transaction: u64, value: RecordValue&, budget: usize, payload_bytes: usize) -> RecordAppend error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+            raise RootError.Conflict if transaction == 0
+            encoded = try RecordCodec::encode(value, payload_bytes)
+            try append_encoded_record(path, name, transaction, encoded[:], budget, payload_bytes)
+
         def append_records(path: cstr, name: view[u8], transaction: u64, values: darray[RecordValue]&, budget: usize, payload_bytes: usize) -> darray[RecordAppend] error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
-            raise RootError.Conflict if transaction == 0 or values.count.u64() > 0xffffffffffffffff - transaction
-            [try append_record(path, name, transaction + index.u64(), &value, budget, payload_bytes) for index, value in values[:].enumerate()]
+            can AppendSource with OwnedRecords(values):
+                return try append_batch(path, name, transaction, values.count, budget, payload_bytes)
+
+        def append_inputs(path: cstr, name: view[u8], transaction: u64, values: darray[RecordInput]&, budget: usize, payload_bytes: usize) -> darray[RecordAppend] error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+            can AppendSource with BorrowedRecords(values):
+                return try append_batch(path, name, transaction, values.count, budget, payload_bytes)
 
         def bind_records(values: darray[RecordValue]&, payload_bytes: usize) -> EncodedRecords error[RootError] can[Abort.Panic, Memory.Allocate]:
             raise RootError.Exhausted if values.count > 0x7fffffffffffffff / 71

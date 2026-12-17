@@ -352,6 +352,22 @@ def test_repeated_eviction_rechecks_protection_order_and_authority(store: Indexe
         channel.evict_ordered_into(refs[::-1], frozenset(), [], forced=True, needed=1)
 
 
+def test_batch_encode_failure_precedes_publication(store: IndexedStore) -> None:
+    store.create_channels(1, 1, capacity_bytes=5000)
+    channel = store.records(read_effect="read", write_effect="write")
+
+    class Producer(str):
+        def encode(self, encoding: str = "utf-8", errors: str = "strict") -> bytes:
+            raise ValueError("custom producer encoding")
+
+    first = MemoryRecord("item", b"first", "source", 1)
+    with expert_scope(BOTH):
+        for producer, failure in ((Producer("source"), ValueError), ("\ud800", UnicodeEncodeError)):
+            with pytest.raises(failure):
+                channel.append_many([first, MemoryRecord("item", b"second", producer, 2)])
+            assert not list(channel.replay(limit=2))
+
+
 def test_bound_append_snapshots_inputs_and_rechecks_authority(store: IndexedStore) -> None:
     store.create_channels(1, 1, capacity_bytes=5000)
     channel = store.records(read_effect="read", write_effect="write")
@@ -626,8 +642,9 @@ def test_native_codec_identity(store: IndexedStore, monkeypatch: pytest.MonkeyPa
     assert error.value.code == 6
 
     monkeypatch.setattr(MemoryRecord, "encode", lambda self: pytest.fail("Python record encoding"))
-    channel = records(store)
+    channel = store.records(read_effect="read", write_effect="write")
     with expert_scope(BOTH), effect_scope(BOTH):
+        assert channel.append_many([record, record]) == ((1, reference), (1, reference))
         assert channel.append(record) == reference
         ordered, = channel.get_many((reference,))
         replayed, = channel.replay(limit=1)

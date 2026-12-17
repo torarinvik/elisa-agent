@@ -12,6 +12,16 @@ struct RecordValue:
     confidence: darray[u8]
     supersedes: darray[u8]
 
+# Batch ingestion borrows UTF-8 and payload bytes for the duration of the call.
+struct RecordInput:
+    type_id: sview
+    payload: view[u8]
+    producer: sview
+    observed_at: sview
+    parents: darray[darray[u8]]
+    confidence: sview
+    supersedes: view[u8]
+
 module RecordCodec:
     private:
         # Preserve integers exactly. Only 309-digit magnitudes can straddle
@@ -64,11 +74,11 @@ module RecordCodec:
             data <- data.extend(text)
             data
 
-        def quoted_reference(data: mutable dstr, reference: darray[u8]&, budget: usize) -> dstr error[RootError] can[Abort.Panic, Memory.Allocate]:
-            raise RootError.MissingParent if not valid_reference(reference[0:reference.count])
+        def quoted_reference(data: mutable dstr, reference: view[u8], budget: usize) -> dstr error[RootError] can[Abort.Panic, Memory.Allocate]:
+            raise RootError.MissingParent if not valid_reference(reference)
             raise RootError.Exhausted if data.count > budget or budget - data.count < 73
             data <- data.push(34)
-            data.extend(reference[0:reference.count])
+            data.extend(reference)
             data <- data.push(34)
             data
 
@@ -82,8 +92,8 @@ module RecordCodec:
                 34 | 92 -> byte
                 _ -> 0
 
-        def escaped(data: mutable dstr, text: darray[u8]&, budget: usize) -> dstr error[RootError] can[Abort.Panic, Memory.Allocate]:
-            for byte in text[0:text.count] |data| -> data:
+        def escaped(data: mutable dstr, text: view[u8], budget: usize) -> dstr error[RootError] can[Abort.Panic, Memory.Allocate]:
+            for byte in text |data| -> data:
                 data <-
                     code: u8 = escape(byte)
                     raise RootError.Exhausted if data.count >= budget
@@ -107,37 +117,43 @@ module RecordCodec:
             nibble + 48 if nibble < 10 else nibble + 87
 
         def encode(value: RecordValue&, budget: usize) -> dstr error[RootError] can[Abort.Panic, Memory.Allocate]:
+            try encode_fields(value.type_id.as_sview(), value.payload[:], value.producer.as_sview(), value.observed_at.as_sview(), &value.parents, value.confidence.as_sview(), value.supersedes[:], budget)
+
+        def encode_input(value: RecordInput&, budget: usize) -> dstr error[RootError] can[Abort.Panic, Memory.Allocate]:
+            try encode_fields(value.type_id, value.payload, value.producer, value.observed_at, &value.parents, value.confidence, value.supersedes, budget)
+
+    private:
+        def encode_fields(type_id: sview, payload: view[u8], producer: sview, observed_at: sview, parents: darray[darray[u8]]&, confidence: sview, supersedes: view[u8], budget: usize) -> dstr error[RootError] can[Abort.Panic, Memory.Allocate]:
             encoded: mutable dstr =
                 prefix: dstr =
                     header: dstr =
                         numbers: dstr =
                             data: mutable dstr = ""
                             data <- try append_text(data, "{\"confidence\":", budget)
-                            data <- try append_text(data, value.confidence.as_sview(), budget)
+                            data <- try append_text(data, confidence, budget)
                             data <- try append_text(data, ",\"observed_at\":", budget)
-                            data <- try append_text(data, value.observed_at.as_sview(), budget)
+                            data <- try append_text(data, observed_at, budget)
                             try append_text(data, ",\"parents\":[", budget)
-                        for index, parent in value.parents[0:value.parents.count].enumerate() |data: mutable dstr = numbers| -> data:
+                        for index, parent in parents[0:parents.count].enumerate() |data: mutable dstr = numbers| -> data:
                             if index > 0:
                                 data <- try append_text(data, ",", budget)
-                            data <- try quoted_reference(data, &parent, budget)
+                            data <- try quoted_reference(data, parent[:], budget)
                     try append_text(header, "],\"payload\":\"", budget)
-                raise RootError.Exhausted if value.payload.count > (budget - prefix.count) / 2
-                for byte in value.payload[0:value.payload.count] |data: mutable dstr = prefix| -> data:
+                raise RootError.Exhausted if payload.len > (budget - prefix.count) / 2
+                for byte in payload |data: mutable dstr = prefix| -> data:
                     data <- data.push(hex_digit(byte >> 4)).push(hex_digit(byte & 15))
             encoded <- try append_text(encoded, "\",\"producer\":\"", budget)
-            encoded <- try escaped(encoded, &value.producer, budget)
+            encoded <- try escaped(encoded, producer, budget)
             encoded <- try append_text(encoded, "\",\"supersedes\":", budget)
             encoded <-
-                if value.supersedes.count == 0:
+                if supersedes.len == 0:
                     try append_text(encoded, "null", budget)
                 else:
-                    try quoted_reference(encoded, &value.supersedes, budget)
+                    try quoted_reference(encoded, supersedes, budget)
             encoded <- try append_text(encoded, ",\"type\":\"", budget)
-            encoded <- try append_text(encoded, value.type_id.as_sview(), budget)
+            encoded <- try append_text(encoded, type_id, budget)
             try append_text(encoded, "\"}", budget)
 
-    private:
         def nibble(byte: u8) -> u8 error[RootError]:
             return byte - 48 if byte >= 48 and byte <= 57
             byte - 87 if byte >= 97 and byte <= 102 else raise RootError.Corrupt
