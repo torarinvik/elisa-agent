@@ -72,26 +72,29 @@ def sparse_snapshots(path: cstr) -> i32 error[RootError] can[Abort.Panic, Memory
             _: 20
             error failure: 0 if failure == RootError.Conflict else 21
 
-def branch_value(tree: PageTree&, tip: PageTip, point: PageLookup) -> i32 error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+def branch_value[Owner](tree: PageTree[Owner]&, tip: PageTip[Owner], point: PageLookup) -> i32 error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
     result: BranchRead = try PageBranches::read(tree, tip, point, 1)
     return -1 if not result.present
     result.bytes[0].i32() if result.bytes.count == 1 else -2
 
+struct BranchOwner:
+    identity: u64
+
 def branches(path: cstr) -> i32 error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
-    tree: mutable PageTree = try PageBranches::open_tree(path, 9, 8192, 3, 4)
-    original: PageTip = PageBranches::tip(&tree)
+    tree: mutable PageTree[BranchOwner] = try PageBranches::open_tree[BranchOwner](path, 9, 8192, 3, 4)
+    original: PageTip[BranchOwner] = PageBranches::tip(&tree)
     points: PageLookup[2] = [PageLookup{channel: 1, address: 0}, PageLookup{channel: 2, address: 1}]
     left, right = |tree|
         data: u8[3] = [10, 20, 30]
-        try PageBranches::write(tree, original, points[0], data[0:1])
+        try PageBranches::write(&tree, original, points[0], data[0:1])
         sibling = |tree|
-            shared: PageTip = PageBranches::tip(&tree)
-            try PageBranches::write(tree, shared, points[0], data[1:2])
-            sibling: PageTip = PageBranches::tip(&tree)
-            try PageBranches::write(tree, shared, points[1], data[2:3])
+            shared: PageTip[BranchOwner] = PageBranches::tip(&tree)
+            try PageBranches::write(&tree, shared, points[0], data[1:2])
+            sibling: PageTip[BranchOwner] = PageBranches::tip(&tree)
+            try PageBranches::write(&tree, shared, points[1], data[2:3])
             sibling if (try branch_value(&tree, shared, points[0])) == 10 else original
-        current: PageTip = PageBranches::tip(&tree)
-        try PageBranches::write(tree, current, points[1], data[0:0])
+        current: PageTip[BranchOwner] = PageBranches::tip(&tree)
+        try PageBranches::write(&tree, current, points[1], data[0:0])
         (sibling, current)
     return 3 if (try branch_value(&tree, left, points[1])) != -1
     return 4 if (try branch_value(&tree, right, points[0])) != 10
@@ -121,8 +124,8 @@ def branches(path: cstr) -> i32 error[RootError] can[Blocking.IO, Memory.Allocat
             catch PageBranches::publish(&tree, left, points[0:1], 12, 2):
                 _: false
                 error failure: failure == RootError.Conflict
-        roots: PageTip[3] = [right, original, right]
-        kept: RetainedBranches = try PageBranches::retain(tree, roots[0:3], 10)
+        roots: PageTip[BranchOwner][3] = [right, original, right]
+        kept: RetainedBranches[BranchOwner] = try PageBranches::retain(tree, roots[0:3], 10)
         return 15 if kept.tree.payload.count != 2 or kept.tree.revisions.count != 2
         return 16 if kept.tips.count != 3 or kept.tips[0].node != 2 or kept.tips[1].node != 0 or kept.tips[2].node != 2
         return 17 if (try branch_value(&kept.tree, kept.tips[0], points[1])) != 30
@@ -132,11 +135,11 @@ def branches(path: cstr) -> i32 error[RootError] can[Blocking.IO, Memory.Allocat
             catch branch_value(&kept.tree, left, points[1]):
                 _: false
                 error failure: failure == RootError.Conflict
-        cleared: RetainedBranches =
-            updated: mutable PageTree = kept.tree
+        cleared: RetainedBranches[BranchOwner] =
+            updated: mutable PageTree[BranchOwner] = kept.tree
             _ = |updated|
                 value: u8[1] = [31]
-                try PageBranches::write(updated, kept.tips[0], points[1], value[0:1])
+                try PageBranches::write(&updated, kept.tips[0], points[1], value[0:1])
             return 22 if (try branch_value(&updated, PageBranches::tip(&updated), points[1])) != 31
             try PageBranches::retain(updated, roots[0:0], 11)
         if not conflict or not stale:

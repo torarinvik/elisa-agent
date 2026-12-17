@@ -247,6 +247,31 @@ def test_short_interior_directory_run(tmp_path: Path, program: Path) -> None:
         assert subprocess.run([program, path, "runs"], timeout=5).returncode == 100
 
 
+def test_stage0_rejects_foreign_branch_tip(tmp_path: Path) -> None:
+    compiler = os.getenv("ELISACORE_BIN")
+    if not compiler:
+        pytest.skip("set ELISACORE_BIN for Stage0 ownership checks")
+    branches = Path(__file__).parents[2] / "src/nca/native/storage/branches.elisa.inc"
+    source = tmp_path / "crossed.elisa"
+    source.write_text(f'''include "std:elisacore_runtime.elisa"
+include "{branches}"
+
+struct LeftOwner:
+    identity: u64
+
+struct RightOwner:
+    identity: u64
+
+def crossed(tip: PageTip[LeftOwner], tree: PageTree[RightOwner]&, point: PageLookup) -> BranchRead error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+    try PageBranches::read(tree, tip, point, 1)
+''')
+    obj = tmp_path / "crossed.o"
+    result = subprocess.run([compiler, "-emit", "obj", "-o", obj, source], capture_output=True,
+                            text=True, timeout=25)
+    assert result.returncode != 0 and not obj.exists()
+    assert "expects PageTip[RightOwner], got PageTip[LeftOwner]" in result.stderr
+
+
 def test_native_branches_publish_only_selected_revisions(tmp_path: Path, program: Path) -> None:
     path = tmp_path / "tree"
     initial = b"NCAPAGE\x01" + bytes(8) + struct.pack("<5Q", 1, 0, 8192, 1, checksum(b"*"))
