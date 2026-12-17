@@ -170,20 +170,44 @@ def label_number(mapping: py::Object, key: py::Object) -> i64:
         Py_DecRef(number)
     PyLong_AsLongLong(number)
 
-def encode_observations(events: py::Object, bases: py::Object, columns: py::Object, output: mutable view[i64]) -> bool can[Abort.Panic]:
-    return false if output.len % 2 != 0
-    iterator: py::Object = get PyObject_GetIter(events) else return false
-    defer block:
-        Py_DecRef(iterator)
-    for index in 0..<(output.len / 2) |output|:
-        event: py::Object =
-            item: py::Object = get PyIter_Next(iterator) else return false
-            defer block:
-                Py_DecRef(item)
-            get PySequence_Tuple(item) else return false
+extern PyList_Append(items: py::Object, item: py::Object) -> i32
+extern PyNumber_Index(value: py::Object) -> py::Object?
+extern PyDict_Size(mapping: py::Object) -> isize
+extern PyDict_Contains(mapping: py::Object, key: py::Object) -> i32
+extern PyDict_SetItem(mapping: py::Object, key: py::Object, value: py::Object) -> i32
+extern PyList_New(size: isize) -> py::Object?
+
+effect Observation:
+    def accept(index: usize, event: py::Object) -> bool
+
+# Preserve the order of roots within each occupied depth. Normalize integer
+# labels before indexing so a sparse horizon never requires a dense table.
+handler static GroupObservations(layers: py::Object) for Observation:
+    def accept(index: usize, event: py::Object) -> bool:
+        depth: py::Object =
+            horizon: py::Object = get PyTuple_GetItem(event, 2) else return false
+            get PyNumber_Index(horizon) else return false
         defer block:
-            Py_DecRef(event)
-        return false if PyTuple_Size(event) != 3
+            Py_DecRef(depth)
+        return false if PyLong_AsLongLong(depth) < 1
+        state: py::Object = get PyTuple_GetItem(event, 0) else return false
+        layer: py::Object =
+            present: i32 = PyDict_Contains(layers, depth)
+            return false if present < 0
+            if present == 0:
+                first: py::Object = get PyList_New(0) else return false
+                if PyDict_SetItem(layers, depth, first) != 0:
+                    Py_DecRef(first)
+                    return false
+                first
+            else:
+                get PyObject_GetItem(layers, depth) else return false
+        defer block:
+            Py_DecRef(layer)
+        PyList_Append(layer, state) == 0
+
+handler static StoreObservations(bases: py::Object, columns: py::Object, output: mutable view[i64]) for Observation:
+    def accept(index: usize, event: py::Object) -> bool:
         output[2 * index] <-
             row: i64 =
                 state: py::Object = get PyTuple_GetItem(event, 0) else return false
@@ -200,10 +224,41 @@ def encode_observations(events: py::Object, bases: py::Object, columns: py::Obje
                 PyLong_AsLongLong(horizon)
             return false if left == -1 and PyErr_Occurred() != null
             left
+        true
+
+def visit_observations(events: py::Object, count: usize) -> bool can[Observation, Abort.Panic]:
+    iterator: py::Object = get PyObject_GetIter(events) else return false
+    defer block:
+        Py_DecRef(iterator)
+    for index in 0..<count:
+        event: py::Object =
+            item: py::Object = get PyIter_Next(iterator) else return false
+            defer block:
+                Py_DecRef(item)
+            get PySequence_Tuple(item) else return false
+        defer block:
+            Py_DecRef(event)
+        return false if PyTuple_Size(event) != 3
+        return false if not Observation.accept(index, event)
     if PyIter_Next(iterator) is extra:
         Py_DecRef(extra)
         return false
     PyErr_Occurred() == null
+
+permission ObservationInput:
+    includes Observation
+
+def group_observations(events: py::Object, count: i64, layers: py::Object) -> bool can[Abort.Panic]:
+    return false if count < 0 or PyDict_Size(layers) != 0
+    can Observation as ObservationInput:
+        can Observation with GroupObservations(layers):
+            return visit_observations(events, count.usize())
+
+def encode_observations(events: py::Object, bases: py::Object, columns: py::Object, output: mutable view[i64]) -> bool can[Abort.Panic]:
+    return false if output.len % 2 != 0
+    can Observation as ObservationInput:
+        can Observation with StoreObservations(bases, columns, output):
+            return visit_observations(events, output.len / 2)
 
 extern PySequence_Size(sequence: py::Object) -> isize
 extern PySequence_GetItem(sequence: py::Object, index: isize) -> py::Object?
@@ -274,9 +329,7 @@ def encode_paths(paths: py::Object, bases: py::Object, columns: py::Object, choi
         can ObservedPath with StorePaths(bases, columns, choices, boundaries):
             return visit_paths(paths, boundaries.len) == choices.len.i64()
 
-extern PyList_New(size: isize) -> py::Object?
 extern PyList_Size(items: py::Object) -> isize
-extern PyList_Append(items: py::Object, item: py::Object) -> i32
 
 # A path visits every positive depth through its length. Keep a dense
 # list of roots, in path order within each depth, excluding terminal states.
@@ -308,6 +361,7 @@ export pymodule planning:
     fn install_paths
     fn measure_paths
     fn encode_paths
+    fn group_observations
     fn encode_observations
     fn meaningful_choice
     fn infer_goals

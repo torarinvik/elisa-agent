@@ -2183,13 +2183,15 @@ to check posterior weights from 768 observations on an installed model.
 `planning:encoded_watching` alternates two streams that arrive encoded,
 `planning:changing_watching` encodes labeled moves on every batch, and
 `planning:fresh_watching` also includes callback discovery and valuation.
-The Python extension streams labeled records into a contiguous request
-buffer using the installed state offsets and action columns. The standalone
+The binding uses two static handlers for the same observation traversal.
+Installation collects roots in observation order at each occupied depth
+before calling the model. Encoding writes installed state offsets, action
+columns and horizons into a contiguous request buffer. The standalone
 filter consumes that buffer without Python. Charge the entire conversion,
 including Python object lookups, to time outside `infer_goals_into`.
-Ten 256-batch samples gave median outside CPU shares of 0.29% installed,
-0.30% encoded and 7.16% with changing labels. Fresh installation used
-40.38% in ten eight-batch samples. Both labeled paths exceed the allowance.
+Twenty 192-batch samples gave median outside CPU shares of 0.31% installed,
+0.34% encoded, 7.36% with changing labels and 39.25% with fresh
+installation. Both labeled paths exceed the allowance.
 
 Use `python benchmarks/episode_cpu.py planning:choice --kernel planning --entry meaningful_choice`
 to alternate the initial state over three installed models and check all

@@ -202,6 +202,32 @@ def test_observation_buffer_rejects_incomplete_and_extra_records() -> None:
     assert output == array("q", [1, 1])
 
 
+def test_observation_grouping_preserves_order_and_checks_depth_before_discovery() -> None:
+    from nca import native
+
+    kernel = native.load("planning")
+    if kernel is None:
+        pytest.skip("requires the native planning extension")
+
+    layers: dict[int, list[int]] = {}
+    events = [(3, "stay", 1 << 40), (2, "left", 1), (3, "right", 1), (2, "stay", 1)]
+    assert kernel.group_observations(events, len(events), layers)
+    assert layers == {1 << 40: [3], 1: [2, 3, 2]}
+    assert not kernel.group_observations(events, len(events), layers)
+    assert not kernel.group_observations(events, len(events) - 1, {})
+    assert not kernel.group_observations(events, len(events) + 1, {})
+    assert not kernel.group_observations([(2, "left")], 1, {})
+
+    def unexpected(state: int, action: str) -> dict[int, float]:
+        raise AssertionError("invalid observations must fail before model discovery")
+
+    watching = Watching({1: 1.}, MOVES, unexpected, reached, sureness=1.)
+    with pytest.raises(ValueError, match="at least one step"):
+        watching.prepare([(2, "stay", 1), (1, "left", 0)])
+    with pytest.raises(OverflowError):
+        watching.prepare([(2, "stay", 1 << 63)])
+
+
 def test_sparse_observation_depths_resume_discovery_without_expanding_terminal_states() -> None:
     from nca import native
 

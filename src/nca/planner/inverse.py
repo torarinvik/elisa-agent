@@ -174,10 +174,8 @@ class GoalBatch(Generic[G, S, A]):
         self._sureness, self._along = sureness, along
         self._columns = {action: i for i, action in enumerate(dict.fromkeys(actions))}
         layers: dict[int, list[S]] = {}
-        for state, _, left in events:
-            if left < 1:
-                raise ValueError("a move needs at least one step left")
-            layers.setdefault(left, []).append(state)
+        if not kernel.group_observations(events, len(events), layers):
+            raise ValueError("a move needs a state, action and at least one step left")
         graph = _transitions(self._columns, model, layers, max(layers, default=0))
         self._targets, self._chances, self._ends = graph.targets, graph.chances, graph.ends
         self._values = array("d")
