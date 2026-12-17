@@ -10,10 +10,7 @@ extend IndexedPages:
                 bytes, descriptor = |stream|
                     metadata: PageExtent = get latest(directory, channel.number * 2, item.address) else raise RootError.Corrupt
                     raise RootError.Corrupt if metadata.address != item.address or metadata.length == 0
-                    raise RootError.Exhausted if metadata.length > budget.u64()
-                    bytes: mutable darray[u8] = [0 for _ in 0..<metadata.length.usize()]
-                    try fill(stream, metadata, bytes[0:bytes.count])
-                    (bytes, metadata)
+                    (try loaded_extent(stream, metadata, budget), metadata)
                 raise RootError.Corrupt if bytes[0] > 3 or (bytes[0] < 2 and descriptor.length != 1)
                 return null if (bytes[0] & 1) == 0
             item
@@ -61,7 +58,7 @@ extend IndexedPages:
                             cache <- |data, stream, cache|
                                 first: usize = data.count
                                 data.resize(first + item.length.usize())
-                                try fill(stream, item, data[first:data.count])
+                                try fill_at(stream, item, data[0:data.count], first)
                                 PageResidency::remember(cache, page, PageSpan{first: first, end: data.count}, resident) can Global{Read,Write}
                             true
                         else:

@@ -659,6 +659,23 @@ def test_frame_rolls_back_every_channel(store: IndexedStore, tmp_path: Path) -> 
 
 
 @pytest.mark.usefixtures("store")
+def test_expiry_preserves_short_pinned_key_after_long_key(tmp_path: Path) -> None:
+    store = IndexedStore(tmp_path / "keys")
+    initial = store.create_channels(1, 1, capacity_bytes=256)
+    steps: list[ChannelStep] = [
+        dict(clock=1, batches=[dict(name=b"a", writes=[
+            dict(address=1, bytes=b"first", key=b"long" * 32, keyed=True),
+            dict(address=2, bytes=b"second", key=b"x", keyed=True)])]),
+        dict(clock=2, batches=[dict(name=b"a", writes=[], change_pin=True, address=2, pinned=True, before=3)]),
+    ]
+    store.write_frames(initial, 2, steps)
+    expected = [dict(address=2, bytes=b"second", pinned=True)]
+    assert store.read_channel("a", key=b"x")["rows"] == expected
+    assert store.read_channel("a")["used"] == 7
+    assert store.read_channel("a", key=b"long" * 32)["rows"] == []
+
+
+@pytest.mark.usefixtures("store")
 def test_private_steps_share_pins_expiry_and_capacity(tmp_path: Path) -> None:
     path = tmp_path / "store"
     store = IndexedStore(path, directory_bytes=296)

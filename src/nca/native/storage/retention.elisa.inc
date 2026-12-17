@@ -28,7 +28,8 @@ extend IndexedPages:
             for index, item in flags.enumerate() |stream, scratch, removed, count: mutable usize = 0, released: mutable u64 = 0, replacement: mutable darray[u8] = []| -> RetentionPlan{count: count, released: released, replacement: replacement}:
                 change: bool = policy.change_pin and item.address == policy.address
                 if change or (policy.before > 0 and item.address < policy.before.u64()):
-                    try staged_read(stream, directory.end_offset, pending, item, scratch[0:item.length.usize()])
+                    raise RootError.Corrupt if item.length == 0
+                    try staged_read(stream, directory.end_offset, pending, item, scratch[0:scratch.count])
                     raise RootError.Corrupt if scratch[0] > 3 or (scratch[0] < 2 and item.length != 1)
                     pinned: bool = policy.pinned if change else (scratch[0] & 1) != 0
                     if not pinned and (policy.before > 0 and item.address < policy.before.u64()):

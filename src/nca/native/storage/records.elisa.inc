@@ -245,7 +245,7 @@ extend IndexedPages:
                 raise RootError.Exhausted if largest > budget.u64()
                 [0 for _ in 0..<largest.usize()]
             for item in later |stream, scratch|:
-                try fill(stream, item, scratch[0:item.length.usize()])
+                try fill_at(stream, item, scratch[0:scratch.count], 0)
                 try check_links(stream, directory, channel, scratch[0:item.length.usize()], change.reference, budget)
 
         # A caller supplying a receipt requests an exact raw edit. Only the

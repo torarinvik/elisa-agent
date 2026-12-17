@@ -59,7 +59,7 @@ extend IndexedPages:
                 _ = |stream, header|
                     item: PageExtent = directory.entries[0]
                     raise RootError.Unsupported if item.channel != 0 or item.address != 0 or item.length != 72
-                    try fill(stream, item, header[0:72])
+                    try fill_at(stream, item, header[0:72], 0)
                 raise RootError.Unsupported if StoreRoots::read_word(header[0:72], 0) != 0x3130504d4941434e
                 raise RootError.Corrupt if StoreRoots::read_word(header[0:72], 24) != directory.clock
                 (StoreRoots::read_word(header[0:72], 8), StoreRoots::read_word(header[0:72], 16), StoreRoots::read_word(header[0:72], 32).usize(), [StoreRoots::read_word(header[0:72], 40), StoreRoots::read_word(header[0:72], 48), StoreRoots::read_word(header[0:72], 56), StoreRoots::read_word(header[0:72], 64)])
@@ -80,13 +80,14 @@ extend IndexedPages:
         # Uncommitted extents are addressed immediately after the physical
         # end of the locked snapshot. They never reach the file reader.
         def staged_read(stream: mutable void&, base: u64, pending: view[u8], item: PageExtent, output: mutable view[u8]) -> void error[RootError] can[Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
-            requires item.length == output.len.u64()
             if item.offset < base:
-                try fill(stream, item, output)
+                raise RootError.Corrupt if item.length > base - item.offset
+                try fill_at(stream, item, output, 0)
             else:
+                raise RootError.Corrupt if item.offset - base > pending.len.u64()
                 start: usize = (item.offset - base).usize()
-                raise RootError.Corrupt if start > pending.len or output.len > pending.len - start
-                for index, byte in pending[start:start + output.len].enumerate() |output|:
+                raise RootError.Corrupt if item.length > output.len.u64() or item.length > (pending.len - start).u64()
+                for index, byte in pending[start:start + item.length.usize()].enumerate() |output|:
                     output[index] <- byte
 
         def named_channel(stream: mutable void&, directory: PageDirectory&, channels: usize, name: view[u8], budget: usize, pending: view[u8]) -> NamedChannel error[RootError] can[Blocking.IO, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
@@ -97,27 +98,31 @@ extend IndexedPages:
                     raise RootError.Exhausted if item.length > budget.u64()
                     bytes: mutable darray[u8] = [0 for _ in 0..<item.length.usize()]
                     try staged_read(stream, directory.end_offset, pending, item, bytes[0:bytes.count])
-                    raise RootError.Corrupt if bytes[0] > 2
-                    if same_bytes(bytes[25:bytes.count], name):
+                    catalog: view[u8] = bytes[0:bytes.count]
+                    raise RootError.Corrupt if catalog.len < 25
+                    raise RootError.Corrupt if catalog[0] > 2
+                    if same_bytes(catalog[25:catalog.len], name):
                         raise RootError.Corrupt if found.number != 0
-                        try validate_channel(directory, item.address, bytes[0:bytes.count])
-                        found <- NamedChannel{number: item.address, kind: bytes[0], position: StoreRoots::read_word(bytes[0:bytes.count], 1), used: StoreRoots::read_word(bytes[0:bytes.count], 9), entries: StoreRoots::read_word(bytes[0:bytes.count], 17)}
+                        raise RootError.Corrupt if item.address == 0
+                        raise RootError.Corrupt if item.address > 0x7fffffffffffffff
+                        found <- try validated_channel(directory, item.address, catalog)
 
-        def validate_channel(directory: PageDirectory&, number: u64, catalog: view[u8]) -> void error[RootError] can[Abort.Panic]:
+        def validated_channel(directory: PageDirectory&, number: u64, catalog: view[u8]) -> NamedChannel error[RootError] can[Abort.Panic]:
             requires catalog.len >= 25 and number > 0 and number <= 0x7fffffffffffffff
+            channel: NamedChannel = NamedChannel{number: number, kind: catalog[0], position: StoreRoots::read_word(catalog, 1), used: StoreRoots::read_word(catalog, 9), entries: StoreRoots::read_word(catalog, 17)}
             remaining: u64 =
                 start, middle =
                     metadata: u64 = 2 * number
                     (upper_bound(&directory.entries, metadata - 2, 0xffffffffffffffff), upper_bound(&directory.entries, metadata - 1, 0xffffffffffffffff))
-                raise RootError.Corrupt if (middle - start).u64() != StoreRoots::read_word(catalog, 17)
+                raise RootError.Corrupt if (middle - start).u64() != channel.entries
                 raise RootError.Corrupt if upper_bound(&directory.entries, 2 * number, 0xffffffffffffffff) - middle != middle - start
-                for index, item in directory.entries[start:middle].enumerate() |remaining: mutable u64 = StoreRoots::read_word(catalog, 9)| -> remaining:
-                    raise RootError.Corrupt if item.address > StoreRoots::read_word(catalog, 1) or item.length > remaining
+                for index, item in directory.entries[start:middle].enumerate() |remaining: mutable u64 = channel.used| -> remaining:
+                    raise RootError.Corrupt if item.address > channel.position or item.length > remaining
                     remaining <- remaining - item.length
                     flags: PageExtent = directory.entries[middle + index]
                     raise RootError.Corrupt if flags.address != item.address or flags.length == 0 or flags.length - 1 > remaining
                     remaining <- remaining - (flags.length - 1)
-            raise RootError.Corrupt if remaining != 0
+            channel if remaining == 0 else raise RootError.Corrupt
 
         def channel_rows(stream: mutable void&, directory: PageDirectory&, number: u64, query: ChannelQuery, budget: usize, payload_bytes: usize) -> darray[ChannelRow] error[RootError] can[Blocking.IO, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             requires number > 0 and number <= 0x7fffffffffffffff and query.first <= query.last
@@ -131,7 +136,7 @@ extend IndexedPages:
                     [0 for _ in 0..<largest.usize()]
                 for item in directory.entries[start:end] |stream, scratch, rows: mutable darray[ChannelRow] = []| -> rows:
                     raise RootError.Corrupt if item.length == 0
-                    try fill(stream, item, scratch[0:item.length.usize()])
+                    try fill_at(stream, item, scratch[0:scratch.count], 0)
                     raise RootError.Corrupt if scratch[0] > 3 or (scratch[0] < 2 and item.length != 1)
                     if not query.keyed or (scratch[0] >= 2 and same_bytes(scratch[1:item.length.usize()], query.key)):
                         match_row: ChannelRow = ChannelRow{address: item.address, pinned: (scratch[0] & 1) != 0, bytes: []}
@@ -144,10 +149,8 @@ extend IndexedPages:
                     item: PageExtent = get latest(directory, metadata - 1, row.address) else raise RootError.Corrupt
                     raise RootError.Corrupt if item.address != row.address
                     if query.payload:
-                        raise RootError.Exhausted if item.length > remaining.u64()
-                        remaining <- remaining - item.length.usize()
-                        bytes: mutable darray[u8] = [0 for _ in 0..<item.length.usize()]
-                        try fill(stream, item, bytes[0:bytes.count])
+                        bytes: darray[u8] = try loaded_extent(stream, item, remaining)
+                        remaining <- remaining - bytes.count
                         bytes
                     else:
                         []
