@@ -174,8 +174,9 @@ module DirectoryBlocks:
                         window.start <- cursor
                         remaining: u64 = header.root.length - cursor
                         try filled(stream, header.root.offset + cursor, window.bytes[0:(remaining.usize() if remaining < 4096 else 4096)])
-                    triple: view[u8] = window.bytes[(cursor - window.start).usize():(cursor - window.start).usize() + 24]
-                    (StoreRoots::read_word(triple, 0), StoreRoots::read_word(triple, 8), StoreRoots::read_word(triple, 16))
+                    start: usize = (cursor - window.start).usize()
+                    bytes: view[u8] = window.bytes[0:4096]
+                    (StoreRoots::read_word(bytes, start), StoreRoots::read_word(bytes, start + 8), StoreRoots::read_word(bytes, start + 16))
                 else:
                     remaining: u64 = (header.root.length - cursor) / 40
                     (remaining if remaining < Capacity.u64() else Capacity.u64(), 0.u64(), 0.u64())
