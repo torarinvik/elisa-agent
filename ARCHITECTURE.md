@@ -3523,8 +3523,24 @@ the public record. Low-level Elisa writers must supply canonical numeric
 tokens, valid text and canonical types.
 The raw edit interface checks identity and links but assumes a canonical
 body. Differential and fault-injection tests cover the codec, digest and
-supersession checks. The sustained record workload CPU bound remains
-unverified.
+supersession checks.
+
+`IndexedRecords.replace_many` packs a sequence of (old reference, new
+record) pairs before any mutation. Elisa removes then appends each pair
+in order, preserving the individual publication boundaries. A missing key
+stops the batch with `KeyError`. A later error does not roll back earlier
+edits, including a removal whose following append fails. Concurrent readers
+can observe intermediate states. The caller must apply its protection and
+eviction policy before requesting removals.
+
+Run `python benchmarks/episode_cpu.py --workloads 'indexed record turnover'`
+to measure 16 replacements per batch over 32 retained records with 128-byte
+payloads. Each timed batch includes request packing and checks every charge,
+position and reference. Between samples the control replays the full window
+and verifies the logical capacity. The equivalent scalar comparison uses
+`python benchmarks/episode_cpu.py page_journal:record_turnover_scalar --kernel indexed_pages --entry remove_record --entry append_record --calls-per-batch 16`.
+This control covers ordered replacements only. Individual reads, replay,
+policy selection and other payload distributions require separate evidence.
 
 For standalone raw pages, `PageBranches` opens one immutable indexed
 snapshot. The host keeps its path stable and assigns each live tree a

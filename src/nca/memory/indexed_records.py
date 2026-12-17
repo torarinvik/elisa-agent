@@ -17,6 +17,8 @@ from nca.objects import Ref
 def _number_token(value: float | None) -> bytes:
     if value is None:
         return b"null"
+    if type(value) is float:
+        return repr(value).encode("ascii")
     if isinstance(value, bool):
         return b"true" if value else b"false"
     if isinstance(value, int):
@@ -41,6 +43,20 @@ class _Value(TypedDict):
     parents: list[bytes]
     confidence: bytes
     supersedes: bytes
+
+
+class _Replacement(TypedDict):
+    previous: bytes
+    value: _Value
+
+
+def _value(record: MemoryRecord) -> _Value:
+    return {
+        "type_id": record.type_id.encode(), "payload": record.payload,
+        "producer": record.producer.encode(), "observed_at": _number_token(record.observed_at),
+        "parents": [parent.encode() for parent in record.parents],
+        "confidence": _number_token(record.confidence), "supersedes": (record.supersedes or "").encode(),
+    }
 
 
 def _record(value: _Value) -> MemoryRecord:
@@ -200,10 +216,7 @@ class IndexedRecords:
         require_effect(self.write_effect)
         if self._closed:
             raise RuntimeError("record channel is closed")
-        value = dict(type_id=record.type_id.encode(), payload=record.payload,
-                     producer=record.producer.encode(), observed_at=_number_token(record.observed_at),
-                     parents=[parent.encode() for parent in record.parents],
-                     confidence=_number_token(record.confidence), supersedes=(record.supersedes or "").encode())
+        value = _value(record)
         try:
             result = self.store._kernel.append_record(
                 self.store._path, self.channel.encode(), randbits(64) or 1, value, self.store._budget, self._budget)
@@ -211,6 +224,29 @@ class IndexedRecords:
             self.store._raise(error.code)
             raise
         return result["position"], result["reference"].decode("ascii")
+
+    def replace_many(self, requests: Sequence[tuple[Ref, MemoryRecord]]) -> tuple[tuple[int, int, Ref], ...]:
+        """Remove then append in order, returning released bytes, position and reference.
+
+        Each operation publishes separately. On failure earlier publications remain,
+        including a removal if its following append fails. Packing precedes all edits.
+        """
+        require_effect(self.write_effect)
+        if self._closed:
+            raise RuntimeError("record channel is closed")
+        packed: list[_Replacement] = [
+            {"previous": previous.encode(), "value": _value(item)} for previous, item in requests
+        ]
+        try:
+            results = self.store._kernel.replace_records(
+                self.store._path, self.channel.encode(), randbits(63) or 1, packed,
+                self.store._budget, self._budget)
+        except self.store._kernel.RootError as error:
+            self.store._raise(error.code)
+            raise
+        if len(results) < len(packed):
+            raise KeyError(packed[len(results)]["previous"].decode())
+        return tuple((row["released"], row["position"], row["reference"].decode("ascii")) for row in results)
 
     def remove(self, reference: Ref) -> int:
         require_effect(self.write_effect)

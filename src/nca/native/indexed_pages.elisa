@@ -111,6 +111,10 @@ def lookup_records(path: cstr, name: view[u8], references: darray[darray[u8]], b
     try IndexedPages::lookup_records(path, name, &references, budget, payload_bytes) can Global{Read,Write}
 
 @python_release_gil
+def replace_records(path: cstr, name: view[u8], transaction: u64, requests: darray[RecordReplacement], budget: usize, payload_bytes: usize) -> darray[RecordReplacementResult] error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+    try IndexedPages::replace_records(path, name, transaction, &requests, budget, payload_bytes)
+
+@python_release_gil
 def remove_record(path: cstr, name: view[u8], reference: view[u8], transaction: u64, budget: usize, payload_bytes: usize) -> u64 error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
     try IndexedPages::remove_record(path, name, reference, transaction, budget, payload_bytes)
 
@@ -119,6 +123,7 @@ def append_record(path: cstr, name: view[u8], transaction: u64, value: RecordVal
     try IndexedPages::append_record(path, name, transaction, &value, budget, payload_bytes)
 
 export pymodule indexed_pages:
+    fn replace_records
     fn remove_record
     fn append_record
     fn lookup_records

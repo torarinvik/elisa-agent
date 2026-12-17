@@ -186,6 +186,34 @@ def test_raw_removal_rechecks_stored_body(store: IndexedStore, tmp_path: Path) -
     assert store.inspect() == receipt
 
 
+def test_ordered_replacements_keep_individual_publications(store: IndexedStore) -> None:
+    store.create_channels(1, 1, capacity_bytes=5000)
+    channel = store.records(read_effect="read", write_effect="write")
+    first, second, third = (MemoryRecord("item", bytes([i]), "ø", i) for i in range(3))
+    with pytest.raises(EffectDenied):
+        channel.replace_many([])
+    with expert_scope(BOTH):
+        assert channel.replace_many([]) == ()
+        channel.append(first)
+        channel.append(second)
+        before = store.inspect()
+        assert channel.replace_many([(first.ref, third), (third.ref, second)]) == (
+            (len(first.encode()) + 71, 3, third.ref), (len(third.encode()) + 71, 2, second.ref))
+        assert store.inspect()["generation"] == before["generation"] + 3
+        assert channel.scan(limit=3) == ((2, second.ref),)
+        with pytest.raises(KeyError) as failure:
+            channel.replace_many([(second.ref, first), (third.ref, second), (first.ref, third)])
+        assert failure.value.args == (third.ref,)
+        assert channel.scan(limit=3) == ((4, first.ref),)
+        orphan = MemoryRecord("item", b"", "source", 0, (first.ref,))
+        with pytest.raises(ValueError, match="parent"):
+            channel.replace_many([(first.ref, orphan)])
+        assert channel.usage() == (0, 0)
+    channel.close()
+    with expert_scope(BOTH), pytest.raises(RuntimeError, match="closed"):
+        channel.replace_many([])
+
+
 def test_removal_keeps_body_in_elisa(store: IndexedStore, monkeypatch: pytest.MonkeyPatch) -> None:
     store.create_channels(1, 1, capacity_bytes=5000)
     channel = records(store)

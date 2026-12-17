@@ -228,6 +228,15 @@ struct RecordAppend:
     position: u64
     reference: darray[u8]
 
+struct RecordReplacement:
+    previous: darray[u8]
+    value: RecordValue
+
+struct RecordReplacementResult:
+    released: u64
+    position: u64
+    reference: darray[u8]
+
 struct RecordChange:
     name: view[u8]
     reference: view[u8]
@@ -401,6 +410,18 @@ extend IndexedPages:
                 change: RecordChange = RecordChange{name: name, reference: digest[0:digest.count], encoded: encoded[0:encoded.count], remove: 0}
                 (try admit_record(path, transaction, change, budget, payload_bytes), digest)
             RecordAppend{position: position, reference: reference}
+
+        # Preserve the publication and failure boundary of every individual
+        # remove and append. A short result identifies the first absent key.
+        def replace_records(path: cstr, name: view[u8], transaction: u64, requests: darray[RecordReplacement]&, budget: usize, payload_bytes: usize) -> darray[RecordReplacementResult] error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+            raise RootError.Conflict if transaction == 0 or requests.count.u64() > (0xffffffffffffffff - transaction) / 2
+            for index, request in requests[:].enumerate() |results: mutable darray[RecordReplacementResult] = []| -> results:
+                results <-
+                    sequence: u64 = transaction + 2 * index.u64()
+                    released: u64 = try remove_record(path, name, request.previous[:], sequence, budget, payload_bytes)
+                    return results if released == 0
+                    added: RecordAppend = try append_record(path, name, sequence + 1, &request.value, budget, payload_bytes)
+                    results.push(RecordReplacementResult{released: released, position: added.position, reference: added.reference})
 
         def change_record(path: cstr, expected: PageReceipt, transaction: u64, change: RecordChange, budget: usize, payload_bytes: usize) -> PageReceipt error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             raise RootError.Conflict if transaction == 0 or transaction == expected.transaction
