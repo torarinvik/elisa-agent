@@ -30,7 +30,11 @@ def _number_token(value: float | None) -> bytes:
 def _number_value(token: bytes) -> float:
     if token in (b"true", b"false"):
         return token == b"true"
-    value = float(token) if b"." in token or b"e" in token else int(token)
+    # The native decoder checks canonical integer syntax before returning
+    # the token. Only binary float conversion can change its spelling.
+    if b"." not in token and b"e" not in token:
+        return int(token)
+    value = float(token)
     if _number_token(value) != token:
         raise ValueError("noncanonical memory record number")
     return value
@@ -64,9 +68,10 @@ def _value(record: MemoryRecord) -> _Value:
 
 def _record(value: _Value) -> MemoryRecord:
     confidence = value["confidence"]
+    parents = value["parents"]
     return MemoryRecord(
         value["type_id"].decode(), value["payload"], value["producer"].decode(),
-        _number_value(value["observed_at"]), tuple(parent.decode("ascii") for parent in value["parents"]),
+        _number_value(value["observed_at"]), tuple(parent.decode("ascii") for parent in parents) if parents else (),
         None if confidence == b"null" else _number_value(confidence),
         value["supersedes"].decode("ascii") or None,
     )

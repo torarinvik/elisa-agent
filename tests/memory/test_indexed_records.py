@@ -601,14 +601,17 @@ def test_native_codec_identity(store: IndexedStore, monkeypatch: pytest.MonkeyPa
     channel = records(store)
     with expert_scope(BOTH), effect_scope(BOTH):
         assert channel.append(record) == reference
-        result = channel.get(reference)
-        assert result == record
-        assert repr(result.observed_at) == repr(observed)
-        assert repr(result.confidence) == repr(confidence)
+        ordered, = channel.get_many((reference,))
+        replayed, = channel.replay(limit=1)
+        for result in (channel.get(reference), ordered, replayed[2]):
+            assert result == record
+            assert repr(result.observed_at) == repr(observed)
+            assert repr(result.confidence) == repr(confidence)
 
 
 @pytest.mark.parametrize(("field", "token"), [
     ("observed_at", b""), ("observed_at", b"null"), ("observed_at", b"-0"),
+    ("observed_at", b"+1"), ("observed_at", b"1_0"), ("observed_at", b" 1"),
     ("observed_at", b"01"), ("observed_at", b"1.00"), ("observed_at", b"1e+15"),
     ("observed_at", b"9" * 309), ("observed_at", b"1e309"), ("observed_at", b"nan"),
     ("observed_at", b"1.0\x00"), ("confidence", b"-1"), ("confidence", b"2"),
