@@ -69,7 +69,8 @@ extend IndexedPages:
                 message
 
         def reference_header(message: mutable darray[u8]) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
-            message.push('s').push('7').push('1').push(':')
+            message += "s71:"
+            message
 
         def frame_header(message: mutable darray[u8], tag: u8, length: usize) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
             message <- message.push(tag)
