@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from array import array
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from types import ModuleType
 
@@ -57,10 +57,24 @@ class _Policy:
         self._positions = tuple(sorted(range(len(order)), key=order.__getitem__))
         self._budgets = array("q", (budget_bytes[index] for index in order))
 
-    def replay(self, kernel: ModuleType, sizes: array[int], trace: array[int] | memoryview) -> ResidencyReport:
+    def replay(self, entry: Callable[..., int], *buffers: array[int] | memoryview) -> ResidencyReport:
         misses = array("q", [0]) * len(self._budgets)
-        reads: int = kernel.replay(sizes, trace, self._budgets, misses, self._entries)
+        reads = entry(*buffers, self._budgets, misses, self._entries)
         return ResidencyReport(reads, tuple(misses[index] for index in self._positions))
+
+
+def replay_points(points: array[int] | memoryview, sizes: array[int] | memoryview,
+                  accesses: array[int] | memoryview, budgets: Sequence[int], *,
+                  resident_entries: int | None = None) -> ResidencyReport:
+    """Replay a fresh native address log without assigning dense page codes.
+
+    Use signed 64-bit buffers. Each unique (channel index, address) pair
+    in points corresponds to one byte count in sizes. Both fields are
+    nonnegative. Access pairs use the same channel numbering and encode
+    writes by complementing the address. The index lasts for one call.
+    """
+    policy = _Policy(len(sizes), budgets, resident_entries)
+    return policy.replay(_kernel().replay_points, points, sizes, accesses)
 
 
 class ResidencyTrace:
@@ -80,7 +94,7 @@ class ResidencyTrace:
     def run(self, budgets: Sequence[int], *, resident_entries: int | None = None) -> ResidencyReport:
         """Start empty and return miss counts in the supplied budget order."""
         policy = _Policy(len(self._sizes), budgets, resident_entries)
-        return policy.replay(self._kernel, self._sizes, self._trace)
+        return policy.replay(self._kernel.replay, self._sizes, self._trace)
 
 
 class ResidencyReplay:
@@ -109,7 +123,7 @@ class ResidencyReplay:
 
         A read is the zero-based page code. A write is its bitwise complement.
         """
-        return self._policy.replay(self._kernel, self._sizes, trace)
+        return self._policy.replay(self._kernel.replay, self._sizes, trace)
 
 
 def hindsight_into(written: array[int] | memoryview, steps: array[int] | memoryview,

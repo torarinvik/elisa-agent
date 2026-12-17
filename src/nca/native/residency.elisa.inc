@@ -55,6 +55,27 @@ module Residency:
                     raise ResidencyError.InvalidSize if size < 0 or size > 9223372036854775807 - bytes
                     bytes += size
 
+        # Resolve journal points against this batch's size table. Negative
+        # addresses in the access log encode writes by bitwise complement.
+        def replay_points(points: view[i64], sizes: view[i64], accesses: view[i64], budgets: view[i64], misses: mutable view[i64], entries: i64) -> i64 error[ResidencyError] can[Memory.Allocate, Abort.Panic, Global.Read, Global.Write]:
+            raise ResidencyError.InvalidPage if points.len % 2 != 0 or points.len / 2 != sizes.len or accesses.len % 2 != 0
+            raise ResidencyError.TraceTooLong if accesses.len / 2 >= 1152921504606846975
+            trace: darray[i64] =
+                directory: ResidentPages =
+                    limit = ResidentBudget{bytes: sizes.len.i64(), entries: sizes.len.i64()}
+                    for index, _ in sizes.enumerate() |pages: mutable ResidentPages = PageResidency::empty()| -> pages:
+                        page = PageAddress{channel: points[2 * index], address: points[2 * index + 1]}
+                        raise ResidencyError.InvalidPage if page.channel < 0 or page.address < 0 or PageResidency::locate(&pages, page) >= 0
+                        pages <- PageResidency::remember(pages, page, PageSpan{first: index, end: index + 1}, limit) can Global{Read,Write}
+                for index in 0..<(accesses.len / 2) |codes: mutable darray[i64] = [0 for _ in 0..<(accesses.len / 2)]| -> codes:
+                    token = accesses[2 * index + 1]
+                    page: i64 =
+                        slot = PageResidency::locate(&directory, PageAddress{channel: accesses[2 * index], address: token if token >= 0 else -(token + 1)})
+                        raise ResidencyError.InvalidPage if slot < 0
+                        directory.pages[slot].span.first.i64()
+                    codes[index] <- page if token >= 0 else -1 - page
+            try replay(sizes, trace[:], budgets, misses, entries)
+
         # Inputs and output occupy disjoint storage. Each read is its page
         # index. A write is the bitwise complement of that index.
         def replay(sizes: view[i64], trace: view[i64], budgets: view[i64], misses: mutable view[i64], entries: i64 = 9223372036854775807) -> i64 error[ResidencyError] can[Memory.Allocate, Abort.Panic]:

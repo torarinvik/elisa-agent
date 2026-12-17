@@ -8,7 +8,7 @@ from types import ModuleType
 import pytest
 
 from nca import native
-from nca.memory import Access, Codec, ResidencyReplay, ResidencyReport, ResidencyTrace, Store, WorkingMemory
+from nca.memory import Access, Codec, ResidencyReplay, ResidencyReport, ResidencyTrace, Store, WorkingMemory, replay_points
 
 
 @pytest.fixture
@@ -107,6 +107,35 @@ def test_native_invalid_trace_leaves_output_untouched(
     with pytest.raises(residency.ResidencyError):
         residency.replay(array("q", sizes), array("q", trace), array("q", budgets), misses)
     assert list(misses) == [-1] * len(budgets)
+
+
+def test_address_replay_uses_both_fields_and_full_width_writes(residency: ModuleType) -> None:
+    largest = 2**63 - 1
+    sizes = array("q", [1, 0, 9])
+    points = array("q", [0, largest, 1, largest, 0, 0])
+    accesses = array("q", [0, ~largest, 1, largest, 0, largest, 0, ~0, 0, largest, 0, 0])
+    codes = array("q", [~0, 1, 0, ~2, 0, 2])
+    for cap in (None, 0, 1, 2):
+        budgets = (10, 9, 1, 0, 9)
+        expected = ResidencyReplay({("a", largest): 1, ("b", largest): 0, ("a", 0): 9},
+                                   budgets, resident_entries=cap).run_encoded(codes)
+        assert replay_points(points, sizes, memoryview(accesses), budgets, resident_entries=cap) == expected
+    empty = array("q")
+    assert replay_points(empty, empty, empty, [0]) == ResidencyReport(0, (0,))
+
+
+@pytest.mark.parametrize(("points", "accesses"), [
+    ([0, 1, 0, 1], [0, 1]), ([0, 1, 1], []), ([0, 1], []),
+    ([-1, 0, 1, 0], []), ([0, -1, 1, 0], []),
+    ([0, 1, 1, 0], [0]), ([0, 1, 1, 0], [1, 0, 0, 0]),
+])
+def test_address_replay_rejects_invalid_directory_or_access_before_output(
+        residency: ModuleType, points: list[int], accesses: list[int]) -> None:
+    misses = array("q", [-1])
+    with pytest.raises(residency.ResidencyError):
+        residency.replay_points(array("q", points), array("q", [1, 2]), array("q", accesses),
+                                array("q", [3]), misses, 2)
+    assert misses[0] == -1
 
 
 def test_captured_trace_owns_page_order_and_restarts_each_policy(residency: ModuleType) -> None:

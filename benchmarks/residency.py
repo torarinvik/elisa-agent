@@ -110,6 +110,37 @@ def _sweep(*, capture: bool) -> Callable[[], int]:
     return run
 
 
+def points() -> Callable[[], int]:
+    """Resolve fresh journal points in Elisa, including all index construction."""
+    from nca.memory import replay_points
+
+    sizes, budgets, trace, packed = fixture()
+    channels = {name: i for i, name in enumerate(dict.fromkeys(key[0] for key in sizes))}
+    accesses = array("q")
+    for item in trace:
+        accesses.extend((channels[item.channel], ~item.address if item.wrote else item.address))
+    weights = tuple(sizes.values())
+    reads = sum(token >= 0 for token in packed)
+    cases = []
+    for keys, limits, cap in ((list(sizes), budgets, None), (list(reversed(sizes)), budgets[::-1], 256)):
+        pages = array("q", (value for name, address in keys for value in (channels[name], address)))
+        lengths = array("q", (sizes[key] for key in keys))
+        expected = tuple(reference(weights, packed, budget, cap) for budget in limits)
+        cases.append((pages, lengths, limits, cap, expected))
+    index = 0
+
+    def run() -> int:
+        nonlocal index
+        pages, lengths, limits, cap, expected = cases[index]
+        report = replay_points(pages, lengths, accesses, limits, resident_entries=cap)
+        if report.misses != expected or report.reads != reads:
+            raise RuntimeError("address replay disagrees with explicit eviction")
+        index = 1 - index
+        return len(packed)
+
+    return run
+
+
 def captured() -> Callable[[], int]:
     """Reconfigure the policy each call against one fixed labeled snapshot."""
     return _sweep(capture=True)

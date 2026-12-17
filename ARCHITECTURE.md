@@ -2553,6 +2553,18 @@ both, so its byte and entry totals stay unchanged.
 Python `Access` objects on each call. The packed trace passes the CPU gate.
 The per-call labeled conversion exceeds the allowance.
 
+When a producer already supplies numeric journal points, use
+`Residency::replay_points` or Python's `memory.replay_points`. Supply
+unique (channel index, address) pairs and one byte count per pair in
+matching order. Each access uses the same channel numbering and a
+nonnegative address for a read or its bitwise complement for a write.
+Elisa builds a batch-local directory using `PageResidency`, checks both
+fields on lookup and resolves all accesses before publishing miss counts.
+The `residency:points --kernel residency --entry replay_points` control
+reverses the directory order on alternate calls and includes rebuilding
+the index, policy setup and report creation. It starts with numeric
+buffers and does not measure conversion from Python objects.
+
 For repeated policy comparisons on one fixed log, capture it once with
 `trace = ResidencyTrace(sizes, accesses)`. Each call to
 `trace.run(budgets, resident_entries=limit)` starts empty. The snapshot
