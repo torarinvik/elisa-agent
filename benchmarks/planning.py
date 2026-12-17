@@ -1293,7 +1293,12 @@ def finite_watching() -> Callable[[], int]:
     return _watching(finite=True)
 
 
-def _watching(*, finite: bool = False, changing: bool = False, encoded: bool = False, labeled: bool = False,
+def reachable_watching() -> Callable[[], int]:
+    """Discover reachable states anew from each stream of integer triples."""
+    return _watching(reachable=True)
+
+
+def _watching(*, finite: bool = False, reachable: bool = False, changing: bool = False, encoded: bool = False, labeled: bool = False,
               install_each_time: bool = False) -> Callable[[], int]:
     from nca.planner.wanting import Watching
 
@@ -1317,22 +1322,23 @@ def _watching(*, finite: bool = False, changing: bool = False, encoded: bool = F
          .29116308364553206, .3760112536542567, .20234097218311156, .045981061626895414,
          .00872810929601295, .002159206500154447, .0010449791845140652, .001442380500013258),
     ]
-    if finite or install_each_time:
+    native_model = finite or reachable
+    if native_model or install_each_time:
         schedule = 0
-        if finite:
+        if native_model:
             from nca import native
 
             kernel = native.load("goal_model")
             if kernel is None:
                 raise RuntimeError("requires the native goal model benchmark")
-            evaluate = kernel.fresh
+            evaluate = kernel.reachable if reachable else kernel.fresh
             labels = [array("q", (item for event in stream for item in event)) for stream in schedules]
             output = array("d", [0.]) * len(references[0])
 
         def fresh() -> int:
             nonlocal schedule
             posterior: Iterable[float]
-            if finite:
+            if native_model:
                 evaluate(labels[schedule], output)
                 posterior = output
             else:

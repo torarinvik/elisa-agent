@@ -217,6 +217,7 @@ WORKLOADS: tuple[tuple[str, str, str, tuple[str, ...], tuple[str, ...]], ...] = 
     ("goal inference, integer labels", "planning:labeled_watching", "planning",
      ("--entry", "infer_labeled_goals_into"), ()),
     ("goal inference, tuples", "planning:changing_watching", "planning", ("--entry", "infer_goals_into"), ()),
+    ("goal inference, discovery", "planning:reachable_watching", "goal_model", ("--entry", "reachable"), ()),
     ("goal inference, finite model", "planning:finite_watching", "goal_model", (), ()),
     ("goal inference, fresh", "planning:fresh_watching", "planning", ("--entry", "infer_goals_into"), ()),
     ("planning with slots", "grounding.scopes:batched", "planning", ("--entry", "scoped_shallow"), ()),
@@ -320,7 +321,7 @@ def main() -> int:
                        "run_sequence_map", "run_computed_map", "run_nested_map", "run_inner_computed_map",
                        "run_graph_maps", "run_routed", "fit_trust", "least_squares", "fit_affine", "apply_affine", "fit_split", "fit_regions", "version_fit", "version_predict", "version_question", "behaviour_classes", "version_narrow", "inquire", "score_windows")
     branching_entries = ("plan", "stochastic_decide", "stochastic_plan")
-    parser.add_argument("--entry", choices=(*episode_entries, *causal_entries, *branching_entries, "replay", "record_answers", "consolidate_selected", "consolidate_fitted", "compact_parameters", "sample", "loss_test", "loss_tests", "acquire_fitted", "score", "lessons", "simulate", "inverse", "inverse_paths", "infer_goals", "infer_goals_into", "infer_labeled_goals_into", "meaningful_choice", "solve", "pareto", "join", "install", "scoped", "scoped_packed",
+    parser.add_argument("--entry", choices=("fresh", "reachable", *episode_entries, *causal_entries, *branching_entries, "replay", "record_answers", "consolidate_selected", "consolidate_fitted", "compact_parameters", "sample", "loss_test", "loss_tests", "acquire_fitted", "score", "lessons", "simulate", "inverse", "inverse_paths", "infer_goals", "infer_goals_into", "infer_labeled_goals_into", "meaningful_choice", "solve", "pareto", "join", "install", "scoped", "scoped_packed",
                                             "ordered_solve", "ordered_pareto", "populate", "write", "write_encoded", "advance_encoded", "update", "update_encoded", "compact_to", "write_frames_encoded", "read_into", "read_encoded_into", "read_cached_into", "read_working_into",
                                             "forward", "specialize", "ground", "install_scoped", "scoped_shallow", "scoped_slotted", "generations", "positional", "map_witness", "map_batch", "map_indexed_batch", "coverage", "coverage_batch", "witnesses", "ordered_witnesses", "stable", "shallow", "prefixes", "depths", "extract", "risk_prices", "route_bounds"),
                         action="append", help="native operation (repeat for multiple operations)")
@@ -335,10 +336,10 @@ def main() -> int:
     args = parser.parse_args()
     if args.max_growth_bytes is not None and args.max_growth_bytes < 0:
         parser.error("expected a nonnegative memory growth limit")
-    if args.entry and args.kernel in ("forecasting", "horizon", "goal_model"):
+    if args.entry and args.kernel in ("forecasting", "horizon"):
         parser.error("the selected kernel has one timed entry")
     # The entries of each kernel that names its own; the planning kernel has those no other names.
-    owned = {"episodes": (*episode_entries, "replay", "record_answers", "consolidate_selected", "consolidate_fitted", "compact_parameters", "sample", "loss_test", "loss_tests", "acquire_fitted", "score"), "causal": causal_entries, "branching": branching_entries,
+    owned = {"goal_model": ("fresh", "reachable"), "episodes": (*episode_entries, "replay", "record_answers", "consolidate_selected", "consolidate_fitted", "compact_parameters", "sample", "loss_test", "loss_tests", "acquire_fitted", "score"), "causal": causal_entries, "branching": branching_entries,
              "residency": ("replay", "lessons"), "adaptive": ("run", "simulate"), "decoding": ("decode_many",),
              "indexed_pages": ("read_encoded_into", "read_into", "update", "update_encoded", "compact_to", "write_frames_encoded", "advance_encoded", "read_working_into"),
              "page_journal": ("write", "write_encoded", "advance_encoded", "read_into", "read_cached_into",

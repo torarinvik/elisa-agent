@@ -2291,7 +2291,7 @@ grouping. Both feed the same chronological filter. Label indexing is
 included in the native call. No packed request buffer is needed.
 
 Run `python benchmarks/episode_cpu.py --workloads 'goal inference'` to
-check all six input paths separately. The tuple and fresh controls
+check all seven input paths separately. The tuple and fresh controls
 charge conversion and callbacks to the outside budget. To inspect
 individual samples for raw integer triples, run
 `python benchmarks/episode_cpu.py planning:labeled_watching --kernel planning --entry infer_labeled_goals_into`.
@@ -2313,9 +2313,17 @@ validates the resulting graph and consumes the chronological evidence.
 
 [The finite model example](benchmarks/goal_model.elisa) builds the whole
 model on every call. Run `python benchmarks/episode_cpu.py planning:finite_watching --kernel goal_model`
-to measure it. The model receives integer triples directly. Use callback
-discovery when the reachable states are unknown or evaluating every row
-would change the model's semantics. The standalone test uses
+to measure it. The model receives integer triples directly. When the reachable states are unknown, use
+`Inverse::infer_reachable` with the same handler and omit the state table.
+It expands states in decreasing order of remaining horizon, preserving
+discovery order within a level. Terminal states need no expansion. Only
+successors need valuations, and zero-prior goals are skipped. Handler
+errors propagate to the caller. Run
+`python benchmarks/episode_cpu.py planning:reachable_watching --kernel goal_model --entry reachable`
+to include discovery in each batch starting from signed integer triples.
+This measurement excludes Python tuple conversion and Python callbacks.
+
+The standalone test uses
 `ELISA_STAGE0_SOURCE_ROOT` pointing to the Stage0 compiler directory for
 the profiler hooks when linking its embedded collection runtime.
 

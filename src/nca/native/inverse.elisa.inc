@@ -249,9 +249,16 @@ module Inverse:
                 raise PlanningError.InvalidGraph if index.contains(label)
                 index <- index.put(label, position.i64())
 
+        handler static Roots(events: view[i64]) for Evidence:
+            def horizon(event: i64) -> i64:
+                events[3 * event + 2]
+
+            def choice(event: i64) -> i64 error[PlanningError]:
+                events[3 * event]
+
         # Group by horizon once. The filter restores the original chronology
         # when applying the log likelihoods to avoid reordering evidence.
-        def read_evidence(actions: i64, ends: view[i64], targets: view[i64], chances: view[f64], values: view[f64], count: i64, priors: view[f64], sureness: f64, along: bool) -> darray[f64] error[PlanningError] can[Evidence, Memory.Allocate, Abort.Panic]:
+        def group_evidence(count: i64, priors: view[f64], sureness: f64) -> (grouped: darray[i64], indices: darray[i64], limits: darray[i64]) error[PlanningError] can[Evidence, Memory.Allocate, Abort.Panic]:
             raise PlanningError.InvalidCost if priors.len == 0 or not Stochastic::finite(sureness) or sureness < 0.0 or (any prior in priors where prior < 0.0) or not (any prior in priors where prior > 0.0)
             raise PlanningError.ResourceLimit if count >= 9223372036854775807 / 16 / priors.len.i64()
             grouped, indices, limits =
@@ -272,6 +279,10 @@ module Inverse:
                         grouped[offsets[depth]] <- try Evidence.choice(event)
                         event
                     offsets[depth] += 1
+            (grouped, indices, limits)
+
+        def read_evidence(actions: i64, ends: view[i64], targets: view[i64], chances: view[f64], values: view[f64], count: i64, priors: view[f64], sureness: f64, along: bool) -> darray[f64] error[PlanningError] can[Evidence, Memory.Allocate, Abort.Panic]:
+            grouped, indices, limits = try group_evidence(count, priors, sureness)
             try filter_goals(actions, ends, targets, chances, values, grouped[0:grouped.count], indices[0:indices.count], limits[0:limits.count], priors, sureness, along)
 
         def filter_goals(actions: i64, ends: view[i64], targets: view[i64], chances: view[f64], values: view[f64], grouped: view[i64], indices: view[i64], limits: view[i64], priors: view[f64], sureness: f64, along: bool) -> darray[f64] error[PlanningError] can[Memory.Allocate, Abort.Panic]:
@@ -386,3 +397,72 @@ module Inverse:
             can Evidence as EvidenceInput:
                 can Evidence with Labeled(events, state_ids, move_ids, moves.len.i64()):
                     return try read_evidence(moves.len.i64(), ends[0:ends.count], targets[0:targets.count], chances[0:chances.count], values[0:values.count], events.len.i64() / 3, priors, sureness, along)
+
+    private:
+        struct Frontier[@owner]:
+            ids: mutable dict[i64, i64]
+            labels: mutable darray[i64]
+            reached: mutable darray[bool]
+
+        # Every growing field belongs to the same discovery arena.
+        def register[@owner](frontier: mutable Frontier& @owner, label: i64, successor: bool, capacity: usize) -> i64 error[PlanningError] can[Abort.Panic, Memory.Allocate]:
+            existing: i64 = get frontier.ids[label] else -1
+            if existing >= 0:
+                if successor:
+                    frontier.reached[existing] <- true
+                existing
+            else:
+                raise PlanningError.ResourceLimit if frontier.labels.count >= capacity
+                index: i64 = frontier.labels.count.i64()
+                frontier.ids <- frontier.ids.put(label, index)
+                frontier.labels <- frontier.labels.push(label)
+                frontier.reached <- frontier.reached.push(successor)
+                index
+
+        def discover(moves: view[i64], events: view[i64], priors: view[f64], sureness: f64, along: bool, grouped: mutable view[i64], indices: view[i64], limits: view[i64]) -> darray[f64] error[PlanningError] can[GoalModel, Memory.Allocate, Abort.Panic]:
+            frontier, partial, targets, chances =
+                move_ids: dict[i64, i64] = try label_index(moves)
+                capacity: usize = 576460752303423487 / max(moves.len, priors.len)
+                # New observation roots enter after the preceding layer's successors.
+                # Freeze each frontier before expanding it, leaving terminal rows empty.
+                for offset in 0..<limits.len |first: mutable usize = 0, frontier: mutable Frontier = Frontier{ids: {}, labels: [], reached: []}, ends: mutable darray[i64] = [], targets: mutable darray[i64] = [], chances: mutable darray[f64] = [], grouped| -> (frontier, ends, targets, chances):
+                    _ = |frontier, grouped|
+                        depth: usize = limits.len - 1 - offset
+                        for slot in (0 if depth == 0 else limits[depth - 1])..<limits[depth] |frontier, grouped|:
+                            grouped[slot] <- |frontier|
+                                row: i64 = try register(&frontier, grouped[slot], false, capacity)
+                                column: i64 = get move_ids[events[3 * indices[slot] + 1]] else raise PlanningError.InvalidGraph
+                                row * moves.len.i64() + column
+                    first <- |frontier, ends, targets, chances|
+                        stop: usize = frontier.labels.count
+                        for row in first..<stop |frontier, ends, targets, chances|:
+                            state: i64 = frontier.labels[row]
+                            for action in moves |frontier, ends, targets, chances|:
+                                _ = |frontier, targets, chances|
+                                    count: usize = try GoalModel.outcomes(state, action)
+                                    raise PlanningError.ResourceLimit if count > 576460752303423487 - targets.count
+                                    for index in 0..<count |frontier, targets, chances|:
+                                        label, chance = try GoalModel.outcome(state, action, index)
+                                        targets <- |frontier|
+                                            target: i64 = try register(&frontier, label, true, capacity)
+                                            targets.push(target)
+                                        chances <- chances.push(chance)
+                                ends <- ends.push(targets.count.i64())
+                        stop
+            rows: darray[i64] =
+                for index in partial.count..<(max(1, frontier.labels.count) * moves.len) |ends: mutable darray[i64] = partial| -> ends:
+                    ends <- ends.push(targets.count.i64())
+            values: darray[f64] =
+                for row in 0..<max(1, frontier.labels.count) |values: mutable darray[f64] = []| -> values:
+                    for goal, prior in priors.enumerate() |values|:
+                        values <- values.push((try GoalModel.value(frontier.labels[row], goal)) if prior > 0.0 and row < frontier.labels.count and frontier.reached[row] else 0.0)
+            try filter_goals(moves.len.i64(), rows[0:rows.count], targets[0:targets.count], chances[0:chances.count], values[0:values.count], grouped, indices, limits, priors, sureness, along)
+
+    public:
+        def infer_reachable(moves: view[i64], events: view[i64], priors: view[f64], sureness: f64, along: bool) -> darray[f64] error[PlanningError] can[GoalModel, Memory.Allocate, Abort.Panic]:
+            raise PlanningError.InvalidGraph if moves.len == 0 or events.len % 3 != 0
+            can Evidence as EvidenceInput:
+                can Evidence with Roots(events):
+                    roots, indices, limits = try group_evidence(events.len.i64() / 3, priors, sureness)
+                    grouped: mutable darray[i64] = roots
+                    return try discover(moves, events, priors, sureness, along, grouped[0:grouped.count], indices[0:indices.count], limits[0:limits.count])

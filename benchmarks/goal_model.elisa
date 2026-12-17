@@ -25,5 +25,15 @@ def fresh(events: view[i64], weights: mutable view[f64]) -> void error[PlanningE
         for index, weight in posterior.enumerate() |weights|:
             weights[index] <- weight
 
+def reachable(events: view[i64], weights: mutable view[f64]) -> void error[PlanningError] can[Memory.Allocate, Abort.Panic]:
+    raise PlanningError.InvalidWorkspace if weights.len != 12
+    moves: i64[4] = [-1, 0, 1, 3]
+    priors: f64[12] = [1.0 for _ in 0..<12]
+    can Inverse::GoalModel with Ring(31):
+        posterior: darray[f64] = try Inverse::infer_reachable(moves[0:4], events, priors[0:12], 0.35, true)
+        for index, weight in posterior.enumerate() |weights|:
+            weights[index] <- weight
+
 export pymodule goal_model:
     fn fresh
+    fn reachable
