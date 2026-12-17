@@ -50,7 +50,7 @@ def same(left: ExpertManifest, right: ExpertManifest) -> bool can[Abort.Panic]:
     named and typed and costed and same_optional_texts(left.effects, right.effects)
 
 # Whether the encoding reads back as `manifest` and passes the checker.
-def round_trip(manifest: ExpertManifest) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+def round_trip(manifest: ExpertManifest) -> bool can[Abort.Panic, Memory.Allocate]:
     bytes: darray[u8] = encoded(manifest)
     catch (Manifests::read(bytes[0:bytes.count])):
         back:
@@ -66,7 +66,7 @@ def checks(manifest: ExpertManifest) -> bool can[Abort.Panic]:
             false
 
 # Whether reading `bytes` fails with `expected`.
-def read_refuses(bytes: view[u8], expected: ManifestError) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+def read_refuses(bytes: view[u8], expected: ManifestError) -> bool can[Abort.Panic, Memory.Allocate]:
     catch (Manifests::read(bytes)):
         back:
             false
@@ -82,7 +82,7 @@ def check_refuses(manifest: ExpertManifest, expected: ManifestError) -> bool can
             failure == expected
 
 # Every proper prefix of an encoding ends inside a field.
-def prefixes_refused(bytes: darray[u8]) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+def prefixes_refused(bytes: darray[u8]) -> bool can[Abort.Panic, Memory.Allocate]:
     all length in 0..<bytes.count where read_refuses(bytes[0:length], ManifestError.Truncated)
 
 # The encoding with the byte at `position` replaced by `value`.
@@ -91,10 +91,13 @@ def changed(bytes: darray[u8], position: usize, value: u8) -> darray[u8] can[Abo
 
 # Writing into too little room writes only what fits and asks for the whole length.
 def short_room_asks() -> bool can[Abort.Panic, Memory.Allocate]:
-    whole: darray[u8] = encoded(full())
-    room: mutable u8[16] = []
-    length: i64 = Manifests::written(full(), room[0:16])
-    length == whole.count.i64() and (all position in 0..<16 where room[position] == whole[position])
+    manifest: ExpertManifest = full()
+    whole: darray[u8] = encoded(manifest)
+    for size in 0..<whole.count + 1 |room: mutable u8[1025] = []| -> true:
+        room[size] <- 255
+        length: i64 = Manifests::written(manifest, room[0:size])
+        return false if length != whole.count.i64() or room[size] != 255
+        return false if any position in 0..<size where room[position] != whole[position]
 
 def with_entries(entries: darray[sview], slotted: bool) -> ExpertManifest can[Abort.Panic, Memory.Allocate]:
     slots: darray[ManifestSlot] = [ManifestSlot{inputs: ["?a"], output: "?a"}] if slotted else []
@@ -107,7 +110,18 @@ def with_cost(cost: f64, per_element: f64) -> ExpertManifest can[Abort.Panic, Me
 def with_output(output: sview) -> ExpertManifest can[Abort.Panic, Memory.Allocate]:
     ExpertManifest{identity: "example.typed", version: "1", contract: ManifestContract{inputs: ["example.value"], output: output, slots: []}, costs: ManifestCosts{cost: 1.0, calls: [], expected: null}, effects: [], entries: ["nca_step_v1"]}
 
-def reader_checks() -> darray[bool] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+# Decoding preserves the length of an empty final field. Validation
+# independently refuses the empty name.
+def empty_final_entry() -> bool can[Abort.Panic, Memory.Allocate]:
+    original: ExpertManifest = with_entries(["nca_step_v1", ""], false)
+    bytes: darray[u8] = encoded(original)
+    catch Manifests::read(bytes[:]):
+        back:
+            same(original, back) and check_refuses(back, ManifestError.EmptyName)
+        error _:
+            false
+
+def reader_checks() -> darray[bool] can[Abort.Panic, Memory.Allocate]:
     bytes: darray[u8] = encoded(plain())
     trailing: darray[u8] = [(bytes[index] if index < bytes.count else 0) for index in 0..<bytes.count + 1]
     # The flag of the expected calls sits after the cost and the empty calls of a plain manifest.
@@ -116,6 +130,7 @@ def reader_checks() -> darray[bool] can[Abort.Panic, Memory.Allocate, Unsafe.Poi
         round_trip(full()),
         round_trip(plain()),
         short_room_asks(),
+        empty_final_entry(),
         prefixes_refused(encoded(full())),
         read_refuses(changed(bytes, 0, 0)[0:bytes.count], ManifestError.NotAManifest),
         read_refuses(changed(bytes, 4, 2)[0:bytes.count], ManifestError.UnknownVersion),
@@ -148,7 +163,7 @@ def checker_checks() -> darray[bool] can[Abort.Panic, Memory.Allocate]:
         checks(with_entries(["nca_step_v3"], true)),
     ]
 
-def main() -> i64 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+def main() -> i64 can[Abort.Panic, Memory.Allocate]:
     results: darray[bool] =
         readers: darray[bool] = reader_checks()
         checkers: darray[bool] = checker_checks()

@@ -95,7 +95,7 @@ module ExpertRegistry:
             manifest
 
         # Whether a manifest among `manifests` claims the reference of `manifest`.
-        def claimed(manifest: darray[u8]&, manifests: darray[u8]&, ends: darray[i64]&) -> bool error[ManifestError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+        def claimed(manifest: darray[u8]&, manifests: darray[u8]&, ends: darray[i64]&) -> bool error[ManifestError] can[Abort.Panic, Memory.Allocate]:
             length: i64 = try Manifests::reference_length(manifest[0:manifest.count])
             any index in 0..<ends.count where claims(manifests, ends, index, manifest[0:length.usize()])
 

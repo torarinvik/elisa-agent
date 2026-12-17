@@ -112,17 +112,18 @@ module Manifests:
         const FormatVersion: u32 = 1
 
         # Writes `manifest` at the start of `output` and returns the length of its encoding,
-        # which is larger than `output.len` when it does not fit; nothing is written past the end.
+        # which can exceed `output.len`. Only the fitting prefix is written.
+        # A text or list too large for a format v1 count raises a panic.
         def written(manifest: ExpertManifest, output: mutable view[u8]) -> i64 can[Abort.Panic]:
-            described: i64 = |output|
-                named: i64 = |output|
-                    header: i64 = count_at(output, count_at(output, 0, Magic), FormatVersion)
+            described: usize = |output|
+                named: usize = |output|
+                    header: usize = count_at(output, count_at(output, 0, Magic), FormatVersion)
                     text_at(output, text_at(output, header, manifest.identity), manifest.version)
                 costs_at(output, contract_at(output, named, manifest.contract), manifest.costs)
-            texts_at(output, optional_texts_at(output, described, manifest.effects), manifest.entries)
+            texts_at(output, optional_texts_at(output, described, manifest.effects), manifest.entries).i64()
 
         # The manifest whose encoding is the whole of `bytes`. Its texts are views of `bytes`.
-        def read(bytes: view[u8]) -> ExpertManifest error[ManifestError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+        def read(bytes: view[u8]) -> ExpertManifest error[ManifestError] can[Abort.Panic, Memory.Allocate]:
             identity: Read[sview] = try text_from(bytes, try header_from(bytes))
             version: Read[sview] = try text_from(bytes, identity.next)
             contract: Read[ManifestContract] = try contract_from(bytes, version.next)
@@ -134,7 +135,7 @@ module Manifests:
 
         # How many leading bytes of an encoding hold its header, identity and version: two
         # encodings claim the same reference exactly when these prefixes are equal (§93.4).
-        def reference_length(bytes: view[u8]) -> i64 error[ManifestError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+        def reference_length(bytes: view[u8]) -> i64 error[ManifestError] can[Abort.Panic, Memory.Allocate]:
             identity: Read[sview] = try text_from(bytes, try header_from(bytes))
             (try text_from(bytes, identity.next)).next.i64()
 
@@ -163,47 +164,51 @@ module Manifests:
             next: usize
 
         # Writing: each part writes what fits and returns where the next part starts.
-        def byte_at(output: mutable view[u8], at: i64, value: u8) -> i64 can[Abort.Panic]:
-            requires at >= 0
-            if at < output.len.i64():
+        def byte_at(output: mutable view[u8], at: usize, value: u8) -> usize can[Abort.Panic]:
+            if at < output.len:
                 output[at] <- value
             at + 1
 
-        def count_at(output: mutable view[u8], at: i64, value: u32) -> i64 can[Abort.Panic]:
-            for shift in 0..<4 |position: mutable i64 = at| -> position:
+        # Format v1 stores each byte length and element count in four bytes.
+        def length_word(length: usize) -> u32 can[Abort.Panic]:
+            if length > 0xffffffff:
+                panic("manifest length exceeds the format v1 limit")
+            length.u32()
+
+        def count_at(output: mutable view[u8], at: usize, value: u32) -> usize can[Abort.Panic]:
+            for shift in 0..<4 |position: mutable usize = at| -> position:
                 position <- byte_at(output, position, ((value >> (8 * shift).u32()) & 255).u8())
 
-        def number_at(output: mutable view[u8], at: i64, value: f64) -> i64 can[Abort.Panic]:
+        def number_at(output: mutable view[u8], at: usize, value: f64) -> usize can[Abort.Panic]:
             bits: u64 = manifest_number_bits(value)
-            for shift in 0..<8 |position: mutable i64 = at| -> position:
+            for shift in 0..<8 |position: mutable usize = at| -> position:
                 position <- byte_at(output, position, ((bits >> (8 * shift).u64()) & 255).u8())
 
-        def text_at(output: mutable view[u8], at: i64, text: sview) -> i64 can[Abort.Panic]:
-            requires text.len < 4294967296
-            for byte in text |position: mutable i64 = count_at(output, at, text.len.u32())| -> position:
+        def text_at(output: mutable view[u8], at: usize, text: sview) -> usize can[Abort.Panic]:
+            for byte in text |position: mutable usize = count_at(output, at, length_word(text.len.usize()))| -> position:
                 position <- byte_at(output, position, byte)
 
-        def texts_at(output: mutable view[u8], at: i64, texts: darray[sview]) -> i64 can[Abort.Panic]:
-            for text in texts |position: mutable i64 = count_at(output, at, texts.count.u32())| -> position:
+        def texts_at(output: mutable view[u8], at: usize, texts: darray[sview]) -> usize can[Abort.Panic]:
+            for text in texts |position: mutable usize = count_at(output, at, length_word(texts.count))| -> position:
                 position <- text_at(output, position, text)
 
-        def optional_texts_at(output: mutable view[u8], at: i64, texts: darray[sview]?) -> i64 can[Abort.Panic]:
+        def optional_texts_at(output: mutable view[u8], at: usize, texts: darray[sview]?) -> usize can[Abort.Panic]:
             if texts is present:
                 texts_at(output, byte_at(output, at, 1), present)
             else:
                 byte_at(output, at, 0)
 
-        def contract_at(output: mutable view[u8], at: i64, contract: ManifestContract) -> i64 can[Abort.Panic]:
-            typed: i64 = text_at(output, texts_at(output, at, contract.inputs), contract.output)
-            for slot in contract.slots |position: mutable i64 = count_at(output, typed, contract.slots.count.u32())| -> position:
+        def contract_at(output: mutable view[u8], at: usize, contract: ManifestContract) -> usize can[Abort.Panic]:
+            typed: usize = text_at(output, texts_at(output, at, contract.inputs), contract.output)
+            for slot in contract.slots |position: mutable usize = count_at(output, typed, length_word(contract.slots.count))| -> position:
                 position <- text_at(output, texts_at(output, position, slot.inputs), slot.output)
 
-        def calls_at(output: mutable view[u8], at: i64, calls: darray[ManifestCalls]) -> i64 can[Abort.Panic]:
-            for counted in calls |position: mutable i64 = count_at(output, at, calls.count.u32())| -> position:
+        def calls_at(output: mutable view[u8], at: usize, calls: darray[ManifestCalls]) -> usize can[Abort.Panic]:
+            for counted in calls |position: mutable usize = count_at(output, at, length_word(calls.count))| -> position:
                 position <- number_at(output, number_at(output, position, counted.fixed), counted.per_element)
 
-        def costs_at(output: mutable view[u8], at: i64, costs: ManifestCosts) -> i64 can[Abort.Panic]:
-            declared: i64 = calls_at(output, number_at(output, at, costs.cost), costs.calls)
+        def costs_at(output: mutable view[u8], at: usize, costs: ManifestCosts) -> usize can[Abort.Panic]:
+            declared: usize = calls_at(output, number_at(output, at, costs.cost), costs.calls)
             if costs.expected is expected:
                 calls_at(output, byte_at(output, declared, 1), expected)
             else:
@@ -234,20 +239,20 @@ module Manifests:
             raise ManifestError.InvalidFlag if bytes[at] > 1
             Read[bool]{value: bytes[at] == 1, next: at + 1}
 
-        def text_from(bytes: view[u8], at: usize) -> Read[sview] error[ManifestError] can[Abort.Panic, Unsafe.PointerCast]:
+        def text_from(bytes: view[u8], at: usize) -> Read[sview] error[ManifestError] can[Abort.Panic]:
             length: Read[u32] = try count_from(bytes, at)
             raise ManifestError.Truncated if length.value.usize() > bytes.len - length.next
-            text: sview = "" if length.value == 0 else sview((&bytes[length.next]).cast[cstr], 0, length.value.i64())
-            Read[sview]{value: text, next: length.next + length.value.usize()}
+            end: usize = length.next + length.value.usize()
+            Read[sview]{value: bytes[length.next:end].sview(), next: end}
 
-        def texts_from(bytes: view[u8], at: usize) -> Read[darray[sview]] error[ManifestError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+        def texts_from(bytes: view[u8], at: usize) -> Read[darray[sview]] error[ManifestError] can[Abort.Panic, Memory.Allocate]:
             count: Read[u32] = try count_from(bytes, at)
             for _ in 0..<count.value.usize() |texts: mutable darray[sview] = [], position: mutable usize = count.next| -> Read[darray[sview]]{value: texts, next: position}:
                 text: Read[sview] = try text_from(bytes, position)
                 texts.push(text.value)
                 position <- text.next
 
-        def optional_texts_from(bytes: view[u8], at: usize) -> Read[darray[sview]?] error[ManifestError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+        def optional_texts_from(bytes: view[u8], at: usize) -> Read[darray[sview]?] error[ManifestError] can[Abort.Panic, Memory.Allocate]:
             flag: Read[bool] = try flag_from(bytes, at)
             if flag.value:
                 texts: Read[darray[sview]] = try texts_from(bytes, flag.next)
@@ -255,7 +260,7 @@ module Manifests:
             else:
                 Read[darray[sview]?]{value: null, next: flag.next}
 
-        def contract_from(bytes: view[u8], at: usize) -> Read[ManifestContract] error[ManifestError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+        def contract_from(bytes: view[u8], at: usize) -> Read[ManifestContract] error[ManifestError] can[Abort.Panic, Memory.Allocate]:
             inputs: Read[darray[sview]] = try texts_from(bytes, at)
             output: Read[sview] = try text_from(bytes, inputs.next)
             count: Read[u32] = try count_from(bytes, output.next)
@@ -264,7 +269,7 @@ module Manifests:
                 slots.push(slot.value)
                 position <- slot.next
 
-        def slot_from(bytes: view[u8], at: usize) -> Read[ManifestSlot] error[ManifestError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+        def slot_from(bytes: view[u8], at: usize) -> Read[ManifestSlot] error[ManifestError] can[Abort.Panic, Memory.Allocate]:
             inputs: Read[darray[sview]] = try texts_from(bytes, at)
             output: Read[sview] = try text_from(bytes, inputs.next)
             Read[ManifestSlot]{value: ManifestSlot{inputs: inputs.value, output: output.value}, next: output.next}

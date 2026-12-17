@@ -109,7 +109,7 @@ module Tables:
 
         # The accepted library whose manifest claims the expert's reference, if it can be routed:
         # one input, no slots, a step of version one and a whole cost of at least one.
-        def match_of(discovery: Discovery&, expert: ConfiguredExpert&) -> Matched error[RunnerError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+        def match_of(discovery: Discovery&, expert: ConfiguredExpert&) -> Matched error[RunnerError] can[Abort.Panic, Memory.Allocate]:
             for library, refusal in discovery.refusals.enumerate():
                 continue if refusal != 0
                 manifest: ExpertManifest =
