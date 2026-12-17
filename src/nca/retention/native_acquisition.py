@@ -109,6 +109,7 @@ class NativeAcquirer:
         self._plan = dict(confidence=confidence, decisions=1, stages=1, cases=validation_cases, tolerance=tolerance)
         self._drawing = dict(train=train, batch_limit=batch_limit or 0, first=0)
         self._series = dict(confidence=confidence, tolerance=tolerance, cases=validation_cases, index=0, room=0)
+        self._series_width = 0
         self._parameters = bytearray()
         self._counters, self._level = array("q", bytes(8 * 7)), array("d", [0.0])
         self.decisions = 0
@@ -149,7 +150,8 @@ class NativeAcquirer:
         """Take consecutive decisions on one stream with one confidence schedule.
 
         Each decision starts after the preceding decision's actual draws. A short
-        parameter buffer retries only the unfinished suffix. On an exception,
+        parameter buffer retries only the unfinished suffix. The default room
+        reuses the width discovered during a retry. On an exception,
         completed decisions remain charged as in successive single calls.
         """
         if type(count) is not int or count < 0 or type(room) is not int or room < 0:
@@ -164,7 +166,7 @@ class NativeAcquirer:
             raise RuntimeError("consecutive acquisition requires a rebuilt episodes extension")
         levels = array("d", [0.0]) * count
         counters = array("q", [0]) * (7 * count)
-        room = max(room, len(self._parameters))
+        room = max(room or self._series_width, len(self._parameters))
         parameters = bytearray(room * count)
         done = 0
         while done < count:
@@ -194,6 +196,7 @@ class NativeAcquirer:
                 for index in range(done):
                     expanded[index * needed:index * needed + room] = parameters[index * room:(index + 1) * room]
                 parameters, room = expanded, needed
+                self._series_width = needed
         return AcquisitionBatch(counters, levels, parameters, room)
 
     def first_decisions(self, source: Path, settings: Sequence[bytes], *, room: int) -> SourcedDecisions:

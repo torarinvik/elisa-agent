@@ -5,6 +5,7 @@ import os
 import random
 from collections.abc import Hashable, Sequence
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 from test_native_replay import KINDS, libraries
@@ -300,6 +301,23 @@ def test_series_grows_parameter_room_and_keeps_results(libraries: dict[str, Path
         batch.acquired(-1)
     with pytest.raises(IndexError):
         batch.acquired(3)
+
+
+@pytest.mark.parametrize("sourced", [True, False])
+def test_series_reuses_discovered_width_without_retaining_requested_room(libraries: dict[str, Path], sourced: bool) -> None:
+    acquirer = NativeAcquirer(libraries["learner"], train=3, tolerance=0.1, confidence=0.1,
+                              validation_cases=200, capacity=2)
+    stream = (CaseSource(libraries["source"], b"K") if sourced else
+              FreshCases((bytes([i]), bytes([i ^ 75])) for _ in range(6) for i in range(203)))
+    first = acquirer.decide_many(stream, 2)
+    assert acquirer.decide_many(stream, 2, room=64).room == 64
+    entry = "_source_series" if sourced else "_packed_series"
+    with patch.object(acquirer, entry, wraps=getattr(acquirer, entry)) as kernel:
+        last = acquirer.decide_many(stream, 2)
+        kernel.assert_called_once()
+    assert first.room == last.room == 1
+    assert first.acquired(0).parameters == last.acquired(1).parameters == b"K"
+    assert stream.position == acquirer.labels == 6 * 203
 
 
 def test_series_charges_only_completed_decisions_on_position_overflow(libraries: dict[str, Path]) -> None:

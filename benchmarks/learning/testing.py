@@ -254,7 +254,7 @@ def _series(stream: FreshCases | CaseSource, errors: int, parameters: bytes) -> 
         nonlocal latest
         if isinstance(stream, FreshCases):
             stream.position = 0
-        latest = acquire.decide_many(stream, 8, room=1)
+        latest = acquire.decide_many(stream, 8)
         return tested * 8
 
     def check() -> None:
