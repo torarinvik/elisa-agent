@@ -154,7 +154,7 @@ extend IndexedPages:
                 for match_index in matches |data: mutable darray[u8] = [0 for _ in 0..<total], offset: mutable usize = 0, stream| -> data:
                     if match_index is place:
                         item = directory.entries[place]
-                        try fill(stream, item, data[offset:offset + item.length.usize()])
+                        try fill_at(stream, item, data[0:data.count], offset)
                         offset <- offset + item.length.usize()
             for index, match_index in matches.enumerate() |ends, cursor: mutable i64 = 0|:
                 ends[index] <- |cursor|
@@ -201,8 +201,17 @@ extend IndexedPages:
         def loaded_extent(stream: mutable void&, item: PageExtent, budget: usize) -> darray[u8] error[RootError] can[Blocking.IO, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             raise RootError.Exhausted if item.length > budget.u64()
             bytes: mutable darray[u8] = [0 for _ in 0..<item.length.usize()]
-            try fill(stream, item, bytes[0:bytes.count])
+            try fill_at(stream, item, bytes[0:bytes.count], 0)
             bytes
+
+        # Check the extent before narrowing its on-disk length or forming a slice.
+        def fill_at(stream: mutable void&, item: PageExtent, buffer: mutable view[u8], offset: usize) -> void error[RootError] can[Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
+            raise RootError.Corrupt if offset > buffer.len or item.length > (buffer.len - offset).u64()
+            target: mutable view[u8] = buffer[offset:offset + item.length.usize()]
+            if item.length == target.len.u64():
+                try fill(stream, item, target)
+            else:
+                raise RootError.Corrupt
 
         # Only fill private staging storage. A short read or bad checksum
         # must leave the caller's output untouched.

@@ -155,6 +155,7 @@ module DirectoryBlocks:
             requires header.root.length >= 16
             keep_blocks: bool = Selection.keep_blocks()
             while cursor < header.root.length |cursor: mutable u64 = 16, window: mutable DirectoryWindow = DirectoryWindow{start: 0, bytes: []}, total: mutable usize = 0, previous: mutable PageExtent? = null, entries: mutable darray[PageExtent] = [], blocks: mutable darray[IndexBlock] = [], stream| -> DirectoryIndex{total: total, entries: entries, blocks: blocks}:
+                raise RootError.Corrupt if cursor < 16
                 leaf: DirectoryLeaf = try decoded(stream, header, &window, cursor, header.entry_limit - total, previous, keep_blocks)
                 cursor <- leaf.next
                 total += leaf.block.count

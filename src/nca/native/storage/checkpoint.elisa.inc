@@ -58,6 +58,7 @@ module IndexedPages:
                 record: darray[u8] = StoreRoots::append_word([], DirectoryBlocks::Flat).append_word(clock)
                 CheckpointDraft{record: record, firsts: [], blocks: [], total: 0, next: 0, offset: layout.start}
             while cursor < header.root.length |cursor: mutable u64 = 16, window: mutable DirectoryWindow = DirectoryWindow{start: 0, bytes: []}, remaining: mutable usize = layout.capacity, previous: mutable PageExtent? = null, draft, stream|:
+                raise RootError.Corrupt if cursor < 16
                 leaf: DirectoryLeaf = try DirectoryBlocks::decoded(stream, header, &window, cursor, remaining, previous, true)
                 cursor <- leaf.next
                 remaining <- remaining - leaf.block.count

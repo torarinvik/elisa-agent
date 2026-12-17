@@ -28,6 +28,7 @@ extend IndexedPages:
             limit: u64 = output_bytes if output_bytes < 0x7fffffffffffffff else 0x7fffffffffffffff
             raise RootError.Exhausted if limit < StoreRoots::DataStart + 16
             while cursor < header.root.length |cursor: mutable u64 = 16, window: mutable DirectoryWindow = DirectoryWindow{start: 0, bytes: []}, previous: mutable PageExtent? = null, entries: mutable usize = 0, offset: mutable u64 = StoreRoots::DataStart, source| -> CompactLayout{manifest: offset, entries: entries}:
+                raise RootError.Corrupt if cursor < 16
                 leaf: DirectoryLeaf = try DirectoryBlocks::decoded(source, header, &window, cursor, header.entry_limit - entries, previous, false)
                 cursor <- leaf.next
                 previous <- leaf.items[leaf.block.count - 1]
@@ -57,6 +58,7 @@ extend IndexedPages:
                     try placed(target, layout.manifest, prefix[0:16])
                     StoreRoots::checksum(prefix[0:16])
                 while cursor < header.root.length |cursor: mutable u64 = 16, window: mutable DirectoryWindow = DirectoryWindow{start: 0, bytes: []}, previous: mutable PageExtent? = null, entries: mutable usize = 0, offset: mutable u64 = StoreRoots::DataStart, checksum: mutable u64 = initial, buffer: mutable u8[65536] = [], source, target| -> (checksum, offset, entries):
+                    raise RootError.Corrupt if cursor < 16
                     leaf: DirectoryLeaf = try DirectoryBlocks::decoded(source, header, &window, cursor, layout.entries - entries, previous, false)
                     cursor <- leaf.next
                     previous <- leaf.items[leaf.block.count - 1]
@@ -71,8 +73,10 @@ extend IndexedPages:
                             for field, word in words.enumerate() |bytes|:
                                 for shift in 0..<8 |bytes|:
                                     bytes[40 * index + 8 * field + shift] <- StoreRoots::word_byte(word, shift.usize())
-                        try placed(target, layout.manifest + 16 + 40 * entries.u64(), bytes[0:40 * leaf.block.count])
-                        StoreRoots::checksum(bytes[0:40 * leaf.block.count], checksum)
+                        encoded: view[u8] = bytes[0:40 * leaf.block.count]
+                        raise RootError.Corrupt if encoded.len == 0
+                        try placed(target, layout.manifest + 16 + 40 * entries.u64(), encoded)
+                        StoreRoots::checksum(encoded, checksum)
                     entries += leaf.block.count
             raise RootError.Corrupt if copied != layout.manifest or total != layout.entries
             checksum
