@@ -322,11 +322,19 @@ def indexed_points() -> tuple[Callable[[], int], Callable[[], None]]:
     return run, check
 
 
-def record_eviction() -> tuple[Callable[[], int], Callable[[], None]]:
+def forced_eviction() -> tuple[Callable[[], int], Callable[[], None]]:
+    return record_eviction(forced=True)
+
+
+def record_eviction(*, forced: bool = False) -> tuple[Callable[[], int], Callable[[], None]]:
     """Evict an ordered prefix with pending evidence, then replenish it."""
     from nca.effects import expert_scope
     from nca.memory import IndexedStore, MemoryRecord
+    from nca.evidence import benchmark, evaluation
+    from nca.planner import Given
     from nca.retention.eviction import evict
+    from nca.retention.routes import ProtectedRoute, RouteCatalog
+    from nca.retention.sampled import SampledGate
 
     directory = TemporaryDirectory()
     store = IndexedStore(Path(directory.name) / "records")
@@ -339,7 +347,14 @@ def record_eviction() -> tuple[Callable[[], int], Callable[[], None]]:
     with expert_scope(effects):
         channel.append_many(items)
     pending = references[::4]
-    selected = [i for i in range(48) if i % 4]
+    selected = list(range(36)) if forced else [i for i in range(48) if i % 4]
+    kept = () if forced else pending[:12]
+    catalog = sampler = None
+    if forced:
+        route = ProtectedRoute("root", ("item",), Given("item", 0), lambda item: ((), item), lambda a, b: a == b)
+        claims = (evaluation("root", benchmark(references), [True] * len(items), "host", records=references),)
+        catalog = RouteCatalog((route,), claims)
+        sampler = SampledGate(channel, claims, {"host"}, tolerance=0.5, confidence=0.5, seed=2, max_cases=len(items))
     target = sum(charges[i] for i in selected)
     expected = tuple(references[i] for i in selected)
     additions = [items[i] for i in selected]
@@ -349,10 +364,15 @@ def record_eviction() -> tuple[Callable[[], int], Callable[[], None]]:
     def run() -> int:
         nonlocal cursor
         with expert_scope(effects):
-            result = evict(channel, requested, pending=pending, needed=target)
-            if result.freed != target or result.kept != pending[:12] or result.removed != expected:
+            result = evict(channel, requested, pending=pending, needed=target, forced=forced,
+                           catalog=catalog, sampler=sampler)
+            if result.freed != target or result.kept != kept or result.removed != expected:
                 raise RuntimeError("eviction changed the protected set or byte boundary")
             rows = channel.append_many(additions)
+            if sampler is not None:
+                if result.withdrawn != {"root": len(selected)} or result.unprotected != ("root",):
+                    raise RuntimeError("forced eviction did not withdraw the selected evidence")
+                sampler.add(claims)
         for (position, reference), original in zip(rows, expected, strict=True):
             cursor += 1
             if position != cursor or reference != original:
@@ -361,6 +381,8 @@ def record_eviction() -> tuple[Callable[[], int], Callable[[], None]]:
 
     def check() -> None:
         order = [i for i in range(len(items)) if i not in selected] + selected
+        if sampler is not None and sampler.unused("root") != frozenset(references):
+            raise RuntimeError("sampler did not recover the replenished evidence")
         with expert_scope(effects):
             replay = channel.replay(limit=len(items) + 1)
             if channel.usage() != (sum(charges), len(items)) or len(replay) != len(items):
