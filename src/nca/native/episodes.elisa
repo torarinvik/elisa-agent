@@ -187,6 +187,9 @@ def sample_order(state: mutable view[u32], order: mutable view[i64]) -> bool can
         order[index] <- index.i64()
     Grouping::shuffle(state, order)
 
+def pack_retained_slice(rows: darray[view[u8]], first: usize, stop: usize, start: i64, ends: mutable view[i64]) -> darray[u8] error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
+    Native::pack_retained_slice(&rows, first, stop, start, ends)
+
 def pack_retained(rows: darray[view[u8]], start: i64, ends: mutable view[i64]) -> darray[u8] error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
     Native::pack_retained(&rows, start, ends)
 
@@ -482,6 +485,7 @@ export pymodule episodes:
     fn seed_shuffle = Grouping::seed_shuffle
     fn sample_order
     fn pack_retained
+    fn pack_retained_slice
     fn withdraw_cases
     fn pool_cases
     fn pool_suffix

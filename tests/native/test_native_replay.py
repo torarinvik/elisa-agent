@@ -712,6 +712,10 @@ def test_native_retained_column_checks_before_publishing_offsets() -> None:
     assert episodes.pack_retained([b"a", b"\x00b"], maximum - 3, ends) == b"a\x00b"
     assert list(ends) == [maximum - 2, maximum]
     assert episodes.pack_retained([], 0, array("q")) == b""
+    for first, stop, offset in ((1, 1, 0), (1, 3, 0), (0, 2, maximum - 2)):
+        with pytest.raises(episodes.EpisodeError):
+            episodes.pack_retained_slice([b"ab", b"c"], first, stop, offset, ends)
+        assert list(ends) == [maximum - 2, maximum]
 
 
 @pytest.mark.parametrize("seed", [0, -19, 2**32 - 1, 2**32, 2**64 - 1, -2**64, 2**97 + 3])
@@ -769,3 +773,56 @@ def test_retired_baselines_remain_distinct_across_routes(
         conflict = evaluation(name, benchmark(refs), (passed,), "lab", records=refs)
         with pytest.raises(ValueError, match="disagree"):
             gate.add_attested(store, [conflict], {"lab"}, routes, case_of)
+
+
+def test_retained_slices_across_pages_and_routes(
+        store: MemoryBackend, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from nca.memory import IndexedRecords
+    from nca.retention.native import PayloadSlices
+
+    replay, scalar = (NativeReplay(capacity=8, max_cases=5) for _ in range(2))
+    for target in (replay, scalar):
+        library = target.library(tmp_path / "unused.so")
+        target.retain(target.route(library), b"prior", b"x", passed=False)
+        target.route(library)
+    records = [MemoryRecord("case", data, "source", i)
+               for i, data in enumerate((b"ab0", b"cd123", b"ef\x00", b"gh45"))]
+    refs = tuple(map(store.append, records))
+    routes = {"first": 0, "second": 1}
+    claims = [evaluation(name, benchmark(keys), (True, False), "lab", records=keys)
+              for name, keys in zip(routes, (refs[:2], refs[2:]), strict=True)]
+    if isinstance(store, IndexedRecords):
+        store = store.store.records(read_effect="read", write_effect="write",
+                                    payload_bytes=max(len(item.encode()) for item in records))
+        assert [len(page) for page in store.payload_pages(refs)] == [1] * 4
+        monkeypatch.setattr(PayloadSlices, "__call__", lambda *_: pytest.fail("per-record conversion"))
+    replay.retain_attested(store, claims, {"lab"}, routes, PayloadSlices(slice(None, 2), slice(2, None)))
+    for index, item in enumerate(records):
+        scalar.retain(index // 2, item.payload[:2], item.payload[2:], passed=index % 2 == 0)
+    assert replay._retained == scalar._retained
+    assert replay._owners == scalar._owners
+
+
+def test_retained_slices_reject_late_empty_label_before_admission(store: MemoryBackend, tmp_path: Path) -> None:
+    from nca.retention.native import PayloadSlices
+
+    replay = NativeReplay(capacity=8, max_cases=2)
+    library = replay.library(tmp_path / "unused.so")
+    routes = {name: replay.route(library) for name in ("first", "second")}
+    gate = NativeSampledGate(replay, tolerance=0.5, confidence=0.5, seed=2)
+    refs = [store.append(MemoryRecord("case", data, "source", i)) for i, data in enumerate((b"ab", b"c"))]
+    claims = [evaluation(name, benchmark((key,)), (True,), "lab", records=(key,))
+              for name, key in zip(routes, refs, strict=True)]
+    with pytest.raises(ValueError, match="input and a label"):
+        gate.add_attested(store, claims, {"lab"}, routes, PayloadSlices(slice(None), slice(1, None)))
+    assert replay.cases == 0 and not any(gate.knows(route) for route in routes.values())
+    gate.add_attested(store, claims, {"lab"}, routes, PayloadSlices(slice(None), slice(None)))
+    assert tuple(gate.record(i) for i in range(2)) == tuple(refs)
+
+
+@pytest.mark.parametrize("part", [slice(-1, None), slice(0, 0), slice(None, None, 2), slice(0, 2**63)])
+def test_payload_slice_bounds(part: slice) -> None:
+    from nca.retention.native import PayloadSlices
+
+    with pytest.raises(ValueError):
+        PayloadSlices(slice(None), part)

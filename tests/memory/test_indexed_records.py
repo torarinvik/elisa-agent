@@ -740,6 +740,8 @@ def test_ordered_lookup_pages_check_authority_and_missing_positions(store: Index
         assert next(partial) == b"a"
         with pytest.raises(KeyError, match="missing"):
             next(partial)
+        pages = channel.payload_pages(query)
+        assert list(next(pages)) == [b"b", b"b"]
         payloads = channel.get_payloads(query)
         assert next(payloads) == b"b"
         pending = channel.get_many(query)
@@ -749,6 +751,8 @@ def test_ordered_lookup_pages_check_authority_and_missing_positions(store: Index
             list(limited.get_many(query))
         with pytest.raises(BufferError):
             list(limited.get_payloads(query))
+    with pytest.raises(EffectDenied):
+        next(pages)
     with pytest.raises(EffectDenied):
         next(payloads)
     with pytest.raises(EffectDenied):

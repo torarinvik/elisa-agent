@@ -266,15 +266,24 @@ extend Native:
                 verdicts[ReplayVerdictColumns * proposal + column] <- row[column]
 
     public:
+        # Slice borrowed bytes without copying individual rows. Empty selections
+        # are invalid cases and fail the same preflight as unsliced columns.
+        def pack_retained_slice(rows: darray[view[u8]]&, first: usize, stop: usize, start: i64, ends: mutable view[i64]) -> darray[u8] error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
+            raise EpisodeError.InvalidContract if first >= stop or rows.count != ends.len
+            selected: darray[view[u8]] = [row[first:stop] for row in rows]
+            try pack_retained(&selected, start, ends)
+
         # Preflight the whole column before publishing any cumulative offsets.
         def pack_retained(rows: darray[view[u8]]&, start: i64, ends: mutable view[i64]) -> darray[u8] error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
             raise EpisodeError.InvalidContract if start < 0 or rows.count != ends.len
-            size: usize =
-                for row in rows |total: usize = 0| -> total:
-                    raise EpisodeError.InvalidContract if row.len == 0 or row.len > (9223372036854775807 - start).usize() - total
-                    total += row.len
-            empty: darray[u8] = []
-            for index, row in rows.enumerate() |ends, data: mutable darray[u8] = empty.reserve(size)| -> data:
+            data: mutable darray[u8] = []
+            data <- |data|
+                size: usize =
+                    for row in rows |total: usize = 0| -> total:
+                        raise EpisodeError.InvalidContract if row.len == 0 or row.len > (9223372036854775807 - start).usize() - total
+                        total += row.len
+                data.reserve(size)
+            for index, row in rows.enumerate() |ends, data| -> data:
                 data <- data.extend(row)
                 ends[index] <- start + data.count.i64()
 

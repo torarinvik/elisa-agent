@@ -3689,7 +3689,19 @@ and returns only the payloads. Other backends pass each record's payload
 to the same converter. Callers needing any metadata pass a record
 converter as usual.
 
-For both converters, the host completes the callbacks before admitting
+The `indexed record sliced forced eviction` control uses
+`PayloadSlices(slice(None), slice(None))` for the same input and label.
+More generally, `PayloadSlices(slice(None, n), slice(n, None))` selects
+a prefix and the remaining bytes. Bounds are nonnegative, stop is
+exclusive and clipped to the payload, and stride must be one.
+`IndexedRecords.payload_pages` checks read access on each resume and
+delivers bounded pages to `Native::pack_retained_slice`. Elisa borrows
+the selected ranges and packs them without a Python callback per row.
+Other stores use the converter on individual records. Empty ranges fail
+before any route publishes new cases. Different pages may see different
+commits, as with ordered reads.
+
+For callback converters, the host completes the callbacks before admitting
 cases. For each nonempty route, Elisa packs the input and label columns
 with `Native::pack_retained`. When every input and label pair shares the
 same immutable bytes object and the columns start at equal offsets, a
@@ -3697,7 +3709,7 @@ single call supplies both independently stored columns. Otherwise each
 column is packed separately. Each call validates the column
 length, nonempty rows and signed 64-bit cumulative offsets before writing
 any offsets. The host appends both packed results and preserves the
-record-to-case mapping. The CPU controls count both calls and charge
+record-to-case mapping. The CPU controls count the actual packing calls and charge
 argument conversion, result copying and callbacks to the host.
 
 Issuing and replaying a record-backed evaluation share one validator.

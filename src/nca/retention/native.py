@@ -29,6 +29,7 @@ from nca.retention import baselines
 if TYPE_CHECKING:
     from nca.retention.native_sampled import NativeSampledGate, SampledVerdict
 
+_BASELINE_BYTES = bytes.maketrans(b"01", b"\x00\x01")
 _UNKNOWN, _WRONG, _RIGHT = 0, 1, 2
 # A replayed proposal's acceptance, cases and calls; each route's losses and wins against its baseline, then its
 # current version.
@@ -85,6 +86,31 @@ class PayloadCase:
         return self.convert(record.payload)
 
 
+@dataclass(frozen=True)
+class PayloadSlices:
+    """Select contiguous input and label bytes from each verified payload.
+
+    Bounds are nonnegative and stop is exclusive. An omitted stop extends
+    through the end. Both selections must be nonempty for every case.
+    """
+
+    input: slice
+    label: slice
+
+    def __post_init__(self) -> None:
+        for part in (self.input, self.label):
+            if not isinstance(part, slice) or part.step is not None and (
+                    type(part.step) is not int or part.step != 1):
+                raise ValueError("payload slices require unit stride")
+            if any(type(i) is not int or not 0 <= i < 1 << 63 for i in (part.start, part.stop) if i is not None):
+                raise ValueError("payload slice bounds must be nonnegative signed integers")
+            if part.stop is not None and part.stop <= (part.start or 0):
+                raise ValueError("payload slices must be nonempty")
+
+    def __call__(self, record: MemoryRecord) -> tuple[bytes, bytes]:
+        return record.payload[self.input], record.payload[self.label]
+
+
 def _ordered_records(memory: MemoryBackend, references: tuple[Ref, ...]) -> Iterator[MemoryRecord]:
     if references and isinstance(memory, IndexedRecords):
         return memory.get_many(references)
@@ -98,10 +124,16 @@ def attested_records(memory: MemoryBackend, baseline: Mapping[Ref, str]) -> Iter
         yield reference, bit, record
 
 
+class _Columns(NamedTuple):
+    inputs: bytes
+    input_ends: array[int]
+    labels: bytes
+    label_ends: array[int]
+
+
 class _Prepared(NamedTuple):
     references: tuple[Ref, ...]
-    inputs: list[bytes]
-    labels: list[bytes]
+    pages: list[_Columns]
     baseline: bytearray
 
 
@@ -121,6 +153,8 @@ class NativeReplay:
         if module is None or not hasattr(module, "replay") or not hasattr(module, "pack_retained"):
             raise RuntimeError("native replay requires a compiled episodes extension with replay and pack_retained")
         self._pack_retained = module.pack_retained
+        self._pack_slice = getattr(module, "pack_retained_slice", None)
+        self._episode_error = module.EpisodeError
         self._replay, self._record = module.replay, getattr(module, "record_answers", None)
         self._select = getattr(module, "consolidate_selected", None)
         self._fit, self._compact = getattr(module, "consolidate_fitted", None), getattr(module, "compact_parameters", None)
@@ -214,22 +248,37 @@ class NativeReplay:
         for route, batch in self._prepare_attested(memory, retained, issuers, routes, case, {}).items():
             self._retain_prepared(route, batch)
 
+    def _pack_column(self, rows: Sequence[bytes], start: int, part: slice | None) -> tuple[bytes, array[int]]:
+        ends = array("q", [0]) * len(rows)
+        if not rows:
+            return b"", ends
+        if part is None:
+            return self._pack_retained(rows, start, ends), ends
+        if self._pack_slice is None:
+            raise RuntimeError("payload slices require an episodes extension with pack_retained_slice")
+        try:
+            return self._pack_slice(rows, part.start or 0, part.stop or (1 << 63) - 1, start, ends), ends
+        except self._episode_error as error:
+            raise ValueError("a retained case has an input and a label") from error
+
+    def _pack_page(self, inputs: Sequence[bytes], labels: Sequence[bytes], input_start: int, label_start: int,
+                   input_part: slice | None = None, label_part: slice | None = None) -> _Columns:
+        data, input_ends = self._pack_column(inputs, input_start, input_part)
+        if labels is inputs and input_start == label_start and input_part == label_part:
+            return _Columns(data, input_ends, data, input_ends)
+        targets, label_ends = self._pack_column(labels, label_start, label_part)
+        return _Columns(data, input_ends, targets, label_ends)
+
     def _retain_prepared(self, route: int, batch: _Prepared) -> None:
-        """Pack both validated columns before publishing the new route indices."""
+        """Publish only after every route has passed native preflight."""
         count = len(batch.references)
         if not count:
             return
-        input_ends = array("q", [0]) * count
-        inputs = self._pack_retained(batch.inputs, len(self._inputs), input_ends)
-        if batch.labels is batch.inputs and len(self._inputs) == len(self._labels):
-            labels, label_ends = inputs, input_ends
-        else:
-            label_ends = array("q", [0]) * count
-            labels = self._pack_retained(batch.labels, len(self._labels), label_ends)
-        self._inputs += inputs
-        self._labels += labels
-        self._input_ends.extend(input_ends)
-        self._label_ends.extend(label_ends)
+        for page in batch.pages:
+            self._inputs += page.inputs
+            self._labels += page.labels
+            self._input_ends.extend(page.input_ends)
+            self._label_ends.extend(page.label_ends)
         self._baseline.extend(batch.baseline)
         self._owners.extend(array("q", [route]) * count)
         self._known.extend(bytes([_UNKNOWN]) * count)
@@ -270,26 +319,43 @@ class NativeReplay:
 
         # Finish all user conversions before publishing any replay index.
         prepared: dict[int, _Prepared] = {}
+        input_start, label_start = len(self._inputs), len(self._labels)
         for route, unseen in pending.items():
             references = tuple(unseen)
-            inputs: list[bytes] = []
-            labels = inputs
-            baseline_bits = bytearray()
-            if references and type(case) is PayloadCase and isinstance(memory, IndexedRecords):
-                converted: Iterator[tuple[bytes, bytes]] = map(case.convert, memory.get_payloads(references))
+            pages: list[_Columns] = []
+            if references and type(case) is PayloadSlices and isinstance(memory, IndexedRecords):
+                baseline_bits = bytearray("".join(unseen.values()), "ascii").translate(_BASELINE_BYTES)
+                for rows in memory.payload_pages(references):
+                    page = self._pack_page(rows, rows, input_start, label_start, case.input, case.label)
+                    pages.append(page)
+                    input_start += len(page.inputs)
+                    label_start += len(page.labels)
+                if sum(len(page.input_ends) for page in pages) != len(references):
+                    raise ValueError("payload count does not match the retained references")
             else:
-                converted = (case(record) for record in _ordered_records(memory, references))
-            for bit, (data, label) in zip(unseen.values(), converted, strict=True):
-                if not data or not label:
-                    raise ValueError("a retained case has an input and a label")
-                # Share the immutable prefix until a converter supplies a distinct label.
-                if labels is inputs and (label is not data or type(data) is not bytes):
-                    labels = inputs.copy()
-                inputs.append(data if type(data) is bytes else bytes(memoryview(data)))
-                if labels is not inputs:
-                    labels.append(label if type(label) is bytes else bytes(memoryview(label)))
-                baseline_bits.append(bit == "1")
-            prepared[route] = _Prepared(references, inputs, labels, baseline_bits)
+                inputs: list[bytes] = []
+                labels = inputs
+                baseline_bits = bytearray()
+                if references and type(case) is PayloadCase and isinstance(memory, IndexedRecords):
+                    converted: Iterator[tuple[bytes, bytes]] = map(case.convert, memory.get_payloads(references))
+                else:
+                    converted = (case(record) for record in _ordered_records(memory, references))
+                for bit, (data, label) in zip(unseen.values(), converted, strict=True):
+                    if not data or not label:
+                        raise ValueError("a retained case has an input and a label")
+                    # Share the immutable prefix until a converter supplies a distinct label.
+                    if labels is inputs and (label is not data or type(data) is not bytes):
+                        labels = inputs.copy()
+                    inputs.append(data if type(data) is bytes else bytes(memoryview(data)))
+                    if labels is not inputs:
+                        labels.append(label if type(label) is bytes else bytes(memoryview(label)))
+                    baseline_bits.append(bit == "1")
+                if references:
+                    page = self._pack_page(inputs, labels, input_start, label_start)
+                    pages.append(page)
+                    input_start += len(page.inputs)
+                    label_start += len(page.labels)
+            prepared[route] = _Prepared(references, pages, baseline_bits)
         if self.cases != start:
             raise RuntimeError("replay changed during case conversion")
         return prepared

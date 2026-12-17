@@ -181,19 +181,31 @@ class IndexedRecords:
         bytes. A missing reference raises KeyError at its position. A later
         page may see newer commits. Keep the request sequence stable.
         """
-        return self._lookup_many(references, payloads=False)
+        for page in self._lookup_pages(references, payloads=False):
+            for value in page:
+                yield _record(value)
+                self._check_reader()
 
     def get_payloads(self, references: Sequence[Ref]) -> Iterator[bytes]:
         """Read verified payloads in get_many order with the same page limits."""
-        return self._lookup_many(references, payloads=True)
+        for page in self._lookup_pages(references, payloads=True):
+            for value in page:
+                yield value
+                self._check_reader()
+
+    def payload_pages(self, references: Sequence[Ref]) -> Iterator[Sequence[bytes]]:
+        """Yield verified payloads in bounded pages, checking read access on each resume."""
+        for page in self._lookup_pages(references, payloads=True):
+            yield page
+            self._check_reader()
 
     @overload
-    def _lookup_many(self, references: Sequence[Ref], *, payloads: Literal[True]) -> Iterator[bytes]: ...
+    def _lookup_pages(self, references: Sequence[Ref], *, payloads: Literal[True]) -> Iterator[Sequence[bytes]]: ...
 
     @overload
-    def _lookup_many(self, references: Sequence[Ref], *, payloads: Literal[False]) -> Iterator[MemoryRecord]: ...
+    def _lookup_pages(self, references: Sequence[Ref], *, payloads: Literal[False]) -> Iterator[Sequence[_Value]]: ...
 
-    def _lookup_many(self, references: Sequence[Ref], *, payloads: bool) -> Iterator[bytes | MemoryRecord]:
+    def _lookup_pages(self, references: Sequence[Ref], *, payloads: bool) -> Iterator[Sequence[bytes] | Sequence[_Value]]:
         self._check_reader()
         kernel = self.store._kernel
         start, window = 0, len(references)
@@ -213,13 +225,12 @@ class IndexedRecords:
             except self.store._kernel.RootError as error:
                 self.store._raise(error.code)
                 raise
-            for value in page["values"]:
-                yield value if payloads else _record(value)
-                self._check_reader()
-            start += len(page["values"])
+            window = len(page["values"])
+            if window:
+                yield page["values"]
+            start += window
             if page["missing"]:
                 raise KeyError(references[start])
-            window = len(page["values"])
             del page
             if not window:
                 raise RuntimeError("native record lookup made no progress")
