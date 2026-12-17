@@ -2,6 +2,7 @@
 
 import sqlite3
 from collections.abc import Iterator
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -9,6 +10,7 @@ import pytest
 from nca.effects import effect_scope, expert_scope
 from nca.evidence import benchmark, evaluation
 from nca.memory import MemoryBackend, MemoryRecord, record_store
+from nca.objects import Attestation
 from nca.planner import Apply, Given
 from nca.retention.eviction import candidates, evict, protected
 from nca.retention.routes import ProtectedRoute, RouteCatalog
@@ -58,6 +60,45 @@ def test_parents_cannot_be_removed_while_children_remain(memory: Memory) -> None
     store.remove(refs[0])
 
 
+def test_native_eviction_preserves_order_and_stops_at_target(
+        memory: Memory, monkeypatch: pytest.MonkeyPatch) -> None:
+    store, refs = memory
+    child = MemoryRecord("case", b"child", "src", 50, parents=(refs[0],))
+    child_ref = store.append(child)
+    before = store.usage()
+    monkeypatch.setattr(store, "remove", lambda ref: pytest.fail("per-record host removal"))
+    charge = len(child.encode()) + len(child_ref)
+    result = evict(store, [refs[0], refs[1], child_ref, child_ref, refs[0], "absent"],
+                   pending=[refs[1]], needed=charge)
+    assert result.removed == (child_ref,)
+    assert result.kept == (refs[0], refs[1])
+    assert result.freed == charge
+    assert store.usage() == (before[0] - charge, before[1] - 1)
+    assert evict(store, [refs[0], refs[1]], needed=0).kept == ()
+    assert evict(store, [refs[0]], forced=True, pending=refs).removed == (refs[0],)
+
+
+def test_native_eviction_missing_reference_preserves_committed_prefix(memory: Memory) -> None:
+    store, refs = memory
+    with pytest.raises(KeyError) as error:
+        evict(store, [refs[0], "absent", refs[1]])
+    assert error.value.args == ("absent",)
+    assert store.usage()[1] == len(refs) - 1
+    assert store.get(refs[1]).ref == refs[1]
+
+
+def test_native_eviction_carries_remaining_target_across_pages(memory: Memory) -> None:
+    store, refs = memory
+    pending = tuple(f"protected-{i}" for i in range(127))
+    requested = (*pending, *refs)
+    first = store.get(refs[0])
+    charge = len(first.encode()) + len(first.ref)
+    result = evict(store, requested, pending=pending, needed=charge + 1)
+    assert result.kept == pending
+    assert result.removed == refs[:2]
+    assert store.usage()[1] == len(refs) - 2
+
+
 def test_existing_stores_gain_a_parent_index_on_open(tmp_path: Path) -> None:
     from nca.memory.sqlite import record_store as sqlite_records
 
@@ -72,14 +113,26 @@ def test_existing_stores_gain_a_parent_index_on_open(tmp_path: Path) -> None:
         reopened = sqlite_records(path, capacity_bytes=100000, read_effect="read", write_effect="write")
         with pytest.raises(ValueError, match="parent"):
             reopened.remove(parent)
+        assert evict(reopened, [parent]).kept == (parent,)
         reopened.close()
 
 
-def catalog_and_gate(refs: tuple[str, ...]) -> tuple[RouteCatalog, SampledGate]:
+def catalog_and_gate(refs: tuple[str, ...]) -> tuple[RouteCatalog, tuple[Attestation, ...]]:
     claims = (evaluation("root", benchmark(refs[:20]), [True] * 20, "lab", records=refs[:20]),)
     route = ProtectedRoute("root", ("key",), Apply(Incumbent(), (Given("key", 0),)), decode,
                            correct)
     return RouteCatalog((route,), claims), claims
+
+
+def test_malformed_evidence_fails_before_forced_removal(memory: Memory) -> None:
+    store, refs = memory
+    catalog, claims = catalog_and_gate(refs)
+    invalid = replace(claims[0], claim={**claims[0].claim, "records": [refs[0], 4]})
+    damaged = RouteCatalog(tuple(catalog.routes.values()), (invalid,))
+    before = store.usage()
+    with pytest.raises(ValueError, match="references"):
+        evict(store, refs, catalog=damaged, forced=True)
+    assert store.usage() == before
 
 
 def test_ordinary_eviction_never_removes_protected_records(memory: Memory) -> None:

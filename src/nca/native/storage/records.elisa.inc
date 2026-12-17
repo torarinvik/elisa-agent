@@ -237,6 +237,10 @@ struct RecordReplacementResult:
     position: u64
     reference: darray[u8]
 
+struct EvictionRequest:
+    reference: darray[u8]
+    protected: bool
+
 struct RecordChange:
     name: view[u8]
     reference: view[u8]
@@ -379,7 +383,47 @@ extend IndexedPages:
                 return if same_bytes(parent[0:parent.count], value.supersedes[0:value.supersedes.count])
             raise RootError.Corrupt
 
+        # The two policies share the same parent and integrity checks.
+        effect RecordProtection:
+            def keep(protected: bool) -> bool
+
+        handler static PreserveEvidence() for RecordProtection:
+            def keep(protected: bool) -> bool:
+                protected
+
+        handler static WithdrawEvidence() for RecordProtection:
+            def keep(protected: bool) -> bool:
+                false
+
+        # A zero charge is a kept record. End before a missing reference so
+        # the caller can identify it from the length of the processed prefix.
+        def evict_prefix(path: cstr, name: view[u8], transaction: u64, requests: darray[EvictionRequest]&, needed: u64, budget: usize, payload_bytes: usize) -> darray[u64] error[RootError] can[RecordProtection, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+            for index, request in requests[:].enumerate() |remaining: mutable u64 = needed, charges: mutable darray[u64] = []| -> charges:
+                return charges if remaining == 0
+                charge: u64 =
+                    if RecordProtection.keep(request.protected):
+                        0
+                    else:
+                        catch remove_record(path, name, request.reference[:], transaction + index.u64(), budget, payload_bytes):
+                            released:
+                                return charges if released == 0
+                                released
+                            error failure:
+                                # Match the backend's recoverable invalid-record outcomes.
+                                raise failure if not (failure == RootError.RetainedParent or failure == RootError.Corrupt or failure == RootError.Unsupported or failure == RootError.MissingParent or failure == RootError.DigestMismatch or failure == RootError.SupersessionType)
+                                0.u64()
+                remaining <- remaining - charge if charge < remaining else 0
+                charges <- charges.push(charge)
+
     public:
+        def evict_records(path: cstr, name: view[u8], transaction: u64, requests: darray[EvictionRequest]&, needed: u64, forced: bool, budget: usize, payload_bytes: usize) -> darray[u64] error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+            raise RootError.Conflict if transaction == 0 or requests.count.u64() > 0xffffffffffffffff - transaction
+            if forced:
+                can RecordProtection with WithdrawEvidence():
+                    return try evict_prefix(path, name, transaction, requests, needed, budget, payload_bytes)
+            can RecordProtection with PreserveEvidence():
+                return try evict_prefix(path, name, transaction, requests, needed, budget, payload_bytes)
+
         # Zero means absent. Every removed record also releases its 71-byte key.
         def remove_record(path: cstr, name: view[u8], reference: view[u8], transaction: u64, budget: usize, payload_bytes: usize) -> u64 error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             raise RootError.Conflict if transaction == 0
@@ -410,6 +454,10 @@ extend IndexedPages:
                 change: RecordChange = RecordChange{name: name, reference: digest[0:digest.count], encoded: encoded[0:encoded.count], remove: 0}
                 (try admit_record(path, transaction, change, budget, payload_bytes), digest)
             RecordAppend{position: position, reference: reference}
+
+        def append_records(path: cstr, name: view[u8], transaction: u64, values: darray[RecordValue]&, budget: usize, payload_bytes: usize) -> darray[RecordAppend] error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+            raise RootError.Conflict if transaction == 0 or values.count.u64() > 0xffffffffffffffff - transaction
+            [try append_record(path, name, transaction + index.u64(), &value, budget, payload_bytes) for index, value in values[:].enumerate()]
 
         # Preserve the publication and failure boundary of every individual
         # remove and append. A short result identifies the first absent key.

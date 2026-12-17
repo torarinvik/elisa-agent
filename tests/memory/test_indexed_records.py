@@ -186,6 +186,26 @@ def test_raw_removal_rechecks_stored_body(store: IndexedStore, tmp_path: Path) -
     assert store.inspect() == receipt
 
 
+def test_ordered_admission_preserves_duplicates_and_prior_commits(store: IndexedStore) -> None:
+    store.create_channels(1, 1, capacity_bytes=5000)
+    channel = store.records(read_effect="read", write_effect="write")
+    first = MemoryRecord("item", b"first", "source", 1)
+    child = MemoryRecord("item", b"next", "source", 2, parents=(first.ref,))
+    orphan = MemoryRecord("item", b"bad", "source", 3, parents=("sha256:" + "0" * 64,))
+    with pytest.raises(EffectDenied):
+        channel.append_many([first])
+    with expert_scope(BOTH):
+        assert channel.append_many([]) == ()
+        assert channel.append_many([first, first, child]) == ((1, first.ref), (1, first.ref), (2, child.ref))
+        channel.remove(child.ref)
+        with pytest.raises(ValueError, match="parent"):
+            channel.append_many([child, orphan])
+        assert channel.scan(limit=3) == ((1, first.ref), (3, child.ref))
+    channel.close()
+    with expert_scope(BOTH), pytest.raises(RuntimeError, match="closed"):
+        channel.append_many([])
+
+
 def test_ordered_replacements_keep_individual_publications(store: IndexedStore) -> None:
     store.create_channels(1, 1, capacity_bytes=5000)
     channel = store.records(read_effect="read", write_effect="write")

@@ -3542,6 +3542,31 @@ and verifies the logical capacity. The equivalent scalar comparison uses
 This control covers ordered replacements only. Individual reads, replay,
 policy selection and other payload distributions require separate evidence.
 
+For ordered eviction, `retention.eviction` takes one catalog snapshot,
+collects pending and unsampled references, and deduplicates candidates in
+request order. Backends can provide the `evict_ordered` capability.
+`IndexedRecords` submits up to 128 candidates per call and carries the
+remaining byte target across calls. Static Elisa handlers select ordinary
+protection or forced withdrawal. Both policies retain parents of live
+children and use the same checked removal operation. The result covers
+the processed prefix, with a zero charge for each kept record. A missing
+key stops processing and raises `KeyError` after any prior commits. These
+are independent publications, not an atomic batch. The retention layer
+updates the sampler and reports affected routes after successful eviction.
+The Lean protection result describes the policy. Implementation coverage
+comes from tests including pending references, parent checks and forced
+withdrawal.
+
+`IndexedRecords.append_many` admits records in order with the same
+per-record publication and duplicate behavior as `append_position`.
+Run `python benchmarks/episode_cpu.py --workloads 'indexed record eviction'`
+for the sustained cycle. From 64 live records it requests each key twice,
+protects every fourth, and releases the charge of 36 candidates before
+replenishing those same records. The control times both bindings, checks
+the eviction result and new positions, and replays the retained window
+between samples. It exercises pending protection without a route catalog
+or sampled gate.
+
 For standalone raw pages, `PageBranches` opens one immutable indexed
 snapshot. The host keeps its path stable and assigns each live tree a
 distinct nonzero scope. A copied tip shares its ancestry. Writes append

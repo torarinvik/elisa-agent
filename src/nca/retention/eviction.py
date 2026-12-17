@@ -17,6 +17,7 @@ from __future__ import annotations
 
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
+from typing import Protocol, runtime_checkable
 
 from nca.memory import MemoryBackend
 from nca.objects import Ref
@@ -42,10 +43,37 @@ def protected(catalog: RouteCatalog | None = None, sampler: SampledGate | None =
               pending: Collection[Ref] = ()) -> frozenset[Ref]:
     """Records a gate may still rely on, plus ``pending`` records the caller
     has stored but not yet handed to a gate."""
+    return _protection(_evidence(catalog), sampler, pending)
+
+
+def _evidence(catalog: RouteCatalog | None) -> tuple[tuple[str, tuple[Ref, ...]], ...]:
+    """Validate one snapshot before any publication, including forced removals."""
+    if catalog is None:
+        return ()
+    evidence = []
+    for attestation in catalog.retained:
+        identity = attestation.claim["identity"]
+        records = attestation.claim.get("records")
+        if not isinstance(identity, str):
+            raise ValueError("retained evaluation must name a route")
+        if records is None:
+            continue
+        if not isinstance(records, list):
+            raise ValueError("retained records must be a list")
+        references: list[Ref] = []
+        for reference in records:
+            if not isinstance(reference, str):
+                raise ValueError("retained record references must be strings")
+            references.append(reference)
+        evidence.append((identity, tuple(references)))
+    return tuple(evidence)
+
+
+def _protection(evidence: Sequence[tuple[str, tuple[Ref, ...]]], sampler: SampledGate | None,
+                pending: Collection[Ref]) -> frozenset[Ref]:
     found: set[Ref] = set(pending)
-    if catalog is not None:
-        for attestation in catalog.retained:
-            found.update(attestation.claim.get("records") or ())
+    for _, references in evidence:
+        found.update(references)
     if sampler is not None:
         for identity in sampler.identities:
             found.update(sampler.unused(identity))
@@ -67,15 +95,20 @@ def candidates(memory: MemoryBackend, guard: frozenset[Ref],
     return list(order)
 
 
-def evict(memory: MemoryBackend, requested: Sequence[Ref], *,
-          catalog: RouteCatalog | None = None, sampler: SampledGate | None = None,
-          forced: bool = False, needed: int | None = None,
-          pending: Collection[Ref] = ()) -> Eviction:
-    """Remove ``requested`` records in order, stopping once ``needed`` bytes are
-    freed if given. Without ``forced``, protected and pending records are kept."""
-    guard = protected(catalog, sampler, pending)
+@runtime_checkable
+class _OrderedEviction(Protocol):
+    """Optional storage capability for a deduplicated candidate sequence."""
+
+    def evict_ordered(self, references: Sequence[Ref], guard: frozenset[Ref], *,
+                      forced: bool, needed: int | None) -> tuple[tuple[Ref, ...], int, tuple[Ref, ...]]: ...
+
+
+def _remove(memory: MemoryBackend, requested: Sequence[Ref], guard: frozenset[Ref],
+            forced: bool, needed: int | None) -> tuple[tuple[Ref, ...], int, tuple[Ref, ...]]:
+    if isinstance(memory, _OrderedEviction):
+        return memory.evict_ordered(requested, guard, forced=forced, needed=needed)
     removed, kept, freed = [], [], 0
-    for reference in dict.fromkeys(requested):
+    for reference in requested:
         if needed is not None and freed >= needed:
             break
         if reference in guard and not forced:
@@ -87,6 +120,18 @@ def evict(memory: MemoryBackend, requested: Sequence[Ref], *,
             kept.append(reference)
             continue
         removed.append(reference)
+    return tuple(removed), freed, tuple(kept)
+
+
+def evict(memory: MemoryBackend, requested: Sequence[Ref], *,
+          catalog: RouteCatalog | None = None, sampler: SampledGate | None = None,
+          forced: bool = False, needed: int | None = None,
+          pending: Collection[Ref] = ()) -> Eviction:
+    """Remove ``requested`` records in order, stopping once ``needed`` bytes are
+    freed if given. Without ``forced``, protected and pending records are kept."""
+    evidence = _evidence(catalog)
+    guard = _protection(evidence, sampler, pending)
+    removed, freed, kept = _remove(memory, tuple(dict.fromkeys(requested)), guard, forced, needed)
     withdrawn: dict[str, int] = {}
     unprotected: tuple[str, ...] = ()
     gone = frozenset(removed)
@@ -94,8 +139,6 @@ def evict(memory: MemoryBackend, requested: Sequence[Ref], *,
         # Removed drawn cases leave the pools too; only unused ones count as lost.
         withdrawn = sampler.withdraw(gone)
     if forced and gone:
-        if catalog is not None:
-            unprotected = tuple(dict.fromkeys(
-                attestation.claim["identity"] for attestation in catalog.retained
-                if gone.intersection(attestation.claim.get("records") or ())))
-    return Eviction(tuple(removed), freed, tuple(kept), withdrawn, unprotected)
+        unprotected = tuple(dict.fromkeys(
+            identity for identity, records in evidence if gone.intersection(records)))
+    return Eviction(removed, freed, kept, withdrawn, unprotected)

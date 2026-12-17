@@ -225,6 +225,21 @@ class IndexedRecords:
             raise
         return result["position"], result["reference"].decode("ascii")
 
+    def append_many(self, records: Sequence[MemoryRecord]) -> tuple[tuple[int, Ref], ...]:
+        """Pack first, then admit in order. Each fresh record commits independently."""
+        require_effect(self.write_effect)
+        if self._closed:
+            raise RuntimeError("record channel is closed")
+        values = [_value(item) for item in records]
+        try:
+            results = self.store._kernel.append_records(
+                self.store._path, self.channel.encode(), randbits(63) or 1, values,
+                self.store._budget, self._budget)
+        except self.store._kernel.RootError as error:
+            self.store._raise(error.code)
+            raise
+        return tuple((row["position"], row["reference"].decode("ascii")) for row in results)
+
     def replace_many(self, requests: Sequence[tuple[Ref, MemoryRecord]]) -> tuple[tuple[int, int, Ref], ...]:
         """Remove then append in order, returning released bytes, position and reference.
 
@@ -247,6 +262,47 @@ class IndexedRecords:
         if len(results) < len(packed):
             raise KeyError(packed[len(results)]["previous"].decode())
         return tuple((row["released"], row["position"], row["reference"].decode("ascii")) for row in results)
+
+    def evict_ordered(self, references: Sequence[Ref], guard: frozenset[Ref], *,
+                      forced: bool, needed: int | None) -> tuple[tuple[Ref, ...], int, tuple[Ref, ...]]:
+        """Process distinct candidates in order, preserving individual commits.
+
+        Stop at the byte target or first missing reference. A protected-only
+        request needs no write authority because it never accesses storage.
+        """
+        removed: list[Ref] = []
+        kept: list[Ref] = []
+        freed = 0
+        # Bound temporary bindings and native call-arena lifetimes. Each page
+        # starts with the remaining target, even if its predecessor freed zero.
+        page = 128
+        for start in range(0, len(references), page):
+            if needed is not None and freed >= needed:
+                break
+            window = references[start:start + page]
+            if not forced and guard.issuperset(window):
+                kept.extend(window)
+                continue
+            require_effect(self.write_effect)
+            if self._closed:
+                raise RuntimeError("record channel is closed")
+            requests = [{"reference": ref.encode(), "protected": ref in guard} for ref in window]
+            maximum = (1 << 64) - 1
+            target = maximum if needed is None else min(needed - freed, maximum)
+            try:
+                charges = self.store._kernel.evict_records(
+                    self.store._path, self.channel.encode(), randbits(63) or 1, requests,
+                    target, forced, self.store._budget, self._budget)
+            except self.store._kernel.RootError as error:
+                self.store._raise(error.code)
+                raise
+            released = sum(charges)
+            if len(charges) < len(window) and released < target:
+                raise KeyError(window[len(charges)])
+            for reference, charge in zip(window, charges, strict=False):
+                (removed if charge else kept).append(reference)
+            freed += released
+        return tuple(removed), freed, tuple(kept)
 
     def remove(self, reference: Ref) -> int:
         require_effect(self.write_effect)
