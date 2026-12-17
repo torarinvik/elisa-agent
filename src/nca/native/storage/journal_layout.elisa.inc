@@ -1,9 +1,16 @@
 module JournalLayout:
+    private:
+        def byte_end(encoded_end: i64, key_end: i64) -> i64:
+            encoded_end if key_end == -1 else key_end
+
     public:
-        def byte_end(pages: view[i64], page: i64) -> i64 can[Abort.Panic]:
-            requires page >= 0 and page < pages.len.i64() / 3
-            stop: i64 = pages[3 * page + 2]
-            pages[3 * page + 1] if stop == -1 else stop
+        def page_bounds(pages: view[i64], page: usize) -> (first: i64, split: i64, stop: i64, keyed: bool) can[Abort.Panic]:
+            if page >= pages.len / 3:
+                panic("journal page outside the row table")
+            first: i64 = byte_end(pages[3 * page - 2], pages[3 * page - 1]) if page > 0 else 0
+            split: i64 = pages[3 * page + 1]
+            key_end: i64 = pages[3 * page + 2]
+            (first, split, byte_end(split, key_end), key_end != -1)
 
         # Frame rows carry (clock, group end). Group rows carry (name index,
         # expiry flag, cutoff, page end). Page rows carry (address, encoded
@@ -22,9 +29,10 @@ module JournalLayout:
             consumed: i64 =
                 for page in 0..<(pages.len.i64() / 3) |previous: mutable i64 = 0| -> previous:
                     previous <-
-                        stop: i64 = byte_end(pages, page)
-                        return false if pages[3 * page + 1] < previous or stop < pages[3 * page + 1]
-                        stop
+                        split: i64 = pages[3 * page + 1]
+                        key_end: i64 = pages[3 * page + 2]
+                        return false if split < previous or (key_end != -1 and key_end < split)
+                        byte_end(split, key_end)
             consumed == payload.len.i64()
 
         def valid_steps(start: i64, name_count: usize, limits: view[i64], sizes: view[i64], payload: view[u8]) -> bool can[Abort.Panic]:

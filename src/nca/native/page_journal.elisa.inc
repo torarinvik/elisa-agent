@@ -273,10 +273,8 @@ module PageJournal:
         def decode_pages(pages: view[i64], payload: view[u8], start: i64, end: i64) -> darray[JournalPage] can[Abort.Panic, Memory.Allocate]:
             for page in start..<end |writes: mutable darray[JournalPage] = []| -> writes:
                 value: JournalPage =
-                    first: i64 = JournalLayout::byte_end(pages, page - 1) if page > 0 else 0
-                    encoded_end: i64 = pages[3 * page + 1]
-                    stop: i64 = JournalLayout::byte_end(pages, page)
-                    JournalPage{address: pages[3 * page], encoded: payload[first:encoded_end], keyed: pages[3 * page + 2] != -1, key: payload[encoded_end:stop]}
+                    first, encoded_end, stop, keyed = JournalLayout::page_bounds(pages, page.usize())
+                    JournalPage{address: pages[3 * page], encoded: payload[first:encoded_end], keyed: keyed, key: payload[encoded_end:stop]}
                 writes.push(value)
 
         def decode_channels(names: darray[sview]&, groups: view[i64], pages: view[i64], payload: view[u8], start: i64, end: i64) -> darray[JournalChannel] can[Abort.Panic, Memory.Allocate]:

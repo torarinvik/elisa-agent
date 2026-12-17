@@ -567,7 +567,8 @@ def test_packed_native_frames_match_journal(journal_path: tuple[Path, Store], tm
     before = target.read_bytes()
     for table, index, value in (
         (frames, 4, 1), (frames, 1, 5), (groups, 12, 2), (groups, 13, 2),
-        (groups, 12, 1), (pages, 9, -1), (pages, 10, 3), (pages, 11, 5),
+        (groups, 12, 1), (pages, 2, -2), (pages, 5, 1),
+        (pages, 9, -1), (pages, 10, 3), (pages, 11, 5),
     ):
         original = table[index]
         table[index] = value

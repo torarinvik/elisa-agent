@@ -94,15 +94,14 @@ extend IndexedPages:
                                 start: usize = groups[4 * group - 1].usize() if group > 0 else 0
                                 for page in start..<groups[4 * group + 3].usize() |writes: mutable darray[ChannelWrite] = []| -> writes:
                                     raise RootError.Conflict if pages[3 * page] < 0
-                                    offset: i64 = JournalLayout::byte_end(pages, page.i64() - 1) if page > 0 else 0
-                                    split: i64 = pages[3 * page + 1]
-                                    writes.push(ChannelWrite{address: pages[3 * page].u64(), bytes: payload[offset:split], keyed: pages[3 * page + 2] != -1, key: payload[split:JournalLayout::byte_end(pages, page.i64())]})
+                                    offset, split, stop, keyed = JournalLayout::page_bounds(pages, page)
+                                    writes.push(ChannelWrite{address: pages[3 * page].u64(), bytes: payload[offset:split], keyed: keyed, key: payload[split:stop]})
                             name: darray[u8] = encoded_names[groups[4 * group].usize()]
                             batches.push(ChannelBatch{name: name[0:name.count], writes: writes, before: groups[4 * group + 2] if groups[4 * group + 1] == 1 else 0})
                     steps.push(ChannelStep{clock: frames[2 * frame].u64(), batches: batches})
             try write_frames(path, expected, transaction, &steps, budget, staging_bytes)
 
-        def advance_encoded(path: cstr, expected: PageReceipt, transaction: u64, names: darray[sview]&, limits: view[i64], sizes: view[i64], payload: view[u8], budget: usize, staging_bytes: usize, shared: bool = false) -> PageReceipt error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+        def advance_channels_encoded(path: cstr, expected: PageReceipt, transaction: u64, names: darray[sview]&, limits: view[i64], sizes: view[i64], payload: view[u8], budget: usize, staging_bytes: usize, shared: bool = false) -> PageReceipt error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             raise RootError.Conflict if not JournalLayout::valid_steps(expected.clock.i64(), names.count, limits, sizes, payload)
             encoded_names: darray[darray[u8]] = [[byte for byte in name] for name in names]
             steps: darray[ChannelStep] =
