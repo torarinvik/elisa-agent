@@ -574,7 +574,7 @@ def test_native_withdrawal_preserves_order_and_retires_draws(libraries: dict[str
 
 
 @pytest.mark.parametrize("retire", [False, True])
-@pytest.mark.parametrize("removed", [(0, 2, 3, 1, 4), (2, 3, 3, 4), (), (4, 4, 4, 4)])
+@pytest.mark.parametrize("removed", [(0, 2, 3, 1, 4), (2, 3, 3, 4), (), (4,), (4, 4, 1), (4, 4, 4, 4)])
 def test_withdrawal_separates_drawn_unused_and_absent_cases(retire: bool, removed: tuple[int, ...]) -> None:
     episodes = native.load("episodes")
     assert episodes is not None
@@ -590,6 +590,19 @@ def test_withdrawal_separates_drawn_unused_and_absent_cases(retire: bool, remove
     assert list(positions) == [sum(case not in removed for case in initial[:2]), 9]
     marked = set(initial) | set(removed) if retire else set(initial[:2]) | set(expected)
     assert membership == bytes([sum(1 << index for index in marked)])
+
+
+@pytest.mark.parametrize("invalid", [-1, 4, 5])
+def test_retirement_retry_validates_absent_owners_before_publication(invalid: int) -> None:
+    episodes = native.load("episodes")
+    assert episodes is not None
+    owners = array("q", [0, 0, 0, 0, 1])
+    positions = array("q", [1, 0, 4])
+    pool = array("q", [2, 0, 1])
+    membership = bytearray([7])
+    with pytest.raises(episodes.EpisodeError):
+        episodes.withdraw_cases(0, owners, membership, pool, positions, array("q", [3, invalid]), True)
+    assert list(positions) == [1, 0, 4] and list(pool) == [2, 0, 1] and membership == bytes([7])
 
 
 def test_native_withdrawal_rejects_bad_route_membership_before_writing() -> None:

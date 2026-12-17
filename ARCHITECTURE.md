@@ -835,7 +835,9 @@ handlers specialize the same compaction loop for the drawn prefix and
 the unused suffix. `Retired` preserves membership for draws and durable
 deletions. `Reusable` clears only temporarily withdrawn unused cases,
 which can then be admitted again by index. The retained draw count
-becomes the new cursor. A fully removed pool skips compaction once its
+becomes the new cursor. Requests shorter than the pool skip compaction
+when all requested indices belong to the route and are already absent.
+Durable retirement still marks those indices. A fully removed pool skips compaction once its
 validated mask is empty. Withdrawal leaves the
 decision counter, shuffle stream and underlying replay unchanged. Scratch
 space costs one bit per retained case. These implementation properties

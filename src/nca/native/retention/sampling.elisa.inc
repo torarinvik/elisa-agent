@@ -262,6 +262,9 @@ extend Native:
             def keep(membership: mutable view[u8], slot: usize, bit: u8, present: u8) -> bool:
                 present != 0
 
+        def already_absent(route: i64, owners: view[i64], pool: view[u8], case: i64) -> bool can[Abort.Panic]:
+            case >= 0 and case.usize() < owners.len and owners[case.usize()] == route and (pool[case.usize() / 8] & (1.u8() << (case.usize() % 8).u8())) == 0
+
         # Preserve order and the untouched tail. For a removed case the
         # destination is its own slot, which has not been overwritten.
         def compact_pool(membership: mutable view[u8], cases: mutable view[i64], remaining: view[u8], first: usize, stop: usize, start: usize) -> usize can[Withdrawal, Abort.Panic]:
@@ -293,16 +296,22 @@ extend Native:
                     raise EpisodeError.InvalidObservation if ((membership[slot] ^ mask[slot]) & bit) == 0
                     mask[slot] <- mask[slot] | bit
             return cases.len if removed.len == 0
-            for case in removed |remaining|:
-                raise EpisodeError.InvalidObservation if case < 0 or case.usize() >= owners.len or owners[case.usize()] != route
-                slot: usize = case.usize() / 8
-                bit: u8 = 1.u8() << (case.usize() % 8).u8()
-                remaining[slot] <- remaining[slot] & (255.u8() ^ bit)
-            # Durable deletion retires even a case withdrawn earlier while
-            # unused. Publish retirement only after all owners are checked.
-            if retire:
-                for case in removed |membership|:
-                    membership[case.usize() / 8] <- membership[case.usize() / 8] | (1.u8() << (case.usize() % 8).u8())
+            _ = |remaining, membership|
+                # Short retries need no compaction. Stop probing at the first
+                # live case, then validate the full request before publication.
+                retry: bool = removed.len < cases.len and (all case in removed where already_absent(route, owners, remaining[:], case))
+                if not retry:
+                    for case in removed |remaining|:
+                        raise EpisodeError.InvalidObservation if case < 0 or case.usize() >= owners.len or owners[case.usize()] != route
+                        slot: usize = case.usize() / 8
+                        bit: u8 = 1.u8() << (case.usize() % 8).u8()
+                        remaining[slot] <- remaining[slot] & (255.u8() ^ bit)
+                # Durable deletion retires even a case withdrawn earlier while
+                # unused. Publish retirement only after all owners are checked.
+                if retire:
+                    for case in removed |membership|:
+                        membership[case.usize() / 8] <- membership[case.usize() / 8] | (1.u8() << (case.usize() % 8).u8())
+                return cases.len if retry
             # A whole-pool withdrawal needs no compaction. Repeated requests
             # can inflate the count, so confirm coverage in the validated mask.
             if removed.len >= cases.len and not (any byte in remaining where byte != 0):
