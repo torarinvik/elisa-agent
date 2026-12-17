@@ -52,7 +52,7 @@ extend BatchStorage:
         def publish_upgrade(store: BatchStore&, staging: cstr, destination: cstr, state: view[u8]) -> void error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             receipt: PageReceipt = try IndexedPages::compact_to(store.path, staging, PageReceipts::receipt(&store.directory), DirectoryBudget, 0x7fffffffffffffff)
             catch write_verified(staging, receipt, state):
-                _: try StorePublication::link_closed(staging, destination, true)
+                _: try StorePublication::link_closed(staging, destination)
                 error failure:
                     _ = remove_file(staging)
                     raise failure

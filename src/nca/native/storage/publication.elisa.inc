@@ -45,7 +45,10 @@ module StorePublication:
             temporary: cstr = (&name[0]).cast[cstr]
             catch WriteGeneration.write_generation(target):
                 root:
-                    try link_closed(temporary, path, fclose(target) == 0)
+                    if fclose(target) != 0:
+                        _ = remove_file(temporary)
+                        raise RootError.Storage
+                    try link_closed(temporary, path)
                     root
                 error failure:
                     _ = fclose(target)
@@ -53,16 +56,16 @@ module StorePublication:
                     raise RootError.Storage if failure == RootError.Uncertain
                     raise failure
 
-    private:
-        # Only fully synchronized, closed files become visible to readers.
-        def link_closed(temporary: cstr, destination: cstr, closed: bool) -> void error[RootError] can[Blocking.IO, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
-            published: bool = closed and PosixFile::link_exclusive(temporary, destination)
+        # Consumes a synchronized, closed staging file even if the destination exists.
+        def link_closed(temporary: cstr, destination: cstr) -> void error[RootError] can[Blocking.IO, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            published: bool = PosixFile::link_exclusive(temporary, destination)
             removed: bool = remove_file(temporary)
             if not published:
                 raise RootError.Storage
             elif not PosixFile::synchronize_parent(destination) or not removed:
                 raise RootError.Uncertain
 
+    private:
         def publish(stream: mutable void&, request: Publication, start: u64, data: view[u8], manifest: view[u8]) -> StoreRoot error[RootError] can[Blocking.IO, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             requires manifest.len > 0
             raise RootError.Storage if not PosixFile::lock_exclusive(stream)
