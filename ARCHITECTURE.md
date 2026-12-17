@@ -3467,8 +3467,10 @@ append publishes one transaction. A publication conflict is retried only
 if the same store has advanced to a newer generation. Uncertain outcomes
 propagate to the caller. Admission charges the body and reference
 against the same capacity as working pages. Elisa checks the parent array of the canonical encoding against existing
-references. Removal scans later bodies for dependent records, reusing
-a buffer bounded by `payload_bytes`. The same limit applies to individual
+references. Before removal, Elisa reads the stored body, checks its extent
+checksum and compares it byte for byte with the verified request. The same
+buffer, bounded by `payload_bytes`, serves the scan of later bodies for
+dependent records. The same limit applies to individual
 bodies on lookup and append. Scans return bounded batches of positions
 and references without loading bodies. For acquisition history,
 `IndexedRecords.replay` reads one append-ordered page from a single

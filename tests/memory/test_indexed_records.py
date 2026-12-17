@@ -161,6 +161,26 @@ def test_native_record_digest_vectors(store: IndexedStore) -> None:
         assert store._kernel.record_reference(data) == expected
 
 
+def test_raw_removal_rechecks_stored_body(store: IndexedStore, tmp_path: Path) -> None:
+    store.create_channels(1, 1, capacity_bytes=5000)
+    original = MemoryRecord("item", b"a", "source", 1.0)
+    with expert_scope(BOTH):
+        position, reference = records(store).append_position(original)
+    receipt = store.inspect()
+    path = tmp_path / "store"
+    body = original.encode()
+    damaged = bytearray(path.read_bytes())
+    damaged[damaged.index(body)] ^= 1
+    path.write_bytes(damaged)
+    change = dict(name=b"records", reference=reference.encode(), encoded=body, remove=position)
+    transaction = 2 if receipt["transaction"] != 2 else 3
+    with pytest.raises(store._kernel.RootError) as failure:
+        store._kernel.change_record(store._path, receipt, transaction, change, store._budget, 4096)
+    assert failure.value.code == 1
+    assert path.read_bytes() == damaged
+    assert store.inspect() == receipt
+
+
 def test_native_edit_rechecks_untrusted_digest(store: IndexedStore) -> None:
     initial = store.create_channels(1, 1, capacity_bytes=5000)
     original = MemoryRecord("item", b"a", "source", 1.0)

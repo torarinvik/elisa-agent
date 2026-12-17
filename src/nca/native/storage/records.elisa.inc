@@ -44,6 +44,7 @@ extend IndexedPages:
 
         def record_channel(stream: mutable void&, directory: PageDirectory&, catalog: ChannelCatalog, name: view[u8], budget: usize) -> NamedChannel error[RootError] can[Blocking.IO, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             channel: NamedChannel = |stream|
+                raise RootError.Corrupt if catalog.channels >= directory.entries.count
                 empty: u8[1] = []
                 try named_channel(stream, directory, catalog.channels, name, budget, empty[0:0])
             raise RootError.Conflict if channel.kind == 1
@@ -89,6 +90,7 @@ extend IndexedPages:
 
         def record_rows(stream: mutable void&, directory: PageDirectory&, channel: NamedChannel, query: RecordQuery, payload_bytes: usize, replay: bool) -> darray[RecordRow] error[RootError] can[Blocking.IO, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             return [] if channel.entries == 0 or query.limit == 0
+            raise RootError.Corrupt if channel.number == 0
             if query.reference.len != 0:
                 position: u64 = try reference_position(stream, directory, channel, query.reference, query.after)
                 return [] if position == 0
@@ -100,6 +102,7 @@ extend IndexedPages:
                 bytes: u8[72] = try record_metadata(stream, item)
                 encoded: darray[u8] = |stream|
                     if replay:
+                        raise RootError.Corrupt if item.address == 0
                         extent: PageExtent = try record_extent(directory, channel, item.address)
                         return rows if extent.length > remaining.u64() and rows.count != 0
                         try verified_body(stream, extent, bytes[1:72], remaining)
@@ -157,6 +160,7 @@ extend IndexedPages:
                 catalog: ChannelCatalog = try channel_catalog(stream, &directory)
                 try record_channel(stream, &directory, catalog, name, budget)
             return RecordBatch{values: [], missing: references.count != 0} if channel.entries == 0 or references.count == 0
+            raise RootError.Corrupt if channel.number == 0
             positions: darray[u64] = try requested_positions(stream, &directory, channel, references) can Global{Read,Write}
             for index, position in positions.enumerate() |stream, remaining: mutable usize = payload_bytes, values: mutable darray[RecordValue] = []| -> RecordBatch{values: values, missing: false}:
                 return RecordBatch{values: values, missing: true} if position == 0
@@ -230,23 +234,30 @@ extend IndexedPages:
                             raise RootError.Corrupt if body[offset] != 44 or offset + 1 == fields.parents_end
                             offset += 1
                 return if forbidden.len != 0 or fields.supersedes == 0
+                raise RootError.Corrupt if channel.number == 0
                 raise RootError.MissingParent if predecessor == 0
                 try verified_body(stream, try record_extent(directory, channel, predecessor), body[fields.supersedes:fields.supersedes + 71], budget)
             prior: RecordFields = try RecordLayout::read(previous[0:previous.count])
             raise RootError.SupersessionType if not same_bytes(previous[prior.type_start:previous.count - 2], body[fields.type_start:body.len - 2])
 
-        def check_children(stream: mutable void&, directory: PageDirectory&, channel: NamedChannel, change: RecordChange, budget: usize) -> void error[RootError] can[Blocking.IO, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
-            requires change.reference.len == 71 and channel.number > 0
-            later: view[PageExtent] =
+        def check_removal(stream: mutable void&, directory: PageDirectory&, channel: NamedChannel, change: RecordChange, budget: usize) -> void error[RootError] can[Blocking.IO, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            requires change.reference.len == 71 and channel.number > 0 and change.remove > 0
+            # Include the target in the same bounded scan as its possible children.
+            affected: view[PageExtent] =
                 data: u64 = channel.number * 2 - 1
-                directory.entries[upper_bound(&directory.entries, data, change.remove):upper_bound(&directory.entries, data, 0xffffffffffffffff)]
+                directory.entries[upper_bound(&directory.entries, data, change.remove - 1):upper_bound(&directory.entries, data, 0xffffffffffffffff)]
+            raise RootError.Corrupt if affected.len == 0 or affected[0].address != change.remove or affected[0].length != change.encoded.len.u64()
             scratch: mutable darray[u8] =
-                largest: u64 = (item.length if item.length > size else size for item in later with size: u64 = 0)
+                largest: u64 = (item.length if item.length > size else size for item in affected with size: u64 = 0)
                 raise RootError.Exhausted if largest > budget.u64()
                 [0 for _ in 0..<largest.usize()]
-            for item in later |stream, scratch|:
+            for index, item in affected.enumerate() |stream, scratch|:
                 try fill_at(stream, item, scratch[0:scratch.count], 0)
-                try check_links(stream, directory, channel, scratch[0:item.length.usize()], change.reference, budget)
+                body: view[u8] = scratch[0:item.length.usize()]
+                if index == 0:
+                    raise RootError.Corrupt if not same_bytes(body, change.encoded)
+                else:
+                    try check_links(stream, directory, channel, body, change.reference, budget)
 
         # A caller supplying a receipt requests an exact raw edit. Only the
         # typed append path computes its own reference and accepts duplicates.
@@ -265,27 +276,29 @@ extend IndexedPages:
                 old: NamedChannel = try record_channel(stream, &directory, catalog, change.name, budget)
                 total: usize = catalog.channels + (1 if old.number == 0 else 0)
                 raise RootError.Exhausted if budget < 25 or change.name.len > budget - 25 or change.encoded.len > payload_bytes
-                raise RootError.Conflict if change.reference.len == 0 and (change.remove != 0 or change.encoded.len != 0)
-                raise RootError.Conflict if change.reference.len != 0 and change.reference.len != 71
-                if change.reference.len != 0:
+                if change.reference.len == 71:
                     if expected != null:
                         try verify_identity(change.encoded, change.reference)
                     position: u64 = try reference_position(stream, &directory, old, change.reference)
                     if position != change.remove:
                         raise RootError.Conflict if expected != null
+                        raise RootError.Corrupt if old.number == 0
+                        raise RootError.Corrupt if position == 0
                         body: darray[u8] = try loaded_extent(stream, try record_extent(&directory, old, position), payload_bytes)
                         return (ChannelFrame{directory: directory, catalog: catalog, edits: [], removed: [], deleted: 0}, position) if same_bytes(body[0:body.count], change.encoded) else raise RootError.DigestMismatch
                     elif position == 0:
                         try check_links(stream, &directory, old, change.encoded, change.reference[0:0], payload_bytes)
+                    elif old.number > 0 and change.remove > 0:
+                        try check_removal(stream, &directory, old, change, payload_bytes)
                     else:
-                        item: PageExtent = try record_extent(&directory, old, position)
-                        raise RootError.Corrupt if item.length != change.encoded.len.u64() or item.checksum != StoreRoots::checksum(change.encoded)
+                        raise RootError.Conflict
+                elif change.reference.len != 0 or change.remove != 0 or change.encoded.len != 0:
+                    raise RootError.Conflict
                 removed, channel, used = |stream|
                     number: u64 = total.u64() if old.number == 0 else old.number
                     charge: u64 = change.encoded.len.u64() + change.reference.len.u64()
                     if change.remove != 0:
-                        raise RootError.Conflict if old.number == 0 or charge > old.used or old.entries == 0
-                        try check_children(stream, &directory, old, change, payload_bytes)
+                        raise RootError.Conflict if charge > old.used or old.entries == 0
                         mask: darray[bool] = [item.address == change.remove and (item.channel == number * 2 or item.channel == number * 2 - 1) for item in directory.entries]
                         raise RootError.Conflict if (n + 1 for drop in mask if drop with n: usize = 0) != 2
                         (mask, NamedChannel{number: number, kind: 2, position: old.position, used: old.used - charge, entries: old.entries - 1}, catalog.used - charge)
