@@ -11,15 +11,26 @@ import pytest
 from storage_format import checksum, descriptor
 
 
-@pytest.fixture(scope="module")
-def program(tmp_path_factory: pytest.TempPathFactory) -> Path:
-    compiler = os.getenv("ELISA_STAGE1")
-    if not compiler or not os.getenv("ELISA_RUNTIME_OBJ"):
-        pytest.skip("set ELISA_STAGE1 and ELISA_RUNTIME_OBJ for native recovery tests")
+@pytest.fixture(scope="module", params=[0, 1], ids=["stage0", "stage1"])
+def program(tmp_path_factory: pytest.TempPathFactory, request: pytest.FixtureRequest) -> Path:
     program = tmp_path_factory.mktemp("storage") / "inspect"
     source = Path(__file__).parents[1] / "native/storage_roots.elisa"
-    subprocess.run([compiler, "-Wnever-leak=strict", "-emit", "exe", "-o", program, source],
-                   check=True, timeout=25)
+    if request.param == 0:
+        compiler = os.getenv("ELISACORE_BIN")
+        root = os.getenv("ELISA_STAGE0_SOURCE_ROOT")
+        if not compiler or not root:
+            pytest.skip("set ELISACORE_BIN and ELISA_STAGE0_SOURCE_ROOT for Stage0 storage")
+        obj = program.with_suffix(".o")
+        subprocess.run([compiler, "-O2", "-emit", "obj", "-o", obj, source], check=True, timeout=25)
+        # The driver includes the collection and string runtimes directly.
+        hooks = Path(root) / "runtime" / "profile_hooks.c"
+        subprocess.run(["cc", obj, hooks, "-lm", "-o", program], check=True, timeout=15)
+    else:
+        compiler = os.getenv("ELISA_STAGE1")
+        if not compiler or not os.getenv("ELISA_RUNTIME_OBJ"):
+            pytest.skip("set ELISA_STAGE1 and ELISA_RUNTIME_OBJ for native recovery tests")
+        subprocess.run([compiler, "-Wnever-leak=strict", "-emit", "exe", "-o", program, source],
+                       check=True, timeout=25)
     subprocess.run([program], check=True, timeout=5)
     return program
 
@@ -186,7 +197,21 @@ def test_writer_waits_for_shared_lock(tmp_path: Path, program: Path) -> None:
 
 
 def test_sparse_snapshot_predecessors_and_stale_updates(tmp_path: Path, program: Path) -> None:
-    subprocess.run([program, tmp_path / "sparse", "snapshots"], check=True, timeout=5)
+    path = tmp_path / "sparse"
+    subprocess.run([program, path, "snapshots"], check=True, timeout=5)
+    # A checksum alone also accepts a writer that published a zero-filled
+    # manifest. Inspect both updates independently of the native decoder.
+    image = path.read_bytes()
+    for generation in (1, 2):
+        slot = 4096 * (generation % 2)
+        root = image[slot:slot + 64]
+        magic, store, revision, transaction, offset, size, digest, header_crc = struct.unpack("<8s7Q", root)
+        assert (magic, store, revision, transaction) == (b"NCAROOT\x01", 42, generation, generation + 1)
+        assert checksum(root[:56]) == header_crc
+        manifest = image[offset:offset + size]
+        assert len(manifest) == size and checksum(manifest) == digest
+        assert manifest[:16] == struct.pack("<8sQ", b"NCAPAGE\x02", generation)
+
 
 def test_short_interior_directory_run(tmp_path: Path, program: Path) -> None:
     path = tmp_path / "runs"

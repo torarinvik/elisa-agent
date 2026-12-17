@@ -1,3 +1,4 @@
+include "std:elisacore_runtime.elisa"
 include "../../src/nca/native/storage/branches.elisa.inc"
 
 def rejected(even: view[u8], odd: view[u8], size: u64, expected: RootError) -> bool can[Abort.Panic]:
@@ -145,53 +146,51 @@ def branches(path: cstr) -> i32 error[RootError] can[Blocking.IO, Memory.Allocat
         else:
             0 if (try branch_value(&cleared.tree, PageBranches::tip(&cleared.tree), points[0])) == 42 else 24
 
-def main(argc: i64, argv: mutable void&) -> i32 can[Abort.Panic, Memory.Allocate, Blocking.IO, Memory.Release, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-    if argc == 3:
-        arguments: mutable cstr& = argv.cast[mutable cstr&&]
-        if sview(arguments[2], 0, -1) == "branches":
-            return catch branches(arguments[1]):
-                status: status
-                error failure: 100 + failure.i32()
-        if sview(arguments[2], 0, -1) == "runs":
-            return catch IndexedPages::snapshot(arguments[1], 10000):
-                snapshot:
-                    return 2 if snapshot.total != 3 or snapshot.blocks.count != 2
-                    for bound in 0..<3 |status: mutable i32 = 0| -> status:
-                        status <-
-                            catch IndexedPages::lookup(arguments[1], &snapshot, 1, bound.u64()):
-                                found:
-                                    item: PageExtent = get found else return 3
-                                    status if item.address == bound.u64() else 4
-                                error failure: 100 + failure.i32()
-                error failure: 100 + failure.i32()
-        return 1 if sview(arguments[2], 0, -1) != "snapshots"
-        catch sparse_snapshots(arguments[1]):
-            status: return status
-            error failure: return 100 + failure.i32()
+def run(argc: i64, argv: mutable void&) -> i32 error[RootError] can[Abort.Panic, Memory.Allocate, Blocking.IO, Memory.Release, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+    if argc < 2:
+        return 1 if checksum_check() != 0
+        return try exercise()
+    arguments: mutable cstr&& = argv.cast[mutable cstr&&]
+    path: cstr = arguments[1].cast[cstr]
+    if argc == 2:
+        root: StoreRoot = try StoreRecovery::inspect(path)
+        return root.generation.i32()
+    operation: sview = arguments[2].cast[cstr][:]
     if argc == 4:
-        arguments: mutable cstr& = argv.cast[mutable cstr&&]
         request: Publication =
-            operation: sview = sview(arguments[2], 0, -1)
             previous: u64? = null if operation == "create" else (1 if operation == "next" else 0)
             Publication{store: 42, previous: previous, transaction: 10 if operation == "create" else (11 if operation == "first" else 12)}
-        bytes: darray[u8] =
-            payload: sview = sview(arguments[3], 0, -1)
-            [byte for byte in payload]
-        catch StorePublication::commit(arguments[1], request, bytes[0:bytes.count]):
-            root:
-                return root.generation.i32()
-            error failure:
-                return 100 + failure.i32()
-    if argc == 2:
-        arguments: mutable cstr& = argv.cast[mutable cstr&&]
-        catch StoreRecovery::inspect(arguments[1]):
-            root:
-                return root.generation.i32()
-            error failure:
-                return 100 + failure.i32()
-    return 1 if checksum_check() != 0
-    catch exercise():
-        status:
-            status
+        root: StoreRoot =
+            payload: sview = arguments[3].cast[cstr][:]
+            try StorePublication::commit(path, request, payload[:])
+        return root.generation.i32()
+    return 1 if argc != 3
+    if operation == "branches":
+        try branches(path)
+    elif operation == "snapshots":
+        try sparse_snapshots(path)
+    elif operation == "runs":
+        snapshot: PageSnapshot = try IndexedPages::snapshot(path, 10000)
+        return 2 if snapshot.total != 3 or snapshot.blocks.count != 2
+        for bound in 0..<3 |status: mutable i32 = 0| -> status:
+            status <-
+                found: PageExtent? = try IndexedPages::lookup(path, &snapshot, 1, bound.u64())
+                item: PageExtent = get found else return 3
+                status if item.address == bound.u64() else 4
+    else:
+        1
+
+def main(argc: i64, argv: mutable void&) -> i32 can[Abort.Panic, Memory.Allocate, Blocking.IO, Memory.Release, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+    catch run(argc, argv):
+        status: status
         error failure:
-            100 + failure.i32()
+            if failure == RootError.Corrupt:
+                100
+            elif failure == RootError.Unsupported:
+                101
+            elif failure == RootError.Conflict:
+                102
+            elif failure == RootError.Storage:
+                103
+            else:
+                104

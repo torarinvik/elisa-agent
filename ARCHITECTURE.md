@@ -3372,6 +3372,12 @@ a static retention handler once per scan. Full reads retain every extent,
 sparse snapshots retain the first extent of each leaf, and exact reads
 retain requested extents. All three use the same validation loop.
 
+Run `tests/memory/test_storage_roots.py` with `ELISACORE_BIN` and
+`ELISA_STAGE0_SOURCE_ROOT` (the compiler directory containing
+`runtime/profile_hooks.c`) for Stage0, and `ELISA_STAGE1` and
+`ELISA_RUNTIME_OBJ` for Stage1. The tests inspect both published generations
+independently of the native reader, including root and manifest checksums.
+
 The runner limits both stored and expanded directories to 64 MiB and individual page
 reads to 1 GiB. These limits exclude transient allocations and runtime
 overhead. Native point reads and inspection validate every record in
