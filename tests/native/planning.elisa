@@ -562,7 +562,7 @@ def shallow_search() -> i32 can[Memory.Allocate, Abort.Panic]:
 
 def minimum_cost() -> i32 can[Memory.Allocate, Abort.Panic]:
     costs: mutable f64[6] = []
-    choices: mutable i64[18] = []
+    choices: mutable i64[18] = [99 for _ in 0..<18]
     queries: i64 =
         given: u8[3] = [1, 0, 0]
         outputs: i64[3] = [1, 2, 2]
@@ -573,6 +573,15 @@ def minimum_cost() -> i32 can[Memory.Allocate, Abort.Panic]:
         fixed: f64[3] = []
         rates: f64[3] = [0.0, 1.0, 0.0]
         lengths: i64[2] = [2, 3]
+        prices_only: mutable f64[6] = []
+        priced: i64 =
+            catch Planning::solve(given[0:3], outputs[0:3], splits[0:3], ends[0:3], inputs[0:3], prices[0:3], fixed[0:3], rates[0:3], lengths[0:2], 3, true, prices_only[0:6], choices[0:0]):
+                count:
+                    count
+                error failure:
+                    return 91
+        return 89 if priced != 2 or prices_only[2] != 5.0 or prices_only[5] != 6.0
+        return 90 if any item in choices where item != 99
         catch Planning::solve(given[0:3], outputs[0:3], splits[0:3], ends[0:3], inputs[0:3], prices[0:3], fixed[0:3], rates[0:3], lengths[0:2], 3, true, costs[0:6], choices[0:18]):
             count:
                 count
@@ -580,7 +589,7 @@ def minimum_cost() -> i32 can[Memory.Allocate, Abort.Panic]:
                 return 1
     if queries != 2 or costs[2] != 5.0 or costs[5] != 6.0:
         2
-    elif choices[5] != 2 or choices[8] != 1 or choices[17] != 2:
+    elif choices[0] != -1 or choices[9] != -1 or choices[5] != 2 or choices[8] != 1 or choices[17] != 2:
         3
     else:
         0
@@ -641,10 +650,10 @@ def believed_choice() -> i32 can[Memory.Allocate, Abort.Panic]:
         error failure:
             86
 
-def and_then(status: i32, check: fn() -> i32 can[Memory.Allocate, Abort.Panic]) -> i32 can[Memory.Allocate, Abort.Panic]:
+def and_then(status: i32, check: fn() -> i32 can[Planning::SearchOutput, Inverse::EvidenceInput, Memory.Allocate, Abort.Panic]) -> i32 can[Planning::SearchOutput, Inverse::EvidenceInput, Memory.Allocate, Abort.Panic]:
     check() if status == 0 else status
 
-def main() -> i32 can[Memory.Allocate, Abort.Panic]:
+def main() -> i32 can[Planning::SearchOutput, Inverse::EvidenceInput, Memory.Allocate, Abort.Panic]:
     (minimum_cost()
         .and_then(forward_search)
         .and_then(first_map)

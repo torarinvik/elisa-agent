@@ -2147,6 +2147,12 @@ These include result allocation and comparison. They exclude installation
 and mask creation and also currently exceed the allowance.
 Use `planning:constrained` to require all three input positions and
 `planning:prices` for the same requests without decision storage.
+The depth-bounded solver selects a static `Decisions` handler per query.
+`KeepChoices` records an improving rule in its depth and vertex slot.
+The table starts at −1, including givens and unreachable vertices.
+`PricesOnly` discards the same operation during specialization, so
+scoped pricing needs no decision buffer. Both paths use identical
+relaxation order and keep the first rule on an exact tie.
 For risk-constrained selection run
 `python benchmarks/episode_cpu.py planning:pareto --kernel planning --entry pareto`.
 For length-dependent bounds, use `planning:changing_risk --kernel planning
