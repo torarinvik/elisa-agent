@@ -99,7 +99,7 @@ def encode_record(value: RecordValue, budget: usize) -> darray[u8] error[RootErr
     try RecordCodec::encode(&value, budget)
 
 @python_release_gil
-def decode_record(body: view[u8]) -> RecordValue error[RootError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+def decode_record(body: view[u8]) -> RecordValue error[RootError] can[Abort.Panic, Memory.Allocate]:
     try RecordCodec::decode(body)
 
 @python_release_gil

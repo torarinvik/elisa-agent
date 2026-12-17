@@ -56,13 +56,11 @@ module RecordCodec:
             for index, byte in text.enumerate() |same: bool = true| -> same:
                 same <- same and spelling[index.usize()] == byte.u8()
 
-        def check_number(body: view[u8], span: RecordSpan, confidence: bool) -> void error[RootError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+        def check_number(body: view[u8], span: RecordSpan, confidence: bool) -> void error[RootError] can[Abort.Panic, Memory.Allocate]:
             raise RootError.Corrupt if span.start >= span.end or span.end > body.len
             raise RootError.Corrupt if span.end - span.start > 310
-            # A cstr-backed view may stop at NUL before the record delimiter.
-            for byte in body[span.start:span.end]:
-                raise RootError.Corrupt if byte == 0
-            token: sview = sview((&body[span.start]).cast[cstr], 0, (span.end - span.start).i64())
+            token: sview = body[span.start:span.end].sview()
+            raise RootError.Corrupt if any byte in token where byte == 0
             raise RootError.Corrupt if not canonical_number(token, confidence)
 
         def literal(data: mutable darray[u8], text: sview, budget: usize) -> darray[u8] error[RootError] can[Abort.Panic, Memory.Allocate]:
@@ -195,7 +193,7 @@ module RecordCodec:
                     result.push(try reference(bytes[start + 1:start + 72]))
 
     public:
-        def decode(body: view[u8]) -> RecordValue error[RootError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+        def decode(body: view[u8]) -> RecordValue error[RootError] can[Abort.Panic, Memory.Allocate]:
             fields: RecordFields = try RecordLayout::read(body)
             try check_number(body, fields.confidence, true)
             try check_number(body, fields.observed, false)

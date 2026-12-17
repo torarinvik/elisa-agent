@@ -400,7 +400,7 @@ extend IndexedPages:
                             current: PageReceipt = try inspect(path, budget)
                             0.u64() if current.store == frame.directory.root.store and current.generation > frame.directory.root.generation else raise failure
 
-        def validate_record(body: view[u8]) -> void error[RootError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+        def validate_record(body: view[u8]) -> void error[RootError] can[Abort.Panic, Memory.Allocate]:
             value: RecordValue = try RecordCodec::decode(body)
             return if value.supersedes.count == 0
             for parent in value.parents:

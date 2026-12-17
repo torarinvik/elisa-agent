@@ -39,7 +39,7 @@ module RecordLayout:
             raise RootError.Corrupt
 
     public:
-        def read(body: view[u8]) -> RecordFields error[RootError] can[Abort.Panic, Unsafe.PointerCast]:
+        def read(body: view[u8]) -> RecordFields error[RootError] can[Abort.Panic]:
             confidence: RecordSpan =
                 first: usize = try after(body, 0, "{\"confidence\":")
                 RecordSpan{start: first, end: try delimiter(body, first, 44)}
@@ -64,5 +64,5 @@ module RecordLayout:
             raise RootError.Corrupt if body.len - type_start < 3 or body[body.len - 2] != 34 or body[body.len - 1] != 125
             raise RootError.Corrupt if not Utf8::valid(body[producer.start:producer.end])
             raise RootError.Corrupt if any byte in body[type_start:body.len - 2] where byte == 0
-            raise RootError.Corrupt if not Manifests::canonical_type(sview((&body[type_start]).cast[cstr], 0, (body.len - type_start - 2).i64()))
+            raise RootError.Corrupt if not Manifests::canonical_type(body[type_start:body.len - 2].sview())
             RecordFields{confidence: confidence, observed: observed, payload: payload, producer: producer, parents: parents, parents_end: end, supersedes: supersedes, type_start: type_start}
