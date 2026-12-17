@@ -8,6 +8,7 @@ from functools import partial
 from pathlib import Path
 from random import Random
 from tempfile import TemporaryDirectory
+from typing import Literal
 
 from nca.memory import Codec, PageFrame, PageJournal, WorkingMemory
 from nca.memory import Store as SharedStore
@@ -496,15 +497,20 @@ def indexed_compaction() -> tuple[Callable[[], int], Callable[[], None]]:
 
 def indexed_changes() -> tuple[Callable[[], int], Callable[[], None]]:
     """Replace the same three channels using the interactive dictionary API."""
-    return _indexed_writes(False)
+    return _indexed_writes("dictionary")
+
+
+def indexed_bound() -> tuple[Callable[[], int], Callable[[], None]]:
+    """Freeze the two dictionary batches before timing repeated commits."""
+    return _indexed_writes("bound")
 
 
 def indexed_encoded() -> tuple[Callable[[], int], Callable[[], None]]:
     """Same commits as indexed_changes with prepacked rows and payload."""
-    return _indexed_writes(True)
+    return _indexed_writes("packed")
 
 
-def _indexed_writes(packed: bool) -> tuple[Callable[[], int], Callable[[], None]]:
+def _indexed_writes(source: Literal["dictionary", "bound", "packed"]) -> tuple[Callable[[], int], Callable[[], None]]:
     from nca.memory import IndexedStore, PageChange
 
     directory = TemporaryDirectory()
@@ -512,13 +518,15 @@ def _indexed_writes(packed: bool) -> tuple[Callable[[], int], Callable[[], None]
     points = [(channel, index) for channel in range(3) for index in range(256)]
     payloads = [b"".join(bytes([(i + c + phase) % 256]) * 128 for c, i in points) for phase in range(2)]
     metadata = array("Q", (value for k, (c, i) in enumerate(points, 1) for value in (c, i, k * 128, 0)))
-    if packed:
+    if source == "packed":
         receipt = store.create_encoded(1, 1, metadata, payloads[0])
     else:
         rows: list[list[PageChange]] = [
             [dict(channel=c, address=i, bytes=payload[k * 128:(k + 1) * 128])
              for k, (c, i) in enumerate(points)] for payload in payloads]
         receipt = store.create(1, 1, rows[0])
+        if source == "bound":
+            commits = [store.bind_update(batch) for batch in rows]
     pairs = array("Q", (value for point in points for value in point))
     ends = array("q", [0]) * len(points)
     data = bytearray(len(points) * 128)
@@ -527,8 +535,10 @@ def _indexed_writes(packed: bool) -> tuple[Callable[[], int], Callable[[], None]
     def run() -> int:
         nonlocal receipt
         clock = receipt["clock"] + 1
-        if packed:
+        if source == "packed":
             receipt = store.update_encoded(receipt, clock + 1, metadata, payloads[clock % 2], clock=clock)
+        elif source == "bound":
+            receipt = commits[clock % 2](receipt, clock + 1, clock)
         else:
             receipt = store.update(receipt, clock + 1, rows[clock % 2], clock=clock)
         if receipt["generation"] != clock or receipt["clock"] != clock or receipt["entries"] != len(points):

@@ -641,10 +641,18 @@ of earlier addresses. Equal ends encode empty pages. The final end must
 equal the payload length. Elisa validates the complete batch and borrows
 the contiguous bytes until publication returns. Hold both buffers stable.
 
+For repeated writes of fixed dictionaries, `commit = store.bind_update(changes)`
+validates order and expiry in Elisa and copies the rows and bytes once.
+Call `commit(previous, transaction, clock)` for each publication. The binding
+retains no receipt. Each call checks the live generation and follows the
+same retry rules as `update_encoded`. Rebind after changing the source data,
+or use `update` to read the dictionaries on every call.
+
 Run `python benchmarks/episode_cpu.py --workloads 'indexed pages'` for
-packed reads, packed writes, dictionary writes and compaction. Each write control
-replaces 256 pages in each of three channels per transaction. It assumes
-packed input.
+packed reads, writes and compaction. Each write control replaces 256 pages
+in each of three channels per transaction. Dictionary writes convert every
+row per call. Bound writes freeze both alternating inputs before timing.
+Packed writes start with contiguous buffers.
 The corresponding dictionary control (`page_journal:indexed_changes`
 with `--kernel indexed_pages --entry update`) exceeds the 1% budget.
 

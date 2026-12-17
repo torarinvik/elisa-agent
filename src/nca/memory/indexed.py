@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 from array import array
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, NotRequired, TypedDict
 
@@ -339,6 +339,26 @@ class IndexedStore:
             self._raise(error.code)
             raise
         return result
+
+    def bind_update(self, changes: Sequence[PageChange]) -> Callable[[PageReceipt, int, int], PageReceipt]:
+        """Freeze sorted page changes for repeated commits on this store.
+
+        Call the result with (previous, transaction, clock). Each call uses
+        the live store and the supplied generation, including on exact retry.
+        Rebind to pick up changes to the source dictionaries.
+        """
+        try:
+            frame = self._kernel.bind_pages(changes, self._budget)
+        except self._kernel.RootError as error:
+            self._raise(error.code)
+            raise
+        rows = array("Q", frame["rows"])
+        payload: bytes = frame["data"]
+
+        def commit(previous: PageReceipt, transaction: int, clock: int) -> PageReceipt:
+            return self.update_encoded(previous, transaction, rows, payload, clock=clock)
+
+        return commit
 
     def update_encoded(self, previous: PageReceipt, transaction: int, rows: array[int] | memoryview,
                        payload: bytes | memoryview, *, clock: int | None = None) -> PageReceipt:

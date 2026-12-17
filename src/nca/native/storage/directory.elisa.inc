@@ -36,6 +36,10 @@ struct PageChange:
     bytes: view[u8]
     expire_before: bool = false
 
+struct PackedFrame:
+    rows: darray[u64]
+    data: darray[u8]
+
 struct PageReceipt:
     store: u64
     generation: u64
@@ -88,6 +92,18 @@ extend IndexedPages:
 
         def advance(path: cstr, snapshot: PageSnapshot&, transaction: u64, clock: u64, changes: darray[PageChange]&, budget: usize) -> PageSnapshot error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             try apply_changes(path, CheckpointVersion{store: snapshot.root.store, generation: snapshot.root.generation, expected: snapshot.root}, transaction, clock, changes, budget)
+
+        # Own the bytes and cumulative ends together. Every publication still
+        # validates the supplied version against the live checkpoint.
+        def bind_pages(changes: darray[PageChange]&, budget: usize) -> PackedFrame error[RootError] can[Memory.Allocate, Abort.Panic]:
+            can PageWrites with StructuredWrites(changes):
+                try validate_page_order(changes.count, budget)
+            data: darray[u8] = try packed_payload(changes, budget)
+            rows: darray[u64] =
+                for change in changes |words: mutable darray[u64] = [], end_offset: mutable u64 = 0| -> words:
+                    end_offset += change.bytes.len.u64()
+                    words <- words.push(change.channel).push(change.address).push(end_offset).push(1 if change.expire_before else 0)
+            PackedFrame{rows: rows, data: data}
 
         def apply_changes(path: cstr, version: CheckpointVersion, transaction: u64, clock: u64, changes: darray[PageChange]&, budget: usize) -> PageSnapshot error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             data: darray[u8] = try packed_payload(changes, budget)

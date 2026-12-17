@@ -231,6 +231,7 @@ WORKLOADS: tuple[tuple[str, str, str, tuple[str, ...], tuple[str, ...]], ...] = 
     ("named channel steps", "page_journal:channel_steps", "indexed_pages", ("--entry", "advance_encoded"), ()),
     ("named channel points", "page_journal:channel_points", "indexed_pages", ("--entry", "read_working_into"), ()),
     ("indexed pages, dictionary writes", "page_journal:indexed_changes", "indexed_pages", ("--entry", "update"), ()),
+    ("indexed pages, bound writes", "page_journal:indexed_bound", "indexed_pages", ("--entry", "update_encoded"), ()),
     ("indexed pages, writes", "page_journal:indexed_encoded", "indexed_pages", ("--entry", "update_encoded"), ()),
     ("indexed record fixed forced eviction", "page_journal:fixed_forced_eviction", "indexed_pages",
      ("--entry", "evict_text_into", "--entry", "append_bound_records", "--with", "episodes:sample_order:1"), ()),

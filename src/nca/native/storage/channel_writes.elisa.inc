@@ -28,10 +28,6 @@ struct ChannelFrame:
     removed: darray[bool]
     deleted: usize
 
-struct PackedFrame:
-    rows: darray[u64]
-    data: darray[u8]
-
 extend IndexedPages:
     public:
         def create_channels(path: cstr, identity: u64, transaction: u64, capacity: u64, budget: usize) -> PageReceipt error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:

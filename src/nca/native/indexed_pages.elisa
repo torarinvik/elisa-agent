@@ -14,6 +14,10 @@ def create_encoded(path: cstr, identity: u64, transaction: u64, clock: u64, rows
     PageReceipts::of(&directory)
 
 @python_release_gil
+def bind_pages(changes: darray[PageChange], budget: usize) -> PackedFrame error[RootError] can[Memory.Allocate, Abort.Panic]:
+    try IndexedPages::bind_pages(&changes, budget)
+
+@python_release_gil
 def update(path: cstr, identity: u64, generation: u64, transaction: u64, clock: u64, changes: darray[PageChange], budget: usize) -> PageReceipt error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
     updated: PageSnapshot =
         version: CheckpointVersion = CheckpointVersion{store: identity, generation: generation}
@@ -191,6 +195,7 @@ export pymodule indexed_pages:
     fn read_encoded_into
     fn create
     fn create_encoded
+    fn bind_pages
     fn update
     fn update_encoded
     fn inspect

@@ -141,6 +141,39 @@ def test_packed_creation_is_exclusive_and_budgeted(tmp_path: Path, store: Indexe
     assert store.inspect() == first
 
 
+def test_bound_changes_own_bytes_and_preserve_retry_semantics(tmp_path: Path, store: IndexedStore) -> None:
+    reference = IndexedStore(tmp_path / "reference")
+    initial: list[PageChange] = [dict(channel=1, address=0, bytes=b"old")]
+    first = store.create(1, 1, initial, clock=3)
+    assert reference.create(1, 1, initial, clock=3) == first
+    changes: list[PageChange] = [dict(channel=1, address=1, bytes=b"", expire_before=True),
+                                 dict(channel=1, address=2, bytes=b"one\0two")]
+    frozen = [change.copy() for change in changes]
+    commit = store.bind_update(changes)
+    changes[0]["expire_before"] = False
+    changes[1]["bytes"] = b"changed"
+    changes.clear()
+    second = commit(first, 2, 4)
+    assert commit(first, 2, 4) == second == reference.update(first, 2, frozen, clock=4)
+    with pytest.raises(StoreConflict):
+        commit(first, 3, 5)
+    assert commit(second, 3, 5) == reference.update(second, 3, frozen, clock=5)
+    assert (tmp_path / "store").read_bytes() == (tmp_path / "reference").read_bytes()
+
+
+def test_bound_changes_validate_before_publication(store: IndexedStore) -> None:
+    first = store.create(1, 1, [])
+    page: PageChange = dict(channel=0, address=1, bytes=b"a")
+    with pytest.raises(StoreConflict):
+        store.bind_update([page, page])
+    with pytest.raises(StoreConflict):
+        store.bind_update([page, dict(channel=0, address=2, bytes=b"b", expire_before=True)])
+    with pytest.raises(BufferError):
+        store.bind_update([page] * 4)
+    assert store.inspect() == first
+    assert store.bind_update([])(first, 2, 1)["entries"] == 0
+
+
 def test_packed_commits_match_structured(tmp_path: Path, store: IndexedStore) -> None:
     reference = IndexedStore(tmp_path / "reference")
     initial: list[PageChange] = [dict(channel=1, address=0, bytes=b"old"),

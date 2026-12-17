@@ -29,12 +29,15 @@ module IndexedPages:
                 start: usize = 0 if index == 0 else rows[4 * index - 2].usize()
                 PageChange{channel: row[0], address: row[1], bytes: payload[start:row[2].usize()], expire_before: row[3] == 1}
 
-        def commit(path: cstr, version: CheckpointVersion, transaction: u64, clock: u64, count: usize, payload: view[u8], budget: usize) -> PageSnapshot error[RootError] can[PageWrites, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+        def validate_page_order(count: usize, budget: usize) -> void error[RootError] can[PageWrites, Abort.Panic]:
             raise RootError.Exhausted if budget < 16 or count > (budget - 16) / 40
             for index in 1..<count:
                 prior: PageChange = PageWrites.change(index - 1)
                 change: PageChange = PageWrites.change(index)
                 raise RootError.Conflict if prior.channel > change.channel or (prior.channel == change.channel and (prior.address >= change.address or change.expire_before))
+
+        def commit(path: cstr, version: CheckpointVersion, transaction: u64, clock: u64, count: usize, payload: view[u8], budget: usize) -> PageSnapshot error[RootError] can[PageWrites, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+            try validate_page_order(count, budget)
             start, draft =
                 stream: mutable heap void& = get fopen(path.cast[u8&], "rb") else raise RootError.Storage
                 defer block:
