@@ -144,12 +144,11 @@ extend IndexedPages:
             try publish(path, request, clock, state.directory.end_offset, state.directory.entries, state.directory.blocks, entries, data)
 
         def frame_entries(state: ChannelFrame&, start: u64, rows: view[u64], data: view[u8], budget: usize) -> darray[PageExtent] error[RootError] can[Abort.Panic, Memory.Allocate]:
-            changes: darray[PageChange] = try unpacked(rows, data, budget)
             if state.deleted == 0:
-                try merged(state.directory.entries, start, &changes, budget)
+                try merge_packed(state.directory.entries, start, rows, data, budget)
             else:
                 retained: darray[PageExtent] = [item for index, item in state.directory.entries.enumerate() if not state.removed[index]]
-                try merged(retained, start, &changes, budget)
+                try merge_packed(retained, start, rows, data, budget)
 
         def channel_header(data: mutable darray[u8], catalog: ChannelCatalog, clock: u64) -> darray[u8] can[Abort.Panic, Memory.Allocate]:
             prefix: darray[u8] = StoreRoots::append_word(data, 0x3130504d4941434e).append_word(catalog.capacity).append_word(catalog.used).append_word(clock).append_word(catalog.channels.u64())

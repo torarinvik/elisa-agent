@@ -3254,6 +3254,11 @@ Binary search locates individual pages, whose contents are checked on fetch.
 A transaction merges sorted changes, reuses unchanged extents and appends
 the new page contents and replacement directory before publishing the root.
 The first change in each channel can expire all earlier addresses.
+The directory merge and checkpoint writer read changes through static
+`PageWrites` handlers. Structured input borrows the page records. Packed
+input validates the row count, expiry flags and cumulative ends before
+borrowing each payload slice on demand. No intermediate array of page
+records is needed for packed writes.
 Transactions check the expected generation and append offset under lock.
 
 Version 1 stores consecutive entries. Version 2 groups them into blocks

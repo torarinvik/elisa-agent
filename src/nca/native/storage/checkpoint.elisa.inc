@@ -15,12 +15,26 @@ struct CheckpointLayout:
 
 module IndexedPages:
     private:
-        def commit(path: cstr, version: CheckpointVersion, transaction: u64, clock: u64, changes: darray[PageChange]&, payload: view[u8], budget: usize) -> PageSnapshot error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
-            raise RootError.Exhausted if budget < 16 or changes.count > (budget - 16) / 40
-            for index, change in changes.enumerate():
-                if index > 0:
-                    prior: PageChange = changes[index - 1]
-                    raise RootError.Conflict if prior.channel > change.channel or (prior.channel == change.channel and (prior.address >= change.address or change.expire_before))
+        effect PageWrites:
+            def change(index: usize) -> PageChange
+
+        handler static StructuredWrites(changes: darray[PageChange]&) for PageWrites:
+            def change(index: usize) -> PageChange:
+                changes[index]
+
+        # Bind only after checking every cumulative end and expiry flag.
+        handler static PackedWrites(rows: view[u64], payload: view[u8]) for PageWrites:
+            def change(index: usize) -> PageChange:
+                row: view[u64] = rows[4 * index:4 * index + 4]
+                start: usize = 0 if index == 0 else rows[4 * index - 2].usize()
+                PageChange{channel: row[0], address: row[1], bytes: payload[start:row[2].usize()], expire_before: row[3] == 1}
+
+        def commit(path: cstr, version: CheckpointVersion, transaction: u64, clock: u64, count: usize, payload: view[u8], budget: usize) -> PageSnapshot error[RootError] can[PageWrites, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+            raise RootError.Exhausted if budget < 16 or count > (budget - 16) / 40
+            for index in 1..<count:
+                prior: PageChange = PageWrites.change(index - 1)
+                change: PageChange = PageWrites.change(index)
+                raise RootError.Conflict if prior.channel > change.channel or (prior.channel == change.channel and (prior.address >= change.address or change.expire_before))
             start, draft =
                 stream: mutable heap void& = get fopen(path.cast[u8&], "rb") else raise RootError.Storage
                 defer block:
@@ -30,7 +44,7 @@ module IndexedPages:
                 raise RootError.Exhausted if payload.len.u64() > 0x7fffffffffffffff - header.end_offset
                 draft: CheckpointDraft = |stream|
                     layout: CheckpointLayout = CheckpointLayout{start: header.end_offset, location: header.end_offset + payload.len.u64(), capacity: header.entry_limit}
-                    try encoded(stream, header, clock, changes, layout)
+                    try encoded(stream, header, clock, count, layout)
                 (header.end_offset, draft)
             root: StoreRoot =
                 request: Publication = Publication{store: version.store, previous: version.generation, transaction: transaction}
@@ -39,7 +53,7 @@ module IndexedPages:
 
         # Stage new extents consecutively. Source blocks precede the new
         # manifest and therefore have offsets below layout.location.
-        def encoded(stream: mutable void&, header: DirectoryHeader, clock: u64, changes: darray[PageChange]&, layout: CheckpointLayout) -> CheckpointDraft error[RootError] can[Blocking.IO, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+        def encoded(stream: mutable void&, header: DirectoryHeader, clock: u64, count: usize, layout: CheckpointLayout) -> CheckpointDraft error[RootError] can[PageWrites, Blocking.IO, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             draft: mutable CheckpointDraft =
                 record: darray[u8] = StoreRoots::append_word([], DirectoryBlocks::Flat).append_word(clock)
                 CheckpointDraft{record: record, firsts: [], blocks: [], total: 0, next: 0, offset: layout.start}
@@ -48,16 +62,16 @@ module IndexedPages:
                 cursor <- leaf.next
                 remaining <- remaining - leaf.block.count
                 previous <- leaf.items[leaf.block.count - 1]
-                if draft.total % DirectoryBlocks::Capacity == 0 and reusable(&leaf, cursor == header.root.length, changes, draft.next):
+                if draft.total % DirectoryBlocks::Capacity == 0 and reusable(&leaf, cursor == header.root.length, count, draft.next):
                     raise RootError.Exhausted if leaf.block.count > layout.capacity - draft.total
                     draft.blocks <- draft.blocks.push(leaf.block)
                     draft.firsts <- draft.firsts.push(leaf.items[0])
                     draft.total += leaf.block.count
                 else:
                     for item in leaf.items[0:leaf.block.count] |draft|:
-                        draft <- try consumed(draft, layout, changes, item)
-            while draft.next < changes.count |draft|:
-                draft <- try inserted(draft, layout, changes[draft.next])
+                        draft <- try consumed(draft, layout, count, item)
+            while draft.next < count |draft|:
+                draft <- try inserted(draft, layout, PageWrites.change(draft.next))
             raise RootError.Conflict if draft.offset != layout.location
             if draft.blocks.count < draft.firsts.count:
                 remaining = draft.total % DirectoryBlocks::Capacity
@@ -93,17 +107,17 @@ module IndexedPages:
                                 record.push(byte)
             draft
 
-        def reusable(leaf: DirectoryLeaf&, final_leaf: bool, changes: darray[PageChange]&, next: usize) -> bool can[Abort.Panic]:
+        def reusable(leaf: DirectoryLeaf&, final_leaf: bool, count: usize, next: usize) -> bool can[PageWrites, Abort.Panic]:
             # Only a terminal block can stay short, and only if no insert follows.
-            return final_leaf and next == changes.count if leaf.block.count != DirectoryBlocks::Capacity
-            return true if next == changes.count
+            return final_leaf and next == count if leaf.block.count != DirectoryBlocks::Capacity
+            return true if next == count
             last: PageExtent = leaf.items[DirectoryBlocks::Capacity - 1]
-            change: PageChange = changes[next]
+            change: PageChange = PageWrites.change(next)
             DirectoryBlocks::before(last, change.channel, change.address) and (not change.expire_before or last.channel != change.channel)
 
-        def consumed(draft: lmut CheckpointDraft, layout: CheckpointLayout, changes: darray[PageChange]&, item: PageExtent) -> void error[RootError] can[Memory.Allocate, Abort.Panic]:
-            while draft.next < changes.count |draft|:
-                change: PageChange = changes[draft.next]
+        def consumed(draft: lmut CheckpointDraft, layout: CheckpointLayout, count: usize, item: PageExtent) -> void error[RootError] can[PageWrites, Memory.Allocate, Abort.Panic]:
+            while draft.next < count |draft|:
+                change: PageChange = PageWrites.change(draft.next)
                 if DirectoryBlocks::before(item, change.channel, change.address):
                     return if change.expire_before and item.channel == change.channel
                     break
