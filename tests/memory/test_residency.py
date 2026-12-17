@@ -124,6 +124,7 @@ def test_native_invalid_trace_leaves_output_untouched(
 
 
 @pytest.mark.parametrize("rows", [
+    [0, 7, 0], [2, 7, 0], [0, 7, 2, 1, 7, 4], [1, 7, 2, 2, 7, 4],
     [0, 7], [-1, 7, 2], [3, 7, 2], [0, 8, 2], [0, 7, -1],
     [0, 7, 2, 0, 7, 4], [2, 7, 2, 0, 7, 4],
     [0, 7, 2, 1, 7, 1], [0, 7, 2, 2, 7, 5],
@@ -134,6 +135,18 @@ def test_read_replay_validates_snapshot_before_output(residency: ModuleType, row
     with pytest.raises(residency.ResidencyError):
         residency.replay_reads(points, array("q", rows), array("q", [8]), misses, 2)
     assert misses[0] == -1
+
+
+def test_missing_requests_respect_snapshot_visibility(residency: ModuleType) -> None:
+    points = array("q", [0, -7, 1, -7, 0, -7, 1, -7])
+    budgets, misses = array("q", [0]), array("q", [-1])
+    rows = array("q", [1, -7, 0, 3, -7, 0])
+    assert residency.replay_reads(points, rows, budgets, misses, 1) == 2
+    assert misses[0] == 1
+    points[4] = -1
+    with pytest.raises(residency.ResidencyError):
+        residency.replay_reads(points, rows, budgets, misses, 1)
+    assert misses[0] == 1
 
 
 def test_address_replay_uses_both_fields_and_full_width_writes(residency: ModuleType) -> None:

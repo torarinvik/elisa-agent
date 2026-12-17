@@ -2626,7 +2626,9 @@ populated prefix of its result triples to `Residency::replay_reads`.
 The Python equivalent is
 `replay_reads(points, memoryview(rows)[:3 * result["rows"]], budgets)`.
 Elisa checks request order, address agreement, cumulative byte ends
-and consistent sizes for repeated pages. Supply one snapshot per call.
+and consistent sizes and visibility for repeated pages. An omitted request
+for a page returned elsewhere in the batch invalidates the report. Supply
+one snapshot per call.
 The metadata cannot establish that two buffers came from the same read.
 Only returned pages count. Missing requests have no row, and a returned
 pending value is simulated as an ordinary page even if the original

@@ -105,6 +105,17 @@ def check_reads() -> bool can[Memory.Allocate, Abort.Panic, Global.Read, Global.
         error failure:
             false
 
+def check_inconsistent_snapshot() -> bool can[Memory.Allocate, Abort.Panic, Global.Read, Global.Write]:
+    points: i64[6] = [1, 7, 0, 7, 1, 7]
+    rows: i64[3] = [2, 7, 0]
+    budgets: i64[2] = [0, 8]
+    misses: mutable i64[2] = [7, 9]
+    catch Residency::replay_reads(points[:], rows[:], budgets[:], misses[:], 1) can Global{Read,Write}:
+        reads:
+            false
+        error failure:
+            misses[0] == 7 and misses[1] == 9
+
 handler static InterruptedTrace() for Residency::Trace:
     def token(index: usize) -> i64 error[ResidencyError]:
         raise ResidencyError.InvalidPage if index == 2
@@ -122,6 +133,7 @@ def check_interrupted_trace() -> bool can[Memory.Allocate, Abort.Panic]:
                 return misses[0] == 7 and misses[1] == 9
 
 def main() -> i32 can[Memory.Allocate, Abort.Panic, Global.Read, Global.Write]:
+    return 11 if not (check_inconsistent_snapshot() can Global{Read,Write})
     return 10 if not check_interrupted_trace()
     return 9 if not (check_reads() can Global{Read,Write})
     return 8 if not (check_points() can Global{Read,Write})

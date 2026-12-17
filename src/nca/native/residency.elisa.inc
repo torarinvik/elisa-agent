@@ -60,10 +60,10 @@ module Residency:
         def replay_reads(points: view[i64], rows: view[i64], budgets: view[i64], misses: mutable view[i64], entries: i64) -> i64 error[ResidencyError] can[Memory.Allocate, Abort.Panic, Global.Read, Global.Write]:
             raise ResidencyError.InvalidPage if points.len % 2 != 0 or rows.len % 3 != 0 or rows.len / 3 > points.len / 2
             raise ResidencyError.TraceTooLong if rows.len / 3 >= 1152921504606846975
-            sizes, trace =
+            sizes, trace, returned =
                 count = rows.len.i64() / 3
                 limit = ResidentBudget{bytes: count, entries: count}
-                for index in 0..<count |directory: mutable ResidentPages = PageResidency::empty(), sizes: mutable darray[i64] = [], codes: mutable darray[i64] = [0 for _ in 0..<count]| -> (sizes, codes):
+                for index in 0..<count |directory: mutable ResidentPages = PageResidency::empty(), sizes: mutable darray[i64] = [], codes: mutable darray[i64] = [0 for _ in 0..<count]| -> (sizes, codes, directory):
                     codes[index] <- |directory, sizes|
                         page: PageAddress =
                             request = rows[3 * index]
@@ -85,6 +85,16 @@ module Residency:
                             found = directory.pages[slot].span.first
                             raise ResidencyError.InvalidSize if sizes[found] != size
                             found.i64()
+            # A page cannot be absent and present in the same snapshot.
+            # Only omitted requests need a lookup against the completed index.
+            if rows.len / 3 < points.len / 2:
+                _ =
+                    for request in 0..<(points.len.i64() / 2) |row: mutable i64 = 0| -> row:
+                        if row < rows.len and rows[row] == request:
+                            row += 3
+                        else:
+                            missing = PageAddress{channel: points[2 * request], address: points[2 * request + 1]}
+                            raise ResidencyError.InvalidPage if missing.channel < 0 or PageResidency::locate(&returned, missing) >= 0
             try replay(sizes[:], trace[:], budgets, misses, entries)
 
         # Resolve journal points against this batch's size table. Negative
