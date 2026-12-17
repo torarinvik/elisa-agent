@@ -149,7 +149,7 @@ class Result(NamedTuple):
 class Workspace:
     """Reusable result buffers. Every use invalidates previous results backed by them."""
 
-    __slots__ = ("_storage", "_choices", "_lengths")
+    __slots__ = ("_storage", "_choices", "_lengths", "_counters")
 
     def __init__(self, steps: int, capacity: int) -> None:
         if steps < 0 or capacity <= 0:
@@ -157,6 +157,7 @@ class Workspace:
         self._storage = bytearray(steps * capacity)
         self._lengths = array("q", [0]) * steps
         self._choices = array("q", [0]) * steps
+        self._counters: array[int] | None = None
 
     def _check(self, steps: int, capacity: int) -> None:
         if len(self._lengths) != steps or len(self._storage) < steps * capacity:

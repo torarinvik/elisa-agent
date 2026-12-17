@@ -11,7 +11,7 @@ import pytest
 
 from nca import native
 from nca.abi import Calls, Contract, Manifest
-from nca.episodes import Packed, PortExpert
+from nca.episodes import Packed, PortExpert, Workspace
 from nca.planner import Apply, Given, Map, Plan
 from nca.planner.scoped_batch import ScopedPlans, scoped_shallow
 from nca.runtime.slots import SlotPrograms, SlotRoute
@@ -168,6 +168,52 @@ def test_native_slot_compilation_handles_deep_arguments_and_rejects_back_edges()
     plan[-3] = depth
     compile_plan()
     assert statuses[0] == 1 and ends[0] == 0
+
+
+@pytest.mark.parametrize(("order", "expected"), [
+    ((0, 1), b"ac"),
+    ((1, 0), b"ca"),
+    ((1, 1), b"cc"),
+])
+def test_slot_ports_preserve_order_and_repetition(implementations: dict[str, PortExpert],
+                                                  order: tuple[int, int], expected: bytes) -> None:
+    pair = Declaration("pair", Contract(("x", "x"), "x"))
+    calls = {pair.manifest.ref: implementations[FLIP.manifest.ref]}
+    route = SlotRoute(Apply(pair, tuple(Given("x", i) for i in order)), calls, ("x", "x"))
+    result = route.run(packed([b"ab", b"c", b"de", b"f"]), steps=2, capacity=2, budget=1, confidence=1.)
+    assert (result.value(0), result.value(1)) == (expected, None)
+    assert list(result.choices) == [0, -1]
+    assert (result.spent, result.attempts, result.accepted) == (1, 1, 1)
+
+
+def test_composed_slot_body_keeps_live_arguments_across_zero_port_calls(
+        implementations: dict[str, PortExpert]) -> None:
+    pair = Declaration("pair", Contract(("x", "x"), "x"))
+    constant = Declaration("constant", Contract((), "x"))
+    calls = {module.manifest.ref: implementations[FLIP.manifest.ref] for module in (pair, constant)}
+    plan = Apply(pair, (Given("x"), Apply(constant, ())))
+    route = SlotRoute(plan, calls, ("x",))
+    result = route.run(packed([b"abc"]), steps=1, capacity=2, budget=2, confidence=1.)
+    assert result.value(0) == bytes((97, 42))
+    assert (result.spent, result.attempts) == (2, 2)
+
+
+def test_nested_direct_calls_stop_at_the_exact_budget(implementations: dict[str, PortExpert]) -> None:
+    plan: Plan = Apply(FLIP, (Given("x"),))
+    depth = 64
+    for _ in range(depth):
+        plan = Apply(CHOOSE, (Given("x"),), (Given("x"), plan))
+    route = SlotRoute(plan, implementations, ("x",))
+    # Odd bytes keep selecting the nested filling until the final application.
+    batch = packed([b"\x05"])
+    workspace = Workspace(1, 1)
+    stopped = route.run(batch, steps=1, capacity=1, budget=2 * depth, confidence=1., workspace=workspace)
+    assert (stopped.value(0), stopped.attempts, stopped.spent) == (None, depth, 2 * depth)
+    counters = workspace._counters
+    assert counters is not None and stopped.accepted == 0
+    completed = route.run(batch, steps=1, capacity=1, budget=2 * depth + 1, confidence=1., workspace=workspace)
+    assert workspace._counters is counters and completed.accepted == 1
+    assert (completed.value(0), completed.attempts, completed.spent) == (b"\x04", depth + 1, 2 * depth + 1)
 
 
 def test_nested_fillings_run_in_later_bodies(implementations: dict[str, PortExpert]) -> None:

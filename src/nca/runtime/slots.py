@@ -60,7 +60,9 @@ def _run(run: Callable[..., None], program: array[int], paths: bytes, columns: a
         workspace = Workspace(steps, capacity)
     workspace._check(steps, capacity)
     program[1], program[2], program[3] = budget, capacity, intermediate
-    counters = array("q", (0, 0, 0))
+    if workspace._counters is None:
+        workspace._counters = array("q", (0, 0, 0))
+    counters = workspace._counters
     run(program, paths, columns, confidence, observations.data, observations.ends,
         workspace._storage, workspace._lengths, workspace._choices, counters)
     spent, attempts, accepted = counters

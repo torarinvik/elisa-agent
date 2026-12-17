@@ -409,9 +409,16 @@ refuses, or a budget run out, stops the batch, and the expert should
 then abstain. Proposition 20.27 is proved of the ledger model, not of
 the kernel: `tests/runtime/test_native_slots.py` compares the kernel
 with a reference evaluation on 40 random plans, budgets that run out
-included, and checks refused programs. `execution.slots:choosing`
-reports 0.19–0.43% outside Elisa at 0.65–0.70 ms for 4,096 observations
-and 10,240 applications.
+included, and checks refused programs.
+
+Validation computes each body's peak operand count. A single application
+that forwards all inputs once in order borrows the caller's input spans
+and writes directly to its output. Other bodies use span tables sized to
+the validated peak. Both paths charge the same ledger and restore the
+enclosing call site on return. A reusable Python workspace also retains
+the three result counters. In five samples, `execution.slots:choosing`
+reported 0.75–0.95% outside Elisa at 0.121–0.131 ms per batch of 4,096
+observations and 10,240 applications, with one crossing per batch.
 
 Both compilers use explicit worklists. The Python adapter opens slot
 fillings depth first. Elisa delays each application until its arguments

@@ -27,13 +27,14 @@ extend Native:
             limit: i64
             arity: i64
             applications: i64
+            direct: bool
+            peak: usize
 
         # The expert whose slot calls are being answered, where the bodies filling its slots are
-        # named, and the depth of the body it was applied in.
+        # named. A synchronous nested call restores its caller before returning.
         struct Site:
             call: i64
             fillings: i64
-            depth: i64
 
         struct Answer:
             length: i64
@@ -48,8 +49,7 @@ extend Native:
             episode: GraphEpisode
             bodies: mutable darray[Body]
             codes: mutable darray[i64]
-            ports: i64
-            sites: mutable darray[Site]
+            mutable site: Site?
             spent: mutable i64
             attempts: mutable i64
             failure: mutable Failure
@@ -72,39 +72,41 @@ extend Native:
 
         # The applications in body `index` of `count`, after checking its stack discipline, its
         # arguments and that every filling it names is a later body.
-        def checked_body(codes: view[i64], index: i64, count: i64, arity: i64, calls: darray[SlottedCall]&) -> i64 error[EpisodeError] can[Abort.Panic]:
-            height, applications =
-                while cursor < codes.len.i64() |cursor: mutable i64 = 0, height: mutable i64 = 0, applications: mutable i64 = 0| -> (height, applications):
-                    code: i64 = codes[cursor]
-                    cursor += 1
-                    if code < 0:
-                        raise EpisodeError.InvalidContract if -1 - code >= arity
-                        height += 1
-                    else:
-                        raise EpisodeError.InvalidContract if code >= calls.count.i64()
-                        ports, slots = (calls[code].ports, calls[code].slots)
-                        raise EpisodeError.InvalidContract if ports > height or slots > codes.len.i64() - cursor
-                        for filling in codes[cursor:cursor + slots]:
-                            raise EpisodeError.InvalidContract if filling <= index or filling >= count
-                        cursor += slots
-                        height <- height - ports + 1
-                        applications += 1
+        def checked_body(codes: view[i64], index: i64, count: i64, arity: i64, calls: darray[SlottedCall]&) -> (applications: i64, peak: usize) error[EpisodeError] can[Abort.Panic]:
+            height, applications, peak =
+                while cursor < codes.len.i64() |cursor: mutable i64 = 0, height: mutable i64 = 0, applications: mutable i64 = 0, peak: mutable i64 = 0| -> (height, applications, peak):
+                    _ = |cursor, height, applications|
+                        code: i64 = codes[cursor]
+                        cursor += 1
+                        if code < 0:
+                            raise EpisodeError.InvalidContract if -1 - code >= arity
+                            height += 1
+                        else:
+                            raise EpisodeError.InvalidContract if code >= calls.count.i64()
+                            ports, slots = (calls[code].ports, calls[code].slots)
+                            raise EpisodeError.InvalidContract if ports > height or slots > codes.len.i64() - cursor
+                            for filling in codes[cursor:cursor + slots]:
+                                raise EpisodeError.InvalidContract if filling <= index or filling >= count
+                            cursor += slots
+                            height <- height - ports + 1
+                            applications += 1
+                    peak <- height if height > peak
             raise EpisodeError.InvalidContract if height != 1
-            applications
+            (applications, peak.usize())
 
         def slotted_bodies(program: view[i64], calls: darray[SlottedCall]&) -> darray[Body] error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
             raise EpisodeError.InvalidContract if program[4] <= 0 or program[4] > (program.len.i64() - SlottedHeader) / 2
-            bodies, size =
-                codes: view[i64] = program[(SlottedHeader + 2 * program[4]).usize():program.len]
-                read: darray[Body] =
-                    for index in 0..<program[4] |first: mutable i64 = 0, bodies: mutable darray[Body] = []| -> bodies:
-                        limit, arity = (program[SlottedHeader + 2 * index], program[SlottedHeader + 2 * index + 1])
-                        raise EpisodeError.InvalidContract if limit <= first or limit > codes.len.i64() or arity < 0
-                        bodies.push(Body{first: first, limit: limit, arity: arity, applications: try checked_body(codes[first.usize():limit.usize()], index, program[4], arity, calls)})
-                        first <- limit
-                (read, codes.len.i64())
-            raise EpisodeError.InvalidContract if bodies[bodies.count - 1].limit != size or bodies[0].arity != program[0]
-            bodies
+            count = program[4]
+            codes: view[i64] = program[(SlottedHeader + 2 * count).usize():program.len]
+            raise EpisodeError.InvalidContract if program[SlottedHeader + 2 * (count - 1)] != codes.len.i64() or program[SlottedHeader + 1] != program[0]
+            for index in 0..<count |first: mutable i64 = 0, bodies: mutable darray[Body] = []| -> bodies:
+                limit, arity = (program[SlottedHeader + 2 * index], program[SlottedHeader + 2 * index + 1])
+                raise EpisodeError.InvalidContract if limit <= first or limit > codes.len.i64() or arity < 0
+                bodies <-
+                    applications, peak = try checked_body(codes[first.usize():limit.usize()], index, count, arity, calls)
+                    direct = applications == 1 and arity < limit - first and (all port in 0..<arity where codes[first + port] == -1 - port) and codes[first + arity] >= 0
+                    bodies.push(Body{first: first, limit: limit, arity: arity, applications: applications, direct: direct, peak: peak})
+                first <- limit
 
         # ABI 3 is ABI 2 with the expert's slot calls; the spans follow `invoke_ports`.
         @inline(always)
@@ -121,10 +123,45 @@ extend Native:
         def entry_point(abi: i32) -> cstr:
             "nca_step_v1" if abi == 1 else ("nca_step_v2" if abi == 2 else "nca_step_v3")
 
-        # Runs body `index` at `depth` on its arguments, the spans [starts[i], stops[i]) of
+        # Charge before loading, including attempts whose implementation is unavailable.
+        def admitted_call(state: mutable SlotState&, code: i64) -> Loaded? can[Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic, Memory.Allocate]:
+            call = state.calls[code]
+            if call.cost > state.episode.budget - state.spent:
+                state.exhausted <- true
+                return null
+            state.spent += call.cost
+            state.attempts += 1
+            if state.loaded[code] == null:
+                state.loaded[code] <- load(call.library, entry_point(call.abi)) can Global{Read,Write}
+            state.failure <- Failure.Unavailable if state.loaded[code] == null
+            state.loaded[code]
+
+        # The active site is scoped to this synchronous invocation. Restore it
+        # before checking the reply, including after a failed or exhausted filling.
+        @inline(always)
+        def invoke_site(state: mutable SlotState&, site: Site, expert: Loaded, local: bool, arena: view[u8], starts: view[i64], stops: view[i64], previous: view[u8], storage: mutable view[u8], offset: i64, capacity: i64) -> Reply can[Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            requires offset >= 0 and capacity > 0 and capacity <= storage.len.i64() - offset
+            call = state.calls[site.call]
+            reply: Reply = |state, storage|
+                if call.abi != 3:
+                    invoke_ports(expert, call.abi, local, arena, starts, stops, previous, storage, offset, capacity)
+                else:
+                    parent = state.site
+                    state.site <- site
+                    table: SlotCalls =
+                        context: mutable void&? = state.cast[mutable void&?] can Unsafe.PointerCast
+                        SlotCalls{context: context, slots: call.slots, call: slot_call}
+                    answer = invoke_with_slots(expert, local, arena, starts, stops, previous, storage, offset, capacity, &table)
+                    state.site <- parent
+                    answer
+            if state.failure == Failure.None and not state.exhausted:
+                state.failure <- Failure.InvalidResponse if reply.length < 0 or not (reply.confidence >= 0.0 and reply.confidence <= 1.0)
+            reply
+
+        # Runs body `index` on its arguments, the spans [starts[i], stops[i]) of
         # `storage`. Its last application writes its answer into `output`; `previous` goes to
         # that application only. A given alone is copied.
-        def run_body(state: mutable SlotState&, index: i64, depth: i64, storage: view[u8], starts: view[i64], stops: view[i64], previous: view[u8], output: mutable view[u8]) -> Answer can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+        def run_body(state: mutable SlotState&, index: i64, storage: view[u8], starts: view[i64], stops: view[i64], previous: view[u8], output: mutable view[u8]) -> Answer can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             body: Body = state.bodies[index]
             if body.limit - body.first == 1 and state.codes[body.first] < 0:
                 first, limit = (starts[-1 - state.codes[body.first]], stops[-1 - state.codes[body.first]])
@@ -134,75 +171,71 @@ extend Native:
                 for position, byte in storage[first.usize():limit.usize()].enumerate() |output|:
                     output[position] <- byte
                 return Answer{length: limit - first, confidence: 1.0, choice: -1}
+            if body.direct:
+                # The checked program consumes each input once in its original
+                # position. There are no intermediate values or port permutations.
+                code, reply = |state, output|
+                    at = body.first + body.arity
+                    selected = state.codes[at]
+                    expert = get (admitted_call(state, selected) can Global{Read,Write}) else return Answer{length: 0, confidence: 0.0, choice: -1}
+                    (selected, invoke_site(state, Site{call: selected, fillings: at + 1}, expert, false, storage, starts, stops, previous, output, 0, output.len.i64()))
+                if state.failure != Failure.None or state.exhausted or reply.length == 0 or reply.confidence < state.episode.confidence:
+                    return Answer{length: 0, confidence: 0.0, choice: code}
+                return Answer{length: reply.length, confidence: reply.confidence, choice: code}
+            composed_body(state, body, storage, starts, stops, previous, output) can Global{Read,Write}
+
+        def composed_body(state: mutable SlotState&, body: Body, storage: view[u8], starts: view[i64], stops: view[i64], previous: view[u8], output: mutable view[u8]) -> Answer can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             intermediate: i64 = state.episode.intermediate_capacity
             arena: mutable darray[u8] = [0 for _ in 0..<(storage.len.i64() + (body.applications - 1) * intermediate + 1)]
             for position, byte in storage.enumerate() |arena|:
                 arena[position] <- byte
-            frame: mutable GraphScratch = GraphScratch{values: [], starts: [0 for _ in 0..<state.ports], stops: [0 for _ in 0..<state.ports]}
-            while cursor < body.limit - body.first |state, arena, frame, output, cursor: mutable i64 = 0, used: mutable i64 = storage.len.i64(), score: mutable f64 = 1.0, length: mutable i64 = 0, choice: mutable i64 = -1| -> Answer{length: length, confidence: score if length > 0 else 0.0, choice: choice}:
-                code: i64 = state.codes[body.first + cursor]
+            # Keep the operand stack in the ABI's two span columns. The checked
+            # high-water mark covers every push, including zero-port calls.
+            firsts: mutable darray[i64] = [0 for _ in 0..<body.peak]
+            limits: mutable darray[i64] = [0 for _ in 0..<body.peak]
+            while cursor < body.limit |state, arena, firsts, limits, output, height: mutable i64 = 0, cursor: mutable i64 = body.first, used: mutable i64 = storage.len.i64(), score: mutable f64 = 1.0, length: mutable i64 = 0, choice: mutable i64 = -1| -> Answer{length: length, confidence: score if length > 0 else 0.0, choice: choice}:
                 cursor += 1
-                if code < 0:
-                    frame.values.push(Span{first: starts[-1 - code], limit: stops[-1 - code]})
+                if state.codes[cursor - 1] < 0:
+                    _ = |firsts, limits|
+                        given = -1 - state.codes[cursor - 1]
+                        firsts[height] <- starts[given]
+                        limits[height] <- stops[given]
+                    height += 1
                     continue
-                call: SlottedCall = state.calls[code]
-                fillings: i64 = body.first + cursor
-                cursor += call.slots
-                final: bool = cursor == body.limit - body.first
-                if call.cost > state.episode.budget - state.spent:
-                    state.exhausted <- true
-                    break
-                state.spent += call.cost
-                state.attempts += 1
-                choice <- code
-                if state.loaded[code] == null:
-                    state.loaded[code] <- load(call.library, entry_point(call.abi)) can Global{Read,Write}
-                if state.loaded[code] is expert:
-                    pop_ports(&frame, call.ports)
-                    starting: view[i64] = frame.starts[0:call.ports]
-                    stopping: view[i64] = frame.stops[0:call.ports]
-                    reply: Reply =
-                        if call.abi != 3:
-                            if final:
-                                invoke_ports(expert, call.abi, false, arena[0:used], starting, stopping, previous, output, 0, output.len.i64())
-                            else:
-                                invoke_ports(expert, call.abi, true, previous[0:0], starting, stopping, previous[0:0], arena[0:arena.count], used, intermediate)
-                        else:
-                            state.sites.push(Site{call: code, fillings: fillings, depth: depth})
-                            table: SlotCalls =
-                                context: mutable void&? = state.cast[mutable void&?] can Unsafe.PointerCast
-                                SlotCalls{context: context, slots: call.slots, call: slot_call}
-                            reply: Reply =
-                                if final:
-                                    invoke_with_slots(expert, false, arena[0:used], starting, stopping, previous, output, 0, output.len.i64(), &table)
-                                else:
-                                    invoke_with_slots(expert, true, previous[0:0], starting, stopping, previous[0:0], arena[0:arena.count], used, intermediate, &table)
-                            _ = state.sites.pop()
-                            reply
-                    break if state.failure != Failure.None or state.exhausted
-                    if reply.length < 0 or not (reply.confidence >= 0.0 and reply.confidence <= 1.0):
-                        state.failure <- Failure.InvalidResponse
-                        break
-                    score *= reply.confidence
-                    break if reply.length == 0 or score < state.episode.confidence
-                    if final:
-                        length <- reply.length
+                expert = get (admitted_call(state, state.codes[cursor - 1]) can Global{Read,Write}) else break
+                choice <- state.codes[cursor - 1]
+                reply: Reply = |state, arena, output, height, cursor|
+                    site = Site{call: choice, fillings: cursor}
+                    cursor += state.calls[choice].slots
+                    starting, stopping = |height|
+                        top = height
+                        height -= state.calls[choice].ports
+                        (firsts[height:top], limits[height:top])
+                    if cursor == body.limit:
+                        invoke_site(state, site, expert, false, arena[0:used], starting, stopping, previous, output, 0, output.len.i64())
                     else:
-                        frame.values.push(Span{first: used, limit: used + reply.length})
-                        used += reply.length
+                        invoke_site(state, site, expert, true, previous[0:0], starting, stopping, previous[0:0], arena[0:arena.count], used, intermediate)
+                break if state.failure != Failure.None or state.exhausted
+                score *= reply.confidence
+                break if reply.length == 0 or score < state.episode.confidence
+                if cursor == body.limit:
+                    length <- reply.length
                 else:
-                    state.failure <- Failure.Unavailable
-                    break
+                    firsts[height] <- used
+                    limits[height] <- used + reply.length
+                    height += 1
+                    used += reply.length
 
         # Answers slot `slot` of the expert being run, or stops the episode for a call it refuses.
         def answer_slot(state: mutable SlotState&, slot: i64, storage: view[u8], starts: view[i64], stops: view[i64], output: mutable view[u8]) -> Answer can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-            return Answer{length: -1, confidence: 0.0, choice: -1} if state.failure != Failure.None or state.exhausted or state.sites.count == 0
-            depth, index =
-                site: Site = state.sites[state.sites.count - 1]
-                (site.depth, state.codes[site.fillings + slot] if slot >= 0 and slot < state.calls[site.call].slots else -1)
-            if not (index > 0 and starts.len == stops.len and starts.len.i64() == state.bodies[index].arity and output.len > 0 and (all position in 0..<starts.len where starts[position] >= 0 and starts[position] < stops[position] and stops[position] <= storage.len.i64())):
-                state.failure <- Failure.InvalidResponse
-            answer: Answer = run_body(state, index, depth + 1, storage, starts, stops, storage[0:0], output) can Global{Read,Write} if state.failure == Failure.None else Answer{length: -1, confidence: 0.0, choice: -1}
+            return Answer{length: -1, confidence: 0.0, choice: -1} if state.failure != Failure.None or state.exhausted
+            answer: Answer = |state, output|
+                index: i64 =
+                    site = get state.site else return Answer{length: -1, confidence: 0.0, choice: -1}
+                    state.codes[site.fillings + slot] if slot >= 0 and slot < state.calls[site.call].slots else -1
+                if not (index > 0 and starts.len == stops.len and starts.len.i64() == state.bodies[index].arity and output.len > 0 and (all position in 0..<starts.len where starts[position] >= 0 and starts[position] < stops[position] and stops[position] <= storage.len.i64())):
+                    state.failure <- Failure.InvalidResponse
+                run_body(state, index, storage, starts, stops, storage[0:0], output) can Global{Read,Write} if state.failure == Failure.None else Answer{length: -1, confidence: 0.0, choice: -1}
             Answer{length: -1, confidence: 0.0, choice: -1} if state.failure != Failure.None or state.exhausted else answer
 
         def slot_call(context: mutable void&?, slot: i64, storage: view[u8], starts: view[i64], stops: view[i64], output: mutable view[u8], confidence: mutable f64&) -> i64 can[Abort.Panic, Memory.Allocate]:
@@ -232,7 +265,7 @@ extend Native:
                             starts[given] <- (ends[row.i64() * given_count + given - 1] if given > 0 else first) - first
                             stops[given] <- ends[row.i64() * given_count + given] - first
                         payload[first.usize():(ends[(row.i64() + 1) * given_count - 1] if given_count > 0 else 0).usize()]
-                    run_body(state, 0, 0, observation, starts[0:starts.count], stops[0:stops.count], previous[0:previous_length], output[offset.usize():(offset + capacity).usize()]) can Global{Read,Write}
+                    run_body(state, 0, observation, starts[0:starts.count], stops[0:stops.count], previous[0:previous_length], output[offset.usize():(offset + capacity).usize()]) can Global{Read,Write}
                 continue if state.failure != Failure.None
                 choices[row] <- answer.choice
                 if answer.length > 0:
@@ -244,9 +277,8 @@ extend Native:
 
         # A batch's state before its first program: its calls, nothing loaded, its limits.
         def batch_state(calls: darray[SlottedCall], episode: GraphEpisode) -> SlotState can[Memory.Allocate, Abort.Panic]:
-            ports: i64 = (largest if call.ports < largest else call.ports for call in calls with largest: i64 = 0)
             loaded: darray[Loaded?] = [null for _ in calls]
-            SlotState{calls: calls, loaded: loaded, episode: episode, bodies: [], codes: [], ports: ports, sites: [], spent: 0, attempts: 0, failure: Failure.None, exhausted: false}
+            SlotState{calls: calls, loaded: loaded, episode: episode, bodies: [], codes: [], site: null, spent: 0, attempts: 0, failure: Failure.None, exhausted: false}
 
         # Runs `program`, checked into `bodies`, on its observations, from a fresh budget, and
         # gives its outcome; a failure that stops it stays in the state. The experts it loads
