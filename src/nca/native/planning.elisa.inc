@@ -46,17 +46,36 @@ handler static PackedMask() for ScopeEncoding:
         for column, vertex in optional.enumerate() |given|:
             given[vertex] <- (masks[first + column.usize() / 8] >> (column % 8).u8()) & 1
 
-def visit_encoded_scopes(base: view[u8], optional: view[i64], masks: view[u8], rows: usize) -> i64 error[PlanningError] can[ScopeQuery, ScopeEncoding, Memory.Allocate, Abort.Panic]:
-    stride: usize = ScopeEncoding.stride(optional.len)
-    raise PlanningError.InvalidWorkspace if optional.len == 0 or stride == 0 or masks.len % stride != 0 or masks.len / stride != rows
+effect ScopeFrames:
+    def receive(frame: usize, masks: mutable view[u8], lengths: mutable view[i64]) -> bool error[PlanningError]
+    def publish(frame: usize, prices: view[f64]) -> bool error[PlanningError]
+
+@inline(always)
+def scope_stride(columns: usize, bytes: usize, rows: usize) -> usize error[PlanningError] can[ScopeEncoding]:
+    stride: usize = ScopeEncoding.stride(columns)
+    raise PlanningError.InvalidWorkspace if columns == 0 or stride == 0 or bytes % stride != 0 or bytes / stride != rows
+    stride
+
+def scope_givens(base: view[u8], optional: view[i64]) -> darray[u8] error[PlanningError] can[Memory.Allocate, Abort.Panic]:
     given: mutable darray[u8] = [value for value in base]
     for vertex in optional |given|:
         raise PlanningError.InvalidGraph if vertex < 0 or vertex.usize() >= base.len or given[vertex] == 0
         given[vertex] <- 0
-    for row in 0..<rows |given| -> rows.i64():
+    given
+
+@inline(always)
+def evaluate_scopes(optional: view[i64], masks: view[u8], stride: usize, rows: usize, given: mutable view[u8]) -> void error[PlanningError] can[ScopeQuery, ScopeEncoding, Abort.Panic]:
+    for row in 0..<rows |given|:
         try ScopeQuery.check(row)
-        try ScopeEncoding.unpack(masks, row * stride, optional, given[0:given.count])
-        try ScopeQuery.evaluate(row, given[0:given.count])
+        try ScopeEncoding.unpack(masks, row * stride, optional, given)
+        try ScopeQuery.evaluate(row, given)
+
+def visit_encoded_scopes(base: view[u8], optional: view[i64], masks: view[u8], rows: usize) -> i64 error[PlanningError] can[ScopeQuery, ScopeEncoding, Memory.Allocate, Abort.Panic]:
+    _ =
+        stride: usize = try scope_stride(optional.len, masks.len, rows)
+        given: mutable darray[u8] = try scope_givens(base, optional)
+        try evaluate_scopes(optional, masks, stride, rows, given[0:given.count])
+    rows.i64()
 
 @inline(always)
 def visit_scopes(base: view[u8], optional: view[i64], masks: view[u8], rows: usize, bit_packed: bool = false) -> i64 error[PlanningError] can[ScopeQuery, ScopeInput, Memory.Allocate, Abort.Panic]:
@@ -226,6 +245,25 @@ module Planning:
             can ScopeQuery as ScopeInput:
                 can ScopeQuery with ScopePrices(outputs, splits, ends, inputs, prices, fixed, rates, lengths, fuel, compensated, target, costs[0:costs.count], scratch[0:scratch.count], result):
                     return try visit_scopes(base, optional, masks, result.len, bit_packed)
+
+        # Receive and publish complete frames. The producer replaces every
+        # mask and length. A false receive ends the stream without a price.
+        # A false publish stops after that frame. Feedback can determine
+        # the next input. Only fully priced frames reach the consumer.
+        def price_frames(base: view[u8], optional: view[i64], outputs: view[i64], splits: view[i64], ends: view[i64], inputs: view[i64], prices: view[f64], fixed: view[f64], rates: view[f64], fuel: i64, compensated: bool, target: i64, masks: mutable view[u8], lengths: mutable view[i64], result: mutable view[f64], limit: usize) -> usize error[PlanningError] can[ScopeFrames, ScopeEncoding, Memory.Allocate, Abort.Panic]:
+            try validate(base.len, outputs, splits, ends, inputs, prices, fixed, rates)
+            raise PlanningError.InvalidGraph if target < 0 or target.usize() >= base.len
+            raise PlanningError.InvalidWorkspace if fuel < 0 or result.len != lengths.len or result.len == 0
+            stride: usize = try scope_stride(optional.len, masks.len, result.len)
+            given: mutable darray[u8] = try scope_givens(base, optional)
+            costs: mutable darray[f64] = [0.0 for _ in base]
+            scratch: mutable darray[f64] = [0.0 for _ in base]
+            for frame in 0..<limit |masks, lengths, result, given, costs, scratch| -> limit:
+                return frame if not (try ScopeFrames.receive(frame, masks, lengths))
+                can ScopeQuery as ScopeInput:
+                    can ScopeQuery with ScopePrices(outputs, splits, ends, inputs, prices, fixed, rates, lengths, fuel, compensated, target, costs[0:costs.count], scratch[0:scratch.count], result):
+                        try evaluate_scopes(optional, masks, stride, result.len, given[0:given.count])
+                return frame + 1 if not (try ScopeFrames.publish(frame, result))
 
 include "./requirements.elisa.inc"
 include "./precedence.elisa.inc"

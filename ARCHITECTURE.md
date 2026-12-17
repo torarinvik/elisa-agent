@@ -2185,6 +2185,29 @@ call, serialization and comparison of every price. Upstream production
 of the incoming bytes is separate. Small calls can still exceed the CPU
 allowance even with bound buffers.
 
+For feedback between decisions, [`Planning::price_frames`](src/nca/native/planning.elisa.inc)
+runs a bounded stream directly in Elisa. Install a static `ScopeEncoding`
+handler (`ByteMask` or `PackedMask`) and a static `ScopeFrames` handler.
+The caller provides disjoint masks, lengths and result buffers for one
+nonempty frame. Keep the graph and optional input indices fixed. The
+planner validates them once and reuses the givens, costs and scratch
+arrays throughout the stream.
+
+- `receive` fills all masks and lengths. Returning false ends the stream
+  before pricing that frame.
+- `publish` borrows the complete frame of prices. It can update the next
+  decision's state. Returning false stops after counting the current frame.
+- The limit and return value count frames. Errors propagate immediately.
+  An invalid row prevents publication of its entire frame. Prior feedback
+  remains in effect. Treat the scratch buffers as invalid on error.
+
+[The native control](benchmarks/planning_frames.elisa) generates and
+checks 20,000 eight-row frames without CPython. Build it with
+`elisac-stage1 -O2 -Wnever-leak=strict -fstrict-fp -emit exe -o /tmp/planning_frames benchmarks/planning_frames.elisa`
+and run `/tmp/planning_frames`. A zero exit status means that every
+decision matched the reference. This control consumes prices locally.
+The Python controls above also measure exporting them to the caller.
+
 For a sustained stream, compare `planning:independent_inputs --kernel planning
 --entry scoped` with `planning:packed_inputs --kernel planning --entry
 scoped_packed`. Both price every independent subset of 16 installed
