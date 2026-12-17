@@ -211,6 +211,12 @@ def measure(run: Callable[[], int], check: Callable[[], None] | None, clock: Any
 # arguments, and the test libraries (tests/native) it reads from the environment.
 WORKLOADS: tuple[tuple[str, str, str, tuple[str, ...], tuple[str, ...]], ...] = (
     ("planning", "planning:batched", "planning", (), ()),
+    ("goal inference, installed", "planning:watching", "planning", ("--entry", "infer_goals_into"), ()),
+    ("goal inference, encoded", "planning:encoded_watching", "planning", ("--entry", "infer_goals_into"), ()),
+    ("goal inference, integer labels", "planning:labeled_watching", "planning",
+     ("--entry", "infer_labeled_goals_into"), ()),
+    ("goal inference, tuples", "planning:changing_watching", "planning", ("--entry", "infer_goals_into"), ()),
+    ("goal inference, fresh", "planning:fresh_watching", "planning", ("--entry", "infer_goals_into"), ()),
     ("planning with slots", "grounding.scopes:batched", "planning", ("--entry", "scoped_shallow"), ()),
     ("planning and running with slots", "execution.slots:planned", "planning",
      ("--entry", "scoped_shallow", "--entry", "scoped_slotted", "--with", "episodes:run_slotted_programs:1"),
@@ -261,6 +267,11 @@ WORKLOADS: tuple[tuple[str, str, str, tuple[str, ...], tuple[str, ...]], ...] = 
 
 def workloads(selected: list[str]) -> int:
     """Run each workload's control in its own process and print one table row each."""
+    unknown = [part for part in selected
+               if not part or not any(part in provider or part in name for name, provider, *_ in WORKLOADS)]
+    if unknown:
+        print(f"No workload matches {unknown!r}", file=sys.stderr)
+        return 2
     environment = dict(os.environ, PYTHONPATH=os.pathsep.join(
         (str(Path(__file__).parent), os.environ.get("PYTHONPATH", ""))))
     print("| Workload | Control | Outside Elisa | A batch | Within |\n| --- | --- | --- | --- | --- |")
@@ -307,7 +318,7 @@ def main() -> int:
                        "run_sequence_map", "run_computed_map", "run_nested_map", "run_inner_computed_map",
                        "run_graph_maps", "run_routed", "fit_trust", "least_squares", "fit_affine", "apply_affine", "fit_split", "fit_regions", "version_fit", "version_predict", "version_question", "behaviour_classes", "version_narrow", "inquire", "score_windows")
     branching_entries = ("plan", "stochastic_decide", "stochastic_plan")
-    parser.add_argument("--entry", choices=(*episode_entries, *causal_entries, *branching_entries, "replay", "record_answers", "consolidate_selected", "consolidate_fitted", "compact_parameters", "sample", "loss_test", "loss_tests", "acquire_fitted", "score", "lessons", "simulate", "inverse", "inverse_paths", "infer_goals", "infer_goals_into", "meaningful_choice", "solve", "pareto", "join", "install", "scoped", "scoped_packed",
+    parser.add_argument("--entry", choices=(*episode_entries, *causal_entries, *branching_entries, "replay", "record_answers", "consolidate_selected", "consolidate_fitted", "compact_parameters", "sample", "loss_test", "loss_tests", "acquire_fitted", "score", "lessons", "simulate", "inverse", "inverse_paths", "infer_goals", "infer_goals_into", "infer_labeled_goals_into", "meaningful_choice", "solve", "pareto", "join", "install", "scoped", "scoped_packed",
                                             "ordered_solve", "ordered_pareto", "populate", "write", "write_encoded", "advance_encoded", "update", "update_encoded", "compact_to", "write_frames_encoded", "read_into", "read_encoded_into", "read_cached_into", "read_working_into",
                                             "forward", "specialize", "ground", "install_scoped", "scoped_shallow", "scoped_slotted", "generations", "positional", "map_witness", "map_batch", "map_indexed_batch", "coverage", "coverage_batch", "witnesses", "ordered_witnesses", "stable", "shallow", "prefixes", "depths", "extract", "risk_prices", "route_bounds"),
                         action="append", help="native operation (repeat for multiple operations)")
