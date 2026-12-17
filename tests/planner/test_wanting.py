@@ -364,6 +364,77 @@ def test_native_stochastic_suffixes_match_reference(seed: int, monkeypatch: pyte
     assert policy == pytest.approx(learner.policy(weights)(4, 6), abs=1e-12)
 
 
+def test_inverse_features_only_collect_reached_rows_and_stop_at_first_error() -> None:
+    from nca import native
+
+    kernel = native.load("planning")
+    if kernel is None:
+        pytest.skip("requires the native planning extension")
+    states = (3, 2, 1)
+    output = array("d", [7.]) * 6
+    calls: list[int] = []
+
+    def features(state: int) -> list[float]:
+        calls.append(state)
+        return [-1., float(state)]
+
+    assert not kernel.inverse_features(states, {2, 1}, features, 3, output)
+    assert not calls
+    assert kernel.inverse_features(states, {2, 1}, features, 2, output)
+    assert calls == [2, 1]
+    assert list(output) == [0., 0., -1., 2., -1., 1.]
+    assert not kernel.inverse_features(states, {2}, lambda _: [0.], 2, output)
+
+    def fail(state: int) -> list[float]:
+        calls.append(state)
+        raise LookupError("missing feature")
+
+    calls.clear()
+    with pytest.raises(LookupError, match="missing feature"):
+        kernel.inverse_features(states, {2, 1}, fail, 2, output)
+    assert calls == [2]
+
+
+def test_inverse_features_check_both_sequence_lengths_and_iteration() -> None:
+    from nca import native
+
+    kernel = native.load("planning")
+    if kernel is None:
+        pytest.skip("requires the native planning extension")
+
+    class Misreported(list[int]):
+        def __len__(self) -> int:
+            return 1
+
+    output = array("d", [0.])
+    for sequence in (Misreported(), Misreported([1, 2])):
+        assert not kernel.inverse_features(sequence, {1}, lambda _: [1.], 1, output)
+        assert not kernel.inverse_features((1,), {1}, lambda _: sequence, 1, output)
+    assert kernel.inverse_features({}, set(), lambda _: [], 0, array("d"))
+    assert not kernel.inverse_features({}, set(), lambda _: [], 0, output)
+
+
+def test_inverse_features_hold_items_across_numeric_conversion() -> None:
+    from nca import native
+
+    kernel = native.load("planning")
+    if kernel is None:
+        pytest.skip("requires the native planning extension")
+
+    class ChangeRow:
+        def __float__(self) -> float:
+            row.clear()
+            return 2.
+
+    row = [ChangeRow(), 3.]
+    output = array("d", [0., 0.])
+    assert kernel.inverse_features((0,), {0}, lambda _: row, 2, output)
+    assert not row
+    assert list(output) == [2., 3.]
+    with pytest.raises(TypeError):
+        kernel.inverse_features((0,), {0}, lambda _: [object(), 1.], 2, output)
+
+
 def test_installed_fit_is_isolated_and_queries_only_reachable_rows() -> None:
     calls: list[tuple[int, str]] = []
 

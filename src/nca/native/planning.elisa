@@ -363,72 +363,12 @@ def install_paths(paths: py::Object, layers: py::Object, boundaries: mutable vie
         can ObservedPath with InstallPaths(layers, boundaries):
             return visit_paths(paths, boundaries.len)
 
-extern PySet_Contains(items: py::Object, item: py::Object) -> i32
-extern PySet_Size(items: py::Object) -> isize
-
-# Choice compares every goal. Inverse inference must avoid calling
-# user code for unreachable states and zero-prior goals.
-effect Valuation:
-    def include_state(state: py::Object) -> i32
-    def include_goal(index: usize) -> bool
-
-handler static AllValues() for Valuation:
-    def include_state(state: py::Object) -> i32:
-        1
-
-    def include_goal(index: usize) -> bool:
-        true
-
-handler static SupportedValues(reached: py::Object, priors: view[f64]) for Valuation:
-    def include_state(state: py::Object) -> i32:
-        PySet_Contains(reached, state)
-
-    def include_goal(index: usize) -> bool:
-        priors[index] > 0.0
-
-permission ValueInput:
-    includes Valuation
-
-def collect_values(states: py::Object, goals: py::Object, value: fn(py::Object, py::Object) -> f64, output: mutable view[f64]) -> bool can[Valuation, Abort.Panic]:
-    written: usize = |output|
-        width: usize =
-            count: isize = PyTuple_Size(goals)
-            return false if count <= 0
-            count.usize()
-        return false if output.len % width != 0 or PyTuple_Size(states) != (output.len / width).isize()
-        for row in 0..<(output.len / width) |output, offset: mutable usize = 0| -> offset:
-            state: py::Object = get PyTuple_GetItem(states, row.isize()) else return false
-            enabled: bool =
-                member: i32 = Valuation.include_state(state)
-                return false if member < 0
-                member != 0
-            for column in 0..<width |output, offset|:
-                output[offset] <-
-                    if enabled and Valuation.include_goal(column):
-                        goal: py::Object = get PyTuple_GetItem(goals, column.isize()) else return false
-                        score: f64 = value(goal, state)
-                        return false if PyErr_Occurred() != null
-                        score
-                    else:
-                        0.0
-                offset += 1
-    written == output.len
-
-def goal_values(states: py::Object, goals: py::Object, reached: py::Object, priors: view[f64], value: fn(py::Object, py::Object) -> f64, output: mutable view[f64]) -> bool can[Abort.Panic]:
-    return false if PyTuple_Size(goals) != priors.len.isize() or PySet_Size(reached) < 0
-    can Valuation as ValueInput:
-        can Valuation with SupportedValues(reached, priors):
-            return collect_values(states, goals, value, output)
-
-def choice_values(states: py::Object, goals: py::Object, value: fn(py::Object, py::Object) -> f64, output: mutable view[f64]) -> bool can[Abort.Panic]:
-    can Valuation as ValueInput:
-        can Valuation with AllValues():
-            return collect_values(states, goals, value, output)
-
 extern PyObject_Vectorcall(callable: py::Object, args: py::Object&, count: usize, names: py::Object?) -> py::Object?
 extern PyMapping_Items(mapping: py::Object) -> py::Object?
 extern PyDict_GetItemWithError(mapping: py::Object, key: py::Object) -> py::Object?
 extern PyFloat_AsDouble(value: py::Object) -> f64
+
+include "./planning_parts/valuation_binding.elisa.inc"
 
 extern PyLong_FromLongLong(value: i64) -> py::Object?
 extern PySet_Add(items: py::Object, item: py::Object) -> i32
@@ -571,6 +511,7 @@ def discover_transitions(groups: py::Object, depths: view[i64], actions: py::Obj
 export pymodule planning:
     fn fixed_transitions
     fn discover_transitions
+    fn inverse_features
     fn goal_values
     fn choice_values
     fn install_paths

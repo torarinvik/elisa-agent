@@ -2175,9 +2175,13 @@ model callbacks and fills the caller's choice buffer. The standalone
 The path and observation encoders reuse the discovery IDs. Each checks
 that a complete action row fits in a signed 64-bit offset before adding
 the action column. No second state dictionary is needed.
+During inverse installation, Elisa iterates the discovery dictionary in
+ID order and fills a preallocated feature matrix. Only reached states
+invoke the Python callback. Other rows are zero. Each returned sequence
+is frozen before numeric conversion, which can itself run Python code.
 Charging the entire conversion to time outside `inverse_paths`, median
-shares were 0.09% installed (12 samples of 64 batches), 0.45% changing
-and 1.91% fresh (20 samples of 96 batches each). Fresh installation
+shares were 0.09% installed (12 samples of 64 batches), 0.33% changing
+and 1.67% fresh (20 samples of 96 batches each). Fresh installation
 still exceeds the allowance.
 
 Use `python benchmarks/episode_cpu.py planning:watching --kernel planning --entry infer_goals_into`

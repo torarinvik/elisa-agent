@@ -65,12 +65,9 @@ class InverseBatch(Generic[S, A]):
             graph = _transitions(kernel, columns, model, layers)
         self._targets, self._chances, self._ends = graph.targets, graph.chances, graph.ends
         self._root = graph.ids[query[0]] if query else -1
-        self._features = array("d") if graph.ids else self._initial
-        for state in graph.ids:
-            row = features(state) if state in graph.reached else self._initial
-            if len(row) != width:
-                raise ValueError("feature width must match the weight vector")
-            self._features.extend(row)
+        self._features = self._initial * len(graph.ids) if graph.ids else self._initial
+        if graph.ids and not kernel.inverse_features(graph.ids, graph.reached, features, width, self._features):
+            raise ValueError("feature width must match the weight vector")
         self._ids = graph.ids
         self._columns = columns
         self._choices, self._boundaries = self._pack(paths, boundaries)
