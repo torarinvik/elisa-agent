@@ -322,6 +322,55 @@ def indexed_points() -> tuple[Callable[[], int], Callable[[], None]]:
     return run, check
 
 
+def record_turnover_scalar() -> tuple[Callable[[], int], Callable[[], None]]:
+    """Comparison control with two Python calls per replacement."""
+    return record_turnover(batched=False)
+
+
+def record_turnover(*, batched: bool = True) -> tuple[Callable[[], int], Callable[[], None]]:
+    """Replace the oldest of 32 live records with the one currently absent."""
+    from nca.effects import expert_scope
+    from nca.memory import IndexedStore, MemoryRecord
+
+    directory = TemporaryDirectory()
+    store = IndexedStore(Path(directory.name) / "records")
+    items = [MemoryRecord("item", bytes([i]) * 128, "source", float(i)) for i in range(33)]
+    references = [item.ref for item in items]
+    charges = [len(item.encode()) + len(item.ref) for item in items]
+    store.create_channels(1, 1, capacity_bytes=sum(charges))
+    channel = store.records(read_effect="read", write_effect="write")
+    effects = frozenset({"read", "write"})
+    with expert_scope(effects):
+        for item in items[:-1]:
+            channel.append(item)
+    oldest = 0
+
+    def run() -> int:
+        nonlocal oldest
+        window = range(oldest, oldest + 16)
+        requests = [(references[i % len(items)], items[(i + 32) % len(items)]) for i in window]
+        with expert_scope(effects):
+            if batched:
+                results = channel.replace_many(requests)
+            else:
+                results = tuple((channel.remove(ref), *channel.append_position(item)) for ref, item in requests)
+        for i, (released, position, reference) in zip(window, results, strict=True):
+            if released != charges[i % len(items)] or position != i + 33 or reference != references[(i + 32) % len(items)]:
+                raise RuntimeError("incorrect record removal charge or append identity")
+        oldest += len(window)
+        return len(window)
+
+    def check() -> None:
+        expected = [(i + 1, references[i % len(items)], items[i % len(items)]) for i in range(oldest, oldest + 32)]
+        with expert_scope(effects):
+            if channel.usage() != (sum(charges) - charges[(oldest - 1) % len(items)], 32):
+                raise RuntimeError("record turnover changed capacity accounting")
+            if channel.replay(limit=33) != tuple(expected):
+                raise RuntimeError(f"incorrect retained records in {directory.name}")
+
+    return run, check
+
+
 def indexed_compaction() -> tuple[Callable[[], int], Callable[[], None]]:
     """Publish a fresh copy of the live generation after expiry and sparse replacement."""
     from nca.memory import IndexedStore, PageChange
