@@ -777,6 +777,24 @@ def test_native_suffix_rejects_invalid_batches_before_writing() -> None:
         assert (output, membership, state) == before
 
 
+def test_record_withdrawal_after_replay_growth(store: MemoryBackend, tmp_path: Path) -> None:
+    replay = NativeReplay(capacity=3, max_cases=9)
+    library = replay.library(tmp_path / "unused.so")
+    routes = {name: replay.route(library) for name in ("first", "second")}
+    gate = NativeSampledGate(replay, tolerance=0.5, confidence=0.5, seed=3)
+    refs = (store.append(MemoryRecord("case", b"\x01xy", "source", 0)),)
+    claims = [evaluation(name, benchmark(refs), (True,), "lab", records=refs) for name in routes]
+    gate.add_attested(store, claims, {"lab"}, routes, case_of)
+    later = replay.route(library)
+    added = [replay.retain(later, b"x", b"y", passed=True) for _ in range(7)]
+    other = store.append(MemoryRecord("case", b"\x01xy", "source", 1))
+    removed = frozenset((*refs, other))
+    assert gate.withdraw_records(removed) == {"0": 1, "1": 1}
+    assert gate.withdraw_records(removed) == {}
+    gate.add(later, added)
+    assert gate.unused(later) == frozenset(added)
+
+
 def test_retired_baselines_remain_distinct_across_routes(
         store: MemoryBackend, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     replay = NativeReplay(capacity=3, max_cases=2)

@@ -138,10 +138,9 @@ class NativeSampledGate:
         A previously drawn index stays retired. An unused index may be added
         again explicitly. The underlying replay and its records are unchanged.
         """
-        return self._withdraw(route, cases, retire=False)
+        return self._withdraw(route, self._batch(route, cases), retire=False)
 
-    def _withdraw(self, route: int, cases: Sequence[int], *, retire: bool) -> int:
-        batch = self._batch(route, cases)
+    def _withdraw(self, route: int, batch: array[int], *, retire: bool) -> int:
         pool = self._pools[route]
         before = len(pool) - self._positions[route]
         try:
@@ -181,10 +180,18 @@ class NativeSampledGate:
         """Permanently retire deleted evidence. Losses use decimal route indices."""
         batches: dict[int, array[int]] = {}
         for reference in references:
-            for route, index in self._by_record.get(reference, {}).items():
+            owners = self._by_record.get(reference)
+            if owners is None:
+                continue
+            for route, index in owners.items():
                 if route not in batches:
                     batches[route] = array("q")
                 batches[route].append(index)
+        if not batches:
+            return {}
+        # Replay may have grown since admission. Prepare shared storage once
+        # and pass the private route batches directly to the native validator.
+        self._ensure_membership()
         lost = {}
         for route, batch in batches.items():
             if count := self._withdraw(route, batch, retire=True):
