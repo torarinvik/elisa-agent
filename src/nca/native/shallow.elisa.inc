@@ -209,27 +209,36 @@ module Shallow:
             _ = try Precedence::restricted(base, producers, boundaries, ports, installed, limit, origins, schedule[0:schedule.count])
             reconstruct(generations, limit, schedule[0:schedule.count], given, outputs, ends, inputs, goal, depth, arrivals[0:arrivals.count])
 
+    private:
+        handler static ScopeDepths(outputs: view[i64], ends: view[i64], inputs: view[i64], goal: i64, fuel: i64, arrivals: mutable view[i64], result: mutable view[i64]) for ScopeQuery:
+            def check(row: usize) -> void error[PlanningError]:
+                pass
+
+            def evaluate(row: usize, given: view[u8]) -> void error[PlanningError]:
+                raise PlanningError.InvalidWorkspace if arrivals.len != given.len or fuel < 0
+                result[row] <- search(outputs[0:0], 0, given, outputs, ends, inputs, goal, fuel, arrivals)
+
+        handler static ScopePrefixes(generations: view[i64], outputs: view[i64], ends: view[i64], inputs: view[i64], goal: i64, fuel: i64, arrivals: mutable view[i64], scratch: mutable view[i64], result: mutable view[i64]) for ScopeQuery:
+            def check(row: usize) -> void error[PlanningError]:
+                pass
+
+            def evaluate(row: usize, given: view[u8]) -> void error[PlanningError]:
+                raise PlanningError.InvalidWorkspace if arrivals.len != given.len or scratch.len != given.len or generations.len != outputs.len
+                result[row] <- earliest(generations, given, outputs, ends, inputs, goal, fuel, arrivals, scratch)
+
+    public:
         def masked(stable: bool, generations: view[i64], base: view[u8], optional: view[i64], masks: view[u8], outputs: view[i64], ends: view[i64], inputs: view[i64], goal: i64, fuel: i64, result: mutable view[i64]) -> i64 error[PlanningError] can[Abort.Panic, Memory.Allocate]:
             try validate(base, outputs, ends, inputs, goal, fuel)
-            if stable:
-                try check_generations(generations, outputs)
-            raise PlanningError.InvalidWorkspace if optional.len == 0 or masks.len % optional.len != 0 or masks.len / optional.len != result.len
-            given: mutable darray[u8] = [value for value in base]
-            for vertex in optional |given|:
-                raise PlanningError.InvalidGraph if vertex < 0 or vertex.usize() >= base.len or given[vertex] == 0
-                given[vertex] <- 0
-            scratch: mutable darray[i64] = [0 for _ in base if stable]
-            for row in 0..<result.len |given, result, scratch, arrivals: mutable darray[i64] = [0 for _ in base]|:
-                for column, vertex in optional.enumerate() |given|:
-                    value: u8 = masks[row * optional.len + column.usize()]
-                    raise PlanningError.InvalidGraph if value > 1
-                    given[vertex] <- value
-                result[row] <-
-                    if stable:
-                        earliest(generations, given[0:given.count], outputs, ends, inputs, goal, fuel, arrivals[0:arrivals.count], scratch[0:scratch.count])
-                    else:
-                        search(outputs[0:0], 0, given[0:given.count], outputs, ends, inputs, goal, fuel, arrivals[0:arrivals.count])
-            result.len.i64()
+            arrivals: mutable darray[i64] = [0 for _ in base]
+            can ScopeQuery as ScopeInput:
+                if stable:
+                    try check_generations(generations, outputs)
+                    scratch: mutable darray[i64] = [0 for _ in base]
+                    can ScopeQuery with ScopePrefixes(generations, outputs, ends, inputs, goal, fuel, arrivals[0:arrivals.count], scratch[0:scratch.count], result):
+                        return try visit_scopes(base, optional, masks, result.len)
+                else:
+                    can ScopeQuery with ScopeDepths(outputs, ends, inputs, goal, fuel, arrivals[0:arrivals.count], result):
+                        return try visit_scopes(base, optional, masks, result.len)
 
         def depths(base: view[u8], optional: view[i64], masks: view[u8], outputs: view[i64], ends: view[i64], inputs: view[i64], goal: i64, fuel: i64, result: mutable view[i64]) -> i64 error[PlanningError] can[Abort.Panic, Memory.Allocate]:
             masked(false, outputs[0:0], base, optional, masks, outputs, ends, inputs, goal, fuel, result)

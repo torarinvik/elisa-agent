@@ -11,6 +11,30 @@ error PlanningError:
     Unsupported
     DecisionLimit
 
+# Each row replaces every optional input, preserving fixed givens.
+effect ScopeQuery:
+    def check(row: usize) -> void error[PlanningError]
+    def evaluate(row: usize, given: view[u8]) -> void error[PlanningError]
+
+permission ScopeInput:
+    includes ScopeQuery
+
+def visit_scopes(base: view[u8], optional: view[i64], masks: view[u8], rows: usize) -> i64 error[PlanningError] can[ScopeQuery, Memory.Allocate, Abort.Panic]:
+    raise PlanningError.InvalidWorkspace if optional.len == 0 or masks.len % optional.len != 0 or masks.len / optional.len != rows
+    given: mutable darray[u8] = [value for value in base]
+    for vertex in optional |given|:
+        raise PlanningError.InvalidGraph if vertex < 0 or vertex.usize() >= base.len or given[vertex] == 0
+        given[vertex] <- 0
+    for row in 0..<rows |given|:
+        try ScopeQuery.check(row)
+        for column, vertex in optional.enumerate() |given|:
+            given[vertex] <-
+                value: u8 = masks[row * optional.len + column.usize()]
+                raise PlanningError.InvalidGraph if value > 1
+                value
+        try ScopeQuery.evaluate(row, given[0:given.count])
+    rows.i64()
+
 module Planning:
     public:
         def validate(count: usize, outputs: view[i64], splits: view[i64], ends: view[i64], inputs: view[i64], prices: view[f64], fixed: view[f64], rates: view[f64]) -> void error[PlanningError] can[Abort.Panic]:
@@ -143,31 +167,31 @@ module Planning:
                             try relax(schedule, given, outputs, splits, ends, inputs, prices, fixed, rates, length.f64(), fuel, compensated, costs[base:base + given.len], scratch[0:scratch.count])
             lengths.len.i64()
 
+    private:
+        handler static ScopePrices(outputs: view[i64], splits: view[i64], ends: view[i64], inputs: view[i64], prices: view[f64], fixed: view[f64], rates: view[f64], lengths: view[i64], fuel: i64, compensated: bool, target: i64, costs: mutable view[f64], scratch: mutable view[f64], result: mutable view[f64]) for ScopeQuery:
+            def check(row: usize) -> void error[PlanningError]:
+                raise PlanningError.InvalidCost if lengths[row] < 0
+
+            def evaluate(row: usize, given: view[u8]) -> void error[PlanningError]:
+                raise PlanningError.InvalidWorkspace if inputs.len != fixed.len or inputs.len != rates.len
+                raise PlanningError.InvalidWorkspace if given.len != costs.len or given.len != scratch.len or fuel < 0
+                can Decisions as SearchOutput:
+                    can Decisions with PricesOnly():
+                        try relax(outputs[0:0], given, outputs, splits, ends, inputs, prices, fixed, rates, lengths[row].f64(), fuel, compensated, costs, scratch)
+                result[row] <- costs[target]
+
+    public:
         # One byte per optional input in each row. Constant givens in
         # other scopes are preserved. A failed batch has no valid prices.
         def scoped(base: view[u8], optional: view[i64], masks: view[u8], outputs: view[i64], splits: view[i64], ends: view[i64], inputs: view[i64], prices: view[f64], fixed: view[f64], rates: view[f64], lengths: view[i64], fuel: i64, compensated: bool, target: i64, result: mutable view[f64]) -> i64 error[PlanningError] can[Memory.Allocate, Abort.Panic]:
             try validate(base.len, outputs, splits, ends, inputs, prices, fixed, rates)
             raise PlanningError.InvalidGraph if target < 0 or target.usize() >= base.len
             raise PlanningError.InvalidWorkspace if fuel < 0 or result.len != lengths.len or optional.len == 0
-            raise PlanningError.InvalidWorkspace if masks.len % optional.len != 0 or masks.len / optional.len != lengths.len
-            given: mutable darray[u8] = [value for value in base]
-            for index in optional |given|:
-                raise PlanningError.InvalidGraph if index < 0 or index.usize() >= base.len or given[index] == 0
-                given[index] <- 0
             costs: mutable darray[f64] = [0.0 for _ in base]
             scratch: mutable darray[f64] = [0.0 for _ in base]
-            for length in lengths |row: mutable usize = 0, costs, scratch, given, result|:
-                raise PlanningError.InvalidCost if length < 0
-                for index in optional |given, column: mutable usize = row * optional.len|:
-                    raise PlanningError.InvalidGraph if masks[column] > 1
-                    given[index] <- masks[column]
-                    column += 1
-                can Decisions as SearchOutput:
-                    can Decisions with PricesOnly():
-                        try relax(outputs[0:0], given[0:given.count], outputs, splits, ends, inputs, prices, fixed, rates, length.f64(), fuel, compensated, costs[0:costs.count], scratch[0:scratch.count])
-                result[row] <- costs[target]
-                row += 1
-            lengths.len.i64()
+            can ScopeQuery as ScopeInput:
+                can ScopeQuery with ScopePrices(outputs, splits, ends, inputs, prices, fixed, rates, lengths, fuel, compensated, target, costs[0:costs.count], scratch[0:scratch.count], result):
+                    return try visit_scopes(base, optional, masks, result.len)
 
 include "./requirements.elisa.inc"
 include "./precedence.elisa.inc"

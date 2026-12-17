@@ -2141,6 +2141,13 @@ Measure changing input scopes separately with
 `planning:binding_installation --kernel planning --entry install --calls-per-batch 2`.
 This includes signature packing, native graph construction and one retry per
 installation. It excludes solving and currently exceeds the CPU allowance.
+Pricing, minimum depth and earliest prefix share one traversal of input
+masks. It verifies that optional vertices are distinct installed givens,
+preserves fixed givens and replaces every optional bit on each row. Static
+`ScopeQuery` handlers select the search once per batch. Pricing checks the
+row length before reading its mask and uses `PricesOnly` for the inner search.
+Only the earliest-prefix search needs a second arrival buffer.
+
 Use `planning:changing_inputs` and `planning:all_subsets` with
 `--kernel planning --entry scoped` to measure pricing on prepared masks.
 These include result allocation and comparison. They exclude installation
