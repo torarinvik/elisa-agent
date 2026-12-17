@@ -37,21 +37,14 @@ def benchmark(samples: Sequence[Any]) -> Ref:
     return found
 
 
-def _packed_keys(records: tuple[object, ...]) -> TypeGuard[tuple[str, ...]]:
-    return all(type(ref) is str and len(ref) == 71 and ref.isascii() for ref in records)
-
-
 def valid_record_evidence(records: tuple[object, ...], bits: str, expected: object) -> TypeGuard[tuple[str, ...]]:
-    """Use the packed digest only when each string has the canonical byte width."""
+    """Borrow plain strings and let Elisa frame each key by its UTF-8 byte length."""
     if not records or len(bits) != len(records):
         return False
     if not isinstance(expected, str) or not bits.isascii() or not expected.isascii():
         return False
     kernel = load("indexed_pages")
     if kernel is not None:
-        if _packed_keys(records):
-            return bool(kernel.valid_record_evidence(
-                "".join(records).encode("ascii"), bits.encode("ascii"), expected.encode("ascii")))
         if all(type(ref) is str for ref in records):
             return bool(kernel.valid_text_evidence(records, bits.encode("ascii"), expected.encode("ascii")))
         # Match value_digest, including custom encodings on str subclasses.

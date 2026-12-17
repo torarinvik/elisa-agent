@@ -286,6 +286,7 @@ def test_ordered_native_record_benchmark_matches_canonical_digest(count: int) ->
     digest = benchmark(refs).encode()
     bits = b"1" * count
     assert kernel.valid_record_evidence(packed, bits, digest)
+    assert kernel.valid_text_evidence(refs, bits, digest)
     assert not kernel.valid_record_evidence(packed, bits[:-1] + b"2", digest)
     assert not kernel.valid_record_evidence(packed[:-1], bits, digest)
     assert not kernel.valid_record_evidence(packed, bits[:-1], digest)
@@ -295,6 +296,7 @@ def test_ordered_native_record_benchmark_matches_canonical_digest(count: int) ->
 
 @pytest.mark.parametrize("refs", [
     ("",), ("é", "e\u0301", "🧩", "a\x00b"), ("x" * 70, "y" * 72),
+    ("x" * 70, "é" * 35 + "a", "y" * 72),
     tuple("å" * width for width in (4, 5, 49, 50, 499, 500)),
 ])
 def test_text_evidence_preserves_utf8_boundaries(refs: tuple[str, ...]) -> None:

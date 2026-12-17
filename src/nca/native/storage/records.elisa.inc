@@ -54,15 +54,22 @@ extend IndexedPages:
 
         handler static PackedEvidence(references: view[u8]) for EvidenceSource:
             def append_key(message: mutable darray[u8], index: usize) -> darray[u8]:
-                message <- message.push('s').push('7').push('1').push(':')
+                message <- reference_header(message)
                 message <- message.extend(references[71 * index:71 * index + 71])
                 message
 
         handler static TextEvidence(references: darray[sview]&) for EvidenceSource:
             def append_key(message: mutable darray[u8], index: usize) -> darray[u8]:
-                message <- frame_header(message, 's', references[index].len)
+                message <-
+                    if references[index].len == 71:
+                        reference_header(message)
+                    else:
+                        frame_header(message, 's', references[index].len)
                 message <- message.extend(references[index])
                 message
+
+        def reference_header(message: mutable darray[u8]) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            message.push('s').push('7').push('1').push(':')
 
         def frame_header(message: mutable darray[u8], tag: u8, length: usize) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
             message <- message.push(tag)
