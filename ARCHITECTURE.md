@@ -3233,7 +3233,10 @@ updates repack short interior runs into version 1 or 2, and compaction
 always emits a flat version 1 manifest. A forward scan buffers 4 KiB of
 manifest bytes for nearby descriptors, independently of leaf storage.
 That window belongs to one locked snapshot. Shared leaves are still
-read and checked against their individual CRCs.
+read and checked against their individual CRCs. The directory reader selects
+a static retention handler once per scan. Full reads retain every extent,
+sparse snapshots retain the first extent of each leaf, and exact reads
+retain requested extents. All three use the same validation loop.
 
 The runner limits both stored and expanded directories to 64 MiB and individual page
 reads to 1 GiB. These limits exclude transient allocations and runtime

@@ -108,18 +108,61 @@ module DirectoryBlocks:
 
         def read(stream: mutable void&, header: DirectoryHeader, budget: usize, mode: DirectoryMode, requested: LookupIndex&) -> DirectoryIndex error[RootError] can[Blocking.IO, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             requires header.root.length >= 16 and budget >= 16
+            match mode:
+                DirectoryMode.Full:
+                    can Selection with AllEntries():
+                        return try scan(stream, header, budget)
+                DirectoryMode.Sparse:
+                    can Selection with FirstEntries():
+                        return try scan(stream, header, budget)
+                DirectoryMode.Exact:
+                    can Selection with RequestedEntries(requested):
+                        return try scan(stream, header, budget)
+
+    private:
+        # Only retention varies. Every policy checks every record, including
+        # leaves that contain none of the requested pages.
+        effect Selection:
+            def keep_blocks() -> bool
+            def retain(entries: mutable darray[PageExtent], items: view[PageExtent]) -> darray[PageExtent]
+
+        handler static AllEntries() for Selection:
+            def keep_blocks() -> bool:
+                true
+
+            def retain(entries: mutable darray[PageExtent], items: view[PageExtent]) -> darray[PageExtent]:
+                entries.extend(items)
+                entries
+
+        handler static FirstEntries() for Selection:
+            def keep_blocks() -> bool:
+                true
+
+            def retain(entries: mutable darray[PageExtent], items: view[PageExtent]) -> darray[PageExtent]:
+                entries <- entries.push(items[0])
+                entries
+
+        handler static RequestedEntries(requested: LookupIndex&) for Selection:
+            def keep_blocks() -> bool:
+                false
+
+            def retain(entries: mutable darray[PageExtent], items: view[PageExtent]) -> darray[PageExtent]:
+                return entries if requested.links.count == 0
+                for item in items |entries| -> entries:
+                    entries.push(item) if LookupKeys::contains(requested, item)
+
+        def scan(stream: mutable void&, header: DirectoryHeader, budget: usize) -> DirectoryIndex error[RootError] can[Selection, Blocking.IO, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            requires header.root.length >= 16 and budget >= 16
+            keep_blocks: bool = Selection.keep_blocks()
             while cursor < header.root.length |cursor: mutable u64 = 16, window: mutable DirectoryWindow = DirectoryWindow{start: 0, bytes: []}, total: mutable usize = 0, previous: mutable PageExtent? = null, entries: mutable darray[PageExtent] = [], blocks: mutable darray[IndexBlock] = [], stream| -> DirectoryIndex{total: total, entries: entries, blocks: blocks}:
-                leaf: DirectoryLeaf = try decoded(stream, header, &window, cursor, (budget - 16) / 40 - total, previous, mode != DirectoryMode.Exact)
+                leaf: DirectoryLeaf = try decoded(stream, header, &window, cursor, (budget - 16) / 40 - total, previous, keep_blocks)
                 cursor <- leaf.next
                 total += leaf.count
                 previous <- leaf.items[leaf.count - 1]
-                blocks.push(leaf.block) if mode != DirectoryMode.Exact
-                if mode == DirectoryMode.Sparse:
-                    entries.push(leaf.items[0])
-                else:
-                    for item in leaf.items[0:leaf.count] |entries|:
-                        entries.push(item) if mode == DirectoryMode.Full or LookupKeys::contains(requested, item)
+                blocks.push(leaf.block) if keep_blocks
+                entries <- Selection.retain(entries, leaf.items[0:leaf.count])
 
+    public:
         # Validate the complete leaf before a reader selects entries or a
         # writer shares it. The previous key checks order across leaves.
         def decoded(stream: mutable void&, header: DirectoryHeader, window: mutable DirectoryWindow&, cursor: mutable u64, remaining_entries: usize, previous: PageExtent?, keep_checksum: bool) -> DirectoryLeaf error[RootError] can[Blocking.IO, Abort.Panic, Unsafe.PointerCast]:

@@ -222,6 +222,14 @@ def test_shared_directory_blocks(store: IndexedStore, tmp_path: Path) -> None:
         stream.write(b"!")
     with pytest.raises(ValueError, match="damaged"):
         reopened.inspect()
+    # A match in the last leaf still requires validation of the first.
+    damaged = path.read_bytes()
+    ends = array("q", [-1])
+    target = bytearray(b"?")
+    with pytest.raises(ValueError, match="damaged"):
+        reopened.read_encoded_into(array("Q", [1, 249]), ends, target)
+    assert ends.tolist() == [-1] and target == b"?"
+    assert path.read_bytes() == damaged
 
 
 @pytest.mark.parametrize("count,offset", [(0, 0), (101, 0), (1, 0), (1, 64), (1, 8192), (1, 2**64 - 1)])
