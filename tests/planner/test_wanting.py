@@ -202,6 +202,28 @@ def test_observation_buffer_rejects_incomplete_and_extra_records() -> None:
     assert output == array("q", [1, 1])
 
 
+def test_sparse_observation_depths_resume_discovery_without_expanding_terminal_states() -> None:
+    from nca import native
+
+    if native.load("planning") is None:
+        pytest.skip("requires the native planning extension")
+
+    visits: list[int] = []
+
+    def transition(state: int, action: str) -> dict[int, float]:
+        visits.append(state)
+        return {min(state + 1, 2) if state < 3 else state + 1: 1.}
+
+    watching = Watching({1: 1.}, ["right"], transition, reached, sureness=1.)
+    batch = watching.prepare([(5, "right", 1), (0, "right", 100_000),
+                              (3, "right", 2), (1, "right", 99_999)])
+    # At depth one the pending successor precedes the newly observed state.
+    # States reached only at depth zero get empty rows and no callbacks.
+    assert visits == [0, 1, 2, 3, 4, 5]
+    assert batch.encode([(5, "right", 1)]) == array("q", [5, 1])
+    assert batch.posterior([(3, "right", 2)]) == {1: 1.}
+
+
 def test_installed_goal_inference_retains_rare_evidence_and_supports_deep_queries() -> None:
     from nca import native
 

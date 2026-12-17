@@ -29,25 +29,34 @@ def _transitions(columns: Mapping[A, int], model: Model[S, A],
     """Snapshot each callback input once, without probing past depth zero."""
     graph = _TransitionRows[S](array("q"), array("q"), array("d"), {}, set())
     pending: list[S] = []
-    for left in range(horizon, 0, -1):
-        if not pending and not layers:
+    # A closed frontier can skip straight to the next observation. Dense
+    # paths always have a root at every depth and need no extra schedule.
+    starts = sorted(layers, reverse=True) if len(layers) < horizon else [horizon]
+    for start in starts:
+        if start not in layers:
+            continue
+        for left in range(start, 0, -1):
+            observed = layers.pop(left, ())
+            if not pending and not observed:
+                break
+            for state in observed:
+                if state not in graph.ids:
+                    graph.ids[state] = len(graph.ids)
+                    pending.append(state)
+            following: list[S] = []
+            for state in pending:
+                for action in columns:
+                    for target, chance in model(state, action).items():
+                        if target not in graph.ids:
+                            graph.ids[target] = len(graph.ids)
+                            following.append(target)
+                        graph.reached.add(target)
+                        graph.targets.append(graph.ids[target])
+                        graph.chances.append(chance)
+                    graph.ends.append(len(graph.targets))
+            pending = following
+        if not layers:
             break
-        for state in layers.pop(left, []):
-            if state not in graph.ids:
-                graph.ids[state] = len(graph.ids)
-                pending.append(state)
-        following: list[S] = []
-        for state in pending:
-            for action in columns:
-                for target, chance in model(state, action).items():
-                    if target not in graph.ids:
-                        graph.ids[target] = len(graph.ids)
-                        following.append(target)
-                    graph.reached.add(target)
-                    graph.targets.append(graph.ids[target])
-                    graph.chances.append(chance)
-                graph.ends.append(len(graph.targets))
-        pending = following
     terminal = len(pending) if graph.ids else 1
     graph.ends.extend(array("q", [len(graph.targets)]) * (terminal * len(columns)))
     return graph
