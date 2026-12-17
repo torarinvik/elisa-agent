@@ -808,8 +808,9 @@ def test_record_withdrawal_after_replay_growth(store: MemoryBackend, tmp_path: P
     assert gate.unused(later) == frozenset(added)
 
 
+@pytest.mark.parametrize("incremental", [False, True])
 def test_retired_baselines_remain_distinct_across_routes(
-        store: MemoryBackend, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        store: MemoryBackend, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, incremental: bool) -> None:
     replay = NativeReplay(capacity=3, max_cases=2)
     library = replay.library(tmp_path / "unused.so")
     routes = {name: replay.route(library) for name in ("first", "second")}
@@ -817,6 +818,9 @@ def test_retired_baselines_remain_distinct_across_routes(
     refs = (store.append(MemoryRecord("case", b"\x01xy", "source", 0)),)
     claims = [evaluation(name, benchmark(refs), (passed,), "lab", records=refs)
               for name, passed in zip(routes, (False, True), strict=True)]
+    if incremental:
+        gate.add_attested(store, claims[:1], {"lab"}, routes, case_of)
+        assert replay.cases == 1
     gate.add_attested(store, claims, {"lab"}, routes, case_of)
     assert gate.withdraw_records(frozenset(refs)) == {"0": 1, "1": 1}
     monkeypatch.setattr(gate, "_pool_suffix", lambda *args: pytest.fail("retry entered native pool"))

@@ -287,7 +287,7 @@ class NativeReplay:
     def _prepare_attested(
         self, memory: MemoryBackend, retained: Sequence[Attestation], issuers: Issuers,
         routes: Mapping[str, int], case: Callable[[MemoryRecord], tuple[bytes, bytes]],
-        by_record: Mapping[Ref, Mapping[int, int]],
+        by_record: Mapping[Ref, int | Mapping[int, int]],
     ) -> dict[int, _Prepared]:
         """Resolve owners, conflicts, capacity and payloads before retaining any case."""
         start = self.cases
@@ -307,7 +307,10 @@ class NativeReplay:
             unseen = pending.setdefault(route, {})
             for reference, bit in baseline.items():
                 owners = by_record.get(reference)
-                index = owners.get(route) if owners is not None else None
+                if isinstance(owners, int):
+                    index = owners if self._owners[owners] == route else None
+                else:
+                    index = owners.get(route) if owners is not None else None
                 known = unseen.get(reference) if index is None else "01"[self._baseline[index]]
                 if known is None:
                     available -= 1

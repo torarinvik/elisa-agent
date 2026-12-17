@@ -8,6 +8,7 @@ from __future__ import annotations
 import random
 import sys
 from array import array
+from collections import defaultdict
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from itertools import accumulate, chain
@@ -84,7 +85,9 @@ class NativeSampledGate:
         self._known: set[int] = set()
         self._membership = bytearray()
         self._records: dict[int, Ref] = {}
-        self._by_record: dict[Ref, dict[int, int]] = {}
+        # A single case already identifies its route in replay. Only shared
+        # evidence needs a route-to-case map.
+        self._by_record: dict[Ref, int | dict[int, int]] = {}
         self._positions = array("q", [0])
         self._pool_record: dict[str, array[int]] = {}
         self._stale = False
@@ -164,7 +167,13 @@ class NativeSampledGate:
             self.replay._retain_prepared(route, batch)
             for index, reference in enumerate(batch.references, start):
                 self._records[index] = reference
-                self._by_record.setdefault(reference, {})[route] = index
+                previous = self._by_record.get(reference)
+                if previous is None:
+                    self._by_record[reference] = index
+                elif isinstance(previous, int):
+                    self._by_record[reference] = {self.replay.owner(previous): previous, route: index}
+                else:
+                    previous[route] = index
             self._ensure_membership()
             self._admit(route, array("q", [0]) * len(batch.references), self._pool_suffix)
 
@@ -178,15 +187,17 @@ class NativeSampledGate:
 
     def withdraw_records(self, references: frozenset[Ref]) -> dict[str, int]:
         """Permanently retire deleted evidence. Losses use decimal route indices."""
-        batches: dict[int, array[int]] = {}
+        batches: defaultdict[int, array[int]] = defaultdict(lambda: array("q"))
+        routes = self.replay._owners
         for reference in references:
             owners = self._by_record.get(reference)
             if owners is None:
                 continue
-            for route, index in owners.items():
-                if route not in batches:
-                    batches[route] = array("q")
-                batches[route].append(index)
+            if isinstance(owners, int):
+                batches[routes[owners]].append(owners)
+            else:
+                for route, index in owners.items():
+                    batches[route].append(index)
         if not batches:
             return {}
         # Replay may have grown since admission. Prepare shared storage once
