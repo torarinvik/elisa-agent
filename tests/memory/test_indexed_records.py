@@ -211,6 +211,37 @@ def test_eviction_output_is_bounded_and_matches_owned_result(store: IndexedStore
     assert list(owned) == [len(second.encode()) + 71]
 
 
+@pytest.mark.parametrize("packed", [False, True])
+@pytest.mark.parametrize("forced", [False, True])
+def test_eviction_sources_stop_before_missing_and_preserve_output_tail(
+        store: IndexedStore, packed: bool, forced: bool) -> None:
+    from array import array
+
+    store.create_channels(1, 1, capacity_bytes=5000)
+    channel = store.records(read_effect="read", write_effect="write")
+    items = [MemoryRecord("item", bytes([i]), "source", i) for i in range(4)]
+    with expert_scope(BOTH):
+        channel.append_many([items[0], items[1], items[3]])
+    keys = [item.ref.encode() for item in items]
+    flags = bytes([1, 0, 0, 0])
+    charges = array("Q", [99]) * 5
+    kernel = store._kernel
+    transaction = 13 if store.inspect()["transaction"] != 13 else 14
+    if packed:
+        count = kernel.evict_encoded_into(store._path, b"records", transaction, b"".join(keys),
+                                          flags, 5000, forced, charges, store._budget, 4096)
+    else:
+        requests = [{"reference": key, "protected": bool(flag)}
+                    for key, flag in zip(keys, flags, strict=True)]
+        count = kernel.evict_records_into(store._path, b"records", transaction, requests,
+                                         5000, forced, charges, store._budget, 4096)
+    assert count == 2
+    assert list(charges) == [len(items[0].encode()) + 71 if forced else 0,
+                             len(items[1].encode()) + 71, 0, 0, 99]
+    with expert_scope(BOTH):
+        assert channel.get(items[3].ref) == items[3]
+
+
 def test_encoded_eviction_validates_page_before_removal(store: IndexedStore) -> None:
     from array import array
 

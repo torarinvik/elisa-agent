@@ -3552,9 +3552,11 @@ the `evict_ordered_into` capability.
 `IndexedRecords` submits up to 128 candidates per call and carries the
 remaining byte target across calls. Fixed-width ASCII keys travel as a
 contiguous byte string with one protection byte per key. Elisa validates
-the entire frame and flags before removal. Other key shapes use individual
-request fields to preserve the position of a missing key and the effects
-of earlier commits. Static Elisa handlers select ordinary
+the entire frame and flags before removal. The static `EvictionSource`
+handler borrows a 71-byte slice per visited candidate during this call.
+Other key shapes use the structured handler to preserve the position of
+a missing key and the effects of earlier commits. Both sources share
+one prefix loop. Static Elisa handlers select ordinary
 protection or forced withdrawal. Both policies retain parents of live
 children and use the same checked removal operation. The result covers
 the processed prefix, with a zero charge for each kept record. A missing
