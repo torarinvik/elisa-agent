@@ -671,19 +671,23 @@ def test_payload_case_preserves_attestation_order_and_skips_indexed_objects(
     assert gate.remaining(route) == 3
 
 
-def test_attested_batch_matches_scalar_after_existing_case(store: MemoryBackend, tmp_path: Path) -> None:
+@pytest.mark.parametrize(("prior_label", "shared_prefix"), [(b"x", 0), (b"x", 3), (b"before", 2), (b"before", 3)])
+def test_attested_batch_matches_scalar_after_existing_case(
+        store: MemoryBackend, tmp_path: Path, prior_label: bytes, shared_prefix: int) -> None:
     batch, scalar = (NativeReplay(capacity=3, max_cases=4) for _ in range(2))
     for replay in (batch, scalar):
         library = replay.library(tmp_path / "unused.so")
-        replay.retain(replay.route(library), b"before", b"x", passed=False)
+        replay.retain(replay.route(library), b"before", prior_label, passed=False)
         replay.route(library)
     payloads = (b"a", b"longer", b"bc")
     bits = (True, False, True)
     refs = tuple(store.append(MemoryRecord("case", data, "source", i)) for i, data in enumerate(payloads))
     claim = evaluation("old", benchmark(refs), bits, "lab", records=refs)
-    batch.retain_attested(store, [claim], {"lab"}, {"old": 1}, lambda record: (record.payload, b"ok"))
+    shared = payloads[:shared_prefix]
+    batch.retain_attested(store, [claim], {"lab"}, {"old": 1}, lambda record: (
+        record.payload, record.payload if record.payload in shared else b"ok"))
     for data, passed in zip(payloads, bits, strict=True):
-        scalar.retain(1, data, b"ok", passed=passed)
+        scalar.retain(1, data, data if data in shared else b"ok", passed=passed)
     assert batch._retained == scalar._retained
     assert batch._owners == scalar._owners
     assert batch._known == scalar._known

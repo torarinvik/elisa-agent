@@ -217,9 +217,12 @@ class NativeReplay:
         if not count:
             return
         input_ends = array("q", [0]) * count
-        label_ends = array("q", [0]) * count
         inputs = self._pack_retained(batch.inputs, len(self._inputs), input_ends)
-        labels = self._pack_retained(batch.labels, len(self._labels), label_ends)
+        if batch.labels is batch.inputs and len(self._inputs) == len(self._labels):
+            labels, label_ends = inputs, input_ends
+        else:
+            label_ends = array("q", [0]) * count
+            labels = self._pack_retained(batch.labels, len(self._labels), label_ends)
         self._inputs += inputs
         self._labels += labels
         self._input_ends.extend(input_ends)
@@ -265,17 +268,25 @@ class NativeReplay:
         # Finish all user conversions before publishing any replay index.
         prepared: dict[int, _Prepared] = {}
         for route, unseen in pending.items():
-            batch = prepared[route] = _Prepared(tuple(unseen), [], [], bytearray())
+            references = tuple(unseen)
+            inputs: list[bytes] = []
+            labels = inputs
+            baseline_bits = bytearray()
             if type(case) is PayloadCase and isinstance(memory, IndexedRecords):
-                converted: Iterator[tuple[bytes, bytes]] = map(case.convert, memory.get_payloads(batch.references))
+                converted: Iterator[tuple[bytes, bytes]] = map(case.convert, memory.get_payloads(references))
             else:
                 converted = (case(record) for _, _, record in attested_records(memory, unseen))
             for bit, (data, label) in zip(unseen.values(), converted, strict=True):
                 if not data or not label:
                     raise ValueError("a retained case has an input and a label")
-                batch.inputs.append(data if type(data) is bytes else bytes(memoryview(data)))
-                batch.labels.append(label if type(label) is bytes else bytes(memoryview(label)))
-                batch.baseline.append(bit == "1")
+                # Share the immutable prefix until a converter supplies a distinct label.
+                if labels is inputs and (label is not data or type(data) is not bytes):
+                    labels = inputs.copy()
+                inputs.append(data if type(data) is bytes else bytes(memoryview(data)))
+                if labels is not inputs:
+                    labels.append(label if type(label) is bytes else bytes(memoryview(label)))
+                baseline_bits.append(bit == "1")
+            prepared[route] = _Prepared(references, inputs, labels, baseline_bits)
         if self.cases != start:
             raise RuntimeError("replay changed during case conversion")
         return prepared

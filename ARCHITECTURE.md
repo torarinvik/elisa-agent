@@ -3691,7 +3691,10 @@ converter as usual.
 
 For both converters, the host completes the callbacks before admitting
 cases. For each nonempty route, Elisa packs the input and label columns
-with two calls to `Native::pack_retained`. Each call validates the column
+with `Native::pack_retained`. When every input and label pair shares the
+same immutable bytes object and the columns start at equal offsets, a
+single call supplies both independently stored columns. Otherwise each
+column is packed separately. Each call validates the column
 length, nonempty rows and signed 64-bit cumulative offsets before writing
 any offsets. The host appends both packed results and preserves the
 record-to-case mapping. The CPU controls count both calls and charge
