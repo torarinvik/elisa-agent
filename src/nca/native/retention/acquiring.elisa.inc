@@ -89,6 +89,9 @@ extend Native:
         def acquire_planned(examining: Examining, rule: AcquisitionRule, drawing: Drawing, cases: LabelledCases, parameters: mutable view[u8], counters: mutable view[i64], level: mutable view[f64]) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             raise EpisodeError.InvalidContract if counters.len != Acquisition::Counters or level.len != 1 or drawing.first.usize() > cases.input_ends.len
             try check_examining(examining, cases)
+            try acquire_checked(examining, rule, drawing, cases, parameters, counters, level) can Global{Read,Write}
+
+        def acquire_checked(examining: Examining, rule: AcquisitionRule, drawing: Drawing, cases: LabelledCases, parameters: mutable view[u8], counters: mutable view[i64], level: mutable view[f64]) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             level[0] <- rule.level
             row: i64[7] = |parameters|
                 available: i64 = cases.input_ends.len.i64() - drawing.first
@@ -105,6 +108,7 @@ extend Native:
                     else:
                         tested: i64[5] = try tested(examining, LossTest{cases: rule.cases, max_errors: rule.cutoff, batch_limit: drawing.batch_limit, first: drawing.first + drawing.train}, cases, parameters[0:fit.usize()]) can Global{Read,Write}
                         [tested[0], drawing.train + tested[1], tested[2], tested[3], tested[4], fit, rule.cutoff]
+            assert(counters.len == row[0:7].len)
             counted(counters, row[0:7])
 
     public:

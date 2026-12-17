@@ -260,3 +260,56 @@ def test_prefix_and_later_fits_use_only_their_own_packed_window(libraries: dict[
         assert decision.parameters == bytes([key])
         assert decision.errors == 0 and decision.labels == 203
         assert stream.position == acquirer.labels == index * 203
+
+
+@pytest.mark.parametrize("sourced", [True, False])
+@pytest.mark.parametrize("room", [0, 1, 8])
+def test_consecutive_acquisition_matches_scalar_draws(libraries: dict[str, Path], sourced: bool, room: int) -> None:
+    def stream() -> CaseSource | FreshCases:
+        if sourced:
+            return CaseSource(libraries["source"], b"Z", 23)
+        return FreshCases(stream_of(random.Random(624), 2731, 90, 0.12))
+
+    def learner() -> NativeAcquirer:
+        return NativeAcquirer(libraries["learner"], train=2, tolerance=0.1, confidence=0.1,
+                              validation_cases=200, batch_limit=13, capacity=2)
+
+    one, many = learner(), learner()
+    first, second = stream(), stream()
+    assert one(first) == many(second)
+    for count in (0, 1, 16, 7):
+        batch = many.decide_many(second, count, room=room)
+        assert len(batch) == count
+        for index in range(count):
+            assert batch.acquired(index) == one(first)
+            assert batch.levels[index] == one.level
+        assert (many.decisions, many.labels, many.level) == (one.decisions, one.labels, one.level)
+        assert first.position == second.position
+
+
+def test_series_grows_parameter_room_and_keeps_results(libraries: dict[str, Path]) -> None:
+    acquirer = NativeAcquirer(libraries["learner"], train=3, tolerance=0.1, confidence=0.1,
+                              validation_cases=200, capacity=2)
+    keys = (17, 231, 55)
+    cases = FreshCases((bytes([i]), bytes([i ^ key])) for key in keys for i in range(203))
+    batch = acquirer.decide_many(cases, 3)
+    assert batch.room == 1
+    assert [batch.acquired(i).parameters for i in range(3)] == [bytes([key]) for key in keys]
+    assert acquirer.labels == cases.position == 609
+    with pytest.raises(IndexError):
+        batch.acquired(-1)
+    with pytest.raises(IndexError):
+        batch.acquired(3)
+
+
+def test_series_charges_only_completed_decisions_on_position_overflow(libraries: dict[str, Path]) -> None:
+    from nca import native
+    kernel = native.load("episodes")
+    assert kernel is not None
+    acquirer = NativeAcquirer(libraries["learner"], train=2, tolerance=0.1, confidence=0.1,
+                              validation_cases=200, capacity=2)
+    stream = CaseSource(libraries["source"], b"K", 2**63 - 1 - 202)
+    with pytest.raises(kernel.EpisodeError):
+        acquirer.decide_many(stream, 2, room=1)
+    assert acquirer.decisions == 1 and acquirer.labels == 202
+    assert stream.position == 2**63 - 1 and acquirer.level > 0

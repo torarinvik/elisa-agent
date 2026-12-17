@@ -19,6 +19,8 @@ with ``NCA_BENCH_LEARNER``) is the same decision with a native learner as the
 fitter: planning, training, fitting and the test are one Elisa call.
 ``acquiring_sourced`` (entry ``acquire_sourced``, also set ``NCA_BENCH_SOURCE``)
 advances a continuous native case stream with the same training and test sizes.
+``acquiring_packed_series`` and ``acquiring_source_series`` take eight consecutive
+decisions on one stream with those same per-decision budgets.
 ``streamed_certifying`` (entry ``loss_tests``) certifies four consecutive windows of
 16,384 fresh cases in one call, as a certifier working through a stream does.
 """
@@ -33,7 +35,7 @@ from pathlib import Path
 
 from nca.abi import Contract, Manifest, Module
 from nca.retention.acquisition import CertifiedAcquirer
-from nca.retention.native_acquisition import Acquired, CaseSource, NativeAcquirer
+from nca.retention.native_acquisition import Acquired, AcquisitionBatch, CaseSource, NativeAcquirer
 from nca.retention.testing import Examiner, FreshCases, LabelledCases
 
 CASES, WRONG, CUTOFF, SCALE = 4096, 37, 64, 4
@@ -227,5 +229,41 @@ def _native_decisions(stream: FreshCases | CaseSource, train: int, tested: int,
         if (latest[0] != Acquired(True, labels, errors, 2 * tested, parameters)
                 or stream.position != position or acquire.labels != labels * acquire.decisions):
             raise RuntimeError("native acquisition disagreed with the expected fit, test or stream position")
+
+    return run, check
+
+
+def acquiring_packed_series() -> Checked:
+    """Fit eight consecutive windows on one packed stream."""
+    return _series(FreshCases(_cases(4 + SCALE * CASES) * 8), WRONG, b"\x00")
+
+
+def acquiring_source_series() -> Checked:
+    """Fit eight successive decisions without resetting the native source."""
+    key = bytes([73])
+    return _series(CaseSource(Path(os.environ["NCA_BENCH_SOURCE"]), key), 0, key)
+
+
+def _series(stream: FreshCases | CaseSource, errors: int, parameters: bytes) -> Checked:
+    tested = SCALE * CASES
+    acquire = NativeAcquirer(Path(os.environ["NCA_BENCH_LEARNER"]), train=4, tolerance=0.01, confidence=0.05,
+                             validation_cases=tested, capacity=2, judge=Path(os.environ["NCA_BENCH_JUDGE"]))
+    latest: AcquisitionBatch | None = None
+
+    def run() -> int:
+        nonlocal latest
+        if isinstance(stream, FreshCases):
+            stream.position = 0
+        latest = acquire.decide_many(stream, 8, room=1)
+        return tested * 8
+
+    def check() -> None:
+        labels = 4 + tested
+        position = labels * (8 if isinstance(stream, FreshCases) else acquire.decisions)
+        expected = Acquired(True, labels, errors, 2 * tested, parameters)
+        if (latest is None or len(latest) != 8 or any(latest.acquired(i) != expected for i in range(8))
+                or stream.position != position or acquire.labels != labels * acquire.decisions
+                or acquire.level != latest.levels[-1]):
+            raise RuntimeError("consecutive acquisition changed a fit, charge or stream position")
 
     return run, check

@@ -2090,6 +2090,14 @@ called once more with it and is unavailable if it asks again
 loop in `filled`). `acquire_sourced` makes the training
 cases and every case the plan's test may draw, then decides as
 `acquire_fitted` does on them, so no case passes through Python, and
+`NativeAcquirer.decide_many` takes consecutive decisions on one stream.
+Elisa plans the decreasing confidence shares together. Static handlers
+either borrow a packed stream validated once per call or generate fresh
+cases from the current cursor. Each decision advances by its actual draws,
+including those spent on failed fits. Python records completed decisions
+even on error and retries only the unfinished suffix when the parameter
+buffer grows. The batch exposes individual results on demand.
+
 `NativeAcquirer.first_decisions` takes the first decision of many streams of
 one source in one call (`acquire_sourced_many`), each at decision 0's share
 of the confidence. The native batch computes this common level and cutoff

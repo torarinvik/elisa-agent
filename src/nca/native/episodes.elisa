@@ -10,6 +10,7 @@ include "./retention/sampling.elisa.inc"
 include "./retention/testing.elisa.inc"
 include "./retention/acquiring.elisa.inc"
 include "./retention/sourcing.elisa.inc"
+include "./retention/series.elisa.inc"
 include "./asking/trust.elisa.inc"
 include "./learning/affine.elisa.inc"
 include "./learning/partitions.elisa.inc"
@@ -217,6 +218,12 @@ def acquire_fitted(examining: Examining, plan: DecisionPlan, drawing: Drawing, c
 
 def acquire_sourced(examining: Examining, plan: DecisionPlan, drawing: Drawing, source: view[u8], settings: view[u8], parameters: mutable view[u8], counters: mutable view[i64], level: mutable view[f64]) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
     try Native::acquire_sourced(examining, plan, drawing, source, settings, parameters, counters, level) can Global{Read,Write}
+
+def acquire_packed_series(examining: Examining, series: AcquisitionSeries, drawing: Drawing, cases: LabelledCases, parameters: mutable view[u8], counters: mutable view[i64], levels: mutable view[f64], progress: mutable view[i64]) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+    try Native::acquire_packed_series(examining, series, drawing, cases, parameters, counters, levels, progress) can Global{Read,Write}
+
+def acquire_source_series(examining: Examining, series: AcquisitionSeries, drawing: Drawing, source: view[u8], settings: view[u8], parameters: mutable view[u8], counters: mutable view[i64], levels: mutable view[f64], progress: mutable view[i64]) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+    try Native::acquire_source_series(examining, series, drawing, source, settings, parameters, counters, levels, progress) can Global{Read,Write}
 
 def acquire_sourced_many(examining: Examining, plan: DecisionPlan, drawing: Drawing, source: view[u8], settings: view[u8], settings_ends: view[i64], room: i64, parameters: mutable view[u8], counters: mutable view[i64], levels: mutable view[f64]) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
     try Native::acquire_sourced_many(examining, plan, drawing, source, settings, settings_ends, room, parameters, counters, levels) can Global{Read,Write}
@@ -495,6 +502,8 @@ export pymodule episodes:
     fn loss_tests
     fn acquire_fitted
     fn acquire_sourced
+    fn acquire_packed_series
+    fn acquire_source_series
     fn acquire_sourced_many
     fn score
     fn score_windows

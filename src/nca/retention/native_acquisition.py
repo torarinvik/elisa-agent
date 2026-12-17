@@ -53,9 +53,8 @@ class CaseSource:
         self.path, self.settings, self.position = native.library_path(library), bytes(settings), position
 
 
-class SourcedDecisions:
-    """The first decisions of many streams of one source, as the arrays one Elisa call filled: ``acquired(k)`` is
-    stream ``k``'s outcome. A stream whose learner needed more than ``room`` bytes reports it as not admitted."""
+class AcquisitionBatch:
+    """Packed outcomes in decision order. Decode only the results needed."""
 
     def __init__(self, counters: array[int], levels: array[float], parameters: bytearray, room: int) -> None:
         self.counters, self.levels, self.parameters, self.room = counters, levels, parameters, room
@@ -64,10 +63,16 @@ class SourcedDecisions:
         return len(self.levels)
 
     def acquired(self, stream: int) -> Acquired:
+        if not 0 <= stream < len(self.levels):
+            raise IndexError("no decision at this index")
         status, drawn, _, errors, calls, fit, _ = self.counters[7 * stream:7 * stream + 7]
         admitted = True if status == _ADMITTED else False if status == _REJECTED else None
         first = self.room * stream
         return Acquired(admitted, drawn, errors, calls, bytes(self.parameters[first:first + fit]) if admitted else None)
+
+
+class SourcedDecisions(AcquisitionBatch):
+    """The independent first decisions of multiple streams, indexed by stream."""
 
 
 class NativeAcquirer:
@@ -95,12 +100,15 @@ class NativeAcquirer:
         if module is None or not hasattr(module, "acquire_fitted") or not hasattr(module, "acquire_sourced"):
             raise RuntimeError("native acquisition requires a compiled episodes extension with acquire_sourced")
         self._acquire, self._acquire_sourced = module.acquire_fitted, module.acquire_sourced
+        self._packed_series = getattr(module, "acquire_packed_series", None)
+        self._source_series = getattr(module, "acquire_source_series", None)
         self._acquire_many = getattr(module, "acquire_sourced_many", None)
         self._examining = dict(expert=native.library_path(learner),
                                judge=b"" if judge is None else native.library_path(judge),
                                capacity=capacity, confidence=answer_confidence)
         self._plan = dict(confidence=confidence, decisions=1, stages=1, cases=validation_cases, tolerance=tolerance)
         self._drawing = dict(train=train, batch_limit=batch_limit or 0, first=0)
+        self._series = dict(confidence=confidence, tolerance=tolerance, cases=validation_cases, index=0, room=0)
         self._parameters = bytearray()
         self._counters, self._level = array("q", bytes(8 * 7)), array("d", [0.0])
         self.decisions = 0
@@ -136,6 +144,57 @@ class NativeAcquirer:
         admitted = True if status == _ADMITTED else False if status == _REJECTED else None
         return Acquired(admitted, drawn, counters[3], counters[4],
                         bytes(self._parameters[:counters[5]]) if admitted else None)
+
+    def decide_many(self, stream: FreshCases | CaseSource, count: int, *, room: int = 0) -> AcquisitionBatch:
+        """Take consecutive decisions on one stream with one confidence schedule.
+
+        Each decision starts after the preceding decision's actual draws. A short
+        parameter buffer retries only the unfinished suffix. On an exception,
+        completed decisions remain charged as in successive single calls.
+        """
+        if type(count) is not int or count < 0 or type(room) is not int or room < 0:
+            raise ValueError("count and parameter room must be nonnegative integers")
+        if count > _DECISIONS - self.decisions:
+            raise RuntimeError("the native plan settles at most 2**26 decisions")
+        if isinstance(stream, CaseSource):
+            run, inputs = self._source_series, (stream.path, stream.settings)
+        else:
+            run, inputs = self._packed_series, (stream.labelled._record,)
+        if run is None:
+            raise RuntimeError("consecutive acquisition requires a rebuilt episodes extension")
+        levels = array("d", [0.0]) * count
+        counters = array("q", [0]) * (7 * count)
+        room = max(room, len(self._parameters))
+        parameters = bytearray(room * count)
+        done = 0
+        while done < count:
+            series = self._series
+            series["index"], series["room"] = self.decisions, room
+            self._drawing["first"] = stream.position
+            progress = array("q", [0, 0])
+            try:
+                if done:
+                    run(self._examining, series, self._drawing, *inputs, memoryview(parameters)[room * done:],
+                        memoryview(counters)[7 * done:], memoryview(levels)[done:], progress)
+                else:
+                    run(self._examining, series, self._drawing, *inputs, parameters, counters, levels, progress)
+            finally:
+                completed, drawn = progress
+                if completed:
+                    done += completed
+                    self.decisions += completed
+                    self.labels += drawn
+                    stream.position += drawn
+                    self._level[0] = levels[done - 1]
+            if done < count:
+                needed = counters[7 * done + 5]
+                if counters[7 * done] != _NEEDS_ROOM or needed <= room:
+                    raise RuntimeError("invalid native acquisition progress")
+                expanded = bytearray(needed * count)
+                for index in range(done):
+                    expanded[index * needed:index * needed + room] = parameters[index * room:(index + 1) * room]
+                parameters, room = expanded, needed
+        return AcquisitionBatch(counters, levels, parameters, room)
 
     def first_decisions(self, source: Path, settings: Sequence[bytes], *, room: int) -> SourcedDecisions:
         """Each stream's first decision, as a fresh acquirer with this one's settings would take it, for every
