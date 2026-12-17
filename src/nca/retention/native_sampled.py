@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import random
 from array import array
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from itertools import accumulate, chain
 
@@ -68,6 +68,7 @@ class NativeSampledGate:
         self._membership = bytearray()
         self._attested: dict[tuple[int, Ref], str] = {}
         self._records: dict[int, Ref] = {}
+        self._by_record: dict[Ref, dict[int, int]] = {}
         self._positions = array("q", [0])
         self._pool_record: dict[str, array[int]] = {}
         self._stale = False
@@ -116,12 +117,15 @@ class NativeSampledGate:
         A previously drawn index stays retired. An unused index may be added
         again explicitly. The underlying replay and its records are unchanged.
         """
+        return self._withdraw(route, cases, retire=False)
+
+    def _withdraw(self, route: int, cases: Sequence[int], *, retire: bool) -> int:
         batch = self._batch(route, cases)
         pool = self._pools[route]
         before = len(pool) - self._positions[route]
         try:
             kept = self._withdraw_cases(route, self.replay._owners, self._membership, pool,
-                                        self._positions, batch)
+                                        self._positions, batch, retire)
         except self._episode_error as error:
             raise ValueError("a pooled case is a retained case of its route") from error
         if kept != len(pool):
@@ -140,7 +144,30 @@ class NativeSampledGate:
                 fresh.append(index)
                 self._attested[route, reference] = bit
                 self._records[index] = reference
+                self._by_record.setdefault(reference, {})[route] = index
             self.add(route, fresh)
+
+    def record_refs(self, *, drawn: bool) -> Iterator[Ref]:
+        """Yield only cases with durable provenance, in route and pool order."""
+        for route, pool in enumerate(self._pools):
+            cursor = self._positions[route]
+            for index in (pool[:cursor] if drawn else pool[cursor:]):
+                if (reference := self._records.get(index)) is not None:
+                    yield reference
+
+    def withdraw_records(self, references: frozenset[Ref]) -> dict[str, int]:
+        """Permanently retire deleted evidence. Losses use decimal route indices."""
+        batches: dict[int, array[int]] = {}
+        for reference in references:
+            for route, index in self._by_record.get(reference, {}).items():
+                if route not in batches:
+                    batches[route] = array("q")
+                batches[route].append(index)
+        lost = {}
+        for route, batch in batches.items():
+            if count := self._withdraw(route, batch, retire=True):
+                lost[str(route)] = count
+        return lost
 
     def record(self, case: int) -> Ref | None:
         """The attested record a case was retained from, if ``add_attested`` retained it."""

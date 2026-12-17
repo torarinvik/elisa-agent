@@ -596,3 +596,53 @@ def test_native_withdrawal_cannot_clear_a_draw_by_malformed_pool(indices: list[i
     with pytest.raises(episodes.EpisodeError):
         episodes.withdraw_cases(0, array("q", [0, 0]), membership, pool, positions, array("q", [1]))
     assert list(positions) == [1, 7] and list(pool) == indices and membership == bytes([bits])
+
+
+def test_native_eviction_retires_only_committed_cases(store: MemoryBackend, tmp_path: Path) -> None:
+    from nca.retention.eviction import candidates, evict, protected
+
+    replay = NativeReplay(capacity=3, max_cases=12)
+    version = replay.library(tmp_path / "unused.so")
+    routes = {name: replay.route(version) for name in ("first", "second")}
+    gate = NativeSampledGate(replay, tolerance=0.5, confidence=0.5, seed=3)
+    refs = tuple(store.append(MemoryRecord("case", bytes([1, i, i]), "source", i)) for i in range(3))
+    claims = [evaluation(name, benchmark(refs), (True,) * 3, "lab", records=refs) for name in routes]
+    gate.add_attested(store, claims, {"lab"}, routes, case_of)
+    unlinked = replay.retain(0, b"x", b"y", passed=True)
+    gate.add(0, [unlinked])
+    guard = protected(sampler=gate)
+    assert guard == frozenset(refs) and not candidates(store, guard, gate)
+    assert evict(store, refs, sampler=gate).kept == refs
+    with pytest.raises(KeyError):
+        evict(store, [refs[0], "absent", refs[1]], sampler=gate, forced=True)
+    assert protected(sampler=gate) == frozenset(refs[1:])
+    result = evict(store, [refs[1]], sampler=gate, forced=True)
+    assert result.withdrawn == {"0": 1, "1": 1}
+    for route in routes.values():
+        gate.add(route, [route * 3, route * 3 + 1])
+    assert gate.unused(0) == {2, unlinked} and gate.unused(1) == {5}
+    assert gate.withdraw(0, [2]) == 1
+    assert evict(store, [refs[2]], sampler=gate, forced=True).withdrawn == {"1": 1}
+    gate.add(0, [2])
+    assert gate.unused(0) == {unlinked} and not protected(sampler=gate)
+
+
+def test_native_eviction_prefers_drawn_attested_cases(store: MemoryBackend, libraries: dict[str, Path]) -> None:
+    from nca.retention.eviction import candidates, evict, protected
+
+    replay = NativeReplay(capacity=3, max_cases=24)
+    route = replay.route(replay.library(libraries["expert"]))
+    gate = NativeSampledGate(replay, tolerance=0.5, confidence=0.5, seed=3)
+    other = store.append(MemoryRecord("case", b"other", "source", 0))
+    refs = tuple(store.append(MemoryRecord("case", bytes([2, i, 9, i]), "source", i)) for i in range(20))
+    claim = evaluation("old", benchmark(refs), (True,) * len(refs), "lab", records=refs)
+    gate.add_attested(store, [claim], {"lab"}, {"old": route}, case_of)
+    assert gate.decide({route: replay.current(route)}).accepted
+    drawn = gate.drawn(route)
+    order = candidates(store, protected(sampler=gate), gate)
+    assert order == [*(gate.record(index) for index in drawn), other]
+    result = evict(store, order[:-1], sampler=gate)
+    assert result.removed == tuple(order[:-1]) and not result.withdrawn
+    gate.add(route, drawn)
+    assert not gate.drawn(route) and gate.unused(route).isdisjoint(drawn)
+    assert gate.decisions == 1

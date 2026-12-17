@@ -214,7 +214,7 @@ extend Native:
     public:
         # Withdraw from one route without recycling a draw. Positions ends
         # with the decision count, which withdrawal must never change.
-        def withdraw_cases(route: i64, owners: view[i64], membership: mutable view[u8], cases: mutable view[i64], positions: mutable view[i64], removed: view[i64]) -> usize error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
+        def withdraw_cases(route: i64, owners: view[i64], membership: mutable view[u8], cases: mutable view[i64], positions: mutable view[i64], removed: view[i64], retire: bool = false) -> usize error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
             raise EpisodeError.InvalidObservation if route < 0 or positions.len < 2 or route.usize() >= positions.len - 1
             raise EpisodeError.InvalidObservation if membership.len < (owners.len + 7) / 8
             drawn: i64 = positions[route]
@@ -233,6 +233,11 @@ extend Native:
                 slot: usize = case.usize() / 8
                 bit: u8 = 1.u8() << (case.usize() % 8).u8()
                 remaining[slot] <- remaining[slot] ^ (remaining[slot] & bit)
+            # Durable deletion retires even a case withdrawn earlier while
+            # unused. Publish retirement only after all owners are checked.
+            if retire:
+                for case in removed |membership|:
+                    membership[case / 8] <- membership[case / 8] | (1.u8() << (case % 8).u8())
             for index in 0..<cases.len |cases, membership, positions, kept: mutable usize = 0| -> kept:
                 kept <- |cases, membership, positions|
                     case: i64 = cases[index]
@@ -244,7 +249,7 @@ extend Native:
                     else:
                         if index < drawn:
                             positions[route] -= 1
-                        else:
+                        elif not retire:
                             membership[slot] <- membership[slot] ^ bit
                         kept
 

@@ -828,6 +828,14 @@ Only the latter can be admitted again by index. Withdrawal leaves the
 decision counter, shuffle stream and underlying replay unchanged. Scratch
 space costs one bit per retained case. These implementation properties
 are checked by tests, including malformed pools and retries.
+The eviction API uses `RecordSampler` for both gates. Native cases added
+through `add_attested` have durable record references. Unlinked replay
+indices stay outside the record guard. Each confirmed deletion retires
+the matching indices on every affected route, even on partial failure
+or after an earlier temporary withdrawal. The loss report uses decimal
+native route indices so aliases count once. Retirement prevents reuse
+in this gate. It does not erase payloads from the underlying replay.
+
 For opaque record references, the host gate asks `episodes.sample_order`
 to shuffle indices with the same Learn stream, then appends the referenced
 pairs in that order. Empty and singleton additions consume no draws.

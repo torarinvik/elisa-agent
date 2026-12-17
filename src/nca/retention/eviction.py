@@ -15,14 +15,21 @@ insufficient or missing evidence rather than accept without it
 
 from __future__ import annotations
 
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Protocol, runtime_checkable
 
 from nca.memory import MemoryBackend
 from nca.objects import Ref
 from nca.retention.routes import RouteCatalog
-from nca.retention.sampled import SampledGate
+
+
+class RecordSampler(Protocol):
+    """Evidence held by a sampler, addressed by durable record reference."""
+
+    def record_refs(self, *, drawn: bool) -> Iterable[Ref]: ...
+
+    def withdraw_records(self, references: frozenset[Ref]) -> dict[str, int]: ...
 
 
 @dataclass(frozen=True)
@@ -39,7 +46,7 @@ class Eviction:
     record; exact replay of those routes now fails rather than accepts."""
 
 
-def protected(catalog: RouteCatalog | None = None, sampler: SampledGate | None = None,
+def protected(catalog: RouteCatalog | None = None, sampler: RecordSampler | None = None,
               pending: Collection[Ref] = ()) -> frozenset[Ref]:
     """Records a gate may still rely on, plus ``pending`` records the caller
     has stored but not yet handed to a gate."""
@@ -49,19 +56,17 @@ def protected(catalog: RouteCatalog | None = None, sampler: SampledGate | None =
     found = set(retained)
     found.update(pending)
     if sampler is not None:
-        for identity in sampler.identities:
-            found.update(sampler.unused(identity))
+        found.update(sampler.record_refs(drawn=False))
     return frozenset(found)
 
 
 def candidates(memory: MemoryBackend, guard: frozenset[Ref],
-               sampler: SampledGate | None = None, *, page: int = 1024) -> list[Ref]:
+               sampler: RecordSampler | None = None, *, page: int = 1024) -> list[Ref]:
     """Eviction order: drawn sampled cases first, then other unprotected
     records in append order."""
     order: dict[Ref, None] = {}
     if sampler is not None:
-        for identity in sampler.identities:
-            order.update((ref, None) for ref in sampler.drawn(identity) if ref not in guard)
+        order.update((ref, None) for ref in sampler.record_refs(drawn=True) if ref not in guard)
     after = 0
     while rows := memory.scan(after=after, limit=page):
         order.update((ref, None) for _, ref in rows if ref not in guard)
@@ -98,7 +103,7 @@ def _remove(memory: MemoryBackend, requested: Sequence[Ref], guard: frozenset[Re
 
 
 def evict(memory: MemoryBackend, requested: Sequence[Ref], *,
-          catalog: RouteCatalog | None = None, sampler: SampledGate | None = None,
+          catalog: RouteCatalog | None = None, sampler: RecordSampler | None = None,
           forced: bool = False, needed: int | None = None,
           pending: Collection[Ref] = ()) -> Eviction:
     """Remove ``requested`` records in order, stopping once ``needed`` bytes are
@@ -114,7 +119,7 @@ def evict(memory: MemoryBackend, requested: Sequence[Ref], *,
     finally:
         # Each successful deletion is durable even when a later request fails.
         gone = frozenset(removed)
-        withdrawn = sampler.withdraw(gone) if sampler is not None and gone else {}
+        withdrawn = sampler.withdraw_records(gone) if sampler is not None and gone else {}
     if forced and gone:
         unprotected = tuple(dict.fromkeys(
             identity for identity, records in evidence if not gone.isdisjoint(records)))

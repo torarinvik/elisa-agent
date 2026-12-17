@@ -20,7 +20,7 @@ import math
 import random
 from array import array
 from copy import deepcopy
-from collections.abc import Callable, Collection, Sequence
+from collections.abc import Callable, Collection, Iterator, Sequence
 from dataclasses import dataclass
 
 from nca.evidence import Issuers, trusted
@@ -185,6 +185,16 @@ class SampledGate:
         use them again, so they are the first candidates for eviction."""
         return tuple(reference for reference, _ in
                      self._pools.get(identity, ())[:self._cursors.get(identity, 0)])
+
+    def record_refs(self, *, drawn: bool) -> Iterator[Ref]:
+        """Yield record references in route and pool order for eviction."""
+        for identity, pool in self._pools.items():
+            cursor = self._cursors[identity]
+            for reference, _ in (pool[:cursor] if drawn else pool[cursor:]):
+                yield reference
+
+    def withdraw_records(self, references: frozenset[Ref]) -> dict[str, int]:
+        return self.withdraw(references)
 
     def withdraw(self, references: Collection[Ref]) -> dict[str, int]:
         """Remove cases from every pool, as forced deletion requires; returns
