@@ -308,7 +308,21 @@ WORKLOADS: tuple[tuple[str, str, str, tuple[str, ...], tuple[str, ...]], ...] = 
 )
 
 
-def workloads(selected: list[str]) -> int:
+DEFAULT_SAMPLES = 5
+
+
+def cpu_status(samples: list[dict[str, int | float]], budget: int) -> dict[str, int | bool]:
+    """Apply both ceilings independently to every unrounded sample."""
+    if budget not in (1, 5) or not samples:
+        raise ValueError("expected CPU samples and a 1% or 5% budget")
+    peak = max(sample["outside_percent"] for sample in samples)
+    if not all(0 <= sample["outside_percent"] <= 100 for sample in samples):
+        raise ValueError("invalid outside-Elisa CPU percentage")
+    return dict(cpu_budget_percent=budget, within_budget=peak <= budget,
+                within_milestone=peak <= 5, within_stretch=peak <= 1)
+
+
+def workloads(selected: list[str], budget: int = 1) -> int:
     """Run each workload's control in its own process and print one table row each."""
     unknown = [part for part in selected
                if not part or not any(part in provider or part in name for name, provider, *_ in WORKLOADS)]
@@ -317,44 +331,58 @@ def workloads(selected: list[str]) -> int:
         return 2
     environment = dict(os.environ, PYTHONPATH=os.pathsep.join(
         (str(Path(__file__).parent), os.environ.get("PYTHONPATH", ""))))
-    print("| Workload | Control | Outside Elisa | A batch | Within |\n| --- | --- | --- | --- | --- |")
+    print(f"CPU budget {budget}% per sample")
+    print("| Workload | Control | Outside Elisa | A batch | 5% | 1% | Pass |\n| --- | --- | --- | --- | --- | --- | --- |")
     failed = 0
     for name, provider, kernel, arguments, libraries in WORKLOADS:
         if selected and not any(part in provider or part in name for part in selected):
             continue
         missing = [f"NCA_BENCH_{library}" for library in libraries if f"NCA_BENCH_{library}" not in os.environ]
         if missing:
-            print(f"| {name} | `{provider}` | not run: set {', '.join(missing)} | | |", flush=True)
+            print(f"| {name} | `{provider}` | not run: set {', '.join(missing)} | | | | |", flush=True)
             failed += 1
             continue
         try:
-            done = subprocess.run([sys.executable, __file__, provider, "--kernel", kernel, *arguments],
+            done = subprocess.run([sys.executable, __file__, provider, "--kernel", kernel,
+                                   "--cpu-budget", str(budget), *arguments],
                                   env=environment, capture_output=True, text=True, timeout=280)
         except subprocess.TimeoutExpired:
-            print(f"| {name} | `{provider}` | timed out | | |", flush=True)
+            print(f"| {name} | `{provider}` | timed out | | | | |", flush=True)
             failed += 1
             continue
         start = done.stdout.find("{")
-        report = json.loads(done.stdout[start:]) if start >= 0 else None
-        # A process can print a compliant sample and still fail during cleanup.
-        compliant = report is not None and report["within_budget"] and report.get("within_growth_budget") is not False
-        if report is None or (done.returncode and compliant):
-            reason = (done.stderr.strip().splitlines() or [f"exit {done.returncode}, no successful report"])[-1]
-            print(f"| {name} | `{provider}` | failed: {reason[:100]} | | |", flush=True)
+        try:
+            report = json.loads(done.stdout[start:]) if start >= 0 else {}
+            samples = report["samples"]
+            if len(samples) != DEFAULT_SAMPLES or report["cpu_budget_percent"] != budget:
+                raise ValueError("incomplete sample set or mismatched CPU budget")
+            status = cpu_status(samples, budget)
+            shares = [sample["outside_percent"] for sample in samples]
+            batch = sum(sample["mean_batch_ms"] for sample in samples) / len(samples)
+            compliant = status["within_budget"] and report["within_budget"] is True and report["within_growth_budget"] is not False
+            # A process can print a compliant sample and still fail during cleanup.
+            if done.returncode and compliant:
+                raise ValueError(f"exit {done.returncode} after CPU report")
+        except (KeyError, TypeError, ValueError) as error:
+            reason = (done.stderr.strip().splitlines() or [f"invalid CPU report ({error})"])[-1]
+            print(f"| {name} | `{provider}` | failed: {reason[:100]} | | | | |", flush=True)
             failed += 1
             continue
-        shares = [sample["outside_percent"] for sample in report["samples"]]
-        batch = sum(sample["mean_batch_ms"] for sample in report["samples"]) / len(shares)
         failed += not compliant
         print(f"| {name} | `{provider}` | {min(shares):.2f}–{max(shares):.2f}% | {batch:.3f} ms | "
+              f"{'yes' if status['within_milestone'] else 'no'} | {'yes' if status['within_stretch'] else 'no'} | "
               f"{'yes' if compliant else 'no'} |", flush=True)
     return 1 if failed else 0
 
 
 def main() -> int:
-    if sys.argv[1:2] == ["--workloads"]:
-        return workloads(sys.argv[2:])
-    parser = argparse.ArgumentParser(description=__doc__)
+    common = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
+    common.add_argument("--cpu-budget", type=int, choices=(1, 5), default=1,
+                        help="maximum outside-Elisa CPU percent per sample (strict 1, milestone 5)")
+    options, remaining = common.parse_known_args()
+    if remaining[:1] == ["--workloads"]:
+        return workloads(remaining[1:], options.cpu_budget)
+    parser = argparse.ArgumentParser(description=__doc__, parents=[common])
     parser.add_argument("provider", help="installed module:factory, or --workloads [NAME ...] for every workload")
     parser.add_argument("--kernel", choices=("episodes", "planning", "goal_model", "causal", "forecasting", "branching", "horizon", "adaptive", "residency", "page_journal", "indexed_pages", "decoding"), default="episodes")
     causal_entries = ("infer_into", "learn_structures", "observe_structures", "structure_telling",
@@ -372,7 +400,7 @@ def main() -> int:
     parser.add_argument("--batches", type=int, default=32)
     parser.add_argument("--calls-per-batch", type=int, action="append",
                         help="one count for all entries or repeat in entry order (default 1)")
-    parser.add_argument("--samples", type=int, default=5)
+    parser.add_argument("--samples", type=int, default=DEFAULT_SAMPLES)
     parser.add_argument("--max-growth-bytes", type=int,
                         help="limit process peak RSS growth across timed samples after warmup")
     args = parser.parse_args()
@@ -437,7 +465,7 @@ def main() -> int:
         _, peak = tracemalloc.get_traced_memory()
         tracemalloc.stop()
         rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-        compliant = all(sample["outside_percent"] <= 1.0 for sample in samples)
+        status = cpu_status(samples, args.cpu_budget)
         print(json.dumps(dict(provider=args.provider, kernel=args.kernel, entry=entries[0] if len(entries) == 1 else entries,
                               calls_per_batch=dict(zip(entries, map(float, calls), strict=True)),
                               samples=samples, python_peak_bytes=peak,
@@ -445,8 +473,8 @@ def main() -> int:
                               first_batch_peak_increase_bytes=(first_peak - prepared) * unit,
                               steady_peak_increase_bytes=growth,
                               max_growth_bytes=args.max_growth_bytes, within_growth_budget=growth_ok,
-                              within_budget=compliant), indent=2))
-        return 0 if compliant and growth_ok is not False else 1
+                              **status), indent=2))
+        return 0 if status["within_budget"] and growth_ok is not False else 1
 
 
 if __name__ == "__main__":

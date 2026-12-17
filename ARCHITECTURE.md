@@ -1792,7 +1792,13 @@ loaded extension matches the instrumented build before calling `measure`.
 
 `python benchmarks/episode_cpu.py --workloads [NAME ...]` runs the
 representative control of each workload in its own process and prints one
-table row each. Each filter must match part of a workload name or provider.
+table row each. The default strict ceiling is 1% outside Elisa. Use
+`python benchmarks/episode_cpu.py --workloads --cpu-budget 5 [NAME ...]`
+for the 5% migration milestone. The same option applies to individual
+providers. Both modes report the two ceilings from the same unrounded
+samples. Every sample must meet the selected ceiling. Process failures,
+missing native entries and requested memory limits still gate the run.
+Each filter must match part of a workload name or provider.
 An empty or unmatched filter stops the command before any control runs.
 Missing `NCA_BENCH_*` libraries and rows outside the allowance fail the
 command. Five samples each on 13 December 2026 (a second run on
