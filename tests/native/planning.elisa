@@ -430,6 +430,27 @@ def witness() -> i32 can[Memory.Allocate, Abort.Panic]:
         error failure:
             33
 
+# Both the rule's input slice and the frontier's child slice start after zero.
+def frontier_witness() -> i32 can[Memory.Allocate, Abort.Panic]:
+    given: u8[3] = [1, 1, 0]
+    outputs: i64[2] = [1, 2]
+    ends: i64[2] = [1, 3]
+    inputs: i64[3] = [1, 0, 1]
+    rules: i64[3] = [-1, -2, 1]
+    starts: i64[3] = [0, 0, 1]
+    children: i64[3] = [-1, 0, 1]
+    links: i64[3] = [-1, -1, -1]
+    rejected: bool =
+        catch Witness::extract(given[0:3], outputs[0:2], ends[0:2], inputs[0:3], rules[0:3], starts[0:3], children[0:2], links[0:3], -1, 2, 2):
+            records: false
+            error failure: failure == PlanningError.InvalidGraph
+    return 181 if not rejected
+    catch Witness::extract(given[0:3], outputs[0:2], ends[0:2], inputs[0:3], rules[0:3], starts[0:3], children[0:3], links[0:3], -1, 2, 2):
+        records:
+            expected: i64[11] = [-2, 0, -1, 0, 1, 2, 1, 0, 2, -1, 2]
+            0 if WordTables::equal(records[0:records.count], expected[0:11]) else 182
+        error failure: 183
+
 # The fixed slot remains in scope one when the caller changes.
 def scoped_template() -> i32 can[Abort.Panic]:
     limits: i64[2] = []
@@ -706,6 +727,7 @@ def main() -> i32 can[Assignments::Destination, Planning::SearchOutput, ScopeInp
         .and_then(indexed_map_requests)
         .and_then(nested_reach)
         .and_then(witness)
+        .and_then(frontier_witness)
         .and_then(competing)
         .and_then(constrained)
         .and_then(tradeoffs)

@@ -15,8 +15,8 @@ module Witness:
                 raise PlanningError.InvalidGraph if rule.usize() >= outputs.len or outputs[rule] != vertex
                 rule
 
-        def child(node: i64, port: i64, vertex: i64, width: i64, floor: i64, starts: view[i64], children: view[i64]) -> i64 error[PlanningError] can[Abort.Panic]:
-            requires node >= 0 and port >= 0 and width > 0
+        def child(node: i64, port: usize, vertex: i64, width: i64, floor: i64, starts: view[i64], children: view[i64]) -> i64 error[PlanningError] can[Abort.Panic]:
+            requires node >= 0 and width > 0
             if floor >= 0:
                 base: i64 = node - node % width
                 raise PlanningError.InvalidGraph if base - floor < width or vertex < 0 or vertex >= width
@@ -24,8 +24,8 @@ module Witness:
             else:
                 index: i64 =
                     start: i64 = starts[node]
-                    raise PlanningError.InvalidGraph if start < 0 or start >= children.len.i64() - port
-                    children[start + port]
+                    raise PlanningError.InvalidGraph if start < 0 or port >= children.len or start.usize() >= children.len - port
+                    children[start.usize() + port]
                 raise PlanningError.InvalidGraph if index < 0 or index >= node
                 index
 
@@ -35,10 +35,11 @@ module Witness:
         # A nonnegative floor is the first cell of a minimum-cost query.
         # Frontier mode uses floor -1 and traverses all linked roots.
         def extract(given: view[u8], outputs: view[i64], ends: view[i64], inputs: view[i64], rules: view[i64], starts: view[i64], children: view[i64], links: view[i64], floor: i64, first: i64, target: i64) -> darray[i64] error[PlanningError] can[Memory.Allocate, Abort.Panic]:
-            raise PlanningError.InvalidGraph if given.len == 0 or outputs.len != ends.len or floor < -1 or first < -1
+            width: i64 = given.len.i64()
+            raise PlanningError.InvalidGraph if width <= 0 or outputs.len != ends.len or floor < -1 or first < -1
             raise PlanningError.InvalidGraph if target < 0 or target.usize() >= given.len
             if floor >= 0:
-                raise PlanningError.InvalidGraph if first < floor or floor % given.len.i64() != 0 or rules.len % given.len != 0
+                raise PlanningError.InvalidGraph if first < floor or floor % width != 0 or rules.len % given.len != 0
             else:
                 raise PlanningError.InvalidGraph if starts.len != rules.len or links.len != rules.len
             while root >= 0 |root: mutable i64 = first, built: mutable dict[i64, i64] = {}, records: mutable darray[i64] = []| -> records:
@@ -49,23 +50,23 @@ module Witness:
                     item: i64 = pending.pop()
                     node: i64 = item if item >= 0 else -1 - item
                     continue if built.contains(node)
-                    rule: i64 = -1 - node % given.len.i64() if floor >= 0 and rules[node] < 0 else rules[node]
+                    rule: i64 = -1 - node % width if floor >= 0 and rules[node] < 0 else rules[node]
                     start: i64 = ends[rule - 1] if rule > 0 else 0
                     stop: i64 = ends[rule] if rule >= 0 else 0
                     raise PlanningError.InvalidGraph if start < 0 or stop < start or stop.usize() > inputs.len
                     if item >= 0 and start < stop:
                         pending.push(-1 - node)
-                        for port in start..<stop |pending|:
-                            index: i64 = try child(node, port - start, inputs[port], given.len.i64(), floor, starts, children)
-                            _ = try decision(index, inputs[port], floor >= 0, given, outputs, rules)
+                        for port, vertex in inputs[start:stop].enumerate() |pending|:
+                            index: i64 = try child(node, port, vertex, width, floor, starts, children)
+                            _ = try decision(index, vertex, floor >= 0, given, outputs, rules)
                             pending.push(index)
                     else:
                         built <- built.put(node, built.count.i64())
                         records.push(rule)
                         records.push(stop - start)
-                        for port in start..<stop |records|:
+                        for port, vertex in inputs[start:stop].enumerate() |records|:
                             ordinal: i64 =
-                                index: i64 = try child(node, port - start, inputs[port], given.len.i64(), floor, starts, children)
+                                index: i64 = try child(node, port, vertex, width, floor, starts, children)
                                 get built[index] else -1
                             raise PlanningError.InvalidGraph if ordinal < 0
                             records.push(ordinal)
