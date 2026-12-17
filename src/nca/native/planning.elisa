@@ -419,7 +419,152 @@ def choice_values(states: py::Object, goals: py::Object, value: fn(py::Object, p
         can Valuation with AllValues():
             return collect_values(states, goals, value, output)
 
+extern PyObject_Vectorcall(callable: py::Object, args: py::Object&, count: usize, names: py::Object?) -> py::Object?
+extern PyMapping_Items(mapping: py::Object) -> py::Object?
+extern PyDict_GetItemWithError(mapping: py::Object, key: py::Object) -> py::Object?
+extern PyFloat_AsDouble(value: py::Object) -> f64
+
+extern PyLong_FromLongLong(value: i64) -> py::Object?
+extern PySet_Add(items: py::Object, item: py::Object) -> i32
+extern Py_IncRef(item: py::Object) -> void
+
+# Choice has a closed state set. Inverse planning numbers new states
+# on first encounter and defers them to the next shorter horizon.
+effect TransitionTarget:
+    def resolve(ids: py::Object, target: py::Object) -> i64
+
+def known_target(ids: py::Object, target: py::Object) -> i64:
+    number: py::Object = get PyDict_GetItemWithError(ids, target) else return -1
+    Py_IncRef(number)
+    defer block:
+        Py_DecRef(number)
+    PyLong_AsLongLong(number)
+
+handler static FixedTargets() for TransitionTarget:
+    def resolve(ids: py::Object, target: py::Object) -> i64:
+        known_target(ids, target)
+
+def intern_state(ids: py::Object, following: py::Object, target: py::Object) -> i64:
+    index: mutable i64 = known_target(ids, target)
+    if index < 0:
+        return -1 if PyErr_Occurred() != null
+        index <- PyDict_Size(ids).i64()
+        number: py::Object = get PyLong_FromLongLong(index) else return -1
+        defer block:
+            Py_DecRef(number)
+        return -1 if PyDict_SetItem(ids, target, number) != 0 or PyList_Append(following, target) != 0
+    index
+
+handler static DiscoverTargets(following: py::Object, reached: py::Object) for TransitionTarget:
+    def resolve(ids: py::Object, target: py::Object) -> i64:
+        index: i64 = intern_state(ids, following, target)
+        return -1 if index < 0
+        return -1 if PySet_Add(reached, target) != 0
+        index
+
+permission TransitionInput:
+    includes TransitionTarget
+
+struct TransitionRows:
+    ends: mutable darray[i64]
+    targets: mutable darray[i64]
+    chances: mutable darray[f64]
+    valid: mutable bool
+
+def transition_rows(groups: py::Object, depths: view[i64], count: isize, states: py::Object, actions: py::Object, model: py::Object, ids: py::Object, base: i64) -> TransitionRows can[TransitionTarget, Abort.Panic, Memory.Allocate]:
+    result: mutable TransitionRows = TransitionRows{ends: [], targets: [], chances: [], valid: false}
+    result <-
+        return result if base < 0 or PySequence_Size(states) < 0 or PyDict_Size(ids) < 0
+        width: isize = PyTuple_Size(actions)
+        return result if width < 0
+        while remaining > 0 or (left > 0 and start < PySequence_Size(states)) |remaining: mutable isize = count, left: mutable i64 = 1 if count == 0 else 0, start: mutable isize = 0, result| -> result:
+            if remaining > 0:
+                depth: i64 = remaining.i64() if depths.len == 0 else depths[(remaining - 1).usize()]
+                return result if depth <= 0
+                # Skip unobserved depths once the frontier closes.
+                if start == PySequence_Size(states):
+                    left <- depth
+                if depth == left:
+                    remaining <- remaining - 1
+                    group: py::Object = get PyTuple_GetItem(groups, remaining) else return result
+                    size: isize = PyList_Size(group)
+                    return result if size < 0
+                    for position in 0..<size:
+                        root: py::Object = get PySequence_GetItem(group, position) else return result
+                        defer block:
+                            Py_DecRef(root)
+                        return result if intern_state(ids, states, root) < 0
+            # Freeze this frontier before discovery appends successors.
+            start <-
+                stop: isize = PySequence_Size(states)
+                for row in start..<stop |result|:
+                    state: py::Object = get PySequence_GetItem(states, row) else return result
+                    defer block:
+                        Py_DecRef(state)
+                    for column in 0..<width |result|:
+                        action: py::Object = get PyTuple_GetItem(actions, column) else return result
+                        items: py::Object =
+                            # The owned state and the immutable action tuple live
+                            # throughout this synchronous positional call.
+                            args: py::Object[2] = [state, action]
+                            mapping: py::Object = get PyObject_Vectorcall(model, &args[0], 2, null) else return result
+                            defer block:
+                                Py_DecRef(mapping)
+                            get PyMapping_Items(mapping) else return result
+                        defer block:
+                            Py_DecRef(items)
+                        for edge in 0..<PyList_Size(items) |result|:
+                            pair: py::Object =
+                                item: py::Object = get PySequence_GetItem(items, edge) else return result
+                                defer block:
+                                    Py_DecRef(item)
+                                get PySequence_Tuple(item) else return result
+                            defer block:
+                                Py_DecRef(pair)
+                            return result if PyTuple_Size(pair) != 2
+                            result.targets <-
+                                index: i64 =
+                                    target: py::Object = get PyTuple_GetItem(pair, 0) else return result
+                                    TransitionTarget.resolve(ids, target)
+                                return result if index < 0
+                                result.targets.push(index)
+                            result.chances <-
+                                weight: f64 =
+                                    chance: py::Object = get PyTuple_GetItem(pair, 1) else return result
+                                    PyFloat_AsDouble(chance)
+                                return result if weight == -1.0 and PyErr_Occurred() != null
+                                result.chances.push(weight)
+                        return result if base > 9223372036854775807 - result.targets.count.i64()
+                        result.ends <- result.ends.push(base + result.targets.count.i64())
+                stop
+            left <- left - 1
+    result.valid <- true
+    result
+
+def fixed_transitions(states: py::Object, actions: py::Object, model: py::Object, ids: py::Object, base: i64, publish: fn(view[i64], view[i64], view[f64]) -> bool) -> bool can[Abort.Panic, Memory.Allocate]:
+    can TransitionTarget as TransitionInput:
+        can TransitionTarget with FixedTargets():
+            return false if PyTuple_Size(states) < 0
+            rows: TransitionRows =
+                empty: i64[1] = []
+                transition_rows(states, empty[0:0], 0, states, actions, model, ids, base)
+            return rows.valid and publish(rows.ends[0:rows.ends.count], rows.targets[0:rows.targets.count], rows.chances[0:rows.chances.count])
+
+def discover_transitions(groups: py::Object, depths: view[i64], actions: py::Object, model: py::Object, ids: py::Object, reached: py::Object, publish: fn(view[i64], view[i64], view[f64]) -> bool) -> bool can[Abort.Panic, Memory.Allocate]:
+    count: isize = PyTuple_Size(groups)
+    return false if count < 0 or PyDict_Size(ids) != 0
+    return false if depths.len != 0 and depths.len.i64() != count.i64()
+    states: py::Object = get PyList_New(0) else return false
+    defer block:
+        Py_DecRef(states)
+    can TransitionTarget as TransitionInput:
+        can TransitionTarget with DiscoverTargets(states, reached):
+            rows: TransitionRows = transition_rows(groups, depths, count, states, actions, model, ids, 0)
+            return rows.valid and publish(rows.ends[0:rows.ends.count], rows.targets[0:rows.targets.count], rows.chances[0:rows.chances.count])
+
 export pymodule planning:
+    fn fixed_transitions
+    fn discover_transitions
     fn goal_values
     fn choice_values
     fn install_paths

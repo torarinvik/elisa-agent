@@ -5,10 +5,11 @@ from __future__ import annotations
 from array import array
 from collections.abc import Callable, Hashable, Mapping, Sequence
 from dataclasses import dataclass
+from types import ModuleType
 from typing import Generic, TypeVar
 
 from nca import native
-from nca.planner.agency import Model
+from nca.planner.agency import Model, _TransitionBuffers
 
 S = TypeVar("S", bound=Hashable)
 A = TypeVar("A", bound=Hashable)
@@ -16,49 +17,22 @@ G = TypeVar("G", bound=Hashable)
 
 
 @dataclass
-class _TransitionRows(Generic[S]):
-    ends: array[int]
-    targets: array[int]
-    chances: array[float]
+class _TransitionRows(_TransitionBuffers, Generic[S]):
     ids: dict[S, int]
     reached: set[S]
 
 
-def _transitions(columns: Mapping[A, int], model: Model[S, A],
-                 layers: dict[int, list[S]] | list[list[S]], horizon: int) -> _TransitionRows[S]:
+def _transitions(kernel: ModuleType, columns: Mapping[A, int], model: Model[S, A],
+                 layers: dict[int, list[S]] | list[list[S]]) -> _TransitionRows[S]:
     """Snapshot each callback input once, without probing past depth zero."""
     graph = _TransitionRows[S](array("q"), array("q"), array("d"), {}, set())
-    pending: list[S] = []
-    # A closed frontier can skip straight to the next observation. Dense
-    # paths always have a root at every depth and need no extra schedule.
-    starts = sorted(layers, reverse=True) if isinstance(layers, dict) and len(layers) < horizon else [horizon]
-    for start in starts:
-        if isinstance(layers, dict) and start not in layers:
-            continue
-        for left in range(start, 0, -1):
-            observed = layers.pop() if isinstance(layers, list) else layers.pop(left, ())
-            if not pending and not observed:
-                break
-            for state in observed:
-                if state not in graph.ids:
-                    graph.ids[state] = len(graph.ids)
-                    pending.append(state)
-            following: list[S] = []
-            for state in pending:
-                for action in columns:
-                    for target, chance in model(state, action).items():
-                        if target not in graph.ids:
-                            graph.ids[target] = len(graph.ids)
-                            following.append(target)
-                        graph.reached.add(target)
-                        graph.targets.append(graph.ids[target])
-                        graph.chances.append(chance)
-                    graph.ends.append(len(graph.targets))
-            pending = following
-        if not layers:
-            break
-    terminal = len(pending) if graph.ids else 1
-    graph.ends.extend(array("q", [len(graph.targets)]) * (terminal * len(columns)))
+    actions = tuple(columns)
+    depths = array("q", sorted(depth for depth in layers if depth > 0)) if isinstance(layers, dict) else array("q")
+    groups = tuple(layers[d] for d in depths) if isinstance(layers, dict) else tuple(layers)
+    if not kernel.discover_transitions(groups, depths, actions, model, graph.ids, graph.reached, graph.publish):
+        raise ValueError("invalid transition row")
+    terminal = max(1, len(graph.ids)) * len(columns) - len(graph.ends)
+    graph.ends.extend(array("q", [len(graph.targets)]) * terminal)
     return graph
 
 
@@ -83,12 +57,12 @@ class InverseBatch(Generic[S, A]):
             if paths or query[1] < 1:
                 raise ValueError("a policy query needs a positive horizon and no observations")
             horizon = query[1]
-            graph = _transitions(columns, model, {horizon: [query[0]]}, horizon)
+            graph = _transitions(kernel, columns, model, {horizon: [query[0]]})
         else:
             layers: list[list[S]] = []
             if kernel.install_paths(paths, layers, boundaries) < 0:
                 raise ValueError("a path has one state more than it has moves")
-            graph = _transitions(columns, model, layers, len(layers))
+            graph = _transitions(kernel, columns, model, layers)
         self._targets, self._chances, self._ends = graph.targets, graph.chances, graph.ends
         self._root = graph.ids[query[0]] if query else -1
         self._features = array("d") if graph.ids else self._initial
@@ -176,7 +150,7 @@ class GoalBatch(Generic[G, S, A]):
         layers: dict[int, list[S]] = {}
         if not kernel.group_observations(events, len(events), layers):
             raise ValueError("a move needs a state, action and at least one step left")
-        graph = _transitions(self._columns, model, layers, max(layers, default=0))
+        graph = _transitions(kernel, self._columns, model, layers)
         self._targets, self._chances, self._ends = graph.targets, graph.chances, graph.ends
         self._values = array("d", [0.]) * (max(1, len(graph.ids)) * len(self._keys))
         if graph.ids and not kernel.goal_values(tuple(graph.ids), self._keys, graph.reached,

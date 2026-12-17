@@ -2191,13 +2191,21 @@ filter consumes that buffer without Python. Charge the entire conversion,
 including Python object lookups, to time outside `infer_goals_into`.
 Twenty 192-batch samples gave median outside CPU shares of 0.31% installed,
 0.34% encoded and 7.36% with changing labels. Fresh installation used
-35.45% in twenty 96-batch samples. Both labeled paths exceed the allowance.
+31.29% in twenty 96-batch samples. Both labeled paths exceed the allowance.
 
 Use `python benchmarks/episode_cpu.py planning:choice --kernel planning --entry meaningful_choice`
 to alternate the initial state over three installed models and check all
 six choice measures. `planning:fresh_choice` includes rebuilding the three
 models and goal values from Python callbacks on every episode. Its median
-outside share was 35.74% in twenty 96-batch samples.
+outside share was 26.23% in twenty 96-batch samples.
+
+A shared Elisa traversal calls the transition model in state and action
+order. Static handlers enforce a closed state set for choice or assign
+successor IDs on first encounter for inference. Inference freezes the
+current frontier before adding successors, skips gaps after a frontier
+closes and never queries depth zero. Each graph crosses back in three
+typed buffers. Python callbacks and label lookups still require CPython
+during installation. The measurements include the full buffer transfer.
 
 Both installers fill a contiguous state-by-goal table in Elisa. Static
 handlers select all pairs for choice and only reached states with positive

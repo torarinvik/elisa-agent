@@ -63,6 +63,25 @@ def test_installed_choice_matches_recursive_reference() -> None:
             assert vars(actual) == pytest.approx(vars(expected), abs=1e-12)
 
 
+def test_choice_installation_rejects_unknown_targets_and_preserves_callback_exceptions() -> None:
+    if native.load("planning") is None:
+        pytest.skip("requires the native planning extension")
+    calls: list[tuple[int, int]] = []
+
+    def world(state: int, action: int) -> dict[int, float]:
+        calls.append((state, action))
+        return {state + 1: 1.}
+
+    def fail(state: int, action: int) -> dict[int, float]:
+        raise LookupError("transition failed")
+
+    for model, exception, message in [(world, ValueError, "outside the model"),
+                                      (fail, LookupError, "transition failed")]:
+        with pytest.raises(exception, match=message):
+            ChoiceModel([0, 1], [3, 4], {0: 1.}, lambda *_: 1., alone=model, among=world, held=world, default=3)
+    assert calls == [(0, 3), (0, 4), (1, 3)]
+
+
 def test_choice_valuation_visits_every_pair_in_order_even_with_zero_weight() -> None:
     if native.load("planning") is None:
         pytest.skip("requires the native planning extension")

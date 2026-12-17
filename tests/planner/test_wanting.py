@@ -202,6 +202,49 @@ def test_observation_buffer_rejects_incomplete_and_extra_records() -> None:
     assert output == array("q", [1, 1])
 
 
+def test_transition_discovery_numbers_shared_successors_once_and_keeps_zero_mass() -> None:
+    from nca import native
+
+    kernel = native.load("planning")
+    if kernel is None:
+        pytest.skip("requires the native planning extension")
+
+    def move(state: int, action: str) -> dict[int, float]:
+        return {state: .25, 3: .75, 2: 0.}
+
+    ids: dict[int, int] = {}
+    reached: set[int] = set()
+    rows: list[tuple[list[int], list[int], list[float]]] = []
+
+    def publish(ends: memoryview, targets: memoryview, chances: memoryview) -> bool:
+        rows.append((ends.tolist(), targets.tolist(), list(map(float, chances))))
+        return True
+
+    assert kernel.discover_transitions(([0, 1],), array("q"), ("move",), move, ids, reached, publish)
+    assert rows == [([3, 6], [0, 2, 3, 1, 2, 3], [.25, .75, 0.] * 2)]
+    assert ids == {0: 0, 1: 1, 3: 2, 2: 3}
+    assert reached == set(ids)
+
+
+def test_sparse_transition_discovery_skips_closed_depths_and_stops_at_zero() -> None:
+    from nca import native
+    from nca.planner.inverse import _transitions
+
+    kernel = native.load("planning")
+    if kernel is None:
+        pytest.skip("requires the native planning extension")
+    calls: list[int] = []
+
+    def move(state: int, action: str) -> dict[int, float]:
+        calls.append(state)
+        return {min(state + 1, 4): 1.}
+
+    graph = _transitions(kernel, {"move": 0}, move, {1: [0], 10**9: [3]})
+    assert calls == [3, 4, 0]
+    assert graph.ids == {3: 0, 4: 1, 0: 2, 1: 3}
+    assert list(graph.ends) == [1, 2, 3, 3]
+
+
 def test_goal_valuation_skips_unreached_and_disabled_pairs_and_stops_on_error() -> None:
     from nca import native
 

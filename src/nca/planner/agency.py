@@ -108,6 +108,20 @@ class Choice:
         return self.free - self.default
 
 
+@dataclass
+class _TransitionBuffers:
+    ends: array[int]
+    targets: array[int]
+    chances: array[float]
+
+    def publish(self, ends: memoryview, targets: memoryview, chances: memoryview) -> bool:
+        """Copy one complete graph in native byte order without boxing its edges."""
+        self.ends.frombytes(ends.cast("B"))
+        self.targets.frombytes(targets.cast("B"))
+        self.chances.frombytes(chances.cast("B"))
+        return True
+
+
 class ChoiceModel(Generic[S, A]):
     """A finite snapshot of three worlds for evaluating terminal-value choices in Elisa."""
 
@@ -124,20 +138,14 @@ class ChoiceModel(Generic[S, A]):
             raise ValueError("need states, actions and goals")
         columns = tuple(dict.fromkeys((*moves, default)))
         self._actions, self._width, self._default = len(moves), len(columns), columns.index(default)
-        self._ends = array("q")
-        self._targets = array("q")
-        self._chances = array("d")
+        rows = _TransitionBuffers(array("q"), array("q"), array("d"))
+        ordered = tuple(self._states)
         for model in (alone, among, held):
-            for state in self._states:
-                for action in columns:
-                    for target, chance in model(state, action).items():
-                        if target not in self._states:
-                            raise ValueError("transition reaches a state outside the model")
-                        self._targets.append(self._states[target])
-                        self._chances.append(chance)
-                    self._ends.append(len(self._targets))
+            if not kernel.fixed_transitions(ordered, columns, model, self._states, len(rows.targets), rows.publish):
+                raise ValueError("transition reaches a state outside the model")
+        self._ends, self._targets, self._chances = rows.ends, rows.targets, rows.chances
         self._values = array("d", [0.]) * (len(self._states) * len(goals))
-        if not kernel.choice_values(tuple(self._states), tuple(goals), value, self._values):
+        if not kernel.choice_values(ordered, tuple(goals), value, self._values):
             raise ValueError("invalid choice valuation dimensions")
         self._weights = array("d", goals.values())
 
