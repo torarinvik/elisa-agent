@@ -190,10 +190,10 @@ class IndexedRecords:
 
     def _lookup_many(self, references: Sequence[Ref], *, payloads: bool) -> Iterator[bytes | MemoryRecord]:
         self._check_reader()
-        lookup = self.store._kernel.lookup_payloads if payloads else self.store._kernel.lookup_records
+        lookup = self.store._kernel.lookup_text_payloads if payloads else self.store._kernel.lookup_text_records
         start, window = 0, len(references)
         while start < len(references):
-            requested = [reference.encode() for reference in references[start:start + window]]
+            requested = tuple(references[start:start + window])
             try:
                 page = lookup(
                     self.store._path, self.channel.encode(), requested, self.store._budget, self._budget)

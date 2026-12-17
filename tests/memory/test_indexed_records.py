@@ -824,3 +824,16 @@ def test_shifted_record_runs_survive_compaction_and_checkpoint(store: IndexedSto
         store.update(receipt, 42, [dict(channel=2, address=1, bytes=metadata)])
         reopened = IndexedStore(path).records(read_effect="read", write_effect="write")
         assert [row[2] for row in reopened.replay(limit=128)] == items
+
+
+def test_text_and_byte_lookup_share_order_and_missing_prefix(store: IndexedStore) -> None:
+    store.create_channels(1, 1, capacity_bytes=5000)
+    channel = store.records(read_effect="read", write_effect="write")
+    with expert_scope(BOTH):
+        ref = channel.append(MemoryRecord("item", b"\x00a", "source", 1.0))
+    kernel = store._kernel
+    for text, binary in ((kernel.lookup_text_records, kernel.lookup_records),
+                         (kernel.lookup_text_payloads, kernel.lookup_payloads)):
+        for keys in ((), (ref,), (ref, ref), (ref, ref + "\x00", ref), ("ø", ref), ("",)):
+            expected = binary(store._path, b"records", [key.encode() for key in keys], store._budget, 4096)
+            assert text(store._path, b"records", keys, store._budget, 4096) == expected

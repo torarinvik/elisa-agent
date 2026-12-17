@@ -3578,6 +3578,9 @@ metadata payloads. Directory workspace is still required.
 For exact and sampled retained replay, `IndexedRecords.get_many`
 scans one directory per page. A single request uses direct reference
 lookup. Larger batches group requests by checksum in Elisa.
+Static `RecordReferenceSource` handlers share the lookup algorithm
+between byte arrays and borrowed UTF-8 text. The Python adapter supplies
+a tuple of strings for each page, avoiding per-reference byte objects.
 Full comparisons distinguish collisions and preserve repeated requests.
 The iterator yields decoded records in request order and raises `KeyError`
 at the first missing reference. Each page has a single snapshot and a
