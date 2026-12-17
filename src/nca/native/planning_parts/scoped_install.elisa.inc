@@ -262,9 +262,10 @@ extend Specialize:
                 else:
                     row_of.push(-1)
 
-        # The sources with the row of each sequence among `candidates` the scope lacks.
-        def admitted_sources(candidates: view[i64], scope: i64, row_of: view[i64], sources: mutable darray[i64], seen: mutable darray[i64]) -> (sources: darray[i64], seen: darray[i64]) can[Memory.Allocate, Abort.Panic]:
-            for candidate in candidates |sources, seen| -> (sources, seen):
+        # The sources with the row of each sequence among `candidates` the scope lacks, marking
+        # each in `seen` with the scope.
+        def admitted_sources(candidates: view[i64], scope: i64, row_of: view[i64], sources: mutable darray[i64], seen: mutable view[i64]) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
+            for candidate in candidates |sources, seen| -> sources:
                 if row_of[candidate] >= 0 and seen[candidate] != scope:
                     sources.push(row_of[candidate])
                     seen[candidate] <- scope
@@ -277,10 +278,8 @@ extend Specialize:
         # The rows, the map sources of every scope and each scope's end among them.
         def scope_sources(catalog: ScopeCatalog&, rows: mutable darray[i64], row_of: view[i64], order: view[i64]) -> (rows: darray[i64], sources: darray[i64], limits: darray[i64]) can[Memory.Allocate, Abort.Panic]:
             for scope in 0..<WordTables::count(&catalog.scopes) |sources: mutable darray[i64] = [], limits: mutable darray[i64] = [], seen: mutable darray[i64] = [-1 for _ in row_of], rows| -> (rows, sources, limits):
-                rebind sources, seen =
-                    admitted_sources(members_of(catalog, scope), scope, row_of, sources, seen)
-                rebind sources, seen =
-                    admitted_sources(order, scope, row_of, sources, seen)
+                sources <- admitted_sources(members_of(catalog, scope), scope, row_of, sources, seen[0:seen.count])
+                sources <- admitted_sources(order, scope, row_of, sources, seen[0:seen.count])
                 limits.push(sources.count.i64())
 
         # The source order: outputs of rules without output variables, then every output.

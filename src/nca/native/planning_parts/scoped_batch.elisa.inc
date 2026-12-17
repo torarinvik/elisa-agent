@@ -181,14 +181,17 @@ module ScopedBatch:
 
         # `encoded` followed by the word count and words of installed type `number`.
         def with_type(encoded: mutable darray[i64], place: PlacedLayout, number: i64) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
-            first: i64 = place.types + 1 + place.words[number]
-            last: i64 = place.types + 1 + place.words[number + 1]
-            encoded.push(last - first).extend(place.words[first:last])
+            encoded <- encoded.push(place.words[number + 1] - place.words[number])
+            encoded <- encoded.extend(place.words[place.types + 1 + place.words[number]:place.types + 1 + place.words[number + 1]])
+            encoded
 
         # `encoded` followed by `children`, then the grounded record at `start` after its rule.
         def with_record(encoded: mutable darray[i64], children: view[i64], grounded: view[i64], start: i64) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
             requires start >= 0 and start.usize() < grounded.len
-            encoded.extend(children).push(grounded[start] - 1).extend(grounded[start + 2:start + 1 + grounded[start]])
+            encoded <- encoded.extend(children)
+            encoded <- encoded.push(grounded[start] - 1)
+            encoded <- encoded.extend(grounded[start + 2:start + 1 + grounded[start]])
+            encoded
 
         # A given node: its position, or -1, and its type.
         def given_node(node: i64, searched: SearchedGraph, place: PlacedLayout) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
