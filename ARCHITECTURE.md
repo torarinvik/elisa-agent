@@ -3880,8 +3880,11 @@ identifier per such pair, without its outcome or record body. Unused cases
 can return through trusted admission.
 
 For standalone raw pages, `PageBranches` opens one immutable indexed
-snapshot. Call `PageBranches::open_tree[Owner]` with a distinct nominal
-type for each independent owner. Trees, revisions, retained branches and
+snapshot. Use `try PageBranches::open_tree[fresh](...)` for independent
+open sites, or supply a distinct named owner type when explicit type
+annotations are needed. A fresh identity belongs to a source location.
+Repeated execution of one site still needs runtime scope checks.
+Trees, revisions, retained branches and
 tips carry this type parameter without adding fields to the file format.
 Both compilers check the owner of a tip against the tree at a qualified
 read before code generation. The storage tests check the diagnostic and
