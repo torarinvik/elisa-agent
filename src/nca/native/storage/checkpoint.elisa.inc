@@ -29,7 +29,7 @@ module IndexedPages:
                 raise RootError.Conflict if clock < header.clock or header.root.store != version.store or header.root.generation != version.generation
                 raise RootError.Exhausted if payload.len.u64() > 0x7fffffffffffffff - header.end_offset
                 draft: CheckpointDraft = |stream|
-                    layout: CheckpointLayout = CheckpointLayout{start: header.end_offset, location: header.end_offset + payload.len.u64(), capacity: (budget - 16) / 40}
+                    layout: CheckpointLayout = CheckpointLayout{start: header.end_offset, location: header.end_offset + payload.len.u64(), capacity: header.entry_limit}
                     try encoded(stream, header, clock, changes, layout)
                 (header.end_offset, draft)
             root: StoreRoot =

@@ -12,7 +12,7 @@ extend IndexedPages:
                 _ = fclose(source)
             header: DirectoryHeader = try opened_header(source, budget)
             raise RootError.Conflict if expected.store != header.root.store or expected.generation != header.root.generation or expected.transaction != header.root.transaction or expected.clock != header.clock
-            layout: CompactLayout = try measured(source, header, budget, output_bytes)
+            layout: CompactLayout = try measured(source, header, output_bytes)
             raise RootError.Conflict if expected.entries != layout.entries
             can WriteGeneration with CompactGeneration(source, header, layout):
                 _ = try StorePublication::create_exclusive(destination)
@@ -24,12 +24,11 @@ extend IndexedPages:
                 return relocated(source, target, header, layout) can[Blocking.IO, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]
 
         # Reserve the exact directory length before creating any output.
-        def measured(source: mutable void&, header: DirectoryHeader, budget: usize, output_bytes: u64) -> CompactLayout error[RootError] can[Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
-            requires budget >= 16
+        def measured(source: mutable void&, header: DirectoryHeader, output_bytes: u64) -> CompactLayout error[RootError] can[Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
             limit: u64 = output_bytes if output_bytes < 0x7fffffffffffffff else 0x7fffffffffffffff
             raise RootError.Exhausted if limit < StoreRoots::DataStart + 16
             while cursor < header.root.length |cursor: mutable u64 = 16, window: mutable DirectoryWindow = DirectoryWindow{start: 0, bytes: []}, previous: mutable PageExtent? = null, entries: mutable usize = 0, offset: mutable u64 = StoreRoots::DataStart, source| -> CompactLayout{manifest: offset, entries: entries}:
-                leaf: DirectoryLeaf = try DirectoryBlocks::decoded(source, header, &window, cursor, (budget - 16) / 40 - entries, previous, false)
+                leaf: DirectoryLeaf = try DirectoryBlocks::decoded(source, header, &window, cursor, header.entry_limit - entries, previous, false)
                 cursor <- leaf.next
                 previous <- leaf.items[leaf.block.count - 1]
                 entries += leaf.block.count

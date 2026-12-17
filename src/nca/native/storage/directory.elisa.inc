@@ -168,7 +168,7 @@ extend IndexedPages:
 
         def read_directory(stream: mutable void&, budget: usize, mode: DirectoryMode, requested: LookupIndex&) -> DirectoryScan error[RootError] can[Blocking.IO, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             header: DirectoryHeader = try opened_header(stream, budget)
-            index: DirectoryIndex = try DirectoryBlocks::read(stream, header, budget, mode, requested)
+            index: DirectoryIndex = try DirectoryBlocks::read(stream, header, mode, requested)
             DirectoryScan{directory: PageDirectory{root: header.root, end_offset: header.end_offset, clock: header.clock, entries: index.entries, blocks: index.blocks}, total: index.total}
 
         def physical_end(stream: mutable void&) -> u64 error[RootError] can[Blocking.IO, Unsafe.PointerCast]:
@@ -195,7 +195,7 @@ extend IndexedPages:
             format: u64 = StoreRoots::read_word(header[0:16], 0)
             raise RootError.Unsupported if format != DirectoryBlocks::Flat and format != DirectoryBlocks::Blocked and format != DirectoryBlocks::Runs
             raise RootError.Corrupt if format == DirectoryBlocks::Flat and (root.length - 16) % 40 != 0
-            DirectoryHeader{root: root, end_offset: end_offset, clock: StoreRoots::read_word(header[0:16], 8), format: format}
+            DirectoryHeader{root: root, end_offset: end_offset, clock: StoreRoots::read_word(header[0:16], 8), format: format, entry_limit: (budget - 16) / 40}
 
         def loaded_extent(stream: mutable void&, item: PageExtent, budget: usize) -> darray[u8] error[RootError] can[Blocking.IO, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             raise RootError.Exhausted if item.length > budget.u64()

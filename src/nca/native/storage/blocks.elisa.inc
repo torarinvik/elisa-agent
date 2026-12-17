@@ -77,6 +77,7 @@ struct DirectoryHeader:
     end_offset: u64
     clock: u64
     format: u64
+    entry_limit: usize
 
 # One forward scan over a locked manifest. Shared leaves can lie far
 # away, so retain nearby descriptors across seeks to those leaves.
@@ -105,18 +106,18 @@ module DirectoryBlocks:
         const Runs: u64 = 0x034547415041434e
         const Capacity: usize = 100
 
-        def read(stream: mutable void&, header: DirectoryHeader, budget: usize, mode: DirectoryMode, requested: LookupIndex&) -> DirectoryIndex error[RootError] can[Blocking.IO, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
-            requires header.root.length >= 16 and budget >= 16
+        def read(stream: mutable void&, header: DirectoryHeader, mode: DirectoryMode, requested: LookupIndex&) -> DirectoryIndex error[RootError] can[Blocking.IO, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            raise RootError.Corrupt if header.root.length < 16
             match mode:
                 DirectoryMode.Full:
                     can Selection with AllEntries():
-                        return try scan(stream, header, budget)
+                        return try scan(stream, header)
                 DirectoryMode.Sparse:
                     can Selection with FirstEntries():
-                        return try scan(stream, header, budget)
+                        return try scan(stream, header)
                 DirectoryMode.Exact:
                     can Selection with RequestedEntries(requested):
-                        return try scan(stream, header, budget)
+                        return try scan(stream, header)
 
     private:
         # Only retention varies. Every policy checks every record, including
@@ -150,11 +151,11 @@ module DirectoryBlocks:
                 for item in items |entries| -> entries:
                     entries.push(item) if LookupKeys::contains(requested, item)
 
-        def scan(stream: mutable void&, header: DirectoryHeader, budget: usize) -> DirectoryIndex error[RootError] can[Selection, Blocking.IO, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
-            requires header.root.length >= 16 and budget >= 16
+        def scan(stream: mutable void&, header: DirectoryHeader) -> DirectoryIndex error[RootError] can[Selection, Blocking.IO, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            requires header.root.length >= 16
             keep_blocks: bool = Selection.keep_blocks()
             while cursor < header.root.length |cursor: mutable u64 = 16, window: mutable DirectoryWindow = DirectoryWindow{start: 0, bytes: []}, total: mutable usize = 0, previous: mutable PageExtent? = null, entries: mutable darray[PageExtent] = [], blocks: mutable darray[IndexBlock] = [], stream| -> DirectoryIndex{total: total, entries: entries, blocks: blocks}:
-                leaf: DirectoryLeaf = try decoded(stream, header, &window, cursor, (budget - 16) / 40 - total, previous, keep_blocks)
+                leaf: DirectoryLeaf = try decoded(stream, header, &window, cursor, header.entry_limit - total, previous, keep_blocks)
                 cursor <- leaf.next
                 total += leaf.block.count
                 previous <- leaf.items[leaf.block.count - 1]

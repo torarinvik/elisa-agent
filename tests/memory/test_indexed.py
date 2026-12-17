@@ -216,6 +216,19 @@ def test_shared_directory_blocks(store: IndexedStore, tmp_path: Path) -> None:
     assert output == expected
     with pytest.raises(BufferError):
         IndexedStore(path, directory_bytes=3000).inspect()
+    # The small manifest still references all 250 decoded entries.
+    required = 16 + 250 * 40
+    short = IndexedStore(path, directory_bytes=required - 1)
+    destination = tmp_path / "copy"
+    with pytest.raises(BufferError):
+        short.inspect()
+    with pytest.raises(BufferError):
+        short.compact_to(destination, snapshot)
+    assert not destination.exists()
+    exact = IndexedStore(path, directory_bytes=required)
+    assert exact.inspect() == snapshot
+    assert exact.compact_to(destination, snapshot) == snapshot
+    assert IndexedStore(destination).inspect() == snapshot
     # The first leaf belongs to the initial flat manifest, now outside both roots.
     with path.open("r+b") as stream:
         stream.seek(original - 250 * 40 + 32)
