@@ -131,6 +131,22 @@ class _Columns(NamedTuple):
     label_ends: array[int]
 
 
+@dataclass(slots=True)
+class _Retained:
+    inputs: bytes | bytearray
+    input_ends: array[int]
+    labels: bytes | bytearray
+    label_ends: array[int]
+    baseline: bytearray
+
+    def make_writable(self) -> None:
+        """Make the first page independently extensible before either column grows."""
+        inputs, labels = bytearray(self.inputs), bytearray(self.labels)
+        if self.input_ends is self.label_ends:
+            self.label_ends = self.label_ends[:]
+        self.inputs, self.labels = inputs, labels
+
+
 class _Prepared(NamedTuple):
     references: tuple[Ref, ...]
     pages: list[_Columns]
@@ -174,11 +190,9 @@ class NativeReplay:
         self._replaying: dict[tuple[int, bool], dict[str, int | float | bool]] = {}
         self._libraries: dict[bytes, int] = {}
         self._routes, self._tallies = array("q"), array("q")
-        self._owners, self._input_ends, self._label_ends = array("q"), array("q"), array("q")
-        self._inputs, self._labels = bytearray(), bytearray()
-        self._baseline, self._known, self._outcomes = bytearray(), bytearray(), bytearray()
-        self._retained = dict(inputs=self._inputs, input_ends=self._input_ends, labels=self._labels,
-                              label_ends=self._label_ends, baseline=self._baseline)
+        self._owners = array("q")
+        self._known, self._outcomes = bytearray(), bytearray()
+        self._retained = _Retained(bytearray(), array("q"), bytearray(), array("q"), bytearray())
 
     def __len__(self) -> int:
         return len(self._routes) // 2
@@ -227,17 +241,21 @@ class NativeReplay:
             raise IndexError("no route has this index")
         if not input or not label:
             raise ValueError("a retained case has an input and a label")
-        if self.cases >= self.max_cases:
+        index = len(self._owners)
+        if index >= self.max_cases:
             raise ValueError("retained replay exceeds case budget")
+        columns = self._retained
+        if type(columns.inputs) is bytes:
+            columns.make_writable()
         self._owners.append(route)
-        self._inputs += input
-        self._input_ends.append(len(self._inputs))
-        self._labels += label
-        self._label_ends.append(len(self._labels))
-        self._baseline.append(1 if passed else 0)
+        columns.inputs += input
+        columns.input_ends.append(len(columns.inputs))
+        columns.labels += label
+        columns.label_ends.append(len(columns.labels))
+        columns.baseline.append(1 if passed else 0)
         self._known.append(_UNKNOWN)
         self._outcomes.append(0)
-        return self.cases - 1
+        return index
 
     def retain_attested(self, memory: MemoryBackend, retained: Sequence[Attestation], issuers: Issuers,
                         routes: Mapping[str, int], case: Callable[[MemoryRecord], tuple[bytes, bytes]]) -> None:
@@ -260,12 +278,19 @@ class NativeReplay:
         count = len(batch.references)
         if not count:
             return
-        for page in batch.pages:
-            self._inputs += page.inputs
-            self._labels += page.labels
-            self._input_ends.extend(page.input_ends)
-            self._label_ends.extend(page.label_ends)
-        self._baseline.extend(batch.baseline)
+        columns = self._retained
+        if not self._owners and len(batch.pages) == 1:
+            # This page is private. Native consumers borrow it read-only.
+            columns.inputs, columns.input_ends, columns.labels, columns.label_ends = batch.pages[0]
+        else:
+            if type(columns.inputs) is bytes:
+                columns.make_writable()
+            for page in batch.pages:
+                columns.inputs += page.inputs
+                columns.labels += page.labels
+                columns.input_ends.extend(page.input_ends)
+                columns.label_ends.extend(page.label_ends)
+        columns.baseline.extend(batch.baseline)
         self._owners.extend(array("q", [route]) * count)
         self._known.extend(bytes([_UNKNOWN]) * count)
         self._outcomes.extend(bytes(count))
@@ -298,7 +323,7 @@ class NativeReplay:
                     index = owners if self._owners[owners] == route else None
                 else:
                     index = owners.get(route) if owners is not None else None
-                known = unseen.get(reference) if index is None else "01"[self._baseline[index]]
+                known = unseen.get(reference) if index is None else "01"[self._retained.baseline[index]]
                 if known is None:
                     available -= 1
                     if available < 0:
@@ -309,7 +334,7 @@ class NativeReplay:
 
         # Finish all user conversions before publishing any replay index.
         prepared: dict[int, _Prepared] = {}
-        input_start, label_start = len(self._inputs), len(self._labels)
+        input_start, label_start = len(self._retained.inputs), len(self._retained.labels)
         for route, row in pending.items():
             references, outcomes = (tuple(row), "".join(row.values())) if isinstance(row, dict) else row
             pages: list[_Columns] = []

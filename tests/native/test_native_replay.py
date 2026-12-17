@@ -898,6 +898,34 @@ def test_retired_baselines_remain_distinct_across_routes(
             gate.add_attested(store, [conflict], {"lab"}, routes, case_of)
 
 
+@pytest.mark.parametrize("scalar_growth", [True, False])
+def test_shared_retained_page_detaches_before_growth(
+        store: MemoryBackend, libraries: dict[str, Path], scalar_growth: bool) -> None:
+    from nca.retention.native import PayloadSlices
+
+    replay = NativeReplay(capacity=8, max_cases=3)
+    expert = replay.library(libraries["expert"])
+    route = replay.route(expert)
+    keys = tuple(store.append(MemoryRecord("case", data, "source", i))
+                 for i, data in enumerate((b"a", b"b", b"cde")))
+    first = evaluation("first", benchmark(keys[:2]), (True, True), "lab", records=keys[:2])
+    replay.retain_attested(store, [first], {"lab"}, {"first": route}, PayloadSlices(slice(None), slice(None)))
+    assert replay._retained.inputs is replay._retained.labels
+    assert replay._retained.input_ends is replay._retained.label_ends
+    assert replay.gate({route: expert}).accepted
+    if scalar_growth:
+        replay.retain(route, b"cde", b"c", passed=True)
+    else:
+        last = evaluation("last", benchmark(keys[2:]), (True,), "lab", records=keys[2:])
+        replay.retain_attested(store, [last], {"lab"}, {"last": route}, PayloadSlices(slice(None), slice(1)))
+    columns = replay._retained
+    assert columns.inputs == b"abcde" and columns.input_ends == array("q", [1, 2, 5])
+    assert columns.labels == b"abc" and columns.label_ends == array("q", [1, 2, 3])
+    assert columns.baseline == b"\x01" * 3
+    verdict = replay.gate({route: expert})
+    assert verdict.accepted and verdict.cases == 3
+
+
 def test_retained_slices_across_pages_and_routes(
         store: MemoryBackend, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from nca.memory import IndexedRecords

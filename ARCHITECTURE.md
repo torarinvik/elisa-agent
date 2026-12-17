@@ -3756,8 +3756,11 @@ exclusive and clipped to the payload, and stride must be one.
 For indexed records, `IndexedPages::lookup_columns` verifies a bounded
 page and packs both ranges in the same call. Both columns must fit before
 Elisa writes either set of cumulative offsets into the caller's buffers.
-Equal ranges at equal offsets share the left column. Python receives
-packed bytes and checks read access again on each resume. The sliced
+Equal ranges at equal offsets share the left column. Python checks
+read access again on each resume. An empty replay takes ownership of
+a single prepared page directly. Native readers borrow the packed bytes
+and offsets. The first subsequent append makes the byte buffers writable
+and separates any shared offsets before either column grows. The sliced
 eviction control measures seven native calls per batch, including this
 lookup, gate creation, evidence validation, admission, withdrawal,
 eviction and replenishment.

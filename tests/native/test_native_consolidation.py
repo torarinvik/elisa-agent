@@ -24,7 +24,8 @@ def twin(kind: str, input: bytes, confidence: float) -> bytes:
 
 
 def input_of(replay: NativeReplay, case: int) -> bytes:
-    return bytes(replay._inputs[replay._input_ends[case - 1] if case else 0:replay._input_ends[case]])
+    ends = replay._retained.input_ends
+    return bytes(replay._retained.inputs[ends[case - 1] if case else 0:ends[case]])
 
 
 @pytest.mark.parametrize("seed", range(12))
