@@ -48,6 +48,7 @@ extend IndexedPages:
                 if channel.kind != 1 or query.first > query.last:
                     []
                 else:
+                    raise RootError.Corrupt if channel.number == 0 or channel.number > 0x7fffffffffffffff
                     try channel_rows(stream, &directory, channel.number, query, budget, payload_bytes)
             ChannelRead{receipt: PageReceipts::of(&directory), capacity: catalog.capacity, used: catalog.used, rows: rows}
 
@@ -91,7 +92,7 @@ extend IndexedPages:
                     output[index] <- byte
 
         def named_channel(stream: mutable void&, directory: PageDirectory&, channels: usize, name: view[u8], budget: usize, pending: view[u8]) -> NamedChannel error[RootError] can[Blocking.IO, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
-            requires channels < directory.entries.count
+            raise RootError.Corrupt if channels >= directory.entries.count
             for index, item in directory.entries[1:channels + 1].enumerate() |stream, found: mutable NamedChannel = NamedChannel{number: 0, kind: 0, position: 0, used: 0, entries: 0}| -> found:
                 raise RootError.Corrupt if item.address != index.u64() + 1 or item.length < 25
                 if item.length - 25 == name.len.u64():

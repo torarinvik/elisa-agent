@@ -100,9 +100,7 @@ extend IndexedPages:
 
         def record_channel(stream: mutable void&, directory: PageDirectory&, catalog: ChannelCatalog, name: view[u8], budget: usize) -> NamedChannel error[RootError] can[Blocking.IO, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             channel: NamedChannel = |stream|
-                raise RootError.Corrupt if catalog.channels >= directory.entries.count
-                empty: u8[1] = []
-                try named_channel(stream, directory, catalog.channels, name, budget, empty[0:0])
+                try named_channel(stream, directory, catalog.channels, name, budget, name[0:0])
             raise RootError.Conflict if channel.kind == 1
             raise RootError.Corrupt if channel.used > catalog.used or channel.position > 0x7fffffffffffffff
             raise RootError.Corrupt if channel.kind == 0 and channel.entries != 0

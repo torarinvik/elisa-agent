@@ -598,7 +598,7 @@ def test_indexed_steps_match_journal(journal_path: tuple[Path, Store], tmp_path:
     target = tmp_path / "steps"
     store = IndexedStore(target)
     receipt = store.create_channels(1, 1, capacity_bytes=256)
-    names = ("a", "b", "c")
+    names = ("a", "aμ", "aμb")
     limits = array("q", [0, 3, 1])
     sizes = array("q", [1, 0, 1, 1, 1, -1, -1, -1, 0, -1, -1, -1])
     for transaction in range(2, 6):

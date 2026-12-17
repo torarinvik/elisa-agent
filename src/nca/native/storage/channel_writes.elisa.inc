@@ -90,7 +90,9 @@ extend IndexedPages:
                         raise RootError.Corrupt if channel.used > catalog.used
                         channels.push(channel)
                         policy: Retention = Retention{before: batch.before, change_pin: batch.change_pin, address: batch.address, pinned: batch.pinned}
-                        try retention_plan(stream, &directory, channel, policy, budget, removed[0:removed.count], pending)
+                        mask: mutable view[bool] = removed[:]
+                        assert(mask.len == directory.entries.count)
+                        try retention_plan(stream, &directory, channel, policy, budget, mask, pending)
                     raise RootError.Corrupt if plan.released > catalog.used - released
                     released <- released + plan.released
                     deleted <- deleted + 2 * plan.count
@@ -147,9 +149,9 @@ extend IndexedPages:
                 try merge_packed(retained, start, rows, data, budget)
 
         def channel_header(data: mutable darray[u8], catalog: ChannelCatalog, clock: u64) -> darray[u8] can[Abort.Panic, Memory.Allocate]:
-            prefix: darray[u8] = StoreRoots::append_word(data, 0x3130504d4941434e).append_word(catalog.capacity).append_word(catalog.used).append_word(clock).append_word(catalog.channels.u64())
-            for word in catalog.fingerprint |data: mutable darray[u8] = prefix| -> data:
-                data <- StoreRoots::append_word(data, word)
+            data <- data.append_word(0x3130504d4941434e).append_word(catalog.capacity).append_word(catalog.used).append_word(clock).append_word(catalog.channels.u64())
+            for word in catalog.fingerprint |data| -> data:
+                data <- data.append_word(word)
 
         def packed_frame(frame: ChannelFrame&, batches: darray[ChannelBatch]&, clock: u64) -> PackedFrame can[Abort.Panic, Memory.Allocate]:
             headers, catalog =

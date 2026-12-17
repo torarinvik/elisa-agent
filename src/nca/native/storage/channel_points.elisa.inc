@@ -20,8 +20,7 @@ extend IndexedPages:
             for name in names[0:names.count] |stream, seen: mutable set[sview] = {}, channels: mutable darray[NamedChannel] = []| -> channels:
                 raise RootError.Conflict if name in seen
                 seen <- seen.add(name)
-                bytes: darray[u8] = [byte for byte in name]
-                channels.push(try named_channel(stream, directory, catalog.channels, bytes[0:bytes.count], budget, bytes[0:0]))
+                channels.push(try named_channel(stream, directory, catalog.channels, name[:], budget, name[0:0]))
 
     public:
         def read_working_into(path: cstr, expected: PageReceipt, channels: darray[ChannelState]&, names: darray[sview]&, points: view[i64], rows: mutable view[i64], payload: mutable view[u8], resident: ResidentBudget, budget: usize, shared: bool = false) -> CachedPageReadResult error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast, Global.Read, Global.Write]:
@@ -49,17 +48,21 @@ extend IndexedPages:
                             hits += 1
                             true
                         elif PageResidency::touch(cache, page) is span:
+                            assert(span.first <= span.end and span.end <= data.count and data.count <= payload.len)
                             raise RootError.Exhausted if span.end - span.first > payload.len - data.count
                             data <- PageResidency::reuse(data, span, payload.len)
                             hits += 1
                             true
                         elif (try visible_extent(stream, &directory, resolved[page.channel], page.address, state.retention, budget)) is item:
                             raise RootError.Exhausted if item.length > (payload.len - data.count).u64()
-                            cache <- |data, stream, cache|
-                                first: usize = data.count
-                                data.resize(first + item.length.usize())
-                                try fill_at(stream, item, data[0:data.count], first)
-                                PageResidency::remember(cache, page, PageSpan{first: first, end: data.count}, resident) can Global{Read,Write}
+                            _ = |data, stream, cache|
+                                span: PageSpan = |data, stream|
+                                    first: usize = data.count
+                                    data.resize(first + item.length.usize())
+                                    try fill_at(stream, item, data[0:data.count], first)
+                                    PageSpan{first: first, end: data.count}
+                                assert(span.end >= span.first and resident.bytes >= 0 and resident.entries >= 0)
+                                cache <- PageResidency::remember(cache, page, span, resident) can Global{Read,Write}
                             true
                         else:
                             false
