@@ -99,7 +99,7 @@ extend IndexedPages:
                 position: u64 = try reference_position(stream, directory, channel, query.reference, query.after)
                 return [] if position == 0
                 extent: PageExtent = try record_extent(directory, channel, position)
-                return [RecordRow{position: position, reference: [byte for byte in query.reference], encoded: try verified_body(stream, extent, query.reference, payload_bytes)}]
+                return [RecordRow{position: position, reference: darray[u8](query.reference), encoded: try verified_body(stream, extent, query.reference, payload_bytes)}]
             first, end = record_range(directory, channel, query.after)
             for item in directory.entries[first:end] |stream, remaining: mutable usize = payload_bytes, rows: mutable darray[RecordRow] = []| -> rows:
                 return rows if rows.count == query.limit
@@ -113,7 +113,7 @@ extend IndexedPages:
                     else:
                         []
                 remaining -= encoded.count
-                rows.push(RecordRow{position: item.address, reference: [byte for byte in bytes[1:72]], encoded: encoded})
+                rows.push(RecordRow{position: item.address, reference: darray[u8](bytes[1:72]), encoded: encoded})
 
         effect RecordReferenceSource:
             def at(index: usize) -> view[u8]
@@ -517,8 +517,9 @@ extend IndexedPages:
 
         def evict_records(path: cstr, name: view[u8], transaction: u64, requests: darray[EvictionRequest]&, needed: u64, forced: bool, budget: usize, payload_bytes: usize) -> darray[u64] error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             charges: mutable darray[u64] = [0 for _ in requests[:]]
-            processed: usize = try evict_records_into(path, name, transaction, requests, needed, forced, charges[:], budget, payload_bytes)
-            charges <- charges.resize(processed)
+            _ = |charges|
+                processed: usize = try evict_records_into(path, name, transaction, requests, needed, forced, charges[:], budget, payload_bytes)
+                charges <- charges.resize(processed)
             charges
 
         # Zero means absent. Every removed record also releases its 71-byte key.
@@ -530,10 +531,9 @@ extend IndexedPages:
                 released <-
                     snapshot: RecordResult = try read_records(path, query, budget, payload_bytes)
                     return 0 if snapshot.rows.count == 0
-                    row: RecordRow& = &snapshot.rows[0]
-                    body: view[u8] = row.encoded[:]
+                    body: view[u8] = snapshot.rows[0].encoded[:]
                     try validate_record(body)
-                    change: RecordChange = RecordChange{name: name, reference: reference, encoded: body, remove: row.position}
+                    change: RecordChange = RecordChange{name: name, reference: reference, encoded: body, remove: snapshot.rows[0].position}
                     raise RootError.Conflict if transaction == snapshot.receipt.transaction
                     catch change_record(path, snapshot.receipt, transaction, change, budget, payload_bytes):
                         _:
@@ -589,8 +589,7 @@ extend IndexedPages:
                     _ =
                         encoded: darray[u8] = try RecordCodec::encode(&value, payload_bytes)
                         raise RootError.Exhausted if encoded.count > 0x7fffffffffffffff - payload.count
-                        digest: darray[u8] = try record_reference(encoded[:])
-                        references.extend(digest[:])
+                        references.extend((try reference_bytes(encoded[:]))[:])
                         payload.extend(encoded[:])
                     ends <- ends.push(payload.count.u64())
             EncodedRecords{ends: ends, references: references, payload: payload}
@@ -600,12 +599,13 @@ extend IndexedPages:
         def append_bound_records(path: cstr, name: view[u8], transaction: u64, ends: view[u64], references: view[u8], payload: view[u8], budget: usize, payload_bytes: usize) -> darray[u64] error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             raise RootError.Conflict if transaction == 0 or ends.len.u64() > 0xffffffffffffffff - transaction
             raise RootError.Corrupt if references.len % 71 != 0 or references.len / 71 != ends.len
-            final: u64 =
-                for boundary in ends |previous: mutable u64 = 0| -> previous:
-                    raise RootError.Corrupt if boundary <= previous or boundary > payload.len.u64()
-                    raise RootError.Exhausted if boundary - previous > payload_bytes.u64()
-                    previous <- boundary
-            raise RootError.Corrupt if final != payload.len.u64()
+            _ =
+                final: u64 =
+                    for boundary in ends |previous: mutable u64 = 0| -> previous:
+                        raise RootError.Corrupt if boundary <= previous or boundary > payload.len.u64()
+                        raise RootError.Exhausted if boundary - previous > payload_bytes.u64()
+                        previous <- boundary
+                raise RootError.Corrupt if final != payload.len.u64()
             for index, boundary in ends.enumerate() |start: mutable usize = 0, positions: mutable darray[u64] = []| -> positions:
                 positions <-
                     body: view[u8] = payload[start:boundary.usize()]
@@ -622,10 +622,11 @@ extend IndexedPages:
             raise RootError.Conflict if transaction == 0 or requests.count.u64() > (0xffffffffffffffff - transaction) / 2
             for index, request in requests[:].enumerate() |results: mutable darray[RecordReplacementResult] = []| -> results:
                 results <-
-                    sequence: u64 = transaction + 2 * index.u64()
-                    released: u64 = try remove_record(path, name, request.previous[:], sequence, budget, payload_bytes)
-                    return results if released == 0
-                    added: RecordAppend = try append_record(path, name, sequence + 1, &request.value, budget, payload_bytes)
+                    released, added =
+                        sequence: u64 = transaction + 2 * index.u64()
+                        released: u64 = try remove_record(path, name, request.previous[:], sequence, budget, payload_bytes)
+                        return results if released == 0
+                        (released, try append_record(path, name, sequence + 1, &request.value, budget, payload_bytes))
                     results.push(RecordReplacementResult{released: released, position: added.position, reference: added.reference})
 
         def change_record(path: cstr, expected: PageReceipt, transaction: u64, change: RecordChange, budget: usize, payload_bytes: usize) -> PageReceipt error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:

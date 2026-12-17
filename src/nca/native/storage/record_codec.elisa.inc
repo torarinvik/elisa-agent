@@ -162,7 +162,15 @@ module RecordCodec:
             ((try nibble(high)) << 4) | (try nibble(low))
 
         def unescaped(text: view[u8]) -> darray[u8] error[RootError] can[Abort.Panic, Memory.Allocate]:
-            while index < text.len |index: mutable usize = 0, result: mutable darray[u8] = []| -> result:
+            first_escape: usize =
+                while index < text.len and text[index] != 92 |index: mutable usize = 0| -> index:
+                    index += 1
+            return darray[u8](text) if first_escape == text.len
+            # Each escape consumes more bytes than it produces.
+            result: mutable darray[u8] = []
+            result <- result.reserve(text.len)
+            result <- result.extend(text[:first_escape])
+            while index < text.len |index: mutable usize = first_escape, result| -> result:
                 byte, width =
                     if text[index] != 92:
                         (text[index], 1.usize())
@@ -189,7 +197,7 @@ module RecordCodec:
 
         def reference(bytes: view[u8]) -> darray[u8] error[RootError] can[Abort.Panic, Memory.Allocate]:
             raise RootError.Corrupt if not valid_reference(bytes)
-            [byte for byte in bytes]
+            darray[u8](bytes)
 
         def parents(bytes: view[u8]) -> darray[darray[u8]] error[RootError] can[Abort.Panic, Memory.Allocate]:
             return [] if bytes.len == 0
@@ -211,11 +219,11 @@ module RecordCodec:
                 [try pair(text[index * 2], text[index * 2 + 1]) for index in 0..<(text.len / 2)]
             supersedes: darray[u8] = [] if fields.supersedes == 0 else try reference(body[fields.supersedes:fields.supersedes + 71])
             RecordValue{
-                type_id: [byte for byte in body[fields.type_start:body.len - 2]],
+                type_id: darray[u8](body[fields.type_start:body.len - 2]),
                 payload: payload,
                 producer: try unescaped(body[fields.producer.start:fields.producer.end]),
-                observed_at: [byte for byte in body[fields.observed.start:fields.observed.end]],
+                observed_at: darray[u8](body[fields.observed.start:fields.observed.end]),
                 parents: try parents(body[fields.parents:fields.parents_end]),
-                confidence: [byte for byte in body[fields.confidence.start:fields.confidence.end]],
+                confidence: darray[u8](body[fields.confidence.start:fields.confidence.end]),
                 supersedes: supersedes
             }

@@ -111,8 +111,7 @@ module StoreRoots:
 
     public:
         def encode(root: StoreRoot) -> darray[u8] error[RootError] can[Abort.Panic, Memory.Allocate]:
-            record = try descriptor(root)
-            [byte for byte in record]
+            darray[u8](try descriptor(root))
 
         # Publication needs exactly one descriptor, independent of the manifest size.
         def descriptor(root: StoreRoot) -> u8[64] error[RootError] can[Abort.Panic]:

@@ -82,7 +82,7 @@ module PageBranches:
         def read(tree: PageTree&, branch: PageTip, point: PageLookup, budget: usize) -> BranchRead error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             if (try revision(tree, branch, point)) is item:
                 raise RootError.Exhausted if item.end - item.start > budget
-                return BranchRead{present: true, bytes: [byte for byte in tree.payload[item.start:item.end]]}
+                return BranchRead{present: true, bytes: darray[u8](tree.payload[item.start:item.end])}
             if (try IndexedPages::lookup(tree.path, &tree.base, point.channel, point.address)) is extent:
                 if extent.address == point.address:
                     return BranchRead{present: true, bytes: try IndexedPages::fetched(tree.path, extent, budget)}

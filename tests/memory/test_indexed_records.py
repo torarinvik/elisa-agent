@@ -8,7 +8,7 @@ import pytest
 
 from nca import native
 from nca.effects import EffectDenied, effect_scope, expert_scope
-from nca.memory import IndexedStore, MemoryBackend, MemoryFull, MemoryRecord, StoreConflict
+from nca.memory import IndexedRecords, IndexedStore, MemoryFull, MemoryRecord, StoreConflict
 
 BOTH = frozenset({"read", "write"})
 
@@ -20,7 +20,7 @@ def store(tmp_path: Path) -> IndexedStore:
     return IndexedStore(tmp_path / "store")
 
 
-def records(store: IndexedStore) -> MemoryBackend:
+def records(store: IndexedStore) -> IndexedRecords:
     return store.records(read_effect="read", write_effect="write")
 
 
@@ -621,6 +621,14 @@ def test_record_text_budget_counts_encoded_bytes(store: IndexedStore) -> None:
         with pytest.raises(store._kernel.RootError) as failure:
             store._kernel.encode_record(value, budget)
         assert failure.value.code == 6
+    assert store._kernel.encode_record(value, len(encoded)) == encoded
+
+
+@pytest.mark.parametrize("producer", ["ø🎵" * 512, "ø🎵" * 512 + '\x00"\\', '\\' + "ø🎵" * 512])
+def test_native_codec_preserves_long_producer_bytes(store: IndexedStore, producer: str) -> None:
+    encoded = MemoryRecord("item", b"", producer, 1).encode()
+    value = store._kernel.decode_record(encoded)
+    assert value["producer"] == producer.encode()
     assert store._kernel.encode_record(value, len(encoded)) == encoded
 
 
