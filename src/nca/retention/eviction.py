@@ -117,5 +117,5 @@ def evict(memory: MemoryBackend, requested: Sequence[Ref], *,
         withdrawn = sampler.withdraw(gone) if sampler is not None and gone else {}
     if forced and gone:
         unprotected = tuple(dict.fromkeys(
-            identity for identity, records in evidence if gone.intersection(records)))
+            identity for identity, records in evidence if not gone.isdisjoint(records)))
     return Eviction(tuple(removed), freed, kept, withdrawn, unprotected)

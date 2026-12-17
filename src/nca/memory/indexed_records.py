@@ -18,7 +18,7 @@ from nca.objects import Ref
 def _number_token(value: float | None) -> bytes:
     if value is None:
         return b"null"
-    if type(value) is float:
+    if type(value) is int or type(value) is float:
         return repr(value).encode("ascii")
     if isinstance(value, bool):
         return b"true" if value else b"false"
@@ -41,7 +41,7 @@ class _Value(TypedDict):
     payload: bytes
     producer: bytes
     observed_at: bytes
-    parents: list[bytes]
+    parents: Sequence[bytes]
     confidence: bytes
     supersedes: bytes
 
@@ -52,11 +52,13 @@ class _Replacement(TypedDict):
 
 
 def _value(record: MemoryRecord) -> _Value:
+    parents = record.parents
     return {
         "type_id": record.type_id.encode(), "payload": record.payload,
         "producer": record.producer.encode(), "observed_at": _number_token(record.observed_at),
-        "parents": [parent.encode() for parent in record.parents],
-        "confidence": _number_token(record.confidence), "supersedes": (record.supersedes or "").encode(),
+        "parents": [parent.encode() for parent in parents] if parents else (),
+        "confidence": _number_token(record.confidence),
+        "supersedes": supersedes.encode() if (supersedes := record.supersedes) else b"",
     }
 
 
