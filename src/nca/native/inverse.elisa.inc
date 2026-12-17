@@ -291,46 +291,47 @@ module Inverse:
             try filter_goals(actions, ends, targets, chances, values, grouped[0:grouped.count], indices[0:indices.count], limits[0:limits.count], priors, sureness, along)
 
         def filter_goals(actions: i64, ends: view[i64], targets: view[i64], chances: view[f64], values: view[f64], grouped: view[i64], indices: view[i64], limits: view[i64], priors: view[f64], sureness: f64, along: bool) -> darray[f64] error[PlanningError] can[Memory.Allocate, Abort.Panic]:
+            # Keep chronological likelihoods only for goals with positive mass.
+            supported: darray[i64] = [goal.i64() for goal, prior in priors.enumerate() if prior > 0.0]
             posterior: mutable darray[f64] =
-                goals: i64 = priors.len.i64()
+                goals: i64 = supported.count.i64()
                 count: i64 = grouped.len.i64()
                 likelihoods: darray[f64] =
                     states: i64 = try validate(actions, ends, targets, chances, values, grouped, limits, -1, priors)
                     starts: mutable darray[i64] = [0 for _ in 0..<(limits.len + 1)]
                     order: darray[i64] = try schedule(actions, ends, targets, grouped, limits, -1, starts[0:starts.count])
-                    for goal in 0..<goals |likelihoods: mutable darray[f64] = [0.0 for _ in 0..<(goals * count)], history: mutable darray[f64] = [0.0 for _ in 0..<(2 * states)], scores: mutable darray[f64] = [0.0 for _ in ends], rewards: mutable darray[f64] = [0.0 for _ in 0..<states]| -> likelihoods:
-                        if priors[goal] > 0.0:
-                            for state in 0..<states |rewards|:
-                                rewards[state] <- values[state * goals + goal]
-                            for depth, stop in limits.enumerate() |history, scores, likelihoods, first: mutable i64 = 0|:
-                                likelihoods <- |history, scores|
-                                    layer_base: i64 = |history, scores|
-                                        offset: i64 = (1 - depth % 2) * states
-                                        try hard_layer(actions, ends, targets, chances, rewards[0:rewards.count], order[starts[depth + 1]:starts[depth]], history[0:history.count], offset, scores[0:scores.count], along or depth == 0, depth == 0)
-                                        offset
-                                    # Once this layer is complete the preceding row is free.
-                                    # Reuse it for normalizers when there are enough observations
-                                    # to pay for evaluating every reachable state.
-                                    spare: i64 = states - layer_base
-                                    reuse: bool = stop - first > starts[depth] - starts[depth + 1]
-                                    if reuse:
-                                        for state in order[starts[depth + 1]:starts[depth]] |history|:
-                                            history[spare + state] <-
-                                                base: i64 = state * actions
-                                                log_normalizer(scores[base:base + actions], history[layer_base + state], sureness)
-                                    for entry in first..<stop |likelihoods| -> likelihoods:
-                                        row: i64 = grouped[entry]
-                                        state: i64 = row / actions
-                                        normalizer: f64 =
-                                            if reuse:
-                                                history[spare + state]
-                                            else:
-                                                base: i64 = state * actions
-                                                log_normalizer(scores[base:base + actions], history[layer_base + state], sureness)
-                                        likelihoods[indices[entry] * goals + goal] <- centered(scores[row], history[layer_base + state], sureness) - normalizer
-                                first <- stop
+                    for column, goal in supported.enumerate() |likelihoods: mutable darray[f64] = [0.0 for _ in 0..<(goals * count)], history: mutable darray[f64] = [0.0 for _ in 0..<(2 * states)], scores: mutable darray[f64] = [0.0 for _ in ends], rewards: mutable darray[f64] = [0.0 for _ in 0..<states]| -> likelihoods:
+                        for state in 0..<states |rewards|:
+                            rewards[state] <- values[state * priors.len.i64() + goal]
+                        for depth, stop in limits.enumerate() |history, scores, likelihoods, first: mutable i64 = 0|:
+                            likelihoods <- |history, scores|
+                                layer_base: i64 = |history, scores|
+                                    offset: i64 = (1 - depth % 2) * states
+                                    try hard_layer(actions, ends, targets, chances, rewards[0:rewards.count], order[starts[depth + 1]:starts[depth]], history[0:history.count], offset, scores[0:scores.count], along or depth == 0, depth == 0)
+                                    offset
+                                # Once this layer is complete the preceding row is free.
+                                # Reuse it for normalizers when there are enough observations
+                                # to pay for evaluating every reachable state.
+                                spare: i64 = states - layer_base
+                                reuse: bool = stop - first > starts[depth] - starts[depth + 1]
+                                if reuse:
+                                    for state in order[starts[depth + 1]:starts[depth]] |history|:
+                                        history[spare + state] <-
+                                            base: i64 = state * actions
+                                            log_normalizer(scores[base:base + actions], history[layer_base + state], sureness)
+                                for entry in first..<stop |likelihoods| -> likelihoods:
+                                    row: i64 = grouped[entry]
+                                    state: i64 = row / actions
+                                    normalizer: f64 =
+                                        if reuse:
+                                            history[spare + state]
+                                        else:
+                                            base: i64 = state * actions
+                                            log_normalizer(scores[base:base + actions], history[layer_base + state], sureness)
+                                    likelihoods[indices[entry] * goals + column.i64()] <- centered(scores[row], history[layer_base + state], sureness) - normalizer
+                            first <- stop
                 impossible: f64 = log(0.0)
-                weights: mutable darray[f64] = [log(prior) for prior in priors]
+                weights: mutable darray[f64] = [log(priors[goal]) for goal in supported]
                 for event in 0..<count |weights| -> weights:
                     best: f64 = |weights|
                         for goal in 0..<goals |weights, best: mutable f64 = impossible| -> best:
@@ -346,7 +347,8 @@ module Inverse:
                 for goal in 0..<posterior.count.i64() |posterior, sum: mutable f64 = 0.0| -> sum:
                     posterior[goal] <- exp(posterior[goal] - best)
                     sum += posterior[goal]
-            [weight / scale for weight in posterior]
+            for column, goal in supported.enumerate() |result: mutable darray[f64] = [0.0 for _ in priors]| -> result:
+                result[goal] <- posterior[column] / scale
 
     public:
         permission EvidenceInput:

@@ -161,6 +161,25 @@ def test_installed_goal_inference_matches_sequential_predictions(
         batch.posterior_into(array("d", [0.0]))
 
 
+def test_sparse_goal_support_keeps_original_columns_and_order() -> None:
+    from nca import native
+
+    if native.load("planning") is None:
+        pytest.skip("requires the native planning extension")
+    goals = {goal: float(goal) if goal in (1, 4, 9) else 0. for goal in range(12)}
+    events = [(2, "left", 2), (1, "stay", 1), (3, "right", 3)]
+    watcher = Watching(goals, MOVES, line, reached, sureness=1.5, along=True)
+    batch = watcher.prepare(events)
+    for state, action, horizon in events:
+        watcher.seen(state, action, horizon)
+    expected = watcher.weights()
+    output = array("d", [7.]) * len(goals)
+    batch.posterior_into(output)
+    assert list(output) == pytest.approx(list(expected.values()), rel=1e-12, abs=1e-15)
+    assert all(output[index] == 0. for index, prior in goals.items() if not prior)
+    assert batch.posterior([]) == pytest.approx({key: prior / 14 for key, prior in goals.items()})
+
+
 def test_nested_goal_observations_keep_independent_encodings() -> None:
     from nca import native
 

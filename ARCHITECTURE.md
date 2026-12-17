@@ -1702,9 +1702,11 @@ interactive watcher still uses the Python reference.
 `Inverse::infer_goals` accepts transition rows in the format described
 below, dense state-major goal values and pairs of transition row and
 remaining horizon. It computes hard Bellman values on reachable layers,
-using terminal rewards or summed rewards as configured. It applies the
-observations in chronological order, recenters the log weights after each
-one, and returns normalized posterior weights. `shift_says_nothing` and
+using terminal rewards or summed rewards as configured. The likelihood
+table has one column per positive prior. Goal values retain their original
+column indices and the output restores exact zeros for excluded goals.
+The filter applies observations in chronological order, recenters the log
+weights after each one, and returns normalized posterior weights. `shift_says_nothing` and
 `goal_update_scale` prove invariance under action-value shifts and prior
 rescaling over the reals. The standalone and differential tests cover
 the floating-point implementation.
