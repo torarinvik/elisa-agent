@@ -395,6 +395,10 @@ previous ledger preserves its entries and charges against the same budget.
 The recorded exchanges run an expert again without the others (Theorem 14.19).
 The theorems are of the `Prog` model; `tests/native/requests` checks the
 implementation with two libraries that ask each other, without CPython.
+The host runs at `-O0` and `-O2` with both compilers. At `-O0`, Stage0
+retains formatter references alongside its embedded arena. The test links
+a shared library built from `ELISA_RUNTIME_OBJ` to supply these symbols.
+At `-O2` it needs only `runtime/profile_hooks.c` from `ELISA_STAGE0_SOURCE_ROOT`.
 
 An expert whose contract has slots (§20.2) implements ABI version 3:
 version 2 with a `SlotCalls` table, declared with `Slots::call` in

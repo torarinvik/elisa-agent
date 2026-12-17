@@ -2,6 +2,7 @@
 
 import os
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -27,7 +28,7 @@ def experts(toolchain: tuple[Path, Path], tmp_path_factory: pytest.TempPathFacto
     return directory
 
 
-@pytest.mark.parametrize(("stage", "level"), [(0, "-O2"), (1, "-O0"), (1, "-O2")])
+@pytest.mark.parametrize(("stage", "level"), [(0, "-O0"), (0, "-O2"), (1, "-O0"), (1, "-O2")])
 def test_experts_ask_each_other_without_python(
         toolchain: tuple[Path, Path], experts: Path, stage: int, level: str) -> None:
     compiler, runtime = toolchain
@@ -36,8 +37,16 @@ def test_experts_ask_each_other_without_python(
         root, binary = os.getenv("ELISA_STAGE0_SOURCE_ROOT"), os.getenv("ELISACORE_BIN")
         if not root or not binary:
             pytest.skip("set ELISACORE_BIN and ELISA_STAGE0_SOURCE_ROOT to run the Stage0 host")
-        # The host includes its own arena and needs only the profiler hooks.
-        compiler, runtime, flags = Path(binary), Path(root) / "runtime" / "profile_hooks.c", ()
+        compiler, flags = Path(binary), ()
+        if level == "-O0":
+            # The debug host contains its own arena but still references runtime
+            # formatting helpers. A shared library keeps the two arenas separate.
+            library = experts / "libelisacore.so"
+            shared = "-dynamiclib" if sys.platform == "darwin" else "-shared"
+            subprocess.run(["cc", shared, runtime, "-lm", "-o", library], check=True, timeout=10)
+            runtime = library
+        else:
+            runtime = Path(root) / "runtime" / "profile_hooks.c"
     obj, program = experts / f"host{stage}{level}.o", experts / f"host{stage}{level}"
     subprocess.run([compiler, *flags, level, "-emit", "obj", "-o", obj, HERE / "host.elisa"],
                    check=True, timeout=60)
