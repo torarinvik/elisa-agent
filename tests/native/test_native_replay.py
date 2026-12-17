@@ -7,6 +7,7 @@ from array import array
 import subprocess
 import sys
 from collections.abc import Callable, Iterator
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -447,6 +448,25 @@ def test_pool_admission_retries_after_conversion_failure(store: MemoryBackend, t
     gate.add_attested(store, [claim], {"lab"}, routes, convert)
     assert replay.cases == gate.remaining(route) == 2
     assert {gate.record(i) for i in gate.unused(route)} == set(refs)
+
+
+def test_fresh_admission_distinguishes_duplicates_from_overlapping_claims(
+    store: MemoryBackend, tmp_path: Path,
+) -> None:
+    replay = NativeReplay(capacity=3, max_cases=2)
+    route = replay.route(replay.library(tmp_path / "unused.so"))
+    gate = NativeSampledGate(replay, tolerance=0.5, confidence=0.5, seed=3)
+    refs = tuple(store.append(MemoryRecord("case", bytes([1, i, i]), "source", 0)) for i in (7, 8))
+    repeated = refs[:1] * 2
+    both = evaluation("a", benchmark(refs), (True, False), "lab", records=refs)
+    duplicate = replace(both, claim={**both.claim, "records": list(repeated),
+                                     "benchmark": benchmark(repeated), "outcomes": "11"})
+    with pytest.raises(ValueError, match="invalid retained evaluation"):
+        gate.add_attested(store, [duplicate], {"lab"}, {"a": route}, case_of)
+    assert replay.cases == 0 and not gate.knows(route)
+    first = evaluation("a", benchmark(refs[:1]), (True,), "lab", records=refs[:1])
+    gate.add_attested(store, [first, both], {"lab"}, {"a": route}, case_of)
+    assert replay.cases == gate.remaining(route) == 2
 
 
 def test_pool_admission_checks_aliases_by_route(store: MemoryBackend, tmp_path: Path) -> None:

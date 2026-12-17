@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from typing import cast
 
 from nca.evidence import EVALUATION, Issuers, trusted
 from nca.evidence.attestations import valid_record_evidence
@@ -42,7 +43,22 @@ def baselines(retained: Sequence[Attestation], issuers: Issuers, *,
     Untrusted, malformed or conflicting assertions and more than ``max_cases``
     distinct route/record pairs are errors.
     """
-    frozen: dict[str, dict[Ref, str]] = {}
+    rows = _validated_baselines(retained, issuers, max_cases=max_cases, columns=False)
+    # With columns disabled every row is indexed on insertion.
+    return cast(dict[str, dict[Ref, str]], rows)
+
+
+_Baseline = dict[Ref, str] | tuple[tuple[Ref, ...], str]
+
+
+def _indexed(row: _Baseline) -> dict[Ref, str]:
+    return row if isinstance(row, dict) else dict(zip(*row, strict=True))
+
+
+def _validated_baselines(retained: Sequence[Attestation], issuers: Issuers, *,
+                         max_cases: int, columns: bool) -> dict[str, _Baseline]:
+    """Keep native replay inputs in column order until a merge requires indexing."""
+    frozen: dict[str, _Baseline] = {}
     cases = 0
     for attestation in tuple(retained):
         if attestation.kind != EVALUATION or not trusted(attestation, issuers):
@@ -60,17 +76,23 @@ def baselines(retained: Sequence[Attestation], issuers: Issuers, *,
             or not valid_record_evidence(records, bits, claim.get("benchmark"))
         ):
             raise ValueError("invalid retained evaluation")
-        incoming = dict(zip(records, bits, strict=True))
-        if len(incoming) != len(records):
+        incoming: _Baseline
+        if columns and type(bits) is str and identity not in frozen:
+            incoming = records, bits
+            count = len(set(records))
+        else:
+            incoming = dict(zip(records, bits, strict=True))
+            count = len(incoming)
+        if count != len(records):
             raise ValueError("invalid retained evaluation")
         if identity not in frozen:
-            cases += len(incoming)
+            cases += count
             if cases > max_cases:
                 raise ValueError("retained replay exceeds case budget")
             frozen[identity] = incoming
             continue
-        baseline = frozen[identity]
-        for reference, bit in incoming.items():
+        baseline = frozen[identity] = _indexed(frozen[identity])
+        for reference, bit in _indexed(incoming).items():
             if reference in baseline:
                 if baseline[reference] != bit:
                     raise ValueError("trusted retained outcomes disagree")
