@@ -276,8 +276,8 @@ extend IndexedPages:
         def packed_payload(changes: darray[PageChange]&, budget: usize) -> darray[u8] error[RootError] can[Memory.Allocate, Abort.Panic]:
             raise RootError.Exhausted if budget < 16 or changes.count > (budget - 16) / 40
             for change in changes |data: mutable darray[u8] = []| -> data:
-                for byte in change.bytes |data|:
-                    data.push(byte)
+                raise RootError.Exhausted if change.bytes.len > 0x7fffffffffffffff - data.count
+                data <- data.extend(change.bytes)
 
         def write(path: cstr, request: Publication, clock: u64, start: u64, old: darray[PageExtent], previous: darray[IndexBlock], changes: darray[PageChange]&, budget: usize) -> PageDirectory error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             entries: darray[PageExtent] = try merged(old, start, changes, budget)
