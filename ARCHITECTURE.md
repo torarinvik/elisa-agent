@@ -805,7 +805,11 @@ cases in draw order, every added batch shuffled with the gate's seed.
 before writing either buffer. It compacts fresh indices into the request
 prefix in first-seen order. The gate keeps one membership bit per retained
 case, including after a draw. The Python API copies the caller's request
-and shuffles only that fresh prefix with the existing seeded generator.
+and supplies the initial seeded MT19937 state once per gate.
+`Native::pool_cases` checks the stream before admission, then calls
+Elisa Learn's `Grouping::shuffle` on just the fresh prefix. Duplicate
+requests and rejected batches consume no draws. The packed route arrays
+are concatenated only when the decision batch needs an updated pool.
 Within an attested batch, names resolving
 to the same native route share one outcome per record. The sampled gate
 also checks earlier admissions and charges only new pairs against remaining

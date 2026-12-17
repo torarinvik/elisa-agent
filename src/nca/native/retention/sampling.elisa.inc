@@ -1,3 +1,4 @@
+include "objectives/grouping.elisa"
 include "std:elisacore_math.elisa"
 
 # Sampled admission on fresh retained cases (§43.7, Theorem 43.1).
@@ -228,6 +229,14 @@ extend Native:
                         admitted + 1
                     else:
                         admitted
+
+        # Reject an invalid stream before marking membership. Only new cases
+        # consume draws, so replaying an admission preserves the stream.
+        def pool_cases(route: i64, owners: view[i64], membership: mutable view[u8], cases: mutable view[i64], state: mutable view[u32]) -> usize error[EpisodeError] can[Abort.Panic]:
+            raise EpisodeError.InvalidObservation if not Grouping::valid_shuffle(state)
+            count: usize = try admit_cases(route, owners, membership, cases)
+            _ = Grouping::shuffle(state, cases[0:count])
+            count
 
         # Decide proposals in order by sampled admission, the libraries opened once for all of them.
         # `candidates` holds a row for each decision, each route's candidate library or -1; `positions`

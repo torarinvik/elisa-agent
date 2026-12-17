@@ -197,6 +197,9 @@ def compact_parameters(spans: mutable view[i64], arena: mutable view[u8]) -> i64
 def admit_cases(route: i64, owners: view[i64], membership: mutable view[u8], cases: mutable view[i64]) -> usize error[EpisodeError] can[Abort.Panic]:
     Native::admit_cases(route, owners, membership, cases)
 
+def pool_cases(route: i64, owners: view[i64], membership: mutable view[u8], cases: mutable view[i64], state: mutable view[u32]) -> usize error[EpisodeError] can[Abort.Panic]:
+    Native::pool_cases(route, owners, membership, cases, state)
+
 def sample(versions: Versions, routes: view[i64], candidates: view[i64], retained: RetainedCases, pools: Pools, sampling: Sampling, positions: mutable view[i64], losses: mutable view[i64], outcomes: mutable view[u8], verdicts: mutable view[i64]) -> SampledBatch error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
     Native::sample(versions, routes, candidates, retained, pools, sampling, positions, losses, outcomes, verdicts) can Global{Read,Write}
 
@@ -477,6 +480,7 @@ export pymodule episodes:
     fn consolidate_fitted
     fn compact_parameters
     fn admit_cases
+    fn pool_cases
     fn sample
     fn loss_test
     fn loss_tests

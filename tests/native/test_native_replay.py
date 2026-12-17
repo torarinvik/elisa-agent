@@ -504,3 +504,38 @@ def test_pool_growth_preserves_membership_and_input(tmp_path: Path) -> None:
         with pytest.raises(ValueError, match="pooled case"):
             gate.add(route, [invalid])
     assert gate.remaining(route) == 40
+
+
+@pytest.mark.parametrize("seed", [0, 17, -(2**97 + 3)])
+def test_pool_shuffle_consumes_only_fresh_draws(seed: int) -> None:
+    episodes = native.load("episodes")
+    assert episodes is not None
+    reference = random.Random(seed)
+    state = array("I", reference.getstate()[1])
+    owners = array("q", [1]) * 5000
+    membership = bytearray(625)
+    start = 0
+    for size in (0, 1, 2, 31, 32, 33, 623, 624, 625, 2048):
+        expected = list(range(start, start + size))
+        batch = array("q", [*range(min(start, 5)), *expected, *expected])
+        start += size
+        reference.shuffle(expected)
+        count = episodes.pool_cases(1, owners, membership, batch, state)
+        assert count == size and list(batch[:count]) == expected
+        assert tuple(state) == reference.getstate()[1]
+
+
+def test_rejected_admission_preserves_shuffle_and_membership() -> None:
+    episodes = native.load("episodes")
+    assert episodes is not None
+    owners = array("q", [0, 0, 1])
+    initial = array("I", random.Random(7).getstate()[1])
+    bad = initial[:]
+    bad[-1] = 625
+    for state, last in ((initial[:-1], 1), (bad, 1), (initial, 2)):
+        membership = bytearray(1)
+        batch = array("q", [0, last])
+        before = state[:], membership[:], batch[:]
+        with pytest.raises(episodes.EpisodeError):
+            episodes.pool_cases(0, owners, membership, batch, state)
+        assert (state, membership, batch) == before

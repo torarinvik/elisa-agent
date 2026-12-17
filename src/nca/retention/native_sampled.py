@@ -52,16 +52,16 @@ class NativeSampledGate:
         if not (0 < tolerance < 1 and 0 < confidence < 1):
             raise ValueError("tolerance and confidence must lie in (0, 1)")
         module = native.load("episodes")
-        if module is None or not hasattr(module, "sample") or not hasattr(module, "admit_cases"):
-            raise RuntimeError("native sampled admission requires a compiled episodes extension with sample and admit_cases")
+        if module is None or not hasattr(module, "sample") or not hasattr(module, "pool_cases"):
+            raise RuntimeError("native sampled admission requires a compiled episodes extension with sample and pool_cases")
         self._sample = module.sample
-        self._admit_cases = module.admit_cases
+        self._pool_cases = module.pool_cases
         self._episode_error = module.EpisodeError
         self.replay, self.tolerance, self.confidence = replay, tolerance, confidence
         self._sampling = dict(capacity=replay.capacity, confidence=replay.confidence, tolerance=tolerance,
                               risk=confidence)
-        self._random = random.Random(seed)
-        self._pools: list[list[int]] = []
+        self._state = array("I", random.Random(seed).getstate()[1])
+        self._pools: list[array[int]] = []
         self._known: set[int] = set()
         self._membership = bytearray()
         self._attested: dict[tuple[int, Ref], str] = {}
@@ -96,15 +96,13 @@ class NativeSampledGate:
         if missing > 0:
             self._membership.extend(bytes(missing))
         try:
-            count = self._admit_cases(route, self.replay._owners, self._membership, batch)
+            count = self._pool_cases(route, self.replay._owners, self._membership, batch, self._state)
         except self._episode_error as error:
             raise ValueError("a pooled case is a retained case of its route") from error
         del batch[count:]
-        fresh = batch.tolist()
-        self._random.shuffle(fresh)
-        self._pools[route].extend(fresh)
+        self._pools[route].extend(batch)
         self._known.add(route)
-        self._stale |= bool(fresh)
+        self._stale |= bool(count)
 
     def add_attested(self, memory: MemoryBackend, retained: Sequence[Attestation], issuers: Issuers,
                      routes: Mapping[str, int], case: Callable[[MemoryRecord], tuple[bytes, bytes]]) -> None:
@@ -174,8 +172,10 @@ class NativeSampledGate:
         """
         self._grow()
         if self._stale:
-            self._pool_record = dict(cases=array("q", chain.from_iterable(self._pools)),
-                                     ends=array("q", accumulate(len(pool) for pool in self._pools)))
+            packed = array("q")
+            for pool in self._pools:
+                packed.extend(pool)
+            self._pool_record = dict(cases=packed, ends=array("q", accumulate(map(len, self._pools))))
             self._stale = False
         replay = self.replay
         batch = self._sample(replay._versions, replay._routes, candidates, replay._retained,
@@ -188,6 +188,6 @@ class NativeSampledGate:
         """Give routes added to the replay since the last call empty pools."""
         added = len(self.replay) - len(self._pools)
         if added > 0:
-            self._pools.extend([] for _ in range(added))
+            self._pools.extend(array("q") for _ in range(added))
             self._positions = array("q", chain(self._positions[:-1], [0] * added, self._positions[-1:]))
             self._stale = True
