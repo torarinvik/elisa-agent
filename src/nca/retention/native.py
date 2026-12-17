@@ -85,14 +85,17 @@ class PayloadCase:
         return self.convert(record.payload)
 
 
+def _ordered_records(memory: MemoryBackend, references: tuple[Ref, ...]) -> Iterator[MemoryRecord]:
+    if references and isinstance(memory, IndexedRecords):
+        return memory.get_many(references)
+    return (memory.get(reference) for reference in references)
+
+
 def attested_records(memory: MemoryBackend, baseline: Mapping[Ref, str]) -> Iterator[tuple[Ref, str, MemoryRecord]]:
     """Keep trusted baseline order when loading records from a snapshot page."""
-    if baseline and isinstance(memory, IndexedRecords):
-        for (reference, bit), record in zip(baseline.items(), memory.get_many(tuple(baseline)), strict=True):
-            yield reference, bit, record
-    else:
-        for reference, bit in baseline.items():
-            yield reference, bit, memory.get(reference)
+    records = _ordered_records(memory, tuple(baseline))
+    for (reference, bit), record in zip(baseline.items(), records, strict=True):
+        yield reference, bit, record
 
 
 class _Prepared(NamedTuple):
@@ -272,10 +275,10 @@ class NativeReplay:
             inputs: list[bytes] = []
             labels = inputs
             baseline_bits = bytearray()
-            if type(case) is PayloadCase and isinstance(memory, IndexedRecords):
+            if references and type(case) is PayloadCase and isinstance(memory, IndexedRecords):
                 converted: Iterator[tuple[bytes, bytes]] = map(case.convert, memory.get_payloads(references))
             else:
-                converted = (case(record) for _, _, record in attested_records(memory, unseen))
+                converted = (case(record) for record in _ordered_records(memory, references))
             for bit, (data, label) in zip(unseen.values(), converted, strict=True):
                 if not data or not label:
                     raise ValueError("a retained case has an input and a label")

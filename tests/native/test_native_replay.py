@@ -670,6 +670,12 @@ def test_payload_case_preserves_attestation_order_and_skips_indexed_objects(
     assert tuple(gate.record(i) for i in range(3)) == refs
     assert gate.remaining(route) == 3
 
+    # A repeated attestation has no unread cases, even on a closed channel.
+    if isinstance(store, indexed_records.IndexedRecords):
+        store.close()
+    gate.add_attested(store, [claim], {"lab"}, {"old": route}, PayloadCase(convert))
+    assert len(seen) == replay.cases == gate.remaining(route) == 3
+
 
 @pytest.mark.parametrize(("prior_label", "shared_prefix"), [(b"x", 0), (b"x", 3), (b"before", 2), (b"before", 3)])
 def test_attested_batch_matches_scalar_after_existing_case(
