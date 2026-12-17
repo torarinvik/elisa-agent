@@ -3,14 +3,16 @@
 from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
+from typing import cast
 
 import pytest
 
+from nca import native
 from nca.effects import effect_scope, expert_scope
 from nca.evidence import benchmark, evaluation
 from nca.memory import MemoryBackend, MemoryRecord, record_store
 from nca.objects import Attestation
-from nca.retention import replay_gate
+from nca.retention import baselines, replay_gate
 
 
 @pytest.fixture
@@ -81,8 +83,11 @@ def test_family_is_frozen_before_any_evaluation(
 
     def evaluate(identity: str, record: MemoryRecord) -> bool:
         if identity == "first":
+            assert isinstance(second.claim, dict)
+            entries = second.claim["records"]
+            assert isinstance(entries, list)
             second.claim["outcomes"] = "0"
-            second.claim["records"][:] = [refs[3]]
+            entries[:] = [refs[3]]
             return True
         assert record.payload == b"1"
         return False
@@ -157,7 +162,7 @@ def test_evaluator_must_return_boolean(memory: tuple[MemoryBackend, tuple[str, .
             store,
             (retained("route", refs[:1], (True,)),),
             {"lab"},
-            lambda identity, record: 1,
+            lambda identity, record: cast(bool, 1),
             max_cases=1,
         )
 
@@ -186,9 +191,9 @@ def test_empty_family_protects_nothing(memory: tuple[MemoryBackend, tuple[str, .
 def test_invalid_replay_budget(memory: tuple[MemoryBackend, tuple[str, ...]], value: object) -> None:
     store, _ = memory
     with pytest.raises(ValueError):
-        replay_gate(store, (), set(), lambda identity, record: True, max_cases=value)
+        replay_gate(store, (), set(), lambda identity, record: True, max_cases=cast(int, value))
     with pytest.raises(ValueError):
-        replay_gate(store, (), set(), lambda identity, record: True, max_cases=0, max_losses=value)
+        replay_gate(store, (), set(), lambda identity, record: True, max_cases=0, max_losses=cast(int, value))
 
 
 def test_retained_evaluation_validates_its_binding() -> None:
@@ -199,7 +204,7 @@ def test_retained_evaluation_validates_its_binding() -> None:
         (("x",), (1,), benchmark(("x",))),
     ]:
         with pytest.raises(ValueError):
-            evaluation("route", bench, bits, "lab", records=refs)
+            evaluation("route", bench, cast(tuple[bool, ...], bits), "lab", records=refs)
 
 
 def test_single_string_does_not_act_as_substring_issuer_policy(
@@ -258,3 +263,39 @@ def test_multiple_baselines_union_distinct_cases_per_route(
     assert calls == [b"0", b"1", b"2"]
     assert result.routes[0].losses == 1
     assert not result.accepted
+
+
+@pytest.mark.parametrize("count", [1, 9, 10, 64, 99, 100, 1000])
+def test_ordered_native_record_benchmark_matches_canonical_digest(count: int) -> None:
+    kernel = native.load("indexed_pages")
+    if kernel is None:
+        pytest.skip("build indexed_pages for native benchmark validation")
+    refs = tuple(f"sha256:{index:064x}" for index in range(count))
+    packed = "".join(refs).encode()
+    digest = benchmark(refs).encode()
+    bits = b"1" * count
+    assert kernel.valid_record_evidence(packed, bits, digest)
+    assert not kernel.valid_record_evidence(packed, bits[:-1] + b"2", digest)
+    assert not kernel.valid_record_evidence(packed[:-1], bits, digest)
+    assert not kernel.valid_record_evidence(packed, bits[:-1], digest)
+    if count > 1:
+        assert not kernel.valid_record_evidence(packed[71:] + packed[:71], bits, digest)
+
+
+def test_baseline_binding_preserves_individual_string_lengths() -> None:
+    refs = ("x" * 70, "y" * 72)
+    claim = retained("route", refs, (True, False))
+    assert baselines([claim], {"lab"}, max_cases=2) == {"route": dict(zip(refs, "10", strict=True))}
+    shifted = ("x" * 70 + "y", "y" * 71)
+    altered = replace(claim, claim={**claim.claim, "records": list(shifted)})
+    with pytest.raises(ValueError, match="invalid retained"):
+        baselines([altered], {"lab"}, max_cases=2)
+
+
+def test_duplicate_keys_fail_even_when_ordered_digest_matches() -> None:
+    key = "sha256:" + "0" * 64
+    claim = retained("route", (key,), (True,))
+    duplicate = replace(claim, claim={**claim.claim, "records": [key, key],
+                                      "benchmark": benchmark([key, key]), "outcomes": "11"})
+    with pytest.raises(ValueError, match="invalid retained"):
+        baselines([duplicate], {"lab"}, max_cases=2)

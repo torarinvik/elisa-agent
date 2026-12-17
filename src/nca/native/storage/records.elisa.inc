@@ -37,6 +37,21 @@ extend IndexedPages:
             for byte in digest[0:32] |reference: mutable darray[u8] = [115, 104, 97, 50, 53, 54, 58]| -> reference:
                 reference <- reference.push(RecordCodec::hex_digit(byte >> 4)).push(RecordCodec::hex_digit(byte & 15))
 
+        # Canonical value_digest for a list of 71-byte ASCII strings.
+        # Outcome bits are validated separately and do not enter the digest.
+        def valid_record_evidence(references: view[u8], outcomes: view[u8], expected: view[u8]) -> bool error[RootError] can[Abort.Panic, Memory.Allocate]:
+            return false if outcomes.len == 0 or expected.len != 71 or references.len % 71 != 0 or references.len / 71 != outcomes.len
+            raise RootError.Exhausted if outcomes.len > (0x1fffffffffffffff - 22) / 75
+            prefix: mutable darray[u8] = [108]
+            f64_fmt_push_digit_run(&prefix, outcomes.len.u64(), f64_fmt_digit_count(outcomes.len.u64()), 0)
+            encoded: darray[u8] =
+                for index, bit in outcomes.enumerate() |message: mutable darray[u8] = prefix.push(':')| -> message:
+                    return false if bit != '0' and bit != '1'
+                    message <- message.push('s').push('7').push('1').push(':')
+                    message.extend(references[71 * index:71 * index + 71])
+            actual: darray[u8] = try record_reference(encoded[:])
+            same_bytes(actual[:], expected)
+
     private:
         def verify_identity(encoded: view[u8], reference: view[u8]) -> void error[RootError] can[Abort.Panic, Memory.Allocate]:
             actual: darray[u8] = try record_reference(encoded)

@@ -87,6 +87,10 @@ def change_record(path: cstr, expected: PageReceipt, transaction: u64, change: R
     try IndexedPages::change_record(path, expected, transaction, change, budget, payload_bytes)
 
 @python_release_gil
+def valid_record_evidence(references: view[u8], outcomes: view[u8], expected: view[u8]) -> bool error[RootError] can[Abort.Panic, Memory.Allocate]:
+    try IndexedPages::valid_record_evidence(references, outcomes, expected)
+
+@python_release_gil
 def record_reference(encoded: view[u8]) -> darray[u8] error[RootError] can[Abort.Panic, Memory.Allocate]:
     try IndexedPages::record_reference(encoded)
 
@@ -161,6 +165,7 @@ export pymodule indexed_pages:
     fn replay_records_into
     fn decode_record
     fn encode_record
+    fn valid_record_evidence
     fn record_reference
     fn change_record
     fn read_records
