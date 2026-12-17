@@ -18,8 +18,8 @@ module ResidentLibraries:
             # The call each library was last used in, so the least recently used close first.
             used: mutable darray[i64]
             # The calls ended so far, and the most libraries kept open after a call.
-            calls: i64
-            limit: i64
+            calls: mutable i64
+            limit: mutable i64
 
         global mutable table: Table = zeroed
 
@@ -52,7 +52,11 @@ module ResidentLibraries:
         def evicted(slot: usize) -> bool can[Abort.Panic, Memory.Allocate, Global.Read, Global.Write]:
             can Global{Read,Write}:
                 handle: u64 = table.handles[slot]
-                _ = slot_removed(slot, path_removed(start_of(slot), table.ends[slot]))
+                _ =
+                    start: i64 = start_of(slot)
+                    end: i64 = table.ends[slot]
+                    assert 0 <= start and start <= end and end.usize() <= table.names.count
+                    slot_removed(slot, path_removed(start, end))
                 close_library(handle.usize().cast[void&] can Unsafe.PointerCast) == 0
 
         # Remove the bytes from `start` to `end` from the paths, moving the later ones down, and
@@ -83,16 +87,16 @@ module ResidentLibraries:
         # The handle of the library at `path`, opened now unless it is resident; null if it cannot open.
         def opened(path: cstr) -> void&? can[Abort.Panic, Memory.Allocate, Global.Read, Global.Write]:
             can Global{Read,Write}:
-                name: sview = sview(path, 0, -1)
+                name: sview = path[:]
                 slot: i64 = slot_of(name)
                 if slot >= 0:
                     table.used[slot] <- table.calls
                     table.handles[slot].usize().cast[void&] can Unsafe.PointerCast
                 elif open_library(path, 2) is handle:
-                    table.names.extend([name[position] for position in 0..<name.len])
-                    table.ends <- table.ends.push(table.names.count.i64())
-                    table.handles <- table.handles.push((handle.cast[usize] can Unsafe.PointerCast).u64())
-                    table.used <- table.used.push(table.calls)
+                    table.names.extend(name[:])
+                    table.ends.push(table.names.count.i64())
+                    table.handles.push((handle.cast[usize] can Unsafe.PointerCast).u64())
+                    table.used.push(table.calls)
                     handle
                 else:
                     null

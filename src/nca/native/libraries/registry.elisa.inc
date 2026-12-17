@@ -23,7 +23,7 @@ module ExpertRegistry:
             paths, path_ends =
                 _, found, found_ends =
                     directory: Directory = try opened(folder)
-                    found, found_ends = libraries_in(&directory, sview(folder, 0, -1))
+                    found, found_ends = libraries_in(&directory, folder[:])
                     (Directories::close(directory), found, found_ends)
                 in_name_order(&found, &found_ends)
             manifests, manifest_ends, refusals = described(&paths, &path_ends) can Global{Read,Write}
