@@ -94,7 +94,13 @@ module Residency:
             raise ResidencyError.TraceTooLong if accesses.len / 2 >= 1152921504606846975
             directory: ResidentPages =
                 limit = ResidentBudget{bytes: sizes.len.i64(), entries: sizes.len.i64()}
-                for index, _ in sizes.enumerate() |pages: mutable ResidentPages = PageResidency::empty()| -> pages:
+                # One slot per distinct page and two buckets per slot at half load.
+                initial: ResidentPages =
+                    reserved: mutable ResidentPages = PageResidency::empty()
+                    reserved.index <- reserved.index.reserve(points.len)
+                    reserved.pages <- reserved.pages.reserve(sizes.len)
+                    reserved
+                for index, _ in sizes.enumerate() |pages: mutable ResidentPages = initial| -> pages:
                     page = PageAddress{channel: points[2 * index], address: points[2 * index + 1]}
                     raise ResidencyError.InvalidPage if page.channel < 0 or page.address < 0 or PageResidency::locate(&pages, page) >= 0
                     assert(index < sizes.len and limit.bytes >= 0 and limit.entries >= 0)
