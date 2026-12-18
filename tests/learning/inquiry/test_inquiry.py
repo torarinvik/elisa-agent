@@ -505,6 +505,33 @@ def test_rejected_indexed_growth_leaves_the_staged_tail_unpublished() -> None:
     assert learner.cases == [((0,), "a", True), ((2,), "a", False)]
 
 
+def test_indexed_replay_borrows_grown_history_and_flushes_before_scalar_judging() -> None:
+    from operator import getitem
+
+    catalog = InquiryActionCatalog(("a", "b"))
+    indexed = Inquiry(range(3), getitem, largest=2, limit=2, coded=True)
+    control = Inquiry(range(3), getitem, largest=2, limit=2, coded=True)
+    for learner in (indexed, control):
+        learner.view = [2, 0]
+        learner._learn()
+    random = np.random.default_rng(18)
+    rows = random.integers(0, 3, (90, 3), dtype=np.int64)
+    actions = random.integers(0, 2, len(rows), dtype=np.int64)
+    good = rows[:, 2] == rows[:, 0]
+    for batch in (slice(0, 8), slice(8, 82), slice(82, None)):
+        indexed.judge_indexed_rows(rows[batch], actions[batch], good[batch], catalog=catalog)
+        control.judge_rows(rows[batch], [catalog.actions[action] for action in actions[batch]], good[batch])
+    assert indexed._relevance._projected is not None
+    assert not indexed._relevance._pending[0]
+    indexed.judge((1, 0, 1), "c", True)
+    control.judge((1, 0, 1), "c", True)
+    assert indexed._relevance._projected is None
+    assert indexed.view == control.view == [2, 0]
+    assert indexed.cases == control.cases
+    for row, action in zip(rows.tolist(), actions, strict=True):
+        assert indexed.votes(row, catalog.actions[action]) == control.votes(row, catalog.actions[action])
+
+
 def test_packed_verdicts_are_snapshotted_before_label_callbacks() -> None:
     from unittest.mock import patch
 

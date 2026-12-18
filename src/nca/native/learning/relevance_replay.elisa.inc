@@ -7,19 +7,27 @@ def relevance_judge(alive: mutable view[u8], predicted: mutable view[u8], contra
 # Enumerate once for both the ordered judgements and all following queries.
 def relevance_replay(alive: mutable view[u8], predicted: mutable view[u8], contradicted: mutable view[i64], right: mutable view[i64], weight: mutable view[f64], keys: mutable view[i64], counts: mutable view[i64], used: mutable view[i64], width: i64, largest: i64, keep: f64, negligible: f64, odds: bool, codes: view[i64], actions: view[i64], good: view[u8], queries: view[i64], asked: view[i64], tallies: mutable view[f64], fresh: bool = false, shared: bool = false, histories: usize = 1) -> i64 error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
     empty: mutable darray[i64] = []
-    try replay_into(alive, predicted, contradicted, right, weight, keys, counts, used, width, largest, keep, negligible, odds, codes, actions, good, queries, asked, tallies, fresh, shared, histories, empty[:])
+    try replay_into(alive, predicted, contradicted, right, weight, keys, counts, used, width, largest, keep, negligible, odds, codes, actions, good, queries, asked, tallies, fresh, shared, histories, empty[:], -1, actions[:0])
 
 # Each seed is replaced by the chosen question index. Reuse one tally row.
 def relevance_choices(alive: mutable view[u8], predicted: mutable view[u8], contradicted: mutable view[i64], right: mutable view[i64], weight: mutable view[f64], keys: mutable view[i64], counts: mutable view[i64], used: mutable view[i64], width: i64, largest: i64, keep: f64, negligible: f64, odds: bool, codes: view[i64], actions: view[i64], good: view[u8], queries: view[i64], asked: view[i64], tallies: mutable view[f64], choices: mutable view[i64], shared: bool) -> i64 error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
     raise EpisodeError.InvalidContract if choices.len == 0
-    try replay_into(alive, predicted, contradicted, right, weight, keys, counts, used, width, largest, keep, negligible, odds, codes, actions, good, queries, asked, tallies, true, shared, choices.len, choices)
+    try replay_into(alive, predicted, contradicted, right, weight, keys, counts, used, width, largest, keep, negligible, odds, codes, actions, good, queries, asked, tallies, true, shared, choices.len, choices, -1, actions[:0])
 
 # Check dimensions by division so a product cannot wrap before validation.
 def valid_replay_readings(readings: view[i64], width: usize, rows: usize) -> bool can[Abort.Panic]:
     return readings.len == 0 if width == 0
     readings.len % width == 0 and readings.len / width == rows and (all reading in readings where reading >= 0)
 
-def replay_into(alive: mutable view[u8], predicted: mutable view[u8], contradicted: mutable view[i64], right: mutable view[i64], weight: mutable view[f64], keys: mutable view[i64], counts: mutable view[i64], used: mutable view[i64], width: i64, largest: i64, keep: f64, negligible: f64, odds: bool, codes: view[i64], actions: view[i64], good: view[u8], queries: view[i64], asked: view[i64], tallies: mutable view[f64], fresh: bool, shared: bool, histories: usize, choices: mutable view[i64]) -> i64 error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
+def valid_projected_readings(readings: view[i64], source_width: usize, rows: usize, selected: view[i64]) -> bool can[Abort.Panic]:
+    return selected.len == 0 and readings.len == 0 if source_width == 0
+    return false if:
+        readings.len % source_width != 0 or readings.len / source_width != rows
+        any probe in selected where probe < 0 or probe.usize() >= source_width
+    return true if selected.len == 0
+    all row in 0..<rows where all probe in selected where readings[row * source_width + probe.usize()] >= 0
+
+def replay_into(alive: mutable view[u8], predicted: mutable view[u8], contradicted: mutable view[i64], right: mutable view[i64], weight: mutable view[f64], keys: mutable view[i64], counts: mutable view[i64], used: mutable view[i64], width: i64, largest: i64, keep: f64, negligible: f64, odds: bool, codes: view[i64], actions: view[i64], good: view[u8], queries: view[i64], asked: view[i64], tallies: mutable view[f64], fresh: bool, shared: bool, histories: usize, choices: mutable view[i64], source_width: i64, selected: view[i64]) -> i64 error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
     raise EpisodeError.InvalidContract if width < 0 or largest < 0 or not (keep >= 0.0 and keep < 1.0) or not (negligible > 0.0 and negligible < 1.0)
     # Only fresh histories may share a workspace. Check all shapes and
     # action IDs before the first history can publish a tally.
@@ -28,7 +36,8 @@ def replay_into(alive: mutable view[u8], predicted: mutable view[u8], contradict
         choices.len > 0 and (choices.len != histories or asked.len == 0 or not fresh)
         actions.len % histories != 0 or asked.len % histories != 0
         good.len != actions.len
-        not valid_replay_readings(codes, width.usize(), actions.len)
+        source_width < 0 and not valid_replay_readings(codes, width.usize(), actions.len)
+        source_width >= 0 and (selected.len != width.usize() or not valid_projected_readings(codes, source_width.usize(), actions.len, selected))
         any action in actions where action < 0
         tallies.len % 2 != 0 or tallies.len / 2 != (asked.len if choices.len == 0 else asked.len / histories)
         not valid_replay_readings(queries, width.usize(), histories if shared else asked.len)
@@ -38,6 +47,9 @@ def replay_into(alive: mutable view[u8], predicted: mutable view[u8], contradict
         classes: mutable RelevanceState::Classes = RelevanceState::Classes{keys: keys, counts: counts, used: used}
         raise EpisodeError.InvalidContract if not RelevanceState::well_formed(settings, records, classes)
         members, ends = RelevanceState::family(settings.width, settings.largest)
+        # Keep class keys in view order while reading directly from the raw history.
+        mapped: darray[i64] = [] if source_width < 0 else [selected[member.usize()] for member in members[:]]
+        judged_members = members[:] if source_width < 0 else mapped[:]
         rows = actions.len / histories
         questions = asked.len / histories
         readings = codes.len / histories
@@ -48,7 +60,7 @@ def replay_into(alive: mutable view[u8], predicted: mutable view[u8], contradict
             _ = |records, classes, tallies|
                 next_history = history + 1
                 _ = |records, classes|
-                    status = RelevanceState::judge_family(settings, records, classes, members[:], ends[:], codes[history * readings:next_history * readings], actions[history * rows:next_history * rows], good[history * rows:next_history * rows], fresh)
+                    status = RelevanceState::judge_family(settings, records, classes, judged_members, ends[:], codes[history * readings:next_history * readings], actions[history * rows:next_history * rows], good[history * rows:next_history * rows], fresh, source_width)
                     return status if status != RelevanceState::Judged
                 start = 2 * history * questions if choices.len == 0 else 0.usize()
                 RelevanceState::votes_family(settings, records, classes, members[:], ends[:], queries[history * query_size:next_history * query_size], asked[history * questions:next_history * questions], tallies[start:start + 2 * questions])
@@ -75,6 +87,10 @@ def relevance_votes(alive: mutable view[u8], predicted: mutable view[u8], contra
 
 # The destination is private scratch until replay succeeds.
 def relevance_grow_replay(old_keys: mutable view[i64], old_counts: mutable view[i64], old_used: mutable view[i64], alive: mutable view[u8], predicted: mutable view[u8], contradicted: mutable view[i64], right: mutable view[i64], weight: mutable view[f64], keys: mutable view[i64], counts: mutable view[i64], used: mutable view[i64], width: i64, largest: i64, keep: f64, negligible: f64, odds: bool, codes: view[i64], actions: view[i64], good: view[u8], queries: view[i64], asked: view[i64], tallies: mutable view[f64], shared: bool = false) -> i64 error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
+    try expand_replay_classes(old_keys, old_counts, old_used, alive, predicted, contradicted, right, weight, keys, counts, used, largest, keep, negligible, odds)
+    try relevance_replay(alive, predicted, contradicted, right, weight, keys, counts, used, width, largest, keep, negligible, odds, codes, actions, good, queries, asked, tallies, false, shared)
+
+def expand_replay_classes(old_keys: mutable view[i64], old_counts: mutable view[i64], old_used: mutable view[i64], alive: mutable view[u8], predicted: mutable view[u8], contradicted: mutable view[i64], right: mutable view[i64], weight: mutable view[f64], keys: mutable view[i64], counts: mutable view[i64], used: mutable view[i64], largest: i64, keep: f64, negligible: f64, odds: bool) -> void error[EpisodeError] can[Abort.Panic]:
     raise EpisodeError.InvalidContract if largest < 0 or keys.len <= old_keys.len
     _ = |keys, counts, used|
         settings: RelevanceState::Settings = RelevanceState::Settings{width: 0, largest: largest.usize(), keep: keep, negligible: negligible, odds: odds}
@@ -84,7 +100,13 @@ def relevance_grow_replay(old_keys: mutable view[i64], old_counts: mutable view[
             records: RelevanceState::Records = RelevanceState::Records{alive: alive, predicted: predicted, contradicted: contradicted, right: right, weight: weight}
             raise EpisodeError.InvalidContract if not RelevanceState::well_formed(settings, records, old) or not RelevanceState::well_formed(settings, records, expanded)
         RelevanceState::expand(settings, old, expanded)
-    try relevance_replay(alive, predicted, contradicted, right, weight, keys, counts, used, width, largest, keep, negligible, odds, codes, actions, good, queries, asked, tallies, false, shared)
+
+def relevance_projected_replay(old_keys: mutable view[i64], old_counts: mutable view[i64], old_used: mutable view[i64], alive: mutable view[u8], predicted: mutable view[u8], contradicted: mutable view[i64], right: mutable view[i64], weight: mutable view[f64], keys: mutable view[i64], counts: mutable view[i64], used: mutable view[i64], width: i64, largest: i64, keep: f64, negligible: f64, odds: bool, codes: view[i64], actions: view[i64], good: view[u8], source_width: i64, selected: view[i64], queries: view[i64], asked: view[i64], tallies: mutable view[f64], fresh: bool, shared: bool) -> i64 error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
+    raise EpisodeError.InvalidContract if source_width < 0
+    if old_keys.len > 0:
+        try expand_replay_classes(old_keys, old_counts, old_used, alive, predicted, contradicted, right, weight, keys, counts, used, largest, keep, negligible, odds)
+    empty: mutable darray[i64] = []
+    try replay_into(alive, predicted, contradicted, right, weight, keys, counts, used, width, largest, keep, negligible, odds, codes, actions, good, queries, asked, tallies, fresh, shared, 1, empty[:], source_width, selected)
 
 # Validate both column groups before touching the replacement storage.
 def relevance_expand_records(alive: mutable view[u8], predicted: mutable view[u8], contradicted: mutable view[i64], right: mutable view[i64], weight: mutable view[f64], odds: bool, old_alive: view[u8], old_predicted: view[u8], old_contradicted: view[i64], old_right: view[i64], old_weight: view[f64]) -> void error[EpisodeError] can[Abort.Panic]:

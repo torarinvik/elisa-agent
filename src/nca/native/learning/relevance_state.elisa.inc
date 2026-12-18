@@ -103,9 +103,10 @@ module RelevanceState:
             assert(ends[:].len >= 2)
             judge_family(settings, records, classes, members[:], ends[:], codes, actions, good)
 
-        def judge_family(settings: Settings&, records: mutable Records&, classes: mutable Classes&, members: view[i64], ends: view[i64], codes: view[i64], actions: view[i64], good: view[u8], fresh: bool = false) -> i64 can[Abort.Panic]:
+        def judge_family(settings: Settings&, records: mutable Records&, classes: mutable Classes&, members: view[i64], ends: view[i64], codes: view[i64], actions: view[i64], good: view[u8], fresh: bool = false, source_width: i64 = -1) -> i64 can[Abort.Panic]:
             requires ends.len >= 2
             _ = |records, classes|
+                row_width = settings.width if source_width < 0 else source_width.usize()
                 sets = ends.len - 1
                 _ =
                     capacity = slots(settings, classes) / 2
@@ -118,7 +119,7 @@ module RelevanceState:
                 for row, action in actions.enumerate():
                     first = action.usize() * sets
                     _ =
-                        readings = codes[row * settings.width..<(row + 1) * settings.width]
+                        readings = codes[row * row_width..<(row + 1) * row_width]
                         # Borrowed boolean storage can use any nonzero byte for true.
                         verdict = good[row] != 0
                         for set in 0..<sets:

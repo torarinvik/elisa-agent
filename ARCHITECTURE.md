@@ -2079,8 +2079,10 @@ Elisa kernel stages the columns, checks the readings and action IDs, and
 replays view growth in one call before the tail becomes visible.
 With a stable catalog and plain view growth, Inquiry keeps the history
 numeric until a caller requests the Python cases or saves the model.
-Switching catalogs or using action
-transforms resolves the labels through the ordinary admission path.
+Switching catalogs or using action transforms resolves the labels through
+the ordinary admission path. With a plain view, relevance borrows the
+pending rows from that history. At replay, Elisa maps the family of sets
+to the selected probe columns and reads the original rows directly.
 `Inquiry.votes_indexed_rows` takes the same action catalog and readings
 already projected onto the current view. When the learner holds those
 action IDs, the replay binding consumes the columns directly.

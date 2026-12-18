@@ -315,6 +315,7 @@ class ReplayedRelevance:
         self._judgements = 0
         self._in_operation = False
         self._pending: tuple[array, array, array] = (array("q"), array("q"), array("B"))
+        self._projected: tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray] | None = None
         self._records: tuple[np.ndarray, ...] = ()
         self._classes: tuple[np.ndarray, ...] = ()
 
@@ -348,6 +349,7 @@ class ReplayedRelevance:
     @_relevance_operation
     def judge(self, observation: Observation, action: Hashable, good: bool) -> None:
         """Record that ``action`` at ``observation`` is good or bad."""
+        self._flush_projection()
         codes, actions, goods = self._pending
         verdict = 1 if good else 0
         row = self._coded(observation)
@@ -378,6 +380,7 @@ class ReplayedRelevance:
         if (actions.ndim != 1 or len(rows) != len(actions) * self.components or good.shape != actions.shape
                 or rows.typecode != "q" or actions.dtype != np.int64 or good.dtype != np.bool_):
             raise ValueError("expected aligned reading, action and verdict columns")
+        self._flush_projection()
         codes, judged, verdicts = self._pending
         previous, known = len(verdicts), len(self._actions)
         try:
@@ -395,6 +398,33 @@ class ReplayedRelevance:
         self._judgements += len(actions)
 
     @_relevance_operation
+    def _retain_projection(self, rows: np.ndarray, actions: np.ndarray, good: np.ndarray,
+                           groups: Sequence[Hashable], start: int, selected: np.ndarray) -> None:
+        """Borrow the pending replay range from Inquiry's read-only history.
+
+        The new history covers the pending prefix even if its buffers grew.
+        """
+        if self._pending[2]:
+            empty = array("q")
+            self._evaluate_columns(empty, empty, np.empty(0))
+        pending = start if self._projected is None else start - len(self._projected[1])
+        known = len(self._actions)
+        try:
+            for index in range(known, len(groups)):
+                self._actions[groups[index]] = index
+        except BaseException:
+            while len(self._actions) > known:
+                self._actions.popitem()
+            raise
+        self._projected = rows[pending:], actions[pending:], good[pending:], selected
+        self._judgements += len(actions) - start
+
+    def _flush_projection(self) -> None:
+        if self._projected is not None:
+            empty = array("q")
+            self._evaluate_columns(empty, empty, np.empty(0))
+
+    @_relevance_operation
     def judge_coded(self, rows: np.ndarray, actions: Sequence[Hashable], good: Sequence[bool]) -> None:
         """``judge`` for rows already coded by the shared ``values``, one row of components per action."""
         # Replay stores every reading. Subclass reductions can ignore masked
@@ -405,6 +435,7 @@ class ReplayedRelevance:
             raise ValueError(f"each judgement is a coded row of {self.components} components")
         if rows.size:
             _check_readings(rows)
+        self._flush_projection()
         codes, judged, goods = self._pending
         coded = self._actions
         previous, known = len(goods), len(coded)
@@ -444,7 +475,7 @@ class ReplayedRelevance:
 
     def votes_many(self, pairs: Sequence[tuple[Observation, Hashable]]) -> np.ndarray:
         """For each pair, the weight judging its action good there and the weight judging it bad."""
-        if not self._judgements or (not pairs and not self._pending[2]):
+        if not self._judgements or (not pairs and not self._pending[2] and self._projected is None):
             return np.zeros((len(pairs), 2))
         votes = np.empty((len(pairs), 2))
         self._evaluate(pairs, votes.ravel(), None)
@@ -479,7 +510,7 @@ class ReplayedRelevance:
     @_relevance_operation
     def _votes_indexed(self, rows: np.ndarray, actions: np.ndarray) -> np.ndarray:
         """Query already-coded columns in this learner's action numbering."""
-        if not self._judgements or (not len(actions) and not self._pending[2]):
+        if not self._judgements or (not len(actions) and not self._pending[2] and self._projected is None):
             return np.zeros((len(actions), 2))
         votes = np.empty((len(actions), 2))
         try:
@@ -493,7 +524,19 @@ class ReplayedRelevance:
         codes, actions, goods = self._pending
         settings = (self.components, self._member_limit, float(self.keep), float(self.negligible), bool(self.odds))
         count = None
-        if goods:
+        if self._projected is not None:
+            rows, actions, verdicts, selected = self._projected
+            records, classes = self._reserve(len(actions), len(self._actions))
+            old = self._classes if self._classes and classes is not self._classes else (array("q"),) * 3
+            status = self._native.relevance_projected_replay(
+                *old, *records, *classes, *settings, rows.ravel(), actions, verdicts.view(np.uint8),
+                rows.shape[1], selected, queries, asked, tallies, not self._classes, shared,
+            )
+            if status != self._JUDGED:
+                raise RuntimeError(f"reserved relevance storage rejected with status {status}")
+            self._records, self._classes = records, classes
+            self._projected = None
+        elif goods:
             records, classes = self._reserve(len(goods), len(self._actions))
             batch = (*records, *classes, *settings, codes, actions, goods, queries, asked, tallies)
             if self._classes and classes is not self._classes:

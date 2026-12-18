@@ -318,13 +318,17 @@ class Inquiry:
             self.view = view[:length].tolist()
         self._relearn(start, history, view_changed=self.view != held)
 
-    def _relearn(self, start: int, history: _History, *, view_changed: bool) -> None:
+    def _relearn(self, start: int, history: _History, *, view_changed: bool,
+                 selected: np.ndarray | None = None) -> None:
         if view_changed:
-            self._learn(history)
+            self._learn(history, selected=selected)
         else:
             codes, actions, good, groups = history
-            rows = self._project(codes[start:], actions[start:], groups, episodes=self._relevance._native)
-            self._relevance._append_columns(rows, actions[start:], good[start:], groups)
+            if selected is None:
+                rows = self._project(codes[start:], actions[start:], groups, episodes=self._relevance._native)
+                self._relevance._append_columns(rows, actions[start:], good[start:], groups)
+            else:
+                self._relevance._retain_projection(codes, actions, good, groups, start, selected)
 
     def judge_rows(self, rows: np.ndarray, actions: Sequence[Hashable], good: Sequence[bool] | np.ndarray) -> None:
         """Judge coded readings, with one column per probe and one verdict per row.
@@ -399,9 +403,10 @@ class Inquiry:
         history = self._plain(incoming)
         self._indexed_catalog = catalog
         self.studied += len(self.probes) * len(rows)
+        selected = view[:incoming.held]
         if incoming.held != held:
-            self.view = view[:incoming.held].tolist()
-        self._relearn(start, history, view_changed=incoming.held != held)
+            self.view = selected.tolist()
+        self._relearn(start, history, view_changed=incoming.held != held, selected=None if self.same else selected)
 
     def votes_indexed_rows(self, rows: np.ndarray, actions: np.ndarray, *,
                            catalog: InquiryActionCatalog) -> np.ndarray:
@@ -771,14 +776,17 @@ class Inquiry:
         self._projection = self.turns, layout, columns
         return columns
 
-    def _learn(self, history: _History | None = None) -> None:
+    def _learn(self, history: _History | None = None, *, selected: np.ndarray | None = None) -> None:
         """Learn over the view afresh from the judgements kept, each read through its action's turn."""
         learner = ReplayedRelevance(len(self.view), largest=self.largest, keep=self.keep, odds=self.odds,
                                     values=self._names)
         if self.judgements:
             codes, actions, good, groups = self._plain() if history is None else history
-            rows = self._project(codes, actions, groups, episodes=learner._native)
-            learner._append_columns(rows, actions, good, groups)
+            if selected is None:
+                rows = self._project(codes, actions, groups, episodes=learner._native)
+                learner._append_columns(rows, actions, good, groups)
+            else:
+                learner._retain_projection(codes, actions, good, groups, 0, selected)
         self._relevance = learner
 
 
