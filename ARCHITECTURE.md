@@ -809,7 +809,13 @@ library that reproduces nothing and then a twin, over 16,384 cases, reports
 version from the recording. A learner is a native library registered with
 `NativeReplay.learner`; it exports `nca_fit_v1`, which fits parameters to
 the recorded inputs and answers, and `nca_fitted_step_v1`, which answers
-with them (both in `src/nca/native/abi/expert_abi.elisa`). One Elisa call
+with them (both in `src/nca/native/abi/expert_abi.elisa`). Consolidation
+and acquisition share the `ParameterFit` effect. Its static `LibraryLearner`
+handler passes borrowed example and parameter buffers to the learner.
+Consolidation borrows an ordered prefix directly from retained inputs.
+Other selections are packed in request order, including repeated cases.
+A missing fit entry raises `Unavailable`, while a learner that declines
+leaves the candidate uninstalled. One Elisa call
 (`consolidate_fitted`, `src/nca/native/retention/fitting.elisa.inc`)
 records the current version's answers, gives them to the learner, and
 replays the fitted version as the route's proposal, installed if admitted.

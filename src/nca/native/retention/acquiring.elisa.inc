@@ -74,17 +74,7 @@ extend Native:
 
         def fit_packed(examining: Examining, inputs: view[u8], input_ends: view[i64], labels: view[u8], label_ends: view[i64], parameters: mutable view[u8]) -> i64 error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             raise EpisodeError.InvalidObservation if inputs.len == 0 or input_ends.len == 0 or label_ends.len != input_ends.len
-            fit: i64 = |parameters|
-                if (load(try library_path(examining.expert), "nca_fit_v1") can Global{Read,Write}) is learner:
-                    fitted_bytes(learner, inputs, input_ends, labels, label_ends, parameters)
-                else:
-                    -2
-            closed: bool = settled() can Global{Read,Write}
-            raise EpisodeError.Unavailable if fit == -2
-            if closed:
-                fit
-            else:
-                raise EpisodeError.ReleaseFailed
+            try fitted_bytes(try library_path(examining.expert), inputs, input_ends, labels, label_ends, parameters) can Global{Read,Write}
 
         def acquire_planned(examining: Examining, rule: AcquisitionRule, drawing: Drawing, cases: LabelledCases, parameters: mutable view[u8], counters: mutable view[i64], level: mutable view[f64]) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             raise EpisodeError.InvalidContract if counters.len != Acquisition::Counters or level.len != 1 or drawing.first.usize() > cases.input_ends.len

@@ -152,6 +152,20 @@ def test_selection_respects_abstentions_and_the_gate(libraries: dict[str, Path],
     assert lenient is not None and lenient.accepted and replay.current(route) == twin
 
 
+def test_missing_fit_entry_preserves_route_and_reuses_candidate_slot(libraries: dict[str, Path]) -> None:
+    replay, route = routed(libraries, 8)
+    current = replay.current(route)
+    missing = replay.learner(libraries["hesitant"])
+    for _ in range(2):
+        with pytest.raises(RuntimeError, match="error code 3"):
+            replay.consolidate_fitted(route, missing, range(8))
+        assert replay.current(route) == current
+        assert len(replay._library_ends) == 2
+        assert replay._arena_used == 0 and all(span == -1 for span in replay._spans)
+    done = replay.consolidate_fitted(route, replay.learner(libraries["learner"]), range(8))
+    assert done is not None and done.accepted
+
+
 def test_fitting_installs_a_learned_version_that_answers_as_the_route_did(libraries: dict[str, Path]) -> None:
     replay, route = routed(libraries, 40)
     learner, expert = replay.learner(libraries["learner"]), replay.current(route)
@@ -161,6 +175,15 @@ def test_fitting_installs_a_learned_version_that_answers_as_the_route_did(librar
     assert done is not None and done.accepted and done.examples == 40 and done.verdict.cases == 40
     assert replay.current(route) == done.candidate != expert and done.retired == (expert,)
     assert [replay.record(cases).answer(position) for position in range(40)] == recorded
+
+
+@pytest.mark.parametrize("cases", [[0], [0, 1, 2], [2, 0, 2], [0, 1, 4], [3, 2, 1]])
+def test_fitting_supplies_exact_selected_inputs(libraries: dict[str, Path], cases: list[int]) -> None:
+    replay, route = routed(libraries, 6)
+    done = replay.consolidate_fitted(route, replay.learner(libraries["learner"]), cases)
+    assert done is not None and done.accepted and done.examples == len(cases)
+    recorded = replay.record(range(6))
+    assert [recorded.answer(i) for i in range(6)] == [bytes([i]) for i in range(6)]
 
 
 def test_fitting_reuses_retired_slots_and_compacts_their_parameters(libraries: dict[str, Path]) -> None:

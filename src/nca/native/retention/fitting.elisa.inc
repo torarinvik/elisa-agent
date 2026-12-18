@@ -43,15 +43,29 @@ extend Native:
                 inputs <- inputs.extend(packed_piece(retained.inputs, retained.input_ends, case.usize()))
                 ends <- ends.push(inputs.count.i64())
 
-        # The learner's fit of the recording into `room`: the bytes written, -1 where it declines,
-        # or more than the room where it needs that much.
-        def fitted_bytes(learner: Loaded, inputs: view[u8], input_ends: view[i64], answers: view[u8], answer_ends: view[i64], room: mutable view[u8]) -> i64 can[Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-            requires inputs.len > 0 and input_ends.len > 0 and answer_ends.len == input_ends.len
-            # An empty span points at the inputs; its length says it is empty.
-            written: i64 = |room|
+        effect ParameterFit:
+            def fit(inputs: view[u8], input_ends: view[i64], answers: view[u8], answer_ends: view[i64], room: mutable view[u8]) -> i64
+
+        handler static LibraryLearner(entry: void&) for ParameterFit:
+            def fit(inputs: view[u8], input_ends: view[i64], answers: view[u8], answer_ends: view[i64], room: mutable view[u8]) -> i64:
+                # An empty span points at the inputs; its length says it is empty.
                 answer_bytes: u8& = &answers[0] if answers.len > 0 else &inputs[0]
                 room_bytes: u8& = &room[0] if room.len > 0 else &inputs[0]
-                learner.step.call_as[fn(u8&, usize, i64&, usize, u8&, usize, i64&, usize, u8&, usize) -> i64](&inputs[0], inputs.len, &input_ends[0], input_ends.len, answer_bytes, answers.len, &answer_ends[0], answer_ends.len, room_bytes, room.len) can[Unsafe.PointerCast, Unsafe.PointerArithmetic]
+                entry.call_as[fn(u8&, usize, i64&, usize, u8&, usize, i64&, usize, u8&, usize) -> i64](&inputs[0], inputs.len, &input_ends[0], input_ends.len, answer_bytes, answers.len, &answer_ends[0], answer_ends.len, room_bytes, room.len) can[Unsafe.PointerCast, Unsafe.PointerArithmetic]
+
+        # Declining a fit is distinct from an unavailable learner. Settle the
+        # library before returning either outcome, including on a resize request.
+        def fitted_bytes(path: cstr, inputs: view[u8], input_ends: view[i64], answers: view[u8], answer_ends: view[i64], room: mutable view[u8]) -> i64 error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            requires inputs.len > 0 and input_ends.len > 0 and answer_ends.len == input_ends.len
+            if (load(path, "nca_fit_v1") can Global{Read,Write}) is learner:
+                can ParameterFit with LibraryLearner(learner.step):
+                    return try fit_recording(inputs, input_ends, answers, answer_ends, room) can Global{Read,Write}
+            _ = settled() can Global{Read,Write}
+            raise EpisodeError.Unavailable
+
+        def fit_recording(inputs: view[u8], input_ends: view[i64], answers: view[u8], answer_ends: view[i64], room: mutable view[u8]) -> i64 error[EpisodeError] can[Memory.Allocate, Abort.Panic, ParameterFit]:
+            written: i64 = ParameterFit.fit(inputs, input_ends, answers, answer_ends, room)
+            raise EpisodeError.ReleaseFailed if not (settled() can Global{Read,Write})
             written if written >= -1 else -1
 
     public:
@@ -81,20 +95,16 @@ extend Native:
             raise EpisodeError.InvalidContract if cases.len == 0
             try check_fitting(Versions{paths: paths, ends: ends, parameters: arena[0:arena.len], spans: spans[0:spans.len]}, routes, route, fitting, verdict.len)
             _ = try record_answers(Versions{paths: paths, ends: ends, parameters: arena[0:arena.len], spans: spans[0:spans.len]}, routes, owners, retained, cases, route, replaying.capacity, replaying.confidence, answers, answer_ends) can Global{Read,Write}
-            written: i64 =
-                fit: i64 = |arena|
-                    names: darray[cstr] = try library_names(paths, ends)
-                    gathered: (inputs: darray[u8], ends: darray[i64]) = gathered_inputs(retained, cases)
-                    if (load(names[fitting.slot], "nca_fit_v1") can Global{Read,Write}) is learner:
-                        fitted_bytes(learner, gathered.inputs[0:gathered.inputs.count], gathered.ends[0:gathered.ends.count], answers[0:answer_ends[answer_ends.len - 1].usize()], answer_ends[0:answer_ends.len], arena[fitting.room_first.usize():fitting.room_stop.usize()])
-                    else:
-                        -2
-                closed: bool = settled() can Global{Read,Write}
-                raise EpisodeError.Unavailable if fit == -2
-                if closed:
-                    fit
+            written: i64 = |arena|
+                path: cstr = (try library_names(paths, ends))[fitting.slot]
+                recorded: view[u8] = answers[0:answer_ends[answer_ends.len - 1].usize()]
+                # The validated prefix already has the exact offsets the learner expects.
+                if all index in 0..<cases.len where cases[index] == index.i64():
+                    ends: view[i64] = retained.input_ends[:cases.len]
+                    try fitted_bytes(path, retained.inputs[:ends[ends.len - 1].usize()], ends, recorded, answer_ends[:], arena[fitting.room_first.usize():fitting.room_stop.usize()]) can Global{Read,Write}
                 else:
-                    raise EpisodeError.ReleaseFailed
+                    gathered: (inputs: darray[u8], ends: darray[i64]) = gathered_inputs(retained, cases)
+                    try fitted_bytes(path, gathered.inputs[:], gathered.ends[:], recorded, answer_ends[:], arena[fitting.room_first.usize():fitting.room_stop.usize()]) can Global{Read,Write}
             room: i64 = fitting.room_stop - fitting.room_first
             if written < 0 or written > room:
                 for column in 0..<verdict.len |verdict|:

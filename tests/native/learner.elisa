@@ -24,7 +24,8 @@ def merged(key: i64, needed: i64) -> i64:
     needed if key == Unanswered or key == needed else Unfit
 
 def fit(inputs: view[u8], input_ends: view[i64], answers: view[u8], answer_ends: view[i64], parameters: mutable view[u8]) -> i64 can[Abort.Panic]:
-    return -1 if input_ends.len != answer_ends.len
+    return -1 if input_ends.len == 0 or input_ends.len != answer_ends.len
+    return -1 if input_ends[input_ends.len - 1] != inputs.len.i64() or answer_ends[answer_ends.len - 1] != answers.len.i64()
     return ParameterBytes.i64() if parameters.len < ParameterBytes
     key: i64 =
         for case in 0..<input_ends.len |key: mutable i64 = Unanswered| -> key:
