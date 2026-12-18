@@ -29,6 +29,15 @@ def store(path: Path, capacity: int = 10000) -> IndexedRecords:
     return record_store(path, capacity_bytes=capacity, read_effect=READ, write_effect=WRITE)
 
 
+def test_record_snapshots_mutable_parents() -> None:
+    parents = [record().ref]
+    child = record(b"child", parents=parents, supersedes=parents[0])
+    parents.clear()
+    assert child.parents == (record().ref,)
+    with pytest.raises(TypeError, match="parent references"):
+        record(parents=iter([record().ref, 3]))
+
+
 def test_durable_exact_recall_and_idempotence(tmp_path: Path) -> None:
     path = tmp_path / "memory.sqlite"
     original = record(confidence=0.7)

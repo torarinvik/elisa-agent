@@ -37,9 +37,11 @@ class MemoryRecord:
             math.isfinite(self.confidence) and 0 <= self.confidence <= 1
         ):
             raise ValueError("confidence must be absent or finite in [0, 1]")
-        object.__setattr__(self, "parents", tuple(self.parents))
-        if any(not isinstance(parent, str) for parent in self.parents):
-            raise TypeError("parent references must be strings")
+        if type(self.parents) is not tuple:
+            object.__setattr__(self, "parents", tuple(self.parents))
+        for parent in self.parents:
+            if not isinstance(parent, str):
+                raise TypeError("parent references must be strings")
         if self.supersedes is not None and self.supersedes not in self.parents:
             raise ValueError("superseded record must be a parent")
 
