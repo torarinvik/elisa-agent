@@ -1948,7 +1948,11 @@ readings. The same width governs allocation, hashing, growth and lookup
 for a given view. Rebuilding a wider view uses the original set bound.
 Coded replay and inquiry share first-seen action numbering and reject
 non-integer, negative or out-of-range readings before admitting them.
-Python reserves private record and class arrays for the first batch.
+Coded replay validates the underlying readings, including masked array
+entries, and snapshots them before coding actions. Python reserves private
+record and class arrays for the first batch. When new actions appear,
+replay copies the published prefix directly into each larger column and
+initializes only the new slots.
 Elisa checks capacity and query shape before initializing those arrays
 in `relevance_replay`. Python publishes them only after success. When
 alternatives share one immutable observation tuple, Python sends one

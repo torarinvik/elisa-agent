@@ -289,10 +289,20 @@ class ReplayedRelevance:
     def judgements(self) -> int:
         return self._judgements
 
-    def _fresh_records(self, actions: int) -> tuple[np.ndarray, ...]:
+    def _record_arrays(self, actions: int) -> tuple[np.ndarray, ...]:
         size = actions * self._sets
-        return (np.ones(size, dtype=np.uint8), np.zeros(size, dtype=np.uint8), np.zeros(size, dtype=np.int64),
-                np.zeros(size, dtype=np.int64), np.full(size, 0.0 if self.odds else 1.0))
+        return (np.empty(size, np.uint8), np.empty(size, np.uint8), np.empty(size, np.int64),
+                np.empty(size, np.int64), np.empty(size, np.float64))
+
+    def _fresh_records(self, actions: int, previous: tuple[np.ndarray, ...] = ()) -> tuple[np.ndarray, ...]:
+        """Copy any published prefix and initialize the new action slots in place."""
+        records = self._record_arrays(actions)
+        held = len(previous[0]) if previous else 0
+        for index, (column, initial) in enumerate(zip(records, (1, 0, 0, 0, 0.0 if self.odds else 1.0), strict=True)):
+            if held:
+                column[:held] = previous[index]
+            column[held:].fill(initial)
+        return records
 
     def _fresh_classes(self, slots: int) -> tuple[np.ndarray, ...]:
         return (np.full(slots * (2 + self._member_limit), -1, dtype=np.int64), np.zeros(2 * slots, dtype=np.int64),
@@ -352,6 +362,9 @@ class ReplayedRelevance:
 
     def judge_coded(self, rows: np.ndarray, actions: Sequence[Hashable], good: Sequence[bool]) -> None:
         """``judge`` for rows already coded by the shared ``values``, one row of components per action."""
+        # Replay stores every reading. Subclass reductions can ignore masked
+        # entries even though the buffer copied below includes those entries.
+        rows = np.asarray(rows)
         count = len(actions)
         if rows.shape != (count, self.components) or len(good) != count:
             raise ValueError(f"each judgement is a coded row of {self.components} components")
@@ -361,8 +374,9 @@ class ReplayedRelevance:
         coded = self._actions
         previous, known = len(goods), len(coded)
         try:
-            values = np.ascontiguousarray(rows, dtype=np.int64)
-            codes.frombytes(memoryview(values.ravel()).cast("B"))
+            if rows.size:
+                values = np.ascontiguousarray(rows, dtype=np.int64)
+                codes.frombytes(values.data.cast("B"))
             judged.fromlist(list(map(coded.__getitem__, actions)))
             goods.frombytes(bytes(map(bool, good)))
             if len(judged) != previous + count or len(goods) != len(judged):
@@ -382,14 +396,10 @@ class ReplayedRelevance:
             classes = (np.empty(slots * (2 + self._member_limit), np.int64), np.empty(2 * slots, np.int64),
                        np.empty(1, np.int64))
         if not records:
-            size = len(self._actions) * self._sets
-            records = (np.empty(size, np.uint8), np.empty(size, np.uint8), np.empty(size, np.int64),
-                       np.empty(size, np.int64), np.empty(size, np.float64))
-            return records, classes
-        held = len(records[0]) // self._sets
-        if held < len(self._actions):
-            extra = self._fresh_records(len(self._actions) - held)
-            records = tuple(np.concatenate((old, new)) for old, new in zip(records, extra, strict=True))
+            # The first native replay initializes every column after validation.
+            return self._record_arrays(len(self._actions)), classes
+        if len(records[0]) < len(self._actions) * self._sets:
+            records = self._fresh_records(len(self._actions), records)
         return records, classes
 
     def votes_many(self, pairs: Sequence[tuple[Observation, Hashable]]) -> np.ndarray:

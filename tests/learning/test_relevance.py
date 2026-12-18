@@ -394,6 +394,39 @@ def test_invalid_coded_readings_leave_pending_votes_replayable(invalid: int | fl
     assert learner.votes((1,), "next") == (0.0, 2.0)
 
 
+@pytest.mark.parametrize(("invalid", "dtype"), [(-1, "int64"), (2**63, "uint64")])
+def test_masked_codes_cannot_poison_pending_replay(invalid: int, dtype: str) -> None:
+    import numpy as np
+
+    learner = ReplayedRelevance(1, largest=1, values={0: 0})
+    learner.judge((0,), "first", True)
+    rows = np.ma.array([[0], [invalid]], dtype=dtype, mask=[[False], [True]])
+    with pytest.raises(ValueError):
+        learner.judge_coded(rows, ["new", "discard"], [True, False])
+    assert learner.judgements == 1
+    assert learner._actions == {"first": 0}
+    assert learner.votes((0,), "first") == (2.0, 0.0)
+
+
+@pytest.mark.parametrize("dtype", ["int64", ">i8", "uint32"])
+def test_coded_replay_snapshots_readings_before_action_callbacks(dtype: str) -> None:
+    import numpy as np
+
+    learner = ReplayedRelevance(1, largest=1, values={0: 0, 1: 1})
+    rows = np.array([[0]], dtype=dtype)
+
+    class Action:
+        def __hash__(self) -> int:
+            rows[0, 0] = 1
+            return 0
+
+    action = Action()
+    learner.judge_coded(rows, [action], [True])
+    assert rows[0, 0] == 1
+    assert learner.votes((0,), action) == (2.0, 0.0)
+    assert learner.votes((1,), action) == (1.0, 0.0)
+
+
 @pytest.mark.parametrize("width", [0, 2])
 def test_replay_keys_only_store_realizable_members_across_growth(width: int) -> None:
     import numpy as np
@@ -425,3 +458,25 @@ def test_replay_class_keys_follow_cardinality_then_lexicographic_order(width: in
     actual = sorted(tuple(key) for key in keys.reshape(-1, 2 + limit) if key[0] >= 0)
     assert used[0] == len(expected)
     assert actual == [(index, 0, *subset, *([-1] * (limit - len(subset)))) for index, subset in enumerate(expected)]
+
+
+@pytest.mark.parametrize("odds", [False, True])
+def test_replay_growth_preserves_published_records_and_initializes_new_actions(odds: bool) -> None:
+    import numpy as np
+
+    learner = ReplayedRelevance(2, largest=2, odds=odds)
+    learner.judge((0, 1), "first", True)
+    learner.judge((0, 1), "first", True)
+    before = learner.votes((0, 1), "first")
+    published = learner._records
+    saved = [column.copy() for column in published]
+    for action in range(32):
+        learner.judge((1, 0), action, False)
+    assert learner.votes((0, 1), "first") == before
+    for old, snapshot, grown in zip(published, saved, learner._records, strict=True):
+        assert not np.shares_memory(old, grown)
+        np.testing.assert_array_equal(old, snapshot)
+        np.testing.assert_array_equal(grown[:len(old)], snapshot)
+    expected = Relevance(2, largest=2, apart=True, odds=odds)
+    expected.judge((1, 0), 0, False)
+    assert learner.votes((1, 0), 0) == expected.votes((1, 0), 0)
