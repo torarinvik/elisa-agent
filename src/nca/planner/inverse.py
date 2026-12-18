@@ -137,13 +137,14 @@ class GoalBatch(Generic[G, S, A]):
         if kernel is None:
             raise RuntimeError("batch goal inference requires the native planning extension")
         self._kernel = kernel
+        records = tuple(events)
         self._keys = tuple(goals)
         self._priors = array("d", goals.values())
         self._sureness, self._along = sureness, along
         self._columns = {action: i for i, action in enumerate(dict.fromkeys(actions))}
         graph = _TransitionRows[S](array("q"), array("q"), array("d"), {}, set())
         try:
-            valid = kernel.discover_observations(events, len(events), tuple(self._columns), model,
+            valid = kernel.discover_observations(records, len(records), tuple(self._columns), model,
                                                  graph.ids, graph.reached, graph.publish)
         except kernel.PlanningError as error:
             raise ValueError("invalid transition row") from error
@@ -156,7 +157,7 @@ class GoalBatch(Generic[G, S, A]):
                                                self._priors, value, self._values):
             raise ValueError("invalid goal valuation dimensions")
         self._ids = graph.ids
-        self._requests = self.encode(events)
+        self._requests = self.encode(records)
 
     @cached_property
     def _idle(self) -> deque[array[int]]:

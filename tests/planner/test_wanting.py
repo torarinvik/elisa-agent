@@ -423,6 +423,32 @@ def test_observation_grouping_preserves_order_and_checks_depth_before_discovery(
         watching.prepare([(2, "stay", 1 << 63)])
 
 
+@pytest.mark.parametrize("during", ["discovery", "valuation"])
+def test_prepared_posterior_uses_the_moves_that_discovered_the_graph(during: str) -> None:
+    from nca import native
+
+    if native.load("planning") is None:
+        pytest.skip("requires the native planning extension")
+
+    events = [(3, "right", 1)]
+    reference = Watching({0: 1., 4: 1.}, MOVES, line, reached, sureness=3.)
+    reference.seen(*events[0])
+
+    def transition(state: int, action: str) -> Mapping[int, float]:
+        if during == "discovery":
+            events.clear()
+        return line(state, action)
+
+    def value(goal: int, state: int) -> float:
+        if during == "valuation":
+            events.clear()
+        return reached(goal, state)
+
+    batch = Watching({0: 1., 4: 1.}, MOVES, transition, value, sureness=3.).prepare(events)
+    assert not events
+    assert batch.posterior() == pytest.approx(reference.weights())
+
+
 def test_sparse_discovery_retains_roots_across_callbacks_and_propagates_errors() -> None:
     from nca import native
 

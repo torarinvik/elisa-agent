@@ -2734,7 +2734,9 @@ to check posterior weights from 768 observations on an installed model.
 The binding uses two static handlers for the same observation traversal.
 Observation batches and valuation labels enter as read-only Elisa object
 views. Each call holds an immutable tuple of references while callbacks
-run. Replacing entries in the caller's list cannot change that traversal.
+run. A fresh batch shares one tuple across discovery, valuation and
+encoding so callbacks can replace or remove entries in the caller's list
+without changing which moves the filter receives.
 Each observation row is frozen separately before looking up its labels.
 For Python callback models, `discover_observations` collects roots in
 observation order, sorts only occupied horizons in Elisa and discovers
