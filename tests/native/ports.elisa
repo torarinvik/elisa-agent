@@ -14,3 +14,14 @@ def apply(storage: view[u8], starts: view[i64], stops: view[i64], previous: view
         output[port] <- storage[first]
 
 export fn nca_step_v2(storage: view[u8], starts: view[i64], stops: view[i64], previous: view[u8], output: mutable view[u8], confidence: mutable f64&) -> i64 = apply
+
+# A unary flip is its own inverse. Decline other arities and non-byte answers.
+def inverse(storage: view[u8], starts: view[i64], stops: view[i64], goals: mutable view[u8], ends: mutable view[i64]) -> i64 can[Abort.Panic]:
+    return -1 if starts.len != stops.len or ends.len != starts.len
+    return starts.len.i64() if goals.len < starts.len
+    for index, first in starts.enumerate() |goals, ends| -> 0:
+        return -1 if first < 0 or first.usize() >= storage.len or stops[index] != first + 1
+        goals[index] <- storage[first] ^ 1.u8()
+        ends[index] <- index.i64() + 1
+
+export fn nca_witness_v1(storage: view[u8], starts: view[i64], stops: view[i64], goals: mutable view[u8], ends: mutable view[i64]) -> i64 = inverse

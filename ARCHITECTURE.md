@@ -2407,7 +2407,16 @@ to the libraries built from `expert.elisa`, `ports.elisa` and
 `sequence_source.elisa` under `tests/native/`, respectively.
 For a single control, use the same entries and libraries, for example
 `execution.streams:sequence_execution --kernel episodes --entry run_sequence_map`.
-Five 256-batch samples each on 13 December 2026:
+
+The separate `learning.witness:composed` control exercises search with
+`--kernel episodes --entry search_witnesses`. Rebuild the ports fixture with
+its unary inverse and set `NCA_BENCH_PORT_EXPERT` as above. One crossing
+searches 512 packed two-example targets. Half require a two-step route
+through an intermediate type. The other half contradict the route on the
+second example. The timed call includes route allocation and trimming.
+The gate checks every route and target boundary outside the timed batches.
+
+The execution stream measurements below used five 256-batch samples each on 13 December 2026.
 
 | Sustained control | Outside Elisa | A batch |
 | --- | --- | --- |
