@@ -42,6 +42,11 @@ def _nonnegative(value: float) -> bool:
     return isinstance(value, (int, float)) and 0 <= value <= sys.float_info.max
 
 
+def _packable(value: float) -> bool:
+    """Elisa validates doubles. Check other values before conversion can lose information."""
+    return type(value) is float or _nonnegative(value)
+
+
 def priced(modules: Sequence[Module], expected: bool) -> bool:
     """Whether every module has a nonnegative cost and one nonnegative charge per slot."""
     for module in modules:
@@ -95,7 +100,8 @@ class GroundPlanner:
                  max_specialization_bytes: int = DEFAULT_SPECIALIZATION_BYTES,
                  _probe: bool = False,
                  _prepared: list[Instance] | JoinedGraph | FirstMap | ScopedGrounding | None = None) -> None:
-        if not grounded(modules, available, goals):
+        generic = any(m.manifest.contract.variables for m in modules)
+        if generic and not supported_instances(modules, available, goals):
             for module in modules:
                 contract = module.manifest.contract
                 missing = contract.variables.difference(*(variables_of(t) for t in contract.inputs))
@@ -107,7 +113,9 @@ class GroundPlanner:
             raise UnsupportedContract(
                 "expected ground, output-determined or finite single-scope contracts")
         # Without complete prices the graph still answers depth and prefix queries.
-        self._priced = priced(modules, expected)
+        # Native population validates all ground prices. Specialization may
+        # omit declarations, so validate the whole generic library up front.
+        self._priced = not generic or priced(modules, expected)
         kernel = native.load("planning")
         if kernel is None:
             raise RuntimeError("ground planning requires the native planning extension")
@@ -129,7 +137,7 @@ class GroundPlanner:
         self._priority_probe = False
         self._depth_limit: int | None = None
         map_sources: tuple[TypeId, ...] | None = None
-        if any(m.manifest.contract.variables for m in modules):
+        if generic:
             if specialization_fuel is None or not goals:
                 raise ValueError("provide ground goals and specialization_fuel for generic contracts")
             if any(variables_of(t) for t in (*root, *goals)):
@@ -379,22 +387,39 @@ class GroundPlanner:
             m = item.module.manifest
             contract = item.contract
             self._outputs[index] = ids[contract.output]
-            self._prices[index] = m.cost if self._priced else 0.
             calls = m.expected_calls if expected and m.expected_calls is not None else m.calls
+            if self._priced:
+                self._priced = len(calls) == len(contract.slots) and _packable(m.cost)
+                if self._priced:
+                    self._prices[index] = m.cost
             for slot, (inputs, target) in enumerate(contract.slots):
                 self._inputs[port] = scope_ids[inputs] * width + ids[target]
                 if self._priced:
-                    self._fixed[port] = calls[slot].fixed
-                    self._rates[port] = calls[slot].per_element
+                    charge = calls[slot]
+                    self._priced = _packable(charge.fixed) and _packable(charge.per_element)
+                    if self._priced:
+                        self._fixed[port] = charge.fixed
+                        self._rates[port] = charge.per_element
                 port += 1
             self._splits[index] = port
             for arg in contract.inputs:
                 self._inputs[port] = ids[arg]
                 port += 1
             self._ends[index] = port
-        filled = kernel.populate(width, len(instances), sequences, sources, limits, self._declarations,
-                                 self._outputs, self._splits, self._ends, self._inputs, self._prices,
-                                 self._fixed, self._rates)
+        columns = (width, len(instances), sequences, sources, limits, self._declarations,
+                   self._outputs, self._splits, self._ends, self._inputs)
+        try:
+            filled = kernel.populate(*columns, self._prices, self._fixed, self._rates)
+        except self._planning_error as error:
+            if error.code != 3:  # PlanningError.InvalidCost
+                raise
+            # Invalid costs disable priced queries. Reinstall without charges
+            # so reachability and position queries remain available.
+            self._priced = False
+            self._prices = array("d", [0.]) * rules
+            self._fixed = array("d", [0.]) * ports
+            self._rates = array("d", [0.]) * ports
+            filled = kernel.populate(*columns, self._prices, self._fixed, self._rates)
         if filled != rules:
             raise RuntimeError("incomplete native scope expansion")
 

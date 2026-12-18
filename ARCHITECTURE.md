@@ -2614,6 +2614,10 @@ currently exceeds the CPU budget. Ground templates defer repeated-argument
 detection until the first position-sensitive query. Elisa checks ordinary
 arguments against types supplied by any scope, resetting marks between rules.
 Scoped installation shares this check while its supply bitmap is available.
+For ground libraries, Elisa validates packed costs and slot charges during
+registration. Invalid prices leave depth queries available and disable priced
+search. Generic libraries also check declarations before specialization,
+since some declarations may have no instances.
 Run `python benchmarks/episode_cpu.py --workloads 'inverse fit'` to check
 fixed paths, replacement paths and fresh installation separately.
 Use `python benchmarks/episode_cpu.py planning:changing_inverse --kernel planning --entry inverse_paths`

@@ -113,6 +113,7 @@ def test_a_batch_answers_every_request_as_the_reference_search() -> None:
     # by one request must never reach the next.
     rng = Random(1215)
     kernel = native.load("planning")
+    assert kernel is not None
     for _ in range(16):
         modules = library(rng)
         requests = [(tuple(rng.sample(("a", "b", "seq[b]"), rng.randint(1, 2))), goal)
@@ -129,12 +130,14 @@ def test_a_batch_answers_every_request_as_the_reference_search() -> None:
 def test_a_batch_reports_the_request_that_exhausts_its_budget() -> None:
     modules = [Declaration(Manifest("wrap", "1", GENERIC[2], 0., (Calls(1., .5),))),
                Declaration(Manifest("pair", "1", GROUND[3]))]
-    plans = scoped_shallow(native.load("planning"), modules, [(("a",), "box[a]"), (("a",), "pair[a,a]")],
+    kernel = native.load("planning")
+    assert kernel is not None
+    plans = scoped_shallow(kernel, modules, [(("a",), "box[a]"), (("a",), "pair[a,a]")],
                            fuel=3, specialization_fuel=3, max_specialization_bytes=24)
     with pytest.raises(MemoryError):
         plans[0]
     with pytest.raises(ValueError, match="specialization_fuel"):
-        scoped_shallow(native.load("planning"), modules, [], fuel=4, specialization_fuel=3)
+        scoped_shallow(kernel, modules, [], fuel=4, specialization_fuel=3)
 
 
 def test_scoped_grounding_reports_an_exhausted_budget() -> None:
@@ -156,3 +159,24 @@ def test_unpriced_slots_plan_natively_and_refuse_priced_queries() -> None:
         planner.solve([1], fuel=3)
     with pytest.raises(UnsupportedContract, match="priced"):
         planner.frontiers([1], "result", {}, fuel=3)
+
+
+@pytest.mark.parametrize("invalid", [-1.0, float("inf"), float("nan"), 10**400])
+@pytest.mark.parametrize("field", ["cost", "fixed", "per_element"])
+def test_invalid_ground_prices_preserve_depth_queries(field: str, invalid: float) -> None:
+    member = Declaration(Manifest("member", "1", Contract(("a",), "b")))
+    contract = Contract((), "result", ((("a",), "b"),))
+    charge = Calls(invalid if field == "fixed" else 1., invalid if field == "per_element" else 0.)
+    owner = Declaration(Manifest("owner", "1", contract, cost=invalid if field == "cost" else 1.,
+                                 calls=(charge,), expected_calls=(Calls(1., 0.),)))
+    modules: list[Module] = [member, owner]
+    planner = GroundPlanner(modules, ())
+    assert planner.shallow("result") is not None
+    with pytest.raises(UnsupportedContract, match="priced"):
+        planner.solve([1])
+    expected = GroundPlanner(modules, (), expected=True)
+    if field == "cost":
+        with pytest.raises(UnsupportedContract, match="priced"):
+            expected.solve([1])
+    else:
+        assert expected.solve([1]).result(0, "result") is not None
