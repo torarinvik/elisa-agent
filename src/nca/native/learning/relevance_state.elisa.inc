@@ -105,7 +105,8 @@ module RelevanceState:
                     first = action.usize() * sets
                     _ =
                         readings = codes[row * settings.width..<(row + 1) * settings.width]
-                        verdict = good[row] == 1
+                        # Borrowed boolean storage can use any nonzero byte for true.
+                        verdict = good[row] != 0
                         for set in 0..<sets:
                             continue if records.alive[first + set] == 0
                             key: Key = Key{members: members[ends[set].usize()..<ends[set + 1].usize()], row: readings, set: set.i64(), action: action}

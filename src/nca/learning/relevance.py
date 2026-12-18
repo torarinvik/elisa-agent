@@ -505,8 +505,6 @@ def replay_histories(rows: np.ndarray, actions: np.ndarray, good: np.ndarray, qu
         raise ValueError("expected one observation per history or per question")
     if good.dtype != np.bool_ or any(column.dtype != np.int64 for column in (rows, actions, queries, asked)):
         raise TypeError("expected int64 codes and boolean verdicts")
-    if queries.size and queries.min() < 0:
-        raise ValueError("expected nonnegative query readings")
     choices = None
     if choice_seeds is not None:
         seeds = np.asarray(choice_seeds)
@@ -519,7 +517,7 @@ def replay_histories(rows: np.ndarray, actions: np.ndarray, good: np.ndarray, qu
     records, classes = learner._reserve(steps, action_count)
     votes = np.empty((*asked.shape, 2) if choices is None else (asked.shape[1], 2), dtype=np.float64)
     batch = (*records, *classes, width, learner._member_limit, float(keep), float(negligible), bool(odds),
-             rows.ravel(), actions.ravel(), good.astype(np.uint8, copy=False).ravel(), queries.ravel(), asked.ravel(), votes.ravel())
+             rows.ravel(), actions.ravel(), good.view(np.uint8).ravel(), queries.ravel(), asked.ravel(), votes.ravel())
     try:
         if choices is None:
             status = learner._native.relevance_replay(*batch, True, shared, histories)

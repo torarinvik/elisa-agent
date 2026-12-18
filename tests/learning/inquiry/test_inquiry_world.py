@@ -193,3 +193,47 @@ def test_history_choices_require_questions_and_one_int64_seed_per_history() -> N
         replay_histories(*inputs, asked, action_count=1, largest=0, choice_seeds=np.arange(3))
     with pytest.raises(TypeError, match="int64"):
         replay_histories(*inputs, asked, action_count=1, largest=0, choice_seeds=np.arange(2, dtype=float))
+
+
+def test_replay_reads_noncanonical_boolean_storage_without_mutating_it() -> None:
+    from array import array
+
+    import numpy as np
+
+    from nca.learning.relevance import ReplayedRelevance, replay_histories
+
+    raw = np.array([[2, 255, 0], [0, 7, 1]], dtype=np.uint8)
+    raw.flags.writeable = False
+    good = raw.view(np.bool_)
+    actions = np.tile(np.arange(3, dtype=np.int64), (2, 1))
+    rows = np.empty((2, 3, 0), dtype=np.int64)
+    for verdicts in (good, good[:, ::-1]):
+        votes = replay_histories(rows, actions, verdicts, rows, actions, action_count=3, largest=0)
+        np.testing.assert_array_equal(votes[:, :, 0], verdicts.astype(float))
+        np.testing.assert_array_equal(votes[:, :, 1], ~verdicts)
+    learner = ReplayedRelevance(0, largest=0)
+    learner._append_columns(array("q"), actions[0], good[0], [0, 1, 2])
+    assert learner.votes_many([((), i) for i in range(3)]).tolist() == [[1, 0], [1, 0], [0, 1]]
+
+
+def test_negative_query_in_final_history_prevents_native_publication() -> None:
+    import numpy as np
+
+    from nca.learning.relevance import ReplayedRelevance, replay_histories
+
+    learner = ReplayedRelevance(1, largest=1)
+    rows = np.zeros((2, 1, 1), dtype=np.int64)
+    actions = np.zeros((2, 1), dtype=np.int64)
+    queries = np.array([[0], [-1]], dtype=np.int64)
+    with pytest.raises(ValueError):
+        replay_histories(rows, actions, np.ones_like(actions, dtype=bool), queries, actions,
+                         action_count=1, largest=1)
+    state = (*learner._fresh_records(1), *learner._fresh_classes(8))
+    before = [column.copy() for column in state]
+    tallies = np.full(4, -1.)
+    with pytest.raises(learner._native.EpisodeError):
+        learner._native.relevance_replay(*state, 1, 1, 0., 1e-9, False, rows.ravel(), actions.ravel(),
+                                         bytes([1, 1]), queries.ravel(), actions.ravel(), tallies, True, True, 2)
+    for column, saved in zip(state, before, strict=True):
+        np.testing.assert_array_equal(column, saved)
+    assert tallies.tolist() == [-1.] * 4

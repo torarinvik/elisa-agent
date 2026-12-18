@@ -1975,7 +1975,10 @@ uses a separate `relevance_options` call.
 
 For independent coded histories of equal length, `replay_histories`
 accepts a leading history dimension. Elisa validates the complete batch
-before publishing tallies, reuses one component enumeration and resets
+before publishing tallies, including nonnegative query readings. Negative
+query action IDs still denote unknown actions. Contiguous boolean verdicts
+are borrowed as bytes, with every nonzero value interpreted as true.
+Elisa reuses one component enumeration and resets
 the records and class counts between histories. Each history may supply
 one observation for all its questions. With an int64 `choice_seeds` vector,
 `replay_histories` returns one question index per history. The native
