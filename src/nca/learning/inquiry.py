@@ -790,6 +790,50 @@ class Inquiry:
         self._relevance = learner
 
 
+class IndexedInquiryReplay(NamedTuple):
+    """The final probe order, its length at each batch, and the query votes."""
+
+    view: np.ndarray
+    lengths: np.ndarray
+    votes: np.ndarray
+
+
+def replay_indexed_inquiry(rows: np.ndarray, actions: np.ndarray, good: np.ndarray, ends: np.ndarray,
+                           queries: np.ndarray, asked: np.ndarray, query_ends: np.ndarray, *,
+                           action_count: int, largest: int, keep: float = 0., odds: bool = False,
+                           price: float = 1., limit: int | None = None) -> IndexedInquiryReplay:
+    """Run a plain coded inquiry from an empty view over a numeric batch schedule.
+
+    Each pair of cumulative ends delimits judgments followed by queries over
+    those judgments. Queries contain all probes, in the same order as the
+    judgment rows. Action IDs index a catalog of size action_count.
+    """
+    rows, actions, good, ends, queries, asked, query_ends = map(
+        np.asarray, (rows, actions, good, ends, queries, asked, query_ends),
+    )
+    if (rows.ndim != 2 or queries.ndim != 2 or rows.shape[1] != queries.shape[1]
+            or actions.shape != (len(rows),) or good.shape != actions.shape
+            or asked.shape != (len(queries),) or ends.ndim != 1 or query_ends.shape != ends.shape):
+        raise ValueError("expected aligned judgment, query, and schedule columns")
+    if (good.dtype != np.bool_ or any(column.dtype != np.int64
+                                      for column in (rows, actions, ends, queries, asked, query_ends))):
+        raise TypeError("expected int64 schedule columns and boolean verdicts")
+    width = rows.shape[1]
+    view, lengths = np.empty(width, np.int64), np.empty(len(ends), np.int64)
+    votes = np.empty((len(asked), 2), np.float64)
+    kernel = _episodes()
+    try:
+        held = kernel.replay_indexed_inquiry(
+            rows.ravel(), np.ascontiguousarray(actions), np.ascontiguousarray(good).view(np.uint8),
+            np.ascontiguousarray(ends), queries.ravel(), np.ascontiguousarray(asked),
+            np.ascontiguousarray(query_ends), action_count, width, largest, float(keep), bool(odds),
+            float(price), -1 if limit is None else limit, view, lengths, votes.ravel(),
+        )
+    except kernel.EpisodeError as error:
+        raise ValueError("invalid indexed inquiry schedule") from error
+    return IndexedInquiryReplay(view[:held], lengths, votes)
+
+
 class WorldRun(NamedTuple):
     """What an inquiring learner did against a world library: each step's action and verdict, and its view."""
 

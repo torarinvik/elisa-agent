@@ -455,6 +455,10 @@ WORKLOADS: tuple[tuple[str, str, str, tuple[str, ...], tuple[str, ...]], ...] = 
      INDEXED_INQUIRY_ENTRIES, ()),
     ("inquiry append and vote, numeric columns", "learning.inquiry:appending_and_voting_indexed", "episodes",
      INDEXED_INQUIRY_ENTRIES, ()),
+    ("inquiry native schedule", "learning.inquiry:replaying_indexed_schedule", "episodes",
+     ("--entry", "replay_indexed_inquiry"), ()),
+    ("inquiry native schedule, 64 batches", "learning.inquiry:replaying_sustained_indexed_schedule", "episodes",
+     ("--entry", "replay_indexed_inquiry"), ()),
     ("live judging", "learning.inquiry:judging", "episodes", ("--entry", "inquire"), ("WORLD",)),
 )
 
@@ -555,7 +559,7 @@ def main() -> int:
                       "enumerate_structures", "compile_structures")
     episode_entries = ("search_witnesses", "acquire_source_rows", "acquire_packed_series", "acquire_source_series", "acquire_fitted", "acquire_sourced", "run", "run_witness", "run_prepared_witness", "run_prepared_witness_batches", "run_graph", "run_prepared_graph", "run_slotted_graph", "run_slotted_programs",
                        "run_sequence_map", "run_computed_map", "run_nested_map", "run_inner_computed_map",
-                       "run_graph_maps", "run_routed", "fit_trust", "least_squares", "fit_affine", "apply_affine", "fit_split", "fit_regions", "version_fit", "version_predict", "version_question", "behaviour_classes", "version_narrow", "project_images", "project_readings", "probe_set_costs", "image_set_costs", "view_replay", "relevance_grow_replay", "relevance_replay", "relevance_replay_choice", "relevance_choices", "relevance_options", "inquire", "score_windows", "stage_indexed_judgements", "relevance_projected_replay")
+                       "run_graph_maps", "run_routed", "fit_trust", "least_squares", "fit_affine", "apply_affine", "fit_split", "fit_regions", "version_fit", "version_predict", "version_question", "behaviour_classes", "version_narrow", "project_images", "project_readings", "probe_set_costs", "image_set_costs", "view_replay", "relevance_grow_replay", "relevance_replay", "relevance_replay_choice", "relevance_choices", "relevance_options", "inquire", "score_windows", "stage_indexed_judgements", "relevance_projected_replay", "replay_indexed_inquiry")
     branching_entries = ("plan", "stochastic_decide", "stochastic_plan")
     parser.add_argument("--entry", choices=("fresh", "reachable", *episode_entries, *causal_entries, *branching_entries, "replay", "replay_compact", "record_answers", "consolidate_selected", "consolidate_fitted", "compact_parameters", "sample", "loss_test", "loss_tests", "score", "replay_points", "capture_compact", "replay_reads", "lessons", "lessons_compact", "replay_prefetch", "prefetch", "read_groups", "simulate", "inverse", "inverse_paths", "infer_goals", "infer_goals_into", "expected_moves", "infer_labeled_goals_into", "meaningful_choice", "solve", "pareto", "join", "install", "scoped", "scoped_packed",
                                             "minimum", "ordered_solve", "ordered_pareto", "populate", "register_ground", "map_sources", "map_sources_into", "write", "write_encoded", "advance_encoded", "update", "update_encoded", "compact_to", "append_bound_records", "lookup_records", "lookup_payloads", "lookup_text_records", "lookup_record_runs", "replay_payloads", "replay_history", "refresh_history", "lookup_text_payloads", "lookup_columns", "valid_record_evidence", "valid_text_evidence", "evict_encoded_into", "evict_text_summary", "evict_text_into", "evict_records_into", "append_record_columns", "remove_record", "append_record", "replace_records", "write_frames_encoded", "read_into", "read_encoded_into", "read_cached_into", "read_working_into", "read_and_replay_into",

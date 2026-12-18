@@ -2087,6 +2087,15 @@ to the selected probe columns and reads the original rows directly.
 already projected onto the current view. When the learner holds those
 action IDs, the replay binding consumes the columns directly.
 
+For a complete schedule of plain coded judgments and queries,
+`replay_indexed_inquiry` submits numeric columns and paired cumulative
+batch ends in one call. Query rows contain all probes, so Elisa can grow
+the view before selecting the readings for each batch of votes.
+`InquiryLoop::replay_judged` owns the relevance storage, updates the counts
+after each batch, and rebuilds them from the retained rows when the view
+grows. It returns the final view, its length after each batch, and the
+vote columns. A later call starts a new schedule with an empty view.
+
 Python reserves private record and class arrays for the first batch.
 Inquiry and Python replay share the same Elisa class-table sizing rule.
 It keeps the power-of-two table at most half full and checks allocation

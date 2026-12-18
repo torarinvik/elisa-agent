@@ -72,6 +72,55 @@ module InquiryLoop:
             actions: mutable view[i64]
             verdicts: mutable view[u8]
 
+        # A schedule of packed judgements and full-width vote queries.
+        struct JudgedBatches:
+            codes: view[i64]
+            actions: view[i64]
+            good: view[u8]
+            ends: view[i64]
+            queries: view[i64]
+            asked: view[i64]
+            query_ends: view[i64]
+            kinds: usize
+
+        struct BatchVotes:
+            probes: mutable view[i64]
+            lengths: mutable view[i64]
+            tallies: mutable view[f64]
+
+        def replay_judged(settings: Inquirer&, batches: JudgedBatches&, output: mutable BatchVotes&) -> usize error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
+            raise EpisodeError.InvalidContract if:
+                settings.largest < 0 or not (settings.keep >= 0.0 and settings.keep < 1.0) or not (settings.price >= 0.0)
+                output.probes.len != settings.probes or output.lengths.len != batches.ends.len
+                batches.actions.len != batches.good.len or batches.ends.len != batches.query_ends.len
+                output.tallies.len % 2 != 0 or output.tallies.len / 2 != batches.asked.len
+                not valid_batch_ends(batches.ends, batches.actions.len) or not valid_batch_ends(batches.query_ends, batches.asked.len)
+                not valid_replay_readings(batches.codes, settings.probes, batches.actions.len)
+                not valid_replay_readings(batches.queries, settings.probes, batches.asked.len)
+                any verdict in batches.good where verdict > 1
+                any action in batches.actions where action < 0 or action.usize() >= batches.kinds
+                any action in batches.asked where action < 0 or action.usize() >= batches.kinds
+            for index, end in batches.ends.enumerate() |output, offers: mutable darray[f64] = [0.0 for _ in 0..<settings.probes], held: mutable usize = 0, counted: mutable RelevanceCounts = try empty_counts(settings, 0, 0, batches.actions[:0]), values: mutable usize = 1, kinds: mutable usize = 1| -> held:
+                held, counted <- |output, values, kinds|
+                    start = 0.usize() if index == 0 else batches.ends[index - 1].usize()
+                    stop = end.usize()
+                    readings = batches.codes[start * settings.probes:stop * settings.probes]
+                    actions = batches.actions[start:stop]
+                    values <- (code.usize() + 1 if code.usize() >= high else high for code in readings with high: usize = values)
+                    kinds <- (action.usize() + 1 if action.usize() >= high else high for action in actions with high: usize = kinds)
+                    grown: usize = try grow_batch(settings, batches, start, stop, values, kinds, output.probes, held, offers[:])
+                    if grown == held:
+                        (grown, try counted_into(settings, counted, held, readings, actions, batches.good[start:stop], kinds, settings.probes.i64()))
+                    else:
+                        next: RelevanceCounts = try empty_counts(settings, grown, stop, output.probes[:grown])
+                        (grown, try counted_into(settings, next, grown, batches.codes[:stop * settings.probes], batches.actions[:stop], batches.good[:stop], kinds, settings.probes.i64()))
+                output.lengths[index] <- held.i64()
+                _ =
+                    first = 0.usize() if index == 0 else batches.query_ends[index - 1].usize()
+                    last = batches.query_ends[index].usize()
+                    rules: RelevanceState::Settings = relevance(settings, held)
+                    RelevanceState::votes_family(rules, records_of(counted), classes_of(counted), counted.members[:], counted.ends[:], batches.queries[first * settings.probes:last * settings.probes], batches.asked[first:last], output.tallies[2 * first:2 * last], settings.probes.i64())
+
         handler static LibraryWorld(entry: void&) for InquiryWorld:
             def offers(step: i64, rows: mutable view[i64]) -> i64:
                 entry.call_as[fn(i64, i64, mutable i64&, usize) -> i64](step, -1, &rows[0], rows.len) can[Unsafe.PointerCast, Unsafe.PointerArithmetic]
@@ -93,6 +142,22 @@ module InquiryLoop:
                 state <- try stepped(settings, state, view[0..<held], offers, step, steps)
                 held, state <- try grow(settings, state, view, held)
                 taken <- step + 1
+
+    def valid_batch_ends(ends: view[i64], count: usize) -> bool can[Abort.Panic]:
+        last =
+            for end in ends |previous: mutable usize = 0| -> previous:
+                return false if end < 0 or end.usize() < previous or end.usize() > count
+                previous <- end.usize()
+        last == count
+
+    def grow_batch(settings: Inquirer&, batches: JudgedBatches&, start: usize, stop: usize, values: usize, kinds: usize, probes: mutable view[i64], held: usize, offers: mutable view[f64]) -> usize error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
+        return held if settings.largest == 0 or held == settings.probes or (settings.limit >= 0 and held.i64() >= settings.limit)
+        _ =
+            # At most one refined class per admitted row. Each cell stores two i64 counts.
+            classes = stop if settings.largest > 1 and stop > 0 else 1.usize()
+            raise EpisodeError.ResourceLimit if kinds > (0x7FFFFFFFFFFFFFFF.usize() / 16) / classes / values
+        history: ProbeCosts::Judgements = ProbeCosts::Judgements{codes: batches.codes[:stop * settings.probes], actions: batches.actions[:stop], good: batches.good[:stop], probes: settings.probes, values: values, kinds: kinds}
+        ViewGrowth::replayed(history, start, probes, held, settings.largest, settings.price, settings.limit, offers)
 
     # The offers of one step: an action number and a row of codes for each.
     struct Offered:
@@ -136,7 +201,7 @@ module InquiryLoop:
     const FirstSlots: usize = 64
 
     def fresh(settings: Inquirer&, width: usize, seed: u64) -> Inquiring error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
-        Inquiring{codes: [], actions: [], good: [], numbers: [], counted: try empty_counts(settings, width, 0), offers: [0.0 for _ in 0..<settings.probes], random: seed, frames: [], same: [], pivots: [], realigned: false, told: false}
+        Inquiring{codes: [], actions: [], good: [], numbers: [], counted: try empty_counts(settings, width, 0, settings.turns[:0]), offers: [0.0 for _ in 0..<settings.probes], random: seed, frames: [], same: [], pivots: [], realigned: false, told: false}
 
     # One step: the offer chosen, the world's verdict on it written into `steps`, and the
     # learner with the judgement kept.
@@ -246,11 +311,11 @@ module InquiryLoop:
         RelevanceState::Settings{width: width, largest: width if width < bound else bound, keep: settings.keep, negligible: 1e-9, odds: settings.odds}
 
     # Open addressing requires a power of two and at most half occupancy.
-    def empty_counts(settings: Inquirer&, width: usize, rows: usize) -> RelevanceCounts error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
+    def empty_counts(settings: Inquirer&, width: usize, rows: usize, selected: view[i64]) -> RelevanceCounts error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
         rules = relevance(settings, width)
         members, ends = RelevanceState::family(width, rules.largest)
         slots = try RelevanceState::table_slots(FirstSlots, 0, ends.count - 1, rows, rules.largest)
-        RelevanceCounts{members: members, ends: ends, alive: [], predicted: [], contradicted: [], right: [], weight: [], keys: [-1 for _ in 0..<slots * (2 + rules.largest)], counts: [0 for _ in 0..<2 * slots], used: [0]}
+        RelevanceCounts{members: members if selected.len == 0 else [selected[member.usize()] for member in members], ends: ends, alive: [], predicted: [], contradicted: [], right: [], weight: [], keys: [-1 for _ in 0..<slots * (2 + rules.largest)], counts: [0 for _ in 0..<2 * slots], used: [0]}
 
     # The world's offers for `step`, asking again with more room when it needs it.
     def offered(step: i64, probes: usize) -> Offered error[EpisodeError] can[Memory.Allocate, Abort.Panic, InquiryWorld]:
@@ -363,20 +428,21 @@ module InquiryLoop:
         state.counted <-
             judged: darray[i64] = [judging.kind]
             verdicts: darray[u8] = [judging.verdict]
-            try counted_into(settings, state.counted, view.len, judging.seen, judged, verdicts, judging.kinds)
+            try counted_into(settings, state.counted, view.len, judging.seen[:], judged[:], verdicts[:], judging.kinds.usize())
         state.realigned <- false
         state.told <- false
         state
 
     # The counts with judgements added, the class table and records grown as they need.
-    def counted_into(settings: Inquirer&, counted: mutable RelevanceCounts, width: usize, codes: darray[i64]&, actions: darray[i64]&, good: darray[u8]&, kinds: i64) -> RelevanceCounts error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
+    def counted_into(settings: Inquirer&, counted: mutable RelevanceCounts, width: usize, codes: view[i64], actions: view[i64], good: view[u8], kinds: usize, source_width: i64 = -1) -> RelevanceCounts error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
         rules: RelevanceState::Settings = relevance(settings, width)
         sets: usize = counted.ends.count - 1
+        raise EpisodeError.ResourceLimit if kinds > (0x7FFFFFFFFFFFFFFF.usize() / 8) / sets
         while true |counted| -> counted:
-            status: i64 = RelevanceState::judge_family(rules, records_of(counted), classes_of(counted), counted.members[:], counted.ends[:], codes[:], actions[:], good[:])
+            status: i64 = RelevanceState::judge_family(rules, records_of(counted), classes_of(counted), counted.members[:], counted.ends[:], codes, actions, good, false, source_width)
             break if status == RelevanceState::Judged
             raise EpisodeError.ResourceLimit if status != RelevanceState::TableFull and status != RelevanceState::RecordsFull
-            counted <- (try regrown(rules, counted, actions.count) if status == RelevanceState::TableFull else widened(settings, counted, kinds.usize() * sets))
+            counted <- (try regrown(rules, counted, actions.len) if status == RelevanceState::TableFull else widened(settings, counted, kinds * sets))
 
     def regrown(rules: RelevanceState::Settings&, counted: mutable RelevanceCounts, rows: usize) -> RelevanceCounts error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
         fresh: mutable RelevanceCounts =
@@ -395,7 +461,7 @@ module InquiryLoop:
         state.counted <-
             sharing: Shared = shared(settings, state, view, true)
             codes: darray[i64] = [sharing.codes[judgement * settings.probes + probe.usize()] for judgement in 0..<state.good.count for probe in view]
-            try counted_into(settings, try empty_counts(settings, view.len, state.good.count), view.len, codes, sharing.kinds, state.good, sharing.count.i64())
+            try counted_into(settings, try empty_counts(settings, view.len, state.good.count, view[:0]), view.len, codes[:], sharing.kinds[:], state.good[:], sharing.count)
         state
 
     # The judgements as their actions share them: each read through its action's turn and

@@ -5,7 +5,7 @@ from typing import cast
 import numpy as np
 import pytest
 
-from nca.learning.inquiry import Inquiry, InquiryActionCatalog
+from nca.learning.inquiry import Inquiry, InquiryActionCatalog, replay_indexed_inquiry
 
 Situation = tuple[int, ...]
 
@@ -530,6 +530,40 @@ def test_indexed_replay_borrows_grown_history_and_flushes_before_scalar_judging(
     assert indexed.cases == control.cases
     for row, action in zip(rows.tolist(), actions, strict=True):
         assert indexed.votes(row, catalog.actions[action]) == control.votes(row, catalog.actions[action])
+
+
+@pytest.mark.parametrize(("largest", "keep", "odds"), [(0, 0., False), (1, .6, False), (2, 0., True)])
+def test_native_indexed_schedule_matches_incremental_inquiry(largest: int, keep: float, odds: bool) -> None:
+    from operator import getitem
+
+    random = np.random.default_rng(18)
+    rows = random.integers(0, 3, (122, 4), dtype=np.int64)
+    actions = np.repeat(np.arange(3, dtype=np.int64), [6, 30, 86])
+    good = rows[:, 2] == 1
+    ends = np.array([0, 6, 36, 36, len(rows)], dtype=np.int64)
+    queries = random.integers(0, 3, (23, 4), dtype=np.int64)
+    asked = random.integers(0, 3, len(queries), dtype=np.int64)
+    query_ends = np.array([3, 8, 8, 13, len(queries)], dtype=np.int64)
+    catalog = InquiryActionCatalog(range(3))
+    settings = dict(largest=largest, keep=keep, odds=odds, price=.1, limit=3)
+    reference = Inquiry(range(rows.shape[1]), getitem, coded=True, **settings)
+    expected, lengths = [], []
+    start, first = 0, 0
+    for stop, last in zip(ends, query_ends, strict=True):
+        reference.judge_indexed_rows(rows[start:stop], actions[start:stop], good[start:stop], catalog=catalog)
+        expected.extend(reference.votes(row.tolist(), int(action))
+                        for row, action in zip(queries[first:last], asked[first:last], strict=True))
+        lengths.append(len(reference.view))
+        start, first = stop, last
+
+    replayed = replay_indexed_inquiry(rows, actions, good, ends, queries, asked, query_ends,
+                                      action_count=3, **settings)
+    np.testing.assert_array_equal(replayed.view, reference.view)
+    np.testing.assert_array_equal(replayed.lengths, lengths)
+    np.testing.assert_array_equal(replayed.votes, expected)
+    with pytest.raises(ValueError, match="invalid indexed inquiry schedule"):
+        replay_indexed_inquiry(rows, actions, good, ends[::-1], queries, asked, query_ends,
+                               action_count=3, **settings)
 
 
 def test_packed_verdicts_are_snapshotted_before_label_callbacks() -> None:

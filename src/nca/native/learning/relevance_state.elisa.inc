@@ -135,13 +135,14 @@ module RelevanceState:
             assert(ends[:].len >= 2)
             votes_family(settings, records, classes, members[:], ends[:], queries, asked, tallies)
 
-        def votes_family(settings: Settings&, records: Records&, classes: Classes&, members: view[i64], ends: view[i64], queries: view[i64], asked: view[i64], tallies: mutable view[f64]) -> void can[Memory.Allocate, Abort.Panic]:
+        def votes_family(settings: Settings&, records: Records&, classes: Classes&, members: view[i64], ends: view[i64], queries: view[i64], asked: view[i64], tallies: mutable view[f64], source_width: i64 = -1) -> void can[Memory.Allocate, Abort.Panic]:
             requires ends.len >= 2
             sets: usize = ends.len - 1
             # All actions can borrow the same observation row.
-            stride = 0 if queries.len == settings.width else settings.width
+            row_width = settings.width if source_width < 0 else source_width.usize()
+            stride = 0 if queries.len == row_width else row_width
             for query, action in asked.enumerate() |tallies|:
-                share: (good: f64, bad: f64) = voted(settings, records, classes, members, ends, sets, queries[query * stride:query * stride + settings.width], action)
+                share: (good: f64, bad: f64) = voted(settings, records, classes, members, ends, sets, queries[query * stride:query * stride + row_width], action)
                 tallies[2 * query] <- share.good
                 tallies[2 * query + 1] <- share.bad
 

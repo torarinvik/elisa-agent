@@ -531,6 +531,14 @@ def stage_indexed_judgements(codes: view[i64], actions: view[i64], verdicts: vie
     offers: mutable darray[f64] = [0.0 for _ in 0..<probes.usize()]
     try view_replay(readings, judged, good, start.i64(), probes, view, length, largest, price, limit, offers[:])
 
+# Run the complete numeric schedule with native relevance storage.
+def replay_indexed_inquiry(codes: view[i64], actions: view[i64], good: view[u8], ends: view[i64], queries: view[i64], asked: view[i64], query_ends: view[i64], kinds: i64, probes: i64, largest: i64, keep: f64, odds: bool, price: f64, limit: i64, selected: mutable view[i64], lengths: mutable view[i64], tallies: mutable view[f64]) -> i64 error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
+    raise EpisodeError.InvalidContract if probes < 0 or kinds < 0 or limit < -1
+    settings: InquiryLoop::Inquirer = InquiryLoop::Inquirer{probes: probes.usize(), largest: largest, keep: keep, odds: odds, price: price, limit: limit, pairs: false, coarsest: false, sheds: false, alike: false, shortlist: -1, turns: actions[:0]}
+    batches: InquiryLoop::JudgedBatches = InquiryLoop::JudgedBatches{codes: codes, actions: actions, good: good, ends: ends, queries: queries, asked: asked, query_ends: query_ends, kinds: kinds.usize()}
+    output: mutable InquiryLoop::BatchVotes = InquiryLoop::BatchVotes{probes: selected, lengths: lengths, tallies: tallies}
+    (try InquiryLoop::replay_judged(settings, batches, output)).i64()
+
 # An inquiring learner run against the world library at `world_path` (InquiryLoop::run): one
 # step per entry of `verdicts`, the chosen action and the verdict on it written for each.
 # Returns the view's length, its probes in `view`; `taken` gets the steps run before the world ended.
@@ -603,6 +611,7 @@ export pymodule episodes:
     fn pack_judgements
     fn pack_typed_judgements
     fn stage_indexed_judgements
+    fn replay_indexed_inquiry
     fn project_readings
     fn project_images
     fn ordered_images

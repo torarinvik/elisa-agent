@@ -196,14 +196,26 @@ def appending_and_voting_indexed() -> tuple[Callable[[], int], Callable[[], None
     return _appending(typed=True, indexed=True, indexed_votes=True)
 
 
+def replaying_indexed_schedule() -> tuple[Callable[[], int], Callable[[], None]]:
+    """Run the same two batches and vote checks through one native call."""
+    return _appending(typed=True, scheduled_batches=2)
+
+
+def replaying_sustained_indexed_schedule() -> tuple[Callable[[], int], Callable[[], None]]:
+    """Update and query the same learner across 64 incoming batches."""
+    return _appending(typed=True, scheduled_batches=64)
+
+
 def _appending(*, typed: bool, indexed: bool = False,
-               indexed_votes: bool = False) -> tuple[Callable[[], int], Callable[[], None]]:
+               indexed_votes: bool = False, scheduled_batches: int = 0) -> tuple[Callable[[], int], Callable[[], None]]:
     import numpy as np
 
-    from nca.learning.inquiry import Inquiry, InquiryActionCatalog
+    from nca.learning.inquiry import IndexedInquiryReplay, Inquiry, InquiryActionCatalog, replay_indexed_inquiry
     from nca.learning.relevance import Relevance
 
-    rows = np.random.default_rng(712).integers(0, 3, (1056, 6))
+    ends = [32, 1056] if scheduled_batches <= 2 else list(range(512, (scheduled_batches + 1) * 512, 512))
+    checks = set(ends)
+    rows = np.random.default_rng(712).integers(0, 3, (ends[-1], 6))
     actions = [index % 4 for index in range(len(rows))]
     flags = rows[:, 0] == 0
     verdicts = flags if typed else flags.tolist()
@@ -212,13 +224,27 @@ def _appending(*, typed: bool, indexed: bool = False,
     expected = []
     for index, (row, action, good) in enumerate(zip(rows, actions, verdicts, strict=True), start=1):
         reference.judge((int(row[0]),), action, good)
-        if index in (32, len(rows)):
+        if index in checks:
             expected.append([reference.votes(*pair) for pair in pairs])
     latest: list[np.ndarray] = []
     ids = np.asarray(actions, dtype=np.int64)
     catalog = InquiryActionCatalog(range(4))
     queries = np.asarray([row for row, _ in pairs], dtype=np.int64)
     alternatives = np.asarray([action for _, action in pairs], dtype=np.int64)
+
+    schedule: IndexedInquiryReplay | None = None
+    if scheduled_batches:
+        judgment_ends = np.asarray(ends, dtype=np.int64)
+        query_ends = len(pairs) * np.arange(1, scheduled_batches + 1, dtype=np.int64)
+        full_queries = np.zeros((scheduled_batches * len(pairs), rows.shape[1]), dtype=np.int64)
+        full_queries[:, 0] = np.tile(queries.ravel(), scheduled_batches)
+        requested = np.tile(alternatives, scheduled_batches)
+
+        def run_schedule() -> int:
+            nonlocal schedule
+            schedule = replay_indexed_inquiry(rows, ids, flags, judgment_ends, full_queries, requested, query_ends,
+                                              action_count=len(catalog.actions), largest=1, price=.1, limit=1)
+            return len(rows)
 
     def run() -> int:
         learner = Inquiry(range(6), lambda row, probe: row[probe], largest=1, limit=1, coded=True, price=0.1)
@@ -237,10 +263,16 @@ def _appending(*, typed: bool, indexed: bool = False,
         return len(rows)
 
     def check() -> None:
-        if not np.array_equal(latest, expected):
+        if schedule is not None:
+            if schedule.view.tolist() != [0] or not np.all(schedule.lengths == 1):
+                raise RuntimeError("expected a stable one-probe view")
+            votes = schedule.votes.reshape(scheduled_batches, len(pairs), 2)
+        else:
+            votes = latest
+        if not np.array_equal(votes, expected):
             raise RuntimeError("incremental votes differ from scalar judgement replay")
 
-    return run, check
+    return (run_schedule if scheduled_batches else run), check
 
 
 def replaying_histories() -> tuple[Callable[[], int], Callable[[], None]]:
