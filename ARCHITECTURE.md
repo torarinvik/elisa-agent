@@ -2723,6 +2723,10 @@ Run `python benchmarks/episode_cpu.py planning:expected_moves --kernel planning 
 to check 768 installed queries against sequential predictions while
 alternating two posteriors. This measures forecasting separately from
 model installation, query encoding and posterior inference.
+Use `planning:changing_forecasts` with the same kernel and entry to reverse
+query order on alternate batches and include packing. The benchmark
+charges the entire `encode_queries` call to the host because iterating
+pairs and hashing state labels may invoke Python.
 
 Use `python benchmarks/episode_cpu.py planning:watching --kernel planning --entry infer_goals_into`
 to check posterior weights from 768 observations on an installed model.
@@ -2731,7 +2735,10 @@ to check posterior weights from 768 observations on an installed model.
 `planning:encoded_watching` alternates two streams that arrive encoded,
 `planning:changing_watching` encodes labeled moves on every batch, and
 `planning:fresh_watching` also includes callback discovery and valuation.
-The binding uses two static handlers for the same observation traversal.
+Three static handlers share the observation traversal. In addition to
+grouping and encoding moves, `StoreQueries` packs list and tuple batches
+of forecast queries with one state lookup per pair. The Python adapter
+consumes streaming producers one row at a time before advancing them.
 Observation batches and valuation labels enter as read-only Elisa object
 views. Each call holds an immutable tuple of references while callbacks
 run. A fresh batch shares one tuple across discovery, valuation and

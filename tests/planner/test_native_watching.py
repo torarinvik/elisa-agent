@@ -6,6 +6,7 @@ import subprocess
 import sys
 import sysconfig
 from array import array
+from collections.abc import Iterator
 from pathlib import Path
 from types import ModuleType
 
@@ -130,3 +131,45 @@ def test_forecast_validates_support_and_preserves_destination() -> None:
     with pytest.raises(ValueError):
         model.encode_queries([(7, 1)])
     assert output.tolist() == [7., 8.]
+
+
+def test_forecast_queries_pin_rows_and_preserve_iterator_errors() -> None:
+    kernel = native.load("planning")
+    if kernel is None:
+        pytest.skip("requires native planning")
+    watcher = Watching({0: 1.}, [0], lambda state, action: {state: 1.},
+                       lambda goal, state: 1., sureness=1.)
+    model = watcher.prepare([(0, 0, 2)])
+    pairs = [(0, 2), (0, 1)]
+    expected = model.encode_queries(iter(pairs))
+    assert model.encode_queries(pairs) == model.encode_queries(tuple(pairs)) == expected
+
+    class ClearingState(int):
+        def __hash__(self) -> int:
+            pairs.clear()
+            return super().__hash__()
+
+    pairs[0] = (ClearingState(0), 2)
+    assert model.encode_queries(pairs) == expected
+    assert not pairs
+
+    def broken() -> Iterator[int]:
+        yield 0
+        yield 1
+        raise LookupError("query producer failed")
+
+    def oversized() -> Iterator[int]:
+        yield from (0, 1, 2)
+        pytest.fail("advanced beyond the first extra field")
+
+    with pytest.raises(LookupError, match="query producer failed"):
+        kernel.encode_queries([broken()], {0: 0}, array("q", [0, 0]))
+    assert not kernel.encode_queries([oversized()], {0: 0}, array("q", [0, 0]))
+    with pytest.raises(OverflowError):
+        model.encode_queries([(0, 2**63)])
+    with pytest.raises(ValueError):
+        model.encode_queries([(0, 0)])
+    for size in (0, 1, 3, 4):
+        output = array("q", [-1]) * size
+        assert not kernel.encode_queries([(0, 1)], {0: 0}, output)
+        assert output.tolist() == [-1] * size

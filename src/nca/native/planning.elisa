@@ -477,6 +477,7 @@ export pymodule planning:
     fn discover_observations
     fn group_observations
     fn encode_observations
+    fn encode_queries
     fn meaningful_choice
     fn infer_goals
     fn infer_goals_into

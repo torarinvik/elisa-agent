@@ -180,6 +180,12 @@ class GoalBatch(Generic[G, S, A]):
 
     def encode_queries(self, queries: Iterable[tuple[S, int]]) -> array[int]:
         """Pack (state, remaining horizon) pairs for this installed model."""
+        if type(queries) is list or type(queries) is tuple:
+            result = array("q", [0]) * (2 * len(queries))
+            if not self._kernel.encode_queries(queries, self._ids, result):
+                raise ValueError("each query needs an installed state and a positive horizon")
+            return result
+        # A producer may reuse its row or require validation before advancing.
         result = array("q")
         for state, left in queries:
             if state not in self._ids or left < 1:

@@ -59,6 +59,7 @@ uint64_t episode_calls(unsigned index) { return calls[index]; }
 # their crossings while charging their entire CPU cost to the host.
 PLANNING_BOUNDARIES = {
     "planning:mapped_risk": ("pack_risk_rates",),
+    "planning:changing_forecasts": ("encode_queries",),
     "planning:changing_watching": ("encode_observations",),
     "planning:fresh_watching": ("discover_observations", "goal_values", "encode_observations"),
     "planning:changing_inverse": ("measure_paths", "encode_paths"),
@@ -280,6 +281,7 @@ WORKLOADS: tuple[tuple[str, str, str, tuple[str, ...], tuple[str, ...]], ...] = 
     ("inverse fit, changing", "planning:changing_inverse", "planning", ("--entry", "inverse_paths"), ()),
     ("inverse fit, fresh", "planning:inverse", "planning", ("--entry", "inverse_paths"), ()),
     ("posterior move forecasts", "planning:expected_moves", "planning", ("--entry", "expected_moves"), ()),
+    ("changing forecast queries", "planning:changing_forecasts", "planning", ("--entry", "expected_moves"), ()),
     ("goal inference, installed", "planning:watching", "planning", ("--entry", "infer_goals_into"), ()),
     ("goal inference, encoded", "planning:encoded_watching", "planning", ("--entry", "infer_goals_into"), ()),
     ("goal inference, integer labels", "planning:labeled_watching", "planning",

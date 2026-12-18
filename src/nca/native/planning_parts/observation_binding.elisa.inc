@@ -4,7 +4,10 @@ effect Observation:
 # Preserve the order of roots within each occupied depth. Normalize integer
 # labels before indexing so a sparse horizon never requires a dense table.
 handler static GroupObservations(layers: py::Object) for Observation:
-    def accept(index: usize, event: py::Object) -> bool:
+    def accept(index: usize, item: py::Object) -> bool:
+        event: py::Object = get observation_triple(item) else return false
+        defer block:
+            Py_DecRef(event)
         depth: py::Object =
             horizon: py::Object = get PyTuple_GetItem(event, 2) else return false
             get PyNumber_Index(horizon) else return false
@@ -33,7 +36,10 @@ def last_transition_row(width: i64) -> i64:
     (9223372036854775807 - (width - 1)) / width
 
 handler static StoreObservations(ids: py::Object, columns: py::Object, width: i64, last_row: i64, output: mutable view[i64]) for Observation:
-    def accept(index: usize, event: py::Object) -> bool:
+    def accept(index: usize, item: py::Object) -> bool:
+        event: py::Object = get observation_triple(item) else return false
+        defer block:
+            Py_DecRef(event)
         output[2 * index] <-
             row: i64 =
                 state: py::Object = get PyTuple_GetItem(event, 0) else return false
@@ -52,16 +58,43 @@ handler static StoreObservations(ids: py::Object, columns: py::Object, width: i6
             left
         true
 
-# The binding pins the outer sequence. Freeze each row separately before
-# label lookup because hashing a label may invoke Python and mutate the row.
+# Freeze a triple before hashing its labels, which may mutate the source.
+def observation_triple(item: py::Object) -> py::Object?:
+    _ =
+        event: py::Object = get PySequence_Tuple(item) else return null
+        return event if PyTuple_Size(event) == 3
+        Py_DecRef(event)
+    null
+
+handler static StoreQueries(ids: py::Object, output: mutable view[i64]) for Observation:
+    def accept(index: usize, item: py::Object) -> bool:
+        # Unpack only through the first excess item, even for an infinite row.
+        row: py::Object = get PyObject_GetIter(item) else return false
+        defer block:
+            Py_DecRef(row)
+        state: py::Object = get PyIter_Next(row) else return false
+        defer block:
+            Py_DecRef(state)
+        horizon: py::Object = get PyIter_Next(row) else return false
+        defer block:
+            Py_DecRef(horizon)
+        if PyIter_Next(row) is extra:
+            Py_DecRef(extra)
+            return false
+        return false if PyErr_Occurred() != null
+        output[2 * index] <-
+            number = known_target(ids, state)
+            return false if number < 0
+            number
+        output[2 * index + 1] <-
+            left = PyLong_AsLongLong(horizon)
+            return false if left < 1
+            left
+        true
+
 def visit_observations(events: view[py::Object]) -> bool can[Observation, Abort.Panic]:
     for index, item in events.enumerate():
-        event: py::Object = get PySequence_Tuple(item) else return false
-        defer block:
-            Py_DecRef(event)
-        return false if:
-            PyTuple_Size(event) != 3
-            not Observation.accept(index, event)
+        return false if not Observation.accept(index, item)
     PyErr_Occurred() == null
 
 permission ObservationInput:
@@ -72,6 +105,12 @@ def group_observations(events: view[py::Object], count: i64, layers: py::Object)
     can Observation as ObservationInput:
         can Observation with GroupObservations(layers):
             return visit_observations(events)
+
+def encode_queries(queries: view[py::Object], ids: py::Object, output: mutable view[i64]) -> bool can[Abort.Panic]:
+    return false if output.len % 2 != 0 or queries.len != output.len / 2
+    can Observation as ObservationInput:
+        can Observation with StoreQueries(ids, output):
+            return visit_observations(queries)
 
 def encode_observations(events: view[py::Object], ids: py::Object, columns: py::Object, width: i64, output: mutable view[i64]) -> bool can[Abort.Panic]:
     return false if width <= 0 or output.len % 2 != 0 or events.len != output.len / 2

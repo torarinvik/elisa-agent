@@ -197,6 +197,7 @@ def test_milestone_fails_closed_on_incomplete_or_failed_child(
 
 @pytest.mark.parametrize(("provider", "expected"), [
     ("planning:mapped_risk", ("pack_risk_rates",)),
+    ("planning:changing_forecasts", ("encode_queries",)),
     ("planning:changing_watching", ("encode_observations",)),
     ("planning:fresh_watching", ("discover_observations", "goal_values", "encode_observations")),
     ("planning:changing_inverse", ("measure_paths", "encode_paths")),

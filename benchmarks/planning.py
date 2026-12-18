@@ -1289,24 +1289,35 @@ def _watching_model() -> tuple[Watching[int, int, int], tuple[int, ...], list[li
 
 def expected_moves() -> tuple[Callable[[], int], Callable[[], None]]:
     """Predict from alternating posteriors without re-observing the query states."""
+    return _forecasts(changing=False)
+
+
+def changing_forecasts() -> tuple[Callable[[], int], Callable[[], None]]:
+    """Include query label conversion as the forecast order changes."""
+    return _forecasts(changing=True)
+
+
+def _forecasts(*, changing: bool) -> tuple[Callable[[], int], Callable[[], None]]:
     watcher, moves, schedules = _watching_model()
     installed = watcher.prepare(schedules[0])
     queries = [(state, horizon) for state, _, horizon in schedules[0]]
-    packed = installed.encode_queries(queries)
+    batches = (queries, queries[::-1] if changing else queries)
+    packed = None if changing else installed.encode_queries(queries)
     weights, references = [], []
-    for events in schedules:
+    for events, batch in zip(schedules, batches, strict=True):
         watcher.afresh()
         for event in events:
             watcher.seen(*event)
         weights.append(array("d", watcher.weights().values()))
-        references.append(array("d", (p for query in queries for p in watcher.expected(*query).values())))
+        references.append(array("d", (p for query in batch for p in watcher.expected(*query).values())))
     output = array("d", [0.]) * (len(queries) * len(moves))
     schedule = 0
 
     def run() -> int:
         nonlocal schedule
         schedule = 1 - schedule
-        installed.expected_into(output, packed, weights[schedule])
+        current = installed.encode_queries(batches[schedule]) if packed is None else packed
+        installed.expected_into(output, current, weights[schedule])
         return len(queries)
 
     def check() -> None:
