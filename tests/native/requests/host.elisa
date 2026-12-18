@@ -106,6 +106,27 @@ def accounting(askers: darray[NestedRequests::Asker]&) -> bool can[RequestStorag
                     return false if invalid.reply.answered or invalid.ledger.spent != 0
             return true
 
+# The library accepts a one-byte input. A conflicting registration must
+# prevent dispatch even when the library would accept the supplied bytes.
+def checks_ports(counter: RequestLibrary) -> bool can[RequestStorage]:
+    can RequestStorage:
+        can Outside with Nobody():
+            _ =
+                empty = NestedRequests::Signature{inputs: [], output: 2}
+                _ =
+                    wrong: darray[NestedRequests::Asker] = [NestedRequests::Asker{library: counter, answers: empty, asks: [], cost: 1}]
+                    rejected = NestedRequests::served(wrong, limits(1, 1), empty, ports(0), [], NestedRequests::unused())
+                    return false if rejected.reply.answered or rejected.ledger.spent != 0
+                    return false if NestedRequests::replayed_by(wrong, 0, ports(0), rejected.ledger.exchanges[:], 0).faithful
+                _ =
+                    wrong: darray[NestedRequests::Asker] = [NestedRequests::Asker{library: counter, answers: signature(2), asks: [empty], cost: 1}]
+                    _ =
+                        rejected = NestedRequests::served(wrong, limits(2, 2), signature(2), ports(1), [], NestedRequests::unused())
+                        return false if rejected.reply.answered or rejected.ledger.spent != 1 or rejected.ledger.exchanges.count != 0
+                    recorded: darray[NestedRequests::Exchange] = [NestedRequests::Exchange{depth: 0, asker: 0, request: 0, ports: ports(0), reply: told(true, 0)}]
+                    return false if NestedRequests::replayed_by(wrong, 0, ports(1), recorded[:], 0).faithful
+            return true
+
 # A second inquiry takes over the first one's spending and grows its history.
 def continued(askers: darray[NestedRequests::Asker]) -> bool can[RequestStorage]:
     can RequestStorage:
@@ -308,6 +329,7 @@ def served_rightly(askers: darray[NestedRequests::Asker], pair_handle: void&) ->
         return 10 if endings(pair_handle) != 4
         return 12 if not inherited(askers)
         return 19 if not accounting(askers)
+        return 20 if not checks_ports(askers[0].library)
         return 15 if not continued(askers)
         return 13 if immediate(askers, limits(129, 129), 128) != 1280129128
         for _ in 0..<1000:

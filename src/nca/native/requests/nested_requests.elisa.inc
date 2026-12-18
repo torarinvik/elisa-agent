@@ -97,14 +97,20 @@ module NestedRequests:
             return Replayed{reply: ForeignRequests::refused(), faithful: false} if:
                 selected < 0 or selected.usize() >= askers.count
                 depth < 0
+                ports.count != askers[selected].answers.inputs.count
                 exchanges.len > 0 and exchanges[exchanges.len - 1].depth != depth
-                any row in exchanges where row.depth < depth or (row.depth == depth and row.asker != selected)
+            for row in exchanges:
+                return Replayed{reply: ForeignRequests::refused(), faithful: false} if:
+                    row.depth < depth
+                    row.depth == depth and row.asker != selected
+                    row.depth == depth and not (declared(askers[selected], row.request, row.ports.count) can Abort.Panic)
             replay_rows(askers[selected].library, ports, exchanges, depth) can RequestStorage
 
         # Answers PORTS with the cheapest expert that gives SIGNATURE, is not already waiting as
         # often as it may, and can be paid, or else from outside. CHAIN names the waiting experts.
         def served(askers: darray[Asker]&, limits: Limits, signature: Signature, ports: darray[darray[u8]], chain: darray[i64], ledger: Ledger) -> Served can[Outside, RequestStorage]:
             return Served{reply: ForeignRequests::refused(), ledger: ledger, invocation: null} if:
+                ports.count != signature.inputs.count
                 ledger.spent < 0 or ledger.spent > limits.budget
                 limits.occurrences < 0
             depth = chain.count.i64()
@@ -200,6 +206,9 @@ module NestedRequests:
                 reply, spent, exchanges =
                     library: RequestLibrary = askers[chosen].library
                     while heard.state == TurnState.Asking |heard: mutable Heard = ForeignRequests::begun(library, ports), spent: i64 = ledger.spent + askers[chosen].cost, exchanges: mutable darray[Exchange] = ledger.exchanges| -> (ForeignRequests::concluded(heard), spent, exchanges):
+                        if not declared(askers[chosen], heard.request, heard.ports.count):
+                            ForeignRequests::dropped(heard)
+                            return Response{reply: ForeignRequests::refused(), ledger: Ledger{spent: spent, exchanges: exchanges}}
                         answer: Response = replied(askers, limits, chosen, heard, counts, depth + 1, Ledger{spent: spent, exchanges: exchanges})
                         spent <- answer.ledger.spent
                         exchanges <- answer.ledger.exchanges
@@ -210,7 +219,6 @@ module NestedRequests:
         # Serves the question expert CHOSEN waits with. Where serving it is given up, so is the
         # expert's invocation.
         def replied(askers: darray[Asker]&, limits: Limits, chosen: i64, heard: Heard, counts: mutable view[i64], depth: i64, ledger: Ledger) -> Response can[Outside, RequestStorage]:
-            return Response{reply: ForeignRequests::refused(), ledger: ledger} if not declared(askers[chosen], heard.request)
             waits: mutable bool = true
             defer block:
                 ForeignRequests::dropped(heard) if waits
@@ -219,8 +227,8 @@ module NestedRequests:
             answer
 
         # Whether the expert's contract has the request it put; no other is served.
-        def declared(asker: Asker&, request: i64) -> bool:
-            request >= 0 and request < asker.asks.count.i64()
+        def declared(asker: Asker&, request: i64, ports: usize) -> bool can[Abort.Panic]:
+            request >= 0 and request.usize() < asker.asks.count and ports == asker.asks[request].inputs.count
 
         def same_ports(left: darray[darray[u8]]&, right: darray[darray[u8]]&) -> bool can[Abort.Panic]:
             left.count == right.count and all port in 0..<left.count where same_bytes(left[port], right[port]) can Abort.Panic

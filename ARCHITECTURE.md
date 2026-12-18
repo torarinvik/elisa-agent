@@ -385,6 +385,11 @@ library loaded until all its tickets are settled. It requires one delivery whose
 ends partition all supplied bytes in order. An answer has exactly one
 port and confidence in [0, 1]. A malformed question is cancelled before
 routing, so its suspended invocation can release its resources.
+The host checks the number of input ports against the root signature
+before charging an invocation. An undeclared question or a question with
+the wrong number of ports cancels the asking invocation. Its charge and
+earlier exchanges remain in the ledger. The invalid question never reaches
+another expert or the outside handler. Port contents are opaque to the host.
 [`native/requests/nested_requests.elisa.inc`](src/nca/native/requests/nested_requests.elisa.inc)
 serves the questions from the installed experts, to any depth, within a
 budget and a limit on how often one expert may wait in a chain (Theorem
@@ -431,7 +436,10 @@ one invocation. Save the ledger length before and after the call as slice
 bounds. Child exchanges precede the parent exchange that records their
 answer. Before dispatch, the host checks that the slice ends at the
 requested depth, contains no ancestors, and names the selected registration
-at that depth. An invocation with no questions has an empty slice. The
+at that depth. It also checks the registration's input count and the
+request numbers and port counts at that depth. The lower-level
+`replayed` entry has no catalog and checks only the recorded conversation.
+An invocation with no questions has an empty slice. The
 caller remains responsible for the original catalog order and slice
 boundaries. Depth alone cannot distinguish siblings or successive roots.
 The theorems are of the `Prog` model; `tests/native/requests` checks the
