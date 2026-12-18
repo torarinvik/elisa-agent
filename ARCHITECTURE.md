@@ -1915,6 +1915,15 @@ for the 5% migration milestone. The same option applies to individual
 providers. Both modes report the two ceilings from the same unrounded
 samples. Every sample must meet the selected ceiling. Process failures,
 missing native entries and requested memory limits still gate the run.
+
+Add `--reports PATH` to a workload run to save the command, exit status,
+standard output (including the unrounded JSON samples) and standard error
+of each completed child. Choose a new directory outside the checkout.
+The suite compiles each kernel once in a temporary directory. Each child
+instruments its own wrapper, links its own extension and verifies the loaded
+path. The next suite invocation starts with an empty build directory.
+Keep sources and toolchain fixed during a run.
+
 For goal inference and inverse fitting, `crossings` includes the native
 entries that pack changing Python inputs or install a fresh model.
 The JSON report lists these under `host_charged_entries`. Their entire

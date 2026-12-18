@@ -218,3 +218,47 @@ def test_planning_boundary_calls_are_counted_without_native_credit(provider: str
         assert f"return (++calls[{index}], elisa_pymodule_planning_{entry}(nested(x)));" in instrumented
     with pytest.raises(RuntimeError, match="cannot identify one native invocation"):
         gate["instrument"](wrapper + wrapper, "planning", list(entries))
+
+
+def test_suite_keeps_raw_samples_even_for_failed_controls(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    script = Path(__file__).resolve().parents[2] / "benchmarks" / "episode_cpu.py"
+    workloads = runpy.run_path(str(script))["workloads"]
+    reports = tmp_path / "reports"
+    raw = json.dumps(dict(cpu_budget_percent=5, within_budget=False, within_growth_budget=None,
+                          samples=[dict(outside_percent=5.001, mean_batch_ms=1)] * 5))
+    child = subprocess.CompletedProcess(["python"], 1, raw, "diagnostic")
+    monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: child)
+    assert workloads(["planning:installed_inverse"], 5, reports) == 1
+    saved = json.loads((reports / "planning-installed_inverse.json").read_text())
+    assert saved == dict(command=["python"], returncode=1, stdout=raw, stderr="diagnostic")
+    with pytest.raises(FileExistsError):
+        workloads(["planning:installed_inverse"], 5, reports)
+
+
+def test_suite_reuses_emission_with_independent_entry_instrumentation(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    script = Path(__file__).resolve().parents[2] / "benchmarks" / "episode_cpu.py"
+    build = runpy.run_path(str(script))["build"]
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    monkeypatch.setenv("_NCA_CPU_SUITE_BUILD", str(shared))
+    monkeypatch.setenv("ELISA_RUNTIME_OBJ", "runtime.o")
+    emissions = []
+
+    def emit(directory: Path, kernel: str, source: Path, external: bool) -> None:
+        emissions.append(kernel)
+        (directory / "module.c").write_text(
+            "#include <Python.h>\nelisa_pymodule_planning_solve();\nelisa_pymodule_planning_extract();\n")
+
+    monkeypatch.setitem(build.__globals__, "_emit", emit)
+    monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: None)
+    for entry in ("solve", "extract"):
+        directory = tmp_path / entry
+        directory.mkdir()
+        build(directory, "planning", [entry])
+        wrapper = (directory / "module.c").read_text()
+        assert wrapper.count("++calls[0]") == 1
+        assert f"elisa_pymodule_planning_{entry}();\n    elapsed" in wrapper
+    assert emissions == ["planning"]
+    assert "++calls" not in (shared / "planning" / "module.c").read_text()

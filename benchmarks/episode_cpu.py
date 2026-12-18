@@ -127,13 +127,9 @@ def localize_collections(obj: Path, runtime: Path) -> None:
                         f"--localize-symbols={names}", obj], check=True, timeout=10)
 
 
-def build(directory: Path, kernel: str, entries: list[str], *, source: Path | None = None,
-          libraries: tuple[str, ...] = ()) -> Path:
-    """Use the ordinary emitter with a timed wrapper in an isolated directory."""
+def _emit(directory: Path, kernel: str, source: Path, external: bool) -> None:
     compiler = os.environ["ELISA_STAGE1"]
     runtime = os.environ["ELISA_RUNTIME_OBJ"]
-    external = source is not None
-    source = source or Path(native.__file__).with_name(kernel + ".elisa")
     obj, wrapper = directory / (kernel + ".o"), directory / "module.c"
     # pymodule-so defaults to optimized PIC. Plain object emission defaults
     # to O0, which inflates the native denominator and hides boundary costs.
@@ -143,7 +139,29 @@ def build(directory: Path, kernel: str, entries: list[str], *, source: Path | No
                         "-o", target, source], env=environment, check=True, timeout=120 if external or kernel in ("planning", "indexed_pages", "episodes") else 25)
     if external or kernel in ("planning", "page_journal"):
         localize_collections(obj, Path(runtime))
-    wrapper.write_text(instrument(wrapper.read_text(), kernel, entries))
+
+
+def build(directory: Path, kernel: str, entries: list[str], *, source: Path | None = None,
+          libraries: tuple[str, ...] = ()) -> Path:
+    """Use the ordinary emitter with a timed wrapper in an isolated directory."""
+    runtime = os.environ["ELISA_RUNTIME_OBJ"]
+    external = source is not None
+    source = source or Path(native.__file__).with_name(kernel + ".elisa")
+    # A suite has a private directory and runs its children sequentially.
+    # Publish only complete compiler output. Instrumentation is per workload.
+    shared = os.getenv("_NCA_CPU_SUITE_BUILD")
+    if shared and (not external or source == Path(__file__).with_name("goal_model.elisa")):
+        emitted = Path(shared) / kernel
+        if not emitted.exists():
+            with tempfile.TemporaryDirectory(dir=shared) as staging:
+                _emit(Path(staging), kernel, source, external)
+                Path(staging).rename(emitted)
+    else:
+        emitted = directory
+        _emit(emitted, kernel, source, external)
+    obj = emitted / (kernel + ".o")
+    wrapper = directory / "module.c"
+    wrapper.write_text(instrument((emitted / "module.c").read_text(), kernel, entries))
     library = directory / (kernel + sysconfig.get_config_var("EXT_SUFFIX"))
     flags = ["-bundle", "-undefined", "dynamic_lookup"] if sys.platform == "darwin" else ["-shared"]
     subprocess.run(["cc", "-O2", "-fPIC", *flags, "-I", sysconfig.get_path("include"),
@@ -413,14 +431,21 @@ def cpu_status(samples: list[dict[str, int | float]], budget: int) -> dict[str, 
                 within_milestone=peak <= 5, within_stretch=peak <= 1)
 
 
-def workloads(selected: list[str], budget: int = 1) -> int:
+def workloads(selected: list[str], budget: int = 1, reports: Path | None = None) -> int:
+    with tempfile.TemporaryDirectory() as shared:
+        return _workloads(selected, budget, reports, shared)
+
+
+def _workloads(selected: list[str], budget: int, reports: Path | None, shared: str) -> int:
     """Run each workload's control in its own process and print one table row each."""
     unknown = [part for part in selected
                if not part or not any(part in provider or part in name for name, provider, *_ in WORKLOADS)]
     if unknown:
         print(f"No workload matches {unknown!r}", file=sys.stderr)
         return 2
-    environment = dict(os.environ, PYTHONPATH=os.pathsep.join(
+    if reports is not None:
+        reports.mkdir(parents=True)
+    environment = dict(os.environ, _NCA_CPU_SUITE_BUILD=shared, PYTHONPATH=os.pathsep.join(
         (str(Path(__file__).parent), os.environ.get("PYTHONPATH", ""))))
     print(f"CPU budget {budget}% per sample")
     print("| Workload | Control | Outside Elisa | A batch | 5% | 1% | Pass |\n| --- | --- | --- | --- | --- | --- | --- |")
@@ -441,6 +466,11 @@ def workloads(selected: list[str], budget: int = 1) -> int:
             print(f"| {name} | `{provider}` | timed out | | | | |", flush=True)
             failed += 1
             continue
+        if reports is not None:
+            # Preserve failed controls as well as passing samples.
+            path = reports / (provider.replace(":", "-") + ".json")
+            path.write_text(json.dumps(dict(command=done.args, returncode=done.returncode,
+                                            stdout=done.stdout, stderr=done.stderr), indent=2))
         start = done.stdout.find("{")
         try:
             report = json.loads(done.stdout[start:]) if start >= 0 else {}
@@ -470,9 +500,12 @@ def main() -> int:
     common = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
     common.add_argument("--cpu-budget", type=int, choices=(1, 5), default=1,
                         help="maximum outside-Elisa CPU percent per sample (strict 1, milestone 5)")
+    common.add_argument("--reports", type=Path, help="new directory for raw workload reports")
     options, remaining = common.parse_known_args()
     if remaining[:1] == ["--workloads"]:
-        return workloads(remaining[1:], options.cpu_budget)
+        return workloads(remaining[1:], options.cpu_budget, options.reports)
+    if options.reports is not None:
+        common.error("--reports requires --workloads")
     parser = argparse.ArgumentParser(description=__doc__, parents=[common])
     parser.add_argument("provider", help="installed module:factory, or --workloads [NAME ...] for every workload")
     parser.add_argument("--kernel", choices=("episodes", "planning", "goal_model", "causal", "forecasting", "branching", "horizon", "adaptive", "residency", "page_journal", "indexed_pages", "decoding"), default="episodes")
