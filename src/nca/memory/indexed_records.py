@@ -68,29 +68,41 @@ def _value(record: MemoryRecord) -> _Value:
 
 
 @dataclass(slots=True)
-class _PageNumbers:
-    """Share converted numbers only for consecutive identical tokens on one page."""
+class _PageMetadata:
+    """Reuse immutable metadata only for consecutive matching tokens on one page."""
 
+    type_token: bytes | None = None
+    producer_token: bytes | None = None
+    type_id: str = ""
+    producer: str = ""
     time_token: bytes | None = None
     confidence_token: bytes | None = None
     observed_at: float = 0.0
     confidence: float | None = None
 
 
-def _record(value: _Value, numbers: _PageNumbers) -> MemoryRecord:
+def _record(value: _Value, metadata: _PageMetadata) -> MemoryRecord:
     observed = value["observed_at"]
     confidence = value["confidence"]
-    if observed != numbers.time_token:
-        numbers.observed_at = _number_value(observed)
-        numbers.time_token = observed
-    if confidence != numbers.confidence_token:
-        numbers.confidence = None if confidence == b"null" else _number_value(confidence)
-        numbers.confidence_token = confidence
+    if observed != metadata.time_token:
+        metadata.observed_at = _number_value(observed)
+        metadata.time_token = observed
+    if confidence != metadata.confidence_token:
+        metadata.confidence = None if confidence == b"null" else _number_value(confidence)
+        metadata.confidence_token = confidence
+    type_id = value["type_id"]
+    producer = value["producer"]
+    if type_id != metadata.type_token:
+        metadata.type_id = type_id.decode()
+        metadata.type_token = type_id
+    if producer != metadata.producer_token:
+        metadata.producer = producer.decode()
+        metadata.producer_token = producer
     parents = value["parents"]
     return MemoryRecord(
-        value["type_id"].decode(), value["payload"], value["producer"].decode(),
-        numbers.observed_at, tuple(parent.decode("ascii") for parent in parents) if parents else (),
-        numbers.confidence, value["supersedes"].decode("ascii") or None,
+        metadata.type_id, value["payload"], metadata.producer,
+        metadata.observed_at, tuple(parent.decode("ascii") for parent in parents) if parents else (),
+        metadata.confidence, value["supersedes"].decode("ascii") or None,
     )
 
 
@@ -189,8 +201,8 @@ class IndexedRecords:
         except self.store._kernel.RootError as error:
             self.store._raise(error.code)
             raise
-        numbers = _PageNumbers()
-        return tuple((row["position"], row["reference"].decode("ascii"), _record(row["value"], numbers))
+        metadata = _PageMetadata()
+        return tuple((row["position"], row["reference"].decode("ascii"), _record(row["value"], metadata))
                      for row in rows)
 
     def _check_reader(self) -> None:
@@ -206,9 +218,9 @@ class IndexedRecords:
         page may see newer commits. Keep the request sequence stable.
         """
         for page in self._lookup_pages(references, payloads=False):
-            numbers = _PageNumbers()
+            metadata = _PageMetadata()
             for value in page:
-                yield _record(value, numbers)
+                yield _record(value, metadata)
                 self._check_reader()
 
     def get_payloads(self, references: Sequence[Ref]) -> Iterator[bytes]:
@@ -317,7 +329,7 @@ class IndexedRecords:
         except self.store._kernel.RootError as error:
             self.store._raise(error.code)
             raise
-        return _record(value, _PageNumbers())
+        return _record(value, _PageMetadata())
 
     def append(self, record: MemoryRecord) -> Ref:
         return self.append_position(record)[1]

@@ -725,6 +725,25 @@ def test_native_codec_identity(store: IndexedStore, monkeypatch: pytest.MonkeyPa
             assert repr(result.confidence) == repr(confidence)
 
 
+def test_page_metadata_changes_independently_across_records(store: IndexedStore) -> None:
+    store.create_channels(1, 1, capacity_bytes=50000)
+    channel = records(store)
+    producer = 'λ\n"\x00'
+    items = (
+        MemoryRecord("pair[item,seq[?a]]", b"first", producer, 1),
+        MemoryRecord("pair[item,seq[?a]]", b"second", "other", 1.0),
+        MemoryRecord("seq[item]", b"third", "other", 1.0, confidence=0.5),
+        MemoryRecord("seq[item]", b"fourth", producer, 2, confidence=0.5),
+    )
+    with expert_scope(BOTH):
+        keys = tuple(reference for _, reference in channel.append_many(items))
+        decoded = tuple(channel.get_many((*keys, keys[-1], keys[0])))
+        assert decoded == (*items, items[-1], items[0])
+        assert decoded[3] is not decoded[4]
+        assert tuple(record.ref for record in decoded) == (*keys, keys[-1], keys[0])
+        assert tuple(record for _, _, record in channel.replay(limit=4)) == items
+
+
 def test_page_numbers_preserve_token_identity_and_independent_results(store: IndexedStore) -> None:
     store.create_channels(1, 1, capacity_bytes=50000)
     channel = records(store)
