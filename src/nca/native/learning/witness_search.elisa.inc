@@ -34,6 +34,10 @@ extend Native:
             inputs: darray[i64]
             slots: darray[SlotSignature]
 
+        enum WitnessSource:
+            Single(entry: void&)
+            Resumable(entry: void&)
+
         # An expert's step and whether it takes ordered ports (version 2 or 3) or one message
         # (version 1) and slots (version 3), its witness entry point and whether that resumes,
         # its slot witness, and its contract's variable, input and slot counts.
@@ -41,8 +45,7 @@ extend Native:
             step: Loaded
             ported: bool
             slotted: bool
-            witness: Loaded?
-            resumable: bool
+            witness: WitnessSource?
             slot_witness: Loaded?
             query_witness: RequestLibrary?
             variables: i64
@@ -232,16 +235,18 @@ extend Native:
         # expert without slots decomposes the answers alone, whatever the hint.
         def decomposed(context: SearchContext&, entering: Solved, index: i64, rule: SearchRule&, goal: Goal&, fuel: i64, hint: darray[darray[darray[u8]]], has_hint: bool) -> Solved can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             return (slot_split(context, entering, rule, goal, fuel, hint) if has_hint else entering) if rule.slots.count > 0
-            expert: SearchExpert = context.experts[rule.expert]
-            witness: Loaded = get expert.witness else return entering
-            while true |solved: mutable Solved = entering, proposal: mutable WitnessProposal = WitnessProposal{status: 0, goals: [], cursor: [0 for _ in 0..<(goal.answers.count + 2)]}, once: mutable bool = false| -> solved:
-                proposal <- proposed(witness, expert.resumable, goal.answers, rule.inputs.count.i64(), proposal.cursor)
-                break if proposal.status != 0 or (once and not expert.resumable)
-                once <- true
+            witness: WitnessSource = get context.experts[rule.expert].witness else return entering
+            while true |solved: mutable Solved = entering, proposal: mutable WitnessProposal = WitnessProposal{status: 0, goals: [], cursor: [0 for _ in 0..<(goal.answers.count + 2)]}| -> solved:
+                proposal <- proposed(witness, goal.answers, rule.inputs.count.i64(), proposal.cursor)
+                break if proposal.status != 0
                 solved <- spent(solved)
                 break if solved.stopped
                 solved <- children_solved(context, solved, index, rule, goal, proposal.goals, fuel)
-                break if solved.route.count > 0
+                match witness:
+                    WitnessSource.Single(_):
+                        break
+                    WitnessSource.Resumable(_):
+                        break if solved.route.count > 0
 
         def children_solved(context: SearchContext&, entering: Solved, index: i64, rule: SearchRule&, goal: Goal&, answers: darray[darray[darray[u8]]]&, fuel: i64) -> Solved can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             for input in 0..<rule.inputs.count |solved: mutable Solved = Solved{state: entering.state, route: [], stopped: false}, routes: mutable darray[i64] = [entry for entry in rule.head], complete: mutable bool = true| -> Solved{state: solved.state, route: (routes if complete and reproduces(context, rule, by_example(answers, goal), goal) else []), stopped: false}:
@@ -262,14 +267,19 @@ extend Native:
         # The witness's next decomposition of `answers` into `arity` goals: status 0 with them, -2
         # once there are no more, -1 where it refuses. Room is offered again while it asks for more,
         # and its enumeration state is left as it was until a decomposition is written.
-        def proposed(witness: Loaded, resumable: bool, answers: darray[darray[u8]]&, arity: i64, cursor: mutable darray[i64]) -> WitnessProposal can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-            offered(witness, resumable, joined(answers), port_edges(answers), answers.count.i64(), arity, cursor)
+        def proposed(witness: WitnessSource, answers: darray[darray[u8]]&, arity: i64, cursor: mutable darray[i64]) -> WitnessProposal can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            offered(witness, joined(answers), port_edges(answers), answers.count.i64(), arity, cursor)
 
-        def offered(witness: Loaded, resumable: bool, storage: darray[u8]&, edges: darray[i64]&, examples: i64, arity: i64, cursor: mutable darray[i64]) -> WitnessProposal can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+        def offered(witness: WitnessSource, storage: darray[u8]&, edges: darray[i64]&, examples: i64, arity: i64, cursor: mutable darray[i64]) -> WitnessProposal can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             while true |room: mutable i64 = 2 * storage.count.i64() + 64, goals: mutable darray[u8] = [], ends: mutable darray[i64] = [], status: mutable i64 = -1| -> WitnessProposal{status: status, goals: (split_goals(goals, ends, arity, examples) if status == 0 else []), cursor: cursor}:
                 goals <- [0.u8() for _ in 0..<room]
                 ends <- [0 for _ in 0..<(arity * examples + 1)]
-                status <- witness.step.call_as[fn(u8&, usize, i64&, usize, i64&, usize, mutable i64&, usize, mutable u8&, usize, mutable i64&, usize) -> i64](&storage[0], storage.count, &edges[0], examples.usize(), &edges[1], examples.usize(), &cursor[0], cursor.count, &goals[0], room.usize(), &ends[0], (arity * examples).usize()) can[Unsafe.PointerCast, Unsafe.PointerArithmetic] if resumable else witness.step.call_as[fn(u8&, usize, i64&, usize, i64&, usize, mutable u8&, usize, mutable i64&, usize) -> i64](&storage[0], storage.count, &edges[0], examples.usize(), &edges[1], examples.usize(), &goals[0], room.usize(), &ends[0], (arity * examples).usize()) can[Unsafe.PointerCast, Unsafe.PointerArithmetic]
+                status <-
+                    match witness:
+                        WitnessSource.Single(entry):
+                            entry.call_as[fn(u8&, usize, i64&, usize, i64&, usize, mutable u8&, usize, mutable i64&, usize) -> i64](&storage[0], storage.count, &edges[0], examples.usize(), &edges[1], examples.usize(), &goals[0], room.usize(), &ends[0], (arity * examples).usize()) can[Unsafe.PointerCast, Unsafe.PointerArithmetic]
+                        WitnessSource.Resumable(entry):
+                            entry.call_as[fn(u8&, usize, i64&, usize, i64&, usize, mutable i64&, usize, mutable u8&, usize, mutable i64&, usize) -> i64](&storage[0], storage.count, &edges[0], examples.usize(), &edges[1], examples.usize(), &cursor[0], cursor.count, &goals[0], room.usize(), &ends[0], (arity * examples).usize()) can[Unsafe.PointerCast, Unsafe.PointerArithmetic]
                 break if status <= room
                 room <- status
 
@@ -396,16 +406,20 @@ extend Native:
         def witnessed(path: cstr, step: Loaded, ported: bool, slotted: bool) -> SearchExpert can[Memory.Allocate, Abort.Panic]:
             slot_witness: Loaded? = load(path, "nca_slot_witness_v1") can Global{Read,Write}
             query_witness: RequestLibrary? = ForeignRequests::entries(step.handle, "nca_query_witness_v2")
+            SearchExpert{step: step, ported: ported, slotted: slotted, witness: (witness_source(path) can Global{Read,Write}), slot_witness: slot_witness, query_witness: query_witness, variables: 0, inputs: 0, slots: 0}
+
+        def witness_source(path: cstr) -> WitnessSource? can[Memory.Allocate, Abort.Panic]:
             if (load(path, "nca_witness_v1") can Global{Read,Write}) is single:
-                return SearchExpert{step: step, ported: ported, slotted: slotted, witness: single, resumable: false, slot_witness: slot_witness, query_witness: query_witness, variables: 0, inputs: 0, slots: 0}
-            resumable: Loaded? = load(path, "nca_witness_next_v1") can Global{Read,Write}
-            SearchExpert{step: step, ported: ported, slotted: slotted, witness: resumable, resumable: true, slot_witness: slot_witness, query_witness: query_witness, variables: 0, inputs: 0, slots: 0}
+                return WitnessSource.Single(single.step)
+            if (load(path, "nca_witness_next_v1") can Global{Read,Write}) is resumable:
+                return WitnessSource.Resumable(resumable.step)
+            null
 
         # The expert with its contract's variable, input and slot counts, the three `shapes`
         # columns from `3 * index`.
         def shaped(expert: SearchExpert, shapes: view[i64], index: usize) -> SearchExpert error[EpisodeError]:
             raise EpisodeError.InvalidContract if 3 * index + 3 > shapes.len or shapes[3 * index] < 0 or shapes[3 * index + 1] < 0 or shapes[3 * index + 2] < 0 or (shapes[3 * index + 2] > 0 and not expert.slotted)
-            SearchExpert{step: expert.step, ported: expert.ported, slotted: expert.slotted, witness: expert.witness, resumable: expert.resumable, slot_witness: expert.slot_witness, query_witness: expert.query_witness, variables: shapes[3 * index], inputs: shapes[3 * index + 1], slots: shapes[3 * index + 2]}
+            SearchExpert{step: expert.step, ported: expert.ported, slotted: expert.slotted, witness: expert.witness, slot_witness: expert.slot_witness, query_witness: expert.query_witness, variables: shapes[3 * index], inputs: shapes[3 * index + 1], slots: shapes[3 * index + 2]}
 
         # Rule `index`; a decomposed rule's expert must export a witness.
         def search_rule(columns: view[i64], ends: view[i64], index: usize, experts: darray[SearchExpert]&) -> SearchRule error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
