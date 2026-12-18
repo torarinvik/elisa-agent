@@ -453,6 +453,27 @@ def test_grouped_projection_matches_independent_images(seed: int) -> None:
     np.testing.assert_array_equal(projected, expected[:, inquiry.view].ravel())
 
 
+@pytest.mark.parametrize("rows, selected", [(0, [1]), (3, []), (4, [2, 0, 2]), (5, [1])])
+def test_plain_projection_preserves_selection_order(rows: int, selected: list[int]) -> None:
+    episodes = native.load("episodes")
+    assert episodes is not None
+    codes = np.arange(rows * 3, dtype=np.int64).reshape(rows, 3)
+    output = np.empty(rows * len(selected), dtype=np.int64)
+    episodes.project_readings(codes.ravel(), 3, np.array(selected, dtype=np.int64), output)
+    np.testing.assert_array_equal(output, codes[:, selected].ravel())
+
+
+@pytest.mark.parametrize("probes, selected, size", [(0, [0], 2), (3, [0], 2), (2, [0, -1], 4),
+                                                   (2, [0, 2], 4), (2, [0], 3), (2, [0], 4)])
+def test_plain_projection_checks_all_columns_before_writing(probes: int, selected: list[int], size: int) -> None:
+    episodes = native.load("episodes")
+    assert episodes is not None
+    output = np.full(size, -1, dtype=np.int64)
+    with pytest.raises(episodes.EpisodeError):
+        episodes.project_readings(np.arange(4), probes, np.array(selected), output)
+    assert np.all(output == -1)
+
+
 @pytest.mark.parametrize("bounds", [[0], [1, 2, 4], [0, -2, 4], [0, 3, 4], [0, 6, 4], [0, 2, 6]])
 def test_projection_rejects_bad_group_boundaries_before_writing(bounds: list[int]) -> None:
     episodes = native.load("episodes")

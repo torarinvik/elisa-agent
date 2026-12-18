@@ -609,17 +609,22 @@ class Inquiry:
     def _project(self, codes: np.ndarray, actions: np.ndarray, groups: Sequence[Hashable], *,
                  full: bool = False, episodes: ModuleType | None = None) -> array:
         """Project equivalent images without gathering and scattering a matrix per group."""
-        if not self.same:
+        if not self.same and full:
             result = array("q")
-            rows = codes if full else codes[:, self.view]
-            result.frombytes(memoryview(np.ascontiguousarray(rows).reshape(-1)).cast("B"))
+            result.frombytes(memoryview(np.ascontiguousarray(codes).reshape(-1)).cast("B"))
             return result
-        turns, offsets, pivots = self._projection_columns(groups)
         width = len(self.probes) if full else len(self.view)
         result = array("q", [0]) * (len(actions) * width)
+        if not width and not self.same:
+            return result
         kernel = _episodes() if episodes is None else episodes
-        kernel.project_images(codes.ravel(), len(self.probes), actions, turns, offsets, pivots,
-                              np.asarray(self.view, dtype=np.int64), result, full)
+        selected = np.asarray(self.view, dtype=np.int64)
+        if self.same:
+            turns, offsets, pivots = self._projection_columns(groups)
+            kernel.project_images(codes.ravel(), len(self.probes), actions, turns, offsets, pivots,
+                                  selected, result, full)
+        else:
+            kernel.project_readings(codes.ravel(), len(self.probes), selected, result)
         return result
 
     def _projection_columns(self, groups: Sequence[Hashable]) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
