@@ -30,6 +30,11 @@ module Witness:
                 raise PlanningError.InvalidGraph if index < 0 or index >= node
                 index
 
+        # A rule fixes its arity. Compare its ordered child ordinals exactly
+        # before sharing an immutable term across decision layers.
+        def repeated(records: view[i64], prior: usize, start: usize) -> bool can[Abort.Panic]:
+            all offset in 2..<(records.len - start) where records[prior + offset] == records[start + offset]
+
     public:
         # One target at one length. The caller owns the scratch columns,
         # including one choice per vertex and positive depth.
@@ -60,12 +65,14 @@ module Witness:
                 raise PlanningError.InvalidGraph if first < floor or floor % width != 0 or rules.len % given.len != 0
             else:
                 raise PlanningError.InvalidGraph if starts.len != rules.len or links.len != rules.len
-            while root >= 0 |root: mutable i64 = first, built: mutable dict[i64, i64] = {}, records: mutable darray[i64] = []| -> records:
+            while root >= 0 |root: mutable i64 = first, built: mutable dict[i64, i64] = {}, latest: mutable dict[i64, i64] = {}, offsets: mutable darray[usize] = [], records: mutable darray[i64] = []| -> records:
                 raise PlanningError.InvalidGraph if built.contains(root)
                 _ = try decision(root, target, floor >= 0, given, outputs, rules)
-                _ = |built, records|
+                _ = |built, latest, offsets, records|
                     pending: mutable darray[i64] = [root]
-                    while pending.count > 0 |pending, built, records|:
+                    # A single path has no siblings to share. The first fork
+                    # precedes the first completed node in a layered search.
+                    while pending.count > 0 |pending, built, latest, offsets, records, branched: mutable bool = false|:
                         item: i64 = pending.pop()
                         node: i64 = item if item >= 0 else -1 - item
                         continue if built.contains(node)
@@ -74,21 +81,37 @@ module Witness:
                         stop: i64 = ends[rule] if rule >= 0 else 0
                         raise PlanningError.InvalidGraph if start < 0 or stop < start or stop.usize() > inputs.len
                         if item >= 0 and start < stop:
+                            branched <- true if stop - start > 1
                             pending.push(-1 - node)
                             for port, vertex in inputs[start:stop].enumerate() |pending|:
                                 index: i64 = try child(node, port, vertex, width, floor, starts, children)
                                 _ = try decision(index, vertex, floor >= 0, given, outputs, rules)
                                 pending.push(index)
                         else:
-                            built <- built.put(node, built.count.i64())
-                            records.push(rule)
-                            records.push(stop - start)
-                            for port, vertex in inputs[start:stop].enumerate() |records|:
-                                ordinal: i64 =
-                                    index: i64 = try child(node, port, vertex, width, floor, starts, children)
-                                    get built[index] else -1
-                                raise PlanningError.InvalidGraph if ordinal < 0
-                                records.push(ordinal)
+                            selected: i64 = |latest, offsets, records|
+                                begin = records.count
+                                records.push(rule)
+                                records.push(stop - start)
+                                for port, vertex in inputs[start:stop].enumerate() |records|:
+                                    ordinal: i64 =
+                                        index: i64 = try child(node, port, vertex, width, floor, starts, children)
+                                        get built[index] else -1
+                                    raise PlanningError.InvalidGraph if ordinal < 0
+                                    records.push(ordinal)
+                                # Frontier roots retain their distinct source identities.
+                                if floor < 0 or not branched:
+                                    built.count.i64()
+                                else:
+                                    previous: i64 = get latest[rule] else -1
+                                    if previous >= 0 and repeated(records[:], offsets[previous], begin):
+                                        records <- records.resize(begin)
+                                        previous
+                                    else:
+                                        ordinal = offsets.count.i64()
+                                        latest <- latest.put(rule, ordinal)
+                                        offsets.push(begin)
+                                        ordinal
+                            built <- built.put(node, selected)
                 _ =
                     result: i64 = get built[root] else -1
                     raise PlanningError.InvalidGraph if result < 0

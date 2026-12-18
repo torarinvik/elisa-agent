@@ -1082,7 +1082,12 @@ Older compilers can leave stale collection pointers across calls.
 decisions iteratively. For a minimum it stays within the query's layers.
 For a frontier it visits linked roots in order and checks that each child
 precedes its parent in the node table. A sparse table gives shared nodes
-one ordinal per extraction. Node records contain a rule, arity and ordered
+one ordinal per extraction. After the first fork in a layered search,
+the extractor also compares each rule with its latest emitted record.
+It reuses that ordinal only when the ordered child ordinals match exactly.
+Every parent port remains present, so sharing does not discount repeated
+uses. Frontier roots keep their distinct identities.
+Node records contain a rule, arity and ordered
 child ordinals. Negative rules encode givens as −1 − vertex. A root record
 contains the source index, −1 and its ordinal. Python converts these
 records to public immutable terms. The theorem

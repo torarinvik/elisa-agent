@@ -844,3 +844,29 @@ def test_sequence_sources_validate_indices_before_writing_limits() -> None:
             kernel.map_sources_into(members, ends, rows, outputs, limits, buffer)
         assert list(buffer) == [7, 7]
         assert list(limits) == [9, 9]
+
+
+def test_layered_witness_shares_terms_without_discounting_uses() -> None:
+    source = Declaration(Manifest("source", "1", Contract(("a",), "b")))
+    via = Declaration(Manifest("via", "1", Contract(("b",), "c")))
+    join = Declaration(Manifest("join", "1", Contract(("b", "c"), "d")))
+    graph = GroundPlanner([source, via, join], ("a",))
+    result = graph.minimum("d", 1, fuel=4)
+    assert result is not None
+    tree, cost = result
+    assert cost == 4.
+    assert isinstance(tree, Apply) and isinstance(tree.args[1], Apply)
+    assert tree.args[0] is tree.args[1].args[0]
+
+
+def test_layered_witness_distinguishes_same_rule_with_different_children() -> None:
+    kernel = native.load("planning")
+    assert kernel is not None
+    # Two producers of vertex 1. Rule 2 consumes different producers at
+    # different depths, so its two records must remain distinct.
+    rules = [-1] * 25
+    rules[6], rules[11] = 0, 1
+    rules[12], rules[17], rules[18], rules[24] = 2, 2, 3, 4
+    records = kernel.extract([1, 0, 0, 0, 0], [1, 1, 2, 3, 4], [1, 1, 2, 3, 5],
+                             [0, 1, 2, 2, 3], rules, [], [], [], 0, 24, 4)
+    assert records == [-1, 0, 0, 1, 0, 2, 1, 1, 3, 1, 2, 1, 0, 2, 1, 4, 4, 2, 5, 3, 24, -1, 6]
