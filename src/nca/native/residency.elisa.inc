@@ -98,9 +98,12 @@ module Residency:
                             raise ResidencyError.InvalidPage if missing.channel < 0 or found >= 0
             try replay(sizes[:], trace[:], budgets, misses, entries)
 
-        # Resolve journal points against this batch's size table. Negative
-        # addresses in the access log encode writes by bitwise complement.
-        def replay_points(points: view[i64], sizes: view[i64], accesses: view[i64], budgets: view[i64], misses: mutable view[i64], entries: i64) -> i64 error[ResidencyError] can[Memory.Allocate, Abort.Panic, Global.Read, Global.Write]:
+    private:
+        enum Journal:
+            Compact(codes: darray[i32])
+            Wide(codes: darray[i64])
+
+        def pack_journal(points: view[i64], sizes: view[i64], accesses: view[i64], wide: bool = false) -> Journal error[ResidencyError] can[Memory.Allocate, Abort.Panic, Global.Read, Global.Write]:
             raise ResidencyError.InvalidPage if points.len % 2 != 0 or points.len / 2 != sizes.len or accesses.len % 2 != 0
             raise ResidencyError.TraceTooLong if accesses.len / 2 >= 1152921504606846975
             directory: JournalIndex =
@@ -118,11 +121,44 @@ module Residency:
                     pages.heads <- pages.heads.put(key, index.i64()) can Global{Read,Write}
             can Trace with JournalTrace(&directory, points, accesses):
                 # The largest page code and its complement both fit signed i32.
-                if sizes.len <= 2147483648:
+                if not wide and sizes.len <= 2147483648:
                     compact: darray[i32] = [(try Trace.token(index)).i32() for index in 0..<(accesses.len / 2)]
-                    return try replay_compact(sizes, compact[:], budgets, misses, entries)
+                    return Journal.Compact(compact)
                 trace: darray[i64] = [try Trace.token(index) for index in 0..<(accesses.len / 2)]
-                return try replay(sizes, trace[:], budgets, misses, entries)
+                return Journal.Wide(trace)
+
+    public:
+        # Resolve journal points against this batch's size table. Negative
+        # addresses in the access log encode writes by bitwise complement.
+        def replay_points(points: view[i64], sizes: view[i64], accesses: view[i64], budgets: view[i64], misses: mutable view[i64], entries: i64) -> i64 error[ResidencyError] can[Memory.Allocate, Abort.Panic, Global.Read, Global.Write]:
+            journal = try pack_journal(points, sizes, accesses) can Global{Read,Write}
+            match journal:
+                Journal.Compact(codes):
+                    try replay_compact(sizes, codes[:], budgets, misses, entries)
+                Journal.Wide(codes):
+                    try replay(sizes, codes[:], budgets, misses, entries)
+
+        def capture_compact(points: view[i64], sizes: view[i64], accesses: view[i64], output: mutable view[i32]) -> void error[ResidencyError] can[Memory.Allocate, Abort.Panic, Global.Read, Global.Write]:
+            raise ResidencyError.InvalidOutput if output.len != accesses.len / 2 or sizes.len > 2147483648
+            try validate_sizes(sizes)
+            journal = try pack_journal(points, sizes, accesses) can Global{Read,Write}
+            match journal:
+                Journal.Compact(codes):
+                    for index, code in codes.enumerate() |output|:
+                        output[index] <- code
+                Journal.Wide(_):
+                    raise ResidencyError.InvalidOutput
+
+        def capture_points(points: view[i64], sizes: view[i64], accesses: view[i64], output: mutable view[i64]) -> void error[ResidencyError] can[Memory.Allocate, Abort.Panic, Global.Read, Global.Write]:
+            raise ResidencyError.InvalidOutput if output.len != accesses.len / 2
+            try validate_sizes(sizes)
+            journal = try pack_journal(points, sizes, accesses, true) can Global{Read,Write}
+            match journal:
+                Journal.Wide(codes):
+                    for index, code in codes.enumerate() |output|:
+                        output[index] <- code
+                Journal.Compact(_):
+                    raise ResidencyError.InvalidOutput
 
         effect Trace:
             def token(index: usize) -> i64 error[ResidencyError]

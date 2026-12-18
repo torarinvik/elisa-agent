@@ -2827,7 +2827,13 @@ widen each token on demand, preserving complemented writes. Sizes, budgets
 and miss counters stay 64-bit regardless of the trace width.
 
 For repeated policy comparisons on one fixed log, capture it once with
-`trace = ResidencyTrace(sizes, accesses)`. Each call to
+`trace = ResidencyTrace(sizes, accesses)`. For a numeric journal, use
+`ResidencyTrace.from_points(points, sizes, accesses)` with contiguous
+signed 64-bit vectors. Elisa resolves the same directory as `replay_points`
+once and copies the completed codes into snapshot storage. The native
+`Residency::capture_compact` and `Residency::capture_points` entries accept
+32-bit and 64-bit output respectively, one word per access. Invalid
+journals leave the output untouched. Each call to
 `trace.run(budgets, resident_entries=limit)` starts empty. The snapshot
 owns the page sizes and corresponding codes, so reordering or editing the
 original mapping cannot change the meaning of a code. Capture again when

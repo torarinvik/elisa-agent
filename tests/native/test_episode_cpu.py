@@ -66,7 +66,7 @@ def test_inverse_and_storage_controls_require_native_execution() -> None:
                       "dictionary writes", "bound writes", "indexed record")
     assert result.returncode == 1
     for provider in ("page_journal:indexed_working_replay", "page_journal:shared_working_replay",
-                     "page_journal:fused_points", "page_journal:replayed_points", "residency:points", "residency:labeled", "residency:captured", "residency:fresh", "residency:dependent", "residency:prefetch", "residency:groups",
+                     "page_journal:fused_points", "page_journal:replayed_points", "residency:points", "residency:point_sweep", "residency:labeled", "residency:captured", "residency:fresh", "residency:dependent", "residency:prefetch", "residency:groups",
                      "residency:lessons", "residency:compact_lessons",
                      "planning:installed_inverse", "planning:changing_inverse", "planning:inverse",
                      "page_journal:indexed_changes", "page_journal:indexed_bound", "page_journal:record_eviction",

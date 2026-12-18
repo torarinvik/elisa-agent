@@ -1,5 +1,11 @@
 include "./residency.elisa.inc"
 
+def capture_compact(points: view[i64], sizes: view[i64], accesses: view[i64], output: mutable view[i32]) -> void error[ResidencyError] can[Memory.Allocate, Abort.Panic, Global.Read, Global.Write]:
+    try Residency::capture_compact(points, sizes, accesses, output) can Global{Read,Write}
+
+def capture_points(points: view[i64], sizes: view[i64], accesses: view[i64], output: mutable view[i64]) -> void error[ResidencyError] can[Memory.Allocate, Abort.Panic, Global.Read, Global.Write]:
+    try Residency::capture_points(points, sizes, accesses, output) can Global{Read,Write}
+
 def replay_reads(points: view[i64], rows: view[i64], budgets: view[i64], misses: mutable view[i64], entries: i64) -> i64 error[ResidencyError] can[Memory.Allocate, Abort.Panic, Global.Read, Global.Write]:
     try Residency::replay_reads(points, rows, budgets, misses, entries) can Global{Read,Write}
 
@@ -33,6 +39,8 @@ def replay_prefetch(channels: view[i64], sizes: view[i64], rows: view[i64], requ
     try ReadGroups::replay_prefetch(channels, sizes, rows, requests, fetched, width, ResidentBudget{bytes: budget, entries: entries}) can Global{Read,Write}
 
 export pymodule residency:
+    fn capture_compact
+    fn capture_points
     fn replay_reads
     fn replay_points
     fn replay_prefetch

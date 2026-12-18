@@ -33,9 +33,13 @@ def _pages(sizes: Mapping[Key, int]) -> tuple[dict[str, dict[int, int]], array[i
     return pages, weights
 
 
+def _code_width(count: int) -> str:
+    return "i" if count <= 1 << 31 and array("i").itemsize == 4 else "q"
+
+
 def _encode(pages: dict[str, dict[int, int]], count: int, accesses: Iterable[Access]) -> array[int]:
     # Page count bounds both the highest read code and its complemented write.
-    trace = array("i" if count <= 1 << 31 and array("i").itemsize == 4 else "q")
+    trace = array(_code_width(count))
     append = trace.append
     for access in accesses:
         try:
@@ -124,6 +128,27 @@ class ResidencyTrace:
         self._kernel = _kernel()
         pages, self._sizes = _pages(sizes)
         self._trace = _encode(pages, len(self._sizes), accesses)
+
+    @classmethod
+    def from_points(cls, points: array[int] | memoryview, sizes: array[int] | memoryview,
+                    accesses: array[int] | memoryview) -> ResidencyTrace:
+        """Snapshot signed 64-bit journal buffers using the layout of replay_points.
+
+        Elisa resolves the directory once. All input buffers may be reused after return.
+        """
+        for buffer in (points, sizes, accesses):
+            view = memoryview(buffer)
+            if view.ndim != 1 or not view.c_contiguous or view.itemsize != 8 or view.format not in ("q", "l"):
+                raise TypeError("journal buffers must be contiguous signed 64-bit vectors")
+        snapshot = cls.__new__(cls)
+        snapshot._kernel = _kernel()
+        snapshot._sizes = array("q")
+        snapshot._sizes.frombytes(memoryview(sizes).cast("B"))
+        snapshot._trace = array(_code_width(len(sizes)), [0]) * (len(accesses) // 2)
+        capture = (snapshot._kernel.capture_compact if _compact_trace(snapshot._trace)
+                   else snapshot._kernel.capture_points)
+        capture(points, snapshot._sizes, accesses, snapshot._trace)
+        return snapshot
 
     def run(self, budgets: Sequence[int], *, resident_entries: int | None = None) -> ResidencyReport:
         """Start empty and return miss counts in the supplied budget order."""

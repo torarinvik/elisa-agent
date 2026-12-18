@@ -93,15 +93,28 @@ def check_compact() -> bool can[Memory.Allocate, Abort.Panic]:
         error failure:
             false
 
+def capture_journal(points: view[i64], sizes: view[i64], accesses: view[i64]) -> bool error[ResidencyError] can[Memory.Allocate, Abort.Panic, Global.Read, Global.Write]:
+    compact: mutable i32[4] = []
+    wide: mutable i64[4] = []
+    try Residency::capture_compact(points, sizes, accesses, compact[:]) can Global{Read,Write}
+    try Residency::capture_points(points, sizes, accesses, wide[:]) can Global{Read,Write}
+    compact[0] == -2 and compact[1] == 0 and compact[2] == 1 and compact[3] == 0 and wide[0] == -2 and wide[1] == 0 and wide[2] == 1 and wide[3] == 0
+
 def check_points() -> bool can[Memory.Allocate, Abort.Panic, Global.Read, Global.Write]:
     points: i64[4] = [1, 7, 0, 7]
     sizes: i64[2] = [0, 4]
     accesses: i64[8] = [0, -8, 1, 7, 0, 7, 1, 7]
     budgets: i64[2] = [0, 4]
     misses: mutable i64[2] = []
+    captured: bool =
+        catch capture_journal(points[:], sizes[:], accesses[:]) can Global{Read,Write}:
+            valid:
+                valid
+            error failure:
+                false
     catch Residency::replay_points(points[:], sizes[:], accesses[:], budgets[:], misses[:], 2) can Global{Read,Write}:
         reads:
-            reads == 3 and misses[0] == 3 and misses[1] == 1
+            captured and reads == 3 and misses[0] == 3 and misses[1] == 1
         error failure:
             false
 

@@ -193,6 +193,40 @@ def test_snapshot_collisions_distinguish_absent_and_repeated_pages(residency: Mo
         assert list(misses) == [3, 2]
 
 
+def test_point_snapshot_owns_directory_and_log(residency: ModuleType) -> None:
+    maximum = 2**63 - 1
+    points = array("q", [0, maximum, 1, maximum])
+    sizes = array("q", [4, 0])
+    log = array("q", [0, ~maximum, 0, maximum, 1, maximum, 0, maximum])
+    budgets = (4, 0, 3, 4)
+    expected = [replay_points(points, sizes, log, budgets, resident_entries=n) for n in (0, 1, 2)]
+    snapshot = ResidencyTrace.from_points(memoryview(points), memoryview(sizes), memoryview(log))
+    for buffer in (points, sizes, log):
+        del buffer[:]
+    for n, report in enumerate(expected):
+        assert snapshot.run(budgets, resident_entries=n) == report
+    assert ResidencyTrace.from_points(points, sizes, log).run([0]) == ResidencyReport(0, (0,))
+    with pytest.raises(TypeError):
+        ResidencyTrace.from_points(points, array("I", [0, 0]), log)
+    with pytest.raises(residency.ResidencyError):
+        ResidencyTrace.from_points(array("q", [0, 0]), array("q", [-1]), log)
+
+
+@pytest.mark.parametrize(("name", "width"), [("capture_compact", "i"), ("capture_points", "q")])
+def test_capture_publishes_only_complete_codes(residency: ModuleType, name: str, width: str) -> None:
+    capture = getattr(residency, name)
+    points = array("q", [1, 0, 0, 0])
+    sizes = array("q", [4, 5])
+    log = array("q", [0, ~0, 1, 0])
+    output = array(width, [7, 8])
+    for invalid in (log[:-1], log[:2], array("q", [0, ~0, 1, 1])):
+        with pytest.raises(residency.ResidencyError):
+            capture(points, sizes, invalid, output)
+        assert list(output) == [7, 8]
+    capture(points, sizes, log, output)
+    assert list(output) == [~1, 0]
+
+
 def test_address_replay_uses_both_fields_and_full_width_writes(residency: ModuleType) -> None:
     largest = 2**63 - 1
     sizes = array("q", [1, 0, 9])

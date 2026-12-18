@@ -112,7 +112,16 @@ def _sweep(*, capture: bool) -> Callable[[], int]:
 
 def points() -> Callable[[], int]:
     """Resolve fresh journal points in Elisa, including all index construction."""
-    from nca.memory import replay_points
+    return _points(capture=False)
+
+
+def point_sweep() -> Callable[[], int]:
+    """Charge one journal capture and both policy replays on each invocation."""
+    return _points(capture=True)
+
+
+def _points(*, capture: bool) -> Callable[[], int]:
+    from nca.memory import ResidencyTrace, replay_points
 
     sizes, budgets, trace, packed = fixture()
     channels = {name: i for i, name in enumerate(dict.fromkeys(key[0] for key in sizes))}
@@ -132,10 +141,17 @@ def points() -> Callable[[], int]:
     def run() -> int:
         nonlocal index
         pages, lengths, limits, cap, expected = cases[index]
+        index = 1 - index
+        if capture:
+            snapshot = ResidencyTrace.from_points(pages, lengths, accesses)
+            for _, _, policy, entries, misses in cases:
+                result = snapshot.run(policy, resident_entries=entries)
+                if result.misses != misses or result.reads != reads:
+                    raise RuntimeError("journal snapshot disagrees with explicit eviction")
+            return 2 * len(packed)
         report = replay_points(pages, lengths, accesses, limits, resident_entries=cap)
         if report.misses != expected or report.reads != reads:
             raise RuntimeError("address replay disagrees with explicit eviction")
-        index = 1 - index
         return len(packed)
 
     return run
