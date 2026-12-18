@@ -279,7 +279,7 @@ def relevance_judge(alive: mutable view[u8], predicted: mutable view[u8], contra
     try relevance_replay(alive, predicted, contradicted, right, weight, keys, counts, used, width, largest, keep, negligible, odds, codes, actions, good, codes[:0], actions[:0], empty[:])
 
 # Enumerate once for both the ordered judgements and all following queries.
-def relevance_replay(alive: mutable view[u8], predicted: mutable view[u8], contradicted: mutable view[i64], right: mutable view[i64], weight: mutable view[f64], keys: mutable view[i64], counts: mutable view[i64], used: mutable view[i64], width: i64, largest: i64, keep: f64, negligible: f64, odds: bool, codes: view[i64], actions: view[i64], good: view[u8], queries: view[i64], asked: view[i64], tallies: mutable view[f64]) -> i64 error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
+def relevance_replay(alive: mutable view[u8], predicted: mutable view[u8], contradicted: mutable view[i64], right: mutable view[i64], weight: mutable view[f64], keys: mutable view[i64], counts: mutable view[i64], used: mutable view[i64], width: i64, largest: i64, keep: f64, negligible: f64, odds: bool, codes: view[i64], actions: view[i64], good: view[u8], queries: view[i64], asked: view[i64], tallies: mutable view[f64], fresh: bool = false) -> i64 error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
     raise EpisodeError.InvalidContract if width < 0 or largest < 0 or not (keep >= 0.0 and keep < 1.0) or not (negligible > 0.0 and negligible < 1.0)
     raise EpisodeError.InvalidContract if codes.len != actions.len * width.usize() or good.len != actions.len or any code in codes where code < 0 or any action in actions where action < 0
     raise EpisodeError.InvalidContract if queries.len != asked.len * width.usize() or tallies.len != 2 * asked.len
@@ -289,7 +289,7 @@ def relevance_replay(alive: mutable view[u8], predicted: mutable view[u8], contr
     raise EpisodeError.InvalidContract if not RelevanceState::well_formed(settings, records, classes)
     members, ends = RelevanceState::family(settings.width, settings.largest)
     _ = |records, classes|
-        status = RelevanceState::judge_family(settings, records, classes, members[:], ends[:], codes, actions, good)
+        status = RelevanceState::judge_family(settings, records, classes, members[:], ends[:], codes, actions, good, fresh)
         return status if status != RelevanceState::Judged
     RelevanceState::votes_family(settings, records, classes, members[:], ends[:], queries, asked, tallies)
     RelevanceState::Judged

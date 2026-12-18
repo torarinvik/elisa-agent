@@ -230,3 +230,56 @@ def test_replay_capacity_and_query_failures_leave_state_and_tallies_unchanged() 
     assert list(tallies) == [-1, -1]
     assert count([0]) == 0
     assert list(tallies) == [2, 0]
+
+
+def test_failed_coded_judgement_preserves_previous_batch_and_action_order() -> None:
+    import numpy as np
+
+    learner = ReplayedRelevance(2, largest=1, values={0: 0, 1: 1})
+    learner.judge((0, 1), "first", True)
+    rows = np.array([[1, 1], [0, 0]], dtype=np.int64)
+
+    class InvalidAction:
+        def __hash__(self) -> int:
+            raise TypeError("cannot code this action")
+
+    with pytest.raises(TypeError, match="cannot code"):
+        learner.judge_coded(rows, ["discard", InvalidAction()], [True, False])
+    assert learner.judgements == 1
+    assert learner._actions == {"first": 0}
+    assert learner.votes((0, 1), "first") == (3.0, 0.0)
+    learner.judge_coded(rows[:, ::-1], ["second", "third"], [False, True])
+    rows.fill(0)
+    assert learner.votes((1, 1), "second") == (0.0, 3.0)
+    assert learner.judgements == 3
+
+
+def test_coded_judgements_with_no_components_preserve_verdict_order() -> None:
+    import numpy as np
+
+    learner = ReplayedRelevance(0, largest=0)
+    learner.judge_coded(np.empty((0, 0)), [], [])
+    learner.judge_coded(np.empty((2, 0)), ["first", "second"], [False, True])
+    assert learner.votes((), "first") == (0.0, 1.0)
+    assert learner.votes((), "second") == (1.0, 0.0)
+
+
+@pytest.mark.parametrize("odds", [False, True])
+def test_fresh_replay_initializes_only_after_the_whole_batch_fits(odds: bool) -> None:
+    from array import array
+
+    learner = ReplayedRelevance(1, largest=1, odds=odds)
+    state = (*learner._fresh_records(1), *learner._fresh_classes(4))
+    for part in state:
+        part.fill(7)
+    answers = array("d", [-1, -1])
+    codes = array("q", [0])
+    args = (*state, 1, 1, 0.0, 1e-9, odds, codes)
+    replay = learner._native.relevance_replay
+    assert replay(*args, array("q", [1]), b"\x01", codes, codes, answers, True) == 2
+    assert all((part == 7).all() for part in state)
+    assert list(answers) == [-1, -1]
+    assert replay(*args, codes, b"\x01", codes, codes, answers, True) == 0
+    assert list(answers) == [0 if odds else 2, 0]
+    assert state[-1][0] == 2
+    assert sum(state[-2]) == 2

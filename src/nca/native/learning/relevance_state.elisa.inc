@@ -54,14 +54,17 @@ module RelevanceState:
             members, ends = family(settings.width, settings.largest)
             judge_family(settings, records, classes, members[:], ends[:], codes, actions, good)
 
-        def judge_family(settings: Settings&, records: mutable Records&, classes: mutable Classes&, members: view[i64], ends: view[i64], codes: view[i64], actions: view[i64], good: view[u8]) -> i64 can[Abort.Panic]:
+        def judge_family(settings: Settings&, records: mutable Records&, classes: mutable Classes&, members: view[i64], ends: view[i64], codes: view[i64], actions: view[i64], good: view[u8], fresh: bool = false) -> i64 can[Abort.Panic]:
             requires ends.len >= 2
             _ = |records, classes|
                 sets = ends.len - 1
                 _ =
                     capacity = slots(settings, classes) / 2
-                    return TableFull if classes.used[0].usize() > capacity or actions.len > (capacity - classes.used[0].usize()) / sets
+                    used: usize = 0 if fresh else classes.used[0].usize()
+                    return TableFull if used > capacity or actions.len > (capacity - used) / sets
                 return RecordsFull if any action in actions where action.usize() >= records.alive.len / sets
+                if fresh:
+                    initialize(settings, records, classes)
                 # Writes go through the caller's arrays, so this loop yields nothing.
                 for row, action in actions.enumerate():
                     first = action.usize() * sets
@@ -95,6 +98,22 @@ module RelevanceState:
             width: usize = 2 + settings.largest
             slots_held: usize = classes.keys.len / width
             records.predicted.len == records.alive.len and records.contradicted.len == records.alive.len and records.right.len == records.alive.len and records.weight.len == records.alive.len and classes.keys.len % width == 0 and slots_held > 0 and (slots_held & (slots_held - 1)) == 0 and classes.counts.len == 2 * slots_held and classes.used.len == 1
+
+    # Fresh caller storage becomes readable only after the whole batch fits.
+    def initialize(settings: Settings&, records: mutable Records&, classes: mutable Classes&) -> void can[Abort.Panic]:
+        for index in 0..<records.alive.len:
+            records.alive[index] <- 1
+            records.predicted[index] <- 0
+            records.contradicted[index] <- 0
+            records.right[index] <- 0
+            records.weight[index] <- 0.0 if settings.odds else 1.0
+        fill_table(classes.keys, -1)
+        fill_table(classes.counts, 0)
+        classes.used[0] <- 0
+
+    def fill_table(values: mutable view[i64], value: i64) -> void:
+        for index in 0..<values.len:
+            values[index] <- value
 
     def slots(settings: Settings&, classes: Classes&) -> usize:
         classes.keys.len / (2 + settings.largest)

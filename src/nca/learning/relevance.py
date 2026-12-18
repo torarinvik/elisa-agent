@@ -282,37 +282,60 @@ class ReplayedRelevance:
     def judge(self, observation: Observation, action: Hashable, good: bool) -> None:
         """Record that ``action`` at ``observation`` is good or bad."""
         codes, actions, goods = self._pending
-        codes.extend(self._coded(observation))
-        actions.append(self._actions.setdefault(action, len(self._actions)))
-        goods.append(1 if good else 0)
+        verdict = 1 if good else 0
+        row = self._coded(observation)
+        index = self._actions.setdefault(action, len(self._actions))
+        codes.extend(row)
+        actions.append(index)
+        goods.append(verdict)
         self._judgements += 1
 
     def judge_coded(self, rows: np.ndarray, actions: Sequence[Hashable], good: Sequence[bool]) -> None:
         """``judge`` for rows already coded by the shared ``values``, one row of components per action."""
-        if rows.shape != (len(actions), self.components) or len(good) != len(actions):
+        count = len(actions)
+        if rows.shape != (count, self.components) or len(good) != count:
             raise ValueError(f"each judgement is a coded row of {self.components} components")
         codes, judged, goods = self._pending
-        codes.frombytes(np.ascontiguousarray(rows, dtype=np.int64).tobytes())
         coded = self._actions
-        judged.extend(coded.setdefault(action, len(coded)) for action in actions)
-        goods.extend(1 if verdict else 0 for verdict in good)
-        self._judgements += len(actions)
+        previous, known = len(goods), len(coded)
+        try:
+            values = np.ascontiguousarray(rows, dtype=np.int64)
+            codes.frombytes(memoryview(values.reshape(-1)).cast("B"))
+            judged.extend([coded.setdefault(action, len(coded)) for action in actions])
+            goods.frombytes(bytes(map(bool, good)))
+            if len(judged) != previous + count or len(goods) != len(judged):
+                raise ValueError("judgements changed while being coded")
+        except BaseException:
+            del codes[previous * self.components:]
+            del judged[previous:]
+            del goods[previous:]
+            while len(coded) > known:
+                coded.popitem()
+            raise
+        self._judgements += count
 
-    def _reserve(self, rows: int) -> None:
-        """Reserve at most one new class per set and row at half occupancy."""
-        used = int(self._classes[2][0]) if self._classes else 0
+    def _reserve(self, rows: int) -> tuple[tuple[np.ndarray, ...], tuple[np.ndarray, ...]]:
+        """Keep new storage private until Elisa has checked and initialized it."""
+        records, classes = self._records, self._classes
+        used = int(classes[2][0]) if classes else 0
         needed = 2 * (used + self._sets * rows)
-        if not self._classes or needed > len(self._classes[1]) // 2:
-            fresh = self._fresh_classes(max(64, 1 << (needed - 1).bit_length()))
-            if used:
-                self._native.relevance_regrow(self.largest, *self._classes, *fresh)
-            self._classes = fresh
-        held = len(self._records[0]) // self._sets if self._records else 0
+        if not classes:
+            slots = max(64, 1 << (needed - 1).bit_length())
+            size = len(self._actions) * self._sets
+            records = (np.empty(size, np.uint8), np.empty(size, np.uint8), np.empty(size, np.int64),
+                       np.empty(size, np.int64), np.empty(size, np.float64))
+            classes = (np.empty(slots * (2 + self.largest), np.int64), np.empty(2 * slots, np.int64),
+                       np.empty(1, np.int64))
+            return records, classes
+        if needed > len(classes[1]) // 2:
+            fresh = self._fresh_classes(1 << (needed - 1).bit_length())
+            self._native.relevance_regrow(self.largest, *classes, *fresh)
+            classes = fresh
+        held = len(records[0]) // self._sets
         if held < len(self._actions):
             extra = self._fresh_records(len(self._actions) - held)
-            self._records = extra if not held else tuple(
-                np.concatenate((old, new)) for old, new in zip(self._records, extra, strict=True)
-            )
+            records = tuple(np.concatenate((old, new)) for old, new in zip(records, extra, strict=True))
+        return records, classes
 
     def votes_many(self, pairs: Sequence[tuple[Observation, Hashable]]) -> np.ndarray:
         """For each pair, the weight judging its action good there and the weight judging it bad."""
@@ -324,11 +347,12 @@ class ReplayedRelevance:
         asked = np.array([self._actions.get(action, len(self._actions)) for _, action in pairs], dtype=np.int64)
         settings = (self.components, self.largest, float(self.keep), float(self.negligible), bool(self.odds))
         if goods:
-            self._reserve(len(goods))
-            status = self._native.relevance_replay(*self._records, *self._classes, *settings, codes, actions, goods,
-                                                   queries, asked, votes.reshape(-1))
+            records, classes = self._reserve(len(goods))
+            status = self._native.relevance_replay(*records, *classes, *settings, codes, actions, goods,
+                                                   queries, asked, votes.reshape(-1), not self._classes)
             if status != self._JUDGED:
                 raise RuntimeError(f"reserved relevance storage rejected with status {status}")
+            self._records, self._classes = records, classes
             self._pending = (array("q"), array("q"), array("B"))
         else:
             self._native.relevance_votes(*self._records, *self._classes, *settings, queries, asked, votes.reshape(-1))
