@@ -376,10 +376,12 @@ def route_charges() -> Callable[[], int]:
                 raise RuntimeError("unpriced reference route")
             expected.append(value)
     output = array("d", [0.]) * len(expected)
+    # These finite dyadic charges are exact. Compare every bit in bulk.
+    reference = bytearray(expected)
 
     def run() -> int:
         program.evaluate(lengths, packed, out=output)
-        if output != expected:
+        if reference != output:
             raise RuntimeError("incorrect route charges")
         return len(output)
 

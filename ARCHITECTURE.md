@@ -2601,11 +2601,13 @@ Run `python benchmarks/episode_cpu.py --cpu-budget 5 --workloads 'changing risk'
 to compare both paths against independent frontier prices. The mapped
 control charges all of `pack_risk_rates` to the host, including the Elisa
 table traversal, Python mapping lookups and numeric conversion.
-For composed risk, use `planning:package_risk --kernel planning
---entry route_bounds --entry risk_prices` to include the production of
-the rate rows and their consumption in search. Use `planning:route_charges
---kernel planning --entry route_bounds` to compare every returned charge
-in Python. The full comparison exceeds the allowance.
+Run `python benchmarks/episode_cpu.py --workloads 'route risk' --cpu-budget 5`
+to check route charging and composite search separately. The charge control
+compares all 4,096 finite, exactly representable doubles against a fixed
+Python reference each batch. A bytearray compares the output buffer in
+place, keeping the full check in host CPU time without boxing each charge.
+The composite control counts both `route_bounds` and `risk_prices` so it
+includes production of the rate rows and their consumption in search.
 Use `planning:single --kernel planning --entry populate --entry solve --entry extract`
 to include repeated registration and Python tree
 construction. This path currently exceeds the CPU budget.
