@@ -99,11 +99,19 @@ def _record(value: _Value, metadata: _PageMetadata) -> MemoryRecord:
         metadata.producer = producer.decode()
         metadata.producer_token = producer
     parents = value["parents"]
-    return MemoryRecord(
-        metadata.type_id, value["payload"], metadata.producer,
-        metadata.observed_at, tuple(parent.decode("ascii") for parent in parents) if parents else (),
-        metadata.confidence, value["supersedes"].decode("ascii") or None,
-    )
+    # Only RecordCodec::FullRecord reaches here. The native projection checks
+    # canonical types, numeric bounds, producer and ancestry before publication.
+    # Each request still gets its own frozen record.
+    record = object.__new__(MemoryRecord)
+    assign = object.__setattr__
+    assign(record, "type_id", metadata.type_id)
+    assign(record, "payload", value["payload"])
+    assign(record, "producer", metadata.producer)
+    assign(record, "observed_at", metadata.observed_at)
+    assign(record, "parents", tuple(parent.decode("ascii") for parent in parents) if parents else ())
+    assign(record, "confidence", metadata.confidence)
+    assign(record, "supersedes", value["supersedes"].decode("ascii") or None)
+    return record
 
 
 def _check_window(after: int, limit: int) -> None:

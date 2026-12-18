@@ -725,6 +725,36 @@ def test_native_codec_identity(store: IndexedStore, monkeypatch: pytest.MonkeyPa
             assert repr(result.confidence) == repr(confidence)
 
 
+def test_verified_record_projection_covers_public_fields(store: IndexedStore) -> None:
+    from dataclasses import FrozenInstanceError, fields
+
+    store.create_channels(1, 1, capacity_bytes=50000)
+    channel = records(store)
+    parent = MemoryRecord("nested[?x]", b"original", "source", 1)
+    child = MemoryRecord(parent.type_id, b"revision", "λ", -0.0, (parent.ref,), 0.25, parent.ref)
+    with expert_scope(BOTH):
+        channel.append_many((parent, child))
+        values = (channel.get(child.ref), *channel.get_many((child.ref, child.ref)),
+                  channel.replay(limit=2)[1][2])
+        assert len({id(value) for value in values}) == len(values)
+        for value in values:
+            assert value is not None
+            assert vars(value) == {field.name: getattr(child, field.name) for field in fields(MemoryRecord)}
+            assert value.encode() == child.encode()
+            with pytest.raises(FrozenInstanceError):
+                setattr(value, "payload", b"changed")
+
+
+@pytest.mark.parametrize("type_id", ["", "a b", "a[]", "?a[b]", "a[b,]", "a[b", "a]", "a[ b]", "λ"])
+def test_native_projection_rejects_noncanonical_types(store: IndexedStore, type_id: str) -> None:
+    with pytest.raises(ValueError):
+        MemoryRecord(type_id, b"", "source", 1)
+    body = MemoryRecord("item", b"", "source", 1).encode()
+    with pytest.raises(store._kernel.RootError) as error:
+        store._kernel.decode_record(body.replace(b'"item"', b'"' + type_id.encode() + b'"'))
+    assert error.value.code == 1
+
+
 def test_page_metadata_changes_independently_across_records(store: IndexedStore) -> None:
     store.create_channels(1, 1, capacity_bytes=50000)
     channel = records(store)

@@ -3800,8 +3800,12 @@ entire numeric token, including finiteness and the confidence range.
 It compares floating-point spellings with the shortest decimal encoding
 and preserves integer digits without rounding them through binary64.
 Booleans remain valid, and only confidence accepts null. The Python API
-converts UTF-8 and numeric tokens and repeats validation when constructing
-the public record. Within each page, consecutive identical type, producer,
+converts UTF-8 and numeric tokens and checks float spelling against Python.
+For point reads, ordered lookups and replay, the private adapter populates
+a fresh frozen record directly from the verified native projection. This
+relies on the native codec enforcing the public constructor invariants.
+Direct Python construction still validates all fields independently.
+Within each page, consecutive identical type, producer,
 timestamp or confidence tokens reuse their immutable Python values. Each
 field is compared separately by encoded bytes, preserving signed zero
 and distinguishing booleans, integers and floats. Each request receives
