@@ -175,6 +175,7 @@ def test_replayed_relevance_votes_as_relevance_with_actions_apart(seed: int) -> 
         reference.judge(row, action, good)
         replayed.judge(row, action, good)
     pairs = [(tuple(drawn.randrange(4) for _ in range(width)), drawn.randrange(4)) for _ in range(20)]
+    assert replayed.choose(pairs, Random(seed)) == reference.choose(pairs, Random(seed))
     assert [tuple(votes) for votes in replayed.votes_many(pairs).tolist()] == [reference.votes(*pair) for pair in pairs]
     assert replayed.choose(pairs, Random(seed)) == reference.choose(pairs, Random(seed))
 
@@ -585,9 +586,15 @@ def test_native_replay_selection_preserves_majorities_and_guess_order() -> None:
 def test_replay_draws_even_for_a_single_neutral_guess_but_never_for_a_majority() -> None:
     learner = ReplayedRelevance(0, largest=0)
     learner.judge((), 0, False)
-    actual, expected = Random(29), Random(29)
+    actual, expected = Random(1), Random(1)
     pairs = [((), 0), ((), 1)]
     assert learner.choose(pairs, actual) == expected.choice([1])
     learner.judge((), 1, True)
     assert learner.choose(pairs, actual) == 1
+    assert actual.getstate() == expected.getstate()
+    previous = learner._classes
+    for _ in range(128):
+        learner.judge((), 1, False)
+    assert learner.choose(pairs, actual) == expected.choice([1])
+    assert learner._classes is not previous
     assert actual.getstate() == expected.getstate()

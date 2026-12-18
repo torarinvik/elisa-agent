@@ -406,10 +406,16 @@ class ReplayedRelevance:
 
     def votes_many(self, pairs: Sequence[tuple[Observation, Hashable]]) -> np.ndarray:
         """For each pair, the weight judging its action good there and the weight judging it bad."""
-        codes, actions, goods = self._pending
-        if not self._judgements or (not pairs and not goods):
+        if not self._judgements or (not pairs and not self._pending[2]):
             return np.zeros((len(pairs), 2))
         votes = np.empty((len(pairs), 2))
+        self._evaluate(pairs, votes.ravel(), None)
+        return votes
+
+    def _evaluate(self, pairs: Sequence[tuple[Observation, Hashable]], tallies: np.ndarray,
+                  guesses: Random | None) -> int | None:
+        """Flush pending rows, fill tallies and optionally select an alternative."""
+        codes, actions, goods = self._pending
         # Consecutive alternatives often share an immutable observation.
         previous: Observation | None = None
         row: list[int] = []
@@ -431,11 +437,15 @@ class ReplayedRelevance:
         queries = array("q", row if readings is None else readings)
         asked = array("q", alternatives)
         settings = (self.components, self._member_limit, float(self.keep), float(self.negligible), bool(self.odds))
+        count = None
         if goods:
             records, classes = self._reserve(len(goods), len(self._actions))
-            batch = (*records, *classes, *settings, codes, actions, goods, queries, asked, votes.ravel())
+            batch = (*records, *classes, *settings, codes, actions, goods, queries, asked, tallies)
             if self._classes and classes is not self._classes:
                 status = self._native.relevance_grow_replay(*self._classes, *batch, shared)
+            elif guesses is not None:
+                count = self._native.relevance_replay_choice(*batch, not self._classes, shared)
+                status = self._JUDGED
             else:
                 status = self._native.relevance_replay(*batch, not self._classes, shared)
             if status != self._JUDGED:
@@ -443,8 +453,12 @@ class ReplayedRelevance:
             self._records, self._classes = records, classes
             del codes[:], actions[:], goods[:]
         else:
-            self._native.relevance_votes(*self._records, *self._classes, *settings, queries, asked, votes.ravel(), shared)
-        return votes
+            self._native.relevance_votes(*self._records, *self._classes, *settings, queries, asked, tallies, shared)
+        if guesses is None:
+            return None
+        if count is None:
+            count = self._native.relevance_options(tallies, asked)
+        return asked[0] if not count else guesses.choice(memoryview(asked)[:count])
 
     def votes(self, observation: Observation, action: Hashable) -> tuple[float, float]:
         """The weight of the sets that judge ``action`` at ``observation`` good, and of those that judge it bad."""
@@ -455,9 +469,11 @@ class ReplayedRelevance:
         """The index of a pair believed good, the widest majority first; failing any, a guess avoiding bad ones."""
         if not pairs:
             raise ValueError("there is nothing to choose from")
-        options = array("q", [0]) * len(pairs)
-        count = self._native.relevance_options(self.votes_many(pairs).ravel(), options)
-        return options[0] if not count else guesses.choice(memoryview(options)[:count])
+        if not self._judgements:
+            return guesses.choice(range(len(pairs)))
+        selected = self._evaluate(pairs, np.empty(2 * len(pairs)), guesses)
+        assert selected is not None
+        return selected
 
 
 def replay_histories(rows: np.ndarray, actions: np.ndarray, good: np.ndarray, queries: np.ndarray,

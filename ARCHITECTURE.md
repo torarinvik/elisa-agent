@@ -1967,8 +1967,11 @@ caller’s buffer. Native inquiry draws an eligible rank and finds its
 offer in order. Neither path allocates a temporary candidate list.
 Python draws once from the replay buffer with the caller's
 generator, even for a single alternative. The `learning.inquiry:replay_choice`
-control measures both `relevance_replay` and `relevance_options` once per
-batch and checks the chosen index against the independent learner.
+control measures one `relevance_replay_choice` call per batch and checks
+the chosen index against the independent learner. The call reuses the
+query action column for indices after successful replay. Growing the
+class table or querying an existing history without pending judgements
+uses a separate `relevance_options` call.
 
 For independent coded histories of equal length, `replay_histories`
 accepts a leading history dimension. Elisa validates the complete batch
