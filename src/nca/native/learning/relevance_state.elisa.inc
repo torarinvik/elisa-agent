@@ -144,26 +144,49 @@ module RelevanceState:
         def well_formed(settings: Settings&, records: Records&, classes: Classes&) -> bool:
             width: usize = 2 + settings.largest
             slots_held: usize = classes.keys.len / width
-            records.predicted.len == records.alive.len and records.contradicted.len == records.alive.len and records.right.len == records.alive.len and records.weight.len == records.alive.len and classes.keys.len % width == 0 and slots_held > 0 and (slots_held & (slots_held - 1)) == 0 and classes.counts.len == 2 * slots_held and classes.used.len == 1
+            aligned(records) and classes.keys.len % width == 0 and slots_held > 0 and (slots_held & (slots_held - 1)) == 0 and classes.counts.len == 2 * slots_held and classes.used.len == 1
+
+        # Keep the published prefix intact. Only new action slots start with neutral evidence.
+        def expand_records(records: mutable Records&, odds: bool, alive: view[u8], predicted: view[u8], contradicted: view[i64], right: view[i64], weight: view[f64]) -> bool can[Abort.Panic]:
+            return false if:
+                not aligned(records) or alive.len > records.alive.len
+                predicted.len != alive.len or contradicted.len != alive.len
+                right.len != alive.len or weight.len != alive.len
+            copy_column(records.alive, alive)
+            copy_column(records.predicted, predicted)
+            copy_column(records.contradicted, contradicted)
+            copy_column(records.right, right)
+            copy_column(records.weight, weight)
+            initialize_records(records, alive.len, odds)
+            true
+
+    def aligned(records: Records&) -> bool:
+        records.predicted.len == records.alive.len and records.contradicted.len == records.alive.len and records.right.len == records.alive.len and records.weight.len == records.alive.len
+
+    def copy_column[T](column: mutable view[T], previous: view[T]) -> void can[Abort.Panic]:
+        for index, value in previous.enumerate() |column|:
+            column[index] <- value
+
+    def fill_column[T](column: mutable view[T], start: usize, initial: T) -> void can[Abort.Panic]:
+        for index in start..<column.len |column|:
+            column[index] <- initial
+
+    def initialize_records(records: mutable Records&, start: usize, odds: bool) -> void can[Abort.Panic]:
+        fill_column(records.alive, start, 1.u8())
+        fill_column(records.predicted, start, 0.u8())
+        fill_column(records.contradicted, start, 0.i64())
+        fill_column(records.right, start, 0.i64())
+        fill_column(records.weight, start, 0.0 if odds else 1.0)
 
     # Fresh caller storage becomes readable only after the whole batch fits.
     def initialize(settings: Settings&, records: mutable Records&, classes: mutable Classes&) -> void can[Abort.Panic]:
-        for index in 0..<records.alive.len:
-            records.alive[index] <- 1
-            records.predicted[index] <- 0
-            records.contradicted[index] <- 0
-            records.right[index] <- 0
-            records.weight[index] <- 0.0 if settings.odds else 1.0
+        initialize_records(records, 0, settings.odds)
         clear_classes(classes)
 
     def clear_classes(classes: mutable Classes&) -> void can[Abort.Panic]:
-        fill_table(classes.keys, -1)
-        fill_table(classes.counts, 0)
+        fill_column(classes.keys, 0, -1.i64())
+        fill_column(classes.counts, 0, 0.i64())
         classes.used[0] <- 0
-
-    def fill_table(values: mutable view[i64], value: i64) -> void:
-        for index in 0..<values.len:
-            values[index] <- value
 
     def slots(settings: Settings&, classes: Classes&) -> usize:
         classes.keys.len / (2 + settings.largest)

@@ -299,11 +299,7 @@ class ReplayedRelevance:
     def _fresh_records(self, actions: int, previous: tuple[np.ndarray, ...] = ()) -> tuple[np.ndarray, ...]:
         """Copy any published prefix and initialize the new action slots in place."""
         records = self._record_arrays(actions)
-        held = len(previous[0]) if previous else 0
-        for index, (column, initial) in enumerate(zip(records, (1, 0, 0, 0, 0.0 if self.odds else 1.0), strict=True)):
-            if held:
-                column[:held] = previous[index]
-            column[held:].fill(initial)
+        self._native.relevance_expand_records(*records, self.odds, *(previous or ((),) * len(records)))
         return records
 
     def _fresh_classes(self, slots: int) -> tuple[np.ndarray, ...]:

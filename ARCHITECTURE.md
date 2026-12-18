@@ -2060,10 +2060,12 @@ callbacks. Each coded replay batch crosses this boundary once, and the
 two-batch append control crosses it twice. The replay kernels themselves
 consume numeric views without Python objects.
 
-Python reserves private
-record and class arrays for the first batch. When new actions appear,
-replay copies the published prefix directly into each larger column and
-initializes only the new slots.
+Python reserves private record and class arrays for the first batch.
+When new actions appear, Elisa's `RelevanceState::expand_records`
+checks that the old and new columns align and that the new records
+can hold the entire prefix. It copies the published records into the
+replacement columns and initializes only the new slots. Fresh replay
+and growth share the same initialization rules for both voting modes.
 Elisa checks capacity and query shape before initializing those arrays
 in `relevance_replay`. Python publishes them only after success. When
 alternatives share one immutable observation tuple, Python sends one

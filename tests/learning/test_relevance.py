@@ -618,3 +618,33 @@ def test_replay_keeps_coded_batches_and_scalar_judgements_in_order() -> None:
             flags.reverse()
         pairs = [((value,), action) for value in (0, 1) for action in "abc"]
         np.testing.assert_allclose(learner.votes_many(pairs), [reference.votes(*pair) for pair in pairs])
+
+
+@pytest.mark.parametrize("short", range(10))
+def test_record_expansion_rejects_misaligned_columns_before_writing(short: int) -> None:
+    import numpy as np
+
+    learner = ReplayedRelevance(2, largest=2)
+    fresh = learner._record_arrays(3)
+    previous = learner._fresh_records(2)
+    for column in fresh:
+        column.fill(7)
+    columns = [*fresh, *previous]
+    columns[short] = columns[short][:-1]
+    with pytest.raises(learner._native.EpisodeError):
+        learner._native.relevance_expand_records(*columns[:5], False, *columns[5:])
+    for column in fresh:
+        assert np.all(column == 7)
+
+
+def test_record_expansion_rejects_shrinking_before_writing() -> None:
+    import numpy as np
+
+    learner = ReplayedRelevance(2, largest=2)
+    fresh = learner._record_arrays(1)
+    for column in fresh:
+        column.fill(7)
+    with pytest.raises(learner._native.EpisodeError):
+        learner._native.relevance_expand_records(*fresh, False, *learner._fresh_records(2))
+    for column in fresh:
+        assert np.all(column == 7)

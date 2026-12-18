@@ -86,6 +86,11 @@ def relevance_grow_replay(old_keys: mutable view[i64], old_counts: mutable view[
         RelevanceState::expand(settings, old, expanded)
     try relevance_replay(alive, predicted, contradicted, right, weight, keys, counts, used, width, largest, keep, negligible, odds, codes, actions, good, queries, asked, tallies, false, shared)
 
+# Validate both column groups before touching the replacement storage.
+def relevance_expand_records(alive: mutable view[u8], predicted: mutable view[u8], contradicted: mutable view[i64], right: mutable view[i64], weight: mutable view[f64], odds: bool, old_alive: view[u8], old_predicted: view[u8], old_contradicted: view[i64], old_right: view[i64], old_weight: view[f64]) -> void error[EpisodeError] can[Abort.Panic]:
+    records: mutable RelevanceState::Records = RelevanceState::Records{alive: alive, predicted: predicted, contradicted: contradicted, right: right, weight: weight}
+    raise EpisodeError.InvalidContract if not RelevanceState::expand_records(records, odds, old_alive, old_predicted, old_contradicted, old_right, old_weight)
+
 # Moves a full class table into an empty larger one.
 def relevance_regrow(largest: i64, keys: mutable view[i64], counts: mutable view[i64], used: mutable view[i64], fresh_keys: mutable view[i64], fresh_counts: mutable view[i64], fresh_used: mutable view[i64]) -> void error[EpisodeError] can[Abort.Panic]:
     raise EpisodeError.InvalidContract if largest < 0
