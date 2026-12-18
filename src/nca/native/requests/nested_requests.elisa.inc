@@ -104,12 +104,18 @@ module NestedRequests:
         # Answers PORTS with the cheapest expert that gives SIGNATURE, is not already waiting as
         # often as it may, and can be paid, or else from outside. CHAIN names the waiting experts.
         def served(askers: darray[Asker]&, limits: Limits, signature: Signature, ports: darray[darray[u8]], chain: darray[i64], ledger: Ledger) -> Served can[Outside, RequestStorage]:
+            return Served{reply: ForeignRequests::refused(), ledger: ledger, invocation: null} if:
+                ledger.spent < 0 or ledger.spent > limits.budget
+                limits.occurrences < 0
             depth = chain.count.i64()
             first = ledger.exchanges.count
             selected, answer =
                 counts: mutable darray[i64] =
                     for link in chain |counts: mutable darray[i64] = [0.i64() for _ in 0..<askers.count]| -> counts:
-                        counts[link] <- counts[link] + 1 if link >= 0 and link < askers.count.i64()
+                        return Served{reply: ForeignRequests::refused(), ledger: ledger, invocation: null} if:
+                            link < 0 or link.usize() >= askers.count
+                            counts[link] >= limits.occurrences
+                        counts[link] += 1
                 serving(askers, limits, signature, ports, counts[:], depth, ledger) can RequestStorage
             if selected < 0:
                 Served{reply: answer.reply, ledger: answer.ledger, invocation: null}
@@ -174,11 +180,11 @@ module NestedRequests:
                 (chosen, answer)
 
         def eligible(askers: darray[Asker]&, limits: Limits, signature: Signature&, counts: view[i64], spent: i64) -> i64 can[Abort.Panic]:
-            for asker in askers |index: mutable i64 = 0, chosen: mutable i64 = -1| -> chosen:
-                chosen <-
-                    fits: bool = (same_signature(asker.answers, signature) can Abort.Panic) and counts[index] < limits.occurrences and asker.cost <= limits.budget - spent
-                    index if fits and (chosen < 0 or asker.cost < askers[chosen].cost) else chosen
-                index += 1
+            remaining = limits.budget - spent
+            for index, asker in askers.enumerate() |chosen: mutable i64 = -1| -> chosen:
+                continue if asker.cost <= 0 or asker.cost > remaining or counts[index] >= limits.occurrences
+                continue if chosen >= 0 and asker.cost >= askers[chosen].cost
+                chosen <- index.i64() if (same_signature(asker.answers, signature) can Abort.Panic)
 
         def same_signature(left: Signature&, right: Signature&) -> bool can[Abort.Panic]:
             left.output == right.output and left.inputs.count == right.inputs.count and all index in 0..<left.inputs.count where left.inputs[index] == right.inputs[index]

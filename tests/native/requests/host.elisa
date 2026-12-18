@@ -76,6 +76,36 @@ def inherited(askers: darray[NestedRequests::Asker]) -> bool can[RequestStorage]
             return false if not repeats(NestedRequests::replayed_result(askers, allowed, ports(1)), allowed.reply)
             return not capped.reply.answered and capped.ledger.spent == 0 and allowed.reply.answered and allowed.ledger.spent == 2 and allowed.ledger.exchanges.count == 1 and allowed.ledger.exchanges[0].depth == 2
 
+# A price cannot refund earlier calls. A valid invocation can spend the
+# last unit even at the largest representable budget.
+def accounting(askers: darray[NestedRequests::Asker]&) -> bool can[RequestStorage]:
+    can RequestStorage:
+        can Outside with Nobody():
+            _ =
+                candidates: darray[NestedRequests::Asker] =
+                    expert = askers[0]
+                    [NestedRequests::Asker{library: expert.library, answers: expert.answers, asks: expert.asks, cost: price} for price in [-1, 0, 1]]
+                return false if immediate(candidates, limits(1, 1), 0) != 1000
+            _ =
+                invalid =
+                    prior = NestedRequests::Ledger{spent: -1, exchanges: []}
+                    NestedRequests::served(askers, limits(0, 1), signature(2), ports(0), [], prior)
+                return false if invalid.reply.answered or invalid.ledger.spent != -1
+            _ =
+                exhausted =
+                    exact =
+                        prior = NestedRequests::Ledger{spent: 9223372036854775806, exchanges: []}
+                        NestedRequests::served(askers, limits(9223372036854775807, 1), signature(2), ports(0), [], prior)
+                    return false if not exact.reply.answered or exact.ledger.spent != 9223372036854775807
+                    NestedRequests::served(askers, limits(9223372036854775807, 1), signature(2), ports(0), [], exact.ledger)
+                return false if exhausted.reply.answered or exhausted.ledger.spent != 9223372036854775807
+            _ =
+                chains: darray[darray[i64]] = [[askers.count.i64()], [-1], [1, 1]]
+                for chain in chains:
+                    invalid = NestedRequests::served(askers, limits(1, 1), signature(2), ports(0), chain, NestedRequests::unused())
+                    return false if invalid.reply.answered or invalid.ledger.spent != 0
+            return true
+
 # A second inquiry takes over the first one's spending and grows its history.
 def continued(askers: darray[NestedRequests::Asker]) -> bool can[RequestStorage]:
     can RequestStorage:
@@ -277,6 +307,7 @@ def served_rightly(askers: darray[NestedRequests::Asker], pair_handle: void&) ->
         given_up(askers)
         return 10 if endings(pair_handle) != 4
         return 12 if not inherited(askers)
+        return 19 if not accounting(askers)
         return 15 if not continued(askers)
         return 13 if immediate(askers, limits(129, 129), 128) != 1280129128
         for _ in 0..<1000:

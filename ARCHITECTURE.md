@@ -388,7 +388,15 @@ routing, so its suspended invocation can release its resources.
 [`native/requests/nested_requests.elisa.inc`](src/nca/native/requests/nested_requests.elisa.inc)
 serves the questions from the installed experts, to any depth, within a
 budget and a limit on how often one expert may wait in a chain (Theorem
-14.21). Each inquiry counts the waiting invocations of each registered
+14.21). Only positive prices are eligible. The cheapest affordable
+matching registration wins, with ties settled by registration order.
+The host refuses an inquiry without dispatch if the inherited spending
+is negative or above budget, the occurrence limit is negative, or the
+waiting chain names an unknown registration or exceeds that limit.
+Checking prices against the remaining budget before addition keeps
+the cumulative charge representable even at the maximum signed budget.
+
+Each inquiry counts the waiting invocations of each registered
 expert once on entry and updates that count on descent and return. A
 suspended inquiry retains its own counters. Sibling calls can reuse an
 expert once it returns. Checking the limit takes constant time per candidate,
