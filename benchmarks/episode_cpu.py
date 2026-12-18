@@ -340,6 +340,7 @@ WORKLOADS: tuple[tuple[str, str, str, tuple[str, ...], tuple[str, ...]], ...] = 
     ("expert execution", "execution.streams:sequence_execution", "episodes", ("--entry", "run_sequence_map"),
      ("PORT_EXPERT",)),
     ("relevance replay", "learning.inquiry:replaying", "episodes", ("--entry", "relevance_replay"), ()),
+    ("relevance replay, narrow", "learning.inquiry:replaying_narrow", "episodes", ("--entry", "relevance_replay"), ()),
     ("inquiry rebuild, 64", "learning.inquiry:rebuilding", "episodes",
      ("--entry", "project_images", "--entry", "relevance_replay"), ()),
     ("inquiry rebuild, 1024", "learning.inquiry:rebuilding_long", "episodes",

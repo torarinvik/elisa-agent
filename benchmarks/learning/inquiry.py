@@ -37,6 +37,15 @@ def judging() -> tuple[Callable[[], int], Callable[[], None]]:
 
 def replaying() -> tuple[Callable[[], int], Callable[[], None]]:
     """Count a fresh batch of 64 coded judgements and vote on four alternatives (§53)."""
+    return _replaying(8, 3)
+
+
+def replaying_narrow() -> tuple[Callable[[], int], Callable[[], None]]:
+    """Exercise a narrow view with a larger configured set bound."""
+    return _replaying(2, 64)
+
+
+def _replaying(width: int, largest: int) -> tuple[Callable[[], int], Callable[[], None]]:
     from random import Random
 
     import numpy as np
@@ -44,12 +53,12 @@ def replaying() -> tuple[Callable[[], int], Callable[[], None]]:
     from nca.learning.relevance import Relevance, ReplayedRelevance
 
     rng = Random(712)
-    rows = [tuple(rng.randrange(3) for _ in range(8)) for _ in range(64)]
+    rows = [tuple(rng.randrange(3) for _ in range(width)) for _ in range(64)]
     actions = [i % 4 for i in range(len(rows))]
     verdicts = [i % 3 == 0 for i in range(len(rows))]
     codes = np.array(rows, dtype=np.int64)
     pairs = [(rows[-1], action) for action in range(4)]
-    reference = Relevance(8, largest=3, apart=True, odds=True)
+    reference = Relevance(width, largest=largest, apart=True, odds=True)
     for row, action, good in zip(rows, actions, verdicts, strict=True):
         reference.judge(row, action, good)
     expected = np.array([reference.votes(*pair) for pair in pairs])
@@ -57,7 +66,7 @@ def replaying() -> tuple[Callable[[], int], Callable[[], None]]:
 
     def run() -> int:
         nonlocal latest
-        learner = ReplayedRelevance(8, largest=3, odds=True, values={i: i for i in range(3)})
+        learner = ReplayedRelevance(width, largest=largest, odds=True, values={i: i for i in range(3)})
         learner.judge_coded(codes, actions, verdicts)
         latest = learner.votes_many(pairs)
         return len(rows)

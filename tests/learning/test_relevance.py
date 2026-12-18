@@ -392,3 +392,22 @@ def test_invalid_coded_readings_leave_pending_votes_replayable(invalid: int | fl
     assert learner.votes((0,), "first") == (2.0, 0.0)
     learner.judge_coded(np.array([[1]], dtype=np.uint64), ["next"], [False])
     assert learner.votes((1,), "next") == (0.0, 2.0)
+
+
+@pytest.mark.parametrize("width", [0, 2])
+def test_replay_keys_only_store_realizable_members_across_growth(width: int) -> None:
+    import numpy as np
+
+    learner = ReplayedRelevance(width, largest=64)
+    reference = Relevance(width, largest=width, apart=True)
+    rows = [tuple(range(start, start + width)) for start in range(65)]
+    pairs = [(row, index % 2) for index, row in enumerate(rows)]
+    for batch in (pairs[:1], pairs[1:]):
+        for row, action in batch:
+            reference.judge(row, action, action == 0)
+            learner.judge(row, action, action == 0)
+        expected = [reference.votes(*pair) for pair in pairs]
+        np.testing.assert_array_equal(learner.votes_many(pairs), expected)
+        keys, counts, _ = learner._classes
+        assert keys.size == (2 + width) * (counts.size // 2)
+        assert learner.largest == 64

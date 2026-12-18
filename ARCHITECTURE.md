@@ -1941,6 +1941,11 @@ for 1,024 cases. Only the longer history met the 5% budget.
 
 The separate `learning.inquiry:replaying` control starts a fresh
 `ReplayedRelevance` learner with 64 coded judgements and four queries.
+The companion `learning.inquiry:replaying_narrow` control uses two
+components with a configured set bound of 64. Replay keys store the
+set and action identifiers plus at most `min(components, largest)`
+readings. The same width governs allocation, hashing, growth and lookup
+for a given view. Rebuilding a wider view uses the original set bound.
 Coded replay and inquiry share first-seen action numbering and reject
 non-integer, negative or out-of-range readings before admitting them.
 Python reserves private record and class arrays for the first batch.

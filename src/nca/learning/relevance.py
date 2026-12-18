@@ -249,9 +249,10 @@ def _check_readings(rows: np.ndarray) -> None:
 
 
 @lru_cache
-def _set_count(components: int, largest: int) -> int:
-    """Number of records per action for a given component layout."""
-    return sum(comb(components, size) for size in range(min(largest, components) + 1))
+def _replay_layout(components: int, largest: int) -> tuple[int, int]:
+    """Maximum members per key and number of records per action."""
+    members = min(largest, components)
+    return members, sum(comb(components, size) for size in range(members + 1))
 
 
 class ReplayedRelevance:
@@ -276,7 +277,7 @@ class ReplayedRelevance:
             raise RuntimeError("replayed relevance requires a compiled episodes extension with relevance_replay")
         self._native, self.components, self.largest = module, components, largest
         self.keep, self.negligible, self.odds = keep, negligible, odds
-        self._sets = _set_count(components, largest)
+        self._member_limit, self._sets = _replay_layout(components, largest)
         self._values: dict[Hashable, int] = {} if values is None else values
         self._actions = _ActionCodes()
         self._judgements = 0
@@ -294,7 +295,7 @@ class ReplayedRelevance:
                 np.zeros(size, dtype=np.int64), np.full(size, 0.0 if self.odds else 1.0))
 
     def _fresh_classes(self, slots: int) -> tuple[np.ndarray, ...]:
-        return (np.full(slots * (2 + self.largest), -1, dtype=np.int64), np.zeros(2 * slots, dtype=np.int64),
+        return (np.full(slots * (2 + self._member_limit), -1, dtype=np.int64), np.zeros(2 * slots, dtype=np.int64),
                 np.zeros(1, dtype=np.int64))
 
     def _coded(self, observation: Observation) -> list[int]:
@@ -378,7 +379,7 @@ class ReplayedRelevance:
         needed = 2 * (used + self._sets * rows)
         if not classes or needed > len(classes[1]) // 2:
             slots = max(64, 1 << (needed - 1).bit_length())
-            classes = (np.empty(slots * (2 + self.largest), np.int64), np.empty(2 * slots, np.int64),
+            classes = (np.empty(slots * (2 + self._member_limit), np.int64), np.empty(2 * slots, np.int64),
                        np.empty(1, np.int64))
         if not records:
             size = len(self._actions) * self._sets
@@ -417,7 +418,7 @@ class ReplayedRelevance:
         shared = readings is None and bool(alternatives)
         queries = array("q", row if readings is None else readings)
         asked = array("q", alternatives)
-        settings = (self.components, self.largest, float(self.keep), float(self.negligible), bool(self.odds))
+        settings = (self.components, self._member_limit, float(self.keep), float(self.negligible), bool(self.odds))
         if goods:
             records, classes = self._reserve(len(goods))
             batch = (*records, *classes, *settings, codes, actions, goods, queries, asked, votes.reshape(-1))
