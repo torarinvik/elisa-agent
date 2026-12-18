@@ -188,6 +188,25 @@ def interleaved(counter: RequestLibrary, pair: RequestLibrary, handle: void&) ->
         late: RequestReply = told(true, 0)
         ForeignRequests::resumed(finished, late).state == TurnState.Failed
 
+# The counter asks for zero once on input one. A refusal is a valid
+# exchange, but failure and an extra exchange must yield no answer.
+def playback(counter: RequestLibrary, replies: darray[RequestReply]) -> NestedRequests::Replayed can[RequestStorage]:
+    can RequestStorage:
+        recorded: darray[NestedRequests::Exchange] = [NestedRequests::Exchange{depth: 0, asker: 0, request: 0, ports: ports(0), reply: reply} for reply in replies]
+        NestedRequests::replayed(counter, ports(1), recorded, 0)
+
+def replay_checks(counter: RequestLibrary) -> bool can[RequestStorage]:
+    can RequestStorage:
+        return false if:
+            not playback(counter, [told(true, 0)]).faithful
+            playback(counter, []).faithful
+            playback(counter, [told(false, 1)]).faithful
+        _ =
+            extra = playback(counter, [told(true, 0), told(true, 0)])
+            return false if extra.faithful or extra.reply.answered
+        result = playback(counter, [ForeignRequests::refused()])
+        result.faithful and not result.reply.answered
+
 def checked(first: void&, second: void&) -> i64 can[RequestStorage]:
     can RequestStorage, Outside:
         result: i64 =
@@ -197,6 +216,7 @@ def checked(first: void&, second: void&) -> i64 can[RequestStorage]:
                 _ =
                     status: i64 = served_rightly(experts(counter, pair), pair, second)
                     return status if status != 0
+                return 18 if not replay_checks(counter)
                 return 16 if not interleaved(counter, pair, second)
             0 if replies(pair, second) else 17
         result if result != 0 else (0 if deliveries(second) else 14)

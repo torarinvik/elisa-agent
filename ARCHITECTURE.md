@@ -399,6 +399,10 @@ request loop carries the cumulative cost and exchange array forward from
 each child before appending the parent's exchange. Continuing with a
 previous ledger preserves its entries and charges against the same budget.
 The recorded exchanges run an expert again without the others (Theorem 14.19).
+Replay checks the request number and port contents for every exchange at
+the selected depth. A faithful replay must finish with an answer or an
+abstention after exactly those exchanges. On divergence or provider failure,
+the host releases any pending request and withholds partial answers.
 The theorems are of the `Prog` model; `tests/native/requests` checks the
 implementation with two libraries that ask each other, without CPython.
 The host runs at `-O0` and `-O2` with both compilers. At `-O0`, Stage0

@@ -74,22 +74,23 @@ module NestedRequests:
 
         struct Replayed:
             reply: RequestReply
-            # Whether the expert put the recorded questions, in order, and no others.
+            # Whether the expert completed after exactly the recorded questions in order.
             faithful: bool
 
         # Runs one expert again on PORTS from the replies it was given before: the exchanges of
         # EXCHANGES at DEPTH, in order. No other expert runs.
         def replayed(library: RequestLibrary, ports: darray[darray[u8]], exchanges: darray[Exchange]&, depth: i64) -> Replayed can[RequestStorage]:
             can RequestStorage:
-                heard, faithful =
-                    for exchange in exchanges |heard: mutable Heard = ForeignRequests::begun(library, ports), faithful: mutable bool = true| -> (heard, faithful):
-                        continue if exchange.depth != depth or not faithful
-                        faithful <- heard.state == TurnState.Asking and heard.request == exchange.request and same_ports(heard.ports, exchange.ports)
-                        heard <- ForeignRequests::resumed(heard, exchange.reply) if faithful
-                if heard.state == TurnState.Asking:
-                    ForeignRequests::dropped(heard)
-                    return Replayed{reply: ForeignRequests::refused(), faithful: false}
-                Replayed{reply: ForeignRequests::concluded(heard), faithful: faithful}
+                heard: Heard =
+                    for exchange in exchanges |current: mutable Heard = ForeignRequests::begun(library, ports)| -> current:
+                        continue if exchange.depth != depth
+                        return diverged(current) if:
+                            current.state != TurnState.Asking
+                            current.request != exchange.request
+                            not same_ports(current.ports, exchange.ports)
+                        current <- ForeignRequests::resumed(current, exchange.reply)
+                return diverged(heard) if heard.state != TurnState.Answered and heard.state != TurnState.Abstained
+                Replayed{reply: ForeignRequests::concluded(heard), faithful: true}
 
         # Answers PORTS with the cheapest expert that gives SIGNATURE, is not already waiting as
         # often as it may, and can be paid, or else from outside. CHAIN names the waiting experts.
@@ -100,6 +101,12 @@ module NestedRequests:
             serving(askers, limits, signature, ports, counts[:], chain.count.i64(), ledger) can RequestStorage
 
     private:
+        # A prefix answer is not the result of the full recording. Release
+        # any outstanding question before discarding the partial result.
+        def diverged(heard: Heard&) -> Replayed:
+            ForeignRequests::dropped(heard)
+            Replayed{reply: ForeignRequests::refused(), faithful: false}
+
         # Each inquiry owns its counts. A sibling can use the same expert again
         # as soon as its previous invocation returns, including after suspension.
         def serving(askers: darray[Asker]&, limits: Limits, signature: Signature, ports: darray[darray[u8]], counts: mutable view[i64], depth: i64, ledger: Ledger) -> Served can[Outside, RequestStorage]:
