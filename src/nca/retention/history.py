@@ -63,9 +63,21 @@ class AcquisitionHistory:
         if data.get("kind") == "refusal":
             self._index_refusal(bytes.fromhex(data["key"]), reference)
 
-    def _refresh_index(self) -> None:
+    def _refresh_index(self, key: bytes) -> bool | None:
+        """Return a verified answer for an unchanged index, or None to check the updated index."""
         if isinstance(self.memory, IndexedRecords):
-            events = self.memory._history_events(self.type_id, self.producer, after=self._cursor, limit=self.entries)
+            cached = self._index.get(key)
+            if cached is None:
+                events = self.memory._history_events(self.type_id, self.producer, after=self._cursor, limit=self.entries)
+            else:
+                events, retained = self.memory._refresh_history(
+                    self.type_id, self.producer, cached, after=self._cursor, limit=self.entries)
+                if not events:
+                    if retained:
+                        self._index.move_to_end(key)
+                    else:
+                        del self._index[key]
+                    return retained
             for event in events:
                 self._cursor = event["position"]
                 if event["reference"]:
@@ -75,7 +87,7 @@ class AcquisitionHistory:
                         self._read_payload(reference, event["value"])
                     else:
                         self._index_refusal(event["value"], reference)
-            return
+            return None
         for position, reference in self.memory.scan(after=self._cursor, limit=self.entries):
             self._cursor = position
             try:
@@ -84,9 +96,12 @@ class AcquisitionHistory:
                 continue
             if record.type_id == self.type_id and record.producer == self.producer:
                 self._read_payload(reference, record.payload)
+        return None
 
     def refused(self, key: bytes) -> bool:
-        self._refresh_index()
+        retained = self._refresh_index(key)
+        if retained is not None:
+            return retained
         cached = self._index.get(key)
         if cached is None:
             return False

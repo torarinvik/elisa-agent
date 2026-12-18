@@ -3765,8 +3765,13 @@ whole page before writing caller buffers. The count limit and aggregate
 encoded body budget both apply.
 An oversized first record fails explicitly. Otherwise the caller resumes
 after the last returned position. Decoded values, metadata and Python
-objects take additional space. Python maintains the bounded refusal index
-and rechecks a cached hit for concurrent eviction.
+objects take additional space. Python maintains the bounded refusal index.
+On an indexed hit, `refresh_history` checks for newer rows. If none exist,
+the static `VerifyRetained` handler checks the reference, body digest and
+record format in the same directory snapshot. Absence invalidates the cache
+entry. A damaged record or exceeded byte limit still raises an error. When
+new rows advance the cursor, Python updates the index first and rechecks
+the resulting reference against the store to account for eviction.
 
 Point lookup scans the channel's metadata extents in the directory
 linearly. A zero flag byte leaves the CRC seed unchanged, so the

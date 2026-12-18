@@ -224,19 +224,26 @@ class IndexedRecords:
                      for row in rows)
 
     def _selected_page(self, project: Callable[..., _Projection], type_id: str, producer: str,
-                       after: int, limit: int) -> _Projection:
+                       after: int, limit: int, *extra: bytes) -> _Projection:
         self._check_reader()
         _check_window(after, limit)
         query = dict(name=self.channel.encode(), reference=b"", after=after, limit=limit)
         try:
             return project(
-                self.store._path, query, type_id, producer, self.store._budget, self._budget)
+                self.store._path, query, type_id, producer, *extra, self.store._budget, self._budget)
         except self.store._kernel.RootError as error:
             self.store._raise(error.code)
             raise
 
     def _history_events(self, type_id: str, producer: str, *, after: int, limit: int) -> list[_HistoryEvent]:
         return self._selected_page(self.store._kernel.replay_history, type_id, producer, after, limit)
+
+    def _refresh_history(self, type_id: str, producer: str, cached: Ref, *, after: int,
+                         limit: int) -> tuple[list[_HistoryEvent], bool]:
+        """Verify the cached reference only when the same snapshot has no new rows."""
+        page = self._selected_page(self.store._kernel.refresh_history, type_id, producer, after, limit,
+                                   cached.encode("ascii"))
+        return page["events"], page["retained"]
 
     def _replay_payloads(self, type_id: str, producer: str, *, after: int,
                          limit: int) -> Iterator[tuple[int, Ref | None, bytes]]:

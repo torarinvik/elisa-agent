@@ -5,12 +5,35 @@ extend IndexedPages:
         effect RecordBodies:
             def include_payload() -> bool
 
+            def on_empty(stream: mutable void&, directory: PageDirectory&, channel: NamedChannel, budget: usize) -> bool error[RootError]
+
         handler static MetadataOnly() for RecordBodies:
             def include_payload() -> bool:
                 false
 
+            def on_empty(stream: mutable void&, directory: PageDirectory&, channel: NamedChannel, budget: usize) -> bool error[RootError]:
+                false
+
         handler static VerifiedReplay() for RecordBodies:
             def include_payload() -> bool:
+                true
+
+            def on_empty(stream: mutable void&, directory: PageDirectory&, channel: NamedChannel, budget: usize) -> bool error[RootError]:
+                false
+
+        # An unchanged index can verify its cached reference in this snapshot.
+        # If the cursor advances the caller must check the resulting index instead.
+        handler static VerifyRetained(reference: view[u8]) for RecordBodies:
+            def include_payload() -> bool:
+                true
+
+            def on_empty(stream: mutable void&, directory: PageDirectory&, channel: NamedChannel, budget: usize) -> bool error[RootError]:
+                _ = |stream|
+                    body: darray[u8] = |stream|
+                        position = try reference_position(stream, directory, channel, reference)
+                        return false if position == 0
+                        try verified_body(stream, try record_extent(directory, channel, position), reference, budget)
+                    try RecordCodec::validate(body[:])
                 true
 
         effect PageProjection[Row]:
@@ -28,6 +51,10 @@ extend IndexedPages:
             def project(position: u64, reference: view[u8], encoded: darray[u8]) -> ReplayPayload error[RootError]:
                 can RecordCodec::Projection[ReplayPayload] with RecordCodec::SelectedPayload(position, reference, type_id, source):
                     return try RecordCodec::projected[ReplayPayload](encoded[:])
+
+        def selected_rows(rows: darray[ReplayPayload]&) -> darray[ReplayPayload] can[Memory.Allocate, Abort.Panic]:
+            # Preserve the final scanned position even when no records match.
+            [row for index, row in rows.enumerate() if row.matched or index + 1 == rows.count]
 
         def record_rows[Row](stream: mutable void&, directory: PageDirectory&, channel: NamedChannel, query: RecordQuery, payload_bytes: usize) -> darray[Row] error[RootError] can[RecordBodies, PageProjection[Row], Blocking.IO, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             return [] if channel.entries == 0 or query.limit == 0
@@ -54,7 +81,7 @@ extend IndexedPages:
                 remaining -= encoded.count
                 rows <- rows.push(try PageProjection[Row].project(item.address, bytes[1:72], encoded))
 
-        def read_record_page[Row](path: cstr, query: RecordQuery, budget: usize, payload_bytes: usize) -> (receipt: PageReceipt, channel: NamedChannel, rows: darray[Row]) error[RootError] can[RecordBodies, PageProjection[Row], Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+        def read_record_page[Row](path: cstr, query: RecordQuery, budget: usize, payload_bytes: usize) -> (receipt: PageReceipt, channel: NamedChannel, rows: darray[Row], retained: bool) error[RootError] can[RecordBodies, PageProjection[Row], Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             stream: mutable heap void& = get fopen(path.cast[u8&], "rb") else raise RootError.Storage
             defer block:
                 _ = fclose(stream)
@@ -65,12 +92,16 @@ extend IndexedPages:
             channel: NamedChannel = |stream|
                 catalog: ChannelCatalog = try channel_catalog(stream, &directory)
                 try record_channel(stream, &directory, catalog, query.name, budget)
-            rows: darray[Row] = try record_rows[Row](stream, &directory, channel, query, payload_bytes)
-            (PageReceipts::of(&directory), channel, rows)
+            receipt = PageReceipts::of(&directory)
+            _ = |stream|
+                rows: darray[Row] = try record_rows[Row](stream, &directory, channel, query, payload_bytes)
+                return (receipt, channel, rows, false) if rows.count != 0
+            retained = try RecordBodies.on_empty(stream, &directory, channel, payload_bytes)
+            (receipt, channel, [], retained)
 
         def replay_page[Row](path: cstr, query: RecordQuery, budget: usize, payload_bytes: usize) -> darray[Row] error[RootError] can[PageProjection[Row], Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             can RecordBodies with VerifiedReplay():
-                _, _, batch = try read_record_page[Row](path, query, budget, payload_bytes)
+                _, _, batch, _ = try read_record_page[Row](path, query, budget, payload_bytes)
                 return batch
 
         def encoded_replay(path: cstr, query: RecordQuery, budget: usize, payload_bytes: usize) -> darray[RecordRow] error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
@@ -81,7 +112,7 @@ extend IndexedPages:
         def read_records(path: cstr, query: RecordQuery, budget: usize, payload_bytes: usize) -> RecordResult error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             can RecordBodies with MetadataOnly():
                 can PageProjection[RecordRow] with EncodedRow():
-                    receipt, channel, rows = try read_record_page[RecordRow](path, query, budget, payload_bytes)
+                    receipt, channel, rows, _ = try read_record_page[RecordRow](path, query, budget, payload_bytes)
                     return RecordResult{receipt: receipt, used: channel.used, entries: channel.entries, position: channel.position, rows: rows}
 
         def replay_records_into(path: cstr, query: RecordQuery, rows: mutable view[u64], references: mutable view[u8], payload: mutable view[u8], budget: usize, payload_bytes: usize) -> usize error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
@@ -110,5 +141,11 @@ extend IndexedPages:
             raise RootError.Conflict if query.reference.len != 0
             can PageProjection[ReplayPayload] with SelectedRow(type_id, source):
                 rows = try replay_page[ReplayPayload](path, query, budget, payload_bytes)
-                # Preserve the final scanned position even when no records match.
-                return [row for index, row in rows.enumerate() if row.matched or index + 1 == rows.count]
+                return selected_rows(&rows)
+
+        def refresh_payloads(path: cstr, query: RecordQuery, type_id: sview, source: sview, reference: view[u8], budget: usize, payload_bytes: usize) -> (selected: darray[ReplayPayload], retained: bool) error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+            raise RootError.Conflict if query.reference.len != 0 or reference.len == 0 or query.limit == 0
+            can RecordBodies with VerifyRetained(reference):
+                can PageProjection[ReplayPayload] with SelectedRow(type_id, source):
+                    _, _, rows, retained = try read_record_page[ReplayPayload](path, query, budget, payload_bytes)
+                    return (selected_rows(&rows), retained)

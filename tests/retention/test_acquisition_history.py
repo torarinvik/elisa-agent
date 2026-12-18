@@ -269,3 +269,27 @@ def test_history_legacy_json_encodings_remain_visible(tmp_path: Path) -> None:
         log.memory.append(MemoryRecord("record", legacy, "host", 0))
         assert log.refused(bytes.fromhex("abcd"))
         assert log._compatibility_reads == 1
+
+
+def test_warm_refusal_validates_without_loading_a_record(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    log = history(tmp_path / "history")
+    with authority():
+        first = log.memory.append(MemoryRecord("record", b'{"kind":"refusal","key":"61"}', "host", 0))
+        assert log.refused(b"a")
+        with monkeypatch.context() as patch:
+            patch.setattr(log.memory, "get", lambda *_: pytest.fail("materialized a cached record"))
+            assert log.refused(b"a")
+            log.memory.remove(first)
+            assert not log.refused(b"a")
+            assert b"a" not in log._index
+
+
+def test_new_refusal_replaces_evicted_hit_before_the_index_is_checked(tmp_path: Path) -> None:
+    log = history(tmp_path / "history")
+    with authority():
+        first = log.memory.append(MemoryRecord("record", b'{"kind":"refusal","key":"61"}', "host", 0))
+        assert log.refused(b"a")
+        log.memory.remove(first)
+        second = log.memory.append(MemoryRecord("record", b'{"kind":"refusal","key":"61"}', "host", 1))
+        assert log.refused(b"a")
+        assert log._index[b"a"] == second

@@ -134,6 +134,12 @@ def replay_history(path: cstr, query: RecordQuery, type_id: sview, source: sview
     RecordCodec::history_events(&rows) can Global{Read,Write}
 
 @python_release_gil
+def refresh_history(path: cstr, query: RecordQuery, type_id: sview, source: sview, reference: view[u8], budget: usize, payload_bytes: usize) -> HistoryRefresh error[RootError] can[Global.Read, Global.Write, Atomics.Exchange, Atomics.Load, Atomics.Store, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+    rows, retained = try IndexedPages::refresh_payloads(path, query, type_id, source, reference, budget, payload_bytes)
+    events = RecordCodec::history_events(&rows) can Global{Read,Write}
+    HistoryRefresh{events: events, retained: retained}
+
+@python_release_gil
 def lookup_records(path: cstr, name: view[u8], references: darray[darray[u8]], budget: usize, payload_bytes: usize) -> RecordBatch error[RootError] can[Global.Read, Global.Write, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
     try IndexedPages::lookup_records(path, name, &references, budget, payload_bytes) can Global{Read,Write}
 
@@ -223,6 +229,7 @@ export pymodule indexed_pages:
     fn replay_records
     fn replay_payloads
     fn replay_history
+    fn refresh_history
     fn replay_records_into
     fn decode_record
     fn encode_record

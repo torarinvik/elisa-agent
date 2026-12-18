@@ -269,8 +269,8 @@ def _series(stream: FreshCases | CaseSource, errors: int, parameters: bytes) -> 
     return run, check
 
 
-def history_replay() -> Checked:
-    """Rebuild a bounded refusal index over one shared channel on a cache miss."""
+def history_replay(*, warm: bool = False) -> Checked:
+    """Measure cold index reconstruction or a pass through all previously indexed keys."""
     from tempfile import TemporaryDirectory
 
     from nca.effects import expert_scope
@@ -306,4 +306,23 @@ def history_replay() -> Checked:
         if refused or history._cursor != len(records) or list(history._index.items()) != expected:
             raise RuntimeError(f"incorrect scoped history at {directory.name}")
 
-    return run, check
+    if not warm:
+        return run, check
+
+    run()
+    check()
+
+    def hits() -> int:
+        with expert_scope(frozenset({"read"})):
+            for key, _ in expected:
+                if not history.refused(key):
+                    raise RuntimeError("retained refusal missing")
+        if history._compatibility_reads:
+            raise RuntimeError("history hit used Python JSON decoding")
+        return len(expected)
+
+    return hits, check
+
+
+def history_hits() -> Checked:
+    return history_replay(warm=True)
