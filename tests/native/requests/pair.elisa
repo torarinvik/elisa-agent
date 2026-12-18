@@ -35,33 +35,35 @@ def ignored(context: mutable void&?, bytes: view[u8], ends: view[i64]) -> void c
 
 # Alternate entry for checking what the host accepts from an independent library.
 def sample(storage: view[u8], starts: view[i64], stops: view[i64], turn: mutable RequestTurn&, receiver: TurnReceiver&) -> i64 can[Abort.Panic, Memory.Allocate]:
-    if storage[0] == 8:
-        # Inject an unknown status directly, outside the host's typed reply API.
-        pending: mutable RequestTurn = RequestTurn{request: 0, confidence: 0.0, cell: 0, generation: 0}
-        _ = |pending|
-            sink = TurnReceiver{context: null, receive: ignored}
-            _ = begin(storage, starts, stops, &pending, &sink) can Global{Read,Write}
-        return Requested::resumed(pending.cell, pending.generation, storage[0:0], 42, 0.0, turn, receiver) can Global{Read,Write}
-    if storage[0] == 0:
-        return Requested::given(Requested::answered([], 0.0), turn, receiver) can Global{Read,Write}
-    if storage[0] == 1:
-        return Requested::given(Requested::answered([], 1.1), turn, receiver) can Global{Read,Write}
-    if storage[0] == 2:
-        return Requested::given(Requested::answered([], 0.0 / 0.0), turn, receiver) can Global{Read,Write}
-    if storage[0] == 3:
-        receiver.receive(receiver.context, storage, starts)
-        return TurnState.Answered.i64()
-    if storage[0] == 4:
-        receiver.receive(receiver.context, storage, stops)
-        return begin(storage, starts, stops, turn, receiver) can Global{Read,Write}
-    if storage[0] == 5:
-        receiver.receive(receiver.context, storage, stops)
-        return 42
-    if storage[0] == 7:
-        ends: darray[i64] = [1, 0, 1]
-        receiver.receive(receiver.context, storage, ends[:])
-        return TurnState.Answered.i64()
-    TurnState.Answered.i64()
+    match storage[0]:
+        0:
+            Requested::given(Requested::answered([], 0.0), turn, receiver) can Global{Read,Write}
+        1:
+            Requested::given(Requested::answered([], 1.1), turn, receiver) can Global{Read,Write}
+        2:
+            Requested::given(Requested::answered([], 0.0 / 0.0), turn, receiver) can Global{Read,Write}
+        3:
+            receiver.receive(receiver.context, storage, starts)
+            TurnState.Answered.i64()
+        4:
+            receiver.receive(receiver.context, storage, stops)
+            begin(storage, starts, stops, turn, receiver) can Global{Read,Write}
+        5:
+            receiver.receive(receiver.context, storage, stops)
+            42
+        7:
+            ends: darray[i64] = [1, 0, 1]
+            receiver.receive(receiver.context, storage, ends[:])
+            TurnState.Answered.i64()
+        8:
+            # Inject an unknown status directly, outside the host's typed reply API.
+            pending: mutable RequestTurn = RequestTurn{request: 0, confidence: 0.0, cell: 0, generation: 0}
+            _ = |pending|
+                sink = TurnReceiver{context: null, receive: ignored}
+                _ = begin(storage, starts, stops, &pending, &sink) can Global{Read,Write}
+            Requested::resumed(pending.cell, pending.generation, storage[0:0], 42, 0.0, turn, receiver) can Global{Read,Write}
+        _:
+            TurnState.Answered.i64()
 
 export fn sample_turn(storage: view[u8], starts: view[i64], stops: view[i64], turn: mutable RequestTurn&, receiver: TurnReceiver&) -> i64 = sample
 
