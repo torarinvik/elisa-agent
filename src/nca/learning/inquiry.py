@@ -410,20 +410,42 @@ class Inquiry:
         _, counted, codes, actions, good, names, published = done
         if counted == len(self._codes) and published is not None:
             return (*published, list(names))
-        if counted < len(self._codes):
-            if len(self._codes) > len(actions):
-                room = max(2 * len(actions), len(self._codes), 64)
-                codes, actions, good = (np.resize(buffer, (room, *buffer.shape[1:])) for buffer in (codes, actions, good))
-            turns = np.array(self.turns, dtype=np.int64)
-            fresh = [self.frame(action) for _, action, _ in self.cases[counted:]]
-            raw = np.array(self._codes[counted:], dtype=np.int64)
-            codes[counted:len(self._codes)] = np.take_along_axis(raw, turns[[turn for _, turn in fresh]], axis=1)
-            actions[counted:len(self._codes)] = [names.setdefault(group, len(names)) for group, _ in fresh]
-            good[counted:len(self._codes)] = self._good[counted:]
-        views = tuple(buffer[:len(self._codes)] for buffer in (codes, actions, good))
+        stop = len(self._codes)
+        if stop > len(actions):
+            room = max(2 * len(actions), stop, 64)
+            readings = np.empty((room, len(self.probes)), dtype=np.int64)
+            kinds = np.empty(room, dtype=np.int64)
+            verdicts = np.empty(room, dtype=bool)
+            if counted:
+                readings[:counted] = codes[:counted]
+                kinds[:counted] = actions[:counted]
+                verdicts[:counted] = good[:counted]
+            codes, actions, good = readings, kinds, verdicts
+        if counted < stop:
+            fresh = self.cases[counted:]
+            if frames and self.probes:
+                aligned = [self.frame(action) for _, action, _ in fresh]
+                turns = np.asarray(self.turns, dtype=np.int64)
+                chosen = np.asarray([turn for _, turn in aligned], dtype=np.int64)
+                raw = np.asarray(self._codes[counted:], dtype=np.int64)
+                _episodes().apply_turns(raw.ravel(), len(self.probes), turns.ravel(), chosen,
+                                        codes[counted:stop].ravel())
+                groups = [group for group, _ in aligned]
+            else:
+                codes[counted:stop] = self._codes[counted:]
+                groups = [self.frame(action)[0] if frames else action for _, action, _ in fresh]
+            good[counted:stop] = self._good[counted:]
+            known = len(names)
+            try:
+                actions[counted:stop] = [names.setdefault(group, len(names)) for group in groups]
+            except BaseException:
+                while len(names) > known:
+                    names.popitem()
+                raise
+        views = tuple(buffer[:stop] for buffer in (codes, actions, good))
         for view in views:
             view.flags.writeable = False
-        self.__dict__["_plained"] = (frames, len(self._codes), codes, actions, good, names, views)
+        self.__dict__["_plained"] = (frames, stop, codes, actions, good, names, views)
         return (*views, list(names))
 
     def _shared(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:

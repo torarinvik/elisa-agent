@@ -297,3 +297,37 @@ def test_column_replay_matches_individual_judgements_across_frames(view: list[in
     learner._learn()
     pairs = [(tuple(row[i] for i in view), group) for row, _, _ in learner.cases for group in ("shared", "other")]
     np.testing.assert_array_equal(learner._relevance.votes_many(pairs), reference.votes_many(pairs))
+
+
+@pytest.mark.parametrize("turned", [False, True])
+def test_history_growth_preserves_old_views_and_aligns_only_new_rows(turned: bool) -> None:
+    learner = Inquiry(range(2), lambda row, probe: row[probe], largest=1, coded=True, turns=[(1, 0)])
+    if turned:
+        learner.frames = {"b": ("a", 1)}
+    for index in range(63):
+        learner._recorded((index, index + 1), "a", True)
+    before = learner._plain()
+    for index in range(63, 67):
+        learner._recorded((index, index + 1), "b", False)
+        readings, actions, good, groups = learner._plain()
+        assert readings[-1].tolist() == ([index + 1, index] if turned else [index, index + 1])
+        assert groups == (["a"] if turned else ["a", "b"])
+        assert actions[-1] == (0 if turned else 1)
+        assert good.tolist() == [True] * 63 + [False] * (index - 62)
+        np.testing.assert_array_equal(readings[:63], before[0])
+    assert before[0].shape == (63, 2) and before[3] == ["a"]
+    assert not np.shares_memory(before[0], readings)
+
+
+@pytest.mark.parametrize(("turns", "chosen"), [
+    ([0, 1], [0, 1]), ([0, 1], [0, -1]), ([0, 2], [0, 0]), ([1], [0, 0]), ([1, 0], [0]),
+])
+def test_invalid_turns_leave_all_destination_rows_untouched(turns: list[int], chosen: list[int]) -> None:
+    from nca import native
+
+    episodes = native.load("episodes")
+    assert episodes is not None
+    destination = np.full(4, -1, dtype=np.int64)
+    with pytest.raises(episodes.EpisodeError):
+        episodes.apply_turns(np.arange(4), 2, np.array(turns), np.array(chosen), destination)
+    assert destination.tolist() == [-1] * 4

@@ -434,6 +434,15 @@ def turn_likenesses(raw: view[i64], probes: i64, actions: view[i64], good: view[
     judged: TurnAlignment::AlignedJudgements = TurnAlignment::AlignedJudgements{raw: raw, probes: probes.usize(), actions: actions, good: good, turns: turns, values: (code.usize() + 1 if code.usize() + 1 > most else most for code in raw with most: usize = 1)}
     TurnAlignment::likenesses(judged, price, alike)
 
+# Apply the chosen frame to each newly recorded judgement.
+def apply_turns(raw: view[i64], probes: i64, turns: view[i64], chosen: view[i64], aligned: mutable view[i64]) -> void error[EpisodeError] can[Abort.Panic]:
+    raise EpisodeError.InvalidContract if probes < 1 or raw.len != aligned.len
+    raise EpisodeError.InvalidContract if raw.len % probes.usize() != 0 or raw.len / probes.usize() != chosen.len
+    raise EpisodeError.InvalidContract if turns.len % probes.usize() != 0
+    raise EpisodeError.InvalidContract if any probe in turns where probe < 0 or probe >= probes
+    raise EpisodeError.InvalidContract if any turn in chosen where turn < 0 or turn.usize() >= turns.len / probes.usize()
+    TurnAlignment::apply(raw, probes.usize(), turns, chosen, aligned)
+
 # Each action's group and turn under the turns that explain actions together (TurnAlignment);
 # `frames` and `held` hold two entries an action, numbered by first judgement.
 def turn_alignment(raw: view[i64], probes: i64, actions: view[i64], good: view[u8], turns: view[i64], weighted: bool, price: f64, held: view[i64], frames: mutable view[i64]) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
@@ -542,6 +551,7 @@ export pymodule episodes:
     fn view_growth
     fn view_growth_by
     fn view_shed
+    fn apply_turns
     fn turn_alignment
     fn turn_likenesses
     fn turn_pivot

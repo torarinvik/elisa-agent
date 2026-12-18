@@ -1899,7 +1899,11 @@ code. Full keys distinguish observations even when their hashes collide.
 in input order. It reuses packed indices when the same immutable integer
 tuples recur in the same order at the same probe width. Scores always
 use current observations. Read-only history views are refreshed on
-appends and frame changes. For equivalent images, `image_set_costs`
+appends and frame changes. When actions have assigned frames, Elisa's
+`apply_turns` validates the turn table and all row indices before writing
+aligned readings. Appends align only new rows. A replacement frame map
+recomputes the whole history. Capacity growth copies only populated rows.
+For equivalent images, `image_set_costs`
 selects the requested group's rows, resolves their images and scores all
 candidates in one call. Other groups go directly to `probe_set_costs`.
 Both paths validate every boundary before writing scores. The
