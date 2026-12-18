@@ -302,6 +302,20 @@ def pack_judgements(labels: py::Object, verdicts: py::Object, names: py::Object,
             PyObject_IsTrue(value)
         return false if truth < 0
         good[index] <- truth.u8()
+    pack_judgement_labels(labels, names, actions)
+
+# Typed verdict producers bypass per-value Python truth conversion.
+# Copy the verdicts before hashing any label, which can call the host.
+def pack_typed_judgements(labels: py::Object, verdicts: view[u8], names: py::Object, actions: mutable view[i64], good: mutable view[u8]) -> bool can[Abort.Panic]:
+    return false if:
+        actions.len != good.len or verdicts.len != good.len
+        PyTuple_Size(labels) != actions.len.isize()
+    for index, verdict in verdicts.enumerate() |good|:
+        good[index] <- 1 if verdict != 0 else 0
+    pack_judgement_labels(labels, names, actions)
+
+@inline(always)
+def pack_judgement_labels(labels: py::Object, names: py::Object, actions: mutable view[i64]) -> bool can[Abort.Panic]:
     for index in 0..<actions.len |actions|:
         code: i64 =
             number: py::Object =
@@ -563,6 +577,7 @@ export pymodule episodes:
     fn image_set_costs
     fn probe_costs
     fn pack_judgements
+    fn pack_typed_judgements
     fn project_readings
     fn project_images
     fn ordered_images

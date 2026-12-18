@@ -177,7 +177,16 @@ def costing() -> tuple[Callable[[], int], Callable[[], None]]:
 
 
 def appending() -> tuple[Callable[[], int], Callable[[], None]]:
-    """Grow a one-probe view, vote, then extend the same learner with a second coded batch."""
+    """Grow a one-probe view and append a second batch with Python verdicts."""
+    return _appending(typed=False)
+
+
+def appending_typed() -> tuple[Callable[[], int], Callable[[], None]]:
+    """Use packed verdicts while admitting the same two labeled batches."""
+    return _appending(typed=True)
+
+
+def _appending(*, typed: bool) -> tuple[Callable[[], int], Callable[[], None]]:
     import numpy as np
 
     from nca.learning.inquiry import Inquiry
@@ -185,7 +194,8 @@ def appending() -> tuple[Callable[[], int], Callable[[], None]]:
 
     rows = np.random.default_rng(712).integers(0, 3, (1056, 6))
     actions = [index % 4 for index in range(len(rows))]
-    verdicts = (rows[:, 0] == 0).tolist()
+    flags = rows[:, 0] == 0
+    verdicts = flags if typed else flags.tolist()
     pairs = [((value,), action) for value in range(3) for action in range(4)]
     reference = Relevance(1, largest=1, apart=True)
     expected = []

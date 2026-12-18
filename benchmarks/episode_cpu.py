@@ -70,6 +70,7 @@ HOST_BOUNDARIES = {
 }
 for provider in ("replaying", "replaying_narrow", "replay_choice", "appending"):
     HOST_BOUNDARIES["episodes", f"learning.inquiry:{provider}"] = {"pack_judgements": 2 if provider == "appending" else 1}
+HOST_BOUNDARIES["episodes", "learning.inquiry:appending_typed"] = {"pack_typed_judgements": 2}
 for provider in ("labeled", "fresh"):
     HOST_BOUNDARIES["residency", f"residency:{provider}"] = {"encode_compact": 1}
 BOUNDARY_ENTRIES = frozenset((kernel, entry) for (kernel, _), counts in HOST_BOUNDARIES.items() for entry in counts)
@@ -440,6 +441,9 @@ WORKLOADS: tuple[tuple[str, str, str, tuple[str, ...], tuple[str, ...]], ...] = 
     ("inquiry candidate costs", "learning.inquiry:costing", "episodes",
      ("--entry", "image_set_costs"), ()),
     ("inquiry append", "learning.inquiry:appending", "episodes",
+     ("--entry", "view_replay", "--entry", "project_readings", "--entry", "relevance_replay", "--entry", "relevance_grow_replay",
+      "--calls-per-batch", "2", "--calls-per-batch", "2", "--calls-per-batch", "1", "--calls-per-batch", "1"), ()),
+    ("inquiry append, packed verdicts", "learning.inquiry:appending_typed", "episodes",
      ("--entry", "view_replay", "--entry", "project_readings", "--entry", "relevance_replay", "--entry", "relevance_grow_replay",
       "--calls-per-batch", "2", "--calls-per-batch", "2", "--calls-per-batch", "1", "--calls-per-batch", "1"), ()),
     ("live judging", "learning.inquiry:judging", "episodes", ("--entry", "inquire"), ("WORLD",)),

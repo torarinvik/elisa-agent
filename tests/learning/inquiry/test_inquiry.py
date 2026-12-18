@@ -428,6 +428,30 @@ def test_rejected_coded_action_keeps_history_aligned(inspect: bool) -> None:
     assert learner.votes((1, 0), "next") == (0.0, 1.0)
 
 
+def test_packed_verdicts_are_snapshotted_before_label_callbacks() -> None:
+    from unittest.mock import patch
+
+    from nca import native
+
+    learner = Inquiry(range(2), lambda row, probe: row[probe], largest=1, coded=True)
+    flags = np.array([True, False, False, True])
+    verdicts = flags[::2]
+
+    class MutatingAction(str):
+        def __hash__(self) -> int:
+            flags[::2] = [False, True]
+            return super().__hash__()
+
+    kernel = native.load("episodes")
+    assert kernel is not None
+    with patch.object(kernel, "pack_typed_judgements", wraps=kernel.pack_typed_judgements) as packed:
+        learner.judge_rows(np.array([[0, 1], [1, 1]]), [MutatingAction("a"), "a"], verdicts)
+        assert packed.call_count == 1
+    assert verdicts.tolist() == [False, True]
+    assert learner._plain()[2].tolist() == [True, False]
+    assert [case[2] for case in learner.cases] == [True, False]
+
+
 def test_rejected_verdict_does_not_publish_rows_or_number_actions() -> None:
     learner = Inquiry(range(2), lambda row, probe: row[probe], largest=1, coded=True)
     learner.judge_rows(np.array([[0, 1]]), ["first"], [True])
@@ -462,5 +486,11 @@ def test_judgement_packing_checks_lengths_before_writing() -> None:
     for labels, flags in [(("a",), (True, True)), (("a", "b"), (True,))]:
         assert not episodes.pack_judgements(labels, flags, {}, actions, good)
     assert not episodes.pack_judgements(("a", "b"), (True, True), {}, actions, good[:1])
+    assert not episodes.pack_typed_judgements(("a",), b"31", {}, actions, good)
+    assert not episodes.pack_typed_judgements(("a", "b"), b"1", {}, actions, good)
+    assert not episodes.pack_typed_judgements(("a", "b"), b"31", {}, actions, good[:1])
     assert actions.tolist() == [-1, -1]
     assert good.tolist() == [9, 9]
+    assert episodes.pack_typed_judgements(("a", "b"), bytes([255, 0]), {"a": 0, "b": 1}, actions, good)
+    assert actions.tolist() == [0, 1]
+    assert good.tolist() == [1, 0]

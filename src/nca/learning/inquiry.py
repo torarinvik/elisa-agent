@@ -288,8 +288,11 @@ class Inquiry:
             rows = self._project(codes[start:], actions[start:], groups, episodes=self._relevance._native)
             self._relevance._append_columns(rows, actions[start:], good[start:], groups)
 
-    def judge_rows(self, rows: np.ndarray, actions: Sequence[Hashable], good: Sequence[bool]) -> None:
-        """``judge_many`` for a coded learner given each situation as its row of readings, one per probe."""
+    def judge_rows(self, rows: np.ndarray, actions: Sequence[Hashable], good: Sequence[bool] | np.ndarray) -> None:
+        """Judge coded readings, with one column per probe and one verdict per row.
+
+        A one-dimensional NumPy boolean column can be staged directly.
+        """
         if not isinstance(self._names, SelfCodes):
             raise ValueError("only a coded learner is given rows of readings")
         rows = np.asarray(rows)
@@ -304,7 +307,8 @@ class Inquiry:
             return
         start = self.judgements
         labels = tuple(actions)
-        verdicts = tuple(good)
+        verdicts = (good if type(good) is np.ndarray and good.ndim == 1 and good.dtype == np.bool_
+                    else tuple(good))
         if len(labels) != len(rows) or len(verdicts) != len(rows):
             raise ValueError("judgements changed during admission")
         if self._deferred_actions is None and start:
@@ -443,7 +447,7 @@ class Inquiry:
         first = min(self._images(action), key=lambda image: [codes[index] for index in image])
         return tuple(readings[index] for index in first[len(first) - len(self.view):])
 
-    def _plain(self, incoming: tuple[np.ndarray, tuple[Hashable, ...], tuple[bool, ...]] | None = None) -> _History:
+    def _plain(self, incoming: tuple[np.ndarray, tuple[Hashable, ...], tuple[bool, ...] | np.ndarray] | None = None) -> _History:
         """The judgements as their actions share them, as read-only views: readings through each action's turn, the
         action shared, the verdict; and the shared actions as numbered. Kept between calls while the frames stand, in
         buffers that double as the judgements made since are added."""
@@ -496,8 +500,13 @@ class Inquiry:
                 flags = tuple(self._good[counted:])
             known = len(names)
             try:
-                if not _episodes().pack_judgements(labels, flags, names, actions[counted:stop],
-                                                   good[counted:stop].view(np.uint8)):
+                kernel = _episodes()
+                destination = good[counted:stop].view(np.uint8)
+                admitted = (kernel.pack_typed_judgements(labels, np.ascontiguousarray(flags).view(np.uint8),
+                                                        names, actions[counted:stop], destination)
+                            if isinstance(flags, np.ndarray)
+                            else kernel.pack_judgements(labels, flags, names, actions[counted:stop], destination))
+                if not admitted:
                     raise ValueError("judgements changed during admission")
             except BaseException:
                 while len(names) > known:
