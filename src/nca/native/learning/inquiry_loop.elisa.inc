@@ -316,9 +316,10 @@ module InquiryLoop:
     # The counts with judgements added, the class table and records grown as they need.
     def counted_into(settings: Inquirer&, counted: mutable RelevanceCounts, width: usize, codes: darray[i64]&, actions: darray[i64]&, good: darray[u8]&, kinds: i64) -> RelevanceCounts error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
         rules: RelevanceState::Settings = relevance(settings, width)
-        sets: usize = RelevanceState::family(width, settings.largest.usize()).ends.count - 1
+        members, ends = RelevanceState::family(width, rules.largest)
+        sets: usize = ends.count - 1
         while true |counted| -> counted:
-            status: i64 = RelevanceState::judge(rules, records_of(counted), classes_of(counted), codes[:], actions[:], good[:])
+            status: i64 = RelevanceState::judge_family(rules, records_of(counted), classes_of(counted), members[:], ends[:], codes[:], actions[:], good[:])
             break if status == RelevanceState::Judged
             raise EpisodeError.ResourceLimit if status != RelevanceState::TableFull and status != RelevanceState::RecordsFull
             counted <- (regrown(settings, rules, counted, 2 * (counted.used[0].usize() + sets * actions.count)) if status == RelevanceState::TableFull else widened(settings, counted, kinds.usize() * sets))

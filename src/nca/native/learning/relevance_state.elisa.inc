@@ -52,22 +52,35 @@ module RelevanceState:
         # the table could fill past half or an action has no records.
         def judge(settings: Settings&, records: mutable Records&, classes: mutable Classes&, codes: view[i64], actions: view[i64], good: view[u8]) -> i64 can[Memory.Allocate, Abort.Panic]:
             members, ends = family(settings.width, settings.largest)
-            return TableFull if 2 * (classes.used[0].usize() + (ends.count - 1) * actions.len) > slots(settings, classes)
-            return RecordsFull if any action in actions where (action.usize() + 1) * (ends.count - 1) > records.alive.len
-            # Writes go through the caller's arrays, so this loop yields nothing.
-            for row in 0..<actions.len:
-                for set in 0..<ends.count - 1:
-                    continue if records.alive[actions[row].usize() * (ends.count - 1) + set] == 0
-                    judged_class(settings, records, classes, Key{members: members[ends[set].usize()..<ends[set + 1].usize()], row: codes[row * settings.width..<(row + 1) * settings.width], set: set.i64(), action: actions[row]}, actions[row].usize() * (ends.count - 1) + set, good[row] == 1)
-                dropped(settings, records, actions[row].usize() * (ends.count - 1), ends.count - 1)
+            judge_family(settings, records, classes, members[:], ends[:], codes, actions, good)
+
+        def judge_family(settings: Settings&, records: mutable Records&, classes: mutable Classes&, members: view[i64], ends: view[i64], codes: view[i64], actions: view[i64], good: view[u8]) -> i64 can[Abort.Panic]:
+            requires ends.len >= 2
+            _ = |records, classes|
+                sets = ends.len - 1
+                _ =
+                    capacity = slots(settings, classes) / 2
+                    return TableFull if classes.used[0].usize() > capacity or actions.len > (capacity - classes.used[0].usize()) / sets
+                return RecordsFull if any action in actions where action.usize() >= records.alive.len / sets
+                # Writes go through the caller's arrays, so this loop yields nothing.
+                for row, action in actions.enumerate():
+                    first = action.usize() * sets
+                    for set in 0..<sets:
+                        continue if records.alive[first + set] == 0
+                        judged_class(settings, records, classes, Key{members: members[ends[set].usize()..<ends[set + 1].usize()], row: codes[row * settings.width..<(row + 1) * settings.width], set: set.i64(), action: action}, first + set, good[row] == 1)
+                    dropped(settings, records, first, sets)
             Judged
 
         # The weight judging each query good and the weight judging it bad, two to a query.
         def votes(settings: Settings&, records: Records&, classes: Classes&, queries: view[i64], asked: view[i64], tallies: mutable view[f64]) -> void can[Memory.Allocate, Abort.Panic]:
             members, ends = family(settings.width, settings.largest)
-            sets: usize = ends.count - 1
+            votes_family(settings, records, classes, members[:], ends[:], queries, asked, tallies)
+
+        def votes_family(settings: Settings&, records: Records&, classes: Classes&, members: view[i64], ends: view[i64], queries: view[i64], asked: view[i64], tallies: mutable view[f64]) -> void can[Memory.Allocate, Abort.Panic]:
+            requires ends.len >= 2
+            sets: usize = ends.len - 1
             for query in 0..<asked.len |tallies|:
-                share: (good: f64, bad: f64) = voted(settings, records, classes, members[0..<members.count], ends[0..<ends.count], sets, queries[query * settings.width..<(query + 1) * settings.width], asked[query])
+                share: (good: f64, bad: f64) = voted(settings, records, classes, members, ends, sets, queries[query * settings.width..<(query + 1) * settings.width], asked[query])
                 tallies[2 * query] <- share.good
                 tallies[2 * query + 1] <- share.bad
 
@@ -171,7 +184,7 @@ module RelevanceState:
         misses > 0 and (settings.keep == 0.0 or pow(settings.keep, (misses - least).f64()) < settings.negligible)
 
     def voted(settings: Settings&, records: Records&, classes: Classes&, members: view[i64], ends: view[i64], sets: usize, query: view[i64], action: i64) -> (good: f64, bad: f64) can[Memory.Allocate, Abort.Panic]:
-        return (0.0, 0.0) if action < 0 or (action.usize() + 1) * sets > records.alive.len
+        return (0.0, 0.0) if action < 0 or action.usize() >= records.alive.len / sets
         for set in 0..<sets |good: f64 = 0.0, bad: f64 = 0.0| -> (good, bad):
             continue if records.alive[action.usize() * sets + set] == 0
             share: (good: f64, bad: f64) =

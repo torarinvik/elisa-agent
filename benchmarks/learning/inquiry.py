@@ -33,3 +33,37 @@ def judging() -> tuple[Callable[[], int], Callable[[], None]]:
             raise RuntimeError("a run judged otherwise than the first")
 
     return run, check
+
+
+def replaying() -> tuple[Callable[[], int], Callable[[], None]]:
+    """Count a fresh batch of 64 coded judgements and vote on four alternatives (§53)."""
+    from random import Random
+
+    import numpy as np
+
+    from nca.learning.relevance import Relevance, ReplayedRelevance
+
+    rng = Random(712)
+    rows = [tuple(rng.randrange(3) for _ in range(8)) for _ in range(64)]
+    actions = [i % 4 for i in range(len(rows))]
+    verdicts = [i % 3 == 0 for i in range(len(rows))]
+    codes = np.array(rows, dtype=np.int64)
+    pairs = [(rows[-1], action) for action in range(4)]
+    reference = Relevance(8, largest=3, apart=True, odds=True)
+    for row, action, good in zip(rows, actions, verdicts, strict=True):
+        reference.judge(row, action, good)
+    expected = np.array([reference.votes(*pair) for pair in pairs])
+    latest = np.empty_like(expected)
+
+    def run() -> int:
+        nonlocal latest
+        learner = ReplayedRelevance(8, largest=3, odds=True, values={i: i for i in range(3)})
+        learner.judge_coded(codes, actions, verdicts)
+        latest = learner.votes_many(pairs)
+        return len(rows)
+
+    def check() -> None:
+        if not np.array_equal(latest, expected):
+            raise RuntimeError("replayed votes differ from independent action histories")
+
+    return run, check

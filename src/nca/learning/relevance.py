@@ -239,7 +239,7 @@ class ReplayedRelevance:
     and an open-addressed table holds every class's counts. Its votes equal ``Relevance``'s with ``apart``.
     """
 
-    _JUDGED, _TABLE_FULL, _RECORDS_FULL = 0, 1, 2
+    _JUDGED = 0
 
     def __init__(self, components: int, *, largest: int, keep: float = 0.0, negligible: float = 1e-9,
                  odds: bool = False, values: dict[Hashable, int] | None = None) -> None:
@@ -249,8 +249,8 @@ class ReplayedRelevance:
         if not 0 <= keep < 1 or not 0 < negligible < 1:
             raise ValueError("a contradicted set keeps a share below one, and a negligible share is below one")
         module = native.load("episodes")
-        if module is None or not hasattr(module, "relevance_judge"):
-            raise RuntimeError("replayed relevance requires a compiled episodes extension with relevance_judge")
+        if module is None or not hasattr(module, "relevance_replay"):
+            raise RuntimeError("replayed relevance requires a compiled episodes extension with relevance_replay")
         self._native, self.components, self.largest = module, components, largest
         self.keep, self.negligible, self.odds = keep, negligible, odds
         self._sets = sum(comb(components, size) for size in range(min(largest, components) + 1))
@@ -258,8 +258,8 @@ class ReplayedRelevance:
         self._actions: dict[Hashable, int] = {}
         self._judgements = 0
         self._pending: tuple[array, array, array] = (array("q"), array("q"), array("B"))
-        self._records = self._fresh_records(0)
-        self._classes = self._fresh_classes(64)
+        self._records: tuple[np.ndarray, ...] = ()
+        self._classes: tuple[np.ndarray, ...] = ()
 
     @property
     def judgements(self) -> int:
@@ -298,39 +298,40 @@ class ReplayedRelevance:
         goods.extend(1 if verdict else 0 for verdict in good)
         self._judgements += len(actions)
 
-    def _counted(self) -> None:
-        codes, actions, goods = self._pending
-        if not goods:
-            return
-        settings = (self.components, self.largest, float(self.keep), float(self.negligible), bool(self.odds))
-        while (status := self._native.relevance_judge(*self._records, *self._classes, *settings, codes, actions,
-                                                      goods)) != self._JUDGED:
-            if status == self._TABLE_FULL:
-                needed = 2 * (int(self._classes[2][0]) + self._sets * len(goods))
-                slots = len(self._classes[1]) // 2
-                while slots < needed:
-                    slots *= 2
-                fresh = self._fresh_classes(slots)
+    def _reserve(self, rows: int) -> None:
+        """Reserve at most one new class per set and row at half occupancy."""
+        used = int(self._classes[2][0]) if self._classes else 0
+        needed = 2 * (used + self._sets * rows)
+        if not self._classes or needed > len(self._classes[1]) // 2:
+            fresh = self._fresh_classes(max(64, 1 << (needed - 1).bit_length()))
+            if used:
                 self._native.relevance_regrow(self.largest, *self._classes, *fresh)
-                self._classes = fresh
-            elif status == self._RECORDS_FULL:
-                held = len(self._records[0]) // self._sets if self._sets else 0
-                self._records = tuple(np.concatenate((old, new)) for old, new in
-                                      zip(self._records, self._fresh_records(len(self._actions) - held), strict=True))
-            else:
-                raise RuntimeError(f"relevance_judge returned the unknown status {status}")
-        self._pending = (array("q"), array("q"), array("B"))
+            self._classes = fresh
+        held = len(self._records[0]) // self._sets if self._records else 0
+        if held < len(self._actions):
+            extra = self._fresh_records(len(self._actions) - held)
+            self._records = extra if not held else tuple(
+                np.concatenate((old, new)) for old, new in zip(self._records, extra, strict=True)
+            )
 
     def votes_many(self, pairs: Sequence[tuple[Observation, Hashable]]) -> np.ndarray:
         """For each pair, the weight judging its action good there and the weight judging it bad."""
-        self._counted()
         votes = np.zeros((len(pairs), 2))
-        if not pairs or not self._judgements:
+        codes, actions, goods = self._pending
+        if not self._judgements or (not pairs and not goods):
             return votes
         queries = np.array([self._coded(observation) for observation, _ in pairs], dtype=np.int64).reshape(-1)
         asked = np.array([self._actions.get(action, len(self._actions)) for _, action in pairs], dtype=np.int64)
-        self._native.relevance_votes(*self._records, *self._classes, self.components, self.largest, float(self.keep),
-                                     float(self.negligible), bool(self.odds), queries, asked, votes.reshape(-1))
+        settings = (self.components, self.largest, float(self.keep), float(self.negligible), bool(self.odds))
+        if goods:
+            self._reserve(len(goods))
+            status = self._native.relevance_replay(*self._records, *self._classes, *settings, codes, actions, goods,
+                                                   queries, asked, votes.reshape(-1))
+            if status != self._JUDGED:
+                raise RuntimeError(f"reserved relevance storage rejected with status {status}")
+            self._pending = (array("q"), array("q"), array("B"))
+        else:
+            self._native.relevance_votes(*self._records, *self._classes, *settings, queries, asked, votes.reshape(-1))
         return votes
 
     def votes(self, observation: Observation, action: Hashable) -> tuple[float, float]:

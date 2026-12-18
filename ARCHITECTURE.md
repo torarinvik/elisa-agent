@@ -1872,6 +1872,16 @@ certification 0.88–1.14%, both over. Certification's native batch now takes 0.
 (0.20 ms on 13 December), so the fixed cost of a crossing, about 1 µs with the gate's
 two clock reads, now weighs as much as the allowance; its three records are already
 read with interned field names.
+
+The separate `learning.inquiry:replaying` control starts a fresh
+`ReplayedRelevance` learner with 64 coded judgements and four queries.
+Python reserves record and class arrays before calling `relevance_replay`.
+Elisa checks capacity and query shape before updating any counts. It
+enumerates the component sets once for both judging and voting. The
+standalone inquiry loop also retains this enumeration across table growth
+during a judgement batch. Five samples on 18 December 2026 measured
+15.35–15.84% outside Elisa with one crossing per batch, above the 5% target.
+
 `Examiner.test_many` (`loss_tests`) runs one loss test from each of several first cases in
 one call, as successive `test` calls would. Certifying four consecutive windows of 16,384
 fresh cases a call (`learning.testing:streamed_certifying`, now the certification row)

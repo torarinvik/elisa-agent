@@ -275,13 +275,24 @@ def least_squares(design: view[f64], targets: view[f64], columns: i64, cutoff: f
 # Judgements counted by the components that matter (RelevanceState): `judge` returns 1 when
 # the class table must grow and 2 when an action needs records, changing nothing then.
 def relevance_judge(alive: mutable view[u8], predicted: mutable view[u8], contradicted: mutable view[i64], right: mutable view[i64], weight: mutable view[f64], keys: mutable view[i64], counts: mutable view[i64], used: mutable view[i64], width: i64, largest: i64, keep: f64, negligible: f64, odds: bool, codes: view[i64], actions: view[i64], good: view[u8]) -> i64 error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
+    empty: mutable darray[f64] = []
+    try relevance_replay(alive, predicted, contradicted, right, weight, keys, counts, used, width, largest, keep, negligible, odds, codes, actions, good, codes[:0], actions[:0], empty[:])
+
+# Enumerate once for both the ordered judgements and all following queries.
+def relevance_replay(alive: mutable view[u8], predicted: mutable view[u8], contradicted: mutable view[i64], right: mutable view[i64], weight: mutable view[f64], keys: mutable view[i64], counts: mutable view[i64], used: mutable view[i64], width: i64, largest: i64, keep: f64, negligible: f64, odds: bool, codes: view[i64], actions: view[i64], good: view[u8], queries: view[i64], asked: view[i64], tallies: mutable view[f64]) -> i64 error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
     raise EpisodeError.InvalidContract if width < 0 or largest < 0 or not (keep >= 0.0 and keep < 1.0) or not (negligible > 0.0 and negligible < 1.0)
     raise EpisodeError.InvalidContract if codes.len != actions.len * width.usize() or good.len != actions.len or any code in codes where code < 0 or any action in actions where action < 0
+    raise EpisodeError.InvalidContract if queries.len != asked.len * width.usize() or tallies.len != 2 * asked.len
     settings: RelevanceState::Settings = RelevanceState::Settings{width: width.usize(), largest: largest.usize(), keep: keep, negligible: negligible, odds: odds}
     records: mutable RelevanceState::Records = RelevanceState::Records{alive: alive, predicted: predicted, contradicted: contradicted, right: right, weight: weight}
     classes: mutable RelevanceState::Classes = RelevanceState::Classes{keys: keys, counts: counts, used: used}
     raise EpisodeError.InvalidContract if not RelevanceState::well_formed(settings, records, classes)
-    RelevanceState::judge(settings, records, classes, codes, actions, good)
+    members, ends = RelevanceState::family(settings.width, settings.largest)
+    _ = |records, classes|
+        status = RelevanceState::judge_family(settings, records, classes, members[:], ends[:], codes, actions, good)
+        return status if status != RelevanceState::Judged
+    RelevanceState::votes_family(settings, records, classes, members[:], ends[:], queries, asked, tallies)
+    RelevanceState::Judged
 
 def relevance_votes(alive: mutable view[u8], predicted: mutable view[u8], contradicted: mutable view[i64], right: mutable view[i64], weight: mutable view[f64], keys: mutable view[i64], counts: mutable view[i64], used: mutable view[i64], width: i64, largest: i64, keep: f64, negligible: f64, odds: bool, queries: view[i64], asked: view[i64], tallies: mutable view[f64]) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
     raise EpisodeError.InvalidContract if width < 0 or largest < 0 or queries.len != asked.len * width.usize() or tallies.len != 2 * asked.len
@@ -461,6 +472,7 @@ export pymodule episodes:
     fn first_images
     fn sameness_search
     fn relevance_judge
+    fn relevance_replay
     fn relevance_votes
     fn relevance_regrow
     fn view_growth

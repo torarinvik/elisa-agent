@@ -192,3 +192,41 @@ def test_replayed_relevance_votes_as_relevance_between_judgements(seed: int) -> 
         good = row[0] == row[-1] if drawn.random() > 0.1 else drawn.random() < 0.5
         reference.judge(row, action, good)
         replayed.judge(row, action, good)
+
+
+def test_replay_flushes_empty_queries_and_counts_each_judgement_once() -> None:
+    learner = ReplayedRelevance(0, largest=2)
+    learner.judge((), "a", True)
+    assert learner.votes_many([]).shape == (0, 2)
+    assert learner.votes((), "a") == (1.0, 0.0)
+    learner.judge((), "a", False)
+    assert learner.votes((), "a") == (0.0, 0.0)
+    assert learner.votes((), "unknown") == (0.0, 0.0)
+    assert learner.judgements == 2
+
+
+def test_replay_capacity_and_query_failures_leave_state_and_tallies_unchanged() -> None:
+    from array import array
+
+    learner = ReplayedRelevance(1, largest=1)
+    records = learner._fresh_records(1)
+    classes = learner._fresh_classes(4)
+    state = (*records, *classes)
+    before = [part.copy() for part in state]
+    query = array("q", [0])
+    tallies = array("d", [-1, -1])
+    replay = learner._native.relevance_replay
+
+    def count(actions: list[int], width: int = 1) -> int:
+        return int(replay(*state, 1, 1, 0.0, 1e-9, False, array("q", [0] * len(actions)),
+                          array("q", actions), bytes([1] * len(actions)), query[:width], query, tallies))
+
+    assert count([0, 0]) == 1
+    assert count([1]) == 2
+    assert count([2**63 - 1]) == 2
+    with pytest.raises(learner._native.EpisodeError):
+        count([0], 0)
+    assert all((now == old).all() for now, old in zip(state, before, strict=True))
+    assert list(tallies) == [-1, -1]
+    assert count([0]) == 0
+    assert list(tallies) == [2, 0]
