@@ -334,3 +334,40 @@ def test_series_charges_only_completed_decisions_on_position_overflow(libraries:
         acquirer.decide_many(stream, 2, room=1)
     assert acquirer.decisions == 1 and acquirer.labels == 202
     assert stream.position == 2**63 - 1 and acquirer.level > 0
+
+
+def test_source_rows_match_packed_settings_and_prevalidate_offsets(libraries: dict[str, Path]) -> None:
+    from array import array
+
+    from nca import native
+
+    acquire = NativeAcquirer(libraries["learner"], train=2, tolerance=0.1, confidence=0.1,
+                             validation_cases=200, capacity=2)
+    settings = [b"A", b"B00", b"C"]
+    batch = acquire.first_decisions(libraries["source"], settings, room=1)
+    kernel = native.load("episodes")
+    assert kernel is not None
+    counters, levels, parameters = array("q", [-1] * 21), array("d", [-1.] * 3), bytearray(b"???")
+
+    def packed(last: int) -> None:
+        kernel.acquire_sourced_many(acquire._examining, dict(acquire._plan, decisions=2), acquire._drawing,
+                                    native.library_path(libraries["source"]), b"".join(settings),
+                                    array("q", [1, 4, last]), 1, parameters, counters, levels)
+
+    for invalid in (-1, 2, 6):
+        with pytest.raises(RuntimeError, match="error code 1"):
+            packed(invalid)
+        assert parameters == b"???" and list(counters) == [-1] * 21 and list(levels) == [-1.] * 3
+    packed(5)
+    assert parameters == batch.parameters == b"ABC"
+    assert counters == batch.counters and levels == batch.levels
+
+
+def test_source_position_overflow_preserves_decision_state(libraries: dict[str, Path]) -> None:
+    acquire = NativeAcquirer(libraries["learner"], train=2, tolerance=0.1, confidence=0.1,
+                             validation_cases=200, capacity=2)
+    source = CaseSource(libraries["source"], b"A", 2**63 - 202)
+    with pytest.raises(RuntimeError, match="error code 1"):
+        acquire(source)
+    assert source.position == 2**63 - 202
+    assert acquire.decisions == acquire.labels == 0

@@ -219,7 +219,7 @@ extend Native:
         def score_windows(examining: Examining, cases: LabelledCases, firsts: view[i64], count: i64, outcomes: mutable view[u8], counters: mutable view[i64]) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             raise EpisodeError.InvalidContract if counters.len != Testing::ScoreCounters * firsts.len or outcomes.len != cases.input_ends.len or count < 1
             try check_examining(examining, cases)
-            raise EpisodeError.InvalidContract if any first in firsts where first < 0 or first + count > cases.input_ends.len.i64()
+            raise EpisodeError.InvalidContract if any first in firsts where first < 0 or first > cases.input_ends.len.i64() - count
             asked: Asked = try opened(examining, null) can Global{Read,Write}
             for index, first in firsts.enumerate() |counters, outcomes|:
                 row: i64[4] = try scored_range(examining, asked, cases, first.usize(), (first + count).usize(), outcomes) can Global{Read,Write}

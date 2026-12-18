@@ -229,6 +229,9 @@ def acquire_source_series(examining: Examining, series: AcquisitionSeries, drawi
 def acquire_sourced_many(examining: Examining, plan: DecisionPlan, drawing: Drawing, source: view[u8], settings: view[u8], settings_ends: view[i64], room: i64, parameters: mutable view[u8], counters: mutable view[i64], levels: mutable view[f64]) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
     try Native::acquire_sourced_many(examining, plan, drawing, source, settings, settings_ends, room, parameters, counters, levels) can Global{Read,Write}
 
+def acquire_source_rows(examining: Examining, plan: DecisionPlan, drawing: Drawing, source: view[u8], settings: darray[view[u8]], room: i64, parameters: mutable view[u8], counters: mutable view[i64], levels: mutable view[f64]) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+    try Native::acquire_source_rows(examining, plan, drawing, source, settings[:], room, parameters, counters, levels) can Global{Read,Write}
+
 def score(examining: Examining, cases: LabelledCases, outcomes: mutable view[u8], counters: mutable view[i64]) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
     try Native::score(examining, cases, outcomes, counters) can Global{Read,Write}
 
@@ -557,6 +560,7 @@ export pymodule episodes:
     fn acquire_packed_series
     fn acquire_source_series
     fn acquire_sourced_many
+    fn acquire_source_rows
     fn score
     fn score_windows
     fn prepare_graph_maps

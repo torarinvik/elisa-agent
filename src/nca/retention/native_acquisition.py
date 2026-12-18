@@ -102,7 +102,7 @@ class NativeAcquirer:
         self._acquire, self._acquire_sourced = module.acquire_fitted, module.acquire_sourced
         self._packed_series = getattr(module, "acquire_packed_series", None)
         self._source_series = getattr(module, "acquire_source_series", None)
-        self._acquire_many = getattr(module, "acquire_sourced_many", None)
+        self._acquire_many = getattr(module, "acquire_source_rows", None)
         self._examining = dict(expert=native.library_path(learner),
                                judge=b"" if judge is None else native.library_path(judge),
                                capacity=capacity, confidence=answer_confidence)
@@ -204,19 +204,15 @@ class NativeAcquirer:
         stream of ``source`` that ``settings`` names, in one Elisa call. This acquirer's own count is unchanged.
         ``room`` is the bytes each stream's parameters may take."""
         if self._acquire_many is None:
-            raise RuntimeError("batched acquisition requires a compiled episodes extension with acquire_sourced_many")
+            raise RuntimeError("batched acquisition requires a compiled episodes extension with acquire_source_rows")
         if type(room) is not int or room < 0:
             raise ValueError("the parameters' room is a nonnegative number of bytes")
-        count = len(settings)
-        ends = array("q", bytes(8 * count))
-        total = 0
-        for stream, piece in enumerate(settings):
-            total += len(piece)
-            ends[stream] = total
+        rows = settings if type(settings) in (tuple, list) else tuple(settings)
+        count = len(rows)
         decisions = SourcedDecisions(array("q", bytes(56 * count)), array("d", bytes(8 * count)),
                                      bytearray(room * count), room)
         # A first decision is tested at its share of the confidence, as `__call__` tests decision 0.
         plan = dict(self._plan, decisions=2)
         self._acquire_many(self._examining, plan, dict(self._drawing, first=0), native.library_path(source),
-                           b"".join(settings), ends, room, decisions.parameters, decisions.counters, decisions.levels)
+                           rows, room, decisions.parameters, decisions.counters, decisions.levels)
         return decisions

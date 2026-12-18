@@ -2294,8 +2294,11 @@ even on error and retries only the unfinished suffix when the parameter
 buffer grows. The batch exposes individual results on demand.
 
 `NativeAcquirer.first_decisions` takes the first decision of many streams of
-one source in one call (`acquire_sourced_many`), each at decision 0's share
-of the confidence. The native batch computes this common level and cutoff
+one source in one call, each at decision 0's share of the confidence.
+`acquire_source_rows` borrows the individual settings buffers. The native
+`acquire_sourced_many` entry accepts packed settings and validates all
+offsets before visiting any stream. Static `StreamSettings` handlers
+supply both layouts to the same decision loop. The native batch computes this common level and cutoff
 once before visiting the streams. Cases, fitting, validation and evidence
 remain independent per stream. `tests/native/test_native_acquisition.py` checks that a
 sourced decision equals one on the same cases packed in Python and that a

@@ -233,6 +233,29 @@ def _native_decisions(stream: FreshCases | CaseSource, train: int, tested: int,
     return run, check
 
 
+def acquiring_source_rows() -> Checked:
+    """Certify independent first decisions with separate borrowed settings."""
+    source = Path(os.environ["NCA_BENCH_SOURCE"])
+    acquire = NativeAcquirer(Path(os.environ["NCA_BENCH_LEARNER"]), train=4, tolerance=0.01, confidence=0.05,
+                             validation_cases=CASES, capacity=2, judge=Path(os.environ["NCA_BENCH_JUDGE"]))
+    settings = tuple(bytes([key]) for key in range(16))
+    latest: AcquisitionBatch | None = None
+
+    def run() -> int:
+        nonlocal latest
+        latest = acquire.first_decisions(source, settings, room=1)
+        return len(settings) * CASES
+
+    def check() -> None:
+        if latest is None or len(latest) != len(settings) or acquire.decisions or acquire.labels:
+            raise RuntimeError("independent acquisitions changed the decision schedule")
+        for index, key in enumerate(settings):
+            if latest.acquired(index) != Acquired(True, CASES + 4, 0, 2 * CASES, key):
+                raise RuntimeError("independent acquisition disagreed with the expected fit or test")
+
+    return run, check
+
+
 def acquiring_packed_series() -> Checked:
     """Fit eight consecutive windows on one packed stream."""
     return _series(FreshCases(_cases(4 + SCALE * CASES) * 8), WRONG, b"\x00")

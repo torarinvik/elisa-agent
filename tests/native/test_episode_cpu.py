@@ -55,7 +55,7 @@ def test_acquisition_controls_require_sources_and_native_execution(monkeypatch: 
     monkeypatch.setenv("NCA_BENCH_SOURCE", "unused")
     disabled = controls("acquisition, native", "acquisition, packed series", "acquisition, source series")
     assert disabled.returncode == 1
-    for provider in ("acquiring_sourced", "acquiring_fitted", "acquiring_packed_series", "acquiring_source_series"):
+    for provider in ("acquiring_source_rows", "acquiring_sourced", "acquiring_fitted", "acquiring_packed_series", "acquiring_source_series"):
         rows = [line for line in disabled.stdout.splitlines() if f"`learning.testing:{provider}`" in line]
         assert len(rows) == 1
         assert "native execution is disabled" in rows[0]

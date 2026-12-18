@@ -319,6 +319,8 @@ WORKLOADS: tuple[tuple[str, str, str, tuple[str, ...], tuple[str, ...]], ...] = 
      ("LEARNER", "JUDGE")),
     ("acquisition, native source", "learning.testing:acquiring_sourced", "episodes", ("--entry", "acquire_sourced"),
      ("LEARNER", "JUDGE", "SOURCE")),
+    ("acquisition, native independent streams", "learning.testing:acquiring_source_rows", "episodes",
+     ("--entry", "acquire_source_rows"), ("LEARNER", "JUDGE", "SOURCE")),
     ("acquisition, packed series", "learning.testing:acquiring_packed_series", "episodes",
      ("--entry", "acquire_packed_series"), ("LEARNER", "JUDGE")),
     ("acquisition, source series", "learning.testing:acquiring_source_series", "episodes",
@@ -441,7 +443,7 @@ def main() -> int:
     parser.add_argument("--kernel", choices=("episodes", "planning", "goal_model", "causal", "forecasting", "branching", "horizon", "adaptive", "residency", "page_journal", "indexed_pages", "decoding"), default="episodes")
     causal_entries = ("infer_into", "learn_structures", "observe_structures", "structure_telling",
                       "enumerate_structures", "compile_structures")
-    episode_entries = ("acquire_packed_series", "acquire_source_series", "acquire_fitted", "acquire_sourced", "run", "run_witness", "run_prepared_witness", "run_prepared_witness_batches", "run_graph", "run_prepared_graph", "run_slotted_graph", "run_slotted_programs",
+    episode_entries = ("acquire_source_rows", "acquire_packed_series", "acquire_source_series", "acquire_fitted", "acquire_sourced", "run", "run_witness", "run_prepared_witness", "run_prepared_witness_batches", "run_graph", "run_prepared_graph", "run_slotted_graph", "run_slotted_programs",
                        "run_sequence_map", "run_computed_map", "run_nested_map", "run_inner_computed_map",
                        "run_graph_maps", "run_routed", "fit_trust", "least_squares", "fit_affine", "apply_affine", "fit_split", "fit_regions", "version_fit", "version_predict", "version_question", "behaviour_classes", "version_narrow", "project_images", "probe_set_costs", "image_set_costs", "view_replay", "relevance_grow_replay", "relevance_replay", "relevance_replay_choice", "relevance_choices", "relevance_options", "inquire", "score_windows")
     branching_entries = ("plan", "stochastic_decide", "stochastic_plan")

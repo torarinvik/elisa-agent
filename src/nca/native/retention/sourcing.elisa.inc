@@ -32,7 +32,7 @@ extend Native:
         const FirstRoomPerCase: i64 = 256
 
         def sourced(path: view[u8], settings: view[u8], first: i64, count: i64) -> SourcedCases error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-            raise EpisodeError.InvalidContract if first < 0 or count < 1
+            raise EpisodeError.InvalidContract if first < 0 or count < 1 or first > 9223372036854775807 - count
             made: SourcedCases? =
                 if (load(try library_path(path), "nca_cases_v1") can Global{Read,Write}) is source:
                     library_cases(source, settings, first, count)
@@ -68,6 +68,26 @@ extend Native:
             made: SourcedCases = try sourced(source, settings, drawing.first, drawing.train + rule.cases) can Global{Read,Write}
             try acquire_planned(examining, rule, Drawing{train: drawing.train, batch_limit: drawing.batch_limit, first: 0}, LabelledCases{inputs: made.inputs[0:filled_length(made.input_ends[0:made.input_ends.count], made.inputs.count)], input_ends: made.input_ends[0:made.input_ends.count], labels: made.labels[0:filled_length(made.label_ends[0:made.label_ends.count], made.labels.count)], label_ends: made.label_ends[0:made.label_ends.count]}, parameters, counters, level) can Global{Read,Write}
 
+        effect StreamSettings:
+            def at(index: usize) -> view[u8]
+
+        handler static BorrowedSettings(rows: view[view[u8]]) for StreamSettings:
+            def at(index: usize) -> view[u8]:
+                rows[index]
+
+        handler static PackedSettings(data: view[u8], ends: view[i64]) for StreamSettings:
+            def at(index: usize) -> view[u8]:
+                packed_piece(data, ends, index)
+
+        def first_decisions(examining: Examining, plan: DecisionPlan, drawing: Drawing, source: view[u8], streams: usize, room: i64, parameters: mutable view[u8], counters: mutable view[i64], levels: mutable view[f64]) -> void error[EpisodeError] can[StreamSettings, Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            raise EpisodeError.InvalidContract if room < 0 or levels.len != streams or counters.len != Acquisition::Counters * streams
+            raise EpisodeError.InvalidContract if streams > 0 and room.usize() > parameters.len / streams
+            raise EpisodeError.InvalidContract if parameters.len != room.usize() * streams
+            return if streams == 0
+            rule: AcquisitionRule = try acquisition_rule(plan, drawing)
+            for stream in 0..<streams |parameters, counters, levels|:
+                try acquire_source_with_rule(examining, rule, drawing, source, StreamSettings.at(stream), parameters[room.usize() * stream:room.usize() * (stream + 1)], counters[Acquisition::Counters * stream:Acquisition::Counters * (stream + 1)], levels[stream:stream + 1]) can Global{Read,Write}
+
     public:
         # One acquisition decision (acquire_fitted) on the cases the source at `source` makes from
         # `drawing.first` on: the training cases and every case the plan's test may draw.
@@ -80,12 +100,13 @@ extend Native:
         # bytes of `parameters` and its outcome to its seven counters and its level. A stream whose
         # learner needs more room says so in its counters (Acquisition::NeedsRoom), as one alone does.
         def acquire_sourced_many(examining: Examining, plan: DecisionPlan, drawing: Drawing, source: view[u8], settings: view[u8], settings_ends: view[i64], room: i64, parameters: mutable view[u8], counters: mutable view[i64], levels: mutable view[f64]) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-            raise EpisodeError.InvalidContract if room < 0 or parameters.len.i64() != room * settings_ends.len.i64() or counters.len != Acquisition::Counters * settings_ends.len or levels.len != settings_ends.len
-            if settings_ends.len == 0:
-                return
-            rule: AcquisitionRule = try acquisition_rule(plan, drawing)
-            for stream in 0..<settings_ends.len |parameters, counters, levels|:
-                start: usize = settings_ends[stream - 1].usize() if stream > 0 else 0
-                raise EpisodeError.InvalidContract if settings_ends[stream] < start.i64() or settings_ends[stream].usize() > settings.len
-                try acquire_source_with_rule(examining, rule, drawing, source, settings[start:settings_ends[stream].usize()], parameters[(room * stream.i64()).usize():(room * (stream.i64() + 1)).usize()], counters[Acquisition::Counters * stream:Acquisition::Counters * (stream + 1)], levels[stream:stream + 1]) can Global{Read,Write}
+            # Empty settings are valid. Check all spans before invoking any provider.
+            for stop in settings_ends |start: mutable i64 = 0|:
+                raise EpisodeError.InvalidContract if stop < start or stop.usize() > settings.len
+                start <- stop
+            can StreamSettings with PackedSettings(settings, settings_ends):
+                try first_decisions(examining, plan, drawing, source, settings_ends.len, room, parameters, counters, levels) can Global{Read,Write}
 
+        def acquire_source_rows(examining: Examining, plan: DecisionPlan, drawing: Drawing, source: view[u8], settings: view[view[u8]], room: i64, parameters: mutable view[u8], counters: mutable view[i64], levels: mutable view[f64]) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            can StreamSettings with BorrowedSettings(settings):
+                try first_decisions(examining, plan, drawing, source, settings.len, room, parameters, counters, levels) can Global{Read,Write}

@@ -129,3 +129,15 @@ def test_scoring_windows_in_one_call_matches_scoring_each_window(libraries: dict
         assert outcomes[first:first + count] == alone.outcomes
     with pytest.raises(RuntimeError):
         examiner.score_windows(LabelledCases(pool), array("q", [90]), cases=count, outcomes=bytearray(len(pool)))
+
+
+@pytest.mark.parametrize("invalid", [-1, 2, 2**63 - 1])
+def test_invalid_last_window_preserves_all_buffers(libraries: dict[str, Path], invalid: int) -> None:
+    examiner = Examiner(libraries["expert"], capacity=2)
+    cases = LabelledCases([(b"a", b"a"), (b"b", b"b")])
+    outcomes = bytearray(b"??")
+    counters = array("q", [-1] * 8)
+    with pytest.raises(RuntimeError, match="error code 1"):
+        examiner.score_windows(cases, array("q", [0, invalid]), cases=2, outcomes=outcomes, counters=counters)
+    assert outcomes == b"??"
+    assert list(counters) == [-1] * 8
