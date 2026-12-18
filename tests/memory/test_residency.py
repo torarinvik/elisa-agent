@@ -267,7 +267,8 @@ def test_replay_requires_native_engine(monkeypatch: pytest.MonkeyPatch) -> None:
         ResidencyTrace({}, ())
 
 
-def test_packed_hindsight_matches_log_with_rewrites_and_first_reads(residency: ModuleType) -> None:
+@pytest.mark.parametrize("width", ["i", "q"])
+def test_packed_hindsight_matches_log_with_rewrites_and_first_reads(residency: ModuleType, width: str) -> None:
     from nca.memory import hindsight, hindsight_into
 
     keys = [("a", 0), ("b", 0), ("c", 1), ("unused", 9)]
@@ -275,7 +276,7 @@ def test_packed_hindsight_matches_log_with_rewrites_and_first_reads(residency: M
     rng = Random(937)
     for length in (0, 1, 5, 20, 500):
         steps = array("q", (1 + index // 4 for index in range(length)))
-        trace = array("q", (rng.choice((0, 1, 2, 1, 0, ~0, ~2)) for _ in steps))
+        trace = array(width, (rng.choice((0, 1, 2, 1, 0, ~0, ~2)) for _ in steps))
         log = [Access(step, *keys[token if token >= 0 else ~token], None, False, token < 0)
                for step, token in zip(steps, trace)]
         end = length + 2
@@ -300,9 +301,11 @@ def test_hindsight_rejects_invalid_trace_before_writing(
     from nca.memory import hindsight_into
 
     output = array("q", [-1]) * capacity
-    with pytest.raises(residency.ResidencyError):
-        hindsight_into(array("q", [0]), array("q", times), array("q", codes), end, output)
-    assert output == array("q", [-1]) * capacity
+    for width, bits in (("i", 32), ("q", 64)):
+        trace = array(width, (-(2 ** (bits - 1)) if code == -(2**63) else code for code in codes))
+        with pytest.raises(residency.ResidencyError):
+            hindsight_into(array("q", [0]), array("q", times), memoryview(trace), end, output)
+        assert output == array("q", [-1]) * capacity
 
 
 def test_group_replay_matches_online_counts_and_preserves_state(residency: ModuleType) -> None:

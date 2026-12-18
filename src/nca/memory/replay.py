@@ -53,6 +53,12 @@ def _kernel() -> ModuleType:
     return kernel
 
 
+def _compact_trace(trace: array[int] | memoryview) -> bool:
+    # Other integer sequences retain the wide binding's numeric conversion.
+    return ((isinstance(trace, array) and trace.typecode == "i")
+            or (isinstance(trace, memoryview) and trace.format == "i")) and trace.itemsize == 4
+
+
 class _Policy:
     def __init__(self, count: int, budgets: Sequence[int], resident_entries: int | None) -> None:
         if resident_entries is not None and (type(resident_entries) is not int or resident_entries < 0):
@@ -71,10 +77,7 @@ class _Policy:
         return self.report(reads, misses)
 
     def replay_codes(self, kernel: ModuleType, sizes: array[int], trace: array[int] | memoryview) -> ResidencyReport:
-        # Other integer sequences retain the wide binding's numeric conversion.
-        compact = ((isinstance(trace, array) and trace.typecode == "i")
-                   or (isinstance(trace, memoryview) and trace.format == "i"))
-        entry = kernel.replay_compact if compact and trace.itemsize == 4 else kernel.replay
+        entry = kernel.replay_compact if _compact_trace(trace) else kernel.replay
         return self.replay(entry, sizes, trace)
 
     def report(self, reads: int, misses: array[int]) -> ResidencyReport:
@@ -161,7 +164,8 @@ def hindsight_into(written: array[int] | memoryview, steps: array[int] | memoryv
                    trace: array[int] | memoryview, end: int, output: array[int] | memoryview) -> int:
     """Write native paging lessons and return the number of populated rows.
 
-    All buffers use contiguous signed 64-bit integers. Each page code indexes
+    Use contiguous signed 64-bit buffers, except that trace also accepts
+    signed 32-bit codes without widening the buffer. Each page code indexes
     its writing step in written. Trace codes follow ResidencyReplay.run_encoded.
     Supply one nondecreasing step per access through end. Writing and access
     steps must be nonnegative, with no access before its page was written.
@@ -175,5 +179,6 @@ def hindsight_into(written: array[int] | memoryview, steps: array[int] | memoryv
     kernel = native.load("residency")
     if kernel is None:
         raise ImportError("packed hindsight requires the native Elisa extension")
-    count: int = kernel.lessons(written, steps, trace, end, output)
+    entry = kernel.lessons_compact if _compact_trace(trace) else kernel.lessons
+    count: int = entry(written, steps, trace, end, output)
     return count

@@ -2833,7 +2833,9 @@ against explicit eviction.
 
 `residency:lessons --kernel residency --entry lessons` checks
 `memory.hindsight_into` against the iterable log on the same trace.
-`Hindsight::lessons` validates the packed codes and timestamps before
+`residency:compact_lessons --kernel residency --entry lessons_compact`
+checks the same log with signed 32-bit codes. Both widths use the same
+static trace handlers as replay and validate codes and timestamps before
 writing to disjoint caller storage. Reserve nine signed 64-bit cells per
 touch for the writing step, read count, four newest read times, interval
 start, wait and observed flag. Use only the returned row count. The gate

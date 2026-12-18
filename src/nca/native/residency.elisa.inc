@@ -168,6 +168,7 @@ module Residency:
                     slot
                 page if address >= 0 else -1 - page
 
+    public:
         handler static CompactTrace(trace: view[i32]) for Trace:
             def token(index: usize) -> i64 error[ResidencyError]:
                 trace[index].i64()
@@ -176,7 +177,6 @@ module Residency:
             def token(index: usize) -> i64 error[ResidencyError]:
                 trace[index]
 
-    public:
         # Inputs and output occupy disjoint storage. Each read is its page
         # index. A write is the bitwise complement of that index.
         def replay(sizes: view[i64], trace: view[i64], budgets: view[i64], misses: mutable view[i64], entries: i64 = 9223372036854775807) -> i64 error[ResidencyError] can[Memory.Allocate, Abort.Panic]:
@@ -268,23 +268,22 @@ module Hindsight:
             output[first + 7] <- stop - output[first + 6]
             output[first + 8] <- 1 if known else 0
 
-        def validate(written: view[i64], steps: view[i64], trace: view[i64], end: i64) -> void error[ResidencyError] can[Abort.Panic]:
-            raise ResidencyError.InvalidTime if steps.len != trace.len or end < 0
-            for index, token in trace.enumerate():
-                page: i64 = token if token >= 0 else -(token + 1)
+        def validate(written: view[i64], steps: view[i64], count: usize, end: i64) -> void error[ResidencyError] can[Residency::Trace, Abort.Panic]:
+            raise ResidencyError.InvalidTime if steps.len != count or end < 0
+            for index in 0..<count:
+                page: i64 =
+                    token = try Residency::Trace.token(index)
+                    token if token >= 0 else -(token + 1)
                 raise ResidencyError.InvalidPage if page >= written.len
                 raise ResidencyError.InvalidTime if index > 0 and steps[index] < steps[index - 1]
                 raise ResidencyError.InvalidTime if steps[index] > end or written[page] < 0 or written[page] > steps[index]
 
-    public:
-        # Trace codes match Residency::replay. Disjoint output has room for
-        # one row per touch. An initial read or a write starts an interval,
-        # each later read closes one, and a rewrite replaces an open interval.
-        def lessons(written: view[i64], steps: view[i64], trace: view[i64], end: i64, output: mutable view[i64]) -> i64 error[ResidencyError] can[Abort.Panic, Memory.Allocate]:
-            raise ResidencyError.InvalidOutput if output.len / 9 < trace.len
-            try validate(written, steps, trace, end)
+        def extract(written: view[i64], steps: view[i64], count: usize, end: i64, output: mutable view[i64]) -> i64 error[ResidencyError] can[Residency::Trace, Abort.Panic, Memory.Allocate]:
+            raise ResidencyError.InvalidOutput if output.len / 9 < count
+            try validate(written, steps, count, end)
             histories, order, completed =
-                for index, token in trace.enumerate() |histories: mutable darray[History] = [empty() for _ in written], seen: mutable darray[bool] = [false for _ in written], order: mutable darray[i64] = [], completed: mutable i64 = 0, output| -> (histories, order, completed):
+                for index in 0..<count |histories: mutable darray[History] = [empty() for _ in written], seen: mutable darray[bool] = [false for _ in written], order: mutable darray[i64] = [], completed: mutable i64 = 0, output| -> (histories, order, completed):
+                    token = try Residency::Trace.token(index)
                     page: i64 = token if token >= 0 else -(token + 1)
                     histories[page] <- |seen, order, completed, output|
                         if not seen[page]:
@@ -299,6 +298,18 @@ module Hindsight:
                 assert(row >= 0 and row < output.len.i64() / 9)
                 record(output, row, written[page], histories[page], end, false)
                 row += 1
+
+    public:
+        # Trace codes match Residency::replay. Disjoint output has room for
+        # one row per touch. An initial read or a write starts an interval,
+        # each later read closes one, and a rewrite replaces an open interval.
+        def lessons(written: view[i64], steps: view[i64], trace: view[i64], end: i64, output: mutable view[i64]) -> i64 error[ResidencyError] can[Abort.Panic, Memory.Allocate]:
+            can Residency::Trace with Residency::PackedTrace(trace):
+                return try extract(written, steps, trace.len, end, output)
+
+        def lessons_compact(written: view[i64], steps: view[i64], trace: view[i32], end: i64, output: mutable view[i64]) -> i64 error[ResidencyError] can[Abort.Panic, Memory.Allocate]:
+            can Residency::Trace with Residency::CompactTrace(trace):
+                return try extract(written, steps, trace.len, end, output)
 
 # Finite-catalog simulation. Histories survive eviction. The dense resident
 # list has one extra slot for an admission that needs an eviction decision.
@@ -320,7 +331,8 @@ extend Hindsight:
             raise ResidencyError.InvalidBudget if entries < 0 or budget < 0
             raise ResidencyError.InvalidSize if sizes.len != written.len
             try Residency::validate_sizes(sizes)
-            try validate(written, steps, trace, 9223372036854775807)
+            can Residency::Trace with Residency::PackedTrace(trace):
+                try validate(written, steps, trace.len, 9223372036854775807)
 
         def candidate_capacity(total: i64, entries: i64) -> i64:
             requires total >= 0 and entries >= 0

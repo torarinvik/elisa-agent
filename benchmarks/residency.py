@@ -151,11 +151,17 @@ def fresh() -> Callable[[], int]:
     return _sweep(capture=False)
 
 
-def lessons() -> Callable[[], int]:
+def compact_lessons() -> Callable[[], int]:
+    return lessons(compact=True)
+
+
+def lessons(*, compact: bool = False) -> Callable[[], int]:
     """Extract waits and prior-use histories from the same paging trace."""
     from nca.memory import hindsight, hindsight_into
 
     sizes, _, accesses, trace = fixture()
+    if compact:
+        trace = array("i", trace)
     written = array("q", (key[1] for key in sizes))
     steps = array("q", (access.step for access in accesses))
     end = steps[-1] + 1
