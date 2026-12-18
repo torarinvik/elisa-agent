@@ -1297,30 +1297,46 @@ def changing_forecasts() -> tuple[Callable[[], int], Callable[[], None]]:
     return _forecasts(changing=True)
 
 
-def _forecasts(*, changing: bool) -> tuple[Callable[[], int], Callable[[], None]]:
+def infer_and_forecast() -> tuple[Callable[[], int], Callable[[], None]]:
+    """Write changing posteriors and their forecasts into one shared buffer."""
+    return _forecasts(changing=False, infer=True)
+
+
+def _forecasts(*, changing: bool, infer: bool = False) -> tuple[Callable[[], int], Callable[[], None]]:
     watcher, moves, schedules = _watching_model()
     installed = watcher.prepare(schedules[0])
     queries = [(state, horizon) for state, _, horizon in schedules[0]]
     batches = (queries, queries[::-1] if changing else queries)
-    packed = None if changing else installed.encode_queries(queries)
+    packed = None if changing else memoryview(installed.encode_queries(queries)).toreadonly()
     weights, references = [], []
     for events, batch in zip(schedules, batches, strict=True):
         watcher.afresh()
         for event in events:
             watcher.seen(*event)
-        weights.append(array("d", watcher.weights().values()))
+        weights.append(memoryview(array("d", watcher.weights().values())).toreadonly())
         references.append(array("d", (p for query in batch for p in watcher.expected(*query).values())))
-    output = array("d", [0.]) * (len(queries) * len(moves))
+    goals = len(weights[0]) if infer else 0
+    storage = array("d", [-1.]) * (len(queries) * len(moves) + goals + 2)
+    journal = memoryview(storage)
+    output = journal[1 + goals:-1]
+    inferred = journal[1:1 + goals]
+    evidence = [memoryview(installed.encode(events)).toreadonly() for events in schedules] if infer else []
     schedule = 0
 
     def run() -> int:
         nonlocal schedule
         schedule = 1 - schedule
         current = installed.encode_queries(batches[schedule]) if packed is None else packed
-        installed.expected_into(output, current, weights[schedule])
+        if infer:
+            installed.posterior_into(inferred, evidence[schedule])
+        installed.expected_into(output, current, inferred if infer else weights[schedule])
         return len(queries)
 
     def check() -> None:
+        if storage[0] != -1. or storage[-1] != -1.:
+            raise RuntimeError("forecast wrote outside the output slice")
+        if infer and any(not abs(p - q) <= 1e-12 for p, q in zip(inferred, weights[schedule], strict=True)):
+            raise RuntimeError("inferred weights disagree with sequential goal inference")
         if any(abs(p - q) > 1e-12 or not 0 <= p <= 1 for p, q in zip(output, references[schedule], strict=True)):
             raise RuntimeError("move forecast disagrees with sequential goal mixture")
 

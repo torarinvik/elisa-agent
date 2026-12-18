@@ -2713,8 +2713,10 @@ For posterior move forecasts (§92.1), install the transition graph with
 `Watching.prepare`. Pass state and remaining-horizon pairs to
 `GoalBatch.encode_queries` once for each fixed query set. Give
 `GoalBatch.expected_into` a flat double output buffer, those packed pairs
-and the goal weights in installation order, for example from
-`posterior_into`. Each query gets one row in first-occurrence action order.
+and the goal weights in installation order. Both forecasting and
+`posterior_into` accept contiguous memoryview slices, so the posterior can
+fill a caller-owned span and forecasting can borrow it directly.
+Each query gets one row in first-occurrence action order.
 The weights stay fixed across queries. Goals omitted at installation
 because their prior was zero must retain zero weight.
 
@@ -2727,6 +2729,9 @@ Run `python benchmarks/episode_cpu.py planning:expected_moves --kernel planning 
 to check 768 installed queries against sequential predictions while
 alternating two posteriors. This measures forecasting separately from
 model installation, query encoding and posterior inference.
+The `planning:infer_and_forecast` control includes posterior inference
+and forecasting on adjacent slices of the same buffer, and checks both
+against sequential inference.
 Use `planning:changing_forecasts` with the same kernel and entry to reverse
 query order on alternate batches and include packing. The benchmark
 charges the entire `encode_queries` call to the host because iterating

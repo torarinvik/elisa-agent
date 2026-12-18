@@ -127,9 +127,18 @@ class InverseBatch(Generic[S, A]):
         return self._run(self._initial, rate, rounds, None if paths is None else self._pack(paths))
 
 
-def _check_observation_view(events: memoryview) -> None:
+def _check_packed_view(events: memoryview) -> None:
     if events.ndim != 1 or not events.c_contiguous or events.itemsize != 8 or events.format not in ("q", "l"):
-        raise TypeError("observations must be a contiguous signed 64-bit vector")
+        raise TypeError("packed input must be a contiguous signed 64-bit vector")
+
+
+def _double_view(buffer: memoryview) -> bool:
+    return buffer.ndim == 1 and buffer.c_contiguous and buffer.itemsize == 8 and buffer.format == "d"
+
+
+def _require_writable_goal_view(buffer: memoryview) -> None:
+    if buffer.readonly or not _double_view(buffer):
+        raise TypeError("output must be a writable contiguous vector of doubles")
 
 
 class GoalBatch(Generic[G, S, A]):
@@ -199,18 +208,25 @@ class GoalBatch(Generic[G, S, A]):
             result.append(left)
         return result
 
-    def expected_into(self, probabilities: array[float], queries: array[int], weights: array[float]) -> None:
+    def expected_into(self, probabilities: array[float] | memoryview, queries: array[int] | memoryview,
+                      weights: array[float] | memoryview) -> None:
         """Predict moves for each packed query from one set of goal weights.
 
         Supply weights in the same order as posterior_into. The output has one
         row per query, in first-occurrence action order. Queries are independent
         and must stay inside the installed transition graph.
         """
-        if not isinstance(queries, array) or queries.typecode != "q":
+        if isinstance(queries, memoryview):
+            _check_packed_view(queries)
+        elif not isinstance(queries, array) or queries.typecode != "q":
             raise TypeError("queries must be signed 64-bit pairs from encode_queries")
-        if not isinstance(weights, array) or weights.typecode != "d" or len(weights) != len(self._keys):
+        doubles = (_double_view(weights) if isinstance(weights, memoryview)
+                   else isinstance(weights, array) and weights.typecode == "d")
+        if not doubles or len(weights) != len(self._keys):
             raise ValueError("expected one double per installed goal")
-        if not isinstance(probabilities, array) or probabilities.typecode != "d":
+        if isinstance(probabilities, memoryview):
+            _require_writable_goal_view(probabilities)
+        elif not isinstance(probabilities, array) or probabilities.typecode != "d":
             raise TypeError("probabilities must be an array of doubles")
         try:
             self._kernel.expected_moves(len(self._columns), self._ends, self._targets, self._chances,
@@ -236,14 +252,16 @@ class GoalBatch(Generic[G, S, A]):
 
         return labels(self._ids), labels(self._columns)
 
-    def posterior_labels_into(self, weights: array[float], events: array[int] | memoryview) -> None:
+    def posterior_labels_into(self, weights: array[float] | memoryview, events: array[int] | memoryview) -> None:
         """Filter consecutive (state, action, horizon) triples of signed 64-bit integers.
 
         State and action labels are the original integers supplied to the model.
         The stream can change every batch without conversion to Python tuples.
         """
         if isinstance(events, memoryview):
-            _check_observation_view(events)
+            _check_packed_view(events)
+        if isinstance(weights, memoryview):
+            _require_writable_goal_view(weights)
         states, actions = self._integer_labels
         if not states and not events:
             self.posterior_into(weights)
@@ -255,16 +273,18 @@ class GoalBatch(Generic[G, S, A]):
         except self._kernel.PlanningError as error:
             raise ValueError(f"invalid labeled evidence or unsupported goal: {error}") from error
 
-    def posterior_into(self, weights: array[float],
+    def posterior_into(self, weights: array[float] | memoryview,
                        events: Sequence[tuple[S, A, int]] | array[int] | memoryview | None = None) -> None:
         """Write the goals' posterior weights, in the order of the goals given, into ``weights``, after the installed
         events or those given. Packed pairs from ``encode`` can also arrive in a
         contiguous signed 64-bit memoryview."""
+        if isinstance(weights, memoryview):
+            _require_writable_goal_view(weights)
         if events is None or isinstance(events, array):
             self._infer(weights, self._requests if events is None else events)
             return
         if isinstance(events, memoryview):
-            _check_observation_view(events)
+            _check_packed_view(events)
             self._infer(weights, events)
             return
         # Label hashing may re-enter inference. Take exclusive use until the native call returns.
@@ -278,7 +298,7 @@ class GoalBatch(Generic[G, S, A]):
         finally:
             self._idle.append(requests)
 
-    def _infer(self, weights: array[float], requests: array[int] | memoryview) -> None:
+    def _infer(self, weights: array[float] | memoryview, requests: array[int] | memoryview) -> None:
         try:
             self._kernel.infer_goals_into(
                 len(self._columns), self._ends, self._targets, self._chances, self._values,

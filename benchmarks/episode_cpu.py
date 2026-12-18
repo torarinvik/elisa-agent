@@ -281,6 +281,8 @@ WORKLOADS: tuple[tuple[str, str, str, tuple[str, ...], tuple[str, ...]], ...] = 
     ("inverse fit, changing", "planning:changing_inverse", "planning", ("--entry", "inverse_paths"), ()),
     ("inverse fit, fresh", "planning:inverse", "planning", ("--entry", "inverse_paths"), ()),
     ("posterior move forecasts", "planning:expected_moves", "planning", ("--entry", "expected_moves"), ()),
+    ("goal inference and forecast", "planning:infer_and_forecast", "planning",
+     ("--entry", "infer_goals_into", "--entry", "expected_moves"), ()),
     ("changing forecast queries", "planning:changing_forecasts", "planning", ("--entry", "expected_moves"), ()),
     ("goal inference, installed", "planning:watching", "planning", ("--entry", "infer_goals_into"), ()),
     ("goal inference, encoded", "planning:encoded_watching", "planning", ("--entry", "infer_goals_into"), ()),

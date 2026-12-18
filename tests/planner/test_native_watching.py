@@ -111,6 +111,39 @@ def test_batched_move_forecasts_match_filter(along: bool, sureness: float) -> No
     model.expected_into(array("d"), model.encode_queries([]), weights)
 
 
+def test_posterior_and_forecast_share_a_numeric_journal() -> None:
+    if native.load("planning") is None:
+        pytest.skip("requires native planning")
+    watcher = Watching({0: 1., 1: 2.}, [0, 1], lambda state, action: {state + action: 1.},
+                       lambda goal, state: float(state == goal), sureness=1.)
+    events = [(0, 0, 1)]
+    model = watcher.prepare(events)
+    packed = model.encode_queries([(0, 1)])
+    expected = array("d", [0., 0.])
+    reference = array("d", model.posterior(events).values())
+    model.expected_into(expected, packed, reference)
+
+    journal = array("d", [-1.] * 6)
+    weights = memoryview(journal)[1:3]
+    forecast = memoryview(journal)[3:5]
+    queries = memoryview(array("q", [-1, *packed, -1]))[1:-1].toreadonly()
+    model.posterior_into(weights)
+    model.expected_into(forecast, queries, weights.toreadonly())
+    assert journal.tolist() == [-1., *reference, *expected, -1.]
+
+    for invalid in (forecast.toreadonly(), memoryview(journal)[1:5:2], forecast.cast("B")):
+        with pytest.raises(TypeError, match="writable.*double"):
+            model.expected_into(invalid, queries, weights)
+        with pytest.raises(TypeError, match="writable.*double"):
+            model.posterior_into(invalid)
+    with pytest.raises(TypeError, match="signed 64-bit vector"):
+        model.expected_into(forecast, queries.cast("B"), weights)
+    for invalid in (weights.cast("B"), memoryview(journal)[1:5:2]):
+        with pytest.raises(ValueError, match="one double per installed goal"):
+            model.expected_into(forecast, queries, invalid)
+    assert journal.tolist() == [-1., *reference, *expected, -1.]
+
+
 def test_forecast_validates_support_and_preserves_destination() -> None:
     if native.load("planning") is None:
         pytest.skip("requires native planning")
