@@ -627,6 +627,7 @@ export pymodule episodes:
     fn replay_indexed_inquiry
     fn open_indexed_inquiry
     fn step_retained_inquiry
+    fn replay_retained_inquiry
     fn project_readings
     fn project_images
     fn ordered_images

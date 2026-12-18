@@ -51,6 +51,9 @@ extend InquiryLoop:
         def indexed_judgements(state: IndexedInquiry&) -> usize:
             state.actions.count
 
+        def indexed_action_count(state: IndexedInquiry&) -> usize:
+            state.settings.actions
+
         def judge_indexed(state: mutable IndexedInquiry&, codes: view[i64], actions: view[i64], good: view[u8]) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
             raise EpisodeError.InvalidContract if:
                 good.len != actions.len or not valid_replay_readings(codes, state.settings.probes, actions.len)
@@ -58,16 +61,12 @@ extend InquiryLoop:
                 any action in actions where action < 0 or action.usize() >= state.settings.actions
             return if actions.len == 0
             start: usize = state.actions.count
-            state.codes.extend(codes)
-            state.actions.extend(actions)
-            state.good.extend(good)
-            catch admit_indexed_tail(state, start):
+            stage_indexed(state, codes, actions, good)
+            catch admit_indexed_span(state, start, state.actions.count):
                 _:
                     return
                 error failure:
-                    state.codes.resize(start * state.settings.probes)
-                    state.actions.resize(start)
-                    state.good.resize(start)
+                    trim_indexed(state, start)
                     raise failure
 
         def indexed_votes(state: mutable IndexedInquiry&, queries: view[i64], asked: view[i64], tallies: mutable view[f64]) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
@@ -78,9 +77,38 @@ extend InquiryLoop:
         def step_indexed(state: mutable IndexedInquiry&, codes: view[i64], actions: view[i64], good: view[u8], queries: view[i64], asked: view[i64], tallies: mutable view[f64], probes: mutable view[i64]) -> usize error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
             raise EpisodeError.InvalidContract if probes.len != state.settings.probes
             try apply_indexed(state, codes, actions, good, queries, asked, tallies)
-            for index, probe in indexed_view(state).enumerate() |probes|:
-                probes[index] <- probe
-            state.progress.held
+            copy_indexed_view(state, probes)
+
+        # A negative length marks an uncommitted batch. On a recoverable failure the
+        # completed lengths, votes, and current probe order describe the admitted prefix.
+        def replay_retained_indexed(state: mutable IndexedInquiry&, batches: JudgedBatches&, output: mutable BatchVotes&) -> usize error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
+            for index in 0..<output.lengths.len |output|:
+                output.lengths[index] <- -1
+            raise EpisodeError.InvalidContract if batches.kinds != state.settings.actions
+            try check_judged_batches(state.settings.probes, batches, output)
+            _ = |state, output|
+                offset: usize = state.actions.count
+                stage_indexed(state, batches.codes, batches.actions, batches.good)
+                for index, end in batches.ends.enumerate() |state, output, start: mutable usize = offset, query_start: mutable usize = 0|:
+                    _ = |state, output, start, query_start|
+                        stop: usize = offset + end.usize()
+                        if stop > start:
+                            _ =
+                                catch admit_indexed_span(state, start, stop):
+                                    _: 0
+                                    error failure:
+                                        trim_indexed(state, start)
+                                        _ = copy_indexed_view(state, output.probes)
+                                        raise failure
+                        _ = |state, output, query_start|
+                            query_stop: usize = batches.query_ends[index].usize()
+                            _ = |state, output|
+                                width: usize = state.settings.probes
+                                vote_indexed(state, batches.queries[query_start * width:query_stop * width], batches.asked[query_start:query_stop], output.tallies[2 * query_start:2 * query_stop])
+                            output.lengths[index] <- state.progress.held.i64()
+                            query_start <- query_stop
+                        start <- stop
+            copy_indexed_view(state, output.probes)
 
         # Borrow one workspace for the run. The handler sees each result before it fills the next batch.
         def run_indexed(state: mutable IndexedInquiry&, input: mutable IndexedInquiryBuffers&, tallies: mutable view[f64], limit: usize) -> usize error[EpisodeError] can[Memory.Allocate, Abort.Panic, IndexedInquiryStream]:
@@ -101,6 +129,21 @@ extend InquiryLoop:
                     received <- received + 1
 
     private:
+        def stage_indexed(state: mutable IndexedInquiry&, codes: view[i64], actions: view[i64], good: view[u8]) -> void can[Memory.Allocate, Abort.Panic]:
+            state.codes.extend(codes)
+            state.actions.extend(actions)
+            state.good.extend(good)
+
+        def trim_indexed(state: mutable IndexedInquiry&, stop: usize) -> void can[Memory.Allocate, Abort.Panic]:
+            state.codes.resize(stop * state.settings.probes)
+            state.actions.resize(stop)
+            state.good.resize(stop)
+
+        def copy_indexed_view(state: IndexedInquiry&, probes: mutable view[i64]) -> usize can[Abort.Panic]:
+            for index, probe in indexed_view(state).enumerate() |probes|:
+                probes[index] <- probe
+            state.progress.held
+
         def indexed_buffer_shape(entries: usize, width: usize, rows: usize) -> bool can[Abort.Panic]:
             return entries == 0 if width == 0
             entries % width == 0 and entries / width == rows
@@ -125,11 +168,13 @@ extend InquiryLoop:
             values: usize
             kinds: usize
 
-        def admit_indexed_tail(state: mutable IndexedInquiry&, start: usize) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
+        def admit_indexed_span(state: mutable IndexedInquiry&, start: usize, stop: usize) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
             state.progress <- |state|
-                values: usize = highest_code(state.codes[start * state.settings.probes:], state.progress.values)
-                kinds: usize = highest_code(state.actions[start:], state.progress.kinds)
-                held: usize =
-                    history: ProbeCosts::Judgements = ProbeCosts::Judgements{codes: state.codes[:], actions: state.actions[:], good: state.good[:], probes: state.settings.probes, values: values, kinds: kinds}
-                    try advance_indexed(state.settings, history, &state.counted, start, state.probes[:], state.progress.held, state.offers[:])
+                held, values, kinds = |state|
+                    history, values, kinds =
+                        code_stop: usize = stop * state.settings.probes
+                        values: usize = highest_code(state.codes[start * state.settings.probes:code_stop], state.progress.values)
+                        kinds: usize = highest_code(state.actions[start:stop], state.progress.kinds)
+                        (ProbeCosts::Judgements{codes: state.codes[:code_stop], actions: state.actions[:stop], good: state.good[:stop], probes: state.settings.probes, values: values, kinds: kinds}, values, kinds)
+                    (try advance_indexed(state.settings, history, &state.counted, start, state.probes[:], state.progress.held, state.offers[:]), values, kinds)
                 IndexedProgress{held: held, values: values, kinds: kinds}

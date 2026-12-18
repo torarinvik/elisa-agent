@@ -798,6 +798,22 @@ class IndexedInquiryRound(NamedTuple):
     votes: np.ndarray
 
 
+class IndexedInquiryReplay(NamedTuple):
+    """The final probe order, its length at each batch, and the query votes."""
+
+    view: np.ndarray
+    lengths: np.ndarray
+    votes: np.ndarray
+
+
+class IndexedInquiryScheduleError(ValueError):
+    """The completed prefix of a rejected retained schedule, if any."""
+
+    def __init__(self, completed: IndexedInquiryReplay | None) -> None:
+        super().__init__("invalid or exhausted indexed inquiry schedule")
+        self.completed = completed
+
+
 class IndexedInquirySession:
     """An online numeric inquiry whose history and counts are owned by Elisa."""
 
@@ -841,6 +857,44 @@ class IndexedInquirySession:
                 raise ValueError("invalid indexed inquiry round") from error
         return IndexedInquiryRound(view[:held], votes)
 
+    def replay(self, rows: np.ndarray, actions: np.ndarray, good: np.ndarray, ends: np.ndarray,
+               queries: np.ndarray, asked: np.ndarray, query_ends: np.ndarray) -> IndexedInquiryReplay:
+        """Admit and answer several ready batches without resetting the learner.
+
+        Each pair of cumulative ends delimits one batch of judgments and
+        full-width queries. The final view's prefixes reconstruct the view at
+        each batch. A malformed schedule admits nothing. A recoverable solver
+        failure exposes the admitted prefix in `IndexedInquiryScheduleError.completed`.
+        """
+        rows, actions, good, queries, asked = _indexed_columns(rows, actions, good, queries, asked)
+        ends, query_ends = _indexed_ends(ends, query_ends)
+        if rows.shape[1] != self._probes:
+            raise ValueError("inquiry readings must use the session's probe width")
+        view = np.empty(self._probes, dtype=np.int64)
+        lengths = np.empty(len(ends), dtype=np.int64)
+        votes = np.empty((len(asked), 2), dtype=np.float64)
+        with self._lock:
+            if self._handle is None:
+                raise RuntimeError("indexed inquiry session is closed")
+            kernel = self._kernel
+            if not hasattr(kernel, "replay_retained_inquiry"):
+                raise RuntimeError("indexed inquiry schedules require a compiled episodes extension with retained replay")
+            try:
+                held = kernel.replay_retained_inquiry(
+                    self._handle, rows.ravel(), np.ascontiguousarray(actions),
+                    np.ascontiguousarray(good).view(np.uint8), np.ascontiguousarray(ends),
+                    queries.ravel(), np.ascontiguousarray(asked), np.ascontiguousarray(query_ends),
+                    view, lengths, votes.ravel(),
+                )
+            except kernel.EpisodeError as error:
+                count = np.count_nonzero(lengths >= 0)
+                completed = None
+                if count:
+                    completed = IndexedInquiryReplay(view[:lengths[count - 1]], lengths[:count],
+                                                     votes[:query_ends[count - 1]])
+                raise IndexedInquiryScheduleError(completed) from error
+        return IndexedInquiryReplay(view[:held], lengths, votes)
+
     def close(self) -> None:
         """Release the retained native state."""
         with self._lock:
@@ -863,17 +917,19 @@ def _indexed_columns(rows: np.ndarray, actions: np.ndarray, good: np.ndarray,
             or actions.shape != (len(rows),) or good.shape != actions.shape
             or asked.shape != (len(queries),)):
         raise ValueError("expected aligned judgment and query columns")
-    if good.dtype != np.bool_ or any(column.dtype != np.int64 for column in (rows, actions, queries, asked)):
+    if (good.dtype != np.bool_ or rows.dtype != np.int64 or actions.dtype != np.int64
+            or queries.dtype != np.int64 or asked.dtype != np.int64):
         raise TypeError("expected int64 inquiry columns and boolean verdicts")
     return rows, actions, good, queries, asked
 
 
-class IndexedInquiryReplay(NamedTuple):
-    """The final probe order, its length at each batch, and the query votes."""
-
-    view: np.ndarray
-    lengths: np.ndarray
-    votes: np.ndarray
+def _indexed_ends(ends: np.ndarray, query_ends: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    ends, query_ends = np.asarray(ends), np.asarray(query_ends)
+    if ends.ndim != 1 or query_ends.shape != ends.shape:
+        raise ValueError("judgment and query batch ends must have the same shape")
+    if ends.dtype != np.int64 or query_ends.dtype != np.int64:
+        raise TypeError("expected int64 batch ends")
+    return ends, query_ends
 
 
 def replay_indexed_inquiry(rows: np.ndarray, actions: np.ndarray, good: np.ndarray, ends: np.ndarray,
@@ -887,11 +943,7 @@ def replay_indexed_inquiry(rows: np.ndarray, actions: np.ndarray, good: np.ndarr
     judgment rows. Action IDs index a catalog of size action_count.
     """
     rows, actions, good, queries, asked = _indexed_columns(rows, actions, good, queries, asked)
-    ends, query_ends = np.asarray(ends), np.asarray(query_ends)
-    if ends.ndim != 1 or query_ends.shape != ends.shape:
-        raise ValueError("judgment and query batch ends must have the same shape")
-    if ends.dtype != np.int64 or query_ends.dtype != np.int64:
-        raise TypeError("expected int64 batch ends")
+    ends, query_ends = _indexed_ends(ends, query_ends)
     width = rows.shape[1]
     view, lengths = np.empty(width, np.int64), np.empty(len(ends), np.int64)
     votes = np.empty((len(asked), 2), np.float64)

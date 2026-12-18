@@ -51,3 +51,17 @@ def step_retained_inquiry(capsule: py::Object, rows: view[i64], actions: view[i6
     arena: mutable Arena& = &owner.arena
     in arena:
         return (try InquiryLoop::step_indexed(&owner.learner, rows, actions, good, queries, asked, tallies, probes)).i64()
+
+def replay_retained_inquiry(capsule: py::Object, rows: view[i64], actions: view[i64], good: view[u8], ends: view[i64], queries: view[i64], asked: view[i64], query_ends: view[i64], probes: mutable view[i64], lengths: mutable view[i64], tallies: mutable view[f64]) -> i64 error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+    if PyCapsule_IsValid(capsule, InquiryCapsuleName) == 0:
+        for index in 0..<lengths.len |lengths|:
+            lengths[index] <- -1
+        raise EpisodeError.InvalidContract
+    owner: mutable InquiryCapsule& =
+        raw: mutable void& = get PyCapsule_GetPointer(capsule, InquiryCapsuleName) else raise EpisodeError.InvalidContract
+        raw.cast[mutable InquiryCapsule&]
+    arena: mutable Arena& = &owner.arena
+    in arena:
+        batches: InquiryLoop::JudgedBatches = InquiryLoop::JudgedBatches{codes: rows, actions: actions, good: good, ends: ends, queries: queries, asked: asked, query_ends: query_ends, kinds: InquiryLoop::indexed_action_count(&owner.learner)}
+        output: mutable InquiryLoop::BatchVotes = InquiryLoop::BatchVotes{probes: probes, lengths: lengths, tallies: tallies}
+        return (try InquiryLoop::replay_retained_indexed(&owner.learner, batches, &output)).i64()

@@ -89,17 +89,8 @@ module InquiryLoop:
             tallies: mutable view[f64]
 
         def replay_judged(settings: Inquirer&, batches: JudgedBatches&, output: mutable BatchVotes&) -> usize error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
-            raise EpisodeError.InvalidContract if:
-                settings.largest < 0 or not (settings.keep >= 0.0 and settings.keep < 1.0) or not (settings.price >= 0.0)
-                output.probes.len != settings.probes or output.lengths.len != batches.ends.len
-                batches.actions.len != batches.good.len or batches.ends.len != batches.query_ends.len
-                output.tallies.len % 2 != 0 or output.tallies.len / 2 != batches.asked.len
-                not valid_batch_ends(batches.ends, batches.actions.len) or not valid_batch_ends(batches.query_ends, batches.asked.len)
-                not valid_replay_readings(batches.codes, settings.probes, batches.actions.len)
-                not valid_replay_readings(batches.queries, settings.probes, batches.asked.len)
-                any verdict in batches.good where verdict > 1
-                any action in batches.actions where action < 0 or action.usize() >= batches.kinds
-                any action in batches.asked where action < 0 or action.usize() >= batches.kinds
+            raise EpisodeError.InvalidContract if settings.largest < 0 or not (settings.keep >= 0.0 and settings.keep < 1.0) or not (settings.price >= 0.0)
+            try check_judged_batches(settings.probes, batches, output)
             config: IndexedInquiryConfig = IndexedInquiryConfig{probes: settings.probes, actions: batches.kinds, largest: settings.largest.usize(), keep: settings.keep, odds: settings.odds, price: settings.price, limit: settings.limit}
             for index, end in batches.ends.enumerate() |output, offers: mutable darray[f64] = [0.0 for _ in 0..<settings.probes], held: mutable usize = 0, counted: mutable RelevanceCounts = try empty_counts(relevance(settings, 0), 0, batches.actions[:0]), values: mutable usize = 1, kinds: mutable usize = 1| -> held:
                 held <- |output, counted, values, kinds|
@@ -138,6 +129,18 @@ module InquiryLoop:
                 state <- try stepped(settings, state, view[0..<held], offers, step, steps)
                 held, state <- try grow(settings, state, view, held)
                 taken <- step + 1
+
+    def check_judged_batches(width: usize, batches: JudgedBatches&, output: BatchVotes&) -> void error[EpisodeError] can[Abort.Panic]:
+        raise EpisodeError.InvalidContract if:
+            output.probes.len != width or output.lengths.len != batches.ends.len
+            batches.actions.len != batches.good.len or batches.ends.len != batches.query_ends.len
+            output.tallies.len % 2 != 0 or output.tallies.len / 2 != batches.asked.len
+            not valid_batch_ends(batches.ends, batches.actions.len) or not valid_batch_ends(batches.query_ends, batches.asked.len)
+            not valid_replay_readings(batches.codes, width, batches.actions.len)
+            not valid_replay_readings(batches.queries, width, batches.asked.len)
+            any verdict in batches.good where verdict > 1
+            any action in batches.actions where action < 0 or action.usize() >= batches.kinds
+            any action in batches.asked where action < 0 or action.usize() >= batches.kinds
 
     def valid_batch_ends(ends: view[i64], count: usize) -> bool can[Abort.Panic]:
         last =

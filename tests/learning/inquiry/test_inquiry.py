@@ -5,7 +5,9 @@ from typing import cast
 import numpy as np
 import pytest
 
-from nca.learning.inquiry import IndexedInquirySession, Inquiry, InquiryActionCatalog, replay_indexed_inquiry
+from nca.learning.inquiry import (
+    IndexedInquiryScheduleError, IndexedInquirySession, Inquiry, InquiryActionCatalog, replay_indexed_inquiry,
+)
 
 Situation = tuple[int, ...]
 
@@ -564,6 +566,48 @@ def test_native_indexed_schedule_matches_incremental_inquiry(largest: int, keep:
     with pytest.raises(ValueError, match="invalid indexed inquiry schedule"):
         replay_indexed_inquiry(rows, actions, good, ends[::-1], queries, asked, query_ends,
                                action_count=3, **settings)
+
+    with IndexedInquirySession(rows.shape[1], action_count=3, **settings) as learner:
+        before = learner.replay(rows[:36], actions[:36], good[:36], ends[:3],
+                                queries[:8], asked[:8], query_ends[:3])
+        after = learner.replay(rows[36:], actions[36:], good[36:], ends[3:] - 36,
+                               queries[8:], asked[8:], query_ends[3:] - 8)
+        np.testing.assert_array_equal(before.view, replayed.view[:replayed.lengths[2]])
+        np.testing.assert_array_equal(before.lengths, replayed.lengths[:3])
+        np.testing.assert_array_equal(before.votes, replayed.votes[:8])
+        np.testing.assert_array_equal(after.view, replayed.view)
+        np.testing.assert_array_equal(after.lengths, replayed.lengths[3:])
+        np.testing.assert_array_equal(after.votes, replayed.votes[8:])
+
+
+def test_retained_schedule_reports_and_preserves_only_the_completed_prefix() -> None:
+    rows = np.array([[0, 7], [1, 7], [2, np.iinfo(np.int64).max], [1, 7]], dtype=np.int64)
+    actions = np.zeros(4, dtype=np.int64)
+    good = np.array([True, False, True, True])
+    queries = np.array([[0, 7], [1, 7]] * 3, dtype=np.int64)
+    asked = np.zeros(len(queries), dtype=np.int64)
+    ends, query_ends = np.array([2, 3, 4]), np.array([2, 4, 6])
+    settings = dict(action_count=1, largest=1, price=.1)
+    expected = replay_indexed_inquiry(rows[[0, 1, 3]], actions[:3], good[[0, 1, 3]], np.array([2, 3]),
+                                      queries[:4], asked[:4], query_ends[:2], **settings)
+
+    with IndexedInquirySession(rows.shape[1], **settings) as learner:
+        # An invalid query in the last batch must prevent even the first admission.
+        with pytest.raises(IndexedInquiryScheduleError) as malformed:
+            learner.replay(rows, actions, good, ends, queries, asked + [0, 0, 0, 0, 0, 1], query_ends)
+        assert malformed.value.completed is None
+
+        with pytest.raises(IndexedInquiryScheduleError) as exhausted:
+            learner.replay(rows, actions, good, ends, queries, asked, query_ends)
+        prefix = exhausted.value.completed
+        assert prefix is not None
+        np.testing.assert_array_equal(prefix.view, expected.view[:expected.lengths[0]])
+        np.testing.assert_array_equal(prefix.lengths, expected.lengths[:1])
+        np.testing.assert_array_equal(prefix.votes, expected.votes[:2])
+
+        resumed = learner.step(rows[3:], actions[3:], good[3:], queries[2:4], asked[2:4])
+        np.testing.assert_array_equal(resumed.view, expected.view)
+        np.testing.assert_array_equal(resumed.votes, expected.votes[2:])
 
 
 def test_indexed_session_retains_native_state_and_returns_owned_results() -> None:

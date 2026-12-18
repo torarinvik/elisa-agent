@@ -2118,6 +2118,13 @@ call. Elisa validates the queries before admitting the batch, and the
 returned view and votes are backed by caller-owned arrays. The session
 retains the learner in a private arena and releases it on close.
 
+When several batches are ready, `IndexedInquirySession.replay` submits a
+window with paired cumulative ends. Elisa checks the entire window and stages
+its rows once. It admits each batch and scores its queries over the resulting
+prefix. The next window starts from that same learner. Malformed input leaves
+it unchanged. On a recoverable capacity failure, the exception carries the
+completed window prefix and Elisa discards the uncommitted rows.
+
 Python reserves private record and class arrays for the first batch.
 Inquiry and Python replay share the same Elisa class-table sizing rule.
 It keeps the power-of-two table at most half full and checks allocation

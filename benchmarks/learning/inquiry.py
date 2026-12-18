@@ -211,8 +211,19 @@ def replaying_retained_indexed_batches() -> tuple[Callable[[], int], Callable[[]
     return _appending(typed=True, scheduled_batches=64, retained_session=True)
 
 
+def replaying_retained_indexed_windows() -> tuple[Callable[[], int], Callable[[], None]]:
+    """Submit 64 batches in four retained windows of 16 ready batches."""
+    return _appending(typed=True, scheduled_batches=64, window_batches=16)
+
+
+def replaying_retained_indexed_windows_of_32() -> tuple[Callable[[], int], Callable[[], None]]:
+    """Submit 64 batches in two retained windows of 32 ready batches."""
+    return _appending(typed=True, scheduled_batches=64, window_batches=32)
+
+
 def _appending(*, typed: bool, indexed: bool = False, indexed_votes: bool = False,
-               scheduled_batches: int = 0, retained_session: bool = False) -> tuple[Callable[[], int], Callable[[], None]]:
+               scheduled_batches: int = 0, retained_session: bool = False,
+               window_batches: int = 0) -> tuple[Callable[[], int], Callable[[], None]]:
     import numpy as np
 
     from nca.learning.inquiry import (
@@ -242,6 +253,7 @@ def _appending(*, typed: bool, indexed: bool = False, indexed_votes: bool = Fals
 
     schedule: IndexedInquiryReplay | None = None
     rounds: list[IndexedInquiryRound] = []
+    windows: list[IndexedInquiryReplay] = []
     if retained_session:
         full_queries = np.zeros((len(pairs), rows.shape[1]), dtype=np.int64)
         full_queries[:, 0] = queries.ravel()
@@ -261,6 +273,25 @@ def _appending(*, typed: bool, indexed: bool = False, indexed_votes: bool = Fals
         full_queries = np.zeros((scheduled_batches * len(pairs), rows.shape[1]), dtype=np.int64)
         full_queries[:, 0] = np.tile(queries.ravel(), scheduled_batches)
         requested = np.tile(alternatives, scheduled_batches)
+
+        if window_batches:
+            boundaries = []
+            first_row = first_query = 0
+            for first in range(0, scheduled_batches, window_batches):
+                stop = first + window_batches
+                next_row, next_query = ends[stop - 1], int(query_ends[stop - 1])
+                boundaries.append((slice(first_row, next_row), slice(first_query, next_query),
+                                   judgment_ends[first:stop] - first_row, query_ends[first:stop] - first_query))
+                first_row, first_query = next_row, next_query
+
+            def run_windows() -> int:
+                windows.clear()
+                with IndexedInquirySession(rows.shape[1], action_count=len(catalog.actions),
+                                           largest=1, price=.1, limit=1) as learner:
+                    for judgments, observations, judgment_cuts, query_cuts in boundaries:
+                        windows.append(learner.replay(rows[judgments], ids[judgments], flags[judgments], judgment_cuts,
+                                                      full_queries[observations], requested[observations], query_cuts))
+                return len(rows)
 
         def run_schedule() -> int:
             nonlocal schedule
@@ -289,6 +320,10 @@ def _appending(*, typed: bool, indexed: bool = False, indexed_votes: bool = Fals
             if any(batch.view.tolist() != [0] for batch in rounds):
                 raise RuntimeError("expected a stable one-probe view")
             votes = [batch.votes for batch in rounds]
+        elif window_batches:
+            if any(window.view.tolist() != [0] or not np.all(window.lengths == 1) for window in windows):
+                raise RuntimeError("expected a stable one-probe view")
+            votes = np.concatenate([window.votes for window in windows]).reshape(scheduled_batches, len(pairs), 2)
         elif schedule is not None:
             if schedule.view.tolist() != [0] or not np.all(schedule.lengths == 1):
                 raise RuntimeError("expected a stable one-probe view")
@@ -300,6 +335,8 @@ def _appending(*, typed: bool, indexed: bool = False, indexed_votes: bool = Fals
 
     if retained_session:
         return run_retained, check
+    if window_batches:
+        return run_windows, check
     return (run_schedule if scheduled_batches else run), check
 
 
