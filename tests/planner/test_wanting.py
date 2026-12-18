@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from array import array
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from math import exp
 
 import pytest
@@ -395,6 +395,37 @@ def test_goal_valuation_skips_unreached_and_disabled_pairs_and_stops_on_error() 
     with pytest.raises(LookupError, match="valuation failed"):
         watching.prepare([(1, "right", 2)])
     assert calls == [(1, 2), (3, 2)]
+
+
+def test_observation_rows_stop_at_first_extra_field_and_propagate_errors() -> None:
+    from nca import native
+
+    kernel = native.load("planning")
+    if kernel is None:
+        pytest.skip("requires the native planning extension")
+
+    def oversized() -> Iterator[int]:
+        yield from (1, 2, 3, 4)
+        pytest.fail("read past the first extra observation field")
+
+    def broken() -> Iterator[int]:
+        yield from (1, 2, 3)
+        raise LookupError("row failed")
+
+    class Reordered(tuple[int, int, int]):
+        def __iter__(self) -> Iterator[int]:
+            yield from reversed(self)
+
+    output = array("q", [-1, -1])
+    assert not kernel.group_observations([oversized()], 1, {})
+    assert not kernel.encode_observations([oversized()], {1: 0}, {2: 0}, 1, output)
+    with pytest.raises(LookupError, match="row failed"):
+        kernel.group_observations([broken()], 1, {})
+    with pytest.raises(LookupError, match="row failed"):
+        kernel.encode_observations([broken()], {1: 0}, {2: 0}, 1, output)
+    assert output.tolist() == [-1, -1]
+    assert kernel.encode_observations([Reordered((3, 2, 1))], {1: 0}, {2: 0}, 1, output)
+    assert output.tolist() == [0, 3]
 
 
 def test_observation_grouping_preserves_order_and_checks_depth_before_discovery() -> None:

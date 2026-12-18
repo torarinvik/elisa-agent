@@ -2744,7 +2744,9 @@ views. Each call holds an immutable tuple of references while callbacks
 run. A fresh batch shares one tuple across discovery, valuation and
 encoding so callbacks can replace or remove entries in the caller's list
 without changing which moves the filter receives.
-Each observation row is frozen separately before looking up its labels.
+The traversal borrows exact tuple fields, snapshots mutable list rows
+before hashing labels, and unpacks other rows through their iterators.
+It stops at the first excess field, even when a row has no end.
 For Python callback models, `discover_observations` collects roots in
 observation order, sorts only occupied horizons in Elisa and discovers
 transitions in the same call. Static `TransitionRoots` handlers supply
