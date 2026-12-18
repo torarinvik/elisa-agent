@@ -351,18 +351,15 @@ class ReplayedRelevance:
         records, classes = self._records, self._classes
         used = int(classes[2][0]) if classes else 0
         needed = 2 * (used + self._sets * rows)
-        if not classes:
+        if not classes or needed > len(classes[1]) // 2:
             slots = max(64, 1 << (needed - 1).bit_length())
+            classes = (np.empty(slots * (2 + self.largest), np.int64), np.empty(2 * slots, np.int64),
+                       np.empty(1, np.int64))
+        if not records:
             size = len(self._actions) * self._sets
             records = (np.empty(size, np.uint8), np.empty(size, np.uint8), np.empty(size, np.int64),
                        np.empty(size, np.int64), np.empty(size, np.float64))
-            classes = (np.empty(slots * (2 + self.largest), np.int64), np.empty(2 * slots, np.int64),
-                       np.empty(1, np.int64))
             return records, classes
-        if needed > len(classes[1]) // 2:
-            fresh = self._fresh_classes(1 << (needed - 1).bit_length())
-            self._native.relevance_regrow(self.largest, *classes, *fresh)
-            classes = fresh
         held = len(records[0]) // self._sets
         if held < len(self._actions):
             extra = self._fresh_records(len(self._actions) - held)
@@ -393,8 +390,11 @@ class ReplayedRelevance:
         settings = (self.components, self.largest, float(self.keep), float(self.negligible), bool(self.odds))
         if goods:
             records, classes = self._reserve(len(goods))
-            status = self._native.relevance_replay(*records, *classes, *settings, codes, actions, goods,
-                                                   queries, asked, votes.reshape(-1), not self._classes)
+            batch = (*records, *classes, *settings, codes, actions, goods, queries, asked, votes.reshape(-1))
+            if self._classes and classes is not self._classes:
+                status = self._native.relevance_grow_replay(*self._classes, *batch)
+            else:
+                status = self._native.relevance_replay(*batch, not self._classes)
             if status != self._JUDGED:
                 raise RuntimeError(f"reserved relevance storage rejected with status {status}")
             self._records, self._classes = records, classes

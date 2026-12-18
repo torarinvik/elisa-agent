@@ -1925,8 +1925,11 @@ appends only the new projected rows, numeric action IDs and verdicts to
 the existing learner. A view change still requires full replay.
 `learning.inquiry:appending` measures admission and voting over 32
 then 1,024 coded observations. It checks both votes against independent
-scalar histories and requires two growth calls, two replay calls and one
-table expansion. Five samples on 18 December 2026 measured 21.57–23.66%
+scalar histories and requires two view updates, one initial replay and
+one replay that expands the relevance table. Elisa clears and rehashes
+private replacement storage before applying pending judgements. Python
+publishes the table only after success. Five samples on 18 December
+2026 measured 20.50–21.51%
 outside Elisa, above the 5% budget.
 
 The `inquiry rebuild` controls in `benchmarks/episode_cpu.py --workloads`

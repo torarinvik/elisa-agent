@@ -108,6 +108,10 @@ module RelevanceState:
                 tallies[2 * query] <- share.good
                 tallies[2 * query + 1] <- share.bad
 
+        def expand(settings: Settings&, old: Classes&, fresh: mutable Classes&) -> void can[Abort.Panic]:
+            clear_classes(fresh)
+            regrow(settings, old, fresh)
+
         # Moves every filled slot of `old` into the empty table `fresh`.
         def regrow(settings: Settings&, old: Classes&, fresh: mutable Classes&) -> void can[Abort.Panic]:
             for slot in 0..<slots(settings, old):
@@ -128,6 +132,9 @@ module RelevanceState:
             records.contradicted[index] <- 0
             records.right[index] <- 0
             records.weight[index] <- 0.0 if settings.odds else 1.0
+        clear_classes(classes)
+
+    def clear_classes(classes: mutable Classes&) -> void can[Abort.Panic]:
         fill_table(classes.keys, -1)
         fill_table(classes.counts, 0)
         classes.used[0] <- 0

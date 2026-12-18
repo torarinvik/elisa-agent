@@ -310,3 +310,27 @@ def test_fresh_replay_initializes_only_after_the_whole_batch_fits(odds: bool) ->
     assert list(answers) == [0 if odds else 2, 0]
     assert state[-1][0] == 2
     assert sum(state[-2]) == 2
+
+
+def test_growth_replays_into_dirty_storage_and_preserves_old_table_on_rejection() -> None:
+    from array import array
+
+    learner = ReplayedRelevance(1, largest=1)
+    records = learner._fresh_records(1)
+    old = learner._fresh_classes(4)
+    fresh = learner._fresh_classes(8)
+    query = array("q", [0])
+    tallies = array("d", [-1, -1])
+    batch = (1, 1, 0.0, 1e-9, False, query, query, bytes([1]), query, query, tallies)
+    assert learner._native.relevance_replay(*records, *old, *batch) == 0
+    before = [part.copy() for part in (*records, *old)]
+    grow = learner._native.relevance_grow_replay
+    with pytest.raises(learner._native.EpisodeError):
+        grow(*old, *records, *fresh, *batch[:-2], array("q"), tallies)
+    assert list(tallies) == [2, 0]
+    assert all((now == saved).all() for now, saved in zip((*records, *old), before, strict=True))
+    for part in fresh:
+        part.fill(99)
+    assert grow(*old, *records, *fresh, *batch) == 0
+    assert fresh[2][0] == old[2][0]
+    assert list(tallies) == [2, 0]
