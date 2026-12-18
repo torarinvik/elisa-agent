@@ -634,6 +634,40 @@ def test_inverse_features_check_both_sequence_lengths_and_iteration() -> None:
     assert not kernel.inverse_features({}, set(), lambda _: [], 0, output)
 
 
+def test_planner_snapshots_bound_custom_rows_before_conversion() -> None:
+    from nca import native
+
+    kernel = native.load("planning")
+    if kernel is None:
+        pytest.skip("requires the native planning extension")
+
+    class Oversized:
+        def __len__(self) -> int:
+            return 2
+
+        def __iter__(self) -> Iterator[int]:
+            yield from (0, 1, 2)
+            pytest.fail("read past the first excess field")
+
+    class Edges:
+        def items(self) -> list[Oversized]:
+            return [Oversized()]
+
+    output = array("d", [-1., -1.])
+    assert not kernel.inverse_features((0,), {0}, lambda _: Oversized(), 2, output)
+    assert output.tolist() == [-1., -1.]
+    assert kernel.measure_paths([Oversized()], array("q", [0])) < 0
+    assert not kernel.fixed_transitions((0,), (0,), lambda *_: Edges(), {0: 0}, 0,
+                                        lambda *_: pytest.fail("published an invalid transition"))
+
+    def broken() -> Iterator[int]:
+        yield from (0, 1)
+        raise LookupError("broken pair")
+
+    with pytest.raises(LookupError, match="broken pair"):
+        kernel.measure_paths([broken()], array("q", [0]))
+
+
 def test_inverse_features_hold_items_across_numeric_conversion() -> None:
     from nca import native
 

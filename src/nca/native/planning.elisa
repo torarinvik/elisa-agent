@@ -238,11 +238,26 @@ handler static StorePaths(ids: py::Object, columns: py::Object, width: i64, last
 
 def visit_paths(paths: view[py::Object], count: usize) -> i64 can[ObservedPath, Abort.Panic]:
     return -1 if paths.len != count
+    tuple_type: py::Object = get tuple_row_type() else return -1
+    defer block:
+        Py_DecRef(tuple_type)
+    list_type: py::Object = get list_row_type() else return -1
+    defer block:
+        Py_DecRef(list_type)
     written: usize =
         for position, item in paths.enumerate() |start: mutable usize = 0| -> start:
-            path: py::Object = get PySequence_Tuple(item) else return -1
+            # The outer view already owns each exact tuple through the call.
+            kind: py::Object = get PyObject_Type(item) else return -1
             defer block:
-                Py_DecRef(path)
+                Py_DecRef(kind)
+            path: py::Object =
+                if kind == tuple_type:
+                    item
+                else:
+                    get snapshot_row(item, 2, kind == list_type) else return -1
+            defer block:
+                if kind != tuple_type:
+                    Py_DecRef(path)
             return -1 if PyTuple_Size(path) != 2
             states: py::Object = get PyTuple_GetItem(path, 0) else return -1
             moves: py::Object = get PyTuple_GetItem(path, 1) else return -1
@@ -366,6 +381,12 @@ permission RootInput:
 
 def transition_rows(depths: view[i64], count: isize, states: py::Object, actions: py::Object, model: py::Object, ids: py::Object, base: i64) -> TransitionRows can[TransitionRoots, TransitionTarget, Abort.Panic, Memory.Allocate]:
     result: mutable TransitionRows = TransitionRows{ends: [], targets: [], chances: [], valid: false}
+    tuple_type: py::Object = get tuple_row_type() else return result
+    defer block:
+        Py_DecRef(tuple_type)
+    list_type: py::Object = get list_row_type() else return result
+    defer block:
+        Py_DecRef(list_type)
     result <-
         return result if base < 0 or PySequence_Size(states) < 0 or PyDict_Size(ids) < 0
         width: isize = PyTuple_Size(actions)
@@ -409,9 +430,7 @@ def transition_rows(depths: view[i64], count: isize, states: py::Object, actions
                         for edge in 0..<PyList_Size(items) |result|:
                             pair: py::Object =
                                 item: py::Object = get PySequence_GetItem(items, edge) else return result
-                                defer block:
-                                    Py_DecRef(item)
-                                get PySequence_Tuple(item) else return result
+                                get take_row(item, 2, tuple_type, list_type) else return result
                             defer block:
                                 Py_DecRef(pair)
                             return result if PyTuple_Size(pair) != 2

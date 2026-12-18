@@ -2688,6 +2688,10 @@ after 100 training rounds. The Python binding uses three static handlers
 for `ObservedPath`. Each traversal holds a read-only view of the outer
 path sequence so a label callback can clear the original list without
 invalidating later paths. The next call takes a fresh snapshot.
+Elisa borrows exact tuple pairs from this view and snapshots list pairs
+before inspecting their contents. For custom path pairs, transition
+pairs and feature rows it consumes at most one field beyond the expected
+width, even when the iterator disagrees with its declared length.
 Installation groups decision states by remaining
 depth and records cumulative path lengths in the same pass. Replacement
 paths only need measurement. Encoding rechecks every boundary after

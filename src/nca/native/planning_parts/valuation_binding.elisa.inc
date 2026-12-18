@@ -72,14 +72,20 @@ extern PyObject_Size(value: py::Object) -> isize
 
 # Snapshot one row before converting its entries. A numeric conversion
 # may run Python code that mutates the sequence returned by the callback.
-def feature_row(features: py::Object, state: py::Object, width: usize) -> py::Object?:
+def feature_row(features: py::Object, state: py::Object, width: usize, tuple_type: py::Object, list_type: py::Object) -> py::Object?:
     row: py::Object = get PyObject_CallOneArg(features, state) else return null
-    defer block:
+    if PyObject_Size(row) != width.isize():
         Py_DecRef(row)
-    return null if PyObject_Size(row) != width.isize()
-    PySequence_Tuple(row)
+        return null
+    take_row(row, width.isize(), tuple_type, list_type)
 
 def inverse_features(states: py::Object, reached: py::Object, features: py::Object, width: i64, output: mutable view[f64]) -> bool can[Abort.Panic]:
+    tuple_type: py::Object = get tuple_row_type() else return false
+    defer block:
+        Py_DecRef(tuple_type)
+    list_type: py::Object = get list_row_type() else return false
+    defer block:
+        Py_DecRef(list_type)
     iterator: py::Object = get PyObject_GetIter(states) else return false
     defer block:
         Py_DecRef(iterator)
@@ -100,7 +106,7 @@ def inverse_features(states: py::Object, reached: py::Object, features: py::Obje
                 for column in 0..<width.usize() |output|:
                     output[offset + column] <- 0.0
             else:
-                row: py::Object = get feature_row(features, state, width.usize()) else return false
+                row: py::Object = get feature_row(features, state, width.usize(), tuple_type, list_type) else return false
                 defer block:
                     Py_DecRef(row)
                 return false if PyTuple_Size(row) != width.isize()

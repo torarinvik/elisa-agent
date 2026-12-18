@@ -60,6 +60,51 @@ handler static StoreQueries(ids: py::Object, output: mutable view[i64]) for Obse
 extern PyTuple_New(size: isize) -> py::Object?
 extern PyObject_Type(value: py::Object) -> py::Object?
 
+def tuple_row_type() -> py::Object?:
+    empty: py::Object = get PyTuple_New(0) else return null
+    defer block:
+        Py_DecRef(empty)
+    PyObject_Type(empty)
+
+def list_row_type() -> py::Object?:
+    empty: py::Object = get PyList_New(0) else return null
+    defer block:
+        Py_DecRef(empty)
+    PyObject_Type(empty)
+
+# Transfer the caller's owned reference for exact tuples. Other rows must
+# stay alive until their fields have been copied.
+def take_row(item: py::Object, width: isize, tuple_type: py::Object, list_type: py::Object) -> py::Object?:
+    if PyObject_Type(item) is kind:
+        defer block:
+            Py_DecRef(kind)
+        return item if kind == tuple_type
+        defer block:
+            Py_DecRef(item)
+        return snapshot_row(item, width, kind == list_type)
+    Py_DecRef(item)
+    null
+
+# A custom iterator may disagree with its length or never finish. Ignore
+# its length hint and consume only through the first excess field.
+def snapshot_row(item: py::Object, width: isize, plain_list: bool) -> py::Object?:
+    if plain_list:
+        return null if PyList_Size(item) != width
+        return PySequence_Tuple(item)
+    row: py::Object = get PyObject_GetIter(item) else return null
+    defer block:
+        Py_DecRef(row)
+    fields: py::Object = get PyList_New(0) else return null
+    defer block:
+        Py_DecRef(fields)
+    for index in 0..<width:
+        field: py::Object = get PyIter_Next(row) else return null
+        defer block:
+            Py_DecRef(field)
+        return null if PyList_Append(fields, field) != 0
+    return null if not row_ended(row)
+    PySequence_Tuple(fields)
+
 def visit_tuple(index: usize, row: py::Object, width: isize) -> bool can[Observation, Abort.Panic]:
     return false if PyTuple_Size(row) != width
     state: py::Object = get PyTuple_GetItem(row, 0) else return false
@@ -95,18 +140,10 @@ def visit_stream(index: usize, item: py::Object, width: isize) -> bool can[Obser
     Observation.accept(index, state, second, horizon)
 
 def visit_observations(events: view[py::Object], width: isize) -> bool can[Observation, Abort.Panic]:
-    tuple_type: py::Object =
-        empty: py::Object = get PyTuple_New(0) else return false
-        defer block:
-            Py_DecRef(empty)
-        get PyObject_Type(empty) else return false
+    tuple_type: py::Object = get tuple_row_type() else return false
     defer block:
         Py_DecRef(tuple_type)
-    list_type: py::Object =
-        empty: py::Object = get PyList_New(0) else return false
-        defer block:
-            Py_DecRef(empty)
-        get PyObject_Type(empty) else return false
+    list_type: py::Object = get list_row_type() else return false
     defer block:
         Py_DecRef(list_type)
     # Exact tuples are pinned by the outer view. Freeze lists before callbacks
