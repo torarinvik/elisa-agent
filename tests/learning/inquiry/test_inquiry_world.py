@@ -237,3 +237,24 @@ def test_negative_query_in_final_history_prevents_native_publication() -> None:
     for column, saved in zip(state, before, strict=True):
         np.testing.assert_array_equal(column, saved)
     assert tallies.tolist() == [-1.] * 4
+
+
+def test_replay_checks_each_observed_width_before_encoding() -> None:
+    from nca.learning.relevance import ReplayedRelevance
+
+    class ChangingRow(list[int]):
+        def __len__(self) -> int:
+            return 2
+
+    learner = ReplayedRelevance(2, largest=1)
+    learner.judge((1, 2), "a", True)
+    before = learner._values.copy()
+    short, long = ChangingRow([3]), ChangingRow([4, 5, 6])
+    with pytest.raises(ValueError, match="2 components"):
+        learner.judge(short, "b", False)
+    # The two actual row lengths still add up to the expected buffer size.
+    with pytest.raises(ValueError, match="2 components"):
+        learner.votes_many([(short, "a"), (long, "b")])
+    assert learner.judgements == 1
+    assert learner._values == before
+    assert learner.votes_many([([1, 2], "a")]).tolist() == learner.votes_many([((1, 2), "a")]).tolist()

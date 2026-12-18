@@ -37,7 +37,7 @@ finds which of them matter.
 from array import array
 from collections.abc import Callable, Hashable, Sequence
 from functools import lru_cache
-from itertools import combinations
+from itertools import combinations, islice
 from math import comb, log
 from operator import itemgetter
 from random import Random
@@ -311,6 +311,9 @@ class ReplayedRelevance:
                 np.zeros(1, dtype=np.int64))
 
     def _coded(self, observation: Observation) -> list[int]:
+        # Check the readings we actually encode, even if a sequence changes during iteration.
+        if type(observation) is not tuple:
+            observation = tuple(islice(observation, self.components + 1))
         if len(observation) != self.components:
             raise ValueError(f"an observation has {self.components} components")
         return [self._values.setdefault(reading, len(self._values)) for reading in observation]
