@@ -96,8 +96,9 @@ def short_room_asks() -> bool can[Abort.Panic, Memory.Allocate]:
     for size in 0..<whole.count + 1 |room: mutable u8[1025] = []| -> true:
         room[size] <- 255
         length: i64 = Manifests::written(manifest, room[0:size])
-        return false if length != whole.count.i64() or room[size] != 255
-        return false if any position in 0..<size where room[position] != whole[position]
+        return false if:
+            length != whole.count.i64() or room[size] != 255
+            any position in 0..<size where room[position] != whole[position]
 
 def with_entries(entries: darray[sview], slotted: bool) -> ExpertManifest can[Abort.Panic, Memory.Allocate]:
     slots: darray[ManifestSlot] = [ManifestSlot{inputs: ["?a"], output: "?a"}] if slotted else []

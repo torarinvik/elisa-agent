@@ -23,9 +23,10 @@ def checked_projection() -> bool error[RootError] can[Abort.Panic, Memory.Alloca
         catch middle_byte("{\"confidence\":null,\"observed_at\":1,\"parents\":[],\"payload\":\"00abfF\",\"producer\":\"source\",\"supersedes\":null,\"type\":\"item\"}"):
             _: false
             error failure: failure == RootError.Corrupt
-    return false if not rejected_suffix
-    return false if (try producer_size("{\"confidence\":null,\"observed_at\":1,\"parents\":[],\"payload\":\"ab\",\"producer\":\"source\",\"supersedes\":null,\"type\":\"item\"}")) != 6
-    return false if (try producer_size("{\"confidence\":null,\"observed_at\":1,\"parents\":[],\"payload\":\"ab\",\"producer\":\"a\\n\\u0000b\",\"supersedes\":null,\"type\":\"item\"}")) != 4
+    return false if:
+        not rejected_suffix
+        (try producer_size("{\"confidence\":null,\"observed_at\":1,\"parents\":[],\"payload\":\"ab\",\"producer\":\"source\",\"supersedes\":null,\"type\":\"item\"}")) != 6
+        (try producer_size("{\"confidence\":null,\"observed_at\":1,\"parents\":[],\"payload\":\"ab\",\"producer\":\"a\\n\\u0000b\",\"supersedes\":null,\"type\":\"item\"}")) != 4
     catch producer_size("{\"confidence\":null,\"observed_at\":1,\"parents\":[],\"payload\":\"aB\",\"producer\":\"source\",\"supersedes\":null,\"type\":\"item\"}"):
         _: false
         error failure: failure == RootError.Corrupt
