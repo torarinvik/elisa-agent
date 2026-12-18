@@ -2975,7 +2975,9 @@ Elisa checks request order, address agreement, cumulative byte ends
 and consistent sizes and visibility for repeated pages. An omitted request
 for a page returned elsewhere in the batch invalidates the report. Supply
 one snapshot per call. A static address handler resolves collisions against
-a table containing one address per distinct returned page. The journal
+a table containing one address per distinct returned page. A static token
+writer stores 32-bit slots for up to 2³¹ returned rows and 64-bit slots
+above that bound. Addresses and payload offsets remain full width. The journal
 handler borrows the original pairs instead. Both use the same bucket
 lookup and compare the full channel and address.
 The metadata cannot establish that two buffers came from the same read.

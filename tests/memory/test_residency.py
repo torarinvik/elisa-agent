@@ -269,6 +269,30 @@ def test_read_replay_validates_snapshot_before_output(residency: ModuleType, row
     assert misses[0] == -1
 
 
+def test_indexed_read_codes_match_wide_replay(residency: ModuleType) -> None:
+    rng = Random(289)
+    pages = [(channel, 2**62 + address) for channel in range(3) for address in range(17)]
+    sizes = array("q", (rng.randrange(32) for _ in pages))
+    points, rows, codes = array("q"), array("q"), array("q")
+    end = 0
+    for request in range(4096):
+        if request % 5 == 0:
+            points.extend((3, request))
+            continue
+        code = rng.randrange(len(pages))
+        points.extend(pages[code])
+        end += sizes[code]
+        rows.extend((request, pages[code][1], end))
+        codes.append(code)
+    budgets = array("q", [0, 12, 256, sum(sizes)])
+    for cap in (0, 7, len(pages)):
+        expected = array("q", [-1]) * len(budgets)
+        actual = array("q", [-2]) * len(budgets)
+        assert residency.replay(sizes, codes, budgets, expected, cap) == len(codes)
+        assert residency.replay_reads(points, rows, budgets, actual, cap) == len(codes)
+        assert actual == expected
+
+
 def test_missing_requests_respect_snapshot_visibility(residency: ModuleType) -> None:
     points = array("q", [0, -7, 1, -7, 0, -7, 1, -7])
     budgets, misses = array("q", [0]), array("q", [-1])

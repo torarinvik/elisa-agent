@@ -10,6 +10,20 @@ error ResidencyError:
     InvalidTime
     InvalidScore
 
+effect PageToken:
+    def store(index: usize, token: i64) -> bool
+
+handler static CompactTokens(output: mutable view[i32]) for PageToken:
+    def store(index: usize, token: i64) -> bool:
+        return false if token > 2147483647 or token < -2147483648
+        output[index] <- token.i32()
+        true
+
+handler static WideTokens(output: mutable view[i64]) for PageToken:
+    def store(index: usize, token: i64) -> bool:
+        output[index] <- token
+        true
+
 module Residency:
     private:
         def prefix_sum(tree: view[i64], end: i64) -> i64 can[Abort.Panic]:
@@ -60,10 +74,25 @@ module Residency:
         def replay_reads(points: view[i64], rows: view[i64], budgets: view[i64], misses: mutable view[i64], entries: i64) -> i64 error[ResidencyError] can[Memory.Allocate, Abort.Panic, Global.Read, Global.Write]:
             raise ResidencyError.InvalidPage if points.len % 2 != 0 or rows.len % 3 != 0 or rows.len / 3 > points.len / 2
             raise ResidencyError.TraceTooLong if rows.len / 3 >= 1152921504606846975
-            sizes, trace, returned, addresses =
+            # Every slot is below the number of returned rows, even with omissions.
+            count = rows.len / 3
+            if count <= 2147483648:
+                compact: mutable darray[i32] = [0 for _ in 0..<count]
+                can PageToken with CompactTokens(compact[:]):
+                    sizes = try index_reads(points, rows) can Global{Read,Write}
+                    return try replay_compact(sizes[:], compact[:], budgets, misses, entries)
+            else:
+                wide: mutable darray[i64] = [0 for _ in 0..<count]
+                can PageToken with WideTokens(wide[:]):
+                    sizes = try index_reads(points, rows) can Global{Read,Write}
+                    return try replay(sizes[:], wide[:], budgets, misses, entries)
+
+    private:
+        def index_reads(points: view[i64], rows: view[i64]) -> darray[i64] error[ResidencyError] can[PageToken, Memory.Allocate, Abort.Panic, Global.Read, Global.Write]:
+            sizes, returned, addresses =
                 count = rows.len.i64() / 3
-                for index in 0..<count |directory: mutable JournalIndex = JournalIndex{heads: {}, links: []}, unique: mutable darray[PageAddress] = [], sizes: mutable darray[i64] = [], codes: mutable darray[i64] = [0 for _ in 0..<count]| -> (sizes, codes, directory, unique):
-                    codes[index] <- |directory, unique, sizes|
+                for index in 0..<count |directory: mutable JournalIndex = JournalIndex{heads: {}, links: []}, unique: mutable darray[PageAddress] = [], sizes: mutable darray[i64] = []| -> (sizes, directory, unique):
+                    code: i64 = |directory, unique, sizes|
                         page: PageAddress =
                             request = rows[3 * index]
                             raise ResidencyError.InvalidPage if request < 0 or request >= points.len / 2 or (index > 0 and request <= rows[3 * index - 3])
@@ -85,6 +114,7 @@ module Residency:
                         else:
                             raise ResidencyError.InvalidSize if sizes[slot] != size
                             slot
+                    raise ResidencyError.InvalidPage if not PageToken.store(index.usize(), code)
             # A page cannot be absent and present in the same snapshot.
             # Only omitted requests need a lookup against the completed index.
             if rows.len / 3 < points.len / 2:
@@ -96,9 +126,8 @@ module Residency:
                             missing = PageAddress{channel: points[2 * request], address: points[2 * request + 1]}
                             _, _, found = probe_reads(&returned, &addresses, missing)
                             raise ResidencyError.InvalidPage if missing.channel < 0 or found >= 0
-            try replay(sizes[:], trace[:], budgets, misses, entries)
+            sizes
 
-    private:
         enum Journal:
             Compact(codes: darray[i32])
             Wide(codes: darray[i64])

@@ -83,20 +83,6 @@ def page_code(pages: py::Object, item: py::Object, channel_field: py::Object, ad
         Py_DecRef(number)
     PyLong_AsLongLong(number)
 
-effect PageToken:
-    def store(index: usize, token: i64) -> bool
-
-handler static CompactTokens(output: mutable view[i32]) for PageToken:
-    def store(index: usize, token: i64) -> bool:
-        return false if token > 2147483647 or token < -2147483648
-        output[index] <- token.i32()
-        true
-
-handler static WideTokens(output: mutable view[i64]) for PageToken:
-    def store(index: usize, token: i64) -> bool:
-        output[index] <- token
-        true
-
 def read_labels(items: py::Object, pages: py::Object, channel: py::Object, address: py::Object, wrote: py::Object, missing: py::Object, capacity: usize) -> i64 can[PageToken, Abort.Panic]:
     return -1 if PyIter_Check(items) == 0
     for index in 0..<capacity:
