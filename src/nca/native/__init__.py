@@ -37,10 +37,11 @@ import sysconfig
 import tempfile
 from pathlib import Path
 from types import ModuleType
+from weakref import WeakValueDictionary
 
 # Expert libraries a kernel keeps open between calls: past it, the least recently used close when a call ends.
 RESIDENT_LIBRARIES = 64
-_KEPT: set[str] = set()
+_KEPT: WeakValueDictionary[str, ModuleType] = WeakValueDictionary()
 LEARN_SOURCES = "ELISA_LEARN_SOURCES"
 _SQLITE_JOURNAL = Path(__file__).with_name("page_journal.elisa").resolve()
 
@@ -77,18 +78,23 @@ def load(name: str, package: str = __name__) -> ModuleType | None:
     if mode not in ("1", "required"):
         raise ValueError("NCA_NATIVE must be 0, 1 or required")
     qualified = f"{package}.{name}"
-    try:
-        module = importlib.import_module(qualified)
-    except ModuleNotFoundError as error:
-        if mode == "required" or error.name != qualified:
-            raise
-        return None
+    # Only reuse a kernel whose import and residency setup both finished.
+    resident = _KEPT.get(qualified)
+    if resident is not None and sys.modules.get(qualified) is resident:
+        module = resident
+    else:
+        try:
+            module = importlib.import_module(qualified)
+        except ModuleNotFoundError as error:
+            if mode == "required" or error.name != qualified:
+                raise
+            return None
     if mode == "required" and not isinstance(getattr(module.__spec__, "loader", None),
                                              importlib.machinery.ExtensionFileLoader):
         raise ImportError(f"{qualified} is not a compiled extension")
-    if qualified not in _KEPT and hasattr(module, "keep_libraries"):
+    if module is not resident and hasattr(module, "keep_libraries"):
         module.keep_libraries(RESIDENT_LIBRARIES)
-        _KEPT.add(qualified)
+        _KEPT[qualified] = module
     return module
 
 

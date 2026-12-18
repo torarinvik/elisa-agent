@@ -267,3 +267,22 @@ def test_sqlite_journal_requires_explicit_selection(monkeypatch: pytest.MonkeyPa
     journal, = builds[1]
     assert journal.stem == "page_journal"
     assert native.link_flags(journal) == ("-l", "sqlite3")
+
+
+def test_residency_follows_the_loaded_kernel_and_respects_mode(monkeypatch: pytest.MonkeyPatch) -> None:
+    from types import ModuleType
+
+    monkeypatch.setenv("NCA_NATIVE", "1")
+    calls: list[int] = []
+    for generation in (1, 2):
+        kernel = ModuleType("hypothetical.resident")
+        monkeypatch.setattr(kernel, "keep_libraries", calls.append, raising=False)
+        monkeypatch.setitem(sys.modules, kernel.__name__, kernel)
+        assert native.load("resident", "hypothetical") is kernel
+        assert native.load("resident", "hypothetical") is kernel
+        assert calls == [native.RESIDENT_LIBRARIES] * generation
+    monkeypatch.setenv("NCA_NATIVE", "0")
+    assert native.load("resident", "hypothetical") is None
+    monkeypatch.setenv("NCA_NATIVE", "required")
+    with pytest.raises(ImportError, match="not a compiled extension"):
+        native.load("resident", "hypothetical")
