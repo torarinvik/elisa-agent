@@ -456,6 +456,7 @@ export pymodule planning:
     fn inverse_features
     fn goal_values
     fn choice_values
+    fn pack_risk_rates
     fn install_paths
     fn measure_paths
     fn encode_paths

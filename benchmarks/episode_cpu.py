@@ -57,6 +57,7 @@ uint64_t episode_calls(unsigned index) { return calls[index]; }
 # These entries can run Python callbacks and convert Python objects. Count
 # their crossings while charging their entire CPU cost to the host.
 PLANNING_BOUNDARIES = {
+    "planning:mapped_risk": ("pack_risk_rates",),
     "planning:changing_watching": ("encode_observations",),
     "planning:fresh_watching": ("discover_observations", "goal_values", "encode_observations"),
     "planning:changing_inverse": ("measure_paths", "encode_paths"),
@@ -229,6 +230,8 @@ def measure(run: Callable[[], int], check: Callable[[], None] | None, clock: Any
 # arguments, and the test libraries (tests/native) it reads from the environment.
 WORKLOADS: tuple[tuple[str, str, str, tuple[str, ...], tuple[str, ...]], ...] = (
     ("planning", "planning:batched", "planning", (), ()),
+    ("changing risk, mappings", "planning:mapped_risk", "planning", ("--entry", "risk_prices"), ()),
+    ("changing risk, packed", "planning:changing_risk", "planning", ("--entry", "risk_prices"), ()),
     ("inverse fit, installed", "planning:installed_inverse", "planning", ("--entry", "inverse_paths"), ()),
     ("inverse fit, changing", "planning:changing_inverse", "planning", ("--entry", "inverse_paths"), ()),
     ("inverse fit, fresh", "planning:inverse", "planning", ("--entry", "inverse_paths"), ()),

@@ -2590,11 +2590,17 @@ scoped pricing needs no decision buffer. Both paths use identical
 relaxation order and keep the first rule on an exact tie.
 For risk-constrained selection run
 `python benchmarks/episode_cpu.py planning:pareto --kernel planning --entry pareto`.
-For length-dependent bounds, use `planning:changing_risk --kernel planning
---entry risk_prices` for packed input or `planning:mapped_risk --kernel
-planning --entry risk_prices` to include packing Python mappings on every
-batch. Both compare all returned prices with independent reference answers.
-The mapping workload currently exceeds the allowance.
+For length-dependent bounds, `GroundPlanner.pack_risk_rates(rows)` converts
+one mapping per length into an owned row-major array for `risk_prices`
+or `RiskPrices.refresh`. Keys are active module references in the installed
+library. Missing keys raise `KeyError`. Use `-1` for an unknown bound.
+The planner caches the column references and reads fresh values on every
+call. Applications with packed bounds can supply their arrays directly.
+
+Run `python benchmarks/episode_cpu.py --cpu-budget 5 --workloads 'changing risk'`
+to compare both paths against independent frontier prices. The mapped
+control charges all of `pack_risk_rates` to the host, including the Elisa
+table traversal, Python mapping lookups and numeric conversion.
 For composed risk, use `planning:package_risk --kernel planning
 --entry route_bounds --entry risk_prices` to include the production of
 the rate rows and their consumption in search. Use `planning:route_charges

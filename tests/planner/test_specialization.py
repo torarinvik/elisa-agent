@@ -572,8 +572,46 @@ def test_risk_columns_follow_active_modules_and_preserve_unknowns() -> None:
 
     assert list(planner.frontiers([1], "goal", rate, fuel=3).prices()) == [4.]
     assert seen == [finish, producer, alternate]
-    batch = planner.risk_prices([1, 1, 1], "goal", [0., 0., 0., 0., -1., 0., -1., 0., -1.], fuel=3)
+    rows = [{"alternate@1": 0., "source@1": 0., "finish@1": 0.},
+            {"source@1": -1., "finish@1": 0., "alternate@1": 0.},
+            {"finish@1": -1., "source@1": 0., "alternate@1": -1.}]
+    packed = planner.pack_risk_rates(rows)
+    assert packed.tolist() == [0., 0., 0., 0., -1., 0., -1., 0., -1.]
+    batch = planner.risk_prices([1, 1, 1], "goal", packed, fuel=3)
     assert list(batch.prices()) == [3., 4., -1.]
+
+
+def test_mapped_risk_reads_changes_and_keeps_conversion_inputs_alive() -> None:
+    module = Declaration(Manifest("item", "2", Contract((), "goal")))
+    planner = GroundPlanner([module], ())
+    assert not GroundPlanner([], ("a",)).pack_risk_rates([{}])
+    assert not planner.pack_risk_rates([])
+    with pytest.raises(KeyError, match="item@2"):
+        planner.pack_risk_rates([{"item@1": 1.}])
+
+    class MutableBound(int):
+        def __float__(self) -> float:
+            rows.clear()
+            first.clear()
+            assert planner.pack_risk_rates([{"item@2": .5}]).tolist() == [.5]
+            return .25
+
+    first: dict[str, float] = {"item@2": MutableBound(0)}
+    last = {"item@2": .75}
+    rows = [first, last]
+    packed = planner.pack_risk_rates(rows)
+    assert not rows and not first
+    assert packed.tolist() == [.25, .75]
+    last["item@2"] = 0.
+    assert planner.pack_risk_rates([last]).tolist() == [0.]
+    assert packed.tolist() == [.25, .75]
+
+    class FailedBound(int):
+        def __float__(self) -> float:
+            raise ArithmeticError("no measurement")
+
+    with pytest.raises(ArithmeticError, match="no measurement"):
+        planner.pack_risk_rates([last, {"item@2": FailedBound()}])
 
 
 def test_risk_workspace_is_reused_and_invalid_rows_invalidate_results() -> None:

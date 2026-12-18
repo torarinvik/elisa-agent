@@ -60,6 +60,17 @@ def choice_values(states: py::Object, goals: py::Object, value: fn(py::Object, p
         can Valuation with AllValues():
             return collect_values(states, goals, value, output)
 
+# A mapping lookup returns an owned reference. Keep it live even when
+# __float__ mutates its source. collect_values checks pending exceptions.
+def mapped_bound(key: py::Object, mapping: py::Object) -> f64:
+    number: py::Object = get PyObject_GetItem(mapping, key) else return -1.0
+    defer block:
+        Py_DecRef(number)
+    PyFloat_AsDouble(number)
+
+def pack_risk_rates(rows: py::Object, references: py::Object, output: mutable view[f64]) -> bool can[Abort.Panic]:
+    choice_values(rows, references, mapped_bound, output)
+
 extern PyObject_CallOneArg(callback: py::Object, argument: py::Object) -> py::Object?
 extern PyObject_Size(value: py::Object) -> isize
 

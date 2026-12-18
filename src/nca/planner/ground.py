@@ -658,6 +658,25 @@ class GroundPlanner:
         """Distinct modules represented by rules, in rate-column order."""
         return self._risk_layout[0]
 
+    @cached_property
+    def _risk_references(self) -> tuple[str, ...]:
+        return tuple(module.manifest.ref for module in self.risk_modules)
+
+    def pack_risk_rates(self, rows: Sequence[Mapping[str, float]]) -> array[float]:
+        """Pack per-length mappings into the columns used by risk_prices and refresh.
+
+        Each active module reference must be present. Use -1 for unknown
+        bounds. Pricing validates the numeric bounds before using them.
+        """
+        references = self._risk_references
+        if not references:
+            return array("d")
+        records = tuple(rows)
+        rates = array("d", [0.]) * (len(records) * len(references))
+        if not self._kernel.pack_risk_rates(records, references, rates):
+            raise ValueError("risk rows must match the installed module columns")
+        return rates
+
     def risk_prices(self, lengths: Sequence[int], goal: TypeId, rates: Sequence[float], *,
                     fuel: int = 8, max_error: float = float("inf"),
                     max_workspace_bytes: int = DEFAULT_FRONTIER_BYTES) -> RiskPrices:

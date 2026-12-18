@@ -333,7 +333,7 @@ def _changing_risk(*, pack: bool) -> Callable[[], int]:
         expected.append(-1. if chosen is None else chosen.cost)
 
     def prepare() -> array[float]:
-        return array("d", (row[m.manifest.ref] for row in mappings for m in planner.risk_modules))
+        return planner.pack_risk_rates(mappings)
 
     rows = prepare()
     batch = planner.risk_prices(lengths, "t24", rows, fuel=12, max_error=.15)
