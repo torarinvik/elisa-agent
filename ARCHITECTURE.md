@@ -1018,7 +1018,11 @@ declaration changes.
 Python assigns type and scope indices and packs each declaration once.
 Ground and specialized graphs share Elisa's sequence source ordering.
 Each scope considers its inputs before producer outputs, keeping only the
-first occurrence of each sequence type. A depth-limited map uses only
+first occurrence of each sequence type. Static handlers for `SourceOutput`
+append to an owned array during specialization or fill a caller buffer
+during ground registration. The latter reports the full count even for
+a short buffer. Registration passes only the written prefix to the graph
+builder and rejects truncation. A depth-limited map uses only
 its certified root sources. Elisa converts local input types into
 ordered absolute vertices and a bitmap in the same registration call.
 Duplicate inputs retain their positions while sharing one bitmap entry.

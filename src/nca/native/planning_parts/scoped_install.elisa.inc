@@ -265,12 +265,22 @@ extend Specialize:
                 else:
                     row_of.push(-1)
 
-        # The sources with the row of each sequence among `candidates` the scope lacks, marking
-        # each in `seen` with the scope.
-        def admitted_sources(candidates: view[i64], scope: i64, row_of: view[i64], sources: mutable darray[i64], seen: mutable view[i64]) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
-            for candidate in candidates |sources, seen| -> sources:
+        effect SourceOutput:
+            def emit(position: usize, row: i64) -> void
+
+        handler static OwnedSources(rows: mutable darray[i64]&) for SourceOutput:
+            def emit(position: usize, row: i64) -> void:
+                rows.push(row)
+
+        handler static BufferedSources(rows: mutable view[i64]) for SourceOutput:
+            def emit(position: usize, row: i64) -> void:
+                rows[position] <- row if position < rows.len
+
+        def admitted_sources(candidates: view[i64], scope: i64, row_of: view[i64], start: usize, seen: mutable view[i64]) -> usize can[SourceOutput, Abort.Panic]:
+            for candidate in candidates |count: mutable usize = start, seen| -> count:
                 if row_of[candidate] >= 0 and seen[candidate] != scope:
-                    sources.push(row_of[candidate])
+                    SourceOutput.emit(count, row_of[candidate])
+                    count += 1
                     seen[candidate] <- scope
 
         # The sequence rows, the map sources of every scope and each scope's end among them.
@@ -280,14 +290,21 @@ extend Specialize:
             sources = scope_sources(catalog.scope_types[:], catalog.scope_ends[:], row_of[:], order, limits[:])
             rows, sources, limits
 
+        def scope_sources(members: view[i64], ends: view[i64], row_of: view[i64], order: view[i64], limits: mutable view[i64]) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
+            sources: mutable darray[i64] = []
+            _ = |sources, limits|
+                can SourceOutput with OwnedSources(&sources):
+                    _ = emit_sources(members, ends, row_of, order, limits)
+            sources
+
         # Each scope admits givens before producers. The scope number marks
         # visited types without clearing a table between scopes.
-        def scope_sources(members: view[i64], ends: view[i64], row_of: view[i64], order: view[i64], limits: mutable view[i64]) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
+        def emit_sources(members: view[i64], ends: view[i64], row_of: view[i64], order: view[i64], limits: mutable view[i64]) -> usize can[SourceOutput, Memory.Allocate, Abort.Panic]:
             requires ends.len == limits.len
-            for scope in 0..<ends.len.i64() |sources: mutable darray[i64] = [], seen: mutable darray[i64] = [-1 for _ in row_of], limits| -> sources:
-                sources <- admitted_sources(span_of(members, ends, scope), scope, row_of, sources, seen[:])
-                sources <- admitted_sources(order, scope, row_of, sources, seen[:])
-                limits[scope] <- sources.count.i64()
+            for scope in 0..<ends.len.i64() |count: mutable usize = 0, seen: mutable darray[i64] = [-1 for _ in row_of], limits| -> count:
+                count <- admitted_sources(span_of(members, ends, scope), scope, row_of, count, seen[:])
+                count <- admitted_sources(order, scope, row_of, count, seen[:])
+                limits[scope] <- count.i64()
 
         # The source order: outputs of rules without output variables, then every output.
         def source_order(arities: view[i64], program: view[i64], ends: view[i64], rules: view[i64], outputs: view[i64]) -> darray[i64] error[PlanningError] can[Memory.Allocate, Abort.Panic]:
@@ -427,10 +444,9 @@ extend Specialize:
                 try written_layout(&numbered.catalog, numbered.goals[0:numbered.goals.count], order, grounded, layout)
             ScopedLayout{types: types, scopes: scopes, instances: order.len.i64(), rules: rule_count, ports: port_count, type_words: numbered.catalog.types.words.count.i64(), supplied: numbered.catalog.scope_types.count.i64(), repeated_supplied: repeated, independent: numbered.distinct_givens and not sequences and not holds(numbered.instances.slot_scopes[0:numbered.instances.slot_scopes.count], 0)}
 
-    public:
         # Ground callers supply local type numbers and a dense table mapping
         # sequence types to consecutive rows, with -1 for ordinary types.
-        def map_sources(members: view[i64], ends: view[i64], row_of: view[i64], order: view[i64], limits: mutable view[i64]) -> darray[i64] error[PlanningError] can[Memory.Allocate, Abort.Panic]:
+        def validate_sources(members: view[i64], ends: view[i64], row_of: view[i64], order: view[i64], limits: view[i64]) -> void error[PlanningError] can[Abort.Panic]:
             raise PlanningError.InvalidWorkspace if ends.len != limits.len
             raise PlanningError.InvalidGraph if:
                 ends.len == 0 or ends[ends.len - 1] != members.len.i64()
@@ -441,7 +457,17 @@ extend Specialize:
                 if row != -1:
                     raise PlanningError.InvalidGraph if row != next_row
                     next_row += 1
+
+    public:
+        def map_sources(members: view[i64], ends: view[i64], row_of: view[i64], order: view[i64], limits: mutable view[i64]) -> darray[i64] error[PlanningError] can[Memory.Allocate, Abort.Panic]:
+            try validate_sources(members, ends, row_of, order, limits)
             scope_sources(members, ends, row_of, order, limits)
+
+        # Return the required size even if only a prefix fits.
+        def map_sources_into(members: view[i64], ends: view[i64], row_of: view[i64], order: view[i64], limits: mutable view[i64], rows: mutable view[i64]) -> usize error[PlanningError] can[Memory.Allocate, Abort.Panic]:
+            try validate_sources(members, ends, row_of, order, limits)
+            can SourceOutput with BufferedSources(rows):
+                return emit_sources(members, ends, row_of, order, limits)
 
         # Grounds every scope, installs the instances as the scoped graph in `columns` and
         # `given`, and writes the layout; see the start of this file.

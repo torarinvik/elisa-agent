@@ -817,6 +817,14 @@ def test_sequence_sources_keep_the_first_occurrence_in_each_scope() -> None:
     sources = kernel.map_sources([3, 0, 3, 1, 2], [4, 4, 5], [-1, 0, 1, 2], [2, 1, 2, 0], limits)
     assert sources == [2, 0, 1, 1, 0, 1, 0]
     assert list(limits) == [3, 5, 7]
+    for capacity in (0, 1, 6, 7, 9):
+        limits = array("q", [-1, -1, -1])
+        rows = array("q", [-1]) * capacity
+        count = kernel.map_sources_into([3, 0, 3, 1, 2], [4, 4, 5], [-1, 0, 1, 2],
+                                        [2, 1, 2, 0], limits, rows)
+        assert count == len(sources)
+        assert list(rows) == sources[:capacity] + [-1] * max(0, capacity - count)
+        assert list(limits) == [3, 5, 7]
 
 
 def test_sequence_sources_validate_indices_before_writing_limits() -> None:
@@ -831,4 +839,8 @@ def test_sequence_sources_validate_indices_before_writing_limits() -> None:
         limits = array("q", [9, 9])
         with pytest.raises(kernel.PlanningError):
             kernel.map_sources(members, ends, rows, outputs, limits)
+        buffer = array("q", [7, 7])
+        with pytest.raises(kernel.PlanningError):
+            kernel.map_sources_into(members, ends, rows, outputs, limits, buffer)
+        assert list(buffer) == [7, 7]
         assert list(limits) == [9, 9]

@@ -373,9 +373,20 @@ class GroundPlanner:
                     (item for item in instances if not item.module.manifest.contract.polymorphic),
                     key=lambda item: item.generation)
                 source_order = (*(item.contract.output for item in declared), *outputs)
-            sources = kernel.map_sources(given_vertices, given_limits,
-                                         [sequence_ids.get(name, -1) for name in types],
-                                         [ids[name] for name in source_order], limits)
+            # Each scope contributes at most one row per produced sequence
+            # plus its own givens. Keep row IDs packed across both calls.
+            capacity = len(scopes) * len(sequence_ids)
+            if len(sequence_ids) > len(contracts):
+                # Destination-only types can greatly outnumber producers.
+                produced = len(sequence_ids.keys() & outputs)
+                capacity = min(capacity, len(scopes) * produced + len(given_vertices))
+            rows = array("q", [0]) * capacity
+            count = kernel.map_sources_into(given_vertices, given_limits,
+                                            [sequence_ids.get(name, -1) for name in types],
+                                            [ids[name] for name in source_order], limits, rows)
+            if count > capacity:
+                raise RuntimeError("sequence source count exceeds registration bound")
+            sources = rows if count == capacity else memoryview(rows)[:count]
 
         maps = len(sequence_ids) * len(sources)
         rules = len(scopes) * len(contracts) + maps
