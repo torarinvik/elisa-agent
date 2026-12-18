@@ -852,8 +852,11 @@ from its immutable evidence. Each attempt checks the current issuer
 policy, including signature verification for signed trust, and enforces
 its own case limit. A catalog snapshot reuses its incumbent tape for the same
 invocation and cost budgets. A successful proposal carries its checked
-tape into the next snapshot. The retained and current loss limits
-apply to each complete route across all of its storage pages.
+tape into the next snapshot. The binding also keeps the most recent graph
+registration for its immutable libraries, exact expert objects and manifests,
+and ordered type tables. Changing proposals with the same registration reuse
+those tables and prepare a freshly checked tape. The retained and current loss
+limits apply to each complete route across all of its storage pages.
 
 On indexed memory, a unary `ReplayPayload` projects input and label
 windows in Elisa. Configured byte codecs can also supply ordered

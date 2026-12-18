@@ -4,13 +4,13 @@ from __future__ import annotations
 
 from array import array
 from collections.abc import Iterator, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from math import floor
-from types import MappingProxyType
+from types import MappingProxyType, ModuleType
 from typing import TYPE_CHECKING, NamedTuple
 
 from nca import native
-from nca.abi import Message, Module, TypeId
+from nca.abi import Manifest, Message, Module, TypeId
 from nca.episodes import GraphSession, Packed, PortExpert, PreparedGraph
 from nca.memory import IndexedRecords, MemoryBackend, MemoryRecord
 from nca.objects import Ref
@@ -112,6 +112,14 @@ class ReplayPayload:
         return (Message(self.input_type, value, record.producer),), label
 
 
+class _GraphRegistration(NamedTuple):
+    kernel: ModuleType
+    inputs: tuple[TypeId, ...]
+    types: tuple[TypeId, ...]
+    experts: tuple[tuple[int, Manifest, int], ...]
+    session: GraphSession
+
+
 @dataclass(frozen=True, slots=True)
 class GraphReplayBinding:
     """Trusted native implementations and workspace limits for a protected graph.
@@ -119,6 +127,7 @@ class GraphReplayBinding:
     Implementations are keyed by exact module identity, as in the package
     port registry. Each implementation must reproduce its module on byte
     inputs. The graph executes effect-free applications without requests.
+    Treat registered libraries as immutable for the lifetime of the binding.
     """
 
     implementations: Mapping[str, PortExpert]
@@ -127,6 +136,7 @@ class GraphReplayBinding:
     intermediate_capacity: int | None = None
     batch_cases: int = 1024
     tape_cells: int = 1 << 20
+    _registration: _GraphRegistration | None = field(default=None, init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         ports = dict(self.implementations)
@@ -144,6 +154,7 @@ class GraphReplayBinding:
     def compile(self, plan: Plan, modules: tuple[Module, ...], available: tuple[TypeId, ...], *,
                 budget: int, cost_budget: float | None) -> PreparedGraph:
         entries = []
+        experts = []
         kinds = [output_type(plan)]
         for module in modules:
             manifest = module.manifest
@@ -157,6 +168,7 @@ class GraphReplayBinding:
             if cost_budget is not None and implementation.cost != manifest.cost:
                 raise ValueError("native replay prices must match the expert's declared cost")
             entries.append((module, implementation))
+            experts.append((id(module), manifest, id(implementation)))
         # Concrete binding terms can introduce type constructors absent from
         # the generic signatures.
         from nca.retention.routes import _postorder
@@ -164,11 +176,23 @@ class GraphReplayBinding:
         for node in _postorder(plan):
             if isinstance(node, Apply):
                 kinds.extend(kind for _, kind in node.binding)
-        session = GraphSession(entries, available, kinds, allow=frozenset())
-        return session.prepare_plan(plan, steps=0, capacity=self.capacity, budget=budget,
-                                    cost_budget=None if cost_budget is None else floor(cost_budget),
-                                    confidence=0.0, scratch=bytearray(),
-                                    intermediate_capacity=self.intermediate_capacity, tape_cells=self.tape_cells)
+        kernel = native.load("episodes")
+        if kernel is None:
+            raise RuntimeError("Graph replay requires a native episodes extension")
+        types, registered = tuple(dict.fromkeys(kinds)), tuple(experts)
+        previous = self._registration
+        if (previous is not None and previous.kernel is kernel and previous.inputs == available
+                and previous.types == types and previous.experts == registered):
+            session = previous.session
+        else:
+            session = GraphSession(entries, available, types, allow=frozenset())
+        graph = session.prepare_plan(plan, steps=0, capacity=self.capacity, budget=budget,
+                                     cost_budget=None if cost_budget is None else floor(cost_budget),
+                                     confidence=0.0, scratch=bytearray(),
+                                     intermediate_capacity=self.intermediate_capacity, tape_cells=self.tape_cells)
+        if previous is None or session is not previous.session:
+            object.__setattr__(self, "_registration", _GraphRegistration(kernel, available, types, registered, session))
+        return graph
 
 
 def _graph_cases(memory: MemoryBackend, route: ProtectedRoute, references: tuple[Ref, ...],

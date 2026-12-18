@@ -13,7 +13,7 @@ from nca.episodes import GraphSession, Packed, PortExpert
 from nca.evidence import benchmark, evaluation
 from nca.memory import MemoryRecord, record_store
 from nca.planner import Apply, Given
-from nca.retention.graph import GraphReplayBinding, ReplayPayload, exact_bytes
+from nca.retention.graph import GraphReplayBinding, PreparedGraphReplay, ReplayPayload, exact_bytes
 from nca.retention.native import PayloadSlices
 from nca.retention.routes import ProtectedRoute, ReplayContext, RouteCatalog
 from nca.router import Router
@@ -125,3 +125,34 @@ def test_explicit_witness_preserves_polymorphism_and_counts_shared_occurrences(p
     foreign = Apply(joining, (shared, Apply(other, shared.args, binding=shared.binding)))
     with pytest.raises(ValueError, match="exact expert"):
         session.prepare_plan(foreign, budget=3, **options)
+
+
+def test_graph_registration_reuse_checks_new_plans_and_budget(port_library: Path,
+                                                            monkeypatch: pytest.MonkeyPatch) -> None:
+    flip = Version("flip", ("input",), "input")
+    binding = GraphReplayBinding({flip.manifest.ref: PortExpert(port_library)}, capacity=1, scratch_bytes=2)
+    once = Apply(flip, (Given("input", 0),))
+    twice = Apply(flip, (once,))
+    cases = Packed(b"A", array("q", [1]))
+    current = binding.compile(once, (flip,), ("input",), budget=1, cost_budget=1)
+
+    def unexpected_registration(*args: object, **kwargs: object) -> Never:
+        raise AssertionError("the unchanged expert catalog was rebuilt")
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(GraphSession, "__init__", unexpected_registration)
+        with pytest.raises(BudgetExceeded, match="budget of 1 invocation"):
+            binding.compile(twice, (flip,), ("input",), budget=1, cost_budget=2)
+        with pytest.raises(BudgetExceeded, match="cost budget"):
+            binding.compile(twice, (flip,), ("input",), budget=2, cost_budget=1)
+        candidate = binding.compile(twice, (flip,), ("input",), budget=2, cost_budget=2)
+        replay = PreparedGraphReplay(current, candidate, steps=1, scratch_bytes=2)
+        assert replay.gate(cases, cases, b"\0").accepted
+        assert tuple(list(column) for column in replay.outcomes()) == ([0], [1])
+        scoped.setenv("NCA_NATIVE", "0")
+        with pytest.raises(RuntimeError, match="requires a native episodes extension"):
+            binding.compile(twice, (flip,), ("input",), budget=2, cost_budget=2)
+
+    replacement = Version("flip", ("input",), "input")
+    with pytest.raises(ValueError, match="exact expert"):
+        binding.compile(once, (replacement,), ("input",), budget=1, cost_budget=1)
