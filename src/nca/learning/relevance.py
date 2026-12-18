@@ -36,11 +36,14 @@ finds which of them matter.
 
 from array import array
 from collections.abc import Callable, Hashable, Sequence
+from contextlib import nullcontext
 from functools import lru_cache, wraps
 from itertools import combinations, islice
 from math import comb, log
 from operator import itemgetter
 from random import Random
+from threading import Lock
+from types import ModuleType
 from typing import Any, Concatenate, ParamSpec, TypeVar
 
 import numpy as np
@@ -507,9 +510,22 @@ class ReplayedRelevance:
         return selected
 
 
+class RelevanceReplayWorkspace:
+    """Reuse one native class table and record set across independent replay calls.
+
+    A different layout replaces the storage. Results own their arrays, and
+    calls sharing one workspace serialize access to its scratch buffers.
+    """
+
+    def __init__(self) -> None:
+        self._lock = Lock()
+        self._cache: tuple[tuple[object, ...], ModuleType, tuple[object, ...]] | None = None
+
+
 def replay_histories(rows: np.ndarray, actions: np.ndarray, good: np.ndarray, queries: np.ndarray,
                      asked: np.ndarray, *, action_count: int, largest: int, keep: float = 0.0,
-                     negligible: float = 1e-9, odds: bool = False, choice_seeds: np.ndarray | None = None) -> np.ndarray:
+                     negligible: float = 1e-9, odds: bool = False, choice_seeds: np.ndarray | None = None,
+                     workspace: RelevanceReplayWorkspace | None = None) -> np.ndarray:
     """Judge independent coded histories and return good/bad weights per question.
 
     Supply int64 rows shaped (histories, steps, components), int64 actions
@@ -522,6 +538,7 @@ def replay_histories(rows: np.ndarray, actions: np.ndarray, good: np.ndarray, qu
     With one int64 choice seed per history, return one selected question
     index per history instead. Tied positive margins favor the first question.
     Fallback guesses use the native inquiry loop's SplitMix64 draw.
+    Pass a workspace to retain storage between calls with the same layout.
     """
     if type(action_count) is not int or action_count < 0:
         raise ValueError("action_count must be a nonnegative integer")
@@ -544,18 +561,32 @@ def replay_histories(rows: np.ndarray, actions: np.ndarray, good: np.ndarray, qu
         if seeds.dtype != np.int64:
             raise TypeError("expected int64 choice seeds")
         choices = seeds.copy()
-    learner = ReplayedRelevance(width, largest=largest, keep=keep, negligible=negligible, odds=odds)
-    records, classes = learner._reserve(steps, action_count)
+    if type(largest) is not int or largest < 0:
+        raise ValueError("counts of components are non-negative integers")
+    if not 0 <= keep < 1 or not 0 < negligible < 1:
+        raise ValueError("a contradicted set keeps a share below one, and a negligible share is below one")
+    keep, negligible, odds = float(keep), float(negligible), bool(odds)
     votes = np.empty((*asked.shape, 2) if choices is None else (asked.shape[1], 2), dtype=np.float64)
-    batch = (*records, *classes, width, learner._member_limit, float(keep), float(negligible), bool(odds),
-             rows.ravel(), actions.ravel(), good.view(np.uint8).ravel(), queries.ravel(), asked.ravel(), votes.ravel())
-    try:
-        if choices is None:
-            status = learner._native.relevance_replay(*batch, True, shared, histories)
+    inputs = (rows.ravel(), actions.ravel(), good.view(np.uint8).ravel(), queries.ravel(), asked.ravel(), votes.ravel())
+    key = width, largest, steps, action_count
+    with workspace._lock if workspace is not None else nullcontext():
+        cached = workspace._cache if workspace is not None else None
+        if cached is None or cached[0] != key:
+            learner = ReplayedRelevance(width, largest=largest, keep=keep, negligible=negligible, odds=odds)
+            records, classes = learner._reserve(steps, action_count)
+            kernel, state = learner._native, (*records, *classes, width, learner._member_limit)
+            if workspace is not None:
+                workspace._cache = key, kernel, state
         else:
-            status = learner._native.relevance_choices(*batch, choices, shared)
-    except learner._native.EpisodeError as error:
-        raise ValueError("invalid coded replay history") from error
-    if status != learner._JUDGED:
+            _, kernel, state = cached
+        batch = (*state, keep, negligible, odds, *inputs)
+        try:
+            if choices is None:
+                status = kernel.relevance_replay(*batch, True, shared, histories)
+            else:
+                status = kernel.relevance_choices(*batch, choices, shared)
+        except kernel.EpisodeError as error:
+            raise ValueError("invalid coded replay history") from error
+    if status != ReplayedRelevance._JUDGED:
         raise ValueError("judged action outside the reserved action range")
     return votes if choices is None else choices

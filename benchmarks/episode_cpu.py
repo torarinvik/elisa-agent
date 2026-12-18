@@ -426,6 +426,8 @@ WORKLOADS: tuple[tuple[str, str, str, tuple[str, ...], tuple[str, ...]], ...] = 
      ("--entry", "relevance_replay_choice"), ()),
     ("relevance replay, narrow", "learning.inquiry:replaying_narrow", "episodes", ("--entry", "relevance_replay"), ()),
     ("relevance replay, independent histories", "learning.inquiry:replaying_histories", "episodes", ("--entry", "relevance_replay"), ()),
+    ("relevance replay, reused workspace", "learning.inquiry:replaying_workspaces", "episodes",
+     ("--entry", "relevance_replay"), ()),
     ("relevance replay, narrow independent histories", "learning.inquiry:replaying_histories_narrow", "episodes", ("--entry", "relevance_replay"), ()),
     ("relevance choice, independent histories", "learning.inquiry:choosing_histories", "episodes",
      ("--entry", "relevance_choices"), ()),

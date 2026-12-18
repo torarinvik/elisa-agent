@@ -269,6 +269,71 @@ def test_replay_capacity_and_query_failures_leave_state_and_tallies_unchanged() 
     assert list(tallies) == [2, 0]
 
 
+def test_replay_workspace_keeps_results_independent_across_calls() -> None:
+    import numpy as np
+
+    from nca.learning.relevance import RelevanceReplayWorkspace
+
+    workspace = RelevanceReplayWorkspace()
+    rows = np.array([[[0], [0]], [[1], [1]]], dtype=np.int64)
+    actions = np.zeros((2, 2), dtype=np.int64)
+    good = np.array([[True, True], [False, False]])
+    queries = rows[:, -1]
+    asked = np.zeros((2, 1), dtype=np.int64)
+    settings = dict(action_count=1, largest=1, workspace=workspace)
+    first = replay_histories(rows, actions, good, queries, asked, **settings)
+    assert first.tolist() == [[[2, 0]], [[0, 2]]]
+    cached = workspace._cache
+    second = replay_histories(rows, actions, ~good, queries, asked, **settings)
+    assert second.tolist() == [[[0, 2]], [[2, 0]]]
+    assert first.tolist() == [[[2, 0]], [[0, 2]]]
+    assert workspace._cache is cached
+    with pytest.raises(ValueError, match="reserved action range"):
+        replay_histories(rows, actions + 1, good, queries, asked, **settings)
+    assert replay_histories(rows, actions, good, queries, asked, **settings).tolist() == first.tolist()
+    assert workspace._cache is cached
+    seeds = np.array([21, 55], dtype=np.int64)
+    chosen = replay_histories(rows, actions, good, queries, asked, **settings, odds=True, choice_seeds=seeds)
+    expected = replay_histories(rows, actions, good, queries, asked, action_count=1, largest=1,
+                                odds=True, choice_seeds=seeds)
+    assert np.array_equal(chosen, expected)
+    assert seeds.tolist() == [21, 55]
+    assert workspace._cache is cached
+    fresh = replay_histories(rows[:, :1], actions[:, :1], good[:, :1], queries, asked, **settings)
+    assert fresh.tolist() == first.tolist()
+    assert workspace._cache is not cached
+
+
+def test_fresh_replay_ignores_counts_from_unused_slots() -> None:
+    from array import array
+
+    learner = ReplayedRelevance(1, largest=1)
+    keys, counts, used = learner._fresh_classes(64)
+    records = learner._record_arrays(1)
+    for row, verdict, expected in ((0, True, [2, 0, 1, 0]), (9, False, [0, 1, 0, 2])):
+        keys.fill(33)
+        counts[::2] = 17
+        counts[1::2] = 41
+        used[0] = 64
+        tallies = array("d", [-1] * 4)
+        assert learner._native.relevance_replay(
+            *records, keys, counts, used, 1, 1, 0.0, 1e-9, False, array("q", [row]),
+            array("q", [0]), bytes([verdict]), array("q", [0, 9]), array("q", [0, 0]), tallies, True,
+        ) == 0
+        assert list(tallies) == expected
+        assert used[0] == 2
+
+    tallies = array("d", [-1] * 8)
+    assert learner._native.relevance_replay(
+        *records, keys, counts, used, 1, 1, 0.0, 1e-9, False, array("q", [0, 9]),
+        array("q", [0, 0]), bytes([1, 0]), array("q", [0, 9, 0, 9]),
+        array("q", [0, 0, 0, 0]), tallies, True, False, 2,
+    ) == 0
+    assert list(tallies) == [2, 0, 1, 0, 0, 1, 0, 2]
+    assert used[0] == 2
+    assert counts.sum() == 2
+
+
 def test_shared_votes_distinguish_colliding_codes_after_growth() -> None:
     import numpy as np
 

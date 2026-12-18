@@ -242,13 +242,18 @@ def _reference_choice(tallies: list[tuple[float, float]], seed: int) -> int:
     return eligible[(word ^ (word >> 31)) % len(eligible)]
 
 
-def _replaying_histories(width: int, largest: int, *, choose: bool = False) -> tuple[Callable[[], int], Callable[[], None]]:
+def replaying_workspaces() -> tuple[Callable[[], int], Callable[[], None]]:
+    """Reuse a preallocated workspace between coded replay batches."""
+    return _replaying_histories(8, 3, reuse=True)
+
+
+def _replaying_histories(width: int, largest: int, *, choose: bool = False, reuse: bool = False) -> tuple[Callable[[], int], Callable[[], None]]:
     """Replay independent coded inputs, including output allocation and query packing."""
     from random import Random
 
     import numpy as np
 
-    from nca.learning.relevance import Relevance, replay_histories
+    from nca.learning.relevance import Relevance, RelevanceReplayWorkspace, replay_histories
 
     rng = Random(712)
     histories, steps = 64, 64
@@ -267,10 +272,12 @@ def _replaying_histories(width: int, largest: int, *, choose: bool = False) -> t
         expected[index] = _reference_choice(tallies, index) if choose else tallies
     latest = np.empty_like(expected)
 
+    workspace = RelevanceReplayWorkspace() if reuse else None
+
     def run() -> int:
         nonlocal latest
         latest = replay_histories(rows, actions, good, rows[:, -1], asked, action_count=4, largest=largest,
-                                  odds=True, choice_seeds=seeds)
+                                  odds=True, choice_seeds=seeds, workspace=workspace)
         return histories * steps
 
     def check() -> None:

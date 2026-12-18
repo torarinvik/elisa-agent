@@ -2102,8 +2102,10 @@ accepts a leading history dimension. Elisa validates the complete batch
 before publishing tallies, including nonnegative query readings. Negative
 query action IDs still denote unknown actions. Contiguous boolean verdicts
 are borrowed as bytes, with every nonzero value interpreted as true.
-Elisa reuses one component enumeration and resets
-the records and class counts between histories. Each history may supply
+Elisa reuses one component enumeration and resets the records and class
+counts between histories. A `RelevanceReplayWorkspace` retains one
+layout across calls, serializes access to that scratch and leaves each
+result independently owned. Each history may supply
 one observation for all its questions. With an int64 `choice_seeds` vector,
 `replay_histories` returns one question index per history. The native
 `relevance_choices` entry reuses one row of tallies and writes indices
