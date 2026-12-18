@@ -29,9 +29,9 @@ module Inverse:
 
         # Discover only reachable (state, remaining steps) pairs. The next
         # shorter layer includes both successors and new observations.
-        def schedule(actions: i64, ends: view[i64], targets: view[i64], observations: view[i64], limits: view[i64], root: i64, starts: mutable view[i64]) -> darray[i64] error[PlanningError] can[Abort.Panic, Memory.Allocate]:
-            requires actions > 0 and starts.len == limits.len + 1
-            for offset in 0..<limits.len.i64() |order: mutable darray[i64] = [], marks: mutable darray[i64] = [-1 for _ in 0..<(ends.len.i64() / actions)], starts| -> order:
+        def schedule(actions: i64, ends: view[i64], targets: view[i64], observations: view[i64], limits: view[i64], root: i64) -> (order: darray[i64], starts: darray[i64]) error[PlanningError] can[Abort.Panic, Memory.Allocate]:
+            requires actions > 0
+            for offset in 0..<limits.len.i64() |order: mutable darray[i64] = [], marks: mutable darray[i64] = [-1 for _ in 0..<(ends.len.i64() / actions)], starts: mutable darray[i64] = [0 for _ in 0..<(limits.len + 1)]| -> (order, starts):
                 layer: i64 = limits.len.i64() - 1 - offset
                 if offset == 0:
                     if root >= 0:
@@ -171,8 +171,7 @@ module Inverse:
             width: i64 = initial.len.i64()
             stride: i64 = width + 1
             cells: i64 = states * stride
-            starts: mutable darray[i64] = [0 for _ in 0..<(limits.len + 1)]
-            order: darray[i64] = try schedule(actions, ends, targets, observations, limits, root, starts[0:starts.count])
+            order, starts = try schedule(actions, ends, targets, observations, limits, root)
             for _ in 0..<max(rounds, 1) |weights: mutable darray[f64] = [weight for weight in initial], rewards: mutable darray[f64] = [0.0 for _ in 0..<states], counts: mutable darray[i64] = [0 for _ in ends], history: mutable darray[f64] = [0.0 for _ in 0..<(2 * cells)], scores: mutable darray[f64] = [0.0 for _ in 0..<(actions * stride)], policy: mutable darray[f64] = [0.0 for _ in 0..<actions], gradient: mutable darray[f64] = [0.0 for _ in initial], result: mutable darray[f64] = [0.0 for _ in 0..<(1 + 2 * width + actions)]| -> weights:
                 for state in 0..<states |rewards|:
                     assert(weights.count == features[state * width:(state + 1) * width].len)
@@ -282,6 +281,64 @@ module Inverse:
                     offsets[depth] += 1
             (grouped, indices, limits)
 
+        # Query pairs name a state and a horizon. Reuse evidence scheduling
+        # with the first row of the state's action block as its representative.
+        handler static Questions(queries: view[i64], actions: i64, rows: i64) for Evidence:
+            def horizon(event: i64) -> i64:
+                queries[2 * event + 1]
+
+            def choice(event: i64) -> i64 error[PlanningError]:
+                state = queries[2 * event]
+                raise PlanningError.InvalidGraph if actions <= 0 or state < 0 or state >= rows / actions
+                state * actions
+
+        def questions(queries: view[i64], actions: i64, rows: i64, weights: view[f64], sureness: f64) -> (grouped: darray[i64], indices: darray[i64], limits: darray[i64]) error[PlanningError] can[Memory.Allocate, Abort.Panic]:
+            can Evidence as EvidenceInput:
+                can Evidence with Questions(queries, actions, rows):
+                    return try group_evidence(queries.len.i64() / 2, weights, sureness)
+
+    public:
+        # Mix the action policies for a fixed belief without conditioning on
+        # the queries. Commit only after every reachable layer has succeeded.
+        def expected_moves(actions: i64, ends: view[i64], targets: view[i64], chances: view[f64], values: view[f64], queries: view[i64], priors: view[f64], weights: view[f64], sureness: f64, along: bool, probabilities: mutable view[f64]) -> void error[PlanningError] can[Memory.Allocate, Abort.Panic]:
+            raise PlanningError.InvalidGraph if:
+                actions <= 0 or queries.len % 2 != 0
+                priors.len != weights.len
+            # The installer never evaluates goals with zero prior.
+            for goal, prior in priors.enumerate():
+                raise PlanningError.InvalidCost if not Stochastic::finite(prior) or prior < 0.0 or (prior == 0.0 and weights[goal] != 0.0)
+            raise PlanningError.InvalidWorkspace if probabilities.len % actions.usize() != 0 or probabilities.len / actions.usize() != queries.len / 2
+            mixed: darray[f64] =
+                grouped, indices, limits = try questions(queries, actions, ends.len.i64(), weights, sureness)
+                states = try validate(actions, ends, targets, chances, values, grouped[:], limits[:], -1, weights)
+                order, starts = try schedule(actions, ends, targets, grouped[:], limits[:], -1)
+                largest = for weight in weights |best: f64 = 0.0| -> best:
+                    best <- weight if weight > best
+                scale = for weight in weights |sum: f64 = 0.0| -> sum:
+                    sum += weight / largest
+                for goal, weight in weights.enumerate() |policy: mutable darray[f64] = [0.0 for _ in 0..<actions], mixed: mutable darray[f64] = [0.0 for _ in probabilities], history: mutable darray[f64] = [0.0 for _ in 0..<(2 * states)], scores: mutable darray[f64] = [0.0 for _ in ends], rewards: mutable darray[f64] = [0.0 for _ in 0..<states]| -> mixed:
+                    if weight > 0.0:
+                        share = weight / largest / scale
+                        for state in 0..<states |rewards|:
+                            rewards[state] <- values[state.usize() * weights.len + goal]
+                        for depth, stop in limits.enumerate() |history, scores, mixed, policy, first: mutable i64 = 0|:
+                            _ = |history, scores, mixed, policy|
+                                offset: i64 = (1 - depth % 2) * states
+                                try hard_layer(actions, ends, targets, chances, rewards[:], order[starts[depth + 1]:starts[depth]], history[:], offset, scores[:], along or depth == 0, depth == 0)
+                                for entry in first..<stop |mixed, policy|:
+                                    mass: f64 = |policy|
+                                        base = grouped[entry]
+                                        best = history[offset + base / actions]
+                                        for action in 0..<actions |policy, total: f64 = 0.0| -> total:
+                                            policy[action] <- exp(centered(scores[base + action], best, sureness))
+                                            total += policy[action]
+                                    for action, chance in policy.enumerate() |mixed|:
+                                        mixed[indices[entry] * actions + action.i64()] += share * (chance / mass)
+                            first <- stop
+            for index, probability in mixed.enumerate() |probabilities|:
+                probabilities[index] <- probability
+
+    private:
         def group_labeled(events: view[i64], state_ids: dict[i64, i64], move_ids: dict[i64, i64], width: i64, priors: view[f64], sureness: f64) -> (grouped: darray[i64], indices: darray[i64], limits: darray[i64]) error[PlanningError] can[Memory.Allocate, Abort.Panic]:
             can Evidence as EvidenceInput:
                 can Evidence with Labeled(events, state_ids, move_ids, width):
@@ -299,8 +356,7 @@ module Inverse:
                 count: i64 = grouped.len.i64()
                 likelihoods: darray[f64] =
                     states: i64 = try validate(actions, ends, targets, chances, values, grouped, limits, -1, priors)
-                    starts: mutable darray[i64] = [0 for _ in 0..<(limits.len + 1)]
-                    order: darray[i64] = try schedule(actions, ends, targets, grouped, limits, -1, starts[0:starts.count])
+                    order, starts = try schedule(actions, ends, targets, grouped, limits, -1)
                     for column, goal in supported.enumerate() |likelihoods: mutable darray[f64] = [0.0 for _ in 0..<(goals * count)], history: mutable darray[f64] = [0.0 for _ in 0..<(2 * states)], scores: mutable darray[f64] = [0.0 for _ in ends], rewards: mutable darray[f64] = [0.0 for _ in 0..<states]| -> likelihoods:
                         for state in 0..<states |rewards|:
                             rewards[state] <- values[state * priors.len.i64() + goal]

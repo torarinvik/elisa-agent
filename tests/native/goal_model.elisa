@@ -99,6 +99,22 @@ def rejects_unknown_action() -> bool can[Memory.Allocate, Abort.Panic]:
             weights: false
             error failure: failure == PlanningError.InvalidGraph and order[0] == 0
 
+# One move stays, one changes state. At horizon two either move
+# can still attain either goal. At one the higher-weight goal wins.
+def predicts_moves() -> bool can[Memory.Allocate, Abort.Panic]:
+    ends: i64[4] = [1, 2, 3, 4]
+    targets: i64[4] = [0, 1, 1, 0]
+    chances: f64[4] = [1.0, 1.0, 1.0, 1.0]
+    values: f64[4] = [1.0, 0.0, 0.0, 1.0]
+    queries: i64[6] = [0, 2, 1, 1, 0, 1]
+    priors: f64[2] = [1.0, 1.0]
+    weights: f64[2] = [3.0, 1.0]
+    result: mutable f64[6] = []
+    catch Inverse::expected_moves(2, ends[:], targets[:], chances[:], values[:], queries[:], priors[:], weights[:], 1000.0, false, result[:]):
+        ok:
+            result[0] == 0.5 and result[1] == 0.5 and result[2] == 0.25 and result[3] == 0.75 and result[4] == 0.75 and result[5] == 0.25
+        error _: false
+
 def main() -> i32 can[Memory.Allocate, Abort.Panic]:
     return 1 if not check(7, 1.0, false, 1)
     return 2 if not check(9, 1.0, false, 1)
@@ -109,4 +125,5 @@ def main() -> i32 can[Memory.Allocate, Abort.Panic]:
     return 10 if not rejects_prior(0.0 / 0.0)
     return 11 if not rejects_prior(1.0 / 0.0)
     return 12 if not rejects_unknown_action()
+    return 13 if not predicts_moves()
     discovery()

@@ -2627,6 +2627,25 @@ shares were 0.09% installed (12 samples of 64 batches), 0.33% changing
 and 1.67% fresh (20 samples of 96 batches each). Fresh installation
 still exceeds the allowance.
 
+For posterior move forecasts (§92.1), install the transition graph with
+`Watching.prepare`. Pass state and remaining-horizon pairs to
+`GoalBatch.encode_queries` once for each fixed query set. Give
+`GoalBatch.expected_into` a flat double output buffer, those packed pairs
+and the goal weights in installation order, for example from
+`posterior_into`. Each query gets one row in first-occurrence action order.
+The weights stay fixed across queries. Goals omitted at installation
+because their prior was zero must retain zero weight.
+
+`Inverse::expected_moves` groups queries by horizon through a static
+handler and uses the same reachable-state schedule and Bellman recurrence
+as goal inference. It normalizes the supplied weights and mixes the
+per-goal action distributions in scratch storage before publishing the
+results. Missing transitions inside a requested horizon fail the batch.
+Run `python benchmarks/episode_cpu.py planning:expected_moves --kernel planning --entry expected_moves`
+to check 768 installed queries against sequential predictions while
+alternating two posteriors. This measures forecasting separately from
+model installation, query encoding and posterior inference.
+
 Use `python benchmarks/episode_cpu.py planning:watching --kernel planning --entry infer_goals_into`
 to check posterior weights from 768 observations on an installed model.
 `GoalBatch.posterior_into` writes the weights into the caller's buffer, and

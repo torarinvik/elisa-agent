@@ -4,12 +4,15 @@ from __future__ import annotations
 
 from array import array
 from collections.abc import Callable, Iterable, Sequence
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from dataclasses import dataclass
 from itertools import pairwise
 
 from nca.abi import Calls, Contract, Manifest, Module, Slot
 from nca.optimize import GroundPlanner, _reference_min
+
+if TYPE_CHECKING:
+    from nca.planner.wanting import Watching
 
 
 @dataclass
@@ -1265,6 +1268,52 @@ def inverse(*, installed: bool = False, changing: bool = False) -> Callable[[], 
     return run
 
 
+def _watching_model() -> tuple[Watching[int, int, int], tuple[int, ...], list[list[tuple[int, int, int]]]]:
+    from nca.planner.wanting import Watching
+
+    moves = (-1, 0, 1, 3)
+
+    def transition(state: int, move: int) -> dict[int, float]:
+        return {(state + move) % 31: .75, (state + move + 1) % 31: .25}
+
+    def value(goal: int, state: int) -> float:
+        return -float(min((goal - state) % 31, (state - goal) % 31)) / 10
+
+    watcher = Watching(dict.fromkeys(range(12), 1.), moves, transition, value, sureness=.35, along=True)
+    schedules = [[((index * 23) % 31, moves[(index**2 + 13 * index // 11 + offset) % 4], 1 + (index * 13) % 19)
+                  for index in range(768)] for offset in range(2)]
+    return watcher, moves, schedules
+
+
+def expected_moves() -> tuple[Callable[[], int], Callable[[], None]]:
+    """Predict from alternating posteriors without re-observing the query states."""
+    watcher, moves, schedules = _watching_model()
+    installed = watcher.prepare(schedules[0])
+    queries = [(state, horizon) for state, _, horizon in schedules[0]]
+    packed = installed.encode_queries(queries)
+    weights, references = [], []
+    for events in schedules:
+        watcher.afresh()
+        for event in events:
+            watcher.seen(*event)
+        weights.append(array("d", watcher.weights().values()))
+        references.append(array("d", (p for query in queries for p in watcher.expected(*query).values())))
+    output = array("d", [0.]) * (len(queries) * len(moves))
+    schedule = 0
+
+    def run() -> int:
+        nonlocal schedule
+        schedule = 1 - schedule
+        installed.expected_into(output, packed, weights[schedule])
+        return len(queries)
+
+    def check() -> None:
+        if any(abs(p - q) > 1e-12 or not 0 <= p <= 1 for p, q in zip(output, references[schedule], strict=True)):
+            raise RuntimeError("move forecast disagrees with sequential goal mixture")
+
+    return run, check
+
+
 def watching() -> Callable[[], int]:
     """Filter observations on an installed stochastic model."""
     return _watching()
@@ -1302,19 +1351,9 @@ def reachable_watching() -> Callable[[], int]:
 
 def _watching(*, finite: bool = False, reachable: bool = False, changing: bool = False, encoded: bool = False, labeled: bool = False,
               install_each_time: bool = False) -> Callable[[], int]:
-    from nca.planner.wanting import NativeWatching, Watching
+    from nca.planner.wanting import NativeWatching
 
-    moves = (-1, 0, 1, 3)
-
-    def transition(state: int, move: int) -> dict[int, float]:
-        return {(state + move) % 31: .75, (state + move + 1) % 31: .25}
-
-    def value(goal: int, state: int) -> float:
-        return -float(min((goal - state) % 31, (state - goal) % 31)) / 10
-
-    watcher = Watching(dict.fromkeys(range(12), 1.), moves, transition, value, sureness=.35, along=True)
-    schedules = [[((index * 23) % 31, moves[(index**2 + 13 * index // 11 + offset) % 4], 1 + (index * 13) % 19)
-                  for index in range(768)] for offset in range(2)]
+    watcher, moves, schedules = _watching_model()
     # Independent sequential Python filtering on each schedule.
     references = [
         (.07674336456638106, .08216986371312686, .05503140040304441, .025626681417602232,

@@ -177,6 +177,35 @@ class GoalBatch(Generic[G, S, A]):
             raise ValueError("each observation needs a state, action and remaining horizon")
         return requests
 
+    def encode_queries(self, queries: Iterable[tuple[S, int]]) -> array[int]:
+        """Pack (state, remaining horizon) pairs for this installed model."""
+        result = array("q")
+        for state, left in queries:
+            if state not in self._ids or left < 1:
+                raise ValueError("each query needs an installed state and a positive horizon")
+            result.append(self._ids[state])
+            result.append(left)
+        return result
+
+    def expected_into(self, probabilities: array[float], queries: array[int], weights: array[float]) -> None:
+        """Predict moves for each packed query from one set of goal weights.
+
+        Supply weights in the same order as posterior_into. The output has one
+        row per query, in first-occurrence action order. Queries are independent
+        and must stay inside the installed transition graph.
+        """
+        if not isinstance(queries, array) or queries.typecode != "q":
+            raise TypeError("queries must be signed 64-bit pairs from encode_queries")
+        if not isinstance(weights, array) or weights.typecode != "d" or len(weights) != len(self._keys):
+            raise ValueError("expected one double per installed goal")
+        if not isinstance(probabilities, array) or probabilities.typecode != "d":
+            raise TypeError("probabilities must be an array of doubles")
+        try:
+            self._kernel.expected_moves(len(self._columns), self._ends, self._targets, self._chances,
+                                        self._values, queries, self._priors, weights, self._sureness, self._along, probabilities)
+        except self._kernel.PlanningError as error:
+            raise ValueError(f"invalid goal prediction input: {error}") from error
+
     def posterior(self, events: Sequence[tuple[S, A, int]] | array[int] | None = None) -> dict[G, float]:
         """Weigh the initial goals after all events, with one native call."""
         weights = array("d", bytes(8 * len(self._keys)))

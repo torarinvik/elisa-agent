@@ -465,6 +465,7 @@ export pymodule planning:
     fn meaningful_choice
     fn infer_goals
     fn infer_goals_into
+    fn expected_moves = Inverse::expected_moves
     fn infer_labeled_goals_into
     fn inverse_paths
     fn inverse

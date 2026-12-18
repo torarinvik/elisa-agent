@@ -75,3 +75,58 @@ def test_rejects_python_fallback_and_duplicate_labels(model: ModuleType) -> None
         NativeWatching({0: 1.}, [1, 1], model, sureness=1.)
     with pytest.raises(ValueError, match="unique"):
         NativeWatching({0: 1.}, [1], model, states=[2, 2], sureness=1.)
+
+
+@pytest.mark.parametrize("along", [False, True])
+@pytest.mark.parametrize("sureness", [0., 2.5])
+def test_batched_move_forecasts_match_filter(along: bool, sureness: float) -> None:
+    if native.load("planning") is None:
+        pytest.skip("requires native planning")
+    actions = ("wait", "go")
+
+    def transition(state: int, move: str) -> dict[int, float]:
+        after = (state + (move == "go")) % 4
+        return {after: .75, (after + 1) % 4: .25}
+
+    def value(goal: int, state: int) -> float:
+        assert goal != 2
+        return float(state == goal)
+
+    watcher = Watching({0: 1., 2: 0., 3: 2.}, actions, transition, value, sureness=sureness, along=along)
+    events = [(1, "wait", 3), (0, "go", 1), (2, "go", 2)]
+    model = watcher.prepare(events)
+    queries = [(1, 3), (2, 2), (0, 1), (1, 3), (2, 1)]
+    packed = model.encode_queries(queries)
+    output = array("d", [-1.]) * (len(queries) * len(actions))
+    weights = array("d", [0.]) * 3
+    for observations in (events, events[1:], []):
+        watcher.afresh()
+        for event in observations:
+            watcher.seen(*event)
+        model.posterior_into(weights, observations)
+        model.expected_into(output, packed, weights)
+        reference = [p for query in queries for p in watcher.expected(*query).values()]
+        assert output.tolist() == pytest.approx(reference, abs=1e-12)
+    model.expected_into(array("d"), model.encode_queries([]), weights)
+
+
+def test_forecast_validates_support_and_preserves_destination() -> None:
+    if native.load("planning") is None:
+        pytest.skip("requires native planning")
+    watcher = Watching({0: 1., 1: 0.}, [0, 1], lambda state, action: {state + action: 1.},
+                       lambda goal, state: float(state == goal), sureness=1.)
+    model = watcher.prepare([(0, 0, 1)])
+    good = model.encode_queries([(0, 1)])
+    weights = array("d", [1., 0.])
+    output = array("d", [7., 8.])
+    for invalid in ([0., 0.], [-1., 0.], [1., 1.], [float("nan"), 0.], [float("inf"), 0.], [1.]):
+        with pytest.raises(ValueError):
+            model.expected_into(output, good, array("d", invalid))
+    for query in ([-1, 1], [0, 0], [0], [2**63 - 1, 1], [0, 2], [0, 2**63 - 1]):
+        with pytest.raises(ValueError):
+            model.expected_into(output, array("q", query), weights)
+    with pytest.raises(ValueError):
+        model.expected_into(output, model.encode_queries([(0, 1), (0, 1)]), weights)
+    with pytest.raises(ValueError):
+        model.encode_queries([(7, 1)])
+    assert output.tolist() == [7., 8.]
