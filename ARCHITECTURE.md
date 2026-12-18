@@ -1881,7 +1881,7 @@ in `relevance_replay`. Python publishes them only after success. It
 enumerates the component sets once for both judging and voting. The
 standalone inquiry loop also retains this enumeration across table growth
 during a judgement batch. Five samples on 18 December 2026 measured
-7.74–8.71% outside Elisa with one crossing per batch, above the 5% target.
+7.02–7.64% outside Elisa with one crossing per batch, above the 5% target.
 
 `Examiner.test_many` (`loss_tests`) runs one loss test from each of several first cases in
 one call, as successive `test` calls would. Certifying four consecutive windows of 16,384

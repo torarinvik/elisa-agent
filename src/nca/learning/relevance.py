@@ -353,8 +353,21 @@ class ReplayedRelevance:
         codes, actions, goods = self._pending
         if not self._judgements or (not pairs and not goods):
             return votes
-        queries = np.array([self._coded(observation) for observation, _ in pairs], dtype=np.int64).reshape(-1)
-        asked = np.array([self._actions.get(action, len(self._actions)) for _, action in pairs], dtype=np.int64)
+        # Consecutive alternatives often share an immutable observation.
+        previous: Observation | None = None
+        row: list[int] = []
+        readings: list[int] = []
+        alternatives: list[int] = []
+        actions_by_name = self._actions
+        unknown = len(actions_by_name)
+        for observation, action in pairs:
+            if previous is None or observation is not previous:
+                row = self._coded(observation)
+                previous = observation if type(observation) is tuple else None
+            readings.extend(row)
+            alternatives.append(actions_by_name.get(action, unknown))
+        queries = np.array(readings, dtype=np.int64)
+        asked = np.array(alternatives, dtype=np.int64)
         settings = (self.components, self.largest, float(self.keep), float(self.negligible), bool(self.odds))
         if goods:
             records, classes = self._reserve(len(goods))

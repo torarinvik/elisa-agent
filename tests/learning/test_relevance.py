@@ -232,6 +232,21 @@ def test_replay_capacity_and_query_failures_leave_state_and_tallies_unchanged() 
     assert list(tallies) == [2, 0]
 
 
+def test_replay_preserves_query_order_across_shared_and_changing_observations() -> None:
+    learner = ReplayedRelevance(1, largest=1)
+    first, second = (0,), (1,)
+    learner.judge(first, "a", True)
+    learner.judge(second, "a", False)
+    learner.judge(first, "b", False)
+    pairs = [(first, "a"), (first, "b"), (second, "a"), (first, "missing"), (first, "a")]
+    assert learner.votes_many(pairs).tolist() == [[1, 0], [0, 2], [0, 1], [0, 0], [1, 0]]
+
+    changing = [0]
+    assert learner.votes(changing, "a") == (1, 0)
+    changing[0] = 1
+    assert learner.votes(changing, "a") == (0, 1)
+
+
 def test_single_judgement_overflow_preserves_pending_rows() -> None:
     learner = ReplayedRelevance(2, largest=1, values={0: 0, 1: 1, 2: 1 << 70})
     learner.judge((0, 1), "first", True)
