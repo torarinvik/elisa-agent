@@ -175,7 +175,7 @@ class _ReplayExpert:
     """A typed registration for a benchmark library, with no host callback."""
 
     def __init__(self, source: str, target: str) -> None:
-        self.manifest = Manifest(f"read-{source}-{target}", "1", Contract((source,), target))
+        self.manifest = Manifest(f"read-{source}-{target}", "1", Contract((source,), target), effects=frozenset())
 
     @property
     def identity(self) -> str:
@@ -256,6 +256,55 @@ def composed() -> tuple[Callable[[], int], Callable[[], None]]:
 
 def composed_reference() -> tuple[Callable[[], int], Callable[[], None]]:
     return _composed_replay(False)
+
+
+def guarded_graph() -> tuple[Callable[[], int], Callable[[], None]]:
+    """Guard one installed graph against a proposal using verified indexed payloads."""
+    from nca.planner import Apply, Given
+    from nca.retention.graph import GraphReplayBinding, ReplayPayload, exact_bytes
+    from nca.retention.native import PayloadSlices
+    from nca.retention.routes import GuardedUpdate, ProtectedRoute, RouteCatalog
+
+    count = 256
+    directory = tempfile.TemporaryDirectory(prefix="nca-guarded-replay-")
+    memory = MemoryStore(Path(directory.name) / "records.bin", capacity_bytes=1 << 20,
+                         read_effect="replay.read", write_effect="replay.write")
+    effects = frozenset({"replay.read", "replay.write"})
+    with effect_scope(effects), expert_scope(effects):
+        references = tuple(memory.append(MemoryRecord("case", bytes([row, row]), "control", float(row)))
+                           for row in range(count))
+    reader = _ReplayExpert("input", "middle")
+    writer = _ReplayExpert("middle", "output")
+    replacement = _ReplayExpert("middle", "output")
+    replacement.manifest = Manifest(writer.manifest.module_id, "2", writer.manifest.contract, effects=frozenset())
+    implementation = PortExpert(Path(os.environ["NCA_BENCH_PORTS"]))
+    binding = GraphReplayBinding({module.manifest.ref: implementation for module in (reader, writer, replacement)},
+                                 capacity=1, scratch_bytes=2, batch_cases=count)
+    prefix = Apply(reader, (Given("input", 0),))
+    original, proposal = Apply(writer, (prefix,)), Apply(replacement, (prefix,))
+    codec = ReplayPayload("input", PayloadSlices(slice(0, 1), slice(1, 2)))
+    route = ProtectedRoute("control", ("input",), original, codec, exact_bytes, graph_replay=binding)
+    assertion = evaluation("control", benchmark(references), (True,) * count, "lab", records=references)
+    catalog = RouteCatalog((route,), (assertion,))
+    update: GuardedUpdate | None = None
+
+    def run() -> int:
+        nonlocal update
+        # Keep the fixture's directory alive while the native memory channel is in use.
+        assert directory.name
+        with effect_scope(effects), expert_scope(effects):
+            update = catalog.replan({"control": proposal}, memory, {"lab"}, max_cases=count, budget=2)
+        return count
+
+    def check() -> None:
+        if update is None or not update.accepted or update.catalog.routes["control"].plan is not proposal:
+            raise RuntimeError("native guarded replay failed to publish the expected version")
+        for gate in (update.retained, update.current):
+            result = gate.routes[0]
+            if result.records != references or result.outcomes != (True,) * count or result.losses or result.wins:
+                raise RuntimeError("native guarded replay changed case order or outcomes")
+
+    return run, check
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)

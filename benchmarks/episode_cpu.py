@@ -388,6 +388,9 @@ WORKLOADS: tuple[tuple[str, str, str, tuple[str, ...], tuple[str, ...]], ...] = 
       "--calls-per-batch", "1", "--calls-per-batch", "2"), ("FP64_ROWS",)),
     ("replay", "retained_replay:native", "episodes", ("--entry", "replay"), ("EXPERT", "HESITANT")),
     ("replay, composed graphs", "retained_replay:composed", "episodes", ("--entry", "replay_graphs"), ("PORTS",)),
+    ("replay, guarded graph catalog", "retained_replay:guarded_graph", "episodes",
+     ("--entry", "prepare_graph", "--entry", "replay_graphs", "--with", "indexed_pages:lookup_columns:1",
+      "--with", "indexed_pages:valid_text_evidence:1"), ("PORTS",)),
     ("replay, composed graphs, Python scoring", "retained_replay:composed_reference", "episodes",
      ("--entry", "run_prepared_graph", "--calls-per-batch", "2"), ("PORTS",)),
     ("consolidation, Python fitter", "learning.consolidation:consolidating", "episodes",
@@ -582,7 +585,7 @@ def main() -> int:
     parser.add_argument("--kernel", choices=("episodes", "planning", "goal_model", "causal", "forecasting", "branching", "horizon", "adaptive", "residency", "page_journal", "indexed_pages", "decoding"), default="episodes")
     causal_entries = ("infer_into", "learn_structures", "observe_structures", "structure_telling",
                       "enumerate_structures", "compile_structures")
-    episode_entries = ("search_witnesses", "acquire_source_rows", "acquire_packed_series", "acquire_source_series", "acquire_fitted", "acquire_sourced", "run", "run_witness", "run_prepared_witness", "run_prepared_witness_batches", "run_graph", "run_prepared_graph", "replay_graphs", "run_slotted_graph", "run_slotted_programs",
+    episode_entries = ("search_witnesses", "acquire_source_rows", "acquire_packed_series", "acquire_source_series", "acquire_fitted", "acquire_sourced", "run", "run_witness", "run_prepared_witness", "run_prepared_witness_batches", "run_graph", "prepare_graph", "run_prepared_graph", "replay_graphs", "run_slotted_graph", "run_slotted_programs",
                        "run_sequence_map", "run_computed_map", "run_nested_map", "run_inner_computed_map",
                        "run_graph_maps", "run_routed", "fit_trust", "least_squares", "centered_regression", "fit_polynomial_projection", "read_f64_observations", "fit_affine", "apply_affine", "fit_split", "fit_regions", "version_fit", "version_predict", "version_question", "behaviour_classes", "version_narrow", "project_images", "project_readings", "probe_set_costs", "image_set_costs", "view_replay", "relevance_grow_replay", "relevance_replay", "relevance_replay_choice", "relevance_choices", "relevance_options", "inquire", "score_windows", "stage_indexed_judgements", "relevance_projected_replay",
                        "replay_indexed_inquiry", "step_retained_inquiry", "replay_retained_inquiry")

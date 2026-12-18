@@ -1,0 +1,127 @@
+"""Native guarded publication compiles the catalog's own affected plans."""
+
+import os
+from array import array
+from pathlib import Path
+from typing import Never
+
+import pytest
+
+from nca.abi import Contract, Manifest, Message
+from nca.effects import effect_scope, expert_scope
+from nca.episodes import GraphSession, Packed, PortExpert
+from nca.evidence import benchmark, evaluation
+from nca.memory import MemoryRecord, record_store
+from nca.planner import Apply, Given
+from nca.retention.graph import GraphReplayBinding, ReplayPayload, exact_bytes
+from nca.retention.native import PayloadSlices
+from nca.retention.routes import ProtectedRoute, ReplayContext, RouteCatalog
+from nca.router import Router
+from nca.runtime import BudgetExceeded
+from test_episodes import library as library, port_library as port_library
+
+pytestmark = pytest.mark.skipif(os.getenv("NCA_NATIVE") == "0", reason="native execution disabled")
+
+
+class Version:
+    def __init__(self, name: str, inputs: tuple[str, ...], output: str, version: str = "1") -> None:
+        self.manifest = Manifest(name, version, Contract(inputs, output), effects=frozenset())
+
+    def invoke(self, *values: object) -> Never:
+        raise AssertionError("guarded replay invoked a host implementation")
+
+
+def test_guard_uses_native_retained_pages_and_keeps_current_successes(
+        tmp_path: Path, library: Path, port_library: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    first = Version("read", ("input",), "feature")
+    current = Version("finish", ("feature",), "output")
+    worse = Version("finish", ("feature",), "output", "2")
+    same = Version("finish", ("feature",), "output", "3")
+    abi1, abi2 = PortExpert(library, abi=1), PortExpert(port_library)
+    binding = GraphReplayBinding({first.manifest.ref: abi1, current.manifest.ref: abi1,
+                                  worse.manifest.ref: abi2, same.manifest.ref: abi1},
+                                 capacity=1, scratch_bytes=2, batch_cases=1)
+    codec = ReplayPayload("input", PayloadSlices(slice(0, 1), slice(1, 2)))
+    route = ProtectedRoute("root", ("input",), Apply(current, (Apply(first, (Given("input", 0),)),)),
+                           codec, exact_bytes, graph_replay=binding)
+    store = record_store(tmp_path / "records.bin", capacity_bytes=4096, read_effect="read", write_effect="write")
+    try:
+        with effect_scope(frozenset({"read", "write"})), expert_scope(frozenset({"read", "write"})):
+            refs = tuple(store.append(MemoryRecord("case", value, "source", float(i)))
+                         for i, value in enumerate((b"aa", b"bb", b"cc")))
+            claim = evaluation("root", benchmark(refs), (False, False, False), "lab", records=refs)
+            original = RouteCatalog((route,), (claim,))
+
+            def host_decode(*args: object) -> Never:
+                raise AssertionError("packed projection retrieved decoded record objects")
+
+            monkeypatch.setattr(type(store), "get", host_decode)
+            monkeypatch.setattr(type(store), "get_many", host_decode)
+            router = Router(original)
+            replay = ReplayContext(store, {"lab"}, max_cases=3, budget=2, cost_budget=2, max_losses=1)
+            missing = Version("finish", ("feature",), "output", "unregistered")
+            with pytest.raises(ValueError, match="no registered graph replay port"):
+                router.replace_experts(((current, missing),), replay)
+            with pytest.raises(BudgetExceeded, match="budget of 1 invocation"):
+                router.replace_experts(((current, same),), ReplayContext(store, {"lab"}, max_cases=3, budget=1))
+            assert router.catalog is original
+            rejected = router.replace_experts(((current, worse),), replay)
+            assert rejected.retained.accepted
+            assert not rejected.current.accepted
+            assert rejected.current.routes[0].losses == 3
+            assert rejected.current.routes[0].records == refs
+            assert rejected.current.routes[0].outcomes == (False, False, False)
+            assert router.catalog is original
+            accepted = router.replace_experts(((current, same),), replay)
+            assert accepted.accepted and router.catalog is accepted.catalog
+            assert accepted.retained.routes[0].wins == 3
+            assert router.catalog.routes["root"].plan.module is same
+    finally:
+        store.close()
+
+
+def test_native_replan_preserves_the_explicit_order_of_ports(tmp_path: Path, port_library: Path) -> None:
+    expert = Version("join", ("right", "left"), "output")
+    reversed_ports = Version("reordered", ("left", "right"), "output")
+    binding = GraphReplayBinding({module.manifest.ref: PortExpert(port_library)
+                                  for module in (expert, reversed_ports)}, capacity=2, scratch_bytes=2)
+    plan = Apply(expert, (Given("right", 1), Given("left", 0)))
+    alternative = Apply(reversed_ports, (Given("left", 0), Given("right", 1)))
+
+    def decode(record: MemoryRecord) -> tuple[tuple[Message, Message], bytes]:
+        payload = record.payload
+        return (Message("left", payload[:1], record.producer),
+                Message("right", payload[1:2], record.producer)), payload[2:]
+
+    route = ProtectedRoute("root", ("left", "right"), plan, decode, exact_bytes, graph_replay=binding)
+    store = record_store(tmp_path / "records.bin", capacity_bytes=4096, read_effect="read", write_effect="write")
+    try:
+        with effect_scope(frozenset({"read", "write"})), expert_scope(frozenset({"read", "write"})):
+            case = store.append(MemoryRecord("case", b"ABBA", "source", 0))
+            catalog = RouteCatalog((route,), (evaluation("root", benchmark((case,)), (True,), "lab", records=(case,)),))
+            update = catalog.replan({"root": alternative}, store, {"lab"}, max_cases=1, budget=1)
+            assert not update.accepted
+            assert update.catalog is catalog and update.current.routes[0].losses == 1
+    finally:
+        store.close()
+
+
+def test_explicit_witness_preserves_polymorphism_and_counts_shared_occurrences(port_library: Path) -> None:
+    lifting = Version("lift", ("?value",), "marked[?value]")
+    joining = Version("join", ("marked[input]", "marked[input]"), "output")
+    shared = Apply(lifting, (Given("input", 0),), binding=(("value", "input"),))
+    plan = Apply(joining, (shared, shared))
+    port = PortExpert(port_library)
+    session = GraphSession([(lifting, port), (joining, port)], ["input"], ["output"], allow=frozenset())
+    options = dict(steps=1, capacity=2, confidence=1.0, scratch=bytearray(3), intermediate_capacity=1)
+    with pytest.raises(BudgetExceeded, match="2 invocations"):
+        session.prepare_plan(plan, budget=2, **options)
+    with pytest.raises(BudgetExceeded, match="cost budget"):
+        session.prepare_plan(plan, budget=3, cost_budget=2, **options)
+    prepared = session.prepare_plan(plan, budget=3, cost_budget=3, **options)
+    result = prepared.run(Packed(b"A", array("q", [1])))
+    assert result.attempts == 3 and result.value(0) == b"@@"
+    other = Version("lift", ("?value",), "marked[?value]")
+    foreign = Apply(joining, (shared, Apply(other, shared.args, binding=shared.binding)))
+    with pytest.raises(ValueError, match="exact expert"):
+        session.prepare_plan(foreign, budget=3, **options)

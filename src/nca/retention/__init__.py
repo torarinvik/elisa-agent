@@ -123,22 +123,27 @@ def replay_gate(
     permission is needed for memory access. Any error prevents a result;
     there is no partially accepted update. Empty families cover no old routes.
     """
+    _replay_limits(max_cases, max_losses)
+    frozen = baselines(retained, issuers, max_cases=max_cases)
+    return ReplayGate(tuple(_score_route(memory, identity, baseline, evaluate, max_losses)
+                            for identity, baseline in frozen.items()))
+
+
+def _replay_limits(max_cases: int, max_losses: int) -> None:
     for value in (max_cases, max_losses):
         if isinstance(value, bool) or not isinstance(value, int) or value < 0:
             raise ValueError("replay budgets must be nonnegative integers")
-    frozen = baselines(retained, issuers, max_cases=max_cases)
-    results = []
-    for identity, baseline in frozen.items():
-        references, bits = tuple(baseline), tuple(baseline.values())
-        outcomes = []
-        for reference in references:
-            answer = evaluate(identity, memory.get(reference))
-            if type(answer) is not bool:
-                raise TypeError("replay evaluator must return a correctness boolean")
-            outcomes.append(answer)
-        losses = sum(old == "1" and not new for old, new in zip(bits, outcomes, strict=True))
-        wins = sum(old == "0" and new for old, new in zip(bits, outcomes, strict=True))
-        results.append(
-            ReplayResult(identity, references, tuple(outcomes), losses, wins, losses <= max_losses)
-        )
-    return ReplayGate(tuple(results))
+
+
+def _score_route(memory: MemoryBackend, identity: str, baseline: dict[Ref, str],
+                 evaluate: Callable[[str, MemoryRecord], bool], max_losses: int) -> ReplayResult:
+    references, bits = tuple(baseline), tuple(baseline.values())
+    outcomes = []
+    for reference in references:
+        answer = evaluate(identity, memory.get(reference))
+        if type(answer) is not bool:
+            raise TypeError("replay evaluator must return a correctness boolean")
+        outcomes.append(answer)
+    losses = sum(old == "1" and not new for old, new in zip(bits, outcomes, strict=True))
+    wins = sum(old == "0" and new for old, new in zip(bits, outcomes, strict=True))
+    return ReplayResult(identity, references, tuple(outcomes), losses, wins, losses <= max_losses)

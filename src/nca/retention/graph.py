@@ -3,10 +3,23 @@
 from __future__ import annotations
 
 from array import array
-from typing import NamedTuple
+from collections.abc import Iterator, Mapping
+from dataclasses import dataclass
+from math import floor
+from types import MappingProxyType
+from typing import TYPE_CHECKING, NamedTuple
 
 from nca import native
-from nca.episodes import Packed, PreparedGraph
+from nca.abi import Message, Module, TypeId
+from nca.episodes import GraphSession, Packed, PortExpert, PreparedGraph
+from nca.memory import IndexedRecords, MemoryBackend, MemoryRecord
+from nca.objects import Ref
+from nca.planner.terms import Apply, Plan, output_type
+from nca.retention import ReplayResult
+from nca.retention.native import PayloadSlices, _BASELINE_BYTES, _ordered_records
+
+if TYPE_CHECKING:
+    from nca.retention.routes import ProtectedRoute
 
 
 class GraphReplayVerdict(NamedTuple):
@@ -35,18 +48,27 @@ class PreparedGraphReplay:
     Use separate instances for concurrent calls.
     """
 
-    def __init__(self, current: PreparedGraph, candidate: PreparedGraph) -> None:
+    def __init__(self, current: PreparedGraph, candidate: PreparedGraph, *, steps: int | None = None,
+                 scratch_bytes: int | None = None) -> None:
         if current.contract is None or current.contract != candidate.contract:
             raise ValueError("graph replay requires matching typed graph contracts")
-        if current.steps != candidate.steps:
-            raise ValueError("graph replay requires the same case count for both graphs")
+        if steps is None:
+            if current.steps != candidate.steps:
+                raise ValueError("graph replay requires the same case count for both graphs")
+            steps = current.steps
+        if type(steps) is not int or steps < 0:
+            raise ValueError("graph replay steps must be a nonnegative integer")
         self._current, self._candidate = _program(current), _program(candidate)
         replay = getattr(native.load("episodes"), "replay_graphs", None)
         if replay is None:
             raise RuntimeError("graph replay requires a native episodes extension with replay_graphs")
         self._replay = replay
-        count = current.steps
-        self._work = dict(scratch=bytearray(max(len(current._scratch), len(candidate._scratch))),
+        count = steps
+        if scratch_bytes is None:
+            scratch_bytes = max(len(current._scratch), len(candidate._scratch))
+        if type(scratch_bytes) is not int or not 0 <= scratch_bytes < 1 << 63:
+            raise ValueError("graph replay scratch_bytes must be a nonnegative signed integer")
+        self._work = dict(scratch=bytearray(scratch_bytes),
                           answers=bytearray(count * max(current.capacity, candidate.capacity)),
                           lengths=array("q", [0]) * count, choices=array("q", [0]) * count,
                           staged=bytearray(2 * count))
@@ -71,3 +93,141 @@ class PreparedGraphReplay:
         if not self._ready:
             raise RuntimeError("run graph replay before inspecting outcomes")
         return self._views
+
+
+def exact_bytes(answer: object, label: object) -> bool:
+    """Score the nonempty byte answers accepted by native graph replay."""
+    return type(answer) is bytes and bool(answer) and type(label) is bytes and answer == label
+
+
+@dataclass(frozen=True, slots=True)
+class ReplayPayload:
+    """Decode a unary graph's input and label from fixed windows in a retained payload."""
+
+    input_type: TypeId
+    slices: PayloadSlices
+
+    def __call__(self, record: MemoryRecord) -> tuple[tuple[Message, ...], bytes]:
+        value, label = self.slices(record)
+        return (Message(self.input_type, value, record.producer),), label
+
+
+@dataclass(frozen=True, slots=True)
+class GraphReplayBinding:
+    """Trusted native implementations and workspace limits for a protected graph.
+
+    Implementations are keyed by exact module identity, as in the package
+    port registry. Each implementation must reproduce its module on byte
+    inputs. The graph executes effect-free applications without requests.
+    """
+
+    implementations: Mapping[str, PortExpert]
+    capacity: int
+    scratch_bytes: int
+    intermediate_capacity: int | None = None
+    batch_cases: int = 1024
+    tape_cells: int = 1 << 20
+
+    def __post_init__(self) -> None:
+        ports = dict(self.implementations)
+        if any(not isinstance(key, str) or not key or not isinstance(port, PortExpert) for key, port in ports.items()):
+            raise ValueError("native implementations map version identities to port experts")
+        sizes = (self.capacity, self.batch_cases, self.tape_cells)
+        if self.intermediate_capacity is not None:
+            sizes = (*sizes, self.intermediate_capacity)
+        if any(type(size) is not int or not 0 < size < 1 << 63 for size in sizes):
+            raise ValueError("graph replay sizes must be positive signed integers")
+        if type(self.scratch_bytes) is not int or not 0 <= self.scratch_bytes < 1 << 63:
+            raise ValueError("graph replay scratch_bytes must be a nonnegative signed integer")
+        object.__setattr__(self, "implementations", MappingProxyType(ports))
+
+    def compile(self, plan: Plan, modules: tuple[Module, ...], available: tuple[TypeId, ...], *,
+                budget: int, cost_budget: float | None) -> PreparedGraph:
+        entries = []
+        kinds = [output_type(plan)]
+        for module in modules:
+            manifest = module.manifest
+            if (manifest.effects != frozenset() or getattr(module, "accounts_inside", False)
+                    or any(getattr(module, hook, None) is not None for hook in ("demand", "decides", "relevant", "risk"))):
+                raise ValueError("native replay requires effect-free experts with eager inputs and no host risk hooks")
+            identity = getattr(module, "identity", None) or manifest.ref
+            implementation = self.implementations.get(identity)
+            if implementation is None:
+                raise ValueError(f"no registered graph replay port for {identity}")
+            if cost_budget is not None and implementation.cost != manifest.cost:
+                raise ValueError("native replay prices must match the expert's declared cost")
+            entries.append((module, implementation))
+        # Concrete binding terms can introduce type constructors absent from
+        # the generic signatures.
+        from nca.retention.routes import _postorder
+
+        for node in _postorder(plan):
+            if isinstance(node, Apply):
+                kinds.extend(kind for _, kind in node.binding)
+        session = GraphSession(entries, available, kinds, allow=frozenset())
+        return session.prepare_plan(plan, steps=0, capacity=self.capacity, budget=budget,
+                                    cost_budget=None if cost_budget is None else floor(cost_budget),
+                                    confidence=0.0, scratch=bytearray(),
+                                    intermediate_capacity=self.intermediate_capacity, tape_cells=self.tape_cells)
+
+
+def _graph_cases(memory: MemoryBackend, route: ProtectedRoute, references: tuple[Ref, ...],
+                 size: int) -> Iterator[tuple[Packed, Packed]]:
+    codec = route.decode
+    for start in range(0, len(references), size):
+        requested = references[start:start + size]
+        if type(codec) is ReplayPayload and isinstance(memory, IndexedRecords):
+            for page in memory._payload_columns(requested, codec.slices.input, codec.slices.label, 0, 0):
+                if page is None:
+                    raise ValueError("graph replay inputs and labels must be nonempty")
+                inputs, ends, labels, label_ends = page
+                yield Packed(inputs, ends), Packed(labels, label_ends)
+            continue
+        inputs, labels = bytearray(), bytearray()
+        ends, label_ends = array("q"), array("q")
+        for record in _ordered_records(memory, requested):
+            values, label = codec(record)
+            messages = tuple(values)
+            if tuple(message.type_id for message in messages) != route.available:
+                raise ValueError("decoded memory inputs do not match the protected route")
+            if type(label) is not bytes or not label:
+                raise ValueError("graph replay labels must be nonempty bytes")
+            for message in messages:
+                if type(message.payload) is not bytes or not message.payload:
+                    raise ValueError("graph replay inputs must be nonempty bytes")
+                inputs.extend(message.payload)
+                ends.append(len(inputs))
+            labels.extend(label)
+            label_ends.append(len(labels))
+        yield Packed(inputs, ends), Packed(labels, label_ends)
+
+
+def score_graph_route(memory: MemoryBackend, route: ProtectedRoute, baseline: dict[Ref, str],
+                      current: PreparedGraph, candidate: PreparedGraph,
+                      max_losses: int, binding: GraphReplayBinding) -> tuple[ReplayResult, ReplayResult]:
+    """Use one immutable attested ordering for both versions, and one limit across all pages."""
+    references = tuple(baseline)
+    bits = memoryview("".join(baseline.values()).encode("ascii").translate(_BASELINE_BYTES))
+    retained_losses = retained_wins = current_losses = current_wins = 0
+    outcomes = bytearray()
+    replay: PreparedGraphReplay | None = None
+    previous_count = 0
+    for inputs, labels in _graph_cases(memory, route, references, binding.batch_cases):
+        count = len(labels.ends)
+        if replay is None or previous_count != count:
+            replay = PreparedGraphReplay(current, candidate, steps=count, scratch_bytes=binding.scratch_bytes)
+            previous_count = count
+        start = len(outcomes)
+        verdict = replay.gate(inputs, labels, bits[start:start + count], max_losses=min(max_losses, count))
+        retained_losses += verdict.retained_losses
+        retained_wins += verdict.retained_wins
+        current_losses += verdict.current_losses
+        current_wins += verdict.current_wins
+        outcomes.extend(replay.outcomes()[1])
+    if len(outcomes) != len(references):
+        raise RuntimeError("graph replay did not score every retained case")
+    scored = tuple(map(bool, outcomes))
+    return (
+        ReplayResult(route.anchor, references, scored, retained_losses, retained_wins, retained_losses <= max_losses),
+        ReplayResult(route.anchor, references, scored, current_losses, current_wins, current_losses <= max_losses),
+    )

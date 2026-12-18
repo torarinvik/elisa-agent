@@ -14,18 +14,22 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from functools import cached_property
 from types import MappingProxyType
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from nca.abi import Contract, Manifest, Message, Module, TypeId
 from nca.evidence import EVALUATION, Issuers
 from nca.memory import MemoryBackend, MemoryRecord
 from nca.objects import Attestation, Ref, canonical, object_from
 from nca.planner import Apply, Given, Map, Plan, output_type
-from nca.retention import ReplayGate, ReplayResult, replay_gate
+from nca.retention import ReplayGate, ReplayResult, _replay_limits, _score_route, baselines
+from nca.retention.graph import GraphReplayBinding, ReplayPayload, exact_bytes, score_graph_route
 from nca.retention.sampled import SampledDecision, SampledGate
 from nca.router import infer
 from nca.runtime import Resolver, RiskLedger, execute
 from nca.workspace import Workspace
+
+if TYPE_CHECKING:
+    from nca.episodes import PreparedGraph
 
 
 @dataclass(frozen=True)
@@ -66,11 +70,17 @@ class ProtectedRoute:
     decode: Callable[[MemoryRecord], tuple[Sequence[Message], Any]]
     correct: Callable[[Any, Any], bool]
     resolver: Resolver | None = None
+    graph_replay: GraphReplayBinding | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "available", tuple(self.available))
         if not isinstance(self.anchor, str) or not self.anchor:
             raise ValueError("protected route requires an evidence anchor")
+        if self.graph_replay is not None:
+            if self.correct is not exact_bytes or self.resolver is not None:
+                raise ValueError("native graph replay requires exact byte scoring and a closed plan")
+            if isinstance(self.decode, ReplayPayload) and self.available != (self.decode.input_type,):
+                raise ValueError("replay payload type does not match the protected route")
 
 
 def _children(node: Plan) -> tuple[Plan, ...]:
@@ -195,6 +205,7 @@ class RouteCatalog:
     _metadata: Mapping[int, tuple[Module, Manifest]]
     _dependencies: Mapping[str, frozenset[int]]
     _by_anchor: Mapping[str, tuple[int, ...]]
+    _graph_tapes: dict[str, tuple[int, float | None, PreparedGraph]]
 
     def __init__(
         self,
@@ -265,6 +276,10 @@ class RouteCatalog:
         self._by_anchor = by_anchor
         self._dependencies = MappingProxyType(dependencies)
         self._metadata = MappingProxyType(metadata)
+        self._graph_tapes = {} if _previous is None else {
+            anchor: tape for anchor, tape in _previous._graph_tapes.items()
+            if entries.get(anchor) is _previous.routes[anchor]
+        }
 
     def dependents(self, module: Module) -> frozenset[str]:
         """The anchors of protected routes whose explicit plans use ``module``."""
@@ -466,24 +481,43 @@ class RouteCatalog:
             empty = ReplayGate(())
             return GuardedUpdate(self, catalog, anchors, empty, empty, decision)
 
-        retained = replay_gate(
-            memory, assertions, issuers, score, max_cases=max_cases, max_losses=max_losses
-        )
-        current_results = []
-        for result in retained.routes:
-            paired = tuple(zip(baseline[result.identity], result.outcomes, strict=True))
-            losses = sum(old and not new for old, new in paired)
-            wins = sum(not old and new for old, new in paired)
-            current_results.append(
-                ReplayResult(
-                    result.identity,
-                    result.records,
-                    result.outcomes,
-                    losses,
-                    wins,
-                    losses <= max_losses,
-                )
-            )
-        current = ReplayGate(tuple(current_results))
+        _replay_limits(max_cases, max_losses)
+        frozen = baselines(assertions, issuers, max_cases=max_cases)
+        graphs = {
+            anchor: (self._compile_replay(anchor, binding, budget, cost_budget),
+                     candidate_catalog._compile_replay(anchor, binding, budget, cost_budget))
+            for anchor in frozen
+            if (binding := self.routes[anchor].graph_replay) is not None
+        }
+        retained_results, current_results = [], []
+        for anchor, evidence in frozen.items():
+            prepared = graphs.get(anchor)
+            if prepared is not None:
+                route = self.routes[anchor]
+                assert route.graph_replay is not None
+                original, incumbent = score_graph_route(
+                    memory, route, evidence, *prepared, max_losses, route.graph_replay)
+            else:
+                original = _score_route(memory, anchor, evidence, score, max_losses)
+                paired = tuple(zip(baseline[anchor], original.outcomes, strict=True))
+                losses = sum(old and not new for old, new in paired)
+                wins = sum(not old and new for old, new in paired)
+                incumbent = ReplayResult(anchor, original.records, original.outcomes, losses, wins,
+                                         losses <= max_losses)
+            retained_results.append(original)
+            current_results.append(incumbent)
+        retained, current = ReplayGate(tuple(retained_results)), ReplayGate(tuple(current_results))
         catalog = candidate_catalog if retained.accepted and current.accepted else self
         return GuardedUpdate(self, catalog, anchors, retained, current)
+
+    def _compile_replay(self, anchor: str, binding: GraphReplayBinding,
+                        budget: int, cost_budget: float | None) -> PreparedGraph:
+        known = self._graph_tapes.get(anchor)
+        if known is not None and known[0] == budget and known[1] == cost_budget:
+            return known[2]
+        route = self.routes[anchor]
+        keys = self._dependencies[anchor]
+        modules = tuple(module for key, (module, _) in self._metadata.items() if key in keys)
+        graph = binding.compile(route.plan, modules, route.available, budget=budget, cost_budget=cost_budget)
+        self._graph_tapes[anchor] = budget, cost_budget, graph
+        return graph

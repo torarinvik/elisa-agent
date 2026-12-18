@@ -12,7 +12,7 @@ from nca import native
 from nca.abi import Contract, Module, TypeId, seq_type
 
 if TYPE_CHECKING:
-    from nca.planner import MapPlanner
+    from nca.planner import MapPlanner, Plan
 
 
 @dataclass(frozen=True, slots=True)
@@ -531,6 +531,44 @@ class GraphSession:
                 workspace: Workspace | None = None, intermediate_capacity: int | None = None,
                 tape_cells: int = 1 << 20) -> PreparedGraph:
         """Compile a snapshot of a witness for execution across changing batches."""
+        return self._prepare_witness(row, steps=steps, output_type=output_type,
+                                     capacity=capacity, budget=budget, confidence=confidence, scratch=scratch,
+                                     workspace=workspace, intermediate_capacity=intermediate_capacity,
+                                     tape_cells=tape_cells)
+
+    def prepare_plan(self, plan: Plan, *, steps: int, capacity: int, budget: int,
+                     confidence: float, scratch: bytearray, cost_budget: int | None = None,
+                     intermediate_capacity: int | None = None, tape_cells: int = 1 << 20) -> PreparedGraph:
+        """Compile an explicit plan with its exact modules and input positions.
+
+        ``budget`` bounds the number of applications per case, including each
+        occurrence of a shared subtree. ``cost_budget`` bounds native prices per
+        case. The prepared graph checks both constraints before it can run.
+        """
+        from nca.planner.graph_witness import explicit_graph_witness
+        from nca.planner.terms import output_type
+        from nca.runtime import BudgetExceeded
+
+        if type(budget) is not int or budget < 0:
+            raise ValueError("budget must be a nonnegative integer")
+        if type(tape_cells) is not int or not 0 <= tape_cells < 1 << 63:
+            raise ValueError("tape_cells must be a nonnegative signed integer")
+        if cost_budget is not None and (type(cost_budget) is not int or cost_budget < 0):
+            raise ValueError("cost_budget must be a nonnegative integer")
+        witness, price = explicit_graph_witness(self._planner, self._input_types, self._call_columns[2::4],
+                                                plan, budget=budget, tape_cells=tape_cells)
+        if cost_budget is not None and price > cost_budget:
+            raise BudgetExceeded(f"cost budget of {cost_budget} exhausted")
+        batch_budget = price * max(1, steps)
+        if batch_budget >= 1 << 63:
+            raise ValueError("graph batch price exceeds a signed integer")
+        return self._prepare_witness(witness, steps=steps, output_type=output_type(plan), capacity=capacity,
+                                     budget=batch_budget, confidence=confidence, scratch=scratch,
+                                     intermediate_capacity=intermediate_capacity, tape_cells=tape_cells)
+
+    def _prepare_witness(self, witness: int | array[int] | memoryview, *, steps: int, output_type: TypeId, capacity: int,
+                         budget: int, confidence: float, scratch: bytearray, workspace: Workspace | None = None,
+                         intermediate_capacity: int | None = None, tape_cells: int = 1 << 20) -> PreparedGraph:
         if self._run_prepared is None:
             raise RuntimeError("Prepared graph execution requires an updated episodes extension")
         if steps < 0 or capacity <= 0:
@@ -544,7 +582,8 @@ class GraphSession:
         options = dict(target=self._planner.type_handle(output_type), budget=budget,
                        confidence=confidence, capacity=capacity, intermediate_capacity=intermediate,
                        tape_cells=tape_cells)
-        witness = self._planner.witness(row)
+        if isinstance(witness, int):
+            witness = self._planner.witness(witness)
         if self._contracts is not None:
             if self._prepare_typed is None:
                 raise RuntimeError("Polymorphic graph execution requires an updated episodes extension")

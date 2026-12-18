@@ -834,9 +834,31 @@ publishes both outcome columns and tallies after both executions succeed.
 covers zero loss for either abstract outcome comparison. The native
 execution and correspondence of its counts to those comparisons are
 checked by tests. The two graphs reuse one workspace. As with single-expert
-replay, experts must give repeatable answers without side effects. The generic
-`RouteCatalog` interface still executes its Python codecs and scorers.
+replay, experts must give repeatable answers without side effects.
 `tests/native/graph_replay.elisa` runs the packed gate without CPython.
+
+A protected route can select this gate with a `GraphReplayBinding` and
+the `exact_bytes` scorer. The binding resolves trusted ABI implementations
+by exact module version. The catalog encodes the affected current and
+proposed plans directly, preserving argument order and repeated
+applications. `GraphSession.prepare_plan` checks each expanded graph's
+invocation count and price. A supplied cost budget also requires the
+native prices to agree with the modules' declared costs. The supported
+plans use givens and eager effect-free applications with native byte
+implementations. Expert hooks for host-side risk reporting belong to the
+host evaluation path. Evidence validation and coverage run before any
+replay. A catalog snapshot reuses its incumbent tape for the same
+invocation and cost budgets. A successful proposal carries its checked
+tape into the next snapshot. The retained and current loss limits
+apply to each complete route across all of its storage pages.
+
+On indexed memory, a unary `ReplayPayload` projects input and label
+windows in Elisa. Configured byte codecs can also supply ordered
+multi-port observations from decoded records. Routes with arbitrary
+Python scorers and sampled admission use the existing host evaluation
+path. The guarded graph catalog benchmark measures the entire update,
+including evidence validation, plan preparation, storage reads and the
+publication decision.
 Use `benchmarks/episode_cpu.py --cpu-budget 5 --workloads "replay, composed graphs"`
 with `NCA_BENCH_PORTS` set to the compiled `tests/native/ports.elisa` library
 to compare native replay with batched native graphs scored in Python.
