@@ -808,3 +808,27 @@ def test_ground_registration_rejects_invalid_scope_members() -> None:
             kernel.register_ground(limits, array("q", [member]), bytearray(size), width, 0,
                                    [], [], [0, 0], *(array("q") for _ in range(5)),
                                    *(array("d") for _ in range(3)))
+
+
+def test_sequence_sources_keep_the_first_occurrence_in_each_scope() -> None:
+    kernel = native.load("planning")
+    assert kernel is not None
+    limits = array("q", [-1, -1, -1])
+    sources = kernel.map_sources([3, 0, 3, 1, 2], [4, 4, 5], [-1, 0, 1, 2], [2, 1, 2, 0], limits)
+    assert sources == [2, 0, 1, 1, 0, 1, 0]
+    assert list(limits) == [3, 5, 7]
+
+
+def test_sequence_sources_validate_indices_before_writing_limits() -> None:
+    kernel = native.load("planning")
+    assert kernel is not None
+    for members, ends, rows, outputs in [
+        ([0], [2, 1], [0], []), ([0], [-1, 1], [0], []), ([0], [0, 0], [0], []),
+        ([-1], [0, 1], [0], []), ([1], [0, 1], [0], []), ([], [0, 0], [0], [-1]),
+        ([], [0, 0], [0], [1]), ([], [0, 0], [0, 0], []), ([], [0, 0], [-2], []),
+        ([], [0], [], []),
+    ]:
+        limits = array("q", [9, 9])
+        with pytest.raises(kernel.PlanningError):
+            kernel.map_sources(members, ends, rows, outputs, limits)
+        assert list(limits) == [9, 9]

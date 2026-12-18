@@ -1015,8 +1015,11 @@ type and are priced once per element. Map alternatives follow direct
 producers in the original planner order. Rebuild the snapshot after
 declaration changes.
 
-Python assigns type and scope indices, orders distinct sequence sources
-and packs each declaration once. Elisa converts local input types into
+Python assigns type and scope indices and packs each declaration once.
+Ground and specialized graphs share Elisa's sequence source ordering.
+Each scope considers its inputs before producer outputs, keeping only the
+first occurrence of each sequence type. A depth-limited map uses only
+its certified root sources. Elisa converts local input types into
 ordered absolute vertices and a bitmap in the same registration call.
 Duplicate inputs retain their positions while sharing one bitmap entry.
 [Scopes::populate](src/nca/native/scopes.elisa.inc)

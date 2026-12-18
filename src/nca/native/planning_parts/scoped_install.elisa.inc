@@ -276,14 +276,18 @@ extend Specialize:
         # The sequence rows, the map sources of every scope and each scope's end among them.
         def sequence_sources(catalog: ScopeCatalog&, sequence: i64, order: view[i64]) -> (rows: darray[i64], sources: darray[i64], limits: darray[i64]) can[Memory.Allocate, Abort.Panic]:
             rows, row_of = sequence_rows(catalog, sequence)
-            scope_sources(catalog, rows, row_of[0:row_of.count], order)
+            limits: mutable darray[i64] = [0.i64() for _ in catalog.scope_ends]
+            sources = scope_sources(catalog.scope_types[:], catalog.scope_ends[:], row_of[:], order, limits[:])
+            rows, sources, limits
 
-        # The rows, the map sources of every scope and each scope's end among them.
-        def scope_sources(catalog: ScopeCatalog&, rows: mutable darray[i64], row_of: view[i64], order: view[i64]) -> (rows: darray[i64], sources: darray[i64], limits: darray[i64]) can[Memory.Allocate, Abort.Panic]:
-            for scope in 0..<WordTables::count(&catalog.scopes) |sources: mutable darray[i64] = [], limits: mutable darray[i64] = [], seen: mutable darray[i64] = [-1 for _ in row_of], rows| -> (rows, sources, limits):
-                sources <- admitted_sources(members_of(catalog, scope), scope, row_of, sources, seen[0:seen.count])
-                sources <- admitted_sources(order, scope, row_of, sources, seen[0:seen.count])
-                limits.push(sources.count.i64())
+        # Each scope admits givens before producers. The scope number marks
+        # visited types without clearing a table between scopes.
+        def scope_sources(members: view[i64], ends: view[i64], row_of: view[i64], order: view[i64], limits: mutable view[i64]) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
+            requires ends.len == limits.len
+            for scope in 0..<ends.len.i64() |sources: mutable darray[i64] = [], seen: mutable darray[i64] = [-1 for _ in row_of], limits| -> sources:
+                sources <- admitted_sources(span_of(members, ends, scope), scope, row_of, sources, seen[:])
+                sources <- admitted_sources(order, scope, row_of, sources, seen[:])
+                limits[scope] <- sources.count.i64()
 
         # The source order: outputs of rules without output variables, then every output.
         def source_order(arities: view[i64], program: view[i64], ends: view[i64], rules: view[i64], outputs: view[i64]) -> darray[i64] error[PlanningError] can[Memory.Allocate, Abort.Panic]:
@@ -424,6 +428,21 @@ extend Specialize:
             ScopedLayout{types: types, scopes: scopes, instances: order.len.i64(), rules: rule_count, ports: port_count, type_words: numbered.catalog.types.words.count.i64(), supplied: numbered.catalog.scope_types.count.i64(), repeated_supplied: repeated, independent: numbered.distinct_givens and not sequences and not holds(numbered.instances.slot_scopes[0:numbered.instances.slot_scopes.count], 0)}
 
     public:
+        # Ground callers supply local type numbers and a dense table mapping
+        # sequence types to consecutive rows, with -1 for ordinary types.
+        def map_sources(members: view[i64], ends: view[i64], row_of: view[i64], order: view[i64], limits: mutable view[i64]) -> darray[i64] error[PlanningError] can[Memory.Allocate, Abort.Panic]:
+            raise PlanningError.InvalidWorkspace if ends.len != limits.len
+            raise PlanningError.InvalidGraph if:
+                ends.len == 0 or ends[ends.len - 1] != members.len.i64()
+                any index in 0..<ends.len where ends[index] < (0 if index == 0 else ends[index - 1])
+                any member in members where member < 0 or member.usize() >= row_of.len
+                any output in order where output < 0 or output.usize() >= row_of.len
+            for row in row_of |next_row: mutable i64 = 0|:
+                if row != -1:
+                    raise PlanningError.InvalidGraph if row != next_row
+                    next_row += 1
+            scope_sources(members, ends, row_of, order, limits)
+
         # Grounds every scope, installs the instances as the scoped graph in `columns` and
         # `given`, and writes the layout; see the start of this file.
         def install_scoped(arities: view[i64], program: view[i64], ends: view[i64], slots: SlotPatterns, sequence: i64, available: view[i64], goals: view[i64], fuel: i64, charges: RuleCharges, pool: mutable view[i64], records: mutable view[i64], grounded: mutable view[i64], given: mutable view[u8], columns: mutable GraphColumns, layout: mutable view[i64]) -> ScopedLayout error[PlanningError] can[Memory.Allocate, Abort.Panic]:

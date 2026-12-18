@@ -354,30 +354,28 @@ class GroundPlanner:
                 sequences.extend((ids[name], ids[element], scope_ids.get((element,), -1)))
 
         self._given = bytearray(self._width)
-        sources = array("q")
-        limits = array("q")
-        # The reference tries the elements of the givens, then those of the ground
-        # sequences that modules declare, in module order, then those of polymorphic
-        # producers (THEORY §2.2).
-        source_order = outputs
-        if sequence_ids and map_sources is None and instances is not None:
-            declared = sorted(
-                (item for item in instances if not item.module.manifest.contract.polymorphic),
-                key=lambda item: item.generation)
-            source_order = (*(item.contract.output for item in declared), *outputs)
         for scope in scopes:
             for name in scope:
                 given_vertices.append(ids[name])
             given_limits.append(len(given_vertices))
-            if map_sources is not None:
-                # Only the root can map within the certified depth.
-                if scope == root:
-                    sources.extend(sequence_ids[name] for name in map_sources)
-            elif sequence_ids:
-                # Preserve the reference order of distinct sequence sources.
-                sources.extend(sequence_ids[t] for t in dict.fromkeys((*scope, *source_order))
-                               if t in sequence_ids)
-            limits.append(len(sources))
+
+        sources: Sequence[int] = ()
+        if map_sources is not None:
+            # Only the root can map within the certified depth.
+            sources = tuple(sequence_ids[name] for name in map_sources)
+        limits = array("q", [len(sources)]) * len(scopes)
+        if sequence_ids and map_sources is None:
+            # Elisa admits each scope's givens before the declared and
+            # specialized producer outputs, in that order (THEORY §2.2).
+            source_order = outputs
+            if instances is not None:
+                declared = sorted(
+                    (item for item in instances if not item.module.manifest.contract.polymorphic),
+                    key=lambda item: item.generation)
+                source_order = (*(item.contract.output for item in declared), *outputs)
+            sources = kernel.map_sources(given_vertices, given_limits,
+                                         [sequence_ids.get(name, -1) for name in types],
+                                         [ids[name] for name in source_order], limits)
 
         maps = len(sequence_ids) * len(sources)
         rules = len(scopes) * len(contracts) + maps
