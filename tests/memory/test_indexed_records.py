@@ -673,6 +673,21 @@ def test_native_codec_identity(store: IndexedStore, monkeypatch: pytest.MonkeyPa
             assert repr(result.confidence) == repr(confidence)
 
 
+def test_page_numbers_preserve_token_identity_and_independent_results(store: IndexedStore) -> None:
+    store.create_channels(1, 1, capacity_bytes=50000)
+    channel = records(store)
+    tokens = (0, 0.0, -0.0, False, 1, True, 1.0, 5e-324)
+    items = [MemoryRecord("item", bytes([i]), "source", number, confidence=confidence)
+             for i, (number, confidence) in enumerate(zip(tokens, reversed(tokens), strict=True))]
+    with expert_scope(BOTH):
+        channel.append_many(items)
+        keys = tuple(item.ref for item in items for _ in range(2))
+        decoded = tuple(channel.get_many(keys))
+        assert tuple(item.ref for item in decoded) == keys
+        assert decoded[0] is not decoded[1]
+        assert [item.ref for _, _, item in channel.replay(limit=len(items))] == list(keys[::2])
+
+
 @pytest.mark.parametrize(("field", "token"), [
     ("observed_at", b""), ("observed_at", b"null"), ("observed_at", b"-0"),
     ("observed_at", b"+1"), ("observed_at", b"1_0"), ("observed_at", b" 1"),

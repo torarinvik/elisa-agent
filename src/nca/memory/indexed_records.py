@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from array import array
 from collections.abc import Callable, Iterator, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from secrets import randbits
 from typing import Literal, TypedDict, overload
@@ -32,10 +33,10 @@ def _number_value(token: bytes) -> float:
         return token == b"true"
     # The native decoder checks canonical integer syntax before returning
     # the token. Only binary float conversion can change its spelling.
-    if b"." not in token and b"e" not in token:
+    if ord(".") not in token and ord("e") not in token:
         return int(token)
     value = float(token)
-    if _number_token(value).encode("ascii") != token:
+    if repr(value).encode("ascii") != token:
         raise ValueError("noncanonical memory record number")
     return value
 
@@ -66,14 +67,30 @@ def _value(record: MemoryRecord) -> _Value:
     }
 
 
-def _record(value: _Value) -> MemoryRecord:
+@dataclass(slots=True)
+class _PageNumbers:
+    """Share converted numbers only for consecutive identical tokens on one page."""
+
+    time_token: bytes | None = None
+    confidence_token: bytes | None = None
+    observed_at: float = 0.0
+    confidence: float | None = None
+
+
+def _record(value: _Value, numbers: _PageNumbers) -> MemoryRecord:
+    observed = value["observed_at"]
     confidence = value["confidence"]
+    if observed != numbers.time_token:
+        numbers.observed_at = _number_value(observed)
+        numbers.time_token = observed
+    if confidence != numbers.confidence_token:
+        numbers.confidence = None if confidence == b"null" else _number_value(confidence)
+        numbers.confidence_token = confidence
     parents = value["parents"]
     return MemoryRecord(
         value["type_id"].decode(), value["payload"], value["producer"].decode(),
-        _number_value(value["observed_at"]), tuple(parent.decode("ascii") for parent in parents) if parents else (),
-        None if confidence == b"null" else _number_value(confidence),
-        value["supersedes"].decode("ascii") or None,
+        numbers.observed_at, tuple(parent.decode("ascii") for parent in parents) if parents else (),
+        numbers.confidence, value["supersedes"].decode("ascii") or None,
     )
 
 
@@ -172,7 +189,8 @@ class IndexedRecords:
         except self.store._kernel.RootError as error:
             self.store._raise(error.code)
             raise
-        return tuple((row["position"], row["reference"].decode("ascii"), _record(row["value"]))
+        numbers = _PageNumbers()
+        return tuple((row["position"], row["reference"].decode("ascii"), _record(row["value"], numbers))
                      for row in rows)
 
     def _check_reader(self) -> None:
@@ -188,8 +206,9 @@ class IndexedRecords:
         page may see newer commits. Keep the request sequence stable.
         """
         for page in self._lookup_pages(references, payloads=False):
+            numbers = _PageNumbers()
             for value in page:
-                yield _record(value)
+                yield _record(value, numbers)
                 self._check_reader()
 
     def get_payloads(self, references: Sequence[Ref]) -> Iterator[bytes]:
@@ -298,7 +317,7 @@ class IndexedRecords:
         except self.store._kernel.RootError as error:
             self.store._raise(error.code)
             raise
-        return _record(value)
+        return _record(value, _PageNumbers())
 
     def append(self, record: MemoryRecord) -> Ref:
         return self.append_position(record)[1]

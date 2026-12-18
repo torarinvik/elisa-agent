@@ -3799,7 +3799,10 @@ It compares floating-point spellings with the shortest decimal encoding
 and preserves integer digits without rounding them through binary64.
 Booleans remain valid, and only confidence accepts null. The Python API
 converts UTF-8 and numeric tokens and repeats validation when constructing
-the public record. Low-level Elisa writers must supply canonical numeric
+the public record. Within each page, consecutive identical timestamp or
+confidence tokens reuse their converted numbers. Comparing bytes preserves
+signed zero and distinguishes booleans, integers and floats. Each request
+still receives an independent record. Low-level Elisa writers must supply canonical numeric
 tokens, valid text and canonical types.
 The raw edit interface checks identity and links but assumes a canonical
 body. Differential and fault-injection tests cover the codec, digest and
