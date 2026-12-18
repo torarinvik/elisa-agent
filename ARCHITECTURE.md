@@ -1875,15 +1875,15 @@ read with interned field names.
 
 When Inquiry rebuilds its learner, it snapshots the selected numeric
 readings, dense action IDs and verdicts from the shared columns. Action
-names are registered once per group. The same Elisa `first_images`
+names are registered once per group. The same Elisa `ordered_images`
 operation used for view selection resolves equivalent images for replay.
 The snapshot stays independent of later updates to Inquiry's buffers.
 
 The `inquiry rebuild` controls in `benchmarks/episode_cpu.py --workloads`
 measure rebuilding from retained history and casting the first vote.
-They require one `first_images` and one `relevance_replay` call per batch
+They require one `ordered_images` and one `relevance_replay` call per batch
 and compare against scalar judgement replay. Five samples on 18 December
-2026 measured 56.58–59.23% outside Elisa for 64 cases and 3.53–4.17%
+2026 measured 52.17–54.94% outside Elisa for 64 cases and 3.32–3.90%
 for 1,024 cases. Only the longer history met the 5% budget.
 
 The separate `learning.inquiry:replaying` control starts a fresh

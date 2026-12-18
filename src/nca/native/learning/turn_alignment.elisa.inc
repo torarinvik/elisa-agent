@@ -81,7 +81,7 @@ module TurnAlignment:
         def first_image(row: view[i64], probes: usize, images: view[i64], view_probes: view[i64], pivot: i64) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
             verdicts: darray[u8] = []
             imaging: Imaging = Imaging{codes: row, probes: probes, good: verdicts[:], images: images, view_probes: view_probes, values: 0}
-            order, width = ordered(imaging, pivot)
+            order, width = FirstImages::ordered(imaging.images, imaging.probes, imaging.view_probes, pivot)
             read_first(imaging, order[:], width)
 
         # The `count` probes, at most all, cheapest to explain `imaging`'s judgements by alone:
@@ -148,7 +148,7 @@ module TurnAlignment:
         offers: mutable darray[f64] = [0.0 for _ in 0..<imaging.probes]
         least: f64 =
             turned: darray[i64] =
-                order, width = ordered(imaging, pivot)
+                order, width = FirstImages::ordered(imaging.images, imaging.probes, imaging.view_probes, pivot)
                 read_first(imaging, order[:], width)
             kinds: darray[i64] = [0 for _ in imaging.good]
             empty: darray[i64] = []
@@ -160,13 +160,6 @@ module TurnAlignment:
         turned: mutable darray[i64] = [0 for _ in imaging.codes]
         FirstImages::first(imaging.codes, imaging.probes, imaging.images, order, width, turned[:])
         turned
-
-    # The places each image is ordered by, and how many: the pivot as each image places it (none
-    # when negative), then the view.
-    def ordered(imaging: Imaging&, pivot: i64) -> (order: darray[i64], width: usize) can[Memory.Allocate, Abort.Panic]:
-        images: usize = imaging.images.len / imaging.probes
-        told: usize = images if pivot >= 0 else 0
-        ([imaging.images[image * imaging.probes + (imaging.images[column * imaging.probes + pivot.usize()] if column < told else imaging.view_probes[column - told]).usize()] for image in 0..<images for column in 0..<(told + imaging.view_probes.len)], told + imaging.view_probes.len)
 
     # The cost of explaining the judgements by `probe` alone: each value's minority verdict and
     # `price` for each value read.

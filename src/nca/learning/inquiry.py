@@ -385,13 +385,12 @@ class Inquiry:
 
     def _imaged(self, codes: np.ndarray, same: Sequence[int], pivot: int | None) -> np.ndarray:
         """Each row in its alike image that reads first: by ``pivot`` in every image, then through the view."""
-        turns = np.ascontiguousarray(np.array(self.turns, dtype=np.int64)[[0, *same]])
-        order = np.ascontiguousarray(np.hstack((turns[:, [] if pivot is None else turns[:, pivot]], turns[:, self.view]))
-                                     .astype(np.int64))
+        turns = np.asarray([self.turns[0], *(self.turns[index] for index in same)], dtype=np.int64)
+        selected = np.asarray(self.view, dtype=np.int64)
         codes = np.ascontiguousarray(codes, dtype=np.int64)
         turned = np.empty_like(codes)
-        _episodes().first_images(codes.ravel(), codes.shape[1], turns.ravel(), order.ravel(), order.shape[1],
-                                 turned.ravel())
+        _episodes().ordered_images(codes.ravel(), codes.shape[1], turns.ravel(), selected,
+                                   -1 if pivot is None else pivot, turned.ravel())
         return turned
 
     def _pivot(self) -> bool:

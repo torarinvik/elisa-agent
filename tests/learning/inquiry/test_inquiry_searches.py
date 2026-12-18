@@ -404,3 +404,18 @@ def test_native_pivot_candidates_are_the_cheapest_probes_alone(seed: int) -> Non
     found = native.load("episodes").pivot_candidates(codes.astype(np.int64).ravel(), 6, good.astype(np.uint8), price, listed)
     expected = np.argsort(_reference_ranked(codes, good, price), kind="stable")[:count]
     assert listed[:found].tolist() == expected.tolist()
+
+
+@pytest.mark.parametrize(("turns", "selected", "pivot"), [
+    ([], [0], -1), ([0], [0], -1), ([-1, 0], [0], -1), ([0, 2], [0], -1),
+    ([0, 1], [-1], -1), ([0, 1], [2], -1), ([0, 1], [], -2), ([0, 1], [], 2),
+])
+def test_invalid_image_order_leaves_destination_untouched(turns: list[int], selected: list[int], pivot: int) -> None:
+    episodes = native.load("episodes")
+    assert episodes is not None
+    codes = np.array([2, 1], dtype=np.int64)
+    turned = np.full_like(codes, -1)
+    with pytest.raises(episodes.EpisodeError):
+        episodes.ordered_images(codes, 2, np.array(turns, dtype=np.int64), np.array(selected, dtype=np.int64),
+                                pivot, turned)
+    assert turned.tolist() == [-1, -1]

@@ -116,6 +116,13 @@ module ProbeCosts:
 # `turned` receives each judgement's codes through that turn.
 module FirstImages:
     public:
+        # Compare the pivot in every image first, followed by the selected probes.
+        def ordered(turns: view[i64], probes: usize, selected: view[i64], pivot: i64) -> (order: darray[i64], width: usize) can[Memory.Allocate, Abort.Panic]:
+            images: usize = turns.len / probes
+            told: usize = images if pivot >= 0 else 0
+            width: usize = told + selected.len
+            ([turns[image * probes + (turns[column * probes + pivot.usize()] if column < told else selected[column - told]).usize()] for image in 0..<images for column in 0..<width], width)
+
         def first(codes: view[i64], probes: usize, turns: view[i64], order: view[i64], width: usize, turned: mutable view[i64]) -> void can[Abort.Panic]:
             images: usize = turns.len / probes
             for row in 0..<(codes.len / probes) |turned|:
