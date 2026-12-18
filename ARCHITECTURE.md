@@ -2920,8 +2920,13 @@ Fenwick paths only below their first common ancestor. In reverse time,
 the first ancestor of the new slot reaching the old slot already covers
 both, so its byte and entry totals stay unchanged.
 `residency:labeled --kernel residency --entry replay_compact` additionally translates the
-Python `Access` objects on each call. The packed trace passes the CPU gate.
-The per-call labeled conversion exceeds the allowance.
+Python `Access` objects on each call. The Elisa binding walks the log once
+and dispatches to a static handler for signed 32-bit or 64-bit page codes.
+It owns lookup results across callbacks and stops at the first unknown
+page. Iterator errors propagate before replay starts. The CPU gate charges
+the whole binding to the host, including dictionary access and attribute
+lookups. The packed trace passes the gate. Per-call labeled conversion
+still exceeds the allowance.
 
 For a receipt-checked indexed read and policy comparison in one call, use
 `IndexedStore.read_and_replay_into`. Its static Elisa handler runs on the

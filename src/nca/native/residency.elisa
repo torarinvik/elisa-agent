@@ -38,7 +38,86 @@ def prefetch(channels: view[i64], eligible: view[u8], rows: view[i64], misses: v
 def replay_prefetch(channels: view[i64], sizes: view[i64], rows: view[i64], requests: view[i64], fetched: mutable view[i64], width: i64, budget: i64, entries: i64) -> i64 error[ResidencyError] can[Memory.Allocate, Abort.Panic, Global.Read, Global.Write]:
     try ReadGroups::replay_prefetch(channels, sizes, rows, requests, fetched, width, ResidentBudget{bytes: budget, entries: entries}) can Global{Read,Write}
 
+# Python label conversion is charged to the host. The replay kernels consume numeric views.
+extern PyIter_Check(items: py::Object) -> i32
+extern PyIter_Next(items: py::Object) -> py::Object?
+extern PyObject_GetAttr(item: py::Object, field: py::Object) -> py::Object?
+extern PyDict_GetItemWithError(items: py::Object, key: py::Object) -> py::Object?
+extern PyObject_IsTrue(item: py::Object) -> i32
+extern PyLong_AsLongLong(value: py::Object) -> i64
+extern Py_IncRef(item: py::Object) -> void
+extern Py_DecRef(item: py::Object) -> void
+extern PyErr_Occurred() -> py::Object?
+extern PyList_Append(items: py::Object, item: py::Object) -> i32
+
+# Own a lookup result across callbacks that might mutate the dictionary.
+def page_field(directory: py::Object, item: py::Object, field: py::Object) -> py::Object?:
+    key: py::Object = get PyObject_GetAttr(item, field) else return null
+    defer block:
+        Py_DecRef(key)
+    value: py::Object = get PyDict_GetItemWithError(directory, key) else return null
+    Py_IncRef(value)
+    value
+
+def missing_label(missing: py::Object, item: py::Object) -> i64:
+    if PyErr_Occurred() == null:
+        _ = PyList_Append(missing, item)
+    -1
+
+effect PageToken:
+    def store(index: usize, token: i64) -> bool
+
+handler static CompactTokens(output: mutable view[i32]) for PageToken:
+    def store(index: usize, token: i64) -> bool:
+        return false if token > 2147483647 or token < -2147483648
+        output[index] <- token.i32()
+        true
+
+handler static WideTokens(output: mutable view[i64]) for PageToken:
+    def store(index: usize, token: i64) -> bool:
+        output[index] <- token
+        true
+
+def read_labels(items: py::Object, pages: py::Object, channel: py::Object, address: py::Object, wrote: py::Object, missing: py::Object, capacity: usize) -> i64 can[PageToken, Abort.Panic]:
+    return -1 if PyIter_Check(items) == 0
+    for index in 0..<capacity:
+        item: py::Object = get PyIter_Next(items) else return index.i64()
+        defer block:
+            Py_DecRef(item)
+        code: i64 =
+            number: py::Object =
+                group: py::Object = get page_field(pages, item, channel) else return missing_label(missing, item)
+                defer block:
+                    Py_DecRef(group)
+                get page_field(group, item, address) else return missing_label(missing, item)
+            defer block:
+                Py_DecRef(number)
+            PyLong_AsLongLong(number)
+        return -1 if code < 0
+        write: i32 =
+            flag: py::Object = get PyObject_GetAttr(item, wrote) else return -1
+            defer block:
+                Py_DecRef(flag)
+            PyObject_IsTrue(flag)
+        return -1 if write < 0 or not PageToken.store(index, -1 - code if write != 0 else code)
+    capacity.i64()
+
+permission LabelInput:
+    includes PageToken
+
+def encode_compact(items: py::Object, pages: py::Object, channel: py::Object, address: py::Object, wrote: py::Object, missing: py::Object, output: mutable view[i32]) -> i64 can[Abort.Panic]:
+    can PageToken as LabelInput:
+        can PageToken with CompactTokens(output):
+            return read_labels(items, pages, channel, address, wrote, missing, output.len)
+
+def encode_wide(items: py::Object, pages: py::Object, channel: py::Object, address: py::Object, wrote: py::Object, missing: py::Object, output: mutable view[i64]) -> i64 can[Abort.Panic]:
+    can PageToken as LabelInput:
+        can PageToken with WideTokens(output):
+            return read_labels(items, pages, channel, address, wrote, missing, output.len)
+
 export pymodule residency:
+    fn encode_compact
+    fn encode_wide
     fn capture_compact
     fn capture_points
     fn replay_reads

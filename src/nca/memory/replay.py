@@ -37,17 +37,27 @@ def _code_width(count: int) -> str:
     return "i" if count <= 1 << 31 and array("i").itemsize == 4 else "q"
 
 
-def _encode(pages: dict[str, dict[int, int]], count: int, accesses: Iterable[Access]) -> array[int]:
-    # Page count bounds both the highest read code and its complemented write.
-    trace = array(_code_width(count))
-    append = trace.append
-    for access in accesses:
-        try:
-            page = pages[access.channel][access.address]
-        except KeyError:
-            raise KeyError((access.channel, access.address)) from None
-        append(~page if access.wrote else page)
-    return trace
+def _encode(kernel: ModuleType, pages: dict[str, dict[int, int]], count: int,
+            accesses: Iterable[Access]) -> array[int]:
+    width = _code_width(count)
+    encode = kernel.encode_compact if width == "i" else kernel.encode_wide
+    iterator = iter(accesses)
+    # Leave one slot to observe exhaustion without restarting a sized log.
+    capacity = len(accesses) + 1 if type(accesses) is list or type(accesses) is tuple else 64
+    trace = array(width, [0]) * capacity
+    missing: list[Access] = []
+    start = 0
+    while True:
+        written = encode(iterator, pages, "channel", "address", "wrote", missing, memoryview(trace)[start:])
+        if missing:
+            raise KeyError((missing[0].channel, missing[0].address))
+        if written < 0:
+            raise ValueError("page code does not fit the trace")
+        start += written
+        if start < len(trace):
+            del trace[start:]
+            return trace
+        trace *= 2
 
 
 def _kernel() -> ModuleType:
@@ -127,7 +137,7 @@ class ResidencyTrace:
     def __init__(self, sizes: Mapping[Key, int], accesses: Iterable[Access]) -> None:
         self._kernel = _kernel()
         pages, self._sizes = _pages(sizes)
-        self._trace = _encode(pages, len(self._sizes), accesses)
+        self._trace = _encode(self._kernel, pages, len(self._sizes), accesses)
 
     @classmethod
     def from_points(cls, points: array[int] | memoryview, sizes: array[int] | memoryview,
@@ -175,7 +185,7 @@ class ResidencyReplay:
 
     def run(self, accesses: Iterable[Access]) -> ResidencyReport:
         """Use the keys and write flags in a log. Recorded hit flags are ignored."""
-        return self.run_encoded(_encode(self._pages, len(self._sizes), accesses))
+        return self.run_encoded(_encode(self._kernel, self._pages, len(self._sizes), accesses))
 
     def run_encoded(self, trace: array[int] | memoryview) -> ResidencyReport:
         """Use a contiguous signed 32- or 64-bit buffer, with page codes in mapping order.

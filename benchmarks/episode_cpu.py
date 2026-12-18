@@ -68,6 +68,8 @@ HOST_BOUNDARIES = {
 }
 for provider in ("replaying", "replaying_narrow", "replay_choice", "appending"):
     HOST_BOUNDARIES["episodes", f"learning.inquiry:{provider}"] = {"pack_judgements": 2 if provider == "appending" else 1}
+for provider in ("labeled", "fresh"):
+    HOST_BOUNDARIES["residency", f"residency:{provider}"] = {"encode_compact": 1}
 BOUNDARY_ENTRIES = frozenset((kernel, entry) for (kernel, _), counts in HOST_BOUNDARIES.items() for entry in counts)
 
 

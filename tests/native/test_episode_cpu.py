@@ -205,11 +205,13 @@ def test_milestone_fails_closed_on_incomplete_or_failed_child(
     ("learning.inquiry:replaying_narrow", ("pack_judgements",)),
     ("learning.inquiry:replay_choice", ("pack_judgements",)),
     ("learning.inquiry:appending", ("pack_judgements",)),
+    ("residency:labeled", ("encode_compact",)),
+    ("residency:fresh", ("encode_compact",)),
 ])
 def test_host_boundary_calls_are_counted_without_native_credit(provider: str, expected: tuple[str, ...]) -> None:
     script = Path(__file__).resolve().parents[2] / "benchmarks" / "episode_cpu.py"
     gate = runpy.run_path(str(script))
-    kernel = "planning" if provider.startswith("planning:") else "episodes"
+    kernel = "episodes" if provider.startswith("learning.") else provider.split(":")[0]
     counts = gate["HOST_BOUNDARIES"][kernel, provider]
     assert counts == dict.fromkeys(expected, 2 if provider == "learning.inquiry:appending" else 1)
     entries = tuple(counts)

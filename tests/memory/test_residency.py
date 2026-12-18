@@ -1,6 +1,7 @@
 """Residency replay against the store's durable paging and edge cases."""
 
 from array import array
+from collections.abc import Iterator
 from pathlib import Path
 from random import Random
 from types import ModuleType
@@ -20,12 +21,19 @@ def residency() -> ModuleType:
 
 
 def test_trace_width_covers_both_read_and_write_codes() -> None:
+    from nca.memory.replay import _code_width
+
+    assert _code_width(2**31) == ("i" if array("i").itemsize == 4 else "q")
+    assert _code_width(2**31 + 1) == "q"
+
+
+def test_labeled_trace_preserves_read_and_write_extremes(residency: ModuleType) -> None:
     from nca.memory.replay import _encode
 
     for count, width in ((2**31, 4), (2**31 + 1, 8)):
         code = count - 1
         accesses = [Access(0, "a", 0, None, False, wrote) for wrote in (True, False)]
-        trace = _encode({"a": {0: code}}, count, iter(accesses))
+        trace = _encode(residency, {"a": {0: code}}, count, iter(accesses))
         assert trace.itemsize == (width if array("i").itemsize == 4 else 8)
         assert list(trace) == [~code, code]
 
@@ -44,6 +52,47 @@ def test_compact_replay_matches_wide_and_rejects_invalid_tail(residency: ModuleT
             residency.replay_compact(array("q", [0, 7]), array("i", [*tokens, invalid]),
                                      array("q", [0, 7]), misses)
         assert list(misses) == [-1, -1]
+
+
+@pytest.mark.parametrize("length", [0, 1, 63, 64, 65, 128, 257])
+def test_label_stream_is_consumed_once_across_buffer_growth(residency: ModuleType, length: int) -> None:
+    from nca.memory.replay import _encode
+
+    def stream() -> Iterator[Access]:
+        for index in range(length):
+            yield Access(index, "a", index % 3, None, False, wrote=index % 2 == 0)
+
+    expected = [~(i % 3) if i % 2 == 0 else i % 3 for i in range(length)]
+    assert _encode(residency, {"a": {i: i for i in range(3)}}, 3, stream()).tolist() == expected
+
+
+def test_labeled_iterator_error_is_not_an_end_of_log(residency: ModuleType) -> None:
+    def broken() -> Iterator[Access]:
+        for index in range(70):
+            yield Access(index, "a", 0, None, False)
+        raise RuntimeError("interrupted log")
+
+    replay = ResidencyReplay({("a", 0): 3}, [1])
+    with pytest.raises(RuntimeError, match="interrupted log"):
+        replay.run(broken())
+    assert replay.run([Access(0, "a", 0, None, False)]) == ResidencyReport(1, (1,))
+
+
+def test_labeled_stream_stops_at_first_unknown_page(residency: ModuleType) -> None:
+    def missing() -> Iterator[Access]:
+        yield Access(0, "a", 1, None, False)
+        raise AssertionError("read past unknown page")
+
+    with pytest.raises(KeyError) as error:
+        ResidencyTrace({("a", 0): 3}, missing())
+    assert error.value.args == (("a", 1),)
+
+
+def test_compact_encoder_rejects_out_of_range_code_before_narrowing(residency: ModuleType) -> None:
+    from nca.memory.replay import _encode
+
+    with pytest.raises(ValueError, match="does not fit"):
+        _encode(residency, {"a": {1: 2**31}}, 2**31, [Access(0, "a", 1, None, False)])
 
 
 def test_labeled_pages_preserve_interleaved_codes_and_missing_keys(residency: ModuleType) -> None:
