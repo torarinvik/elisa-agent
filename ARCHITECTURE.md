@@ -403,6 +403,16 @@ Replay checks the request number and port contents for every exchange at
 the selected depth. A faithful replay must finish with an answer or an
 abstention after exactly those exchanges. On divergence or provider failure,
 the host releases any pending request and withholds partial answers.
+
+For a ledger containing several invocations, pass `NestedRequests::replayed_by`
+the original catalog, the registration index and a borrowed slice covering
+one invocation. Save the ledger length before and after the call as slice
+bounds. Child exchanges precede the parent exchange that records their
+answer. Before dispatch, the host checks that the slice ends at the
+requested depth, contains no ancestors, and names the selected registration
+at that depth. An invocation with no questions has an empty slice. The
+caller remains responsible for the original catalog order and slice
+boundaries. Depth alone cannot distinguish siblings or successive roots.
 The theorems are of the `Prog` model; `tests/native/requests` checks the
 implementation with two libraries that ask each other, without CPython.
 The host runs at `-O0` and `-O2` with both compilers. At `-O0`, Stage0

@@ -63,7 +63,24 @@ def continued(askers: darray[NestedRequests::Asker]) -> bool can[RequestStorage]
                 first: NestedRequests::Served = NestedRequests::served(askers, limits(3, 3), signature(2), ports(2), [], NestedRequests::unused())
                 NestedRequests::served(askers, limits(36, 33), signature(2), ports(32), [], first.ledger)
             return false if not combined.reply.answered or combined.ledger.spent != 36 or combined.ledger.exchanges.count != 34
+            return false if not separate(askers, combined.ledger.exchanges[:])
             return all index in 0..<34 where ordered(combined.ledger.exchanges[index], (index if index < 2 else index - 2).i64(), (2 if index < 2 else 32))
+
+# Both roots use the same depth and registration. Their ledger slices must
+# replay independently, even when the catalog also has an identical expert.
+def separate(askers: darray[NestedRequests::Asker]&, rows: view[NestedRequests::Exchange]) -> bool can[RequestStorage]:
+    can RequestStorage:
+        return false if:
+            not repeats(NestedRequests::replayed_by(askers, 0, ports(2), rows[:2], 0), told(true, 2))
+            not repeats(NestedRequests::replayed_by(askers, 0, ports(32), rows[2:], 0), told(true, 32))
+            not repeats(NestedRequests::replayed_by(askers, 0, ports(1), rows[:1], 1), told(true, 1))
+            NestedRequests::replayed_by(askers, 0, ports(1), rows[:2], 1).faithful
+            NestedRequests::replayed_by(askers, 0, ports(0), rows[:1], 0).faithful
+            NestedRequests::replayed_by(askers, 0, ports(2), rows, 0).faithful
+            NestedRequests::replayed_by(askers, -1, ports(2), rows[:2], 0).faithful
+            NestedRequests::replayed_by(askers, askers.count.i64(), ports(2), rows[:2], 0).faithful
+        duplicates: darray[NestedRequests::Asker] = [askers[0], askers[0]]
+        not NestedRequests::replayed_by(duplicates, 1, ports(2), rows[:2], 0).faithful
 
 def ordered(exchange: NestedRequests::Exchange&, offset: i64, length: i64) -> bool can[Abort.Panic]:
     exchange.depth == length - offset - 1 and exchange.reply.answered and exchange.reply.value[0].i64() == offset and exchange.ports[0][0].i64() == offset

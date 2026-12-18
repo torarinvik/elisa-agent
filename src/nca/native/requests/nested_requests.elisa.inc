@@ -80,6 +80,28 @@ module NestedRequests:
         # Runs one expert again on PORTS from the replies it was given before: the exchanges of
         # EXCHANGES at DEPTH, in order. No other expert runs.
         def replayed(library: RequestLibrary, ports: darray[darray[u8]], exchanges: darray[Exchange]&, depth: i64) -> Replayed can[RequestStorage]:
+            replay_rows(library, ports, exchanges[:], depth) can RequestStorage
+
+        # Borrow just one invocation's exchanges, including its descendants.
+        # The registration order must be the one used to record the inquiry.
+        def replayed_by(askers: darray[Asker]&, selected: i64, ports: darray[darray[u8]], exchanges: view[Exchange], depth: i64) -> Replayed can[RequestStorage]:
+            return Replayed{reply: ForeignRequests::refused(), faithful: false} if:
+                selected < 0 or selected.usize() >= askers.count
+                depth < 0
+                exchanges.len > 0 and exchanges[exchanges.len - 1].depth != depth
+                any row in exchanges where row.depth < depth or (row.depth == depth and row.asker != selected)
+            replay_rows(askers[selected].library, ports, exchanges, depth) can RequestStorage
+
+        # Answers PORTS with the cheapest expert that gives SIGNATURE, is not already waiting as
+        # often as it may, and can be paid, or else from outside. CHAIN names the waiting experts.
+        def served(askers: darray[Asker]&, limits: Limits, signature: Signature, ports: darray[darray[u8]], chain: darray[i64], ledger: Ledger) -> Served can[Outside, RequestStorage]:
+            counts: mutable darray[i64] =
+                for link in chain |counts: mutable darray[i64] = [0.i64() for _ in 0..<askers.count]| -> counts:
+                    counts[link] <- counts[link] + 1 if link >= 0 and link < askers.count.i64()
+            serving(askers, limits, signature, ports, counts[:], chain.count.i64(), ledger) can RequestStorage
+
+    private:
+        def replay_rows(library: RequestLibrary, ports: darray[darray[u8]], exchanges: view[Exchange], depth: i64) -> Replayed can[RequestStorage]:
             can RequestStorage:
                 heard: Heard =
                     for exchange in exchanges |current: mutable Heard = ForeignRequests::begun(library, ports)| -> current:
@@ -92,15 +114,6 @@ module NestedRequests:
                 return diverged(heard) if heard.state != TurnState.Answered and heard.state != TurnState.Abstained
                 Replayed{reply: ForeignRequests::concluded(heard), faithful: true}
 
-        # Answers PORTS with the cheapest expert that gives SIGNATURE, is not already waiting as
-        # often as it may, and can be paid, or else from outside. CHAIN names the waiting experts.
-        def served(askers: darray[Asker]&, limits: Limits, signature: Signature, ports: darray[darray[u8]], chain: darray[i64], ledger: Ledger) -> Served can[Outside, RequestStorage]:
-            counts: mutable darray[i64] =
-                for link in chain |counts: mutable darray[i64] = [0.i64() for _ in 0..<askers.count]| -> counts:
-                    counts[link] <- counts[link] + 1 if link >= 0 and link < askers.count.i64()
-            serving(askers, limits, signature, ports, counts[:], chain.count.i64(), ledger) can RequestStorage
-
-    private:
         # A prefix answer is not the result of the full recording. Release
         # any outstanding question before discarding the partial result.
         def diverged(heard: Heard&) -> Replayed:
