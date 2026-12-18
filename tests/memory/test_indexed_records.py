@@ -1176,6 +1176,77 @@ def test_text_and_byte_lookup_share_order_and_missing_prefix(store: IndexedStore
             assert text(store._path, b"records", keys, store._budget, 4096) == expected
 
 
+@pytest.mark.parametrize("operation", ["get", "get_many", "get_payloads", "payload_pages", "columns"])
+def test_reference_encoding_can_close_channel_before_lookup(store: IndexedStore, operation: str) -> None:
+    store.create_channels(1, 1, capacity_bytes=5000)
+    channel = records(store)
+    item = MemoryRecord("item", b"data", "source", 1.0)
+
+    class ClosingReference(str):
+        def encode(self, encoding: str = "utf-8", errors: str = "strict") -> bytes:
+            channel.close()
+            return super().encode(encoding, errors)
+
+    key = ClosingReference(item.ref)
+    with expert_scope(BOTH):
+        channel.append(item)
+        with pytest.raises(RuntimeError, match="record channel is closed"):
+            if operation == "get":
+                channel.get(key)
+            elif operation == "columns":
+                next(channel._payload_columns((key,), slice(None), slice(None), 0, 0))
+            else:
+                next(getattr(channel, operation)((key,)))
+
+
+@pytest.mark.parametrize("operation", ["append", "append_many", "replace_many", "remove", "evict"])
+def test_closed_during_packing_does_not_publish(store: IndexedStore, operation: str) -> None:
+    store.create_channels(1, 1, capacity_bytes=5000)
+    channel = records(store)
+    first = MemoryRecord("item", b"first", "source", 1.0)
+
+    class ClosingText(str):
+        def encode(self, encoding: str = "utf-8", errors: str = "strict") -> bytes:
+            channel.close()
+            return super().encode(encoding, errors)
+
+    second = MemoryRecord("item", b"second", ClosingText("source"), 2.0)
+    key = ClosingText(first.ref)
+    with expert_scope(BOTH):
+        channel.append(first)
+        before = store.inspect()
+        with pytest.raises(RuntimeError, match="record channel is closed"):
+            if operation == "append":
+                channel.append(second)
+            elif operation == "append_many":
+                channel.append_many([second])
+            elif operation == "replace_many":
+                channel.replace_many([(key, second)])
+            elif operation == "remove":
+                channel.remove(key)
+            else:
+                channel.evict_ordered([key, "short"], frozenset(), forced=True, needed=1)
+        assert store.inspect() == before
+        assert records(store).get(first.ref) == first
+
+
+def test_empty_encoded_reference_never_selects_a_scan(store: IndexedStore) -> None:
+    store.create_channels(1, 1, capacity_bytes=5000)
+    channel = records(store)
+
+    class EmptyEncoding(str):
+        def encode(self, encoding: str = "utf-8", errors: str = "strict") -> bytes:
+            return b""
+
+    with expert_scope(BOTH):
+        channel.append(MemoryRecord("item", b"first", "source", 1.0))
+        key = EmptyEncoding("missing")
+        with pytest.raises(KeyError):
+            channel.get(key)
+        with pytest.raises(KeyError):
+            next(channel.get_many((key,)))
+
+
 def test_ordered_lookup_matches_scalar_reference_encoding(store: IndexedStore) -> None:
     store.create_channels(1, 1, capacity_bytes=5000)
     channel = store.records(read_effect="read", write_effect="write")

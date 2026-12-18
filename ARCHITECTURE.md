@@ -4157,6 +4157,12 @@ fills named slots directly from verified projections. `vars(record)` returns
 a snapshot of the public fields. Weak references, named pickle state and
 canonical record bytes are preserved. Byte references use the ungrouped
 projection.
+Record lookups and writes recheck permissions and channel state after
+encoding references, fields and channel names. A custom encoder that closes
+the channel prevents the pending storage call. Ordered lookup iterators
+also check access on resume.
+A reference that encodes to empty bytes is missing. Scalar lookup rejects it
+before the native reader can interpret it as a metadata scan.
 The iterator yields decoded records in request order and raises `KeyError`
 at the first missing reference. Each page has a single snapshot and a
 shared encoded body budget. Subsequent pages may see newer commits.

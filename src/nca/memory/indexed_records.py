@@ -59,18 +59,15 @@ class IndexedRecords:
         self._budget = payload_bytes
         self._closed = False
         while True:
-            snapshot = self._read()
+            snapshot = self._read(self.channel.encode())
             if self._ensure_channel(snapshot["receipt"]):
                 break
 
     def close(self) -> None:
         self._closed = True
 
-    def _read(self, reference: Ref | None = None, *, after: int = 0, limit: int = 0) -> _Snapshot:
-        if self._closed:
-            raise RuntimeError("record channel is closed")
-        query = dict(name=self.channel.encode(), reference=b"" if reference is None else reference.encode(),
-                     after=after, limit=limit if reference is None else 1)
+    def _read(self, name: bytes, reference: bytes = b"", *, after: int = 0, limit: int = 0) -> _Snapshot:
+        query = dict(name=name, reference=reference, after=after, limit=limit)
         try:
             result: _Snapshot = self.store._kernel.read_records(
                 self.store._path, query, self.store._budget, self._budget)
@@ -93,13 +90,13 @@ class IndexedRecords:
 
     def usage(self) -> tuple[int, int]:
         require_effect(self.read_effect)
-        snapshot = self._read()
+        snapshot = self._read(self._reader_name())
         return snapshot["used"], snapshot["entries"]
 
     def scan(self, *, after: int = 0, limit: int) -> tuple[tuple[int, Ref], ...]:
         require_effect(self.read_effect)
         _check_window(after, limit)
-        rows = self._read(after=after, limit=limit)["rows"]
+        rows = self._read(self._reader_name(), after=after, limit=limit)["rows"]
         return tuple((row["position"], row["reference"].decode("ascii")) for row in rows)
 
     def replay(self, *, after: int = 0, limit: int) -> tuple[tuple[int, Ref, MemoryRecord], ...]:
@@ -109,7 +106,7 @@ class IndexedRecords:
         """
         self._check_reader()
         _check_window(after, limit)
-        query = dict(name=self.channel.encode(), reference=b"", after=after, limit=limit)
+        query = dict(name=self._reader_name(), reference=b"", after=after, limit=limit)
         try:
             rows = self.store._kernel.replay_records(self.store._path, query, self.store._budget, self._budget)
         except self.store._kernel.RootError as error:
@@ -123,7 +120,7 @@ class IndexedRecords:
                        after: int, limit: int, *extra: bytes) -> _Projection:
         self._check_reader()
         _check_window(after, limit)
-        query = dict(name=self.channel.encode(), reference=b"", after=after, limit=limit)
+        query = dict(name=self._reader_name(), reference=b"", after=after, limit=limit)
         try:
             return project(
                 self.store._path, query, type_id, producer, *extra, self.store._budget, self._budget)
@@ -152,6 +149,23 @@ class IndexedRecords:
         require_effect(self.read_effect)
         if self._closed:
             raise RuntimeError("record channel is closed")
+
+    def _check_writer(self) -> None:
+        require_effect(self.write_effect)
+        if self._closed:
+            raise RuntimeError("record channel is closed")
+
+    # Encoding a reference, a field or the channel itself can run Python.
+    # Check again after packing, immediately before handing off to Elisa.
+    def _reader_name(self) -> bytes:
+        name = self.channel.encode()
+        self._check_reader()
+        return name
+
+    def _writer_name(self) -> bytes:
+        name = self.channel.encode()
+        self._check_writer()
+        return name
 
     def get_many(self, references: Sequence[Ref]) -> Iterator[MemoryRecord]:
         """Yield verified records in request order, including duplicates.
@@ -202,7 +216,7 @@ class IndexedRecords:
             left_ends = array("q", [0]) * len(keys)
             right_ends = array("q") if shared else array("q", [0]) * len(keys)
             try:
-                page = kernel.lookup_columns(self.store._path, self.channel.encode(), requested,
+                page = kernel.lookup_columns(self.store._path, self._reader_name(), requested,
                                              first, second, left_ends, right_ends, self.store._budget, self._budget)
             except kernel.RootError as error:
                 self.store._raise(error.code)
@@ -253,7 +267,7 @@ class IndexedRecords:
                 requested = tuple(key.encode() for key in keys)
             try:
                 page = lookup(
-                    self.store._path, self.channel.encode(), requested, self.store._budget, self._budget)
+                    self.store._path, self._reader_name(), requested, self.store._budget, self._budget)
             except self.store._kernel.RootError as error:
                 self.store._raise(error.code)
                 raise
@@ -278,7 +292,12 @@ class IndexedRecords:
         require_effect(self.read_effect)
         if not reference:
             raise KeyError(reference)
-        snapshot = self._read(reference)
+        self._check_reader()
+        key = reference.encode()
+        # Empty references select a metadata scan in the native protocol.
+        if not key:
+            raise KeyError(reference)
+        snapshot = self._read(self._reader_name(), key, limit=1)
         if not snapshot["rows"]:
             raise KeyError(reference)
         row = snapshot["rows"][0]
@@ -293,13 +312,11 @@ class IndexedRecords:
         return self.append_position(record)[1]
 
     def append_position(self, record: MemoryRecord) -> tuple[int, Ref]:
-        require_effect(self.write_effect)
-        if self._closed:
-            raise RuntimeError("record channel is closed")
+        self._check_writer()
         value = codec.value(record)
         try:
             result = self.store._kernel.append_record(
-                self.store._path, self.channel.encode(), randbits(64) or 1, value, self.store._budget, self._budget)
+                self.store._path, self._writer_name(), randbits(64) or 1, value, self.store._budget, self._budget)
         except self.store._kernel.RootError as error:
             self.store._raise(error.code)
             raise
@@ -307,9 +324,7 @@ class IndexedRecords:
 
     def append_many(self, records: Sequence[MemoryRecord]) -> tuple[tuple[int, Ref], ...]:
         """Pack first, then admit in order. Each fresh record commits independently."""
-        require_effect(self.write_effect)
-        if self._closed:
-            raise RuntimeError("record channel is closed")
+        self._check_writer()
         # Borrow plain UTF-8 fields and payloads. Custom encoders retain
         # their scalar semantics, including failures before publication.
         values = [
@@ -323,7 +338,7 @@ class IndexedRecords:
         ]
         try:
             results = self.store._kernel.append_record_columns(
-                self.store._path, self.channel.encode(), randbits(63) or 1, values,
+                self.store._path, self._writer_name(), randbits(63) or 1, values,
                 self.store._budget, self._budget)
         except self.store._kernel.RootError as error:
             self.store._raise(error.code)
@@ -343,12 +358,10 @@ class IndexedRecords:
         references = tuple(keys[i:i + 71].decode("ascii") for i in range(0, len(keys), 71))
 
         def append() -> tuple[tuple[int, Ref], ...]:
-            require_effect(self.write_effect)
-            if self._closed:
-                raise RuntimeError("record channel is closed")
+            self._check_writer()
             try:
                 positions = self.store._kernel.append_bound_records(
-                    self.store._path, self.channel.encode(), randbits(63) or 1, ends, keys, payload,
+                    self.store._path, self._writer_name(), randbits(63) or 1, ends, keys, payload,
                     self.store._budget, self._budget)
             except self.store._kernel.RootError as error:
                 self.store._raise(error.code)
@@ -363,15 +376,13 @@ class IndexedRecords:
         Each operation publishes separately. On failure earlier publications remain,
         including a removal if its following append fails. Packing precedes all edits.
         """
-        require_effect(self.write_effect)
-        if self._closed:
-            raise RuntimeError("record channel is closed")
+        self._check_writer()
         packed: list[codec.Replacement] = [
             {"previous": previous.encode(), "value": codec.value(item)} for previous, item in requests
         ]
         try:
             results = self.store._kernel.replace_records(
-                self.store._path, self.channel.encode(), randbits(63) or 1, packed,
+                self.store._path, self._writer_name(), randbits(63) or 1, packed,
                 self.store._budget, self._budget)
         except self.store._kernel.RootError as error:
             self.store._raise(error.code)
@@ -406,9 +417,7 @@ class IndexedRecords:
             if not forced and guard.issuperset(window):
                 kept.extend(window)
                 continue
-            require_effect(self.write_effect)
-            if self._closed:
-                raise RuntimeError("record channel is closed")
+            self._check_writer()
             # Borrow each UTF-8 key with its own length. Keep custom encoders
             # on the structured path for nonstandard reference objects.
             plain = all(type(ref) is str for ref in window)
@@ -419,7 +428,7 @@ class IndexedRecords:
                 if plain:
                     flags = bytes(map(guard.__contains__, window)) if guard else bytes(len(window))
                     summary = self.store._kernel.evict_text_summary(
-                        self.store._path, self.channel.encode(), randbits(63) or 1,
+                        self.store._path, self._writer_name(), randbits(63) or 1,
                         window, flags, target, forced, charges,
                         self.store._budget, self._budget)
                     processed = summary["processed"]
@@ -434,7 +443,7 @@ class IndexedRecords:
                     requests = [{"reference": str.encode(ref) if fixed else ref.encode(),
                                  "protected": ref in guard} for ref in window]
                     processed = self.store._kernel.evict_records_into(
-                        self.store._path, self.channel.encode(), randbits(63) or 1, requests,
+                        self.store._path, self._writer_name(), randbits(63) or 1, requests,
                         target, forced, charges, self.store._budget, self._budget)
                     released = sum(charges)
                     all_removed = False
@@ -458,9 +467,10 @@ class IndexedRecords:
             raise KeyError(reference)
         if self._closed:
             raise RuntimeError("record channel is closed")
+        key = reference.encode()
         try:
             released: int = self.store._kernel.remove_record(
-                self.store._path, self.channel.encode(), reference.encode(), randbits(64) or 1,
+                self.store._path, self._writer_name(), key, randbits(64) or 1,
                 self.store._budget, self._budget)
         except self.store._kernel.RootError as error:
             self.store._raise(error.code)
