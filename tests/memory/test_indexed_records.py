@@ -503,10 +503,17 @@ def test_removal_keeps_body_in_elisa(store: IndexedStore, monkeypatch: pytest.Mo
             channel.remove(reference)
 
 
+def assert_damaged_projections(channel: IndexedRecords, reference: str) -> None:
+    for results in (channel.get_many([reference]), channel.get_payloads([reference]),
+                    channel._payload_columns((reference,), slice(None), slice(None), 0, 0)):
+        with pytest.raises(ValueError, match="damaged"):
+            next(results)
+
+
 @pytest.mark.parametrize(("original", "invalid"), [
     (b"source", b"bad\xed\xa0\x80"), (b"item", b"it\x00m"), (b"1.0", b"1.1"),
 ])
-def test_removal_validates_digest_matched_fields(store: IndexedStore, original: bytes, invalid: bytes) -> None:
+def test_projection_and_removal_validate_digest_matched_fields(store: IndexedStore, original: bytes, invalid: bytes) -> None:
     import hashlib
 
     store.create_channels(1, 1, capacity_bytes=5000)
@@ -521,6 +528,7 @@ def test_removal_validates_digest_matched_fields(store: IndexedStore, original: 
             dict(channel=2, address=1, bytes=b"\x00" + reference.encode()),
         ])
         before = store.inspect()
+        assert_damaged_projections(channel, reference)
         with pytest.raises(ValueError, match="damaged"):
             channel.remove(reference)
         assert store.inspect() == before
@@ -563,6 +571,7 @@ def test_removal_checks_superseded_parent_before_publication(store: IndexedStore
             dict(channel=2, address=2, bytes=b"\x00" + reference.encode()),
         ])
         before = store.inspect()
+        assert_damaged_projections(channel, reference)
         with pytest.raises(ValueError, match="damaged"):
             channel.remove(reference)
         assert store.inspect() == before

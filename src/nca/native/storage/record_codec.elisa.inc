@@ -209,7 +209,30 @@ module RecordCodec:
                     result.push(try reference(bytes[start + 1:start + 72]))
 
     public:
+        effect Projection[Value]:
+            def project(body: view[u8], fields: RecordFields, payload: darray[u8], producer: darray[u8], references: darray[darray[u8]], supersedes: darray[u8]) -> Value
+
+        handler static FullRecord() for Projection[RecordValue]:
+            def project(body: view[u8], fields: RecordFields, payload: darray[u8], producer: darray[u8], references: darray[darray[u8]], supersedes: darray[u8]) -> RecordValue:
+                RecordValue{
+                    type_id: darray[u8](body[fields.type_start:body.len - 2]),
+                    payload: payload,
+                    producer: producer,
+                    observed_at: darray[u8](body[fields.observed.start:fields.observed.end]),
+                    parents: references,
+                    confidence: darray[u8](body[fields.confidence.start:fields.confidence.end]),
+                    supersedes: supersedes
+                }
+
+        handler static PayloadOnly() for Projection[darray[u8]]:
+            def project(body: view[u8], fields: RecordFields, payload: darray[u8], producer: darray[u8], references: darray[darray[u8]], supersedes: darray[u8]) -> darray[u8]:
+                payload
+
         def decode(body: view[u8]) -> RecordValue error[RootError] can[Abort.Panic, Memory.Allocate]:
+            can Projection[RecordValue] with FullRecord():
+                return try projected[RecordValue](body) can[Abort.Panic, Memory.Allocate]
+
+        def projected[Value](body: view[u8]) -> Value error[RootError] can[Projection[Value], Abort.Panic, Memory.Allocate]:
             fields: RecordFields = try RecordLayout::read(body)
             try check_number(body, fields.confidence, true)
             try check_number(body, fields.observed, false)
@@ -223,12 +246,4 @@ module RecordCodec:
             references = try parents(body[fields.parents:fields.parents_end])
             if supersedes.count != 0:
                 raise RootError.Corrupt if not (any parent in references where parent.as_sview() == supersedes.as_sview())
-            RecordValue{
-                type_id: darray[u8](body[fields.type_start:body.len - 2]),
-                payload: payload,
-                producer: producer,
-                observed_at: darray[u8](body[fields.observed.start:fields.observed.end]),
-                parents: references,
-                confidence: darray[u8](body[fields.confidence.start:fields.confidence.end]),
-                supersedes: supersedes
-            }
+            Projection[Value].project(body, fields, payload, producer, references, supersedes)

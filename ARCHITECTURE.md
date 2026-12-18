@@ -3900,8 +3900,11 @@ The paired `indexed record payload forced eviction` control supplies
 `retention.native.PayloadCase(convert)` when only payload bytes determine
 the input and label. For indexed storage, `IndexedRecords.get_payloads`
 uses the same ordered lookup, page budget, digest verification and
-canonical decoding as `get_many`. Elisa checks supersession membership
-and returns only the payloads. Other backends pass each record's payload
+canonical decoding as `get_many`. The static `RecordCodec::Projection`
+handler selects the output type at compile time. Full reads own the
+type identifier and both numeric tokens. Payload and column reads
+validate those fields in the encoded body and collect only payloads
+in the ordered batch. Both projections check supersession membership. Other backends pass each record's payload
 to the same converter. Callers needing any metadata pass a record
 converter as usual.
 
