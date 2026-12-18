@@ -59,6 +59,22 @@ def least_squares(design: Sequence[Sequence[float]], targets: Sequence[Sequence[
     return [tuple(solution[column * outputs:(column + 1) * outputs]) for column in range(columns)]
 
 
+def regression_direction_packed(design: array | memoryview, targets: array | memoryview,
+                                width: int) -> tuple[float, ...]:
+    """Fit centered least-norm slopes from row-major FP64 inputs and scalar feedback."""
+    if width < 1 or len(design) % width or not len(targets) or len(design) // width != len(targets):
+        raise ValueError("regression fit needs rectangular inputs and one target per row")
+    module = native.load("episodes")
+    if module is None or not hasattr(module, "centered_regression"):
+        raise RuntimeError("regression fit requires a compiled episodes extension with centered_regression")
+    direction = array("d", bytes(8 * width))
+    try:
+        module.centered_regression(design, targets, width, _PRECISION * max(len(targets), width), direction)
+    except module.EpisodeError as error:
+        raise ValueError("regression fit requires finite observations and a settled, finite solution") from error
+    return tuple(direction)
+
+
 def _observation(value: Any) -> float:
     if type(value) is not float or not math.isfinite(value):
         raise ValueError("numeric observations must be finite floats")

@@ -617,6 +617,7 @@ export pymodule episodes:
     fn describe_library
     fn fit_trust
     fn least_squares
+    fn centered_regression
     fn probe_set_cost
     fn probe_set_costs
     fn image_set_costs

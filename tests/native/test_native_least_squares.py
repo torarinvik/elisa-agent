@@ -1,13 +1,15 @@
 """Least squares of least norm through Elisa Learn agree with NumPy's lstsq they replaced."""
 
+import math
 from array import array
+from itertools import chain
 
 import numpy as np
 import pytest
 
 from nca import native
 from nca.abi import Contract
-from nca.learning.numeric import least_squares
+from nca.learning.numeric import least_squares, regression_direction_packed
 from nca.learning.vector import fit_vector_affine
 
 pytestmark = pytest.mark.skipif(native.load("episodes") is None, reason="needs the native episodes kernel")
@@ -83,3 +85,40 @@ def test_affine_maps_refuse_shapes_that_do_not_fit() -> None:
     offsets = array("d", bytes(8 * 4))
     episodes.apply_affine(array("d", [0.5, -0.5]), 2, 0, array("d"), offsets)
     assert list(offsets) == [0.5, -0.5, 0.5, -0.5]
+
+
+@pytest.mark.parametrize("design, targets", [
+    ([(1e16, 7.0), (1.0, 7.0), (-1e16, 7.0)], [1e16, -1.0, -1e16]),
+    ([(1.0, 1.0), (2.0, 2.0), (3.0, 3.0)], [5.0, 7.0, 9.0]),
+    ([(4.0, 4.0, 2.0), (5.0, 6.0, 8.0)], [1.0, 2.0]),
+])
+def test_centered_regression_matches_the_reference(
+    design: list[tuple[float, ...]], targets: list[float],
+) -> None:
+    rows, width = len(design), len(design[0])
+    means = [math.fsum(x / rows for x in column) for column in zip(*design)]
+    mean_target = math.fsum(x / rows for x in targets)
+    centered = [tuple(value - mean for value, mean in zip(row, means)) for row in design]
+    expected = tuple(row[0] for row in least_squares(centered, [(x - mean_target,) for x in targets]))
+    packed = memoryview(array("d", chain.from_iterable(design)))
+    assert regression_direction_packed(packed, array("d", targets), width) == expected
+
+
+def test_centered_regression_checks_bad_inputs_at_the_native_boundary() -> None:
+    episodes = native.load("episodes")
+    design = array("d", [1.0, 2.0, 3.0])
+    direction = array("d", [0.0])
+    for width, cutoff, targets, code in (
+        (0, 0.0, [0.0, 1.0, 2.0], 1),
+        (2, 0.0, [0.0, 1.0], 1),
+        (1, 0.0, [0.0, 1.0], 1),
+        (1, float("inf"), [0.0, 1.0, 2.0], 1),
+        (1, 0.0, [0.0, float("nan"), 2.0], 2),
+        (1, 0.0, [-1.79e308, 1.79e308, 1.79e308], 2),
+    ):
+        with pytest.raises(episodes.EpisodeError) as failure:
+            episodes.centered_regression(design, array("d", targets), width, cutoff, direction)
+        assert failure.value.code == code
+    assert direction == array("d", [0.0])
+    assert episodes.centered_regression(design, array("d", [0.0, 2.0, 4.0]), 1, 0.0, direction) == 1
+    assert direction == array("d", [2.0])

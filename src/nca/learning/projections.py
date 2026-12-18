@@ -13,7 +13,9 @@ from nca.abi import Module
 from nca.effects import invoke_scoped
 from nca.learning.discovery import Proposal
 from nca.native import load
-from nca.learning.numeric import _observation, _partition_from_ordered, least_squares, propose_partition
+from nca.learning.numeric import (
+    _observation, _partition_from_ordered, propose_partition, regression_direction_packed,
+)
 from nca.objects import Constructor, canonical
 from nca.learning.vector import _vector
 
@@ -259,14 +261,13 @@ def fit_regression_projection(measurement: Module, rows: Sequence[tuple[Any, ...
 def _regression_direction(values: Sequence[tuple[float, ...]],
                           targets: Sequence[float]) -> tuple[float, ...]:
     """Fit already validated, aligned finite training snapshots."""
-    if any(len(value) != len(values[0]) for value in values):
+    width = len(values[0])
+    if any(len(value) != width for value in values):
         raise ValueError("inconsistent vector dimensions")
-    n = len(values)
-    means = tuple(math.fsum(value[i] / n for value in values) for i in range(len(values[0])))
-    mean_target = math.fsum(target / n for target in targets)
-    design = [_vector(tuple(x - m for x, m in zip(value, means, strict=True))) for value in values]
-    response = [(_observation(target - mean_target),) for target in targets]
-    return _vector(tuple(row[0] for row in least_squares(design, response)))
+    if not width:
+        return ()
+    design = array("d", (value for row in values for value in row))
+    return regression_direction_packed(design, array("d", targets), width)
 
 
 def propose_projections(incumbent: Module, measurement: Module,
