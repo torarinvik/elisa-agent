@@ -386,7 +386,7 @@ class ReplayedRelevance:
             raise
         self._judgements += count
 
-    def _reserve(self, rows: int) -> tuple[tuple[np.ndarray, ...], tuple[np.ndarray, ...]]:
+    def _reserve(self, rows: int, action_count: int) -> tuple[tuple[np.ndarray, ...], tuple[np.ndarray, ...]]:
         """Keep new storage private until Elisa has checked and initialized it."""
         records, classes = self._records, self._classes
         used = int(classes[2][0]) if classes else 0
@@ -397,9 +397,9 @@ class ReplayedRelevance:
                        np.empty(1, np.int64))
         if not records:
             # The first native replay initializes every column after validation.
-            return self._record_arrays(len(self._actions)), classes
-        if len(records[0]) < len(self._actions) * self._sets:
-            records = self._fresh_records(len(self._actions), records)
+            return self._record_arrays(action_count), classes
+        if len(records[0]) < action_count * self._sets:
+            records = self._fresh_records(action_count, records)
         return records, classes
 
     def votes_many(self, pairs: Sequence[tuple[Observation, Hashable]]) -> np.ndarray:
@@ -430,7 +430,7 @@ class ReplayedRelevance:
         asked = array("q", alternatives)
         settings = (self.components, self._member_limit, float(self.keep), float(self.negligible), bool(self.odds))
         if goods:
-            records, classes = self._reserve(len(goods))
+            records, classes = self._reserve(len(goods), len(self._actions))
             batch = (*records, *classes, *settings, codes, actions, goods, queries, asked, votes.reshape(-1))
             if self._classes and classes is not self._classes:
                 status = self._native.relevance_grow_replay(*self._classes, *batch, shared)
@@ -459,3 +459,45 @@ class ReplayedRelevance:
             return max(believed, key=lambda index: (tallies[index][0] - tallies[index][1], -index))
         kept = [index for index, (good, bad) in enumerate(tallies) if bad <= good] or list(range(len(pairs)))
         return guesses.choice(kept)
+
+
+def replay_histories(rows: np.ndarray, actions: np.ndarray, good: np.ndarray, queries: np.ndarray,
+                     asked: np.ndarray, *, action_count: int, largest: int, keep: float = 0.0,
+                     negligible: float = 1e-9, odds: bool = False) -> np.ndarray:
+    """Judge independent coded histories and return good/bad weights per question.
+
+    Supply int64 rows shaped (histories, steps, components), int64 actions
+    and boolean verdicts shaped (histories, steps). Each history uses its own
+    action IDs from zero to action_count - 1. Unknown query actions get zero
+    votes. Supply int64 asked IDs shaped (histories, questions) and int64
+    queries with one observation per question or one per history. Inputs
+    are borrowed for the call. The result has shape (histories, questions, 2).
+    """
+    if type(action_count) is not int or action_count < 0:
+        raise ValueError("action_count must be a nonnegative integer")
+    rows, actions, good, queries, asked = map(np.asarray, (rows, actions, good, queries, asked))
+    if rows.ndim != 3 or not rows.shape[0] or rows.shape[:2] != actions.shape or good.shape != actions.shape:
+        raise ValueError("expected one action and verdict per row in each history")
+    histories, steps, width = rows.shape
+    if asked.ndim != 2 or asked.shape[0] != histories:
+        raise ValueError("expected one sequence of questions per history")
+    shared = queries.shape == (histories, width)
+    if not shared and queries.shape != (*asked.shape, width):
+        raise ValueError("expected one observation per history or per question")
+    if good.dtype != np.bool_ or any(column.dtype != np.int64 for column in (rows, actions, queries, asked)):
+        raise TypeError("expected int64 codes and boolean verdicts")
+    if queries.size and queries.min() < 0:
+        raise ValueError("expected nonnegative query readings")
+    learner = ReplayedRelevance(width, largest=largest, keep=keep, negligible=negligible, odds=odds)
+    records, classes = learner._reserve(steps, action_count)
+    votes = np.empty((*asked.shape, 2), dtype=np.float64)
+    try:
+        status = learner._native.relevance_replay(
+            *records, *classes, width, learner._member_limit, float(keep), float(negligible), bool(odds),
+            rows.ravel(), actions.ravel(), good.astype(np.uint8, copy=False).ravel(),
+            queries.ravel(), asked.ravel(), votes.ravel(), True, shared, histories)
+    except learner._native.EpisodeError as error:
+        raise ValueError("invalid coded replay history") from error
+    if status != learner._JUDGED:
+        raise ValueError("judged action outside the reserved action range")
+    return votes

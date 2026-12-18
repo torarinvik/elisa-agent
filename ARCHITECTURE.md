@@ -1959,6 +1959,14 @@ alternatives share one immutable observation tuple, Python sends one
 coded row and sets `shared` on the replay or voting call. Elisa reads
 that row for each action. The default contract still requires one row
 per action. Mutable observations and mixed batches retain separate rows.
+For independent coded histories of equal length, `replay_histories`
+accepts a leading history dimension. Elisa validates the complete batch
+before publishing tallies, reuses one component enumeration and resets
+the records and class counts between histories. Each history may supply
+one observation for all its questions. The sustained controls measure
+64 histories of 64 judgements with four questions each, including query
+packing and result allocation. Single-history controls remain separate.
+
 Elisa enumerates the component sets once for both judging and voting. The
 standalone inquiry loop retains this enumeration with the counts across
 votes, judgements and table growth. Rebuilding the counts creates a new

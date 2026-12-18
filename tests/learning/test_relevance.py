@@ -4,7 +4,7 @@ from random import Random
 
 import pytest
 
-from nca.learning.relevance import Relevance, ReplayedRelevance
+from nca.learning.relevance import Relevance, ReplayedRelevance, replay_histories
 
 
 def test_a_judgement_carries_to_observations_agreeing_on_what_matters() -> None:
@@ -480,3 +480,60 @@ def test_replay_growth_preserves_published_records_and_initializes_new_actions(o
     expected = Relevance(2, largest=2, apart=True, odds=odds)
     expected.judge((1, 0), 0, False)
     assert learner.votes((1, 0), 0) == expected.votes((1, 0), 0)
+
+
+@pytest.mark.parametrize("shared", [True, False])
+@pytest.mark.parametrize("width, steps", [(3, 25), (0, 8), (2, 0)])
+@pytest.mark.parametrize("odds, keep", [(True, 0.0), (False, 0.5), (False, 0.0)])
+def test_replay_histories_isolates_each_learner(shared: bool, width: int, steps: int, odds: bool, keep: float) -> None:
+    import numpy as np
+
+    rng = np.random.default_rng(114)
+    rows = rng.integers(3, size=(4, steps, width * 2))[:, :, ::2]
+    actions = rng.integers(3, size=(4, steps))
+    good = rng.integers(2, size=actions.shape, dtype=np.bool_)
+    asked = np.tile(np.array([0, 1, 2, -1, 3]), (4, 1))
+    queries = rng.integers(3, size=(4, width) if shared else (*asked.shape, width))
+    actual = replay_histories(rows, actions, good, queries, asked, action_count=3, largest=2, odds=odds, keep=keep)
+    for index in range(4):
+        reference = Relevance(width, largest=2, apart=True, odds=odds, keep=keep)
+        for row, action, verdict in zip(rows[index].tolist(), actions[index].tolist(), good[index].tolist(), strict=True):
+            reference.judge(tuple(row), action, verdict)
+        observations = [queries[index]] * 5 if shared else queries[index]
+        expected = [reference.votes(tuple(row.tolist()), action)
+                    for row, action in zip(observations, asked[index].tolist(), strict=True)]
+        np.testing.assert_allclose(actual[index], expected, rtol=1e-13)
+
+
+def test_replay_histories_rejects_late_invalid_actions_before_writing() -> None:
+    from array import array
+
+    import numpy as np
+
+    learner = ReplayedRelevance(1, largest=1)
+    state = (*learner._fresh_records(1), *learner._fresh_classes(4))
+    tallies = np.full(4, -1.0)
+    for column in state:
+        column.fill(7)
+    zeros = array("q", [0, 0])
+    inputs = (*state, 1, 1, 0.0, 1e-9, False, zeros, array("q", [0, 1]), bytes([1, 1]), zeros, zeros, tallies)
+    replay = learner._native.relevance_replay
+    assert replay(*inputs, True, True, 2) == 2
+    for fresh, histories in [(False, 2), (True, 0), (True, 3)]:
+        with pytest.raises(learner._native.EpisodeError):
+            replay(*inputs, fresh, True, histories)
+    assert all(np.all(column == 7) for column in state)
+    assert np.all(tallies == -1)
+
+
+def test_replay_histories_checks_actions_even_without_components() -> None:
+    import numpy as np
+
+    rows = np.empty((2, 1, 0), dtype=np.int64)
+    good = np.ones((2, 1), dtype=np.bool_)
+    asked = np.zeros((2, 1), dtype=np.int64)
+    for action in [-1, 1]:
+        with pytest.raises(ValueError):
+            replay_histories(rows, np.array([[0], [action]]), good, rows, asked, action_count=1, largest=0)
+    empty = replay_histories(rows, asked, good, rows[:, :0], asked[:, :0], action_count=1, largest=0)
+    assert empty.shape == (2, 0, 2)

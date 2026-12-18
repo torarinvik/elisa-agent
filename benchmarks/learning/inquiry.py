@@ -197,3 +197,46 @@ def appending() -> tuple[Callable[[], int], Callable[[], None]]:
             raise RuntimeError("incremental votes differ from scalar judgement replay")
 
     return run, check
+
+
+def replaying_histories() -> tuple[Callable[[], int], Callable[[], None]]:
+    return _replaying_histories(8, 3)
+
+
+def replaying_histories_narrow() -> tuple[Callable[[], int], Callable[[], None]]:
+    return _replaying_histories(2, 64)
+
+
+def _replaying_histories(width: int, largest: int) -> tuple[Callable[[], int], Callable[[], None]]:
+    """Replay independent coded inputs, including output allocation and query packing."""
+    from random import Random
+
+    import numpy as np
+
+    from nca.learning.relevance import Relevance, replay_histories
+
+    rng = Random(712)
+    histories, steps = 64, 64
+    rows = np.array([[[rng.randrange(3) for _ in range(width)] for _ in range(steps)]
+                     for _ in range(histories)], dtype=np.int64)
+    actions = np.tile(np.arange(steps, dtype=np.int64) % 4, (histories, 1))
+    good = np.array([[rng.randrange(3) == 0 for _ in range(steps)] for _ in range(histories)])
+    asked = np.tile(np.arange(4, dtype=np.int64), (histories, 1))
+    expected = np.empty((*asked.shape, 2))
+    for index in range(histories):
+        reference = Relevance(width, largest=largest, apart=True, odds=True)
+        for row, action, verdict in zip(rows[index].tolist(), actions[index].tolist(), good[index].tolist(), strict=True):
+            reference.judge(tuple(row), action, verdict)
+        expected[index] = [reference.votes(tuple(rows[index, -1].tolist()), action) for action in range(4)]
+    latest = np.empty_like(expected)
+
+    def run() -> int:
+        nonlocal latest
+        latest = replay_histories(rows, actions, good, rows[:, -1], asked, action_count=4, largest=largest, odds=True)
+        return histories * steps
+
+    def check() -> None:
+        if not np.array_equal(latest, expected):
+            raise RuntimeError("batched votes differ from independent action histories")
+
+    return run, check
