@@ -478,7 +478,7 @@ class ReplayedRelevance:
 
 def replay_histories(rows: np.ndarray, actions: np.ndarray, good: np.ndarray, queries: np.ndarray,
                      asked: np.ndarray, *, action_count: int, largest: int, keep: float = 0.0,
-                     negligible: float = 1e-9, odds: bool = False) -> np.ndarray:
+                     negligible: float = 1e-9, odds: bool = False, choice_seeds: np.ndarray | None = None) -> np.ndarray:
     """Judge independent coded histories and return good/bad weights per question.
 
     Supply int64 rows shaped (histories, steps, components), int64 actions
@@ -486,7 +486,11 @@ def replay_histories(rows: np.ndarray, actions: np.ndarray, good: np.ndarray, qu
     action IDs from zero to action_count - 1. Unknown query actions get zero
     votes. Supply int64 asked IDs shaped (histories, questions) and int64
     queries with one observation per question or one per history. Inputs
-    are borrowed for the call. The result has shape (histories, questions, 2).
+    are borrowed for the call. The default result has shape (histories, questions, 2).
+
+    With one int64 choice seed per history, return one selected question
+    index per history instead. Tied positive margins favor the first question.
+    Fallback guesses use the native inquiry loop's SplitMix64 draw.
     """
     if type(action_count) is not int or action_count < 0:
         raise ValueError("action_count must be a nonnegative integer")
@@ -503,16 +507,26 @@ def replay_histories(rows: np.ndarray, actions: np.ndarray, good: np.ndarray, qu
         raise TypeError("expected int64 codes and boolean verdicts")
     if queries.size and queries.min() < 0:
         raise ValueError("expected nonnegative query readings")
+    choices = None
+    if choice_seeds is not None:
+        seeds = np.asarray(choice_seeds)
+        if not asked.shape[1] or seeds.shape != (histories,):
+            raise ValueError("selection requires questions and one seed per history")
+        if seeds.dtype != np.int64:
+            raise TypeError("expected int64 choice seeds")
+        choices = seeds.copy()
     learner = ReplayedRelevance(width, largest=largest, keep=keep, negligible=negligible, odds=odds)
     records, classes = learner._reserve(steps, action_count)
-    votes = np.empty((*asked.shape, 2), dtype=np.float64)
+    votes = np.empty((*asked.shape, 2) if choices is None else (asked.shape[1], 2), dtype=np.float64)
+    batch = (*records, *classes, width, learner._member_limit, float(keep), float(negligible), bool(odds),
+             rows.ravel(), actions.ravel(), good.astype(np.uint8, copy=False).ravel(), queries.ravel(), asked.ravel(), votes.ravel())
     try:
-        status = learner._native.relevance_replay(
-            *records, *classes, width, learner._member_limit, float(keep), float(negligible), bool(odds),
-            rows.ravel(), actions.ravel(), good.astype(np.uint8, copy=False).ravel(),
-            queries.ravel(), asked.ravel(), votes.ravel(), True, shared, histories)
+        if choices is None:
+            status = learner._native.relevance_replay(*batch, True, shared, histories)
+        else:
+            status = learner._native.relevance_choices(*batch, choices, shared)
     except learner._native.EpisodeError as error:
         raise ValueError("invalid coded replay history") from error
     if status != learner._JUDGED:
         raise ValueError("judged action outside the reserved action range")
-    return votes
+    return votes if choices is None else choices

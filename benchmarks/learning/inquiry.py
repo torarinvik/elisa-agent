@@ -220,7 +220,29 @@ def replaying_histories_narrow() -> tuple[Callable[[], int], Callable[[], None]]
     return _replaying_histories(2, 64)
 
 
-def _replaying_histories(width: int, largest: int) -> tuple[Callable[[], int], Callable[[], None]]:
+def choosing_histories() -> tuple[Callable[[], int], Callable[[], None]]:
+    return _replaying_histories(8, 3, choose=True)
+
+
+def choosing_histories_narrow() -> tuple[Callable[[], int], Callable[[], None]]:
+    return _replaying_histories(2, 64, choose=True)
+
+
+def _reference_choice(tallies: list[tuple[float, float]], seed: int) -> int:
+    """Independent majority and SplitMix64 fallback for a single decision."""
+    margins = [good - bad for good, bad in tallies]
+    best = max(margins)
+    if best > 0:
+        return margins.index(best)
+    eligible = [index for index, margin in enumerate(margins) if margin == 0] or list(range(len(margins)))
+    mask = (1 << 64) - 1
+    word = (seed + 0x9E3779B97F4A7C15) & mask
+    word = ((word ^ (word >> 30)) * 0xBF58476D1CE4E5B9) & mask
+    word = ((word ^ (word >> 27)) * 0x94D049BB133111EB) & mask
+    return eligible[(word ^ (word >> 31)) % len(eligible)]
+
+
+def _replaying_histories(width: int, largest: int, *, choose: bool = False) -> tuple[Callable[[], int], Callable[[], None]]:
     """Replay independent coded inputs, including output allocation and query packing."""
     from random import Random
 
@@ -235,21 +257,24 @@ def _replaying_histories(width: int, largest: int) -> tuple[Callable[[], int], C
     actions = np.tile(np.arange(steps, dtype=np.int64) % 4, (histories, 1))
     good = np.array([[rng.randrange(3) == 0 for _ in range(steps)] for _ in range(histories)])
     asked = np.tile(np.arange(4, dtype=np.int64), (histories, 1))
-    expected = np.empty((*asked.shape, 2))
+    seeds = np.arange(histories, dtype=np.int64) if choose else None
+    expected = np.empty(histories, dtype=np.int64) if choose else np.empty((*asked.shape, 2))
     for index in range(histories):
         reference = Relevance(width, largest=largest, apart=True, odds=True)
         for row, action, verdict in zip(rows[index].tolist(), actions[index].tolist(), good[index].tolist(), strict=True):
             reference.judge(tuple(row), action, verdict)
-        expected[index] = [reference.votes(tuple(rows[index, -1].tolist()), action) for action in range(4)]
+        tallies = [reference.votes(tuple(rows[index, -1].tolist()), action) for action in range(4)]
+        expected[index] = _reference_choice(tallies, index) if choose else tallies
     latest = np.empty_like(expected)
 
     def run() -> int:
         nonlocal latest
-        latest = replay_histories(rows, actions, good, rows[:, -1], asked, action_count=4, largest=largest, odds=True)
+        latest = replay_histories(rows, actions, good, rows[:, -1], asked, action_count=4, largest=largest,
+                                  odds=True, choice_seeds=seeds)
         return histories * steps
 
     def check() -> None:
         if not np.array_equal(latest, expected):
-            raise RuntimeError("batched votes differ from independent action histories")
+            raise RuntimeError("batched replay results differ from independent action histories")
 
     return run, check

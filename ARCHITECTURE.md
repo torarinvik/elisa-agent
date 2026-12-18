@@ -1977,7 +1977,13 @@ For independent coded histories of equal length, `replay_histories`
 accepts a leading history dimension. Elisa validates the complete batch
 before publishing tallies, reuses one component enumeration and resets
 the records and class counts between histories. Each history may supply
-one observation for all its questions. The sustained controls measure
+one observation for all its questions. With an int64 `choice_seeds` vector,
+`replay_histories` returns one question index per history. The native
+`relevance_choices` entry reuses one row of tallies and writes indices
+into a private copy of the seeds. Each history uses the same majority
+rule and SplitMix64 fallback as the native inquiry loop. The
+`choosing_histories` and `choosing_histories_narrow` controls check
+these decisions against independent learners. The sustained controls measure
 64 histories of 64 judgements with four questions each, including query
 packing and result allocation. Single-history controls remain separate.
 

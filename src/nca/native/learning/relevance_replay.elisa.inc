@@ -6,15 +6,25 @@ def relevance_judge(alive: mutable view[u8], predicted: mutable view[u8], contra
 
 # Enumerate once for both the ordered judgements and all following queries.
 def relevance_replay(alive: mutable view[u8], predicted: mutable view[u8], contradicted: mutable view[i64], right: mutable view[i64], weight: mutable view[f64], keys: mutable view[i64], counts: mutable view[i64], used: mutable view[i64], width: i64, largest: i64, keep: f64, negligible: f64, odds: bool, codes: view[i64], actions: view[i64], good: view[u8], queries: view[i64], asked: view[i64], tallies: mutable view[f64], fresh: bool = false, shared: bool = false, histories: usize = 1) -> i64 error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
+    empty: mutable darray[i64] = []
+    try replay_into(alive, predicted, contradicted, right, weight, keys, counts, used, width, largest, keep, negligible, odds, codes, actions, good, queries, asked, tallies, fresh, shared, histories, empty[:])
+
+# Each seed is replaced by the chosen question index. Reuse one tally row.
+def relevance_choices(alive: mutable view[u8], predicted: mutable view[u8], contradicted: mutable view[i64], right: mutable view[i64], weight: mutable view[f64], keys: mutable view[i64], counts: mutable view[i64], used: mutable view[i64], width: i64, largest: i64, keep: f64, negligible: f64, odds: bool, codes: view[i64], actions: view[i64], good: view[u8], queries: view[i64], asked: view[i64], tallies: mutable view[f64], choices: mutable view[i64], shared: bool) -> i64 error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
+    raise EpisodeError.InvalidContract if choices.len == 0
+    try replay_into(alive, predicted, contradicted, right, weight, keys, counts, used, width, largest, keep, negligible, odds, codes, actions, good, queries, asked, tallies, true, shared, choices.len, choices)
+
+def replay_into(alive: mutable view[u8], predicted: mutable view[u8], contradicted: mutable view[i64], right: mutable view[i64], weight: mutable view[f64], keys: mutable view[i64], counts: mutable view[i64], used: mutable view[i64], width: i64, largest: i64, keep: f64, negligible: f64, odds: bool, codes: view[i64], actions: view[i64], good: view[u8], queries: view[i64], asked: view[i64], tallies: mutable view[f64], fresh: bool, shared: bool, histories: usize, choices: mutable view[i64]) -> i64 error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
     raise EpisodeError.InvalidContract if width < 0 or largest < 0 or not (keep >= 0.0 and keep < 1.0) or not (negligible > 0.0 and negligible < 1.0)
     # Only fresh histories may share a workspace. Check all shapes and
     # action IDs before the first history can publish a tally.
     raise EpisodeError.InvalidContract if histories == 0 or (histories > 1 and not fresh)
+    raise EpisodeError.InvalidContract if choices.len > 0 and (choices.len != histories or asked.len == 0 or not fresh)
     raise EpisodeError.InvalidContract if actions.len % histories != 0 or asked.len % histories != 0
     raise EpisodeError.InvalidContract if good.len != actions.len
     raise EpisodeError.InvalidContract if any code in codes where code < 0
     raise EpisodeError.InvalidContract if any action in actions where action < 0
-    raise EpisodeError.InvalidContract if tallies.len % 2 != 0 or tallies.len / 2 != asked.len
+    raise EpisodeError.InvalidContract if tallies.len % 2 != 0 or tallies.len / 2 != (asked.len if choices.len == 0 else asked.len / histories)
     _ =
         query_rows = histories if shared else asked.len
         if width == 0:
@@ -22,7 +32,7 @@ def relevance_replay(alive: mutable view[u8], predicted: mutable view[u8], contr
         else:
             raise EpisodeError.InvalidContract if codes.len % width.usize() != 0 or codes.len / width.usize() != actions.len
             raise EpisodeError.InvalidContract if queries.len % width.usize() != 0 or queries.len / width.usize() != query_rows
-    _ = |tallies|
+    _ = |tallies, choices|
         settings: RelevanceState::Settings = RelevanceState::Settings{width: width.usize(), largest: largest.usize(), keep: keep, negligible: negligible, odds: odds}
         records: mutable RelevanceState::Records = RelevanceState::Records{alive: alive, predicted: predicted, contradicted: contradicted, right: right, weight: weight}
         classes: mutable RelevanceState::Classes = RelevanceState::Classes{keys: keys, counts: counts, used: used}
@@ -34,12 +44,16 @@ def relevance_replay(alive: mutable view[u8], predicted: mutable view[u8], contr
         query_size = queries.len / histories
         if histories > 1:
             return RelevanceState::RecordsFull if any action in actions where action.usize() >= alive.len / (ends.count - 1)
-        for history in 0..<histories |records, classes, tallies|:
-            next_history = history + 1
-            _ = |records, classes|
-                status = RelevanceState::judge_family(settings, records, classes, members[:], ends[:], codes[history * readings:next_history * readings], actions[history * rows:next_history * rows], good[history * rows:next_history * rows], fresh)
-                return status if status != RelevanceState::Judged
-            RelevanceState::votes_family(settings, records, classes, members[:], ends[:], queries[history * query_size:next_history * query_size], asked[history * questions:next_history * questions], tallies[2 * history * questions:2 * next_history * questions])
+        for history in 0..<histories |records, classes, tallies, choices|:
+            _ = |records, classes, tallies|
+                next_history = history + 1
+                _ = |records, classes|
+                    status = RelevanceState::judge_family(settings, records, classes, members[:], ends[:], codes[history * readings:next_history * readings], actions[history * rows:next_history * rows], good[history * rows:next_history * rows], fresh)
+                    return status if status != RelevanceState::Judged
+                start = 2 * history * questions if choices.len == 0 else 0.usize()
+                RelevanceState::votes_family(settings, records, classes, members[:], ends[:], queries[history * query_size:next_history * query_size], asked[history * questions:next_history * questions], tallies[start:start + 2 * questions])
+            if choices.len > 0:
+                choices[history] <- (try InquiryLoop::seeded_choice(tallies, choices[history].u64())).i64()
     RelevanceState::Judged
 
 # Consume the action column only after replay succeeds. The caller gets the

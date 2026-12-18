@@ -129,3 +129,67 @@ def test_the_native_loop_stops_where_the_world_ends(world: Path) -> None:
 def test_the_native_loop_refuses_a_library_without_a_world(tmp_path: Path) -> None:
     with pytest.raises(Exception, match="error code 3"):
         World(tmp_path / "missing.so").inquire(steps=1, probes=2, largest=1)
+
+
+@pytest.mark.parametrize("shared", [True, False])
+@pytest.mark.parametrize("width, steps", [(0, 0), (0, 4), (3, 32)])
+def test_history_selection_matches_separate_inquiries(shared: bool, width: int, steps: int) -> None:
+    import numpy as np
+
+    from nca.learning.relevance import Relevance, replay_histories
+
+    rng = np.random.default_rng(822)
+    seeds = np.array([-1, 0, 1, 2, 2**63 - 1, -(2**63)], dtype=np.int64)[::-1]
+    seeds.flags.writeable = False
+    rows = rng.integers(3, size=(len(seeds), steps, width))
+    actions = rng.integers(3, size=rows.shape[:2])
+    good = rng.integers(2, size=actions.shape, dtype=np.bool_)
+    asked = np.tile(np.array([2, 1, 0, 1, 3]), (len(seeds), 1))
+    queries = rng.integers(3, size=(len(seeds), width) if shared else (*asked.shape, width))
+    expected = []
+    for index, seed in enumerate(seeds.tolist()):
+        reference = Relevance(width, largest=2, apart=True, odds=True)
+        for row, action, verdict in zip(rows[index], actions[index], good[index], strict=True):
+            reference.judge(tuple(row), int(action), bool(verdict))
+        pairs = [(tuple(queries[index] if shared else queries[index, i]), int(action))
+                 for i, action in enumerate(asked[index])]
+        expected.append(reference.choose(pairs, SplitMixGuesses(seed)))
+    actual = replay_histories(rows, actions, good, queries, asked, action_count=3, largest=2,
+                              odds=True, choice_seeds=seeds)
+    np.testing.assert_array_equal(actual, expected)
+    assert not np.shares_memory(actual, seeds)
+
+
+def test_batched_choice_validates_late_actions_before_overwriting_seeds() -> None:
+    import numpy as np
+
+    from nca.learning.relevance import ReplayedRelevance
+
+    learner = ReplayedRelevance(0, largest=0)
+    seeds = np.array([42, 61], dtype=np.int64)
+    empty = np.empty(0, dtype=np.int64)
+    scratch = np.full(2, -1.)
+    status = learner._native.relevance_choices(
+        *learner._fresh_records(1), *learner._fresh_classes(4), 0, 0, 0., 1e-9, False,
+        empty, np.array([0, 1]), bytes([1, 0]), empty, np.array([0, 0]), scratch, seeds, True)
+    assert status == 2
+    assert seeds.tolist() == [42, 61]
+    assert scratch.tolist() == [-1., -1.]
+
+
+def test_history_choices_require_questions_and_one_int64_seed_per_history() -> None:
+    import numpy as np
+
+    from nca.learning.relevance import replay_histories
+
+    rows = np.empty((2, 0, 0), dtype=np.int64)
+    actions = np.empty((2, 0), dtype=np.int64)
+    queries = np.empty((2, 0), dtype=np.int64)
+    asked = np.zeros((2, 1), dtype=np.int64)
+    inputs = rows, actions, actions.astype(bool), queries
+    with pytest.raises(ValueError, match="questions"):
+        replay_histories(*inputs, actions, action_count=1, largest=0, choice_seeds=np.arange(2))
+    with pytest.raises(ValueError, match="seed"):
+        replay_histories(*inputs, asked, action_count=1, largest=0, choice_seeds=np.arange(3))
+    with pytest.raises(TypeError, match="int64"):
+        replay_histories(*inputs, asked, action_count=1, largest=0, choice_seeds=np.arange(2, dtype=float))

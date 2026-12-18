@@ -509,6 +509,7 @@ export pymodule episodes:
     fn relevance_judge
     fn relevance_replay
     fn relevance_replay_choice
+    fn relevance_choices
     fn relevance_votes
     fn relevance_options = InquiryLoop::relevance_options
     fn relevance_grow_replay
