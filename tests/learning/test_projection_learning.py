@@ -204,9 +204,9 @@ def test_reuse_rejects_slots_even_with_empty_declared_effects() -> None:
 def test_native_polynomials_match_reference_bits_and_failures(monkeypatch: pytest.MonkeyPatch) -> None:
     from array import array
 
-    import nca.learning.projections as learning
+    from nca.learning import polynomial
 
-    native = learning._NATIVE
+    native = polynomial._NATIVE
     if native is None:
         pytest.skip("polynomial kernel not built or disabled")
     rng = random.Random(3628)
@@ -214,11 +214,11 @@ def test_native_polynomials_match_reference_bits_and_failures(monkeypatch: pytes
     cases += [((1e-300, -1e-300), 3), ((0.0, -0.0), 3),
               ((1e308, -1e308), 3), ((5e-324, -5e-324), 3), ((), 3)]
     for value, degree in cases:
-        model = learning.PolynomialEncoder(Measurement(), len(value), degree,
+        model = polynomial.PolynomialEncoder(Measurement(), len(value), degree,
                                            max_terms=100, cost=0)
         results = []
         for backend in (None, native):
-            monkeypatch.setattr(learning, "_NATIVE", backend)
+            monkeypatch.setattr(polynomial, "_NATIVE", backend)
             try:
                 results.append(array("d", model.invoke(value)).tobytes())
             except ValueError as error:
@@ -229,9 +229,9 @@ def test_native_polynomials_match_reference_bits_and_failures(monkeypatch: pytes
 def test_native_polynomials_validate_packed_indices() -> None:
     from array import array
 
-    import nca.learning.projections as learning
+    from nca.learning import polynomial
 
-    native = learning._NATIVE
+    native = polynomial._NATIVE
     if native is None:
         pytest.skip("polynomial kernel not built or disabled")
     for offsets, indices in [([], []), ([1], []), ([0, 2], [0]),
@@ -592,3 +592,80 @@ def test_prototype_growth_stops_after_explaining_training_ambiguity() -> None:
         fit(max_centroids=8, max_errors=-1)
     with pytest.raises(ValueError, match="positive"):
         fit(max_centroids=0, max_errors=0)
+
+
+@fitted_natively
+def test_packed_polynomial_fit_keeps_the_exact_residual_boundary() -> None:
+    import math
+    from array import array
+    from itertools import chain
+
+    from nca.learning.projections import PolynomialEncoder, ProjectionEncoder, _regression_direction
+
+    rows = [(0.123, -0.456), (0.81, 0.238), (-0.625, 0.5), (0.125, -0.75), (0.25, 0.5)]
+    targets = [x * y + 0.123 for x, y in rows]
+    encoder = PolynomialEncoder(Measurement(), 2, 1, max_terms=4, cost=0)
+    lifted = [encoder.encode(row) for row in rows]
+    slopes = _regression_direction(lifted, targets)
+    projection = ProjectionEncoder(encoder, slopes, 0)
+    residuals = [target - projection.project(row) for row, target in zip(lifted, targets, strict=True)]
+    offset = math.fsum(residual / len(residuals) for residual in residuals)
+    boundary = max(abs(residual - offset) for residual in residuals)
+    packed = memoryview(array("d", chain.from_iterable(rows)))
+    feedback = array("d", targets)
+    assert boundary > 0
+    assert encoder.fit_packed(packed, feedback, boundary) == (slopes, True)
+    assert encoder.fit_packed(packed, feedback, math.nextafter(boundary, 0.0)) == (slopes, False)
+
+
+@fitted_natively
+def test_packed_polynomial_fit_rejects_invalid_metadata_and_observations() -> None:
+    from array import array
+
+    episodes = native.load("episodes")
+    inputs = array("d", [1.0, 2.0, 3.0])
+    targets = array("d", [3.0, 5.0, 7.0])
+    weights = array("d", [0.0])
+    for offsets, indices, tolerance in (
+        ([], [], 0.0), ([0, -1], [0], 0.0), ([0, 1], [1], 0.0),
+        ([0, 2], [0], 0.0), ([0, 1], [0], float("inf")),
+    ):
+        with pytest.raises(episodes.EpisodeError) as failure:
+            episodes.fit_polynomial_projection(inputs, 1, targets, array("q", offsets),
+                array("q", indices), 1e-15, tolerance, weights)
+        assert failure.value.code == 1
+    with pytest.raises(episodes.EpisodeError) as failure:
+        episodes.fit_polynomial_projection(array("d", [1.0, float("nan"), 3.0]), 1,
+            targets, array("q", [0, 1]), array("q", [0]), 1e-15, 0.0, weights)
+    assert failure.value.code == 2
+    assert episodes.fit_polynomial_projection(inputs, 1, targets, array("q", [0, 1]),
+                array("q", [0]), 1e-15, 1e-12, weights)
+    assert weights == array("d", [2.0])
+
+
+@fitted_natively
+def test_retained_polynomial_fit_reuses_bases_with_changed_feedback() -> None:
+    from array import array
+    from itertools import chain
+
+    from nca.learning.projections import PolynomialRegressionFitting, fit_polynomial_regression_packed
+
+    rows = [(x, y) for x in (-1.0, 0.0, 1.0) for y in (-1.0, 0.0, 1.0)]
+    observations = array("d", chain.from_iterable(rows))
+    initial = array("d", [2.0 * x + 3.0 for x, _ in rows])
+    changed = array("d", [x * y + y - 2.0 for x, y in rows])
+    source = Measurement()
+    settings = dict(dimension=2, max_degree=4, max_terms=100, max_error=1e-9,
+                    lifting_cost=1, projection_cost=1)
+    fit = PolynomialRegressionFitting(source, **settings)
+    previous = fit.fit(observations, initial)
+    proposals = fit.fit(observations, changed)
+    reference = fit_polynomial_regression_packed(source, observations, changed, **settings)
+    assert len(previous) == 1 and len(proposals) == len(reference) == 2
+    assert previous[0].expert.measurement is proposals[0].expert.measurement
+    for cached, fresh in zip(proposals, reference, strict=True):
+        assert cached.expert.manifest == fresh.expert.manifest
+        assert cached.expert.direction == fresh.expert.direction
+    with pytest.raises(ValueError, match="rectangular"):
+        fit.fit(observations[1:], changed)
+    assert len(fit.fit(observations, changed)) == 2

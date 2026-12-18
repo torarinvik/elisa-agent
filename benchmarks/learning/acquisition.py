@@ -25,9 +25,14 @@ from array import array
 from collections.abc import Callable
 from itertools import chain
 
-from nca.abi import Contract
+from nca.abi import Contract, Manifest
+from nca.learning.discovery import Proposal
 from nca.learning.numeric import regression_direction_packed
-from nca.learning.projections import _regression_direction
+from nca.learning.projections import (
+    PolynomialEncoder, PolynomialRegressionFitting, ProjectionEncoder, _regression_direction,
+    fit_polynomial_regression_features,
+    fit_polynomial_regression_packed,
+)
 from nca.learning.vector import AffineFitting, VectorAffineAdapter, fit_vector_affine
 
 EXAMPLES, INPUTS, OUTPUTS, APPLIED = 256, 8, 4, 4096
@@ -140,3 +145,79 @@ def centered_projection() -> Checked:
 def packed_projection() -> Checked:
     """Fit slopes from packed training observations."""
     return _centered_projection(packed=True)
+
+
+class Measurement:
+    manifest = Manifest(module_id="hypothetical-vector", version="1", contract=CONTRACT,
+                        effects=frozenset(), cost=0)
+
+    def invoke(self, row: tuple[float, ...]) -> tuple[float, ...]:
+        return row
+
+
+def _polynomial_examples() -> tuple[list[tuple[tuple[float, ...]]], list[float]]:
+    rng = random.Random(3646)
+    rows = [((rng.uniform(-1, 1), rng.uniform(-1, 1)),) for _ in range(APPLIED)]
+    return rows, [1.7 * x * y - 0.4 * x * x + 0.2 for (x, y), in rows]
+
+
+def _polynomial_growth(fit: Callable[[], list[Proposal]]) -> Checked:
+    latest: list[Proposal] = []
+
+    def run() -> int:
+        nonlocal latest
+        latest = fit()
+        return APPLIED
+
+    def check() -> None:
+        if len(latest) != 2:
+            raise RuntimeError("polynomial growth did not stop at the generating degree")
+        first, second = (entry.expert for entry in latest)
+        if (not isinstance(first, ProjectionEncoder) or not isinstance(second, ProjectionEncoder)
+                or not isinstance(first.measurement, PolynomialEncoder)
+                or not isinstance(second.measurement, PolynomialEncoder)
+                or (first.measurement.degree, second.measurement.degree) != (1, 2)
+                or not _close(second.direction, [(0.0, 0.0, -0.4, 1.7, 0.0)])):
+            raise RuntimeError("polynomial growth did not recover the generating polynomial")
+
+    return run, check
+
+
+def polynomial_snapshots() -> Checked:
+    """Fit two bases, including observation collection and proposal construction."""
+    rows, feedback = _polynomial_examples()
+    measurement = Measurement()
+
+    def fit() -> list[Proposal]:
+        return fit_polynomial_regression_features(measurement, rows, feedback, max_degree=5,
+            max_terms=100, max_error=1e-9, lifting_cost=0, projection_cost=0, reuse_observations=True)
+
+    return _polynomial_growth(fit)
+
+
+def polynomial_packed() -> Checked:
+    """Fit two bases from packed observations and construct the proposals."""
+    rows, feedback = _polynomial_examples()
+    inputs = array("d", chain.from_iterable(row for row, in rows))
+    targets = array("d", feedback)
+    measurement = Measurement()
+
+    def fit() -> list[Proposal]:
+        return fit_polynomial_regression_packed(measurement, inputs, targets, dimension=2,
+            max_degree=5, max_terms=100, max_error=1e-9, lifting_cost=0, projection_cost=0)
+
+    return _polynomial_growth(fit)
+
+
+def polynomial_retained_fit() -> Checked:
+    """Use the same declared basis across packed fits, constructing each new proposal."""
+    rows, feedback = _polynomial_examples()
+    inputs = array("d", chain.from_iterable(row for row, in rows))
+    targets = array("d", feedback)
+    fitting = PolynomialRegressionFitting(Measurement(), dimension=2, max_degree=5, max_terms=100,
+        max_error=1e-9, lifting_cost=0, projection_cost=0)
+
+    def fit() -> list[Proposal]:
+        return fitting.fit(inputs, targets)
+
+    return _polynomial_growth(fit)

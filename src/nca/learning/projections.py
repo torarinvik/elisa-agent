@@ -16,17 +16,12 @@ from nca.native import load
 from nca.learning.numeric import (
     _observation, _partition_from_ordered, propose_partition, regression_direction_packed,
 )
+from nca.learning.polynomial import PolynomialEncoder as PolynomialEncoder
 from nca.objects import Constructor, canonical
 from nca.learning.vector import _vector
 
 
-_NATIVE = load("polynomial")
 _PROTOTYPE_NATIVE = load("prototypes")
-
-
-def _polynomial_reference(value: tuple[float, ...],
-                          terms: tuple[tuple[int, ...], ...]) -> tuple[float, ...]:
-    return tuple(math.prod(value[i] for i in term) for term in terms)
 
 
 class ProjectionEncoder:
@@ -39,9 +34,10 @@ class ProjectionEncoder:
         self.constructor = Constructor("learned-vector-projection", "1", 0,
             canonical({"source": measurement.manifest.contract.output,
                        "direction": direction, "meaning": "dot product with direction"}).decode())
+        output = self.constructor.type()
         self.manifest = replace(measurement.manifest,
-            module_id=f"{measurement.manifest.module_id}/projection/{self.constructor.ref}",
-            contract=replace(measurement.manifest.contract, output=self.constructor.type()),
+            module_id=f"{measurement.manifest.module_id}/projection/{output}",
+            contract=replace(measurement.manifest.contract, output=output),
             cost=measurement.manifest.cost + cost)
 
     def invoke(self, *inputs: Any) -> float:
@@ -308,53 +304,6 @@ def propose_projections(incumbent: Module, measurement: Module,
     return proposals
 
 
-class PolynomialEncoder:
-    """Resource-bounded nonconstant monomials, with an explicit generated interface."""
-
-    def __init__(self, measurement: Module, dimension: int, degree: int, *,
-                 max_terms: int, cost: float) -> None:
-        from itertools import combinations_with_replacement
-
-        if (type(dimension) is not int or dimension < 0 or type(degree) is not int
-                or degree < 1 or type(max_terms) is not int or max_terms < 1):
-            raise ValueError("invalid polynomial dimensions, degree or term budget")
-        if not math.isfinite(cost) or cost < 0:
-            raise ValueError("polynomial cost must be finite and nonnegative")
-        if math.comb(dimension + degree, degree) - 1 > max_terms:
-            raise ValueError("polynomial term budget exceeded")
-        self.measurement, self.dimension, self.degree = measurement, dimension, degree
-        self.terms = tuple(term for power in (range(1, degree + 1) if dimension else ())
-                           for term in combinations_with_replacement(range(dimension), power))
-        self._offsets, self._indices = array("q", [0]), array("q")
-        for term in self.terms:
-            self._indices.extend(term)
-            self._offsets.append(len(self._indices))
-        self.constructor = Constructor("polynomial-lift", "1", 0,
-            canonical({"source": measurement.manifest.contract.output,
-                       "dimension": dimension, "degree": degree,
-                       "meaning": "nonconstant monomials by degree then coordinate index"}).decode())
-        self.manifest = replace(measurement.manifest,
-            module_id=f"{measurement.manifest.module_id}/polynomial/{self.constructor.ref}",
-            contract=replace(measurement.manifest.contract, output=self.constructor.type()),
-            cost=measurement.manifest.cost + cost)
-
-    def invoke(self, *inputs: Any) -> tuple[float, ...]:
-        return self.encode(invoke_scoped(self.measurement, *inputs))
-
-    def encode(self, value: tuple[float, ...]) -> tuple[float, ...]:
-        """Evaluate a training snapshot using the same validated polynomial path."""
-        value = _vector(value)
-        if len(value) != self.dimension:
-            raise ValueError("polynomial input dimension differs from training")
-        if _NATIVE is None:
-            result = _polynomial_reference(value, self.terms)
-        else:
-            result = tuple(_NATIVE.monomials(array("d", value), self._offsets, self._indices))
-            if len(result) != len(self.terms):
-                raise RuntimeError("native polynomial evaluator returned an invalid term count")
-        return _vector(result)
-
-
 def propose_polynomial_partitions(incumbent: Module, measurement: Module,
                                   rows: Sequence[tuple[Any, ...]], labels: Sequence[Hashable], *,
                                   degrees: Sequence[int], max_terms: int, limit: int,
@@ -392,6 +341,63 @@ def propose_polynomial_partitions(incumbent: Module, measurement: Module,
     return proposals
 
 
+def _check_polynomial_regression_settings(max_degree: int, max_terms: int, max_error: float,
+                                          lifting_cost: float, projection_cost: float) -> None:
+    if any(type(n) is not int or n < 1 for n in (max_degree, max_terms)):
+        raise ValueError("degree and term budgets must be positive integers")
+    if any(not math.isfinite(c) or c < 0 for c in (max_error, lifting_cost, projection_cost)):
+        raise ValueError("error tolerance and costs must be finite and nonnegative")
+
+
+class PolynomialRegressionFitting:
+    """Reuse the generated polynomial bases across fits of one measurement schema."""
+
+    def __init__(self, measurement: Module, *, dimension: int, max_degree: int,
+                 max_terms: int, max_error: float, lifting_cost: float,
+                 projection_cost: float) -> None:
+        _check_polynomial_regression_settings(max_degree, max_terms, max_error, lifting_cost, projection_cost)
+        if type(dimension) is not int or dimension < 0:
+            raise ValueError("polynomial regression needs a nonnegative input dimension")
+        self._measurement, self._dimension = measurement, dimension
+        self._max_degree, self._max_terms, self._max_error = max_degree, max_terms, max_error
+        self._lifting_cost, self._projection_cost = lifting_cost, projection_cost
+        self._bases: dict[int, PolynomialEncoder] = {}
+
+    def fit(self, observations: array | memoryview, feedback: array | memoryview) -> list[Proposal]:
+        """Fit from row-major FP64 snapshots and one target per row."""
+        if len(feedback) < 2 or len(observations) != len(feedback) * self._dimension:
+            raise ValueError("polynomial regression needs rectangular, aligned observations")
+        if not self._dimension:
+            return []
+        proposals = []
+        for degree in range(1, self._max_degree + 1):
+            lift = self._bases.get(degree)
+            if lift is None:
+                if math.comb(self._dimension + degree, degree) - 1 > self._max_terms:
+                    break
+                lift = PolynomialEncoder(self._measurement, self._dimension, degree,
+                    max_terms=self._max_terms, cost=self._lifting_cost)
+                self._bases[degree] = lift
+            direction, stop = lift.fit_packed(observations, feedback, self._max_error)
+            if not any(direction):
+                continue
+            projection = ProjectionEncoder(lift, direction, self._projection_cost)
+            proposals.append(Proposal(projection, (lift.constructor, projection.constructor)))
+            if stop:
+                break
+        return proposals
+
+
+def fit_polynomial_regression_packed(measurement: Module, observations: array | memoryview,
+        feedback: array | memoryview, *, dimension: int, max_degree: int,
+        max_terms: int, max_error: float, lifting_cost: float,
+        projection_cost: float) -> list[Proposal]:
+    """Grow a polynomial projection from packed snapshots for one set of feedback."""
+    fitting = PolynomialRegressionFitting(measurement, dimension=dimension, max_degree=max_degree,
+        max_terms=max_terms, max_error=max_error, lifting_cost=lifting_cost, projection_cost=projection_cost)
+    return fitting.fit(observations, feedback)
+
+
 def fit_polynomial_regression_features(measurement: Module,
         rows: Sequence[tuple[Any, ...]], feedback: Sequence[float], *, max_degree: int,
         max_terms: int, max_error: float, lifting_cost: float,
@@ -411,10 +417,7 @@ def fit_polynomial_regression_features(measurement: Module,
     slots (§36.43). It observes each row once and retains snapshots only for this
     training call, trading temporary memory for fewer repeated evaluations.
     """
-    if any(type(n) is not int or n < 1 for n in (max_degree, max_terms)):
-        raise ValueError("degree and term budgets must be positive integers")
-    if any(not math.isfinite(c) or c < 0 for c in (max_error, lifting_cost, projection_cost)):
-        raise ValueError("error tolerance and costs must be finite and nonnegative")
+    _check_polynomial_regression_settings(max_degree, max_terms, max_error, lifting_cost, projection_cost)
     if len(rows) < 2 or len(rows) != len(feedback):
         raise ValueError("polynomial regression needs aligned observations")
     contract = measurement.manifest.contract
@@ -423,29 +426,30 @@ def fit_polynomial_regression_features(measurement: Module,
     if reuse_observations and (measurement.manifest.effects != frozenset() or contract.slots):
         raise ValueError("observation reuse requires known empty effects and no slots")
     targets = tuple(map(_observation, feedback))
-    observations = (tuple(_vector(invoke_scoped(measurement, *row)) for row in rows)
-                    if reuse_observations else ())
-    dimension = len(observations[0] if reuse_observations
-                    else _vector(invoke_scoped(measurement, *rows[0])))
+    if reuse_observations:
+        snapshots = tuple(_vector(invoke_scoped(measurement, *row)) for row in rows)
+        dimension = len(snapshots[0])
+        # With no terms or no permitted degree, there is no fit to prepare.
+        if not dimension or dimension > max_terms:
+            return []
+        if any(len(snapshot) != dimension for snapshot in snapshots):
+            raise ValueError("polynomial input dimension differs from training")
+        packed = array("d", (value for snapshot in snapshots for value in snapshot))
+        del snapshots
+        return fit_polynomial_regression_packed(measurement, packed, array("d", targets),
+            dimension=dimension, max_degree=max_degree, max_terms=max_terms, max_error=max_error,
+            lifting_cost=lifting_cost, projection_cost=projection_cost)
+    dimension = len(_vector(invoke_scoped(measurement, *rows[0])))
     proposals = []
     for degree in range(1, max_degree + 1):
         if math.comb(dimension + degree, degree) - 1 > max_terms:
             break
-        lift = PolynomialEncoder(measurement, dimension, degree,
-                                 max_terms=max_terms, cost=lifting_cost)
-        if reuse_observations:
-            lifted = tuple(lift.encode(value) for value in observations)
-            direction = _regression_direction(lifted, targets)
-            projection = (ProjectionEncoder(lift, direction, projection_cost)
-                          if any(direction) else None)
-        else:
-            projection = fit_regression_projection(lift, rows, targets,
-                                                   projection_cost=projection_cost)
+        lift = PolynomialEncoder(measurement, dimension, degree, max_terms=max_terms, cost=lifting_cost)
+        projection = fit_regression_projection(lift, rows, targets, projection_cost=projection_cost)
         if projection is None:
             continue
         proposals.append(Proposal(projection, (lift.constructor, projection.constructor)))
-        predictions = (map(projection.project, lifted) if reuse_observations
-                       else (invoke_scoped(projection, *row) for row in rows))
+        predictions = (invoke_scoped(projection, *row) for row in rows)
         residuals = tuple(_observation(target - prediction)
                           for target, prediction in zip(targets, predictions, strict=True))
         offset = math.fsum(residual / len(rows) for residual in residuals)

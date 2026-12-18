@@ -4,7 +4,7 @@
 # A map from `width` inputs to `responses` outputs is held as (width + 1) × responses numbers,
 # row by row: one row for each input and a last row of offsets. Examples and vectors are
 # packed row by row as well.
-include "estimation/centered_fit.elisa"
+include "estimation/least_squares.elisa"
 
 module AffineMaps:
     public:
@@ -49,15 +49,3 @@ module AffineMaps:
         # unless it is infinite or not a number.
         def finite(values: view[f64]) -> bool:
             not any value in values where value - value != 0.0
-
-
-# The scalar regression projection shares the centered solver with native Learn callers.
-def centered_regression(inputs: view[f64], targets: view[f64], width: i64, cutoff: f64, direction: mutable view[f64]) -> i64 error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
-    raise EpisodeError.InvalidContract if:
-        width < 1 or inputs.len % width.usize() != 0
-        direction.len != width.usize() or targets.len != inputs.len / width.usize()
-    catch LeastSquares::solve_centered(inputs, targets, width.usize(), cutoff, direction):
-        rank: rank
-        CenteredFitError.Shape: raise EpisodeError.InvalidContract
-        CenteredFitError.Numeric: raise EpisodeError.InvalidObservation
-        CenteredFitError.Unsettled: raise EpisodeError.ResourceLimit
