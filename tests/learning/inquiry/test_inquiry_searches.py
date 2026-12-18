@@ -570,3 +570,23 @@ def test_candidate_costs_validate_all_boundaries_before_writing(ends: list[int])
     with pytest.raises(episodes.EpisodeError):
         episodes.probe_set_costs(*episodes_args, np.asarray(ends, dtype=np.int64), result)
     assert result.tolist() == [-1.0, -1.0]
+
+
+def test_candidate_layout_reuse_tracks_current_rows_and_judgements() -> None:
+    learner = Inquiry(range(2), lambda row, probe: row[probe], largest=1, price=0.25)
+    learner._recorded((0, 0), "a", True)
+    candidates = [(0,), (1,)]
+    assert learner.costs(candidates, "a").tolist() == [0.25, 0.25]
+    layout = learner._candidates
+    assert layout is not None and "_candidates" not in learner.__getstate__()
+    learner._recorded((1, 0), "a", False)
+    assert learner.costs(candidates, "a").tolist() == [0.5, 1.25]
+    assert learner._candidates is layout
+    candidates.reverse()
+    assert learner.costs(candidates, "a").tolist() == [1.25, 0.5]
+    mutable = [[0]]
+    assert learner.costs(mutable, "a").tolist() == [0.5]
+    mutable[0][0] = 1
+    assert learner.costs(mutable, "a").tolist() == [1.25]
+    assert learner.costs([(0, 1)], "a").tolist() == [0.5]
+    assert learner.costs([(False, True)], "a").tolist() == [1.25]

@@ -139,7 +139,7 @@ class Inquiry:
 
     def __getstate__(self) -> dict[str, Any]:
         """What is saved: the judgements and the view, from which the learner over the view is made again."""
-        return {name: value for name, value in self.__dict__.items() if name not in ("_relevance", "_met", "_plained")}
+        return {name: value for name, value in self.__dict__.items() if name not in ("_relevance", "_met", "_plained", "_candidates")}
 
     def __setstate__(self, state: dict[str, Any]) -> None:
         self.__dict__.update({"shortlist": None, "frames": {}, "sheds": False, "alike": False, "steady": False,
@@ -309,16 +309,7 @@ class Inquiry:
 
     def costs(self, subsets: Sequence[Sequence[int]], action: Hashable) -> np.ndarray:
         """Score candidate probe sets in order, sharing one projection of the history."""
-        probes = range(len(self.probes))
-        members: list[int] = []
-        ends = [0]
-        for subset in subsets:
-            indices = list(subset)
-            if indices and isinstance(indices[0], (bool, np.bool_)):
-                members.extend(np.arange(len(probes), dtype=np.int64)[indices].tolist())
-            else:
-                members.extend([probes[index] for index in indices])
-            ends.append(len(members))
+        members, ends = self._candidate_columns(subsets)
         result = np.zeros(len(ends) - 1)
         if not result.size:
             return result
@@ -326,10 +317,38 @@ class Inquiry:
         kind = next((index for index, group in enumerate(groups) if group == action), None)
         if kind is not None:
             codes = self._shared_readings(codes, actions, groups)
-            _episodes().probe_set_costs(codes.ravel(), actions, verdicts.view(np.uint8), len(probes),
-                                        np.asarray(members, dtype=np.int64), kind, self.price,
-                                        np.asarray(ends, dtype=np.int64), result)
+            _episodes().probe_set_costs(codes.ravel(), actions, verdicts.view(np.uint8), len(self.probes),
+                                        members, kind, self.price, ends, result)
         return result
+
+    def _candidate_columns(self, subsets: Sequence[Sequence[int]]) -> tuple[np.ndarray, np.ndarray]:
+        """Reuse only the last immutable index layout. Scores always use current judgements."""
+        rows = tuple(subsets)
+        cached = self.__dict__.get("_candidates")
+        if cached is not None:
+            width, previous, members, ends = cached
+            if (width == len(self.probes) and len(rows) == len(previous)
+                    and all(a is b for a, b in zip(rows, previous, strict=True))):
+                return members, ends
+        probes = range(len(self.probes))
+        packed: list[int] = []
+        offsets = [0]
+        reusable = True
+        for row in rows:
+            indices = tuple(row)
+            if indices and isinstance(indices[0], (bool, np.bool_)):
+                reusable = False
+                packed.extend(np.arange(len(probes), dtype=np.int64)[list(indices)].tolist())
+            else:
+                reusable = reusable and type(row) is tuple
+                for index in indices:
+                    reusable = reusable and type(index) is int
+                    packed.append(probes[index])
+            offsets.append(len(packed))
+        members = np.asarray(packed, dtype=np.int64)
+        ends = np.asarray(offsets, dtype=np.int64)
+        self._candidates = (len(probes), rows, members, ends) if reusable else None
+        return members, ends
 
     def _single(self, codes: np.ndarray, good: np.ndarray) -> float:
         """The least cost of explaining judgements by one probe or by none."""
