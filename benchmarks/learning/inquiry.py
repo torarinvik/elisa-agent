@@ -45,7 +45,12 @@ def replaying_narrow() -> tuple[Callable[[], int], Callable[[], None]]:
     return _replaying(2, 64)
 
 
-def _replaying(width: int, largest: int) -> tuple[Callable[[], int], Callable[[], None]]:
+def replay_choice() -> tuple[Callable[[], int], Callable[[], None]]:
+    """Count the standard history and choose among the same four alternatives."""
+    return _replaying(8, 3, choose=True)
+
+
+def _replaying(width: int, largest: int, *, choose: bool = False) -> tuple[Callable[[], int], Callable[[], None]]:
     from random import Random
 
     import numpy as np
@@ -63,16 +68,24 @@ def _replaying(width: int, largest: int) -> tuple[Callable[[], int], Callable[[]
         reference.judge(row, action, good)
     expected = np.array([reference.votes(*pair) for pair in pairs])
     latest = np.empty_like(expected)
+    expected_index = reference.choose(pairs, Random(712))
+    selected = -1
 
     def run() -> int:
-        nonlocal latest
+        nonlocal latest, selected
         learner = ReplayedRelevance(width, largest=largest, odds=True, values={i: i for i in range(3)})
         learner.judge_coded(codes, actions, verdicts)
-        latest = learner.votes_many(pairs)
+        if choose:
+            selected = learner.choose(pairs, Random(712))
+        else:
+            latest = learner.votes_many(pairs)
         return len(rows)
 
     def check() -> None:
-        if not np.array_equal(latest, expected):
+        if choose:
+            if selected != expected_index:
+                raise RuntimeError("replay choice differs from independent action histories")
+        elif not np.array_equal(latest, expected):
             raise RuntimeError("replayed votes differ from independent action histories")
 
     return run, check

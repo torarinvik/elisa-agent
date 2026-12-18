@@ -554,3 +554,33 @@ def test_unsigned_replay_snapshots_strided_rows_across_flushes(dtype: str) -> No
     learner.judge_coded(rows[:1, :1], ["pick"], [True])
     np.testing.assert_array_equal(learner.votes_many(questions), np.zeros((2, 2)))
     np.testing.assert_array_equal(first, [[1, 0], [0, 1]])
+
+
+def test_native_replay_selection_preserves_majorities_and_guess_order() -> None:
+    from array import array
+
+    native = ReplayedRelevance(0, largest=0)._native
+    for votes, count, indices in [
+        ([1, 0, 5, 2, 4, 1], 0, [1]),
+        ([0, 1, 2, 2, 0, 0], 2, [1, 2]),
+        ([0, 1, 0, 2, 1, 2], 3, [0, 1, 2]),
+    ]:
+        options = array("q", [-1]) * 3
+        assert native.relevance_options(array("d", votes), options) == count
+        assert list(options[:len(indices)]) == indices
+    for length, capacity in [(0, 0), (3, 1), (4, 1), (2, 2)]:
+        options = array("q", [-1]) * capacity
+        with pytest.raises(native.EpisodeError):
+            native.relevance_options(array("d", [1]) * length, options)
+        assert list(options) == [-1] * capacity
+
+
+def test_replay_draws_even_for_a_single_neutral_guess_but_never_for_a_majority() -> None:
+    learner = ReplayedRelevance(0, largest=0)
+    learner.judge((), 0, False)
+    actual, expected = Random(29), Random(29)
+    pairs = [((), 0), ((), 1)]
+    assert learner.choose(pairs, actual) == expected.choice([1])
+    learner.judge((), 1, True)
+    assert learner.choose(pairs, actual) == 1
+    assert actual.getstate() == expected.getstate()

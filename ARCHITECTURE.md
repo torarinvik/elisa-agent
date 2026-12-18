@@ -1959,6 +1959,14 @@ alternatives share one immutable observation tuple, Python sends one
 coded row and sets `shared` on the replay or voting call. Elisa reads
 that row for each action. The default contract still requires one row
 per action. Mutable observations and mixed batches retain separate rows.
+`ReplayedRelevance.choose` uses the native inquiry loop's majority rule.
+The earliest widest positive margin wins without a random draw. Otherwise
+Elisa returns the neutral alternatives in order, or all alternatives if
+every vote is negative. Python draws once from that list with the caller's
+generator, even for a single alternative. The `learning.inquiry:replay_choice`
+control measures both `relevance_replay` and `relevance_options` once per
+batch and checks the chosen index against the independent learner.
+
 For independent coded histories of equal length, `replay_histories`
 accepts a leading history dimension. Elisa validates the complete batch
 before publishing tallies, reuses one component enumeration and resets

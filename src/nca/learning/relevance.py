@@ -455,12 +455,9 @@ class ReplayedRelevance:
         """The index of a pair believed good, the widest majority first; failing any, a guess avoiding bad ones."""
         if not pairs:
             raise ValueError("there is nothing to choose from")
-        tallies = [(float(good), float(bad)) for good, bad in self.votes_many(pairs)]
-        believed = [index for index, (good, bad) in enumerate(tallies) if good > bad]
-        if believed:
-            return max(believed, key=lambda index: (tallies[index][0] - tallies[index][1], -index))
-        kept = [index for index, (good, bad) in enumerate(tallies) if bad <= good] or list(range(len(pairs)))
-        return guesses.choice(kept)
+        options = array("q", [0]) * len(pairs)
+        count = self._native.relevance_options(self.votes_many(pairs).ravel(), options)
+        return options[0] if not count else guesses.choice(memoryview(options)[:count])
 
 
 def replay_histories(rows: np.ndarray, actions: np.ndarray, good: np.ndarray, queries: np.ndarray,
