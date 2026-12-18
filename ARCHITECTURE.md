@@ -1962,7 +1962,10 @@ per action. Mutable observations and mixed batches retain separate rows.
 `ReplayedRelevance.choose` uses the native inquiry loop's majority rule.
 The earliest widest positive margin wins without a random draw. Otherwise
 Elisa returns the neutral alternatives in order, or all alternatives if
-every vote is negative. Python draws once from that list with the caller's
+every vote is negative. Replay writes those indices directly into the
+caller’s buffer. Native inquiry draws an eligible rank and finds its
+offer in order. Neither path allocates a temporary candidate list.
+Python draws once from the replay buffer with the caller's
 generator, even for a single alternative. The `learning.inquiry:replay_choice`
 control measures both `relevance_replay` and `relevance_options` once per
 batch and checks the chosen index against the independent learner.

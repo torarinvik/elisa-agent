@@ -568,6 +568,13 @@ def test_native_replay_selection_preserves_majorities_and_guess_order() -> None:
         options = array("q", [-1]) * 3
         assert native.relevance_options(array("d", votes), options) == count
         assert list(options[:len(indices)]) == indices
+        assert list(options[len(indices):]) == [-1] * (3 - len(indices))
+    for flags in product((0, 1), repeat=7):
+        votes = array("d", (value for flag in flags for value in (0, flag)))
+        options = array("q", [-1]) * len(flags)
+        expected = [index for index, flag in enumerate(flags) if not flag] or list(range(len(flags)))
+        assert native.relevance_options(votes, options) == len(expected)
+        assert list(options) == expected + [-1] * (len(flags) - len(expected))
     for length, capacity in [(0, 0), (3, 1), (4, 1), (2, 2)]:
         options = array("q", [-1]) * capacity
         with pytest.raises(native.EpisodeError):

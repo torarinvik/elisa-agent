@@ -24,17 +24,24 @@ module InquiryLoop:
     public:
         # A majority selects one index without a draw (return zero). Otherwise
         # return the number of eligible indices for the caller's random draw.
-        def relevance_options(tallies: view[f64], options: mutable view[i64]) -> usize error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
+        def relevance_options(tallies: view[f64], options: mutable view[i64]) -> usize error[EpisodeError] can[Abort.Panic]:
             raise EpisodeError.InvalidContract if options.len == 0 or tallies.len % 2 != 0 or tallies.len / 2 != options.len
             ranked = widest(tallies)
             if ranked < options.len:
                 options[0] <- ranked.i64()
                 0.usize()
             else:
-                kept = guess_options(tallies)
-                for index, offer in kept.enumerate() |options|:
-                    options[index] <- offer.i64()
-                kept.count
+                kept: usize =
+                    for offer in 0..<options.len |options, count: mutable usize = 0| -> count:
+                        if eligible(tallies, offer):
+                            options[count] <- offer.i64()
+                            count <- count + 1
+                if kept > 0:
+                    kept
+                else:
+                    for offer in 0..<options.len |options|:
+                        options[offer] <- offer.i64()
+                    options.len
 
         struct Inquirer:
             probes: usize
@@ -273,20 +280,27 @@ module InquiryLoop:
     def choice(settings: Inquirer&, state: mutable Inquiring&, view: view[i64], offers: Offered&) -> usize can[Memory.Allocate, Abort.Panic]:
         tallies: darray[f64] = votes(settings, state, view, offers)
         ranked: usize = widest(tallies[:])
-        ranked if ranked < offers.count else guessed(state, tallies)
+        ranked if ranked < offers.count else guessed(state, tallies[:])
 
     # The offer believed good by the widest majority, or the offer count if none is.
     def widest(tallies: view[f64]) -> usize can[Abort.Panic]:
         (offer if tallies[2 * offer] > tallies[2 * offer + 1] and (best >= tallies.len / 2 or tallies[2 * offer] - tallies[2 * offer + 1] > tallies[2 * best] - tallies[2 * best + 1]) else best for offer in 0..<tallies.len / 2 with best: usize = tallies.len / 2)
 
-    def guess_options(tallies: view[f64]) -> darray[usize] can[Memory.Allocate, Abort.Panic]:
-        calm: darray[usize] = [offer for offer in 0..<tallies.len / 2 if tallies[2 * offer + 1] <= tallies[2 * offer]]
-        calm if calm.count > 0 else [offer for offer in 0..<tallies.len / 2]
+    def eligible(tallies: view[f64], offer: usize) -> bool can[Abort.Panic]:
+        tallies[2 * offer + 1] <= tallies[2 * offer]
 
-    def guessed(state: mutable Inquiring&, tallies: darray[f64]&) -> usize can[Memory.Allocate, Abort.Panic]:
-        kept = guess_options(tallies[:])
+    # Draw one rank and locate it in offer order without materializing the candidates.
+    def guessed(state: mutable Inquiring&, tallies: view[f64]) -> usize can[Abort.Panic]:
         state.random <- mixed(state.random)
-        kept[(state.random % kept.count.u64()).usize()]
+        offers = tallies.len / 2
+        count: usize =
+            (total + 1 if eligible(tallies, offer) else total for offer in 0..<offers with total: usize = 0)
+        if count == 0 or count == offers:
+            (state.random % offers.u64()).usize()
+        else:
+            while rank > 0 or not eligible(tallies, offer) |offer: mutable usize = 0, rank: mutable usize = (state.random % count.u64()).usize()| -> offer:
+                rank <- rank - 1 if eligible(tallies, offer) else rank
+                offer <- offer + 1
 
     # SplitMix64, the guesses' generator: a reference reproduces them from the seed.
     def mixed(state: u64) -> u64:
