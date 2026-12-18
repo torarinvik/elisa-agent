@@ -1,0 +1,12 @@
+@intrinsic("elisa.f64_from_bits")
+extern wire_f64_from_bits(bits: u64) -> f64
+
+module Binary64:
+    public:
+        # Read the encoding without assuming alignment or the byte order of the host.
+        def little_endian(bytes: view[u8]) -> f64 can[Abort.Panic]:
+            requires bytes.len == 8
+            bits: u64 =
+                for byte, value in bytes.enumerate() |bits: mutable u64 = 0| -> bits:
+                    bits <- bits | (value.u64() << (8 * byte).u64())
+            wire_f64_from_bits(bits)

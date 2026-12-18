@@ -1487,3 +1487,102 @@ def test_native_search_port_boundaries(port_library: Path, inputs: tuple[bytes, 
     assert list(route) == expected
     assert list(offsets) == [len(expected)]
     assert counts[-1] == 0
+
+
+@pytest.fixture(scope="module")
+def fp64_rows_library(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    directory = tmp_path_factory.mktemp("float-rows")
+    target = directory / "fp64_rows.so"
+    obj = compile_object("fp64_rows", directory)
+    subprocess.run(["cc", "-dynamiclib" if sys.platform == "darwin" else "-shared",
+                    obj, "-o", target], check=True, timeout=10)
+    return target
+
+
+@pytest.mark.skipif(os.getenv("NCA_NATIVE") == "0", reason="native execution disabled")
+def test_polynomial_fitting_observes_a_prepared_graph(fp64_rows_library: Path) -> None:
+    from struct import Struct
+
+    from nca.learning.observations import GraphFloatRows
+    from nca.learning.projections import PolynomialRegressionFitting
+
+    measurement = Declaration("column-swap", "source", "observation")
+    session = GraphSession([(measurement, PortExpert(fp64_rows_library))], ["source"], ["observation"])
+    handle = session.planner.type_handle
+    session.planner.run(array("q", [handle("source")]), array("q", [1, handle("observation"), 3]))
+    points = [(x, y) for x in (-1.0, 0.0, 1.0) for y in (-1.0, 0.0, 1.0)]
+    steps = len(points)
+
+    def prepare(budget: int) -> PreparedGraph:
+        return session.prepare(0, steps=steps, output_type="observation", capacity=24,
+                               budget=budget, confidence=1., scratch=bytearray(16))
+
+    layout = Struct("<dd")
+    data = bytearray(b"".join(layout.pack(x, y) for x, y in points))
+    inputs = Packed(data, array("q", range(16, len(data) + 1, 16)))
+    feedback = array("d", (x * y + y + 3.0 for x, y in points))
+    fitting = PolynomialRegressionFitting(measurement, dimension=2, max_degree=4, max_terms=30,
+        max_error=1e-9, lifting_cost=0, projection_cost=0)
+    graph = prepare(steps)
+    source = GraphFloatRows(graph, width=2)
+    assert source.contract == measurement.manifest.contract
+    assert tuple(source.observe(inputs)) == tuple(value for x, y in points for value in (y, x))
+    expected = fitting.fit(array("d", (value for x, y in points for value in (y, x))), feedback)
+    actual = fitting.fit_graph(source, inputs, feedback)
+    assert len(actual) == len(expected) == 2
+    assert [entry.constructors for entry in actual] == [entry.constructors for entry in expected]
+    assert graph.result()[:3] == (steps, steps, steps)
+    with pytest.raises(ValueError, match="complete finite"):
+        fitting.fit_graph(GraphFloatRows(prepare(steps - 1), width=2), inputs, feedback)
+    with pytest.raises(ValueError, match="matching contracts and rows"):
+        fitting.fit_graph(source, inputs, feedback[:-1])
+    wrong = Declaration("unrelated", "other", "observation")
+    mismatched = PolynomialRegressionFitting(wrong, dimension=2, max_degree=4, max_terms=30,
+        max_error=1e-9, lifting_cost=0, projection_cost=0)
+    with pytest.raises(ValueError, match="matching contracts and rows"):
+        mismatched.fit_graph(source, inputs, feedback)
+    # A corrupted FP64 encoding is rejected, and replacing the row permits a retry.
+    data[:16] = layout.pack(float("nan"), 0.0)
+    with pytest.raises(ValueError, match="complete finite"):
+        fitting.fit_graph(source, inputs, feedback)
+    data[:16] = layout.pack(*points[0])
+    assert [entry.constructors for entry in fitting.fit_graph(source, inputs, feedback)] == [
+        entry.constructors for entry in expected]
+
+
+@pytest.mark.skipif(os.getenv("NCA_NATIVE") == "0", reason="native execution disabled")
+def test_fp64_observation_reader_checks_layout_and_keeps_signed_zero() -> None:
+    from struct import pack
+
+    episodes = native.load("episodes")
+    if episodes is None:
+        pytest.skip("needs native episodes")
+    data = pack("<dd", -0.0, 5e-324) + b"padding!" + pack("<dd", -3.0, 7.0)
+    lengths = array("q", [16, 16])
+    output = array("d", [0.0] * 4)
+    # The second row can be preceded by padding but both full strides must exist.
+    for payload, sizes, stride, width in (
+        (data, lengths, 24, 2), (data + b"padding!", lengths, 24, 0),
+        (data + b"padding!", lengths, 8, 2), (data + b"padding!", array("q", [16]), 24, 2),
+    ):
+        with pytest.raises(episodes.EpisodeError) as error:
+            episodes.read_f64_observations(payload, sizes, stride, width, output)
+        assert error.value.code == 1
+    data += b"padding!"
+    with pytest.raises(episodes.EpisodeError) as error:
+        episodes.read_f64_observations(data, array("q", [16, 8]), 24, 2, output)
+    assert error.value.code == 2
+    assert output == array("d", [0.0] * 4)
+    episodes.read_f64_observations(data, lengths, 24, 2, output)
+    assert pack("<dddd", *output) == pack("<dddd", -0.0, 5e-324, -3.0, 7.0)
+
+
+def test_standalone_graph_to_polynomial_fit(fp64_rows_library: Path) -> None:
+    runtime = os.environ.get("ELISA_RUNTIME_OBJ")
+    if not runtime:
+        pytest.skip("set ELISA_RUNTIME_OBJ to link the standalone test")
+    directory = fp64_rows_library.parent
+    obj = compile_object("fp64_pipeline", directory)
+    program = directory / "fp64_pipeline"
+    subprocess.run(["cc", obj, runtime, "-ldl", "-lm", "-o", program], check=True, timeout=10)
+    subprocess.run([program], cwd=directory, check=True, timeout=5)

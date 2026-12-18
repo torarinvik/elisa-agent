@@ -14,6 +14,7 @@ include "./retention/series.elisa.inc"
 include "./asking/trust.elisa.inc"
 include "./learning/affine.elisa.inc"
 include "./learning/polynomial_fit.elisa.inc"
+include "./learning/observations.elisa.inc"
 include "./learning/partitions.elisa.inc"
 include "./learning/version_space.elisa.inc"
 include "./learning/witness_search.elisa.inc"
@@ -620,6 +621,7 @@ export pymodule episodes:
     fn least_squares
     fn centered_regression
     fn fit_polynomial_projection
+    fn read_f64_observations
     fn probe_set_cost
     fn probe_set_costs
     fn image_set_costs

@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import random
 from array import array
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from itertools import chain
 
 from nca.abi import Contract, Manifest
@@ -221,3 +221,65 @@ def polynomial_retained_fit() -> Checked:
         return fitting.fit(inputs, targets)
 
     return _polynomial_growth(fit)
+
+
+class SwapMeasurement:
+    manifest = Manifest(module_id="hypothetical-swap", version="1",
+                        contract=Contract(("source",), "observation"), effects=frozenset(), cost=1)
+
+    def invoke(self, row: tuple[float, float]) -> tuple[float, float]:
+        left, right = row
+        return right, left
+
+
+def _graph_projection(native_decode: bool) -> Checked:
+    import os
+    from pathlib import Path
+    from struct import Struct
+
+    from nca.episodes import GraphSession, Packed, PortExpert
+    from nca.learning.observations import GraphFloatRows
+
+    rows, feedback = _polynomial_examples()
+    targets = array("d", feedback)
+    layout = Struct("<dd")
+    # The same generating polynomial sees the source after its native swap.
+    payload = b"".join(layout.pack(right, left) for (left, right), in rows)
+    inputs = Packed(payload, array("q", range(layout.size, len(payload) + 1, layout.size)))
+    measurement = SwapMeasurement()
+    library = PortExpert(Path(os.environ["NCA_BENCH_FP64_ROWS"]))
+    session = GraphSession([(measurement, library)], ["source"], ["observation"], allow=frozenset())
+    handle = session.planner.type_handle
+    session.planner.run(array("q", [handle("source")]), array("q", [1, handle("observation"), 3]))
+    graph = session.prepare(0, steps=APPLIED, output_type="observation", capacity=24, budget=APPLIED,
+                            confidence=1., scratch=bytearray(layout.size))
+    fitting = PolynomialRegressionFitting(measurement, dimension=2, max_degree=5, max_terms=100,
+        max_error=1e-9, lifting_cost=0, projection_cost=0)
+    if native_decode:
+        source = GraphFloatRows(graph, width=2)
+
+        def fit() -> list[Proposal]:
+            return fitting.fit_graph(source, inputs, targets)
+    else:
+        def fit() -> list[Proposal]:
+            result = graph.run(inputs)
+
+            def values() -> Iterator[float]:
+                for row, length in enumerate(result.lengths):
+                    if length != layout.size:
+                        raise RuntimeError("graph did not supply a complete observation")
+                    yield from layout.unpack_from(result.storage, row * result.capacity)
+
+            return fitting.fit(array("d", values()), targets)
+
+    return _polynomial_growth(fit)
+
+
+def polynomial_graph() -> Checked:
+    """Collect native measurements and fit them without decoding individual Python rows."""
+    return _graph_projection(native_decode=True)
+
+
+def polynomial_graph_reference() -> Checked:
+    """Decode the same native replies row by row in Python before fitting."""
+    return _graph_projection(native_decode=False)

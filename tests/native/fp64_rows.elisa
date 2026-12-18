@@ -1,0 +1,10 @@
+# A test expert that swaps two little-endian FP64 fields and ignores its own previous answer.
+def observe(storage: view[u8], starts: view[i64], stops: view[i64], previous: view[u8], output: mutable view[u8], confidence: mutable f64&) -> i64 can[Abort.Panic]:
+    return -1 if starts.len != 1 or stops.len != 1 or output.len < 16
+    return -1 if starts[0] < 0 or stops[0] < starts[0] or stops[0].usize() > storage.len
+    return 0 if stops[0] - starts[0] != 16
+    confidence[0] <- 1.0
+    for index, byte in storage[starts[0]:stops[0]].enumerate() |output| -> 16:
+        output[(index + 8) % 16] <- byte
+
+export fn nca_step_v2(storage: view[u8], starts: view[i64], stops: view[i64], previous: view[u8], output: mutable view[u8], confidence: mutable f64&) -> i64 = observe

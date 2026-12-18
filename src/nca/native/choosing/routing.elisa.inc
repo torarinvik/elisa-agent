@@ -1,8 +1,7 @@
 extern exp(x: f64) -> f64
 extern sqrt(x: f64) -> f64
 
-@intrinsic("elisa.f64_from_bits")
-extern f64_from_bits(bits: u64) -> f64
+include "../abi/numeric_wire.elisa"
 
 # Each observation asks its experts in the order their keys give (§83.1): the
 # likeliest for its cost first, until one is believed enough. A router asked
@@ -111,13 +110,6 @@ extend Native:
             requires size <= queue.len
             for step in 0..<(size / 2) |queue|:
                 sift(queue, size / 2 - 1 - step, size)
-
-        def little_endian(bytes: view[u8]) -> f64 can[Abort.Panic]:
-            requires bytes.len == 8
-            bits: u64 =
-                for byte, value in bytes.enumerate() |bits: mutable u64 = 0| -> bits:
-                    bits <- bits | (value.u64() << (8 * byte).u64())
-            f64_from_bits(bits)
 
         def length_of(vector: view[f64]) -> f64:
             squares: f64 =
@@ -235,7 +227,7 @@ extend Native:
             described: bool =
                 filled: bool = invoke(describer, situation[0:0], situation, search.description[0:search.description.count], 0, search.description.count, 0, 0).length == search.description.count.i64()
                 for place in 0..<search.values.count |search, described: mutable bool = filled| -> described:
-                    search.values[place] <- little_endian(search.description[8 * place:8 * place + 8])
+                    search.values[place] <- Binary64::little_endian(search.description[8 * place:8 * place + 8])
                     described <- described and finite(search.values[place])
             if described:
                 weigh(experts, keyring, branch.group, branch.situation_type, routing.output_type, search.values[0:search.values.count], search.weights[0:search.weights.count])

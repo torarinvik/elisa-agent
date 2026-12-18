@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Callable, Iterable, NamedTuple, Sequence, TypedDict, TypeVar
 
 from nca import native
-from nca.abi import Module, TypeId, seq_type
+from nca.abi import Contract, Module, TypeId, seq_type
 
 if TYPE_CHECKING:
     from nca.planner import MapPlanner
@@ -556,7 +556,8 @@ class GraphSession:
             words = self._prepare(self._experts, self._givens, options, witness)
         program = array("q", words)
         return PreparedGraph(self._run_prepared, memoryview(program).toreadonly(), self._paths,
-                             self._call_columns, confidence, capacity, scratch, workspace)
+                             self._call_columns, confidence, capacity, scratch, workspace,
+                             contract=Contract(self._input_types, output_type))
 
     def prepare_sequence_map(self, row: int, *, input_element: TypeId, output_element: TypeId,
                              element_capacity: int, budget: int, confidence: float,
@@ -688,7 +689,8 @@ class GraphSession:
             episode, map_capacity, source_capacity, leaf_capacity, self._planner.witness(row)))
         return PreparedGraph(self._run_graph_maps, memoryview(program).toreadonly(), self._paths,
                              self._call_columns, confidence, capacity, scratch, workspace,
-                             map_scratch=map_scratch)
+                             map_scratch=map_scratch,
+                             contract=Contract(self._input_types, output_type))
 
     def prepare_inner_computed_map(self, row: int, *, input_element: TypeId, output_element: TypeId,
                                    element_capacity: int, source_capacity: int, inner_capacity: int,
@@ -756,7 +758,9 @@ class PreparedGraph:
 
     def __init__(self, execute: Callable[..., None], program: memoryview, paths: bytes,
                  columns: memoryview, confidence: float, capacity: int, scratch: bytearray,
-                 workspace: Workspace, *, map_scratch: bytearray | None = None) -> None:
+                 workspace: Workspace, *, map_scratch: bytearray | None = None,
+                 contract: Contract | None = None) -> None:
+        self._contract = contract
         self._execute = execute
         self._program = program
         self._paths = paths
@@ -768,6 +772,19 @@ class PreparedGraph:
         self._workspace = workspace
         self._counters = array("q", [0, 0, 0])
         self._ready = False
+
+    @property
+    def contract(self) -> Contract | None:
+        """The input and output types used to compile the graph."""
+        return self._contract
+
+    @property
+    def capacity(self) -> int:
+        return self._capacity
+
+    @property
+    def steps(self) -> int:
+        return len(self._workspace._lengths)
 
     def run(self, observations: Packed) -> Result:
         """Execute one new batch and return its packed outputs and counters."""

@@ -11,11 +11,13 @@ from typing import Any
 
 from nca.abi import Module
 from nca.effects import invoke_scoped
+from nca.episodes import Packed
 from nca.learning.discovery import Proposal
 from nca.native import load
 from nca.learning.numeric import (
     _observation, _partition_from_ordered, propose_partition, regression_direction_packed,
 )
+from nca.learning.observations import GraphFloatRows
 from nca.learning.polynomial import PolynomialEncoder as PolynomialEncoder
 from nca.objects import Constructor, canonical
 from nca.learning.vector import _vector
@@ -362,6 +364,14 @@ class PolynomialRegressionFitting:
         self._max_degree, self._max_terms, self._max_error = max_degree, max_terms, max_error
         self._lifting_cost, self._projection_cost = lifting_cost, projection_cost
         self._bases: dict[int, PolynomialEncoder] = {}
+
+    def fit_graph(self, source: GraphFloatRows, inputs: Packed,
+                  feedback: array | memoryview) -> list[Proposal]:
+        """Fit the graph's observations using the measurement it implements."""
+        if (source.contract != self._measurement.manifest.contract or source.width != self._dimension
+                or source.steps != len(feedback) or len(feedback) < 2):
+            raise ValueError("native graph, measurement and feedback must have matching contracts and rows")
+        return self.fit(source.observe(inputs), feedback)
 
     def fit(self, observations: array | memoryview, feedback: array | memoryview) -> list[Proposal]:
         """Fit from row-major FP64 snapshots and one target per row."""
