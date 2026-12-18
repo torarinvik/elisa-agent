@@ -2614,7 +2614,9 @@ currently exceeds the CPU budget. Ground templates defer repeated-argument
 detection until the first position-sensitive query. Elisa checks ordinary
 arguments against types supplied by any scope, resetting marks between rules.
 Scoped installation shares this check while its supply bitmap is available.
-For ground libraries, Elisa validates packed costs and slot charges during
+Ground libraries preserve module order directly and recover slot boundaries
+from the packed template. Only specialized rules need per-instance bindings.
+Elisa validates packed costs and slot charges during
 registration. Invalid prices leave depth queries available and disable priced
 search. Generic libraries also check declarations before specialization,
 since some declarations may have no instances.

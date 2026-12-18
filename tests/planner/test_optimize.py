@@ -538,3 +538,23 @@ def test_custom_assessment_is_never_silently_treated_as_additive() -> None:
     if native.load("planning") is not None:
         with pytest.raises(ValueError, match="additive"):
             GroundPlanner([module], ()).frontiers([2], "a", {})
+
+
+def test_ground_registration_preserves_module_order_and_slot_boundaries() -> None:
+    from nca import native
+    from nca.optimize import GroundPlanner
+
+    if native.load("planning") is None:
+        pytest.skip("native planning disabled")
+    producer = Stub(Manifest("producer", "1", Contract(("a",), "b")))
+    owner = Stub(Manifest("owner", "1", Contract(("c",), "d", ((("a",), "b"),)),
+                          calls=(Calls(1.),)))
+    modules = [producer, owner]
+    planner = GroundPlanner(modules, ("c",))
+    modules.clear()
+    route = Apply(owner, (Given("c"),), (Apply(producer, (Given("a"),)),))
+    assert planner.solve([1]).result(0, "d") == (route, 2.)
+    assert planner.stable("d") == (2, 3, route)
+    assert planner.risk_modules == (producer, owner)
+    owner.manifest = Manifest("owner", "2", Contract(("c",), "d"), cost=3.)
+    assert plan_min([producer, owner], ("c",), "d", 1) == (Apply(owner, (Given("c"),)), 3.)

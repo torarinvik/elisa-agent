@@ -166,7 +166,8 @@ class GroundPlanner:
                 if not isinstance(instances, list):
                     raise RuntimeError("expected output-directed instances")
         else:
-            instances = [Instance(m, m.manifest.contract, i) for i, m in enumerate(modules, 1)]
+            instances = None
+        self._ground_modules: tuple[Module, ...] | None = None
         self._instances: Sequence[Instance] = ()
         self._declarations = array("q")
         self._joined: JoinedGraph | None = None
@@ -181,7 +182,7 @@ class GroundPlanner:
                 kernel, modules, root, goals, specialization_fuel or 0, max_specialization_bytes,
                 priced=self._priced, expected=expected), root, goals, required)
         else:
-            self._install_instances(kernel, instances, root, goals, required, expected, map_sources)
+            self._install_instances(kernel, modules, instances, root, goals, required, expected, map_sources)
         self._base_rules = len(self._outputs)
         self._base_width = self._width
         self._offset = 0
@@ -293,20 +294,32 @@ class GroundPlanner:
         self._optional = (array("q", graph.given_types) if not required and graph.independent
                           else None)
 
-    def _install_instances(self, kernel: ModuleType, instances: Sequence[Instance], root: tuple[TypeId, ...],
+    def _install_instances(self, kernel: ModuleType, modules: Sequence[Module],
+                           instances: Sequence[Instance] | None, root: tuple[TypeId, ...],
                            goals: Sequence[TypeId], required: frozenset[int], expected: bool,
                            map_sources: tuple[TypeId, ...] | None) -> None:
-        scopes = dict.fromkeys([root, *(inputs for item in instances
-                                       for inputs, _ in item.contract.slots)])
-        outputs = tuple(item.contract.output for item in instances)
+        # Ground declarations already have concrete contracts and registration
+        # order. Only specialization needs per-instance bindings and generations.
+        if instances is None:
+            self._ground_modules = tuple(modules)
+            manifests = tuple(module.manifest for module in self._ground_modules)
+            contracts = tuple(m.contract for m in manifests)
+        else:
+            self._instances = instances
+            manifests = tuple(item.module.manifest for item in instances)
+            contracts = tuple(item.contract for item in instances)
+        scopes = {root: None}
+        outputs = tuple(contract.output for contract in contracts)
         types = dict.fromkeys((*root, *goals, *outputs))
         template_ports = 0
-        for item in instances:
-            contract = item.contract
+        shared_root = False
+        for contract in contracts:
             template_ports += len(contract.inputs) + len(contract.slots)
             for name in contract.inputs:
                 types[name] = None
             for inputs, target in contract.slots:
+                scopes[inputs] = None
+                shared_root |= inputs == root
                 for name in inputs:
                     types[name] = None
                 types[target] = None
@@ -325,7 +338,6 @@ class GroundPlanner:
         self._type_count = len(types)
         self._width = len(scopes) * self._type_count
         scope_ids = {scope: i for i, scope in enumerate(scopes)}
-        self._instances = instances
         # The recursive planner additionally requires supplied positions
         # for repeated argument types, including in slot and map scopes.
         self._scopes = tuple(scopes)
@@ -350,8 +362,8 @@ class GroundPlanner:
         # The reference tries the elements of the givens, then those of the ground
         # sequences that modules declare, in module order, then those of polymorphic
         # producers (THEORY §2.2).
-        source_order: tuple[TypeId, ...] = ()
-        if sequence_ids and map_sources is None:
+        source_order = outputs
+        if sequence_ids and map_sources is None and instances is not None:
             declared = sorted(
                 (item for item in instances if not item.module.manifest.contract.polymorphic),
                 key=lambda item: item.generation)
@@ -370,7 +382,7 @@ class GroundPlanner:
             limits.append(len(sources))
 
         maps = len(sequence_ids) * len(sources)
-        rules = len(scopes) * len(instances) + maps
+        rules = len(scopes) * len(contracts) + maps
         ports = len(scopes) * template_ports + 2 * maps
         self._declarations = array("q", [0]) * rules
         self._outputs = array("q", [0]) * rules
@@ -383,9 +395,8 @@ class GroundPlanner:
 
         # Pack one template. Slot inputs are absolute, ordinary inputs local.
         port = 0
-        for index, item in enumerate(instances):
-            m = item.module.manifest
-            contract = item.contract
+        for index, contract in enumerate(contracts):
+            m = manifests[index]
             self._outputs[index] = ids[contract.output]
             calls = m.expected_calls if expected and m.expected_calls is not None else m.calls
             if self._priced:
@@ -406,7 +417,7 @@ class GroundPlanner:
                 self._inputs[port] = ids[arg]
                 port += 1
             self._ends[index] = port
-        columns = (width, len(instances), sequences, sources, limits, self._declarations,
+        columns = (width, len(contracts), sequences, sources, limits, self._declarations,
                    self._outputs, self._splits, self._ends, self._inputs)
         try:
             filled = kernel.populate(*columns, self._prices, self._fixed, self._rates)
@@ -426,9 +437,7 @@ class GroundPlanner:
         # A root shared with a slot or a map body must retain its fixed
         # givens. Map source discovery may itself depend on availability.
         independent = (not required and len(set(root)) == len(root)
-                       and not sequence_ids
-                       and all(args != root for item in instances
-                               for args, _ in item.contract.slots))
+                       and not sequence_ids and not shared_root)
         self._optional = array("q", (self._targets[t] for t in root)) if independent else None
 
     def _check_priced(self) -> None:
@@ -454,7 +463,7 @@ class GroundPlanner:
         needed = self._implicit_positions
         if needed is None:
             # Only the first scope's templates use local argument indices.
-            count = len(self._instances)
+            count = len(self._instances if self._ground_modules is None else self._ground_modules)
             needed = self._kernel.needs_positions(
                 self._type_count, memoryview(self._given)[:self._base_width],
                 memoryview(self._splits)[:count], memoryview(self._ends)[:count], self._inputs)
@@ -496,6 +505,9 @@ class GroundPlanner:
                                        binding=self._joined.binding(index)))
                 elif (origin := self._declarations[index]) < 0:
                     built.append(Map(self._names[-1 - origin], values[0], values[1]))
+                elif self._ground_modules is not None:
+                    slots = self._splits[origin] - (self._ends[origin - 1] if origin else 0)
+                    built.append(Apply(self._ground_modules[origin], values[slots:], values[:slots]))
                 else:
                     item = self._instances[origin]
                     slots = len(item.contract.slots)
@@ -559,7 +571,9 @@ class GroundPlanner:
             registrations = self._scoped_graph.generations
             origins, records = self._declarations, array("q")
         elif self._joined is None:
-            registrations = array("q", (item.generation for item in self._instances))
+            registrations = (array("q", range(1, len(self._ground_modules) + 1))
+                             if self._ground_modules is not None else
+                             array("q", (item.generation for item in self._instances)))
             origins, records = self._declarations, array("q")
         else:
             registrations = array("q", range(1, len(self._joined.modules) + 1))
@@ -677,7 +691,8 @@ class GroundPlanner:
             modules = self._scoped_graph.modules
             origins, records = self._declarations, array("q")
         elif self._joined is None:
-            modules = tuple(item.module for item in self._instances)
+            modules = (self._ground_modules if self._ground_modules is not None else
+                       tuple(item.module for item in self._instances))
             origins, records = self._declarations, array("q")
         else:
             modules = self._joined.modules
