@@ -225,8 +225,46 @@ def test_host_boundary_calls_are_counted_without_native_credit(provider: str, ex
     assert "elapsed +=" not in instrumented
     for index, entry in enumerate(entries):
         assert f"return (++calls[{index}], elisa_pymodule_{kernel}_{entry}(nested(x)));" in instrumented
+    profiled = gate["instrument"](wrapper, kernel, list(entries), profile_host=True)
+    assert "elapsed +=" not in profiled
+    for index, entry in enumerate(entries):
+        assert profiled.count(f"elisa_pymodule_{kernel}_{entry}(nested(x))") == 1
+        assert f"host_ns[{index}] += thread_ns() - host_start; ++calls[{index}]" in profiled
     with pytest.raises(RuntimeError, match="cannot identify one native invocation"):
         gate["instrument"](wrapper + wrapper, kernel, list(entries))
+
+
+def test_host_profile_excludes_checks_and_preserves_cpu_charge(monkeypatch: pytest.MonkeyPatch) -> None:
+    script = Path(__file__).resolve().parents[2] / "benchmarks" / "episode_cpu.py"
+    measure = runpy.run_path(str(script))["measure"]
+
+    class Clock:
+        batches = 0
+
+        def episode_elapsed(self) -> int:
+            return self.batches * 60
+
+        def episode_calls(self, index: int) -> int:
+            return self.batches
+
+        def episode_host_ns(self, index: int) -> int:
+            assert index == 1
+            return self.batches * 30
+
+    clock = Clock()
+
+    def run() -> int:
+        clock.batches += 1
+        return 1
+
+    import time
+
+    monkeypatch.setattr(time, "process_time_ns", lambda: clock.batches * 100)
+    result = measure(run, lambda: None, clock, 3, ["infer", "pack"], [1, 1], profile_indices=range(1, 2))
+    assert clock.batches == 5
+    assert result["host_ns_pack"] == 90
+    assert result["native_ns"] == 180
+    assert result["outside_percent"] == 40
 
 
 def test_suite_keeps_raw_samples_even_for_failed_controls(

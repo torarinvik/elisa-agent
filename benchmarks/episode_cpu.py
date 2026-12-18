@@ -43,13 +43,14 @@ from nca import native
 CLOCK = """
 #include <stdint.h>
 #include <time.h>
-static uint64_t elapsed, calls[ENTRY_COUNT];
+static uint64_t elapsed, calls[ENTRY_COUNT], host_ns[ENTRY_COUNT];
 static uint64_t thread_ns(void) {
     struct timespec value;
     if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &value)) abort();
     return (uint64_t)value.tv_sec * 1000000000ULL + value.tv_nsec;
 }
 uint64_t episode_elapsed(void) { return elapsed; }
+uint64_t episode_host_ns(unsigned index) { return host_ns[index]; }
 uint64_t episode_calls(unsigned index) { return calls[index]; }
 """
 
@@ -73,7 +74,7 @@ for provider in ("labeled", "fresh"):
 BOUNDARY_ENTRIES = frozenset((kernel, entry) for (kernel, _), counts in HOST_BOUNDARIES.items() for entry in counts)
 
 
-def instrument_call(source: str, call: str, counted: str, *, boundary: bool) -> str | None:
+def instrument_call(source: str, call: str, counted: str, *, boundary: bool, profile_index: int | None = None) -> str | None:
     """Count an invocation at its evaluation site and optionally time it."""
     starts = [at for at in range(len(source)) if source.startswith(call, at)
               and not source[source.rindex("\n", 0, at) + 1:at].startswith("extern")]
@@ -88,6 +89,13 @@ def instrument_call(source: str, call: str, counted: str, *, boundary: bool) -> 
         return None
     line = source.rindex("\n", 0, start) + 1
     invocation = source[start:end + 1]
+    if profile_index is not None:
+        # Keep the call at its evaluation site, including inside a conditional.
+        # These bindings return a scalar result or a status code.
+        timed = (f"__extension__({{ uint64_t host_start = thread_ns(); "
+                 f"__auto_type host_value = {invocation}; "
+                 f"host_ns[{profile_index}] += thread_ns() - host_start; {counted}; host_value; }})")
+        return source[:start] + timed + source[end + 1:]
     if boundary:
         return source[:start] + f"({counted}, {invocation})" + source[end + 1:]
     if not source[line:start].strip() and source[end + 1:].startswith(";"):
@@ -98,13 +106,14 @@ def instrument_call(source: str, call: str, counted: str, *, boundary: bool) -> 
             + counted + "\n" + source[line:start] + "native_value" + source[end + 1:])
 
 
-def instrument(source: str, kernel: str, entries: list[str]) -> str:
+def instrument(source: str, kernel: str, entries: list[str], *, profile_host: bool = False) -> str:
     for index, entry in enumerate(entries):
         marker = f"int32_t native_status = elisa_pymodule_{kernel}_{entry}("
         boundary = (kernel, entry) in BOUNDARY_ENTRIES
         counted = f"++calls[{index}]" if boundary else f"\n    elapsed += thread_ns() - started; ++calls[{index}];"
         if boundary or source.count(marker) != 1:
-            valued = instrument_call(source, f"elisa_pymodule_{kernel}_{entry}(", counted, boundary=boundary)
+            valued = instrument_call(source, f"elisa_pymodule_{kernel}_{entry}(", counted, boundary=boundary,
+                                     profile_index=index if boundary and profile_host else None)
             if valued is None:
                 raise RuntimeError(f"cannot identify one native invocation for {entry}")
             source = valued
@@ -149,7 +158,7 @@ def _emit(directory: Path, kernel: str, source: Path, external: bool) -> None:
 
 
 def build(directory: Path, kernel: str, entries: list[str], *, source: Path | None = None,
-          libraries: tuple[str, ...] = ()) -> Path:
+          libraries: tuple[str, ...] = (), profile_host: bool = False) -> Path:
     """Use the ordinary emitter with a timed wrapper in an isolated directory."""
     runtime = os.environ["ELISA_RUNTIME_OBJ"]
     external = source is not None
@@ -168,7 +177,7 @@ def build(directory: Path, kernel: str, entries: list[str], *, source: Path | No
         _emit(emitted, kernel, source, external)
     obj = emitted / (kernel + ".o")
     wrapper = directory / "module.c"
-    wrapper.write_text(instrument((emitted / "module.c").read_text(), kernel, entries))
+    wrapper.write_text(instrument((emitted / "module.c").read_text(), kernel, entries, profile_host=profile_host))
     library = directory / (kernel + sysconfig.get_config_var("EXT_SUFFIX"))
     flags = ["-bundle", "-undefined", "dynamic_lookup"] if sys.platform == "darwin" else ["-shared"]
     subprocess.run(["cc", "-O2", "-fPIC", *flags, "-I", sysconfig.get_path("include"),
@@ -184,23 +193,27 @@ class Clocks:
         self._parts: list[tuple[Any, int]] = []
         for library, entries in libraries:
             clock = ctypes.CDLL(str(library))
-            clock.episode_elapsed.restype = clock.episode_calls.restype = ctypes.c_uint64
+            clock.episode_host_ns.restype = clock.episode_elapsed.restype = clock.episode_calls.restype = ctypes.c_uint64
             self._parts.extend((clock, index) for index in range(entries))
         self._clocks = list({id(clock): clock for clock, _ in self._parts}.values())
 
     def episode_elapsed(self) -> int:
         return sum(clock.episode_elapsed() for clock in self._clocks)
 
+    def episode_host_ns(self, index: int) -> int:
+        clock, own = self._parts[index]
+        return int(clock.episode_host_ns(own))
+
     def episode_calls(self, index: int) -> int:
         clock, own = self._parts[index]
         return int(clock.episode_calls(own))
 
 
-def instrumented(work: Path, kernel: str, entries: list[str]) -> Path:
+def instrumented(work: Path, kernel: str, entries: list[str], *, profile_host: bool = False) -> Path:
     """Build one kernel with timed entries and make the workload load that build."""
     work.mkdir(exist_ok=True)
     source = Path(__file__).with_name("goal_model.elisa") if kernel == "goal_model" else None
-    library = build(work, kernel, entries, source=source)
+    library = build(work, kernel, entries, source=source, profile_host=profile_host)
     native.__path__.insert(0, str(work))
     extension = native.load(kernel)
     if extension is None or Path(extension.__file__ or "").resolve() != library.resolve():
@@ -221,8 +234,10 @@ def checked(run: Callable[[], int], check: Callable[[], None] | None) -> int:
 
 
 def measure(run: Callable[[], int], check: Callable[[], None] | None, clock: Any, batches: int,
-            entries: list[str], calls_per_batch: list[int | Fraction]) -> dict[str, int | float]:
+            entries: list[str], calls_per_batch: list[int | Fraction], *,
+            profile_indices: range = range(0)) -> dict[str, int | float]:
     checking = checked(run, check)
+    host = {i: clock.episode_host_ns(i) for i in profile_indices}
     before = clock.episode_elapsed()
     calls = [clock.episode_calls(i) for i in range(len(entries))]
     start = time.perf_counter_ns()
@@ -244,8 +259,9 @@ def measure(run: Callable[[], int], check: Callable[[], None] | None, clock: Any
         raise RuntimeError(f"unexpected native call counts {counts}")
     if not 0 < inside <= total:
         raise RuntimeError("missing or inconsistent native measurements")
+    breakdown = {f"host_ns_{entries[i]}": clock.episode_host_ns(i) - start_ns for i, start_ns in host.items()}
     checking += checked(run, check)
-    return dict(steps=steps, crossings=sum(counts.values()), process_ns=total, native_ns=inside,
+    return dict(**breakdown, steps=steps, crossings=sum(counts.values()), process_ns=total, native_ns=inside,
                 outside_percent=100 * (total - inside) / total,
                 steps_per_second=steps * 1e9 / wall, mean_batch_ms=wall / batches / 1e6,
                 checked_batches=0 if check is None else 2, check_ns_per_batch=checking // 2)
@@ -528,6 +544,8 @@ def main() -> int:
                         action="append", help="native operation (repeat for multiple operations)")
     parser.add_argument("--with", dest="others", action="append", default=[], metavar="KERNEL:ENTRY:CALLS",
                         help="also time this entry of another kernel, called this often per batch, perhaps a share such as 1/16 (repeat)")
+    parser.add_argument("--profile-host", action="store_true",
+                        help="also time host-charged calls without crediting them as native CPU")
     parser.add_argument("--batches", type=int, default=32)
     parser.add_argument("--calls-per-batch", type=int, action="append",
                         help="one count for all entries or repeat in entry order (default 1)")
@@ -559,6 +577,9 @@ def main() -> int:
         parser.error("expected a positive call count for each entry")
     host_calls = HOST_BOUNDARIES.get((args.kernel, args.provider), {})
     boundaries = tuple(host_calls)
+    if args.profile_host and not boundaries:
+        parser.error("--profile-host requires a provider with host-charged entries")
+    profile_indices = range(len(entries), len(entries) + len(boundaries)) if args.profile_host else range(0)
     entries = [*entries, *boundaries]
     calls = [*calls, *host_calls.values()]
     others: dict[str, list[str]] = {}
@@ -578,7 +599,7 @@ def main() -> int:
         parser.error("native execution is disabled")
     os.environ["NCA_NATIVE"] = "required"
     with tempfile.TemporaryDirectory() as work:
-        timed = [(instrumented(Path(work), args.kernel, entries), len(entries))]
+        timed = [(instrumented(Path(work), args.kernel, entries, profile_host=args.profile_host), len(entries))]
         for kernel, names in others.items():
             timed.append((instrumented(Path(work) / kernel, kernel, names), len(names)))
             entries, calls = entries + names, calls + other_calls[kernel]
@@ -589,7 +610,7 @@ def main() -> int:
         prepared = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
         checked(run, check)
         first_peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-        samples = [measure(run, check, clock, args.batches, entries, calls)
+        samples = [measure(run, check, clock, args.batches, entries, calls, profile_indices=profile_indices)
                    for _ in range(args.samples)]
         unit = 1 if sys.platform == "darwin" else 1024
         growth = (resource.getrusage(resource.RUSAGE_SELF).ru_maxrss - first_peak) * unit

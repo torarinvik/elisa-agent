@@ -1932,6 +1932,14 @@ objects or invoke callbacks. The gate verifies each entry count in each
 sample. Crossings count calls from Python into the extension. A callback
 from the extension into Python does not increment that counter.
 
+For a single provider with host-charged entries, add `--profile-host`
+to time each entry separately. For example, run
+`python benchmarks/episode_cpu.py planning:changing_watching --kernel planning --entry infer_goals_into --profile-host --cpu-budget 5`.
+Each sample reports `host_ns_encode_observations` in calling-thread CPU
+nanoseconds across all timed batches. These intervals include callbacks
+inside the entry and exclude wrapper conversion. They remain charged to
+the host. Use the default run for comparisons without extra clock reads.
+
 Each filter must match part of a workload name or provider.
 An empty or unmatched filter stops the command before any control runs.
 Missing `NCA_BENCH_*` libraries and rows outside the allowance fail the
