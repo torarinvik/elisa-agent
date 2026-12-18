@@ -703,6 +703,18 @@ def test_native_codec_rejects_invalid_fields(store: IndexedStore, original: byte
     assert error.value.code == 1
 
 
+def test_native_decoder_checks_producer_and_supersession(store: IndexedStore) -> None:
+    first = MemoryRecord("item", b"a", "source", 1).ref
+    second = MemoryRecord("item", b"b", "source", 2).ref
+    body = MemoryRecord("item", b"c", "source", 3, (first, second), supersedes=second).encode()
+    assert store._kernel.decode_record(body)["supersedes"] == second.encode()
+    for invalid in (body.replace(b'"source"', b'""'),
+                    body.replace(second.encode(), first.encode(), 1)):
+        with pytest.raises(store._kernel.RootError) as error:
+            store._kernel.decode_record(invalid)
+        assert error.value.code == 1
+
+
 def test_replay_page_limits_and_cursor(store: IndexedStore) -> None:
     store.create_channels(1, 1, capacity_bytes=5000)
     first = MemoryRecord("item", b"a", "x", 1)

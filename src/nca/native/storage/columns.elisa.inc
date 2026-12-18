@@ -36,8 +36,6 @@ extend IndexedPages:
         # metadata before publishing either set of cumulative offsets.
         def lookup_columns(path: cstr, name: view[u8], references: darray[sview]&, left: PayloadWindow, right: PayloadWindow, left_ends: mutable view[i64], right_ends: mutable view[i64], budget: usize, payload_bytes: usize) -> PayloadColumns error[RootError] can[Global.Read, Global.Write, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             batch = try lookup_text_records(path, name, references, budget, payload_bytes) can Global{Read,Write}
-            for value in batch.values:
-                try validate_metadata(&value)
             shared = left.first == right.first and left.stop == right.stop and left.start == right.start
             left_size = try column_size(&batch, left, left_ends.len)
             right_size: usize =

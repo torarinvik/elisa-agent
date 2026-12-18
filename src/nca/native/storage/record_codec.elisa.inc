@@ -218,12 +218,17 @@ module RecordCodec:
                 raise RootError.Corrupt if text.len % 2 != 0
                 [try pair(text[index * 2], text[index * 2 + 1]) for index in 0..<(text.len / 2)]
             supersedes: darray[u8] = [] if fields.supersedes == 0 else try reference(body[fields.supersedes:fields.supersedes + 71])
+            producer = try unescaped(body[fields.producer.start:fields.producer.end])
+            raise RootError.Corrupt if producer.count == 0
+            references = try parents(body[fields.parents:fields.parents_end])
+            if supersedes.count != 0:
+                raise RootError.Corrupt if not (any parent in references where parent.as_sview() == supersedes.as_sview())
             RecordValue{
                 type_id: darray[u8](body[fields.type_start:body.len - 2]),
                 payload: payload,
-                producer: try unescaped(body[fields.producer.start:fields.producer.end]),
+                producer: producer,
                 observed_at: darray[u8](body[fields.observed.start:fields.observed.end]),
-                parents: try parents(body[fields.parents:fields.parents_end]),
+                parents: references,
                 confidence: darray[u8](body[fields.confidence.start:fields.confidence.end]),
                 supersedes: supersedes
             }

@@ -3770,6 +3770,9 @@ Static `RecordReferenceSource` handlers share the lookup algorithm
 between byte arrays and borrowed UTF-8 text. The Python adapter supplies
 a tuple of strings for each page, avoiding per-reference byte objects.
 Full comparisons distinguish collisions and preserve repeated requests.
+The shared Elisa decoder rejects empty producers and requires a superseded
+reference to occur among the parents before returning a record. The same
+checks apply to replay, payload projection and column extraction.
 The iterator yields decoded records in request order and raises `KeyError`
 at the first missing reference. Each page has a single snapshot and a
 shared encoded body budget. Subsequent pages may see newer commits.

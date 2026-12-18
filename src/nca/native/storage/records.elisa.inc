@@ -181,9 +181,8 @@ extend IndexedPages:
 
         # Preserve the same snapshot, canonical decoder and missing prefix.
         # Only the payload crosses the host boundary.
-        def project_payloads(batch: RecordBatch&) -> RecordPayloadBatch error[RootError] can[Abort.Panic, Memory.Allocate]:
+        def project_payloads(batch: RecordBatch&) -> RecordPayloadBatch can[Abort.Panic, Memory.Allocate]:
             for value in batch.values |payloads: mutable darray[darray[u8]] = []| -> RecordPayloadBatch{values: payloads, missing: batch.missing}:
-                try validate_metadata(&value)
                 payloads <- payloads.push(value.payload)
 
         def replay_page(path: cstr, query: RecordQuery, budget: usize, payload_bytes: usize) -> RecordResult error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
@@ -211,7 +210,7 @@ extend IndexedPages:
 
         def lookup_payloads(path: cstr, name: view[u8], references: darray[darray[u8]]&, budget: usize, payload_bytes: usize) -> RecordPayloadBatch error[RootError] can[Global.Read, Global.Write, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             batch: RecordBatch = try lookup_records(path, name, references, budget, payload_bytes) can Global{Read,Write}
-            try project_payloads(&batch)
+            project_payloads(&batch)
 
         def lookup_text_records(path: cstr, name: view[u8], references: darray[sview]&, budget: usize, payload_bytes: usize) -> RecordBatch error[RootError] can[Global.Read, Global.Write, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             can RecordReferenceSource with TextReferences(references):
@@ -219,7 +218,7 @@ extend IndexedPages:
 
         def lookup_text_payloads(path: cstr, name: view[u8], references: darray[sview]&, budget: usize, payload_bytes: usize) -> RecordPayloadBatch error[RootError] can[Global.Read, Global.Write, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             batch: RecordBatch = try lookup_text_records(path, name, references, budget, payload_bytes) can Global{Read,Write}
-            try project_payloads(&batch)
+            project_payloads(&batch)
 
         def read_records(path: cstr, query: RecordQuery, budget: usize, payload_bytes: usize) -> RecordResult error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             can RecordBodies with MetadataOnly():
@@ -415,17 +414,6 @@ extend IndexedPages:
                             current: PageReceipt = try inspect(path, budget)
                             0.u64() if current.store == frame.directory.root.store and current.generation > frame.directory.root.generation else raise failure
 
-        def validate_record(body: view[u8]) -> void error[RootError] can[Abort.Panic, Memory.Allocate]:
-            value: RecordValue = try RecordCodec::decode(body)
-            try validate_metadata(&value)
-
-        def validate_metadata(value: RecordValue&) -> void error[RootError] can[Abort.Panic]:
-            raise RootError.Corrupt if value.producer.count == 0
-            return if value.supersedes.count == 0
-            for parent in value.parents:
-                return if same_bytes(parent[0:parent.count], value.supersedes[0:value.supersedes.count])
-            raise RootError.Corrupt
-
         effect EvictionSource:
             def candidate(index: usize) -> EvictionCandidate
 
@@ -532,7 +520,7 @@ extend IndexedPages:
                     snapshot: RecordResult = try read_records(path, query, budget, payload_bytes)
                     return 0 if snapshot.rows.count == 0
                     body: view[u8] = snapshot.rows[0].encoded[:]
-                    try validate_record(body)
+                    _ = try RecordCodec::decode(body)
                     change: RecordChange = RecordChange{name: name, reference: reference, encoded: body, remove: snapshot.rows[0].position}
                     raise RootError.Conflict if transaction == snapshot.receipt.transaction
                     catch change_record(path, snapshot.receipt, transaction, change, budget, payload_bytes):
@@ -611,7 +599,7 @@ extend IndexedPages:
                     body: view[u8] = payload[start:boundary.usize()]
                     reference: view[u8] = references[71 * index:71 * index + 71]
                     try verify_identity(body, reference)
-                    try validate_record(body)
+                    _ = try RecordCodec::decode(body)
                     change: RecordChange = RecordChange{name: name, reference: reference, encoded: body, remove: 0}
                     positions.push(try admit_record(path, transaction + index.u64(), change, budget, payload_bytes))
                 start <- boundary.usize()
