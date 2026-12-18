@@ -260,6 +260,11 @@ def _replay_layout(components: int, largest: int) -> tuple[int, int]:
     return members, sum(comb(components, size) for size in range(members + 1))
 
 
+@lru_cache
+def _replay_table_slots(kernel: ModuleType, current: int, used: int, sets: int, rows: int, members: int) -> int:
+    return int(kernel.relevance_table_slots(current, used, sets, rows, members))
+
+
 _RelevanceArguments = ParamSpec("_RelevanceArguments")
 _RelevanceResult = TypeVar("_RelevanceResult")
 
@@ -425,9 +430,9 @@ class ReplayedRelevance:
         """Keep new storage private until Elisa has checked and initialized it."""
         records, classes = self._records, self._classes
         used = int(classes[2][0]) if classes else 0
-        needed = 2 * (used + self._sets * rows)
-        if not classes or needed > len(classes[1]) // 2:
-            slots = max(64, 1 << (needed - 1).bit_length())
+        held = len(classes[1]) // 2 if classes else 0
+        if 2 * (used + self._sets * rows) > held or not classes:
+            slots = _replay_table_slots(self._native, max(64, held), used, self._sets, rows, self._member_limit)
             classes = (np.empty(slots * (2 + self._member_limit), np.int64), np.empty(2 * slots, np.int64),
                        np.empty(1, np.int64))
         if not records:

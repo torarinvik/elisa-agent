@@ -2072,6 +2072,9 @@ two-batch append control crosses it twice. The replay kernels themselves
 consume numeric views without Python objects.
 
 Python reserves private record and class arrays for the first batch.
+Inquiry and Python replay share the same Elisa class-table sizing rule.
+It keeps the power-of-two table at most half full and checks allocation
+sizes before doubling. Python caches repeated sizing requests.
 When new actions appear, Elisa's `RelevanceState::expand_records`
 checks that the old and new columns align and that the new records
 can hold the entire prefix. It copies the published records into the

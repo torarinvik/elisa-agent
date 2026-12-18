@@ -246,23 +246,10 @@ module InquiryLoop:
         RelevanceState::Settings{width: width, largest: width if width < bound else bound, keep: settings.keep, negligible: 1e-9, odds: settings.odds}
 
     # Open addressing requires a power of two and at most half occupancy.
-    def table_slots(current: usize, used: usize, sets: usize, rows: usize, largest: usize) -> usize error[EpisodeError]:
-        # A slot needs two counters and a key of at least two i64 values.
-        # Bound the larger allocation in bytes before doubling the table.
-        maximum_slots: usize =
-            maximum_bytes: usize = 18446744073709551615
-            raise EpisodeError.ResourceLimit if largest > maximum_bytes / 8 - 2
-            maximum_bytes / 8 / (2 + largest)
-        raise EpisodeError.ResourceLimit if current == 0 or current > maximum_slots or sets == 0
-        while true |slots: mutable usize = current| -> slots:
-            break if used <= slots / 2 and rows <= (slots / 2 - used) / sets
-            raise EpisodeError.ResourceLimit if slots > maximum_slots / 2
-            slots <- 2 * slots
-
     def empty_counts(settings: Inquirer&, width: usize, rows: usize) -> RelevanceCounts error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
         rules = relevance(settings, width)
         members, ends = RelevanceState::family(width, rules.largest)
-        slots = try table_slots(FirstSlots, 0, ends.count - 1, rows, rules.largest)
+        slots = try RelevanceState::table_slots(FirstSlots, 0, ends.count - 1, rows, rules.largest)
         RelevanceCounts{members: members, ends: ends, alive: [], predicted: [], contradicted: [], right: [], weight: [], keys: [-1 for _ in 0..<slots * (2 + rules.largest)], counts: [0 for _ in 0..<2 * slots], used: [0]}
 
     # The world's offers for `step`, asking again with more room when it needs it.
@@ -393,7 +380,7 @@ module InquiryLoop:
 
     def regrown(rules: RelevanceState::Settings&, counted: mutable RelevanceCounts, rows: usize) -> RelevanceCounts error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
         fresh: mutable RelevanceCounts =
-            slots = try table_slots(counted.counts.count / 2, counted.used[0].usize(), counted.ends.count - 1, rows, rules.largest)
+            slots = try RelevanceState::table_slots(counted.counts.count / 2, counted.used[0].usize(), counted.ends.count - 1, rows, rules.largest)
             RelevanceCounts{members: counted.members, ends: counted.ends, alive: counted.alive, predicted: counted.predicted, contradicted: counted.contradicted, right: counted.right, weight: counted.weight, keys: [-1 for _ in 0..<slots * (2 + rules.largest)], counts: [0 for _ in 0..<2 * slots], used: [0]}
         RelevanceState::regrow(rules, classes_of(counted), classes_of(fresh))
         fresh

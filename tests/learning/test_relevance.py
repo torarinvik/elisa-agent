@@ -304,6 +304,40 @@ def test_replay_workspace_keeps_results_independent_across_calls() -> None:
     assert workspace._cache is not cached
 
 
+def test_shared_native_class_capacity_matches_the_checked_load_bound() -> None:
+    from nca.learning import relevance
+
+    learner = ReplayedRelevance(3, largest=2)
+    kernel = learner._native
+    rng = Random(161)
+    for _ in range(512):
+        current = 1 << rng.randrange(11)
+        used = rng.randrange(current + 1)
+        sets = rng.randrange(1, 64)
+        rows = rng.randrange(512)
+        needed = 2 * (used + sets * rows)
+        expected = max(current, 1 << max(0, needed - 1).bit_length())
+        assert kernel.relevance_table_slots(current, used, sets, rows, 2) == expected
+    for invalid in ((3, 0, 1, 1, 2), (64, 0, 0, 1, 2), (64, 0, 1, 2**63, 2), (64, 0, 1, 1, 2**63)):
+        with pytest.raises(kernel.EpisodeError) as error:
+            kernel.relevance_table_slots(*invalid)
+        assert error.value.variant == "ResourceLimit"
+
+    from unittest.mock import patch
+
+    relevance._replay_table_slots.cache_clear()
+    with patch.object(kernel, "relevance_table_slots", wraps=kernel.relevance_table_slots) as capacity:
+        first_records, first = learner._reserve(4, 2)
+        assert len(first[1]) == 2 * 64
+        learner._reserve(4, 2)
+        assert capacity.call_count == 1
+        learner._records, learner._classes = first_records, first
+        first[2][0] = 30
+        _, grown = learner._reserve(2, 2)
+        assert len(grown[1]) == 2 * 128
+        assert capacity.call_args.args == (64, 30, 7, 2, 2)
+
+
 def test_fresh_replay_ignores_counts_from_unused_slots() -> None:
     from array import array
 

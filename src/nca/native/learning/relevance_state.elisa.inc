@@ -59,6 +59,20 @@ module RelevanceState:
                 classes.counts[cell] <- classes.counts[cell] + 1
             (bad = classes.counts[2 * slot], yes = classes.counts[2 * slot + 1], total + (bad if bad < yes else yes) for slot in 0..<capacity with total: i64 = 0).f64() + price * classes.used[0].f64()
 
+        def table_slots(current: usize, used: usize, sets: usize, rows: usize, largest: usize) -> usize error[EpisodeError]:
+            # A slot needs two counters and a key of at least two i64 values.
+            # Bound the larger allocation in bytes before doubling the table.
+            maximum_slots: usize =
+                maximum_bytes: usize = 18446744073709551615
+                raise EpisodeError.ResourceLimit if largest > maximum_bytes / 8 - 2
+                maximum_bytes / 8 / (2 + largest)
+            raise EpisodeError.ResourceLimit if current == 0 or current > maximum_slots or sets == 0 or (current & (current - 1)) != 0
+            while true |slots: mutable usize = current| -> slots:
+                break if used <= slots / 2 and rows <= (slots / 2 - used) / sets
+                raise EpisodeError.ResourceLimit if slots > maximum_slots / 2
+                slots <- 2 * slots
+
+
         const Judged: i64 = 0
         const TableFull: i64 = 1
         const RecordsFull: i64 = 2

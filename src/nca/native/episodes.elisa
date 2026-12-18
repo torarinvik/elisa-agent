@@ -570,6 +570,7 @@ export pymodule episodes:
     fn sameness_search
     fn relevance_judge
     fn relevance_replay
+    fn relevance_table_slots = RelevanceState::table_slots
     fn relevance_replay_choice
     fn relevance_choices
     fn relevance_votes
