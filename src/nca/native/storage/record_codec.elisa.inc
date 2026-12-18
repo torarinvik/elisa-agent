@@ -106,8 +106,11 @@ module RecordCodec:
                     else:
                         data.push(byte)
 
+        def hex_byte(byte: u8) -> bool:
+            (byte >= '0' and byte <= '9') or (byte >= 'a' and byte <= 'f')
+
         def lowercase_hex(text: view[u8]) -> bool can[Abort.Panic]:
-            not (any byte in text where not ((byte >= '0' and byte <= '9') or (byte >= 'a' and byte <= 'f')))
+            (invalid | (0 if hex_byte(byte) else 1) for byte in text with invalid: u8 = 0) == 0
 
     public:
         def valid_reference(reference: view[u8]) -> bool can[Abort.Panic]:
@@ -157,12 +160,13 @@ module RecordCodec:
             encoded <- try append_text(encoded, type_id, budget)
             try append_text(encoded, "\"}", budget)
 
-        def nibble(byte: u8) -> u8 error[RootError]:
-            return byte - 48 if byte >= 48 and byte <= 57
-            byte - 87 if byte >= 97 and byte <= 102 else raise RootError.Corrupt
+        # For validated ASCII hex, the low four bits encode 0..9 or
+        # 1..6 for a..f. Shift the latter range to 10..15.
+        def nibble(byte: u8) -> u8:
+            (byte & 15) + (9 if byte >= 'a' else 0)
 
-        def pair(high: u8, low: u8) -> u8 error[RootError]:
-            ((try nibble(high)) << 4) | (try nibble(low))
+        def pair(high: u8, low: u8) -> u8:
+            (nibble(high) << 4) | nibble(low)
 
         def unescaped(text: view[u8]) -> darray[u8] error[RootError] can[Abort.Panic, Memory.Allocate]:
             first_escape: usize =
@@ -181,7 +185,8 @@ module RecordCodec:
                         raise RootError.Corrupt if text.len - index < 2
                         if text[index + 1] == 117:
                             raise RootError.Corrupt if text.len - index < 6 or text[index + 2] != 48 or text[index + 3] != 48
-                            control: u8 = try pair(text[index + 4], text[index + 5])
+                            raise RootError.Corrupt if not hex_byte(text[index + 4]) or not hex_byte(text[index + 5])
+                            control: u8 = pair(text[index + 4], text[index + 5])
                             raise RootError.Corrupt if control >= 32 or escape(control) != 0
                             (control, 6.usize())
                         else:
@@ -211,8 +216,8 @@ module RecordCodec:
                     raise RootError.Corrupt if bytes[start] != 34 or bytes[start + 72] != 34 or (index > 0 and bytes[start - 1] != 44)
                     result.push(try reference(bytes[start + 1:start + 72]))
 
-        def decode_payload(text: view[u8]) -> darray[u8] error[RootError] can[Abort.Panic, Memory.Allocate]:
-            [try pair(text[index * 2], text[index * 2 + 1]) for index in 0..<(text.len / 2)]
+        def decode_payload(text: view[u8]) -> darray[u8] can[Abort.Panic, Memory.Allocate]:
+            [pair(text[index * 2], text[index * 2 + 1]) for index in 0..<(text.len / 2)]
 
     public:
         effect Projection[Value]:
@@ -222,7 +227,7 @@ module RecordCodec:
             def project(body: view[u8], fields: RecordFields, text: view[u8], producer: darray[u8], references: darray[darray[u8]], supersedes: darray[u8]) -> RecordValue error[RootError]:
                 RecordValue{
                     type_id: darray[u8](body[fields.type_start:body.len - 2]),
-                    payload: try decode_payload(text),
+                    payload: decode_payload(text),
                     producer: producer,
                     observed_at: darray[u8](body[fields.observed.start:fields.observed.end]),
                     parents: references,
@@ -232,12 +237,11 @@ module RecordCodec:
 
         handler static PayloadOnly() for Projection[darray[u8]]:
             def project(body: view[u8], fields: RecordFields, text: view[u8], producer: darray[u8], references: darray[darray[u8]], supersedes: darray[u8]) -> darray[u8] error[RootError]:
-                try decode_payload(text)
+                decode_payload(text)
 
         handler static ValidateOnly() for Projection[void]:
             def project(body: view[u8], fields: RecordFields, text: view[u8], producer: darray[u8], references: darray[darray[u8]], supersedes: darray[u8]) -> void error[RootError]:
-                # Validate every digit without allocating a decoded payload.
-                raise RootError.Corrupt if not lowercase_hex(text)
+                return
 
         def validate(body: view[u8]) -> void error[RootError] can[Abort.Panic, Memory.Allocate]:
             can Projection[void] with ValidateOnly():
@@ -252,7 +256,7 @@ module RecordCodec:
             try check_number(body, fields.confidence, true)
             try check_number(body, fields.observed, false)
             text: view[u8] = body[fields.payload.start:fields.payload.end]
-            raise RootError.Corrupt if text.len % 2 != 0
+            raise RootError.Corrupt if text.len % 2 != 0 or not lowercase_hex(text)
             supersedes: darray[u8] = [] if fields.supersedes == 0 else try reference(body[fields.supersedes:fields.supersedes + 71])
             producer = try unescaped(body[fields.producer.start:fields.producer.end])
             raise RootError.Corrupt if producer.count == 0

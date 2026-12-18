@@ -3909,12 +3909,12 @@ Other backends pass each record's payload to the same converter. Callers
 needing any metadata pass a record converter as usual.
 
 Encoded replay into caller buffers, removal and pre-encoded append use
-`ValidateOnly`, the static `Projection[void]` handler. It checks lowercase
-hex digits directly in the encoded payload after the shared even-length
-check. These paths allocate no decoded payload. Producer and parent
-validation still use temporary storage. Encoded replay validates the
-entire page before writing any caller output. Custom projection handlers
-receive even-length payload text and must validate its digits.
+`ValidateOnly`, the static `Projection[void]` handler. The codec checks
+that the payload contains an even number of lowercase hex digits before
+invoking any projection, including custom handlers that ignore the payload.
+`ValidateOnly` allocates no decoded payload. Producer and parent validation
+still use temporary storage. Encoded replay validates the entire page
+before writing any caller output.
 
 The `indexed record sliced forced eviction` control uses
 `PayloadSlices(slice(None), slice(None))` for the same input and label.
