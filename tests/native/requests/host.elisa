@@ -47,12 +47,19 @@ def immediate(askers: darray[NestedRequests::Asker], bounds: NestedRequests::Lim
 def inherited(askers: darray[NestedRequests::Asker]) -> bool can[RequestStorage]:
     can RequestStorage:
         can Outside with Nobody():
+            _ =
+                direct = NestedRequests::served(askers, limits(1, 1), signature(2), ports(0), [], NestedRequests::unused())
+                return false if not repeats(NestedRequests::replayed_result(askers, direct, ports(0)), direct.reply)
+                reordered: darray[NestedRequests::Asker] = [askers[1], askers[0]]
+                return false if NestedRequests::replayed_result(reordered, direct, ports(0)).faithful
             capped: NestedRequests::Served =
                 chain: darray[i64] = [0, 1, 0]
                 NestedRequests::served(askers, limits(10, 2), signature(2), ports(0), chain, NestedRequests::unused())
             allowed: NestedRequests::Served =
                 chain: darray[i64] = [0, 1]
                 NestedRequests::served(askers, limits(10, 3), signature(2), ports(1), chain, NestedRequests::unused())
+            return false if NestedRequests::replayed_result(askers, capped, ports(0)).faithful
+            return false if not repeats(NestedRequests::replayed_result(askers, allowed, ports(1)), allowed.reply)
             return not capped.reply.answered and capped.ledger.spent == 0 and allowed.reply.answered and allowed.ledger.spent == 2 and allowed.ledger.exchanges.count == 1 and allowed.ledger.exchanges[0].depth == 2
 
 # A second inquiry takes over the first one's spending and grows its history.
@@ -63,6 +70,7 @@ def continued(askers: darray[NestedRequests::Asker]) -> bool can[RequestStorage]
                 first: NestedRequests::Served = NestedRequests::served(askers, limits(3, 3), signature(2), ports(2), [], NestedRequests::unused())
                 NestedRequests::served(askers, limits(36, 33), signature(2), ports(32), [], first.ledger)
             return false if not combined.reply.answered or combined.ledger.spent != 36 or combined.ledger.exchanges.count != 34
+            return false if not repeats(NestedRequests::replayed_result(askers, combined, ports(32)), combined.reply)
             return false if not separate(askers, combined.ledger.exchanges[:])
             return all index in 0..<34 where ordered(combined.ledger.exchanges[index], (index if index < 2 else index - 2).i64(), (2 if index < 2 else 32))
 
@@ -86,7 +94,7 @@ def ordered(exchange: NestedRequests::Exchange&, offset: i64, length: i64) -> bo
     exchange.depth == length - offset - 1 and exchange.reply.answered and exchange.reply.value[0].i64() == offset and exchange.ports[0][0].i64() == offset
 
 # The sum for NUMBER, where the caller answers VALUE only after everything has returned to it.
-def delayed(askers: darray[NestedRequests::Asker], pair: RequestLibrary, number: u8, value: u8) -> i64 can[RequestStorage]:
+def delayed(askers: darray[NestedRequests::Asker], number: u8, value: u8) -> i64 can[RequestStorage]:
     can RequestStorage, Outside:
         asked, rest =
             standing: NestedRequests::Standing = NestedRequests::inquired(askers, limits(100, number.i64() + 1), signature(3), ports(number))
@@ -94,7 +102,7 @@ def delayed(askers: darray[NestedRequests::Asker], pair: RequestLibrary, number:
         if move rest is waiting:
             final: NestedRequests::Standing = Effects::resume(move waiting, told(true, value))
             outcome: NestedRequests::Served = final.served
-            return concluded(pair, number, outcome) if ended(move final.rest) and asked
+            return concluded(askers, number, outcome) if ended(move final.rest) and asked
         -1
 
 def ended(rest: Effects::Resume[RequestReply, NestedRequests::Standing]?) -> bool:
@@ -105,11 +113,11 @@ def ended(rest: Effects::Resume[RequestReply, NestedRequests::Standing]?) -> boo
 
 # What OUTCOME answered. Played back from its record, the expert answers the same without any
 # other, and on other ports it is seen to diverge.
-def concluded(pair: RequestLibrary, number: u8, outcome: NestedRequests::Served) -> i64 can[RequestStorage]:
+def concluded(askers: darray[NestedRequests::Asker]&, number: u8, outcome: NestedRequests::Served) -> i64 can[RequestStorage]:
     can RequestStorage:
         return -2 if not outcome.reply.answered
-        return -3 if not repeats(NestedRequests::replayed(pair, ports(number), outcome.ledger.exchanges, 0), outcome.reply)
-        return -4 if NestedRequests::replayed(pair, ports(number + 1), outcome.ledger.exchanges, 0).faithful
+        return -3 if not repeats(NestedRequests::replayed_result(askers, outcome, ports(number)), outcome.reply)
+        return -4 if NestedRequests::replayed_result(askers, outcome, ports(number + 1)).faithful
         outcome.reply.value[0].i64()
 
 def repeats(again: NestedRequests::Replayed, reply: RequestReply) -> bool:
@@ -231,14 +239,14 @@ def checked(first: void&, second: void&) -> i64 can[RequestStorage]:
             _ =
                 counter: RequestLibrary = get ForeignRequests::entries(first) else return 2
                 _ =
-                    status: i64 = served_rightly(experts(counter, pair), pair, second)
+                    status: i64 = served_rightly(experts(counter, pair), second)
                     return status if status != 0
                 return 18 if not replay_checks(counter)
                 return 16 if not interleaved(counter, pair, second)
             0 if replies(pair, second) else 17
         result if result != 0 else (0 if deliveries(second) else 14)
 
-def served_rightly(askers: darray[NestedRequests::Asker], pair: RequestLibrary, pair_handle: void&) -> i64 can[RequestStorage]:
+def served_rightly(askers: darray[NestedRequests::Asker], pair_handle: void&) -> i64 can[RequestStorage]:
     can RequestStorage, Outside:
         return 4 if immediate(askers, limits(100, 100), 0) != 1000
         # Six invocations, five exchanges, the answer five.
@@ -249,7 +257,7 @@ def served_rightly(askers: darray[NestedRequests::Asker], pair: RequestLibrary, 
         return 7 if immediate(askers, limits(100, 2), 5) != 20002999
         # At the limit, the same counter must be available to the next sibling
         # after the outside reply resumes the parent.
-        return 8 if delayed(askers, pair, 4, 20) != 24
+        return 8 if delayed(askers, 4, 20) != 24
         # Its invocation, the faithful replay and the one dropped where it diverged.
         return 9 if endings(pair_handle) != 3
         given_up(askers)

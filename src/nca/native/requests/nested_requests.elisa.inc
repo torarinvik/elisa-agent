@@ -42,9 +42,18 @@ module NestedRequests:
             spent: mutable i64
             exchanges: mutable darray[Exchange]
 
+        struct Invocation:
+            private:
+                library: RequestLibrary
+                selected: i64
+                first: usize
+                stop: usize
+                depth: i64
+
         struct Served:
             reply: RequestReply
             ledger: Ledger
+            invocation: Invocation?
 
         # How an inquiry stands: what it came to, or the question it waits with, which no
         # registered expert may answer.
@@ -57,7 +66,7 @@ module NestedRequests:
         # Suspends an inquiry, with every expert waiting in it, at a question for outside.
         handler static Awaited() for Outside:
             def ask(output: i64, ports: darray[darray[u8]], rest: Effects::Resume[RequestReply, Standing]) -> Standing:
-                Standing{served: Served{reply: ForeignRequests::refused(), ledger: unused()}, output: output, ports: ports, rest: move rest}
+                Standing{served: Served{reply: ForeignRequests::refused(), ledger: unused(), invocation: null}, output: output, ports: ports, rest: move rest}
 
         # Starts an inquiry that stands still at each question for outside.
         def inquired(askers: darray[Asker], limits: Limits, signature: Signature, ports: darray[darray[u8]]) -> Standing can[RequestStorage]:
@@ -95,12 +104,38 @@ module NestedRequests:
         # Answers PORTS with the cheapest expert that gives SIGNATURE, is not already waiting as
         # often as it may, and can be paid, or else from outside. CHAIN names the waiting experts.
         def served(askers: darray[Asker]&, limits: Limits, signature: Signature, ports: darray[darray[u8]], chain: darray[i64], ledger: Ledger) -> Served can[Outside, RequestStorage]:
-            counts: mutable darray[i64] =
-                for link in chain |counts: mutable darray[i64] = [0.i64() for _ in 0..<askers.count]| -> counts:
-                    counts[link] <- counts[link] + 1 if link >= 0 and link < askers.count.i64()
-            serving(askers, limits, signature, ports, counts[:], chain.count.i64(), ledger) can RequestStorage
+            depth = chain.count.i64()
+            first = ledger.exchanges.count
+            selected, answer =
+                counts: mutable darray[i64] =
+                    for link in chain |counts: mutable darray[i64] = [0.i64() for _ in 0..<askers.count]| -> counts:
+                        counts[link] <- counts[link] + 1 if link >= 0 and link < askers.count.i64()
+                serving(askers, limits, signature, ports, counts[:], depth, ledger) can RequestStorage
+            if selected < 0:
+                Served{reply: answer.reply, ledger: answer.ledger, invocation: null}
+            else:
+                call = Invocation{library: askers[selected].library, selected: selected, first: first, stop: answer.ledger.exchanges.count, depth: depth}
+                Served{reply: answer.reply, ledger: answer.ledger, invocation: call}
+
+        # Dispatch only through the live catalog. A stored address is never
+        # sufficient authority to enter a library after an inquiry returns.
+        def replayed_result(askers: darray[Asker]&, result: Served&, ports: darray[darray[u8]]) -> Replayed can[RequestStorage]:
+            call: Invocation = get result.invocation else return Replayed{reply: ForeignRequests::refused(), faithful: false}
+            return Replayed{reply: ForeignRequests::refused(), faithful: false} if:
+                call.selected < 0 or call.selected.usize() >= askers.count
+                call.stop > result.ledger.exchanges.count
+                not same_library(askers[call.selected].library, call.library)
+            replayed_by(askers, call.selected, ports, result.ledger.exchanges[call.first:call.stop], call.depth) can RequestStorage
 
     private:
+        # Recursive frames carry no replay descriptor.
+        struct Response:
+            reply: RequestReply
+            ledger: Ledger
+
+        def same_library(left: RequestLibrary, right: RequestLibrary) -> bool:
+            left.begin.address == right.begin.address and left.actions.resume.address == right.actions.resume.address and left.actions.cancel.address == right.actions.cancel.address
+
         def replay_rows(library: RequestLibrary, ports: darray[darray[u8]], exchanges: view[Exchange], depth: i64) -> Replayed can[RequestStorage]:
             can RequestStorage:
                 heard: Heard =
@@ -122,11 +157,15 @@ module NestedRequests:
 
         # Each inquiry owns its counts. A sibling can use the same expert again
         # as soon as its previous invocation returns, including after suspension.
-        def serving(askers: darray[Asker]&, limits: Limits, signature: Signature, ports: darray[darray[u8]], counts: mutable view[i64], depth: i64, ledger: Ledger) -> Served can[Outside, RequestStorage]:
+        def serving(askers: darray[Asker]&, limits: Limits, signature: Signature, ports: darray[darray[u8]], counts: mutable view[i64], depth: i64, ledger: Ledger) -> (selected: i64, answer: Response) can[Outside, RequestStorage]:
             can RequestStorage:
                 chosen: i64 = eligible(askers, limits, signature, counts, ledger.spent)
-                return Served{reply: Outside.ask(signature.output, ports), ledger: ledger} if chosen < 0
-                conversed(askers, limits, chosen, ports, counts, depth, ledger)
+                answer: Response =
+                    if chosen < 0:
+                        Response{reply: Outside.ask(signature.output, ports), ledger: ledger}
+                    else:
+                        conversed(askers, limits, chosen, ports, counts, depth, ledger)
+                (chosen, answer)
 
         def eligible(askers: darray[Asker]&, limits: Limits, signature: Signature&, counts: view[i64], spent: i64) -> i64 can[Abort.Panic]:
             for asker in askers |index: mutable i64 = 0, chosen: mutable i64 = -1| -> chosen:
@@ -139,7 +178,7 @@ module NestedRequests:
             left.output == right.output and left.inputs.count == right.inputs.count and all index in 0..<left.inputs.count where left.inputs[index] == right.inputs[index]
 
         # Runs expert CHOSEN on PORTS, serving what it asks until it answers.
-        def conversed(askers: darray[Asker]&, limits: Limits, chosen: i64, ports: darray[darray[u8]], counts: mutable view[i64], depth: i64, ledger: Ledger) -> Served can[Outside, RequestStorage]:
+        def conversed(askers: darray[Asker]&, limits: Limits, chosen: i64, ports: darray[darray[u8]], counts: mutable view[i64], depth: i64, ledger: Ledger) -> Response can[Outside, RequestStorage]:
             can RequestStorage:
                 counts[chosen] <- counts[chosen] + 1
                 defer block:
@@ -149,21 +188,21 @@ module NestedRequests:
                 reply, spent, exchanges =
                     library: RequestLibrary = askers[chosen].library
                     while heard.state == TurnState.Asking |heard: mutable Heard = ForeignRequests::begun(library, ports), spent: i64 = ledger.spent + askers[chosen].cost, exchanges: mutable darray[Exchange] = ledger.exchanges| -> (ForeignRequests::concluded(heard), spent, exchanges):
-                        answer: Served = replied(askers, limits, chosen, heard, counts, depth + 1, Ledger{spent: spent, exchanges: exchanges})
+                        answer: Response = replied(askers, limits, chosen, heard, counts, depth + 1, Ledger{spent: spent, exchanges: exchanges})
                         spent <- answer.ledger.spent
                         exchanges <- answer.ledger.exchanges
                         exchanges <- exchanges.push(Exchange{depth: depth, asker: chosen, request: heard.request, ports: heard.ports, reply: answer.reply})
                         heard <- ForeignRequests::resumed(heard, answer.reply)
-                Served{reply: reply, ledger: Ledger{spent: spent, exchanges: exchanges}}
+                Response{reply: reply, ledger: Ledger{spent: spent, exchanges: exchanges}}
 
         # Serves the question expert CHOSEN waits with. Where serving it is given up, so is the
         # expert's invocation.
-        def replied(askers: darray[Asker]&, limits: Limits, chosen: i64, heard: Heard, counts: mutable view[i64], depth: i64, ledger: Ledger) -> Served can[Outside, RequestStorage]:
-            return Served{reply: ForeignRequests::refused(), ledger: ledger} if not declared(askers[chosen], heard.request)
+        def replied(askers: darray[Asker]&, limits: Limits, chosen: i64, heard: Heard, counts: mutable view[i64], depth: i64, ledger: Ledger) -> Response can[Outside, RequestStorage]:
+            return Response{reply: ForeignRequests::refused(), ledger: ledger} if not declared(askers[chosen], heard.request)
             waits: mutable bool = true
             defer block:
                 ForeignRequests::dropped(heard) if waits
-            answer: Served = serving(askers, limits, askers[chosen].asks[heard.request], heard.ports, counts, depth, ledger) can RequestStorage
+            _, answer = serving(askers, limits, askers[chosen].asks[heard.request], heard.ports, counts, depth, ledger) can RequestStorage
             waits <- false
             answer
 

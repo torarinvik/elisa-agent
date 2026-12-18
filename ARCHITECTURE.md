@@ -404,7 +404,17 @@ the selected depth. A faithful replay must finish with an answer or an
 abstention after exactly those exchanges. On divergence or provider failure,
 the host releases any pending request and withholds partial answers.
 
-For a ledger containing several invocations, pass `NestedRequests::replayed_by`
+Use `NestedRequests::replayed_result` with the original catalog, completed
+result and original input ports. The result records the root registration,
+depth and exchange bounds, even when the ledger already contains earlier
+calls. Replay checks all three entry addresses at that registration before
+dispatching through the live catalog. Keep the libraries loaded and the
+catalog and ledger unchanged. Address comparisons cannot distinguish
+instances sharing entry points or detect address reuse after reload.
+A suspended inquiry or a root handled entirely by `Outside` has no expert
+invocation to replay.
+
+For manual replay of a single invocation, pass `NestedRequests::replayed_by`
 the original catalog, the registration index and a borrowed slice covering
 one invocation. Save the ledger length before and after the call as slice
 bounds. Child exchanges precede the parent exchange that records their
