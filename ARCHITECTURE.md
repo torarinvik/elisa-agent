@@ -1879,13 +1879,15 @@ names are registered once per group. For groups with equivalent images,
 Elisa's `project_images` builds each comparison order once and selects
 the requested probes directly from the winning image of each row.
 Groups without alternative images retain their original orientation.
-The snapshot stays independent of later updates to Inquiry's buffers.
+Elisa writes the projection into the new learner's appendable row buffer.
+The learner copies shared action IDs and verdicts so subsequent changes
+to Inquiry's columns cannot affect pending judgements.
 
 The `inquiry rebuild` controls in `benchmarks/episode_cpu.py --workloads`
 measure rebuilding from retained history and casting the first vote.
 They require one `project_images` and one `relevance_replay` call per batch
 and compare against scalar judgement replay. Five samples on 18 December
-2026 measured 43.19–46.55% outside Elisa for 64 cases and 1.37–1.69%
+2026 measured 42.74–48.09% outside Elisa for 64 cases and 1.38–2.09%
 for 1,024 cases. Only the longer history met the 5% budget.
 
 The separate `learning.inquiry:replaying` control starts a fresh

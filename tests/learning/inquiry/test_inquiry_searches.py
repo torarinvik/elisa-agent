@@ -436,7 +436,8 @@ def test_grouped_projection_matches_independent_images(seed: int) -> None:
         if group in inquiry.same:
             rows = actions == kind
             expected[rows] = inquiry._imaged(codes[rows], inquiry.same[group], inquiry.pivot.get(group))
-    np.testing.assert_array_equal(inquiry._project(codes, actions, groups), expected[:, inquiry.view])
+    projected = inquiry._project(codes, actions, groups)
+    np.testing.assert_array_equal(projected, expected[:, inquiry.view].ravel())
 
 
 @pytest.mark.parametrize("bounds", [[0], [1, 2, 4], [0, -2, 4], [0, 3, 4], [0, 6, 4], [0, 2, 6]])
@@ -448,3 +449,28 @@ def test_projection_rejects_bad_group_boundaries_before_writing(bounds: list[int
         episodes.project_images(np.arange(4), 2, np.arange(2), np.array([0, 1, 1, 0]),
                                 np.array(bounds), np.array([-1, 0]), np.array([0]), output)
     assert output.tolist() == [-1, -1]
+
+
+@pytest.mark.parametrize("equivalent", [False, True])
+def test_replay_owns_projected_rows_and_snapshots_shared_columns(equivalent: bool) -> None:
+    from nca.learning.relevance import ReplayedRelevance
+
+    inquiry = Inquiry(range(2), lambda row, probe: row[probe], largest=1, turns=[(1, 0)])
+    inquiry.view = [0]
+    if equivalent:
+        inquiry.same = {"first": (1,)}
+    codes = np.array([[1, 0], [1, 1]], dtype=np.int64)
+    actions = np.array([0, 1], dtype=np.int64)
+    good = np.array([True, False])
+    groups = ["first", "second"]
+    projected = inquiry._project(codes, actions, groups)
+    learner = ReplayedRelevance(1, largest=1, values={0: 0, 1: 1})
+    learner._seed_columns(projected, actions, good, groups)
+    assert learner._pending[0] is projected
+    codes.fill(0)
+    actions.fill(0)
+    good.fill(False)
+    learner.judge((0,), "third", True)
+    assert learner.votes((0 if equivalent else 1,), "first") == (2, 0)
+    assert learner.votes((1,), "second") == (0, 2)
+    assert learner.votes((0,), "third") == (2, 0)
