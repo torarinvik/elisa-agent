@@ -35,6 +35,22 @@ def test_goal_controls_validate_entries_and_refuse_disabled_native_execution() -
         assert "native execution is disabled" in rows[0]
 
 
+def test_all_execution_streams_require_native_entries(monkeypatch: pytest.MonkeyPatch) -> None:
+    benchmarks = Path(__file__).resolve().parents[2] / "benchmarks"
+    monkeypatch.syspath_prepend(str(benchmarks))
+    streams = runpy.run_path(str(benchmarks / "execution" / "streams.py"))
+    providers = {name for name, factory in streams.items() if name.endswith("_execution") and callable(factory)}
+    assert providers
+    for library in ("EXPERT", "PORT_EXPERT", "SEQUENCE_SOURCE"):
+        monkeypatch.setenv(f"NCA_BENCH_{library}", "unused")
+    result = controls("execution.streams:")
+    assert result.returncode == 1
+    for provider in providers:
+        rows = [row for row in result.stdout.splitlines() if f"`execution.streams:{provider}`" in row]
+        assert len(rows) == 1
+        assert "native execution is disabled" in rows[0]
+
+
 def test_inquiry_rebuilds_require_native_image_selection_and_replay() -> None:
     result = controls("inquiry rebuild")
     assert result.returncode == 1

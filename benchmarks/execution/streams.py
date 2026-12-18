@@ -26,7 +26,7 @@ def witness_execution() -> Checked:
 
 
 def prepared_witness_execution() -> Checked:
-    """The same chain from a prepared snapshot of its witness and terms (``run_witness``)."""
+    """The same chain from a prepared snapshot of its witness and terms (``run_prepared_witness``)."""
     return planning.witness_execution(SCALE, prepared=True)
 
 

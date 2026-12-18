@@ -2351,7 +2351,12 @@ crossing needs some 35 µs of native work before any Python runs.
 `execution.streams` (in `benchmarks/execution/streams.py`) runs each planning
 control with sixteen times the work per crossing, 4,096 observations, items
 or leaves, as a sustained caller of the same operation would batch them.
-Run it with the same entries and libraries, for example
+Run all witness, graph and sequence controls with
+`python benchmarks/episode_cpu.py --cpu-budget 5 --workloads execution.streams:`.
+Set `NCA_BENCH_EXPERT`, `NCA_BENCH_PORT_EXPERT` and `NCA_BENCH_SEQUENCE_SOURCE`
+to the libraries built from `expert.elisa`, `ports.elisa` and
+`sequence_source.elisa` under `tests/native/`, respectively.
+For a single control, use the same entries and libraries, for example
 `execution.streams:sequence_execution --kernel episodes --entry run_sequence_map`.
 Five 256-batch samples each on 13 December 2026:
 
