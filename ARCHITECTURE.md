@@ -376,7 +376,10 @@ resume and cancel entries. Neither operation accepts a second library.
 The host gives begin, resume and cancel addresses distinct nominal types.
 This prevents mixing entry roles after lookup. The loader still trusts
 the signatures exported under the versioned symbol names.
-The provider checks the generation and claims the continuation once,
+A provider accepts an answer with confidence in [0, 1] or an abstention
+with zero confidence and no bytes. Any other reply consumes the ticket,
+cancels the continuation and returns `Failed` without delivering the reply
+to the expert. The provider checks the generation and claims the continuation once,
 including when a caller retries a stale ticket. The host must keep the
 library loaded until all its tickets are settled. It requires one delivery whose port
 ends partition all supplied bytes in order. An answer has exactly one

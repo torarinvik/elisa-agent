@@ -20,6 +20,8 @@ stands (`TurnState`), fills `turn` and gives its ports, those of a question or t
 of an answer, to `receiver` once before it returns: the bytes of all of them and where each
 ends. A ticket is spent by the call that resumes or cancels it. Every question must be
 resumed or cancelled, or its library keeps the suspended computation.
+A reply is Answered with confidence in [0, 1], or Abstained with no bytes and
+zero confidence. A malformed reply cancels the continuation and returns Failed.
 
 `Requested` implements the last two, which an expert exports as
 
@@ -76,7 +78,13 @@ module Requested:
             progress: Progress =
                 rest: Effects::Resume[RequestReply, Progress]? = Parking::claim[RequestReply, Progress](Parking::Ticket{cell: cell, generation: generation}) can Global{Read,Write}
                 if move rest is suspended:
-                    Effects::resume(move suspended, RequestReply{answered: outcome == TurnState.Answered.i64(), value: [byte for byte in reply], confidence: confidence})
+                    if outcome == TurnState.Answered.i64() and confidence >= 0.0 and confidence <= 1.0:
+                        Effects::resume(move suspended, RequestReply{answered: true, value: darray[u8](reply), confidence: confidence})
+                    elif outcome == TurnState.Abstained.i64() and reply.len == 0 and confidence == 0.0:
+                        Effects::resume(move suspended, RequestReply{answered: false, value: [], confidence: 0.0})
+                    else:
+                        Effects::cancel(move suspended)
+                        failed()
                 else:
                     failed()
             given(move progress, turn, receiver) can Global{Read,Write}
@@ -96,7 +104,7 @@ module Requested:
         # where there is no room to keep it.
         def parked(rest: Effects::Resume[RequestReply, Progress]?, turn: mutable RequestTurn&) -> bool can[Abort.Panic, Memory.Allocate]:
             if move rest is suspended:
-                ticket: Parking::Ticket = get Parking::park(move suspended) can Global{Read,Write} else return false
+                ticket: Parking::Ticket = get (Parking::park(move suspended) can Global{Read,Write}) else return false
                 turn.cell <- ticket.cell
                 turn.generation <- ticket.generation
             true

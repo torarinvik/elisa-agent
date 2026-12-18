@@ -30,8 +30,18 @@ def begin(storage: view[u8], starts: view[i64], stops: view[i64], turn: mutable 
         progress: Requested::Progress = started(storage[starts[0].usize()]) if starts.len == 1 and stops[0] == starts[0] + 1 else Requested::failed()
         return Requested::given(move progress, turn, receiver)
 
+def ignored(context: mutable void&?, bytes: view[u8], ends: view[i64]) -> void can[Abort.Panic, Memory.Allocate]:
+    return
+
 # Alternate entry for checking what the host accepts from an independent library.
 def sample(storage: view[u8], starts: view[i64], stops: view[i64], turn: mutable RequestTurn&, receiver: TurnReceiver&) -> i64 can[Abort.Panic, Memory.Allocate]:
+    if storage[0] == 8:
+        # Inject an unknown status directly, outside the host's typed reply API.
+        pending: mutable RequestTurn = RequestTurn{request: 0, confidence: 0.0, cell: 0, generation: 0}
+        _ = |pending|
+            sink = TurnReceiver{context: null, receive: ignored}
+            _ = begin(storage, starts, stops, &pending, &sink) can Global{Read,Write}
+        return Requested::resumed(pending.cell, pending.generation, storage[0:0], 42, 0.0, turn, receiver) can Global{Read,Write}
     if storage[0] == 0:
         return Requested::given(Requested::answered([], 0.0), turn, receiver) can Global{Read,Write}
     if storage[0] == 1:
