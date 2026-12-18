@@ -2105,6 +2105,13 @@ the packed schedule. `indexed_votes` reads the retained state, and
 errors leave the admitted rows and votes intact. The standalone inquiry
 test exercises resumption and rejection without a Python process.
 
+For a live Elisa producer, `InquiryLoop::run_indexed` drives an
+`InquiryLoop::IndexedInquiryStream` static handler. The producer fills
+prefixes of reusable judgment and query buffers and can use each round's
+votes to choose its next batch. It can end the stream or signal an error.
+The round limit leaves the learner ready to resume. A rejected batch
+does not reach the observer, and previously admitted batches remain usable.
+
 Python producers can use `IndexedInquirySession` as a context manager.
 Each `step` submits one batch of judgments and full-width queries in one
 call. Elisa validates the queries before admitting the batch, and the

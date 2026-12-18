@@ -21,6 +21,22 @@ extend InquiryLoop:
                 progress: mutable IndexedProgress
                 counted: mutable RelevanceCounts
 
+        struct IndexedInquiryBuffers:
+            codes: mutable view[i64]
+            actions: mutable view[i64]
+            verdicts: mutable view[u8]
+            queries: mutable view[i64]
+            asked: mutable view[i64]
+
+        struct IndexedInquiryBatchSize:
+            judgments: usize
+            queries: usize
+
+        effect IndexedInquiryStream:
+            # Fill the prefixes described by the returned sizes. Null ends the stream.
+            def next(codes: mutable view[i64], actions: mutable view[i64], verdicts: mutable view[u8], queries: mutable view[i64], asked: mutable view[i64]) -> InquiryLoop::IndexedInquiryBatchSize? error[EpisodeError]
+            def observe(probes: view[i64], tallies: view[f64]) -> void
+
         def indexed_inquiry(settings: IndexedInquiryConfig) -> IndexedInquiry error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
             raise EpisodeError.InvalidContract if:
                 not (settings.keep >= 0.0 and settings.keep < 1.0) or not (settings.price >= 0.0)
@@ -61,14 +77,39 @@ extend InquiryLoop:
         # Validate the following queries before admitting any rows in the batch.
         def step_indexed(state: mutable IndexedInquiry&, codes: view[i64], actions: view[i64], good: view[u8], queries: view[i64], asked: view[i64], tallies: mutable view[f64], probes: mutable view[i64]) -> usize error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
             raise EpisodeError.InvalidContract if probes.len != state.settings.probes
-            try check_indexed_queries(state, queries, asked, tallies)
-            try judge_indexed(state, codes, actions, good)
-            vote_indexed(state, queries, asked, tallies)
+            try apply_indexed(state, codes, actions, good, queries, asked, tallies)
             for index, probe in indexed_view(state).enumerate() |probes|:
                 probes[index] <- probe
             state.progress.held
 
+        # Borrow one workspace for the run. The handler sees each result before it fills the next batch.
+        def run_indexed(state: mutable IndexedInquiry&, input: mutable IndexedInquiryBuffers&, tallies: mutable view[f64], limit: usize) -> usize error[EpisodeError] can[Memory.Allocate, Abort.Panic, IndexedInquiryStream]:
+            width: usize = state.settings.probes
+            raise EpisodeError.InvalidContract if:
+                input.actions.len != input.verdicts.len
+                tallies.len % 2 != 0 or tallies.len / 2 != input.asked.len
+                not indexed_buffer_shape(input.codes.len, width, input.actions.len)
+                not indexed_buffer_shape(input.queries.len, width, input.asked.len)
+            for _ in 0..<limit |state, input, tallies, received: mutable usize = 0| -> received:
+                size: IndexedInquiryBatchSize = get (try IndexedInquiryStream.next(input.codes, input.actions, input.verdicts, input.queries, input.asked)) else break
+                _ = |state, tallies, received|
+                    raise EpisodeError.InvalidContract if size.judgments > input.actions.len or size.queries > input.asked.len
+                    _ = |state, tallies|
+                        votes: mutable view[f64] = tallies[:size.queries * 2]
+                        try apply_indexed(state, input.codes[:size.judgments * width], input.actions[:size.judgments], input.verdicts[:size.judgments], input.queries[:size.queries * width], input.asked[:size.queries], votes)
+                        IndexedInquiryStream.observe(indexed_view(state), votes)
+                    received <- received + 1
+
     private:
+        def indexed_buffer_shape(entries: usize, width: usize, rows: usize) -> bool can[Abort.Panic]:
+            return entries == 0 if width == 0
+            entries % width == 0 and entries / width == rows
+
+        def apply_indexed(state: mutable IndexedInquiry&, codes: view[i64], actions: view[i64], good: view[u8], queries: view[i64], asked: view[i64], tallies: mutable view[f64]) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
+            try check_indexed_queries(state, queries, asked, tallies)
+            try judge_indexed(state, codes, actions, good)
+            vote_indexed(state, queries, asked, tallies)
+
         def check_indexed_queries(state: IndexedInquiry&, queries: view[i64], asked: view[i64], tallies: view[f64]) -> void error[EpisodeError] can[Abort.Panic]:
             raise EpisodeError.InvalidContract if:
                 tallies.len % 2 != 0 or tallies.len / 2 != asked.len

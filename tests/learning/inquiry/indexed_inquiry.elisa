@@ -11,6 +11,76 @@ include "../../../src/nca/native/learning/inquiry_loop.elisa.inc"
 include "../../../src/nca/native/learning/indexed_inquiry.elisa.inc"
 include "../../../src/nca/native/learning/relevance_replay.elisa.inc"
 
+struct OnlineTrace:
+    mutable observed: usize
+    mutable next_code: i64
+
+handler static OnlineProducer(trace: mutable OnlineTrace&, excessive: bool) for InquiryLoop::IndexedInquiryStream:
+    def next(codes: mutable view[i64], actions: mutable view[i64], verdicts: mutable view[u8], queries: mutable view[i64], asked: mutable view[i64]) -> InquiryLoop::IndexedInquiryBatchSize? error[EpisodeError]:
+        return null if trace.observed == 2
+        return InquiryLoop::IndexedInquiryBatchSize{judgments: 3, queries: 1} if excessive
+        codes[0] <- trace.next_code
+        codes[1] <- 7
+        codes[2] <- 1
+        codes[3] <- 7
+        actions[0] <- 0
+        actions[1] <- 0
+        verdicts[0] <- 1
+        verdicts[1] <- 0
+        queries[0] <- trace.next_code
+        queries[1] <- 7
+        asked[0] <- 0
+        InquiryLoop::IndexedInquiryBatchSize{judgments: 2 if trace.observed == 0 else 1, queries: 1}
+
+    def observe(probes: view[i64], tallies: view[f64]) -> void:
+        assert(probes.len == 1 and probes[0] == 0 and tallies.len == 2)
+        # A good majority switches the next produced code.
+        trace.next_code <- 0 if tallies[1] > tallies[0] else 1
+        trace.observed <- trace.observed + 1
+
+handler static InterruptedInput() for InquiryLoop::IndexedInquiryStream:
+    def next(codes: mutable view[i64], actions: mutable view[i64], verdicts: mutable view[u8], queries: mutable view[i64], asked: mutable view[i64]) -> InquiryLoop::IndexedInquiryBatchSize? error[EpisodeError]:
+        raise EpisodeError.ResourceLimit
+
+    def observe(probes: view[i64], tallies: view[f64]) -> void:
+        assert(false)
+
+def produced() -> i32 error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
+    learner: mutable InquiryLoop::IndexedInquiry =
+        config: InquiryLoop::IndexedInquiryConfig = InquiryLoop::IndexedInquiryConfig{probes: 2, actions: 1, largest: 1, keep: 0.0, odds: false, price: 0.1, limit: 1}
+        try InquiryLoop::indexed_inquiry(config)
+    trace: mutable OnlineTrace = OnlineTrace{observed: 0, next_code: 0}
+    _ = |learner, trace|
+        codes: mutable i64[4] = []
+        actions: mutable i64[2] = []
+        verdicts: mutable u8[2] = []
+        queries: mutable i64[2] = []
+        asked: mutable i64[1] = []
+        tallies: mutable f64[2] = []
+        buffers: mutable InquiryLoop::IndexedInquiryBuffers = InquiryLoop::IndexedInquiryBuffers{codes: codes[:], actions: actions[:], verdicts: verdicts[:], queries: queries[:], asked: asked[:]}
+        can InquiryLoop::IndexedInquiryStream with OnlineProducer(&trace, false):
+            first: usize = try InquiryLoop::run_indexed(&learner, &buffers, tallies[:], 1)
+            return 11 if first != 1
+        return 12 if trace.observed != 1 or trace.next_code != 1 or InquiryLoop::indexed_judgements(learner) != 2
+        can InquiryLoop::IndexedInquiryStream with OnlineProducer(&trace, true):
+            rejected: i32 =
+                catch InquiryLoop::run_indexed(&learner, &buffers, tallies[:], 10):
+                    _: 13
+                    error problem: 0 if problem == EpisodeError.InvalidContract else 14
+            return rejected if rejected != 0
+        return 15 if trace.observed != 1 or InquiryLoop::indexed_judgements(learner) != 2
+        can InquiryLoop::IndexedInquiryStream with InterruptedInput():
+            interrupted: i32 =
+                catch InquiryLoop::run_indexed(&learner, &buffers, tallies[:], 1):
+                    _: 19
+                    error problem: 0 if problem == EpisodeError.ResourceLimit else 20
+            return interrupted if interrupted != 0
+        return 21 if InquiryLoop::indexed_judgements(learner) != 2
+        can InquiryLoop::IndexedInquiryStream with OnlineProducer(&trace, false):
+            rest: usize = try InquiryLoop::run_indexed(&learner, &buffers, tallies[:], 10)
+            return 16 if rest != 1
+    17 if trace.observed != 2 or InquiryLoop::indexed_judgements(learner) != 3 else 0
+
 def retained() -> i32 error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
     state: mutable InquiryLoop::IndexedInquiry =
         config: InquiryLoop::IndexedInquiryConfig = InquiryLoop::IndexedInquiryConfig{probes: 2, actions: 2, largest: 1, keep: 0.0, odds: false, price: 0.1, limit: -1}
@@ -50,5 +120,9 @@ def retained() -> i32 error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
 
 def main() -> i32 can[Memory.Allocate, Abort.Panic]:
     catch retained():
-        result: result
+        result:
+            return result if result != 0
+            catch produced():
+                streamed: streamed
+                error failure: 18
         error failure: 10
