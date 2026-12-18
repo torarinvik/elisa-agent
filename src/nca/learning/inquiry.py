@@ -87,6 +87,7 @@ def _episodes() -> Any:
         raise RuntimeError("an inquiring learner requires a compiled episodes extension with probe_costs")
     return module
 
+_History = tuple[np.ndarray, np.ndarray, np.ndarray, list[Hashable]]
 Case = tuple[tuple[Hashable, ...], Hashable, bool]
 
 
@@ -277,12 +278,12 @@ class Inquiry:
         start = len(self.cases)
         for situation, action, good in judged:
             self._recorded(situation, action, good)
-        self._replayed(start)
+        self._replayed(start, self._plain())
 
-    def _replayed(self, start: int) -> None:
+    def _replayed(self, start: int, history: _History) -> None:
         """Grows the view after each judgement past the first ``start`` natively, then learns over it."""
         held = list(self.view)
-        codes, actions, good, groups = self._plain()
+        codes, actions, good, groups = history
         if self.largest >= 1 and self.probes:
             view = np.zeros(len(self.probes), dtype=np.int64)
             view[:len(held)] = held
@@ -291,7 +292,7 @@ class Inquiry:
                                              -1 if self.limit is None else self.limit, np.empty(len(self.probes)))
             self.view = view[:length].tolist()
         if self.view != held:
-            self._learn()
+            self._learn(history)
         else:
             rows = self._project(codes[start:], actions[start:], groups, episodes=self._relevance._native)
             self._relevance._append_columns(rows, actions[start:], good[start:], groups)
@@ -314,22 +315,24 @@ class Inquiry:
                 self._learned(self._kept(readings, action, verdict), action, verdict)
             return
         start = self.judgements
-        labels, verdicts = list(actions), list(map(bool, good))
+        labels = list(actions)
+        verdicts = np.frombuffer(bytes(map(bool, good)), dtype=np.bool_)
         if len(labels) != len(rows) or len(verdicts) != len(rows):
             raise ValueError("judgements changed during admission")
         if self._deferred_actions is None and start:
             # Flush earlier scalar updates before validating the incoming action column.
             self._plain()
-        history = self._plain((rows, labels, verdicts))[0]
+        history = self._plain((rows, labels, verdicts))
         if self._deferred_actions is not None:
             self._deferred_actions.extend(labels)
         else:
-            listed = history[start:].tolist()
-            self.cases.extend(zip(map(tuple, listed), labels, verdicts, strict=True))
+            listed = history[0][start:].tolist()
+            flags = verdicts.tolist()
+            self.cases.extend(zip(map(tuple, listed), labels, flags, strict=True))
             self._codes.extend(listed)
-            self._good.extend(verdicts)
+            self._good.extend(flags)
         self.studied += len(self.probes) * len(rows)
-        self._replayed(start)
+        self._replayed(start, history)
 
     def _recorded(self, situation: Any, action: Hashable, good: bool) -> tuple[Hashable, ...]:
         """Reads every probe in ``situation`` and keeps the judgement; returns the readings."""
@@ -452,7 +455,7 @@ class Inquiry:
         first = min(self._images(action), key=lambda image: [codes[index] for index in image])
         return tuple(readings[index] for index in first[len(first) - len(self.view):])
 
-    def _plain(self, incoming: tuple[np.ndarray, list[Hashable], list[bool]] | None = None) -> tuple[np.ndarray, np.ndarray, np.ndarray, list[Hashable]]:
+    def _plain(self, incoming: tuple[np.ndarray, list[Hashable], np.ndarray] | None = None) -> _History:
         """The judgements as their actions share them, as read-only views: readings through each action's turn, the
         action shared, the verdict; and the shared actions as numbered. Kept between calls while the frames stand, in
         buffers that double as the judgements made since are added."""
@@ -651,12 +654,12 @@ class Inquiry:
         self._projection = self.turns, layout, columns
         return columns
 
-    def _learn(self) -> None:
+    def _learn(self, history: _History | None = None) -> None:
         """Learn over the view afresh from the judgements kept, each read through its action's turn."""
         learner = ReplayedRelevance(len(self.view), largest=self.largest, keep=self.keep, odds=self.odds,
                                     values=self._names)
         if self.judgements:
-            codes, actions, good, groups = self._plain()
+            codes, actions, good, groups = self._plain() if history is None else history
             rows = self._project(codes, actions, groups, episodes=learner._native)
             learner._append_columns(rows, actions, good, groups)
         self._relevance = learner

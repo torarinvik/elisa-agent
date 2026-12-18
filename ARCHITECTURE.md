@@ -1929,7 +1929,7 @@ scalar histories and requires two view updates, one initial replay and
 one replay that expands the relevance table. Elisa clears and rehashes
 private replacement storage before applying pending judgements. Python
 publishes the table only after success. Five samples on 18 December
-2026 measured 20.50–21.51%
+2026 measured 17.28–18.46%
 outside Elisa, above the 5% budget.
 
 The `inquiry rebuild` controls in `benchmarks/episode_cpu.py --workloads`

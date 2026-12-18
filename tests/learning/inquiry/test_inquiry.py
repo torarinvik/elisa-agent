@@ -369,7 +369,9 @@ def test_empty_coded_batch_and_out_of_range_readings_leave_history_unchanged() -
 def test_coded_history_materializes_live_lists_on_first_inspection(first: str) -> None:
     learner = Inquiry(range(2), lambda row, probe: row[probe], largest=1, coded=True)
     rows = np.array([[0, 1], [1, 0]], dtype=np.int32)
-    learner.judge_rows(rows, [1, True], [True, False])
+    verdicts = [True, False]
+    learner.judge_rows(rows, [1, True], verdicts)
+    verdicts.clear()
     rows.fill(0)
     learner.frames = {}
     learner.judge_rows(np.array([[1, 1]]), [2], [True])
@@ -382,6 +384,8 @@ def test_coded_history_materializes_live_lists_on_first_inspection(first: str) -
     learner.judge_rows(np.array([[0, 0]]), ["new"], [False])
     assert learner.cases is cases and getattr(learner, first) is initial
     assert cases[-1] == ((0, 0), "new", False)
+    assert all(type(case[2]) is bool for case in cases)
+    assert all(type(flag) is bool for flag in learner._good)
     assert learner._codes == [[0, 1], [1, 0], [1, 1], [0, 0]]
     assert learner._good == [True, False, True, False]
 
