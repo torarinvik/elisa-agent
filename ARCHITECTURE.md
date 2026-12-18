@@ -821,7 +821,25 @@ buffers. `gate` is a batch of one.
 over random routes, judges, confidences, proposals and installs, compares
 batches with proposals replayed one at a time, and checks a failure in the
 middle of a batch; `tests/native/replay.elisa` replays a batch without
-CPython. Replay through composed plans still runs in Python.
+CPython.
+
+`retention.graph.PreparedGraphReplay` compares two prepared compositions
+with identical input and output contracts and the same case count.
+These tapes contain expert applications and given inputs. Replay takes
+packed observations, nonempty packed labels and caller-verified baseline bits. Each case starts with an empty prior and gets its own
+graph budget. An abstention is wrong. Elisa checks the descriptors and
+workspace, executes both graphs, compares answers byte for byte, and
+publishes both outcome columns and tallies after both executions succeed.
+`retained_zero_losses` in [Execution/Memory.lean](lean/NCA/Execution/Memory.lean)
+covers zero loss for either abstract outcome comparison. The native
+execution and correspondence of its counts to those comparisons are
+checked by tests. The two graphs reuse one workspace. As with single-expert
+replay, experts must give repeatable answers without side effects. The generic
+`RouteCatalog` interface still executes its Python codecs and scorers.
+`tests/native/graph_replay.elisa` runs the packed gate without CPython.
+Use `benchmarks/episode_cpu.py --cpu-budget 5 --workloads "replay, composed graphs"`
+with `NCA_BENCH_PORTS` set to the compiled `tests/native/ports.elisa` library
+to compare native replay with batched native graphs scored in Python.
 
 `NativeReplay.consolidate` is the native form of `retention.consolidation`
 (§43.10) for such routes. `record` asks each chosen case of its route's

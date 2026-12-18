@@ -4,6 +4,7 @@ include "./graphs/slots.elisa.inc"
 include "./choosing/exploring.elisa.inc"
 include "./choosing/routing.elisa.inc"
 include "./retention/replay.elisa.inc"
+include "./retention/graph_replay.elisa.inc"
 include "./retention/recording.elisa.inc"
 include "./retention/fitting.elisa.inc"
 include "./retention/sampling.elisa.inc"
@@ -671,6 +672,7 @@ export pymodule episodes:
     fn run_routed
     fn run_routed_hosted
     fn replay
+    fn replay_graphs = Native::replay_graphs
     fn record_answers
     fn consolidate_selected
     fn consolidate_fitted

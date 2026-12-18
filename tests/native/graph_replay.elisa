@@ -1,0 +1,37 @@
+include "../../src/nca/native/experts.elisa.inc"
+include "../../src/nca/native/retention/replay.elisa.inc"
+include "../../src/nca/native/retention/graph_replay.elisa.inc"
+
+def checked_verdict(verdict: GraphReplayVerdict, outcomes: view[u8]) -> i32 can[Abort.Panic]:
+    return 2 if not verdict.accepted or verdict.retained_losses != 1 or verdict.retained_wins != 1
+    return 3 if verdict.current_losses != 1 or verdict.current_wins != 1
+    0 if outcomes[0] == 1 and outcomes[1] == 0 and outcomes[2] == 0 and outcomes[3] == 1 else 4
+
+def main() -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+    paths: u8[11] = [46, 47, 112, 111, 114, 116, 115, 46, 115, 111, 0]
+    columns: i64[4] = [11, 2, 2, 2]
+    first: i64[7] = [2, 2, 2, 2, -2, -1, 0]
+    second: i64[7] = [2, 2, 2, 2, -1, -2, 0]
+    observations: u8[4] = [80, 65, 81, 66]
+    input_ends: i64[4] = [1, 2, 3, 4]
+    labels: u8[4] = [65, 80, 81, 66]
+    label_ends: i64[2] = [2, 4]
+    baseline: u8[2] = [1, 0]
+    scratch: mutable u8[2] = []
+    answers: mutable u8[4] = []
+    lengths: mutable i64[2] = []
+    choices: mutable i64[2] = []
+    staged: mutable u8[4] = []
+    outcomes: mutable u8[4] = []
+    catch Native::replay_graphs(
+        ReplayGraph{program: first[:], paths: paths[:], columns: columns[:], confidence: 1.0},
+        ReplayGraph{program: second[:], paths: paths[:], columns: columns[:], confidence: 1.0},
+        RetainedCases{inputs: observations[:], input_ends: input_ends[:], labels: labels[:],
+                      label_ends: label_ends[:], baseline: baseline[:]},
+        GraphReplayWorkspace{scratch: scratch[:], answers: answers[:], lengths: lengths[:],
+                             choices: choices[:], staged: staged[:]},
+        1, outcomes[:]) can Global{Read,Write}:
+        result:
+            checked_verdict(result, outcomes[:])
+        error failure:
+            1

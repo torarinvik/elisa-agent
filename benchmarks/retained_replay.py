@@ -23,11 +23,14 @@ from itertools import chain
 from pathlib import Path
 from time import perf_counter
 
+from nca.abi import Contract, Manifest, Message
 from nca.effects import effect_scope, expert_scope
+from nca.episodes import GraphSession, Packed, PortExpert, PreparedGraph
 from nca.evidence import benchmark, evaluation
 from nca.memory import MemoryRecord, MemoryStore
 from nca.objects import Attestation, digest
 from nca.retention import replay_gate
+from nca.retention.graph import GraphReplayVerdict, PreparedGraphReplay
 from nca.retention.native import NativeReplay
 
 
@@ -166,6 +169,93 @@ def native() -> tuple[Callable[[], int], Callable[[], None]]:
 
     return run, check
 
+
+
+class _ReplayExpert:
+    """A typed registration for a benchmark library, with no host callback."""
+
+    def __init__(self, source: str, target: str) -> None:
+        self.manifest = Manifest(f"read-{source}-{target}", "1", Contract((source,), target))
+
+    @property
+    def identity(self) -> str:
+        return self.manifest.ref
+
+    def invoke(self, *args: object, **kwargs: object) -> Message:
+        raise RuntimeError("graph replay must use the installed native implementation")
+
+
+def _composed_replay(native_gate: bool) -> tuple[Callable[[], int], Callable[[], None]]:
+    count = 1024
+    implementation = PortExpert(Path(os.environ["NCA_BENCH_PORTS"]))
+
+    def compile_graph(types: tuple[str, ...]) -> PreparedGraph:
+        entries = [(_ReplayExpert(source, target), implementation) for source, target in zip(types, types[1:])]
+        session = GraphSession(entries, ["input"], ["output"])
+        handle = session.planner.type_handle
+        session.planner.run(array("q", [handle("input")]), array("q", [1, handle("output"), 4]))
+        return session.prepare(0, steps=count, output_type="output", capacity=1, budget=3 * count,
+                               confidence=1.0, scratch=bytearray(3))
+
+    current = compile_graph(("input", "feature", "output"))
+    candidate = compile_graph(("input", "feature", "refined", "output"))
+    inputs = bytes(index % 256 for index in range(count))
+    labels = bytes(value ^ (index % 3 == 0) for index, value in enumerate(inputs))
+    baseline = bytes((index % 4 != 0) for index in range(count))
+    ends = array("q", range(1, count + 1))
+    observations, expected_labels = Packed(inputs, ends), Packed(labels, ends)
+    expected_old = bytes(value == label for value, label in zip(inputs, labels, strict=True))
+    expected_new = bytes((value ^ 1) == label for value, label in zip(inputs, labels, strict=True))
+    limit = count // 2
+
+    def tally(old: bytes, new: bytes) -> GraphReplayVerdict:
+        retained_losses = sum(prior > after for prior, after in zip(baseline, new, strict=True))
+        retained_wins = sum(prior < after for prior, after in zip(baseline, new, strict=True))
+        current_losses = sum(prior > after for prior, after in zip(old, new, strict=True))
+        current_wins = sum(prior < after for prior, after in zip(old, new, strict=True))
+        return GraphReplayVerdict(retained_losses <= limit and current_losses <= limit,
+                                  retained_losses, retained_wins, current_losses, current_wins)
+
+    expected = tally(expected_old, expected_new)
+    verdict: GraphReplayVerdict | None = None
+    old = new = b""
+    if native_gate:
+        replay = PreparedGraphReplay(current, candidate)
+
+        def run() -> int:
+            nonlocal verdict
+            verdict = replay.gate(observations, expected_labels, baseline, max_losses=limit)
+            return count
+
+        def outcomes() -> tuple[bytes, bytes]:
+            previous, proposed = replay.outcomes()
+            return bytes(previous), bytes(proposed)
+    else:
+        def run() -> int:
+            nonlocal old, new, verdict
+            old, new = (
+                bytes(result.value(row) == bytes([label]) for row, label in enumerate(labels))
+                for result in (current.run(observations), candidate.run(observations))
+            )
+            verdict = tally(old, new)
+            return count
+
+        def outcomes() -> tuple[bytes, bytes]:
+            return old, new
+
+    def check() -> None:
+        if verdict != expected or outcomes() != (expected_old, expected_new):
+            raise RuntimeError("composed graph replay disagrees with exact per-case outcomes")
+
+    return run, check
+
+
+def composed() -> tuple[Callable[[], int], Callable[[], None]]:
+    return _composed_replay(True)
+
+
+def composed_reference() -> tuple[Callable[[], int], Callable[[], None]]:
+    return _composed_replay(False)
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
