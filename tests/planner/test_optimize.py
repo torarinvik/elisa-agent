@@ -585,3 +585,49 @@ def test_minimum_extracts_the_first_equal_cost_rule_in_schedule_order() -> None:
         assert records == [winner, 0, 0, -1, 0]
         assert costs[0] == 1.
         assert choices[0] == winner
+
+
+def test_repeated_registration_keeps_private_columns_and_current_experts() -> None:
+    from nca import native
+    from nca.optimize import GroundPlanner
+
+    if native.load("planning") is None:
+        pytest.skip("native planning disabled")
+    source = Stub(Manifest("source", "1", Contract(("a",), "b"), cost=2.))
+    owner = Stub(Manifest("owner", "1", Contract((), "c", ((("a",), "b"),)),
+                          calls=(Calls(3.),), expected_calls=(Calls(1.),)))
+    modules = [owner, source]
+    for _ in range(3):
+        planner = GroundPlanner(modules, ())
+        assert planner.minimum("c", 1) == (Apply(owner, (), (Apply(source, (Given("a"),)),)), 7.)
+        planner._prices[0] = 123.
+    replacement = Stub(owner.manifest)
+    modules[0] = replacement
+    result = GroundPlanner(modules, ()).minimum("c", 1)
+    assert result is not None and isinstance(result[0], Apply)
+    assert result[0].module is replacement and result[1] == 7.
+    for _ in range(3):
+        assert GroundPlanner(modules, (), expected=True).solve([1]).cost(0, "c") == 3.
+    assert GroundPlanner(modules, ("b",), goals=("d",)).solve([1]).cost(0, "c") == 7.
+    modules.reverse()
+    assert GroundPlanner(modules, ()).solve([1]).cost(0, "c") == 7.
+    source.manifest = Manifest("source", "1", Contract(("a",), "b"), cost=4.)
+    assert GroundPlanner(modules, ()).solve([1]).cost(0, "c") == 13.
+
+
+def test_registration_rechecks_mutable_slot_charges() -> None:
+    from typing import cast
+
+    from nca import native
+    from nca.optimize import GroundPlanner
+
+    if native.load("planning") is None:
+        pytest.skip("native planning disabled")
+    # Untyped callers can supply a mutable list despite the tuple annotation.
+    charges = [Calls(2.)]
+    source = Stub(Manifest("source", "1", Contract((), "a")))
+    owner = Stub(Manifest("owner", "1", Contract((), "b", (((), "a"),)),
+                          calls=cast(tuple[Calls, ...], charges)))
+    for price in (2., 2., 4., 5.):
+        charges[0] = Calls(price)
+        assert GroundPlanner([source, owner], ()).solve([1]).cost(0, "b") == price + 1.

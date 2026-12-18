@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import operator
 import sys
 from array import array
 from collections.abc import Callable, Mapping, Sequence
@@ -12,7 +13,7 @@ from types import ModuleType
 from typing import TYPE_CHECKING
 
 from nca import native
-from nca.abi import Module, TypeId, elem_type, variables_of
+from nca.abi import Calls, Contract, Manifest, Module, TypeId, elem_type, variables_of
 from nca.planner.positions import PositionGraph
 from nca.planner.scoped import ScopedGraph, install_scopes
 from nca.planner.specialize import (
@@ -70,6 +71,52 @@ def grounded(modules: Sequence[Module], available: Sequence[TypeId],
     """Require native specialization. Prices are needed only by priced queries."""
     return (not any(m.manifest.contract.variables for m in modules)
             or supported_instances(modules, available, goals))
+
+
+def _immutable_declaration(manifest: Manifest, expected: bool) -> bool:
+    """Only reuse concrete, immutable ABI data. Ignore unrelated expert metadata."""
+    if type(manifest) is not Manifest or type(manifest.contract) is not Contract:
+        return False
+    contract = manifest.contract
+    calls = manifest.expected_calls if expected and manifest.expected_calls is not None else manifest.calls
+    return (type(contract.inputs) is tuple and type(contract.slots) is tuple
+            and type(contract.output) is str and all(type(t) is str for t in contract.inputs)
+            and all(type(slot) is tuple and type(slot[0]) is tuple and type(slot[1]) is str
+                    and all(type(t) is str for t in slot[0]) for slot in contract.slots)
+            and type(manifest.cost) in (int, float) and type(calls) is tuple
+            and all(type(c) is Calls and type(c.fixed) in (int, float)
+                    and type(c.per_element) in (int, float) for c in calls))
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class _Registration:
+    manifests: tuple[Manifest, ...]
+    names: tuple[TypeId, ...]
+    scopes: tuple[tuple[TypeId, ...], ...]
+    expected: bool
+
+    def matches(self, other: _Registration) -> bool:
+        return (self.expected == other.expected and len(self.manifests) == len(other.manifests)
+                and all(map(operator.is_, self.manifests, other.manifests))
+                and self.names == other.names and self.scopes == other.scopes)
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class _DeclarationTemplate:
+    """Private unexpanded columns. Installed planners always copy into their own arrays."""
+
+    outputs: array[int]
+    splits: array[int]
+    ends: array[int]
+    inputs: array[int]
+    prices: array[float]
+    fixed: array[float]
+    rates: array[float]
+
+
+# One recent library. Admit only on repeated installation, so a changing
+# stream of declarations pays neither the snapshot copy nor its validation.
+_recent: tuple[_Registration | None, _DeclarationTemplate | None] = (None, None)
 
 
 class GroundPlanner:
@@ -400,30 +447,31 @@ class GroundPlanner:
         self._fixed = array("d", [0.]) * ports
         self._rates = array("d", [0.]) * ports
 
-        # Pack one template. Slot inputs are absolute, ordinary inputs local.
-        port = 0
-        for index, contract in enumerate(contracts):
-            m = manifests[index]
-            self._outputs[index] = ids[contract.output]
-            calls = m.expected_calls if expected and m.expected_calls is not None else m.calls
-            if self._priced:
-                self._priced = len(calls) == len(contract.slots) and _packable(m.cost)
-                if self._priced:
-                    self._prices[index] = m.cost
-            for slot, (inputs, target) in enumerate(contract.slots):
-                self._inputs[port] = scope_ids[inputs] * width + ids[target]
-                if self._priced:
-                    charge = calls[slot]
-                    self._priced = _packable(charge.fixed) and _packable(charge.per_element)
-                    if self._priced:
-                        self._fixed[port] = charge.fixed
-                        self._rates[port] = charge.per_element
-                port += 1
-            self._splits[index] = port
-            for arg in contract.inputs:
-                self._inputs[port] = ids[arg]
-                port += 1
-            self._ends[index] = port
+        # Specialized contracts can differ even for the same manifest.
+        global _recent
+        previous, template = _recent
+        key = _Registration(manifests, self._names, self._scopes, expected) if instances is None else None
+        repeated = key is not None and previous is not None and key.matches(previous)
+        if repeated and template is not None:
+            count = len(contracts)
+            self._outputs[:count] = template.outputs
+            self._splits[:count] = template.splits
+            self._ends[:count] = template.ends
+            self._inputs[:template_ports] = template.inputs
+            self._prices[:count] = template.prices
+            self._fixed[:template_ports] = template.fixed
+            self._rates[:template_ports] = template.rates
+        else:
+            self._pack_declarations(contracts, manifests, scope_ids, expected)
+            if key is not None:
+                template = None
+                if repeated and self._priced and all(_immutable_declaration(m, expected) for m in manifests):
+                    count = len(contracts)
+                    template = _DeclarationTemplate(
+                        self._outputs[:count],
+                        self._splits[:count], self._ends[:count], self._inputs[:template_ports],
+                        self._prices[:count], self._fixed[:template_ports], self._rates[:template_ports])
+                _recent = key, template
         columns = (width, len(contracts), sequences, sources, limits, self._declarations,
                    self._outputs, self._splits, self._ends, self._inputs)
         try:
@@ -447,6 +495,34 @@ class GroundPlanner:
         independent = (not required and len(set(root)) == len(root)
                        and not sequence_ids and not shared_root)
         self._optional = array("q", (self._targets[t] for t in root)) if independent else None
+
+    def _pack_declarations(self, contracts: tuple[Contract, ...], manifests: tuple[Manifest, ...],
+                           scope_ids: dict[tuple[TypeId, ...], int], expected: bool) -> None:
+        # Slot inputs are absolute, ordinary inputs local.
+        ids, width = self._targets, self._type_count
+        port = 0
+        for index, contract in enumerate(contracts):
+            m = manifests[index]
+            self._outputs[index] = ids[contract.output]
+            calls = m.expected_calls if expected and m.expected_calls is not None else m.calls
+            if self._priced:
+                self._priced = len(calls) == len(contract.slots) and _packable(m.cost)
+                if self._priced:
+                    self._prices[index] = m.cost
+            for slot, (inputs, target) in enumerate(contract.slots):
+                self._inputs[port] = scope_ids[inputs] * width + ids[target]
+                if self._priced:
+                    charge = calls[slot]
+                    self._priced = _packable(charge.fixed) and _packable(charge.per_element)
+                    if self._priced:
+                        self._fixed[port] = charge.fixed
+                        self._rates[port] = charge.per_element
+                port += 1
+            self._splits[index] = port
+            for arg in contract.inputs:
+                self._inputs[port] = ids[arg]
+                port += 1
+            self._ends[index] = port
 
     def _check_priced(self) -> None:
         if not self._priced:
