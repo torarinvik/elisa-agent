@@ -78,7 +78,7 @@ import numpy as np
 
 from nca import native
 
-from .relevance import ReplayedRelevance
+from .relevance import ReplayedRelevance, _ActionCodes, _check_readings
 
 
 def _episodes() -> Any:
@@ -89,15 +89,6 @@ def _episodes() -> Any:
 
 _History = tuple[np.ndarray, np.ndarray, np.ndarray, list[Hashable]]
 Case = tuple[tuple[Hashable, ...], Hashable, bool]
-
-
-class _ActionCodes(dict[Hashable, int]):
-    """Number shared actions densely in first-seen order."""
-
-    def __missing__(self, action: Hashable) -> int:
-        code = len(self)
-        self[action] = code
-        return code
 
 
 class SelfCodes(dict):
@@ -304,12 +295,9 @@ class Inquiry:
         rows = np.asarray(rows)
         if rows.ndim != 2 or rows.shape != (len(actions), len(self.probes)) or len(good) != len(actions):
             raise ValueError(f"each situation is a row of {len(self.probes)} readings, one per judged action")
-        if rows.dtype.kind not in "iu" or (rows.size and int(rows.min()) < 0):
-            raise ValueError("a coded learner reads non-negative integers")
+        _check_readings(rows)
         if not len(rows):
             return
-        if rows.dtype.kind == "u" and rows.size and int(rows.max()) > np.iinfo(np.int64).max:
-            raise ValueError("coded readings must fit in signed 64-bit integers")
         if not self._plainly_grown() or self.__dict__.get("_met") or self.frames:
             for readings, action, verdict in zip(map(tuple, rows.tolist()), actions, map(bool, good), strict=True):
                 self._learned(self._kept(readings, action, verdict), action, verdict)

@@ -231,6 +231,22 @@ class Relevance:
         return guesses.choice(kept)
 
 
+class _ActionCodes(dict[Hashable, int]):
+    """Number shared actions densely in first-seen order."""
+
+    def __missing__(self, action: Hashable) -> int:
+        code = len(self)
+        self[action] = code
+        return code
+
+
+def _check_readings(rows: np.ndarray) -> None:
+    if rows.dtype.kind not in "iu" or (rows.size and rows.dtype.kind == "i" and rows.min() < 0):
+        raise ValueError("a coded learner reads non-negative integers")
+    if rows.size and rows.dtype.kind == "u" and int(rows.max()) > np.iinfo(np.int64).max:
+        raise ValueError("coded readings must fit in signed 64-bit integers")
+
+
 class ReplayedRelevance:
     """``Relevance`` with each action apart and no ordered or context components, counted in Elisa.
 
@@ -255,7 +271,7 @@ class ReplayedRelevance:
         self.keep, self.negligible, self.odds = keep, negligible, odds
         self._sets = sum(comb(components, size) for size in range(min(largest, components) + 1))
         self._values: dict[Hashable, int] = {} if values is None else values
-        self._actions: dict[Hashable, int] = {}
+        self._actions = _ActionCodes()
         self._judgements = 0
         self._pending: tuple[array, array, array] = (array("q"), array("q"), array("B"))
         self._records: tuple[np.ndarray, ...] = ()
@@ -331,13 +347,15 @@ class ReplayedRelevance:
         count = len(actions)
         if rows.shape != (count, self.components) or len(good) != count:
             raise ValueError(f"each judgement is a coded row of {self.components} components")
+        if rows.size:
+            _check_readings(rows)
         codes, judged, goods = self._pending
         coded = self._actions
         previous, known = len(goods), len(coded)
         try:
             values = np.ascontiguousarray(rows, dtype=np.int64)
-            codes.frombytes(memoryview(values.reshape(-1)).cast("B"))
-            judged.extend([coded.setdefault(action, len(coded)) for action in actions])
+            codes.frombytes(memoryview(values.ravel()).cast("B"))
+            judged.fromlist(list(map(coded.__getitem__, actions)))
             goods.frombytes(bytes(map(bool, good)))
             if len(judged) != previous + count or len(goods) != len(judged):
                 raise ValueError("judgements changed while being coded")

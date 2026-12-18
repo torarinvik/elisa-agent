@@ -334,3 +334,18 @@ def test_growth_replays_into_dirty_storage_and_preserves_old_table_on_rejection(
     assert grow(*old, *records, *fresh, *batch) == 0
     assert fresh[2][0] == old[2][0]
     assert list(tallies) == [2, 0]
+
+
+@pytest.mark.parametrize("invalid", [-1, 0.5, 2**63])
+def test_invalid_coded_readings_leave_pending_votes_replayable(invalid: int | float) -> None:
+    import numpy as np
+
+    learner = ReplayedRelevance(1, largest=1, values={0: 0, 1: 1})
+    learner.judge_coded(np.array([[0]]), ["first"], [True])
+    with pytest.raises(ValueError):
+        learner.judge_coded(np.array([[invalid]]), ["discard"], [False])
+    assert learner.judgements == 1
+    assert learner._actions == {"first": 0}
+    assert learner.votes((0,), "first") == (2.0, 0.0)
+    learner.judge_coded(np.array([[1]], dtype=np.uint64), ["next"], [False])
+    assert learner.votes((1,), "next") == (0.0, 2.0)
