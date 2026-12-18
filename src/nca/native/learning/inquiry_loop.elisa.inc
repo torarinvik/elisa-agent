@@ -95,6 +95,9 @@ module InquiryLoop:
 
     # The arrays of RelevanceState's records and class table.
     struct RelevanceCounts:
+        # Fixed for this view, shared by every vote and judgement.
+        members: darray[i64]
+        ends: darray[i64]
         alive: mutable darray[u8]
         predicted: mutable darray[u8]
         contradicted: mutable darray[i64]
@@ -202,8 +205,11 @@ module InquiryLoop:
     def grow(settings: Inquirer&, state: mutable Inquiring, view: mutable view[i64], held: usize) -> (held: usize, state: Inquiring) error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
         grown: usize =
             kept: usize =
-                sharing: Shared = shared(settings, state, view[0..<held], true)
-                (ProbeCosts::shed(judgements(settings, sharing, state), view, held, settings.largest.usize(), settings.price) if settings.sheds and state.realigned else held)
+                if settings.sheds and state.realigned:
+                    sharing: Shared = shared(settings, state, view[0..<held], true)
+                    ProbeCosts::shed(judgements(settings, sharing, state), view, held, settings.largest.usize(), settings.price)
+                else:
+                    held
             sharing: Shared = shared(settings, state, view[0..<kept], true)
             ViewGrowth::grown_by(judgements(settings, sharing, state), view, kept, ViewGrowth::Growth{largest: settings.largest, price: settings.price, limit: settings.limit, pairs: settings.pairs, coarsest: settings.coarsest, shortlist: settings.shortlist}, state.offers[:])
         (grown, try relearned(settings, state, view[0..<grown]) if grown != held or state.realigned or state.told else state)
@@ -212,7 +218,8 @@ module InquiryLoop:
         RelevanceState::Settings{width: width, largest: settings.largest.usize(), keep: settings.keep, negligible: 1e-9, odds: settings.odds}
 
     def empty_counts(settings: Inquirer&, width: usize) -> RelevanceCounts can[Memory.Allocate, Abort.Panic]:
-        RelevanceCounts{alive: [], predicted: [], contradicted: [], right: [], weight: [], keys: [-1 for _ in 0..<FirstSlots * (2 + settings.largest.usize())], counts: [0 for _ in 0..<2 * FirstSlots], used: [0]}
+        members, ends = RelevanceState::family(width, settings.largest.usize())
+        RelevanceCounts{members: members, ends: ends, alive: [], predicted: [], contradicted: [], right: [], weight: [], keys: [-1 for _ in 0..<FirstSlots * (2 + settings.largest.usize())], counts: [0 for _ in 0..<2 * FirstSlots], used: [0]}
 
     # The world's offers for `step`, asking again with more room when it needs it.
     def offered(step: i64, probes: usize) -> Offered error[EpisodeError] can[Memory.Allocate, Abort.Panic, InquiryWorld]:
@@ -267,7 +274,7 @@ module InquiryLoop:
                 grouped: ActionGroups = grouping(state)
                 [kind_of(grouped, state, offers.actions[offer]) for offer in 0..<offers.count]
             queries: darray[i64] = [code for offer in 0..<offers.count for code in seen(settings, state, offers.codes[offer * settings.probes..<(offer + 1) * settings.probes], offers.actions[offer], view)]
-            RelevanceState::votes(relevance(settings, view.len), records_of(state.counted), classes_of(state.counted), queries[:], asked[:], tallies[:])
+            RelevanceState::votes_family(relevance(settings, view.len), records_of(state.counted), classes_of(state.counted), state.counted.members[:], state.counted.ends[:], queries[:], asked[:], tallies[:])
         tallies
 
     # The learner's number for a world's action: by first judgement, or one past the highest if unjudged.
@@ -316,10 +323,9 @@ module InquiryLoop:
     # The counts with judgements added, the class table and records grown as they need.
     def counted_into(settings: Inquirer&, counted: mutable RelevanceCounts, width: usize, codes: darray[i64]&, actions: darray[i64]&, good: darray[u8]&, kinds: i64) -> RelevanceCounts error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
         rules: RelevanceState::Settings = relevance(settings, width)
-        members, ends = RelevanceState::family(width, rules.largest)
-        sets: usize = ends.count - 1
+        sets: usize = counted.ends.count - 1
         while true |counted| -> counted:
-            status: i64 = RelevanceState::judge_family(rules, records_of(counted), classes_of(counted), members[:], ends[:], codes[:], actions[:], good[:])
+            status: i64 = RelevanceState::judge_family(rules, records_of(counted), classes_of(counted), counted.members[:], counted.ends[:], codes[:], actions[:], good[:])
             break if status == RelevanceState::Judged
             raise EpisodeError.ResourceLimit if status != RelevanceState::TableFull and status != RelevanceState::RecordsFull
             counted <- (regrown(settings, rules, counted, 2 * (counted.used[0].usize() + sets * actions.count)) if status == RelevanceState::TableFull else widened(settings, counted, kinds.usize() * sets))
@@ -331,14 +337,14 @@ module InquiryLoop:
                 while true |slots: mutable usize = counted.counts.count / 2| -> slots:
                     break if slots >= needed
                     slots <- 2 * slots
-            RelevanceCounts{alive: counted.alive, predicted: counted.predicted, contradicted: counted.contradicted, right: counted.right, weight: counted.weight, keys: [-1 for _ in 0..<slots * (2 + settings.largest.usize())], counts: [0 for _ in 0..<2 * slots], used: [0]}
+            RelevanceCounts{members: counted.members, ends: counted.ends, alive: counted.alive, predicted: counted.predicted, contradicted: counted.contradicted, right: counted.right, weight: counted.weight, keys: [-1 for _ in 0..<slots * (2 + settings.largest.usize())], counts: [0 for _ in 0..<2 * slots], used: [0]}
         RelevanceState::regrow(rules, classes_of(counted), classes_of(fresh))
         fresh
 
     # The counts with records for `size` action-and-set pairs, the new ones fresh.
     def widened(settings: Inquirer&, counted: mutable RelevanceCounts, size: usize) -> RelevanceCounts can[Memory.Allocate, Abort.Panic]:
         held: usize = counted.alive.count
-        RelevanceCounts{alive: [counted.alive[place] if place < held else 1.u8() for place in 0..<size], predicted: [counted.predicted[place] if place < held else 0.u8() for place in 0..<size], contradicted: [counted.contradicted[place] if place < held else 0 for place in 0..<size], right: [counted.right[place] if place < held else 0 for place in 0..<size], weight: [counted.weight[place] if place < held else (0.0 if settings.odds else 1.0) for place in 0..<size], keys: counted.keys, counts: counted.counts, used: counted.used}
+        RelevanceCounts{members: counted.members, ends: counted.ends, alive: [counted.alive[place] if place < held else 1.u8() for place in 0..<size], predicted: [counted.predicted[place] if place < held else 0.u8() for place in 0..<size], contradicted: [counted.contradicted[place] if place < held else 0 for place in 0..<size], right: [counted.right[place] if place < held else 0 for place in 0..<size], weight: [counted.weight[place] if place < held else (0.0 if settings.odds else 1.0) for place in 0..<size], keys: counted.keys, counts: counted.counts, used: counted.used}
 
     # The learner with its counts made afresh over a grown view.
     def relearned(settings: Inquirer&, state: mutable Inquiring, view: view[i64]) -> Inquiring error[EpisodeError] can[Memory.Allocate, Abort.Panic]:

@@ -1862,7 +1862,7 @@ a quiet machine for the rows marked so):
 | causal learning | `causal:encoded_learning` | 0.37–0.47% | 0.10 ms |
 | forecasting | `forecasting:encoded_episodes` | 0.29–0.37% | 0.15 ms |
 | expert execution | `execution.streams:sequence_execution` | 0.46–0.53% | 0.17 ms |
-| live judging | `learning.inquiry:judging` (14 December; `NCA_BENCH_WORLD` from `tests/learning/inquiry/inquiry_world.elisa`) | 0.31–0.39% | 2.2 ms |
+| live judging | `learning.inquiry:judging` (18 December; `NCA_BENCH_WORLD` from `tests/learning/inquiry/inquiry_world.elisa`) | 0.30–0.52% | 2.7 ms |
 
 Remeasured on 14 December 2026 (five samples each; `execution.slots:planned` was not run,
 its slot library not being built): every row but two stays within the allowance, the
@@ -1947,8 +1947,12 @@ Python reserves private record and class arrays for the first batch.
 Elisa checks capacity and query shape before initializing those arrays
 in `relevance_replay`. Python publishes them only after success. It
 enumerates the component sets once for both judging and voting. The
-standalone inquiry loop also retains this enumeration across table growth
-during a judgement batch. Five samples on 18 December 2026 measured
+standalone inquiry loop retains this enumeration with the counts across
+votes, judgements and table growth. Rebuilding the counts creates a new
+enumeration for the current view. The loop prepares a separate history
+for shedding only when realignment can remove probes.
+
+Five samples of the fresh replay control on 18 December 2026 measured
 6.70–7.55% outside Elisa with one crossing per batch, above the 5% target.
 
 `Examiner.test_many` (`loss_tests`) runs one loss test from each of several first cases in
