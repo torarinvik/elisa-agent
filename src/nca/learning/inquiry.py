@@ -239,23 +239,22 @@ class Inquiry:
             self._recorded(situation, action, good)
         self._replayed(start)
 
-    def _replayed(self, start: int) -> None:
+    def _replayed(self, start: int, incoming: np.ndarray | None = None) -> None:
         """Grows the view after each judgement past the first ``start`` natively, then learns over it."""
         held = list(self.view)
-        if self.largest >= 1:
-            codes, actions, good = self._plain()[:3]
+        codes, actions, good, groups = self._plain(incoming)
+        if self.largest >= 1 and self.probes:
             view = np.zeros(len(self.probes), dtype=np.int64)
             view[:len(held)] = held
-            length = _episodes().view_replay(np.ascontiguousarray(codes).ravel(), np.ascontiguousarray(actions),
-                                             np.ascontiguousarray(good, dtype=np.uint8), start, len(self.probes),
+            length = _episodes().view_replay(codes.ravel(), actions, good.view(np.uint8), start, len(self.probes),
                                              view, len(held), self.largest, float(self.price),
                                              -1 if self.limit is None else self.limit, np.empty(len(self.probes)))
             self.view = view[:length].tolist()
         if self.view != held:
             self._learn()
         else:
-            for (readings, action, good), codes in zip(self.cases[start:], self._codes[start:], strict=True):
-                self._relevance.judge(self._first(readings, codes, action), self.frame(action)[0], good)
+            rows = self._project(codes[start:], actions[start:], groups, episodes=self._relevance._native)
+            self._relevance._append_columns(rows, actions[start:], good[start:], groups)
 
     def judge_rows(self, rows: np.ndarray, actions: Sequence[Hashable], good: Sequence[bool]) -> None:
         """``judge_many`` for a coded learner given each situation as its row of readings, one per probe."""
@@ -266,16 +265,23 @@ class Inquiry:
             raise ValueError(f"each situation is a row of {len(self.probes)} readings, one per judged action")
         if rows.dtype.kind not in "iu" or (rows.size and int(rows.min()) < 0):
             raise ValueError("a coded learner reads non-negative integers")
-        start, listed = len(self.cases), rows.tolist()
+        if not len(rows):
+            return
+        if rows.dtype.kind == "u" and rows.size and int(rows.max()) > np.iinfo(np.int64).max:
+            raise ValueError("coded readings must fit in signed 64-bit integers")
+        snapshot = rows.astype(np.int64, order="C", copy=True)
+        start, listed = len(self.cases), snapshot.tolist()
         if not self._plainly_grown() or self.__dict__.get("_met"):
             for readings, action, verdict in zip(map(tuple, listed), actions, map(bool, good), strict=True):
                 self._learned(self._kept(readings, action, verdict), action, verdict)
             return
+        verdicts = list(map(bool, good))
+        cases = list(zip(map(tuple, listed), actions, verdicts, strict=True))
         self.studied += len(self.probes) * len(listed)
-        self.cases.extend(zip(map(tuple, listed), actions, map(bool, good), strict=True))
+        self.cases.extend(cases)
         self._codes.extend(listed)
-        self._good.extend(map(bool, good))
-        self._replayed(start)
+        self._good.extend(verdicts)
+        self._replayed(start, snapshot)
 
     def _recorded(self, situation: Any, action: Hashable, good: bool) -> tuple[Hashable, ...]:
         """Reads every probe in ``situation`` and keeps the judgement; returns the readings."""
@@ -398,7 +404,7 @@ class Inquiry:
         first = min(self._images(action), key=lambda image: [codes[index] for index in image])
         return tuple(readings[index] for index in first[len(first) - len(self.view):])
 
-    def _plain(self) -> tuple[np.ndarray, np.ndarray, np.ndarray, list[Hashable]]:
+    def _plain(self, incoming: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray, np.ndarray, list[Hashable]]:
         """The judgements as their actions share them, as read-only views: readings through each action's turn, the
         action shared, the verdict; and the shared actions as numbered. Kept between calls while the frames stand, in
         buffers that double as the judgements made since are added."""
@@ -432,7 +438,12 @@ class Inquiry:
                                         codes[counted:stop].ravel())
                 groups = [group for group, _ in aligned]
             else:
-                codes[counted:stop] = self._codes[counted:]
+                # Earlier single judgements may still need to be materialized.
+                split = stop if incoming is None else max(counted, stop - len(incoming))
+                if counted < split:
+                    codes[counted:split] = self._codes[counted:split]
+                if incoming is not None and split < stop:
+                    codes[split:stop] = incoming[split - stop:]
                 groups = [self.frame(action)[0] if frames else action for _, action, _ in fresh]
             good[counted:stop] = self._good[counted:]
             known = len(names)
@@ -590,7 +601,7 @@ class Inquiry:
         if self.cases:
             codes, actions, good, groups = self._plain()
             rows = self._project(codes, actions, groups, episodes=learner._native)
-            learner._seed_columns(rows, actions, good, groups)
+            learner._append_columns(rows, actions, good, groups)
         self._relevance = learner
 
 

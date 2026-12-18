@@ -152,3 +152,39 @@ def costing() -> tuple[Callable[[], int], Callable[[], None]]:
             raise RuntimeError("candidate costs differ from independent class counts")
 
     return run, check
+
+
+def appending() -> tuple[Callable[[], int], Callable[[], None]]:
+    """Grow a one-probe view, vote, then extend the same learner with a second coded batch."""
+    import numpy as np
+
+    from nca.learning.inquiry import Inquiry
+    from nca.learning.relevance import Relevance
+
+    rows = np.random.default_rng(712).integers(0, 3, (1056, 6))
+    actions = [index % 4 for index in range(len(rows))]
+    verdicts = (rows[:, 0] == 0).tolist()
+    pairs = [((value,), action) for value in range(3) for action in range(4)]
+    reference = Relevance(1, largest=1, apart=True)
+    expected = []
+    for index, (row, action, good) in enumerate(zip(rows, actions, verdicts, strict=True), start=1):
+        reference.judge((int(row[0]),), action, good)
+        if index in (32, len(rows)):
+            expected.append([reference.votes(*pair) for pair in pairs])
+    latest: list[np.ndarray] = []
+
+    def run() -> int:
+        learner = Inquiry(range(6), lambda row, probe: row[probe], largest=1, limit=1, coded=True, price=0.1)
+        latest.clear()
+        for batch in (slice(0, 32), slice(32, None)):
+            learner.judge_rows(rows[batch], actions[batch], verdicts[batch])
+            if learner.view != [0]:
+                raise RuntimeError("expected a stable one-probe view")
+            latest.append(learner._relevance.votes_many(pairs))
+        return len(rows)
+
+    def check() -> None:
+        if not np.array_equal(latest, expected):
+            raise RuntimeError("incremental votes differ from scalar judgement replay")
+
+    return run, check

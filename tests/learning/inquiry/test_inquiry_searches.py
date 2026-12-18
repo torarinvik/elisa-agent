@@ -478,7 +478,7 @@ def test_replay_owns_projected_rows_and_snapshots_shared_columns(equivalent: boo
     groups = ["first", "second"]
     projected = inquiry._project(codes, actions, groups)
     learner = ReplayedRelevance(1, largest=1, values={0: 0, 1: 1})
-    learner._seed_columns(projected, actions, good, groups)
+    learner._append_columns(projected, actions, good, groups)
     assert learner._pending[0] is projected
     codes.fill(0)
     actions.fill(0)

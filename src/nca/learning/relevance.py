@@ -304,21 +304,27 @@ class ReplayedRelevance:
         while len(self._actions) > known:
             self._actions.popitem()
 
-    def _seed_columns(self, rows: array, actions: np.ndarray, good: np.ndarray,
-                      groups: Sequence[Hashable]) -> None:
-        """Take ownership of private projected rows and snapshot Inquiry's shared action and verdict columns."""
-        if self._judgements or self._actions:
-            raise ValueError("replay columns require a fresh learner")
-        if (len(rows) != len(actions) * self.components or actions.ndim != 1 or good.shape != actions.shape
+    def _append_columns(self, rows: array, actions: np.ndarray, good: np.ndarray,
+                        groups: Sequence[Hashable]) -> None:
+        """Append Inquiry columns in first-seen group order, taking ownership of fresh rows."""
+        if (actions.ndim != 1 or len(rows) != len(actions) * self.components or good.shape != actions.shape
                 or rows.typecode != "q" or actions.dtype != np.int64 or good.dtype != np.bool_):
             raise ValueError("expected aligned reading, action and verdict columns")
-        names = {name: index for index, name in enumerate(groups)}
-        judged, verdicts = array("q"), array("B")
-        judged.frombytes(memoryview(actions).cast("B"))
-        verdicts.frombytes(memoryview(good).cast("B"))
-        self._pending = rows, judged, verdicts
-        self._actions = names
-        self._judgements = len(actions)
+        codes, judged, verdicts = self._pending
+        previous, known = len(verdicts), len(self._actions)
+        try:
+            for index in range(known, len(groups)):
+                self._actions[groups[index]] = index
+            judged.frombytes(memoryview(actions).cast("B"))
+            verdicts.frombytes(memoryview(good).cast("B"))
+            if previous:
+                codes.extend(rows)
+            else:
+                self._pending = rows, judged, verdicts
+        except BaseException:
+            self._rollback(previous, known)
+            raise
+        self._judgements += len(actions)
 
     def judge_coded(self, rows: np.ndarray, actions: Sequence[Hashable], good: Sequence[bool]) -> None:
         """``judge`` for rows already coded by the shared ``values``, one row of components per action."""

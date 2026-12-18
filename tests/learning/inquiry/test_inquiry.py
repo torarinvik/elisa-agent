@@ -331,3 +331,35 @@ def test_invalid_turns_leave_all_destination_rows_untouched(turns: list[int], ch
     with pytest.raises(episodes.EpisodeError):
         episodes.apply_turns(np.arange(4), 2, np.array(turns), np.array(chosen), destination)
     assert destination.tolist() == [-1] * 4
+
+
+@pytest.mark.parametrize("flush", [True, False])
+def test_stable_view_appends_coded_rows_after_single_judgements(flush: bool) -> None:
+    learner = Inquiry(range(2), lambda row, probe: row[probe], largest=1, limit=1, coded=True, price=0.1)
+    scalar = Inquiry(range(2), lambda row, probe: row[probe], largest=1, limit=1, coded=True, price=0.1)
+    for target in (learner, scalar):
+        target.judge((0, 0), "old", True)
+        target.judge((1, 0), "old", False)
+        assert target.view == [0]
+        if flush:
+            target._relevance.votes((0,), "old")
+        target.judge((0, 1), "middle", True)
+    rows = np.array([[1, 0], [1, 1], [0, 0]], dtype=np.int32)[:, ::-1]
+    actions = ["old", "new", "new"]
+    good = [True, False, True]
+    for row, action, verdict in zip(rows.tolist(), actions, good, strict=True):
+        scalar.judge(row, action, verdict)
+    learner.judge_rows(rows, actions, good)
+    rows.fill(1)
+    assert learner.cases == scalar.cases
+    assert learner._relevance.judgements == learner.judgements == 6
+    pairs = [((value,), action) for value in range(2) for action in ("old", "middle", "new")]
+    np.testing.assert_array_equal(learner._relevance.votes_many(pairs), scalar._relevance.votes_many(pairs))
+
+
+def test_empty_coded_batch_and_out_of_range_readings_leave_history_unchanged() -> None:
+    learner = Inquiry([0], lambda row, probe: row[probe], largest=1, coded=True)
+    learner.judge_rows(np.empty((0, 1), dtype=np.int64), [], [])
+    with pytest.raises(ValueError, match="64-bit"):
+        learner.judge_rows(np.array([[2**63]], dtype=np.uint64), ["a"], [True])
+    assert learner.judgements == learner.studied == learner._relevance.judgements == 0
