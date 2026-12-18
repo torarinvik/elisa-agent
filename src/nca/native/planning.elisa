@@ -58,6 +58,9 @@ def install(arities: view[i64], program: view[i64], ends: view[i64], available: 
 def precedence(given: view[u8], outputs: view[i64], ends: view[i64], inputs: view[i64], offsets: view[i64], records: view[i64], variants: view[i64], schedule: mutable view[i64]) -> i64 error[PlanningError] can[Memory.Allocate, Abort.Panic]:
     Precedence::build(given, outputs, ends, inputs, offsets, records, variants, schedule)
 
+def minimum(schedule: view[i64], given: view[u8], outputs: view[i64], splits: view[i64], ends: view[i64], inputs: view[i64], prices: view[f64], fixed: view[f64], rates: view[f64], target: i64, length: i64, fuel: i64, compensated: bool, costs: mutable view[f64], choices: mutable view[i64]) -> darray[i64] error[PlanningError] can[Memory.Allocate, Abort.Panic]:
+    Witness::minimum(schedule, given, outputs, splits, ends, inputs, prices, fixed, rates, target, length, fuel, compensated, costs, choices)
+
 def ordered_solve(schedule: view[i64], given: view[u8], outputs: view[i64], splits: view[i64], ends: view[i64], inputs: view[i64], prices: view[f64], fixed: view[f64], rates: view[f64], lengths: view[i64], fuel: i64, compensated: bool, costs: mutable view[f64], choices: mutable view[i64]) -> i64 error[PlanningError] can[Memory.Allocate, Abort.Panic]:
     Planning::ordered(schedule, given, outputs, splits, ends, inputs, prices, fixed, rates, lengths, fuel, compensated, costs, choices)
 
@@ -512,6 +515,7 @@ export pymodule planning:
     fn register_ground
     fn populate
     fn solve
+    fn minimum
     fn size
     fn expand
     fn pareto

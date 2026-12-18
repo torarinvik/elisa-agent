@@ -114,7 +114,7 @@ def plan_min(modules: Sequence[Module], available: Sequence[TypeId], goal: TypeI
     planner = _prepare(modules, available, goal, length, fuel, expected, required,
                        max_expansion_bytes, max_specialization_bytes)
     if planner is not None:
-        return planner.solve((length,), fuel=fuel).result(0, goal)
+        return planner.minimum(goal, length, fuel=fuel)
     if os.getenv("NCA_NATIVE") != "0":
         warnings.warn("plan_min is using Python search for an unsupported problem or missing "
                       "extension. Use GroundPlanner for native-only search.", RuntimeWarning,

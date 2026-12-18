@@ -1056,6 +1056,11 @@ and slot scopes can be expensive to prepare. For B lengths, V vertices,
 E productions, P dependency occurrences and depth F, the dense solve
 takes O(B F (V + E + P)) time after validation, B V costs, B F V choices
 and one scratch row of V costs. Use smaller batches to bound storage.
+For one length and one goal, `planner.minimum(goal, length, fuel=12)`
+solves and extracts the winning tree in a single Elisa call. It uses the
+same decision ordering as the batch solver. The caller owns both scratch
+buffers and only the winning tree is materialized in Python.
+
 When only prices matter, call `planner.solve(lengths, retain_plans=False)`
 or pass an empty decision buffer to Elisa. This omits the B F V choices,
 so storage is independent of depth. Refresh and price access still work.
@@ -2618,7 +2623,7 @@ Python reference each batch. A bytearray compares the output buffer in
 place, keeping the full check in host CPU time without boxing each charge.
 The composite control counts both `route_bounds` and `risk_prices` so it
 includes production of the rate rows and their consumption in search.
-Use `planning:single --kernel planning --entry register_ground --entry solve --entry extract`
+Use `planning:single --kernel planning --entry register_ground --entry minimum`
 to include repeated registration and Python tree construction. This path
 currently exceeds the CPU budget. Ground templates defer repeated-argument
 detection until the first position-sensitive query. Elisa checks ordinary

@@ -756,6 +756,21 @@ class GroundPlanner:
         self._check_depth(fuel)
         return Frontiers(self, lengths, goal, errors, fuel, max_error, max_workspace_bytes)
 
+    def minimum(self, goal: TypeId, length: int, *, fuel: int = 8) -> tuple[Plan, float] | None:
+        """Solve and extract one goal in one native call."""
+        self._check_priced()
+        self._check_depth(fuel)
+        target = self._offset + self._targets[goal]
+        costs = array("d", [0.]) * self._width
+        choices = array("q", [0]) * (self._width * fuel)
+        records = self._kernel.minimum(
+            self._schedule, self._given, self._outputs, self._splits, self._ends, self._inputs,
+            self._prices, self._fixed, self._rates, target, length, fuel,
+            sys.version_info >= (3, 12), costs, choices)
+        if not records:
+            return None
+        return self._materialize(records)[0][1], costs[target]
+
     def solve(self, lengths: Sequence[int], *, fuel: int = 8, retain_plans: bool = True) -> Plans:
         """Compute all goals in one call. Set retain_plans=False for costs only."""
         self._check_priced()

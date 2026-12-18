@@ -31,6 +31,22 @@ module Witness:
                 index
 
     public:
+        # One target at one length. The caller owns the scratch columns,
+        # including one choice per vertex and positive depth.
+        def minimum(schedule: view[i64], given: view[u8], outputs: view[i64], splits: view[i64], ends: view[i64], inputs: view[i64], prices: view[f64], fixed: view[f64], rates: view[f64], target: i64, length: i64, fuel: i64, compensated: bool, costs: mutable view[f64], choices: mutable view[i64]) -> darray[i64] error[PlanningError] can[Memory.Allocate, Abort.Panic]:
+            raise PlanningError.InvalidGraph if target < 0 or target.usize() >= given.len
+            raise PlanningError.InvalidWorkspace if fuel > 0 and choices.len == 0
+            _ = |costs, choices|
+                lengths: i64[1] = [length]
+                _ =
+                    if schedule.len == 0:
+                        try Planning::solve(given, outputs, splits, ends, inputs, prices, fixed, rates, lengths[:], fuel, compensated, costs, choices)
+                    else:
+                        try Planning::ordered(schedule, given, outputs, splits, ends, inputs, prices, fixed, rates, lengths[:], fuel, compensated, costs, choices)
+            return [] if fuel == 0 or costs[target] < 0.0
+            root = choices.len.i64() - given.len.i64() + target
+            try extract(given, outputs, ends, inputs, choices, outputs[0:0], outputs[0:0], outputs[0:0], 0, root, target)
+
         # A node record contains rule, arity and earlier child ordinals.
         # A root record contains source index, -1 and its node ordinal.
         # A nonnegative floor is the first cell of a minimum-cost query.

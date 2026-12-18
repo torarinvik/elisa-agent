@@ -205,8 +205,9 @@ def test_prepared_search_matches_recursive_trees() -> None:
             plans = planner.solve(lengths, fuel=fuel)
             for goal in goals:
                 for query, length in enumerate(lengths):
-                    assert plans.result(query, goal) == _reference_min(
-                        modules, available, goal, length, fuel, expected)
+                    reference = _reference_min(modules, available, goal, length, fuel, expected)
+                    assert plans.result(query, goal) == reference
+                    assert planner.minimum(goal, length, fuel=fuel) == reference
 
 
 def test_ground_depth_ties_and_rounding() -> None:
@@ -250,6 +251,14 @@ def test_ground_validation_and_refresh() -> None:
     assert list(plans.costs("b")) == [-1.]
     assert plans.costs("a").readonly
     assert not planner.solve([]).costs("b")
+    assert planner.minimum("a", 1, fuel=0) is None
+    assert planner.minimum("b", 1) is None
+    with pytest.raises(kernel.PlanningError):
+        planner.minimum("a", -1)
+    for target, cells in [(-1, 2), (2, 2), (0, 0), (0, 1), (0, 4)]:
+        with pytest.raises(kernel.PlanningError):
+            kernel.minimum([], [1, 0], [], [], [], [], [], [], [], target, 1, 1, True,
+                           array("d", [0., 0.]), array("q", [0]) * cells)
     with pytest.raises(IndexError):
         plans.result(-1, "b")
     for bad in ([], [1, 2], [-1]):
@@ -558,3 +567,21 @@ def test_ground_registration_preserves_module_order_and_slot_boundaries() -> Non
     assert planner.risk_modules == (producer, owner)
     owner.manifest = Manifest("owner", "2", Contract(("c",), "d"), cost=3.)
     assert plan_min([producer, owner], ("c",), "d", 1) == (Apply(owner, (Given("c"),)), 3.)
+
+
+def test_minimum_extracts_the_first_equal_cost_rule_in_schedule_order() -> None:
+    from array import array
+
+    from nca import native
+
+    kernel = native.load("planning")
+    if kernel is None:
+        pytest.skip("native planning disabled")
+    for schedule, winner in [([], 0), ([1, 0], 1)]:
+        costs = array("d", [-1.])
+        choices = array("q", [-1])
+        records = kernel.minimum(schedule, [0], [0, 0], [0, 0], [0, 0], [], [1., 1.],
+                                 [], [], 0, 1, 1, True, costs, choices)
+        assert records == [winner, 0, 0, -1, 0]
+        assert costs[0] == 1.
+        assert choices[0] == winner
