@@ -144,6 +144,15 @@ def test_forecast_queries_pin_rows_and_preserve_iterator_errors() -> None:
     expected = model.encode_queries(iter(pairs))
     assert model.encode_queries(pairs) == model.encode_queries(tuple(pairs)) == expected
 
+    class ReorderedPair(tuple[int, int]):
+        def __iter__(self) -> Iterator[int]:
+            yield self[1]
+            yield self[0]
+
+    assert model.encode_queries([ReorderedPair((2, 0)), (0, 1)]) == expected
+    for malformed in ((), (0,), (0, 2, 3)):
+        assert not kernel.encode_queries([malformed], {0: 0}, array("q", [0, 0]))
+
     class ClearingState(int):
         def __hash__(self) -> int:
             pairs.clear()
@@ -152,6 +161,17 @@ def test_forecast_queries_pin_rows_and_preserve_iterator_errors() -> None:
     pairs[0] = (ClearingState(0), 2)
     assert model.encode_queries(pairs) == expected
     assert not pairs
+
+    class ClearingRow(int):
+        def __hash__(self) -> int:
+            row.clear()
+            return super().__hash__()
+
+    row = [ClearingRow(0), 2]
+    output = array("q", [-1, -1])
+    assert kernel.encode_queries([row], {0: 0}, output)
+    assert not row
+    assert output.tolist() == [0, 2]
 
     def broken() -> Iterator[int]:
         yield 0

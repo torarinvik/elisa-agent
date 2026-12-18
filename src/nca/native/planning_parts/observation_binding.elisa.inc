@@ -66,8 +66,41 @@ def observation_triple(item: py::Object) -> py::Object?:
         Py_DecRef(event)
     null
 
-handler static StoreQueries(ids: py::Object, output: mutable view[i64]) for Observation:
+extern PyTuple_New(size: isize) -> py::Object?
+extern PyObject_Type(value: py::Object) -> py::Object?
+
+def store_query(ids: py::Object, state: py::Object, horizon: py::Object, output: mutable view[i64], index: usize) -> bool can[Abort.Panic]:
+    output[2 * index] <-
+        number = known_target(ids, state)
+        return false if number < 0
+        number
+    output[2 * index + 1] <-
+        left = PyLong_AsLongLong(horizon)
+        return false if left < 1
+        left
+    true
+
+def store_query_pair(ids: py::Object, pair: py::Object, output: mutable view[i64], index: usize) -> bool can[Abort.Panic]:
+    return false if PyTuple_Size(pair) != 2
+    state: py::Object = get PyTuple_GetItem(pair, 0) else return false
+    horizon: py::Object = get PyTuple_GetItem(pair, 1) else return false
+    store_query(ids, state, horizon, output, index)
+
+handler static StoreQueries(list_type: py::Object, tuple_type: py::Object, ids: py::Object, output: mutable view[i64]) for Observation:
     def accept(index: usize, item: py::Object) -> bool:
+        # The outer view pins exact tuples and both borrowed fields. Subclasses
+        # can override iteration, so they must use ordinary pair unpacking.
+        _ =
+            kind: py::Object = get PyObject_Type(item) else return false
+            defer block:
+                Py_DecRef(kind)
+            return store_query_pair(ids, item, output, index) if kind == tuple_type
+            if kind == list_type:
+                return false if PyList_Size(item) != 2
+                pair: py::Object = get PySequence_Tuple(item) else return false
+                defer block:
+                    Py_DecRef(pair)
+                return store_query_pair(ids, pair, output, index)
         # Unpack only through the first excess item, even for an infinite row.
         row: py::Object = get PyObject_GetIter(item) else return false
         defer block:
@@ -82,15 +115,7 @@ handler static StoreQueries(ids: py::Object, output: mutable view[i64]) for Obse
             Py_DecRef(extra)
             return false
         return false if PyErr_Occurred() != null
-        output[2 * index] <-
-            number = known_target(ids, state)
-            return false if number < 0
-            number
-        output[2 * index + 1] <-
-            left = PyLong_AsLongLong(horizon)
-            return false if left < 1
-            left
-        true
+        store_query(ids, state, horizon, output, index)
 
 def visit_observations(events: view[py::Object]) -> bool can[Observation, Abort.Panic]:
     for index, item in events.enumerate():
@@ -108,8 +133,22 @@ def group_observations(events: view[py::Object], count: i64, layers: py::Object)
 
 def encode_queries(queries: view[py::Object], ids: py::Object, output: mutable view[i64]) -> bool can[Abort.Panic]:
     return false if output.len % 2 != 0 or queries.len != output.len / 2
+    tuple_type: py::Object =
+        empty: py::Object = get PyTuple_New(0) else return false
+        defer block:
+            Py_DecRef(empty)
+        get PyObject_Type(empty) else return false
+    defer block:
+        Py_DecRef(tuple_type)
+    list_type: py::Object =
+        empty: py::Object = get PyList_New(0) else return false
+        defer block:
+            Py_DecRef(empty)
+        get PyObject_Type(empty) else return false
+    defer block:
+        Py_DecRef(list_type)
     can Observation as ObservationInput:
-        can Observation with StoreQueries(ids, output):
+        can Observation with StoreQueries(list_type, tuple_type, ids, output):
             return visit_observations(queries)
 
 def encode_observations(events: view[py::Object], ids: py::Object, columns: py::Object, width: i64, output: mutable view[i64]) -> bool can[Abort.Panic]:
