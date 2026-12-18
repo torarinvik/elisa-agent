@@ -746,7 +746,7 @@ def test_native_eviction_prefers_drawn_attested_cases(store: MemoryBackend, libr
 
 def test_payload_case_preserves_attestation_order_and_skips_indexed_objects(
         store: MemoryBackend, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from nca.memory import indexed_records
+    from nca.memory import _record_codec, indexed_records
     from nca.retention.native import PayloadCase
 
     replay = NativeReplay(capacity=3, max_cases=3)
@@ -760,7 +760,7 @@ def test_payload_case_preserves_attestation_order_and_skips_indexed_objects(
         seen.append(payload)
         return payload, payload
 
-    monkeypatch.setattr(indexed_records, "_record", lambda value: pytest.fail("full record reconstruction"))
+    monkeypatch.setattr(_record_codec, "record", lambda *args, **kwargs: pytest.fail("full record reconstruction"))
     gate.add_attested(store, [claim], {"lab"}, {"old": route}, PayloadCase(convert))
     assert seen == [bytes([i]) for i in (2, 0, 1)]
     assert tuple(gate.record(i) for i in range(3)) == refs
