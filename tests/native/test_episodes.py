@@ -1,5 +1,6 @@
 """Cross the same shared-library boundary from Elisa and CPython."""
 
+import gc
 import itertools
 import os
 import subprocess
@@ -8,6 +9,7 @@ from array import array
 from dataclasses import replace
 from pathlib import Path
 from typing import Never, Sequence
+from weakref import ref
 
 import pytest
 
@@ -377,6 +379,13 @@ def test_prepared_chains_match_planned_runs_and_outlive_replanning(library: Path
     with pytest.raises(ValueError, match="does not fit"):
         session.prepare(0, steps=3, input_type="a", output_type="c", capacity=1, budget=4, confidence=1.,
                         workspace=Workspace(2, 1))
+
+    # Prepared chains own their packed program and the buffers for dispatch.
+    owner = ref(session._session)
+    del session
+    gc.collect()
+    assert owner() is None
+    assert chains[1].run(packed, missing)[:3] == (4, 4, 2)
 
 
 @pytest.mark.skipif(os.getenv("NCA_NATIVE") == "0", reason="native execution disabled")

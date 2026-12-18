@@ -345,7 +345,7 @@ class PlannedSession:
             workspace = Workspace(steps, capacity)
         workspace._check(steps, capacity)
         planner = self._planner
-        return PreparedChain(session, array("q", planner.type_tokens(input_type)), array("q", planner.witness(row)),
+        return PreparedChain(session, planner.type_tokens(input_type), planner.witness(row),
                              session._new_record(input_type, output_type, capacity, budget, confidence), capacity,
                              capacity if intermediate_capacity is None else intermediate_capacity, workspace)
 
@@ -361,22 +361,20 @@ class PreparedChain:
     describe the latest batch and share the workspace's buffers.
     """
 
-    def __init__(self, session: Session, given: array[int], witness: array[int], episode: _Episode,
-                 capacity: int, intermediate: int, workspace: Workspace) -> None:
-        self._session = session
-        self._given = given
-        self._witness = witness
-        self._episode = episode
+    __slots__ = ("_capacity", "_call", "_run_batches", "_before", "_after", "__weakref__")
+
+    def __init__(self, session: Session, given: array[int] | memoryview, witness: array[int] | memoryview,
+                 episode: _Episode, capacity: int, intermediate: int, workspace: Workspace) -> None:
         self._capacity = capacity
-        self._intermediate = intermediate
-        self._workspace = workspace
-        # A session's buffers are fixed once it is built, so each batch's call reuses one
-        # argument tuple before and one after the batch's own observations and feedback.
-        # The fixed terms cross as one packed program (see `run_prepared_witness`).
+        # Snapshot both borrowed rows directly into the owned program. The
+        # argument tuples below retain only the buffers needed during execution.
         program = array("q", (episode["input_type"], episode["output_type"], episode["budget"],
                               episode["capacity"], intermediate, len(given)))
-        program.extend(given)
-        program.extend(witness)
+        for row in (given, witness):
+            if isinstance(row, memoryview) and row.format == "q" and row.c_contiguous and row.ndim == 1:
+                program.frombytes(row.cast("B"))
+            else:
+                program.extend(row)
         if session._run_prepared_witness is None:
             raise RuntimeError("prepared witness execution is unavailable")
         self._call = session._run_prepared_witness
