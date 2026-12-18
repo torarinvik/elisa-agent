@@ -537,3 +537,20 @@ def test_replay_histories_checks_actions_even_without_components() -> None:
             replay_histories(rows, np.array([[0], [action]]), good, rows, asked, action_count=1, largest=0)
     empty = replay_histories(rows, asked, good, rows[:, :0], asked[:, :0], action_count=1, largest=0)
     assert empty.shape == (2, 0, 2)
+
+
+@pytest.mark.parametrize("dtype", ["u1", ">u2", "u4", ">u8"])
+def test_unsigned_replay_snapshots_strided_rows_across_flushes(dtype: str) -> None:
+    import numpy as np
+
+    largest = min(np.iinfo(dtype).max, np.iinfo(np.int64).max)
+    learner = ReplayedRelevance(1, largest=1, values={"high": largest, "low": 0})
+    rows = np.array([[largest, 0], [0, largest]], dtype=dtype)
+    questions = [(("high",), "pick"), (("low",), "pick")]
+    learner.judge_coded(rows[:, :1], ["pick", "pick"], [True, False])
+    rows.fill(0)
+    first = learner.votes_many(questions)
+    np.testing.assert_array_equal(first, [[1, 0], [0, 1]])
+    learner.judge_coded(rows[:1, :1], ["pick"], [True])
+    np.testing.assert_array_equal(learner.votes_many(questions), np.zeros((2, 2)))
+    np.testing.assert_array_equal(first, [[1, 0], [0, 1]])

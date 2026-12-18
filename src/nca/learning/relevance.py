@@ -242,9 +242,11 @@ class _ActionCodes(dict[Hashable, int]):
 
 
 def _check_readings(rows: np.ndarray) -> None:
-    if rows.dtype.kind not in "iu" or (rows.size and rows.dtype.kind == "i" and rows.min() < 0):
+    kind = rows.dtype.kind
+    if kind not in "iu" or (kind == "i" and rows.size and rows.min() < 0):
         raise ValueError("a coded learner reads non-negative integers")
-    if rows.size and rows.dtype.kind == "u" and int(rows.max()) > np.iinfo(np.int64).max:
+    # Narrow unsigned types fit in a signed 64-bit reading by construction.
+    if kind == "u" and rows.dtype.itemsize >= 8 and rows.size and int(rows.max()) > np.iinfo(np.int64).max:
         raise ValueError("coded readings must fit in signed 64-bit integers")
 
 
@@ -404,10 +406,10 @@ class ReplayedRelevance:
 
     def votes_many(self, pairs: Sequence[tuple[Observation, Hashable]]) -> np.ndarray:
         """For each pair, the weight judging its action good there and the weight judging it bad."""
-        votes = np.zeros((len(pairs), 2))
         codes, actions, goods = self._pending
         if not self._judgements or (not pairs and not goods):
-            return votes
+            return np.zeros((len(pairs), 2))
+        votes = np.empty((len(pairs), 2))
         # Consecutive alternatives often share an immutable observation.
         previous: Observation | None = None
         row: list[int] = []
@@ -431,7 +433,7 @@ class ReplayedRelevance:
         settings = (self.components, self._member_limit, float(self.keep), float(self.negligible), bool(self.odds))
         if goods:
             records, classes = self._reserve(len(goods), len(self._actions))
-            batch = (*records, *classes, *settings, codes, actions, goods, queries, asked, votes.reshape(-1))
+            batch = (*records, *classes, *settings, codes, actions, goods, queries, asked, votes.ravel())
             if self._classes and classes is not self._classes:
                 status = self._native.relevance_grow_replay(*self._classes, *batch, shared)
             else:
@@ -439,9 +441,9 @@ class ReplayedRelevance:
             if status != self._JUDGED:
                 raise RuntimeError(f"reserved relevance storage rejected with status {status}")
             self._records, self._classes = records, classes
-            self._pending = (array("q"), array("q"), array("B"))
+            del codes[:], actions[:], goods[:]
         else:
-            self._native.relevance_votes(*self._records, *self._classes, *settings, queries, asked, votes.reshape(-1), shared)
+            self._native.relevance_votes(*self._records, *self._classes, *settings, queries, asked, votes.ravel(), shared)
         return votes
 
     def votes(self, observation: Observation, action: Hashable) -> tuple[float, float]:
