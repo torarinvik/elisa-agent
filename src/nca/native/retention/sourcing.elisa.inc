@@ -19,6 +19,15 @@ struct SourcedCases:
 
 extend Native:
     private:
+        effect CaseSupply:
+            def supply(settings: view[u8], first: i64, count: i64, made: mutable SourcedCases&) -> i64
+
+        handler static LibrarySource(entry: void&) for CaseSupply:
+            def supply(settings: view[u8], first: i64, count: i64, made: mutable SourcedCases&) -> i64:
+                # An empty span points at the inputs; its length says it is empty.
+                status: i64 = entry.call_as[fn(u8&, usize, i64, i64, u8&, usize, i64&, usize, u8&, usize, i64&, usize) -> i64](&settings[0] if settings.len > 0 else &made.inputs[0], settings.len, first, count, &made.inputs[0], made.inputs.count, &made.input_ends[0], made.input_ends.count, &made.labels[0], made.labels.count, &made.label_ends[0], made.label_ends.count) can[Unsafe.PointerCast, Unsafe.PointerArithmetic]
+                status if status >= -1 else -1
+
         # Bytes per case a source is first offered for each buffer.
         const FirstRoomPerCase: i64 = 256
 
@@ -26,28 +35,27 @@ extend Native:
             raise EpisodeError.InvalidContract if first < 0 or count < 1
             made: SourcedCases? =
                 if (load(try library_path(path), "nca_cases_v1") can Global{Read,Write}) is source:
-                    filled(source, settings, first, count, Native::FirstRoomPerCase * count)
+                    library_cases(source, settings, first, count)
                 else:
                     null
             raise EpisodeError.ReleaseFailed if not (settled() can Global{Read,Write})
             get made else raise EpisodeError.Unavailable
 
+        def library_cases(source: Loaded, settings: view[u8], first: i64, count: i64) -> SourcedCases? can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            can CaseSupply with LibrarySource(source.step):
+                return filled(settings, first, count, Native::FirstRoomPerCase * count)
+
         # The source's cases in buffers of `room` bytes each, grown while it needs more; none where
         # it cannot make them.
-        def filled(source: Loaded, settings: view[u8], first: i64, count: i64, room: i64) -> SourcedCases? can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+        def filled(settings: view[u8], first: i64, count: i64, room: i64) -> SourcedCases? can[Memory.Allocate, Abort.Panic, CaseSupply]:
             # A source sizes its cases from its settings and their indices alone, so after it names
             # the room it needs, a second call with that room makes them; a source that asks again
             # breaks the contract and is unavailable rather than called without end.
             for _ in 0..<2 |room: mutable i64 = room, made: mutable SourcedCases = SourcedCases{inputs: [], input_ends: [], labels: [], label_ends: []}, status: mutable i64 = -1| -> (made if status == 0 else null):
                 made <- SourcedCases{inputs: [0.u8() for _ in 0..<room], input_ends: [0 for _ in 0..<count], labels: [0.u8() for _ in 0..<room], label_ends: [0 for _ in 0..<count]}
-                status <- called(source, settings, first, count, made)
+                status <- CaseSupply.supply(settings, first, count, made)
                 break if status <= 0 or status <= room
                 room <- status
-
-        def called(source: Loaded, settings: view[u8], first: i64, count: i64, made: mutable SourcedCases&) -> i64 can[Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-            # An empty span points at the inputs; its length says it is empty.
-            status: i64 = source.step.call_as[fn(u8&, usize, i64, i64, u8&, usize, i64&, usize, u8&, usize, i64&, usize) -> i64](&settings[0] if settings.len > 0 else &made.inputs[0], settings.len, first, count, &made.inputs[0], made.inputs.count, &made.input_ends[0], made.input_ends.count, &made.labels[0], made.labels.count, &made.label_ends[0], made.label_ends.count) can[Unsafe.PointerCast, Unsafe.PointerArithmetic]
-            status if status >= -1 else -1
 
         # The bytes a packing's last piece ends at, within the buffer; the packing check refuses
         # ends past it.

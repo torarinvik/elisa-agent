@@ -189,10 +189,13 @@ def source_cases(key: int, first: int, count: int) -> list[tuple[bytes, bytes]]:
 
 
 @pytest.mark.parametrize("seed", range(8))
-def test_a_native_source_decides_as_the_same_cases_packed_in_python(libraries: dict[str, Path], seed: int) -> None:
+@pytest.mark.parametrize("resize", [False, True])
+def test_a_native_source_decides_as_the_same_cases_packed_in_python(
+        libraries: dict[str, Path], seed: int, resize: bool) -> None:
     generator = random.Random(seed)
     key, train, start = generator.randrange(256), generator.choice([1, 3]), generator.randrange(1000)
-    sourced, packed = CaseSource(libraries["source"], bytes([key]), start), FreshCases(source_cases(key, start, 4000))
+    settings = bytes([key, 0, 0]) if resize else bytes([key])
+    sourced, packed = CaseSource(libraries["source"], settings, start), FreshCases(source_cases(key, start, 4000))
     sourcing = NativeAcquirer(libraries["learner"], train=train, tolerance=0.1, confidence=0.1,
                               validation_cases=200, capacity=2)
     packing = NativeAcquirer(libraries["learner"], train=train, tolerance=0.1, confidence=0.1,

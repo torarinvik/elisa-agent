@@ -2266,7 +2266,10 @@ A stream may be made natively instead of packed in Python: `CaseSource`
 names a source library exporting `nca_cases_v1`
 (`src/nca/native/retention/sourcing.elisa.inc`), which writes cases
 `first ..< first + count` of the stream its settings name, each depending
-only on the settings and its index. A source that names the room it needs is
+only on the settings and its index. The sizing loop requests cases through
+the `CaseSupply` effect. Its static `LibrarySource` handler owns the ABI
+call and borrows the output buffers for each attempt.
+A source that names the room it needs is
 called once more with it and is unavailable if it asks again
 (`sourceCalls_length`, `sourceFill_made`, `sourceFill_honest`, which model the
 loop in `filled`). `acquire_sourced` makes the training
