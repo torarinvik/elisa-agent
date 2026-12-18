@@ -2803,8 +2803,10 @@ matching order. Each access uses the same channel numbering and a
 nonnegative address for a read or its bitwise complement for a write.
 Elisa borrows the address pairs for the call and stores bucket heads
 and one collision link per page. Each slot is the page's original row.
-Lookups compare both fields before packing the indices for replay. Keeping directory
-lookups separate from rank updates reduced CPU time on the journal
+Lookups compare both full-width fields before packing the indices for
+replay. With at most 2³¹ pages, each temporary read index and complemented
+write fits in a signed 32-bit word. Larger directories use 64-bit words.
+Keeping lookups separate from rank updates reduced CPU time on the journal
 control. Journal and packed inputs use static handlers for `Residency::Trace`.
 Native callers can supply their own handler to `Residency::replay_trace`.
 It requests tokens in ascending index order, once per access, and publishes

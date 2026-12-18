@@ -117,6 +117,10 @@ module Residency:
                     pages.links[index] <- first
                     pages.heads <- pages.heads.put(key, index.i64()) can Global{Read,Write}
             can Trace with JournalTrace(&directory, points, accesses):
+                # The largest page code and its complement both fit signed i32.
+                if sizes.len <= 2147483648:
+                    compact: darray[i32] = [(try Trace.token(index)).i32() for index in 0..<(accesses.len / 2)]
+                    return try replay_compact(sizes, compact[:], budgets, misses, entries)
                 trace: darray[i64] = [try Trace.token(index) for index in 0..<(accesses.len / 2)]
                 return try replay(sizes, trace[:], budgets, misses, entries)
 
