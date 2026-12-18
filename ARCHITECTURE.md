@@ -2073,6 +2073,14 @@ callbacks. Each coded replay batch crosses this boundary once, and the
 two-batch append control crosses it twice. The replay kernels themselves
 consume numeric views without Python objects.
 
+Numeric producers can install an `InquiryActionCatalog` and pass int64
+action IDs and boolean verdicts to `Inquiry.judge_indexed_rows`. The
+Elisa kernel stages the columns and checks the readings and action IDs
+before the tail becomes visible. With a stable catalog and plain view
+growth, Inquiry keeps the history numeric until a caller requests the
+Python cases or saves the model. Switching catalogs or using action
+transforms resolves the labels through the ordinary admission path.
+
 Python reserves private record and class arrays for the first batch.
 Inquiry and Python replay share the same Elisa class-table sizing rule.
 It keeps the power-of-two table at most half full and checks allocation

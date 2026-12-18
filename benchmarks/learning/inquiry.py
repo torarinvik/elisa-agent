@@ -186,10 +186,15 @@ def appending_typed() -> tuple[Callable[[], int], Callable[[], None]]:
     return _appending(typed=True)
 
 
-def _appending(*, typed: bool) -> tuple[Callable[[], int], Callable[[], None]]:
+def appending_indexed() -> tuple[Callable[[], int], Callable[[], None]]:
+    """Carry numeric action IDs and verdicts from the producer into inquiry."""
+    return _appending(typed=True, indexed=True)
+
+
+def _appending(*, typed: bool, indexed: bool = False) -> tuple[Callable[[], int], Callable[[], None]]:
     import numpy as np
 
-    from nca.learning.inquiry import Inquiry
+    from nca.learning.inquiry import Inquiry, InquiryActionCatalog
     from nca.learning.relevance import Relevance
 
     rows = np.random.default_rng(712).integers(0, 3, (1056, 6))
@@ -204,12 +209,17 @@ def _appending(*, typed: bool) -> tuple[Callable[[], int], Callable[[], None]]:
         if index in (32, len(rows)):
             expected.append([reference.votes(*pair) for pair in pairs])
     latest: list[np.ndarray] = []
+    ids = np.asarray(actions, dtype=np.int64)
+    catalog = InquiryActionCatalog(range(4))
 
     def run() -> int:
         learner = Inquiry(range(6), lambda row, probe: row[probe], largest=1, limit=1, coded=True, price=0.1)
         latest.clear()
         for batch in (slice(0, 32), slice(32, None)):
-            learner.judge_rows(rows[batch], actions[batch], verdicts[batch])
+            if indexed:
+                learner.judge_indexed_rows(rows[batch], ids[batch], flags[batch], catalog=catalog)
+            else:
+                learner.judge_rows(rows[batch], actions[batch], verdicts[batch])
             if learner.view != [0]:
                 raise RuntimeError("expected a stable one-probe view")
             latest.append(learner._relevance.votes_many(pairs))

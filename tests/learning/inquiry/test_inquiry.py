@@ -5,7 +5,7 @@ from typing import cast
 import numpy as np
 import pytest
 
-from nca.learning.inquiry import Inquiry
+from nca.learning.inquiry import Inquiry, InquiryActionCatalog
 
 Situation = tuple[int, ...]
 
@@ -426,6 +426,54 @@ def test_rejected_coded_action_keeps_history_aligned(inspect: bool) -> None:
     assert learner.cases == [((0, 0), "first", True), ((1, 0), "next", False)]
     assert learner._plain()[1].tolist() == [0, 1]
     assert learner.votes((1, 0), "next") == (0.0, 1.0)
+
+
+def test_indexed_batches_defer_labels_and_keep_independent_catalogs() -> None:
+    from operator import getitem
+
+    catalog = InquiryActionCatalog(("left", "right", "unused"))
+    indexed = Inquiry(range(2), getitem, largest=1, coded=True, price=.1)
+    control = Inquiry(range(2), getitem, largest=1, coded=True, price=.1)
+    rows = np.array([[0, 1], [1, 1], [0, 0], [1, 0]], dtype=np.int64)
+    actions = np.array([1, 0, 1, 0], dtype=np.int64)
+    good = np.array([True, False, False, True])
+    for batch in (slice(0, 2), slice(2, 4)):
+        indexed.judge_indexed_rows(rows[batch], actions[batch], good[batch], catalog=catalog)
+        control.judge_rows(rows[batch], [catalog.actions[action] for action in actions[batch]], good[batch])
+        assert indexed.judgements == control.judgements
+        assert "cases" not in vars(indexed)
+        assert indexed.view == control.view
+        for row, action in zip(rows, actions, strict=True):
+            assert indexed.votes(row.tolist(), catalog.actions[action]) == control.votes(row.tolist(), catalog.actions[action])
+
+    restored = pickle.loads(pickle.dumps(indexed))
+    assert restored.cases == indexed.cases == control.cases
+    assert restored.view == control.view
+    assert restored.votes((0, 1), "right") == control.votes((0, 1), "right")
+    indexed.judge_rows(rows[:1], ["new"], good[:1])
+    assert catalog.actions == ("left", "right", "unused")
+    other = Inquiry(range(2), getitem, largest=1, coded=True, price=.1)
+    with pytest.raises(ValueError, match="action IDs in the catalog"):
+        other.judge_indexed_rows(rows[:1], np.array([3]), good[:1], catalog=catalog)
+    assert other.judgements == 0
+
+
+def test_rejected_indexed_append_preserves_the_prior_history() -> None:
+    from operator import getitem
+
+    catalog = InquiryActionCatalog(("a",))
+    learner = Inquiry(range(2), getitem, largest=1, coded=True)
+    rows, actions, good = np.array([[0, 0]]), np.array([0]), np.array([True])
+    learner.judge_indexed_rows(rows, actions, good, catalog=catalog)
+    with pytest.raises(ValueError, match="action IDs"):
+        learner.judge_indexed_rows(rows, actions + 1, good, catalog=catalog)
+    with pytest.raises(ValueError, match="nonnegative readings"):
+        learner.judge_indexed_rows(rows - 1, actions, good, catalog=catalog)
+    assert learner.judgements == learner._relevance.judgements == 1
+    learner.judge_indexed_rows(rows + 1, actions, ~good, catalog=catalog)
+    replacement = InquiryActionCatalog(("b",))
+    learner.judge_indexed_rows(rows, actions, good, catalog=replacement)
+    assert learner.cases == [((0, 0), "a", True), ((1, 1), "a", False), ((0, 0), "b", True)]
 
 
 def test_packed_verdicts_are_snapshotted_before_label_callbacks() -> None:

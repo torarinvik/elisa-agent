@@ -91,6 +91,28 @@ _History = tuple[np.ndarray, np.ndarray, np.ndarray, list[Hashable]]
 Case = tuple[tuple[Hashable, ...], Hashable, bool]
 
 
+class InquiryActionCatalog:
+    """Stable action IDs for repeated indexed inquiry batches."""
+
+    def __init__(self, actions: Sequence[Hashable]) -> None:
+        labels = tuple(actions)
+        indices = _ActionCodes((label, index) for index, label in enumerate(labels))
+        if len(indices) != len(labels):
+            raise ValueError("indexed inquiry action labels must be distinct")
+        self._labels, self._indices = labels, indices
+
+    @property
+    def actions(self) -> tuple[Hashable, ...]:
+        return self._labels
+
+
+class _IndexedJudgements(NamedTuple):
+    rows: np.ndarray
+    actions: np.ndarray
+    good: np.ndarray
+    catalog: InquiryActionCatalog
+
+
 class SelfCodes(dict):
     """Codes for readings that are already non-negative integers: each reading is its own code."""
 
@@ -135,6 +157,7 @@ class Inquiry:
         self.frames: dict[Hashable, tuple[Hashable, int]] = {}
         self.view: list[int] = []
         self._deferred_actions: list[Hashable] | None = [] if coded else None
+        self._indexed_catalog: InquiryActionCatalog | None = None
         self.looked = self.studied = 0
         self._relevance = ReplayedRelevance(0, largest=largest, keep=keep, odds=odds)
         if not coded:
@@ -147,13 +170,18 @@ class Inquiry:
         codes: list[list[int]] = []
         good: list[bool] = []
         cases: list[Case] = []
-        if labels:
-            readings, _, verdicts = self.__dict__["_plained"][-1]
+        if labels or self._indexed_catalog is not None:
+            readings, indices, verdicts = self.__dict__["_plained"][-1]
             codes = readings.tolist()
             good = verdicts.tolist()
-            cases = list(zip(map(tuple, codes), labels, good, strict=True))
+            original = labels or []
+            if self._indexed_catalog is not None:
+                catalog = self._indexed_catalog.actions
+                original = [*original, *(catalog[index] for index in indices[len(original):])]
+            cases = list(zip(map(tuple, codes), original, good, strict=True))
         self.__dict__.update(cases=cases, _codes=codes, _good=good)
         self._deferred_actions = None
+        self._indexed_catalog = None
         return cases, codes, good
 
     @cached_property
@@ -173,11 +201,11 @@ class Inquiry:
         """What is saved: the judgements and the view, from which the learner over the view is made again."""
         if self._deferred_actions is not None:
             self._materialize()
-        derived = ("_deferred_actions", "_relevance", "_met", "_plained", "_candidates", "_projection")
+        derived = ("_deferred_actions", "_indexed_catalog", "_relevance", "_met", "_plained", "_candidates", "_projection")
         return {name: value for name, value in self.__dict__.items() if name not in derived}
 
     def __setstate__(self, state: dict[str, Any]) -> None:
-        self.__dict__.update({"_deferred_actions": None, "shortlist": None, "frames": {}, "sheds": False, "alike": False, "steady": False,
+        self.__dict__.update({"_deferred_actions": None, "_indexed_catalog": None, "shortlist": None, "frames": {}, "sheds": False, "alike": False, "steady": False,
                               "same": {}, "pivot": {}, "pairs": False, "coarsest": False,
                               "odds": False} | state)
         self.__dict__.setdefault("turns", (tuple(range(len(self.probes))),))
@@ -185,6 +213,8 @@ class Inquiry:
 
     @property
     def judgements(self) -> int:
+        if self._indexed_catalog is not None:
+            return int(self.__dict__["_plained"][1])
         return len(self.cases) if self._deferred_actions is None else len(self._deferred_actions)
 
     @property
@@ -301,6 +331,8 @@ class Inquiry:
         _check_readings(rows)
         if not len(rows):
             return
+        if self._indexed_catalog is not None:
+            self._materialize()
         if not self._plainly_grown() or self.__dict__.get("_met") or self.frames:
             for readings, action, verdict in zip(map(tuple, rows.tolist()), actions, map(bool, good), strict=True):
                 self._learned(self._kept(readings, action, verdict), action, verdict)
@@ -323,6 +355,38 @@ class Inquiry:
             self.cases.extend(zip(map(tuple, listed), labels, flags, strict=True))
             self._codes.extend(listed)
             self._good.extend(flags)
+        self.studied += len(self.probes) * len(rows)
+        self._replayed(start, history)
+
+    def judge_indexed_rows(self, rows: np.ndarray, actions: np.ndarray, good: np.ndarray, *,
+                           catalog: InquiryActionCatalog) -> None:
+        """Judge numeric rows with int64 action IDs and a boolean verdict column.
+
+        IDs index the supplied action catalog. Keep the catalog stable across
+        batches to retain the numeric history. Exposing the history as Python
+        cases or enabling action transforms uses ordinary label admission.
+        """
+        if not isinstance(self._names, SelfCodes):
+            raise ValueError("only a coded learner is given rows of readings")
+        rows, actions, good = map(np.asarray, (rows, actions, good))
+        if rows.ndim != 2 or rows.shape[1] != len(self.probes) or actions.shape != (len(rows),) or good.shape != actions.shape:
+            raise ValueError("expected one indexed action and verdict per coded observation")
+        if rows.dtype != np.int64 or actions.dtype != np.int64 or good.dtype != np.bool_:
+            raise TypeError("expected int64 readings and action IDs and boolean verdicts")
+        if not len(rows):
+            return
+        held = self.__dict__.get("_plained")
+        compatible = self._indexed_catalog is catalog or held is None or held[1] == 0
+        if (self._deferred_actions is None or not compatible or self.frames or
+                self.__dict__.get("_met") or not self._plainly_grown()):
+            if actions.min() < 0 or actions.max() >= len(catalog.actions):
+                raise ValueError("action ID outside the inquiry catalog")
+            self.judge_rows(rows, [catalog.actions[index] for index in actions], good)
+            return
+        start = self.judgements
+        incoming = _IndexedJudgements(rows, actions, good, catalog)
+        history = self._plain(incoming)
+        self._indexed_catalog = catalog
         self.studied += len(self.probes) * len(rows)
         self._replayed(start, history)
 
@@ -447,12 +511,12 @@ class Inquiry:
         first = min(self._images(action), key=lambda image: [codes[index] for index in image])
         return tuple(readings[index] for index in first[len(first) - len(self.view):])
 
-    def _plain(self, incoming: tuple[np.ndarray, tuple[Hashable, ...], tuple[bool, ...] | np.ndarray] | None = None) -> _History:
+    def _plain(self, incoming: tuple[np.ndarray, tuple[Hashable, ...], tuple[bool, ...] | np.ndarray] | _IndexedJudgements | None = None) -> _History:
         """The judgements as their actions share them, as read-only views: readings through each action's turn, the
         action shared, the verdict; and the shared actions as numbered. Kept between calls while the frames stand, in
         buffers that double as the judgements made since are added."""
         frames, done = self.frames, self.__dict__.get("_plained")
-        if self._deferred_actions and done is not None:
+        if (self._deferred_actions or self._indexed_catalog is not None) and done is not None:
             if frames:
                 self._materialize()
                 done = None
@@ -479,7 +543,16 @@ class Inquiry:
                 kinds[:counted] = actions[:counted]
                 verdicts[:counted] = good[:counted]
             codes, actions, good = readings, kinds, verdicts
-        if counted < stop:
+        if isinstance(incoming, _IndexedJudgements):
+            if self._indexed_catalog is not incoming.catalog:
+                names = _ActionCodes(incoming.catalog._indices)
+            if not _episodes().pack_indexed_judgements(
+                incoming.rows.ravel(), np.ascontiguousarray(incoming.actions),
+                np.ascontiguousarray(incoming.good).view(np.uint8), len(names),
+                codes[counted:stop].ravel(), actions[counted:stop], good[counted:stop].view(np.uint8),
+            ):
+                raise ValueError("indexed inquiry requires nonnegative readings and action IDs in the catalog")
+        elif counted < stop:
             if incoming is not None:
                 rows, labels, flags = incoming
                 codes[counted:stop] = rows
