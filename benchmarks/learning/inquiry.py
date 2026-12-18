@@ -206,11 +206,19 @@ def replaying_sustained_indexed_schedule() -> tuple[Callable[[], int], Callable[
     return _appending(typed=True, scheduled_batches=64)
 
 
-def _appending(*, typed: bool, indexed: bool = False,
-               indexed_votes: bool = False, scheduled_batches: int = 0) -> tuple[Callable[[], int], Callable[[], None]]:
+def replaying_retained_indexed_batches() -> tuple[Callable[[], int], Callable[[], None]]:
+    """Keep one native learner while a producer sends batches separately."""
+    return _appending(typed=True, scheduled_batches=64, retained_session=True)
+
+
+def _appending(*, typed: bool, indexed: bool = False, indexed_votes: bool = False,
+               scheduled_batches: int = 0, retained_session: bool = False) -> tuple[Callable[[], int], Callable[[], None]]:
     import numpy as np
 
-    from nca.learning.inquiry import IndexedInquiryReplay, Inquiry, InquiryActionCatalog, replay_indexed_inquiry
+    from nca.learning.inquiry import (
+        IndexedInquiryReplay, IndexedInquiryRound, IndexedInquirySession, Inquiry, InquiryActionCatalog,
+        replay_indexed_inquiry,
+    )
     from nca.learning.relevance import Relevance
 
     ends = [32, 1056] if scheduled_batches <= 2 else list(range(512, (scheduled_batches + 1) * 512, 512))
@@ -233,7 +241,21 @@ def _appending(*, typed: bool, indexed: bool = False,
     alternatives = np.asarray([action for _, action in pairs], dtype=np.int64)
 
     schedule: IndexedInquiryReplay | None = None
-    if scheduled_batches:
+    rounds: list[IndexedInquiryRound] = []
+    if retained_session:
+        full_queries = np.zeros((len(pairs), rows.shape[1]), dtype=np.int64)
+        full_queries[:, 0] = queries.ravel()
+        batches = [slice(start, stop) for start, stop in zip([0, *ends[:-1]], ends, strict=True)]
+
+        def run_retained() -> int:
+            rounds.clear()
+            with IndexedInquirySession(rows.shape[1], action_count=len(catalog.actions),
+                                       largest=1, price=.1, limit=1) as learner:
+                for batch in batches:
+                    rounds.append(learner.step(rows[batch], ids[batch], flags[batch], full_queries, alternatives))
+            return len(rows)
+
+    elif scheduled_batches:
         judgment_ends = np.asarray(ends, dtype=np.int64)
         query_ends = len(pairs) * np.arange(1, scheduled_batches + 1, dtype=np.int64)
         full_queries = np.zeros((scheduled_batches * len(pairs), rows.shape[1]), dtype=np.int64)
@@ -263,7 +285,11 @@ def _appending(*, typed: bool, indexed: bool = False,
         return len(rows)
 
     def check() -> None:
-        if schedule is not None:
+        if retained_session:
+            if any(batch.view.tolist() != [0] for batch in rounds):
+                raise RuntimeError("expected a stable one-probe view")
+            votes = [batch.votes for batch in rounds]
+        elif schedule is not None:
             if schedule.view.tolist() != [0] or not np.all(schedule.lengths == 1):
                 raise RuntimeError("expected a stable one-probe view")
             votes = schedule.votes.reshape(scheduled_batches, len(pairs), 2)
@@ -272,6 +298,8 @@ def _appending(*, typed: bool, indexed: bool = False,
         if not np.array_equal(votes, expected):
             raise RuntimeError("incremental votes differ from scalar judgement replay")
 
+    if retained_session:
+        return run_retained, check
     return (run_schedule if scheduled_batches else run), check
 
 

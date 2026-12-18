@@ -5,7 +5,7 @@ from typing import cast
 import numpy as np
 import pytest
 
-from nca.learning.inquiry import Inquiry, InquiryActionCatalog, replay_indexed_inquiry
+from nca.learning.inquiry import IndexedInquirySession, Inquiry, InquiryActionCatalog, replay_indexed_inquiry
 
 Situation = tuple[int, ...]
 
@@ -564,6 +564,43 @@ def test_native_indexed_schedule_matches_incremental_inquiry(largest: int, keep:
     with pytest.raises(ValueError, match="invalid indexed inquiry schedule"):
         replay_indexed_inquiry(rows, actions, good, ends[::-1], queries, asked, query_ends,
                                action_count=3, **settings)
+
+
+def test_indexed_session_retains_native_state_and_returns_owned_results() -> None:
+    from copy import copy
+    from sys import getrefcount
+
+    rng = np.random.default_rng(712)
+    rows = rng.integers(0, 4, (143, 6), dtype=np.int64)
+    actions = np.arange(len(rows), dtype=np.int64) % 3
+    good = rows[:, 2] == 0
+    queries = rng.integers(0, 4, (12, 6), dtype=np.int64)
+    asked = np.arange(len(queries), dtype=np.int64) % 3
+    ends, query_ends = np.array([9, 143]), np.array([6, 12])
+    settings = dict(largest=1, action_count=3, limit=1, price=.1)
+    expected = replay_indexed_inquiry(rows, actions, good, ends, queries, asked, query_ends, **settings)
+
+    with IndexedInquirySession(rows.shape[1], **settings) as learner:
+        assert getrefcount(learner._handle) <= 2
+        with pytest.raises(TypeError):
+            copy(learner)
+        first = learner.step(rows[:9], actions[:9], good[:9], queries[:6], asked[:6])
+        np.testing.assert_array_equal(first.view, expected.view[:expected.lengths[0]])
+        np.testing.assert_array_equal(first.votes, expected.votes[:6])
+        first.view.fill(-1)
+        first.votes.fill(-1)
+        # An invalid query must be rejected before the supplied rows are admitted.
+        with pytest.raises(ValueError, match="invalid indexed inquiry round"):
+            learner.step(rows[9:], actions[9:], good[9:], queries[6:], asked[6:] + 3)
+        second = learner.step(rows[9:], actions[9:], good[9:], queries[6:], asked[6:])
+        np.testing.assert_array_equal(second.view, expected.view)
+        np.testing.assert_array_equal(second.votes, expected.votes[6:])
+        assert np.all(first.votes == -1)
+        assert np.all(first.view == -1)
+
+    learner.close()
+    with pytest.raises(RuntimeError, match="closed"):
+        learner.step(rows[:0], actions[:0], good[:0], queries[6:], asked[6:])
 
 
 def test_packed_verdicts_are_snapshotted_before_label_callbacks() -> None:

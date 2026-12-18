@@ -27,6 +27,7 @@ include "./learning/turn_alignment.elisa.inc"
 include "./learning/view_growth.elisa.inc"
 include "./learning/inquiry_loop.elisa.inc"
 include "./learning/indexed_inquiry.elisa.inc"
+include "./learning/indexed_inquiry_binding.elisa.inc"
 include "./learning/relevance_replay.elisa.inc"
 
 # Many witness searches over ground rules, with hints for experts with slots, each goal
@@ -624,6 +625,8 @@ export pymodule episodes:
     fn pack_typed_judgements
     fn stage_indexed_judgements
     fn replay_indexed_inquiry
+    fn open_indexed_inquiry
+    fn step_retained_inquiry
     fn project_readings
     fn project_images
     fn ordered_images

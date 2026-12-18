@@ -69,11 +69,12 @@ from collections.abc import Callable, Hashable, Sequence
 from dataclasses import dataclass
 from functools import cached_property
 from itertools import combinations
-from operator import is_
+from operator import index, is_
 from pathlib import Path
 from random import Random
+from threading import Lock
 from types import ModuleType
-from typing import Any, NamedTuple
+from typing import Any, NamedTuple, NoReturn, Self
 
 import numpy as np
 
@@ -790,6 +791,83 @@ class Inquiry:
         self._relevance = learner
 
 
+class IndexedInquiryRound(NamedTuple):
+    """The current view and the votes for one online batch."""
+
+    view: np.ndarray
+    votes: np.ndarray
+
+
+class IndexedInquirySession:
+    """An online numeric inquiry whose history and counts are owned by Elisa."""
+
+    __slots__ = ("_kernel", "_handle", "_probes", "_lock")
+
+    def __init__(self, probes: int, *, action_count: int, largest: int, keep: float = 0.,
+                 odds: bool = False, price: float = 1., limit: int | None = None) -> None:
+        self._kernel = _episodes()
+        if not hasattr(self._kernel, "open_indexed_inquiry") or not hasattr(self._kernel, "step_retained_inquiry"):
+            raise RuntimeError("indexed inquiry sessions require a compiled episodes extension with retained inquiry")
+        self._lock = Lock()
+        self._probes = index(probes)
+        result: list[object] = []
+        try:
+            self._kernel.open_indexed_inquiry(
+                self._probes, action_count, largest, float(keep), bool(odds), float(price),
+                -1 if limit is None else limit, result,
+            )
+        except self._kernel.EpisodeError as error:
+            raise ValueError("invalid indexed inquiry configuration") from error
+        self._handle = result[0]
+
+    def step(self, rows: np.ndarray, actions: np.ndarray, good: np.ndarray,
+             queries: np.ndarray, asked: np.ndarray) -> IndexedInquiryRound:
+        """Admit a batch, then answer full-width queries over the resulting view."""
+        rows, actions, good, queries, asked = _indexed_columns(rows, actions, good, queries, asked)
+        if rows.shape[1] != self._probes:
+            raise ValueError("inquiry readings must use the session's probe width")
+        view = np.empty(self._probes, dtype=np.int64)
+        votes = np.empty((len(asked), 2), dtype=np.float64)
+        with self._lock:
+            if self._handle is None:
+                raise RuntimeError("indexed inquiry session is closed")
+            try:
+                held = self._kernel.step_retained_inquiry(
+                    self._handle, rows.ravel(), np.ascontiguousarray(actions),
+                    np.ascontiguousarray(good).view(np.uint8), queries.ravel(),
+                    np.ascontiguousarray(asked), votes.ravel(), view,
+                )
+            except self._kernel.EpisodeError as error:
+                raise ValueError("invalid indexed inquiry round") from error
+        return IndexedInquiryRound(view[:held], votes)
+
+    def close(self) -> None:
+        """Release the retained native state."""
+        with self._lock:
+            self._handle = None
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
+
+    def __reduce_ex__(self, protocol: int) -> NoReturn:
+        raise TypeError("indexed inquiry sessions own native state and cannot be copied or pickled")
+
+
+def _indexed_columns(rows: np.ndarray, actions: np.ndarray, good: np.ndarray,
+                     queries: np.ndarray, asked: np.ndarray) -> tuple[np.ndarray, ...]:
+    rows, actions, good, queries, asked = map(np.asarray, (rows, actions, good, queries, asked))
+    if (rows.ndim != 2 or queries.ndim != 2 or rows.shape[1] != queries.shape[1]
+            or actions.shape != (len(rows),) or good.shape != actions.shape
+            or asked.shape != (len(queries),)):
+        raise ValueError("expected aligned judgment and query columns")
+    if good.dtype != np.bool_ or any(column.dtype != np.int64 for column in (rows, actions, queries, asked)):
+        raise TypeError("expected int64 inquiry columns and boolean verdicts")
+    return rows, actions, good, queries, asked
+
+
 class IndexedInquiryReplay(NamedTuple):
     """The final probe order, its length at each batch, and the query votes."""
 
@@ -808,16 +886,12 @@ def replay_indexed_inquiry(rows: np.ndarray, actions: np.ndarray, good: np.ndarr
     those judgments. Queries contain all probes, in the same order as the
     judgment rows. Action IDs index a catalog of size action_count.
     """
-    rows, actions, good, ends, queries, asked, query_ends = map(
-        np.asarray, (rows, actions, good, ends, queries, asked, query_ends),
-    )
-    if (rows.ndim != 2 or queries.ndim != 2 or rows.shape[1] != queries.shape[1]
-            or actions.shape != (len(rows),) or good.shape != actions.shape
-            or asked.shape != (len(queries),) or ends.ndim != 1 or query_ends.shape != ends.shape):
-        raise ValueError("expected aligned judgment, query, and schedule columns")
-    if (good.dtype != np.bool_ or any(column.dtype != np.int64
-                                      for column in (rows, actions, ends, queries, asked, query_ends))):
-        raise TypeError("expected int64 schedule columns and boolean verdicts")
+    rows, actions, good, queries, asked = _indexed_columns(rows, actions, good, queries, asked)
+    ends, query_ends = np.asarray(ends), np.asarray(query_ends)
+    if ends.ndim != 1 or query_ends.shape != ends.shape:
+        raise ValueError("judgment and query batch ends must have the same shape")
+    if ends.dtype != np.int64 or query_ends.dtype != np.int64:
+        raise TypeError("expected int64 batch ends")
     width = rows.shape[1]
     view, lengths = np.empty(width, np.int64), np.empty(len(ends), np.int64)
     votes = np.empty((len(asked), 2), np.float64)

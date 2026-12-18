@@ -2105,6 +2105,12 @@ the packed schedule. `indexed_votes` reads the retained state, and
 errors leave the admitted rows and votes intact. The standalone inquiry
 test exercises resumption and rejection without a Python process.
 
+Python producers can use `IndexedInquirySession` as a context manager.
+Each `step` submits one batch of judgments and full-width queries in one
+call. Elisa validates the queries before admitting the batch, and the
+returned view and votes are backed by caller-owned arrays. The session
+retains the learner in a private arena and releases it on close.
+
 Python reserves private record and class arrays for the first batch.
 Inquiry and Python replay share the same Elisa class-table sizing rule.
 It keeps the power-of-two table at most half full and checks allocation
