@@ -94,12 +94,12 @@ class _Experts:
 
 def _searched(call: Callable[[array, array], int], targets: int, room: int | None) -> tuple[array, array]:
     """Routes and their ends from a kernel call, offering more room while it asks for it."""
-    route_ends = array("q", bytes(8 * targets))
+    route_ends = array("q", [0]) * targets
     room = 16 * targets if room is None else room
     if room < 0:
         raise ValueError("room must be non-negative")
     while True:
-        routes = array("q", bytes(8 * room))
+        routes = array("q", [0]) * room
         written = call(routes, route_ends)
         if written >= 0:
             return routes[:written], route_ends
@@ -138,7 +138,7 @@ class NativeEnumeration:
         """
         if any(type(n) is not int or n < 1 for n in (max_size, max_work, value_room)):
             raise ValueError("budgets must be positive integers")
-        counters = array("q", bytes(40 * len(target_ends)))
+        counters = array("q", [0]) * (5 * len(target_ends))
         routes, route_ends = _searched(lambda routes, ends: self.experts.kernel.enumerate_routes(
             *self.experts.paths, *self.experts.tables, self._scope, self._target, values, value_ends, target_ends,
             max_size, max_work, value_room, routes, ends, counters), len(target_ends), room)
@@ -270,7 +270,7 @@ class NativeWitnessLibrary:
             raise ValueError("limits must be positive integers")
         if type(query_limit) is not int or query_limit < 0:
             raise ValueError("the query limit is a non-negative integer")
-        counters = array("q", bytes(16 * len(target_ends)))
+        counters = array("q", [0]) * (2 * len(target_ends))
         fixed = (*self._fixed[:11], *self._fixed[12:])
         routes, route_ends = _searched(lambda routes, ends: self.experts.kernel.fit_witnesses(
             *fixed, values, value_ends, target_ends, max_depth, max_expansions, max_work, max(1, self._fixed[11]),
