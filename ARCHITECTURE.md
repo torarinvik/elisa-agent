@@ -3773,6 +3773,10 @@ Full comparisons distinguish collisions and preserve repeated requests.
 The iterator yields decoded records in request order and raises `KeyError`
 at the first missing reference. Each page has a single snapshot and a
 shared encoded body budget. Subsequent pages may see newer commits.
+After a short page, the adapter requests one more key than the page
+returned. When all requested keys fit, it doubles the request size.
+This lets record and column reads recover after a large body fills a
+page. Elisa enforces the same byte limit on every request.
 The request index takes space proportional to the number of requested
 references. Python still constructs public records and runs the caller's
 case decoder. Single-record reads continue to open the file separately.

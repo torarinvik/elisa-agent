@@ -786,6 +786,37 @@ def test_point_lookup_rejects_duplicate_metadata_bindings(store: IndexedStore) -
             list(store.records(read_effect="read", write_effect="write").get_many([first]))
 
 
+def test_lookup_recovers_batch_size_after_a_large_record(store: IndexedStore) -> None:
+    store.create_channels(1, 1, capacity_bytes=50000)
+    large = MemoryRecord("item", b"x" * 8192, "source", 1.0)
+    small = [MemoryRecord("item", bytes([i]) * 64, "source", 2.0) for i in range(32)]
+    requested = [large, *small, *small]
+    keys = tuple(item.ref for item in requested)
+    budget = len(large.encode())
+    channel = store.records(read_effect="read", write_effect="write", payload_bytes=budget)
+    with expert_scope(BOTH):
+        records(store).append_many([large, *small])
+        pages = list(channel.payload_pages(keys))
+        assert list(pages[0]) == [large.payload]
+        assert len(pages) < 10
+        assert [value for page in pages for value in page] == [item.payload for item in requested]
+        assert list(channel.get_many(keys)) == requested
+
+        columns = list(channel._payload_columns(keys, slice(0, 1), slice(1, 3), 5, 9))
+        assert len(columns) < 10
+        offset = 0
+        for page in columns:
+            assert page is not None
+            left, left_ends, right, right_ends = page
+            stop = offset + len(left_ends)
+            assert left == b"".join(item.payload[:1] for item in requested[offset:stop])
+            assert right == b"".join(item.payload[1:3] for item in requested[offset:stop])
+            assert list(left_ends) == [5 + i for i in range(offset + 1, stop + 1)]
+            assert list(right_ends) == [9 + 2 * i for i in range(offset + 1, stop + 1)]
+            offset = stop
+        assert offset == len(keys)
+
+
 def test_ordered_lookup_pages_check_authority_and_missing_positions(store: IndexedStore) -> None:
     store.create_channels(1, 1, capacity_bytes=5000)
     first = MemoryRecord("item", b"a", "source", 1.0)
