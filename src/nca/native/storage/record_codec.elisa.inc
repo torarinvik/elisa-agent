@@ -106,11 +106,14 @@ module RecordCodec:
                     else:
                         data.push(byte)
 
+        def lowercase_hex(text: view[u8]) -> bool can[Abort.Panic]:
+            not (any byte in text where not ((byte >= '0' and byte <= '9') or (byte >= 'a' and byte <= 'f')))
+
     public:
         def valid_reference(reference: view[u8]) -> bool can[Abort.Panic]:
             return false if reference.len != 71
             prefix: u8[7] = [115, 104, 97, 50, 53, 54, 58]
-            not (any index in 0..<7 where reference[index] != prefix[index]) and not (any byte in reference[7:71] where not ((byte >= 48 and byte <= 57) or (byte >= 97 and byte <= 102)))
+            not (any index in 0..<7 where reference[index] != prefix[index]) and lowercase_hex(reference[7:71])
 
         def hex_digit(nibble: u8) -> u8:
             requires nibble < 16
@@ -208,15 +211,18 @@ module RecordCodec:
                     raise RootError.Corrupt if bytes[start] != 34 or bytes[start + 72] != 34 or (index > 0 and bytes[start - 1] != 44)
                     result.push(try reference(bytes[start + 1:start + 72]))
 
+        def decode_payload(text: view[u8]) -> darray[u8] error[RootError] can[Abort.Panic, Memory.Allocate]:
+            [try pair(text[index * 2], text[index * 2 + 1]) for index in 0..<(text.len / 2)]
+
     public:
         effect Projection[Value]:
-            def project(body: view[u8], fields: RecordFields, payload: darray[u8], producer: darray[u8], references: darray[darray[u8]], supersedes: darray[u8]) -> Value
+            def project(body: view[u8], fields: RecordFields, text: view[u8], producer: darray[u8], references: darray[darray[u8]], supersedes: darray[u8]) -> Value error[RootError]
 
         handler static FullRecord() for Projection[RecordValue]:
-            def project(body: view[u8], fields: RecordFields, payload: darray[u8], producer: darray[u8], references: darray[darray[u8]], supersedes: darray[u8]) -> RecordValue:
+            def project(body: view[u8], fields: RecordFields, text: view[u8], producer: darray[u8], references: darray[darray[u8]], supersedes: darray[u8]) -> RecordValue error[RootError]:
                 RecordValue{
                     type_id: darray[u8](body[fields.type_start:body.len - 2]),
-                    payload: payload,
+                    payload: try decode_payload(text),
                     producer: producer,
                     observed_at: darray[u8](body[fields.observed.start:fields.observed.end]),
                     parents: references,
@@ -225,8 +231,17 @@ module RecordCodec:
                 }
 
         handler static PayloadOnly() for Projection[darray[u8]]:
-            def project(body: view[u8], fields: RecordFields, payload: darray[u8], producer: darray[u8], references: darray[darray[u8]], supersedes: darray[u8]) -> darray[u8]:
-                payload
+            def project(body: view[u8], fields: RecordFields, text: view[u8], producer: darray[u8], references: darray[darray[u8]], supersedes: darray[u8]) -> darray[u8] error[RootError]:
+                try decode_payload(text)
+
+        handler static ValidateOnly() for Projection[void]:
+            def project(body: view[u8], fields: RecordFields, text: view[u8], producer: darray[u8], references: darray[darray[u8]], supersedes: darray[u8]) -> void error[RootError]:
+                # Validate every digit without allocating a decoded payload.
+                raise RootError.Corrupt if not lowercase_hex(text)
+
+        def validate(body: view[u8]) -> void error[RootError] can[Abort.Panic, Memory.Allocate]:
+            can Projection[void] with ValidateOnly():
+                try projected[void](body) can[Abort.Panic, Memory.Allocate]
 
         def decode(body: view[u8]) -> RecordValue error[RootError] can[Abort.Panic, Memory.Allocate]:
             can Projection[RecordValue] with FullRecord():
@@ -236,14 +251,12 @@ module RecordCodec:
             fields: RecordFields = try RecordLayout::read(body)
             try check_number(body, fields.confidence, true)
             try check_number(body, fields.observed, false)
-            payload: darray[u8] =
-                text: view[u8] = body[fields.payload.start:fields.payload.end]
-                raise RootError.Corrupt if text.len % 2 != 0
-                [try pair(text[index * 2], text[index * 2 + 1]) for index in 0..<(text.len / 2)]
+            text: view[u8] = body[fields.payload.start:fields.payload.end]
+            raise RootError.Corrupt if text.len % 2 != 0
             supersedes: darray[u8] = [] if fields.supersedes == 0 else try reference(body[fields.supersedes:fields.supersedes + 71])
             producer = try unescaped(body[fields.producer.start:fields.producer.end])
             raise RootError.Corrupt if producer.count == 0
             references = try parents(body[fields.parents:fields.parents_end])
             if supersedes.count != 0:
                 raise RootError.Corrupt if not (any parent in references where parent.as_sview() == supersedes.as_sview())
-            Projection[Value].project(body, fields, payload, producer, references, supersedes)
+            try Projection[Value].project(body, fields, text, producer, references, supersedes)

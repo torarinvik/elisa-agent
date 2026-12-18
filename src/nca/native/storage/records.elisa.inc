@@ -234,7 +234,7 @@ extend IndexedPages:
                 try replay_page(path, query, budget, capacity)
             # Match object replay validation before touching any caller storage.
             for row in page.rows:
-                _ = try RecordCodec::decode(row.encoded[:])
+                try RecordCodec::validate(row.encoded[:])
             for index, row in page.rows[:].enumerate() |rows, references, payload, end: mutable usize = 0|:
                 _ = memcpy((&references[index * 71]).cast[mutable void&], (&row.reference[0]).cast[void&], 71)
                 _ = memcpy((&payload[end]).cast[mutable void&], (&row.encoded[0]).cast[void&], row.encoded.count)
@@ -522,7 +522,7 @@ extend IndexedPages:
                     snapshot: RecordResult = try read_records(path, query, budget, payload_bytes)
                     return 0 if snapshot.rows.count == 0
                     body: view[u8] = snapshot.rows[0].encoded[:]
-                    _ = try RecordCodec::decode(body)
+                    try RecordCodec::validate(body)
                     change: RecordChange = RecordChange{name: name, reference: reference, encoded: body, remove: snapshot.rows[0].position}
                     raise RootError.Conflict if transaction == snapshot.receipt.transaction
                     catch change_record(path, snapshot.receipt, transaction, change, budget, payload_bytes):
@@ -601,7 +601,7 @@ extend IndexedPages:
                     body: view[u8] = payload[start:boundary.usize()]
                     reference: view[u8] = references[71 * index:71 * index + 71]
                     try verify_identity(body, reference)
-                    _ = try RecordCodec::decode(body)
+                    try RecordCodec::validate(body)
                     change: RecordChange = RecordChange{name: name, reference: reference, encoded: body, remove: 0}
                     positions.push(try admit_record(path, transaction + index.u64(), change, budget, payload_bytes))
                 start <- boundary.usize()

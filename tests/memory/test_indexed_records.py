@@ -442,6 +442,49 @@ def test_bound_frame_checks_boundaries_and_digest_before_publication(store: Inde
         assert store.inspect() == before
 
 
+@pytest.mark.parametrize("invalid", [b"Abcd", b"abcG", b"ab:d", b"abc/"])
+def test_validation_only_rejects_bad_hex_before_publication(store: IndexedStore, invalid: bytes) -> None:
+    import hashlib
+    from array import array
+
+    store.create_channels(1, 1, capacity_bytes=5000)
+    channel = records(store)
+    first = MemoryRecord("item", b"first", "source", 1)
+    second = MemoryRecord("item", bytes.fromhex("abcd"), "source", 2)
+    body = second.encode().replace(b"abcd", invalid)
+    reference = b"sha256:" + hashlib.sha256(body).hexdigest().encode()
+    kernel = store._kernel
+    before = store.inspect()
+    transaction = 10 if before["transaction"] != 10 else 11
+    with pytest.raises(kernel.RootError) as error:
+        kernel.append_bound_records(store._path, b"records", transaction, array("Q", [len(body)]),
+                                    reference, body, store._budget, 4096)
+    assert error.value.code == 1
+    assert store.inspect() == before
+
+    with expert_scope(BOTH):
+        channel.append_many([first, second])
+        store.update(store.inspect(), 20, [
+            dict(channel=1, address=2, bytes=body),
+            dict(channel=2, address=2, bytes=b"\x00" + reference),
+        ])
+        before = store.inspect()
+        with pytest.raises(ValueError, match="damaged"):
+            channel.remove(reference.decode())
+        assert store.inspect() == before
+
+    query = dict(name=b"records", reference=b"", after=0, limit=2)
+    rows = array("Q", [17]) * 4
+    keys = bytearray(b"k" * 142)
+    payload = bytearray(b"p" * 4096)
+    with pytest.raises(kernel.RootError) as error:
+        kernel.replay_records_into(store._path, query, rows, keys, payload, store._budget, 4096)
+    assert error.value.code == 1
+    assert list(rows) == [17] * 4
+    assert keys == b"k" * 142
+    assert payload == b"p" * 4096
+
+
 def test_ordered_admission_preserves_duplicates_and_prior_commits(store: IndexedStore) -> None:
     store.create_channels(1, 1, capacity_bytes=5000)
     channel = store.records(read_effect="read", write_effect="write")
