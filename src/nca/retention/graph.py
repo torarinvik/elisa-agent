@@ -15,7 +15,7 @@ from nca.episodes import GraphSession, Packed, PortExpert, PreparedGraph
 from nca.memory import IndexedRecords, MemoryBackend, MemoryRecord
 from nca.objects import Ref
 from nca.planner.terms import Apply, Plan, output_type
-from nca.retention import ReplayResult
+from nca.retention import ReplayResult, _Baseline
 from nca.retention.native import PayloadSlices, _BASELINE_BYTES, _ordered_records
 
 if TYPE_CHECKING:
@@ -202,12 +202,12 @@ def _graph_cases(memory: MemoryBackend, route: ProtectedRoute, references: tuple
         yield Packed(inputs, ends), Packed(labels, label_ends)
 
 
-def score_graph_route(memory: MemoryBackend, route: ProtectedRoute, baseline: dict[Ref, str],
+def score_graph_route(memory: MemoryBackend, route: ProtectedRoute, baseline: _Baseline,
                       current: PreparedGraph, candidate: PreparedGraph,
                       max_losses: int, binding: GraphReplayBinding) -> tuple[ReplayResult, ReplayResult]:
     """Use one immutable attested ordering for both versions, and one limit across all pages."""
-    references = tuple(baseline)
-    bits = memoryview("".join(baseline.values()).encode("ascii").translate(_BASELINE_BYTES))
+    references, outcomes_text = (tuple(baseline), "".join(baseline.values())) if isinstance(baseline, dict) else baseline
+    bits = memoryview(outcomes_text.encode("ascii").translate(_BASELINE_BYTES))
     retained_losses = retained_wins = current_losses = current_wins = 0
     outcomes = bytearray()
     replay: PreparedGraphReplay | None = None

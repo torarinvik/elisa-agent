@@ -237,6 +237,71 @@ def test_untrusted_and_missing_records_never_publish(
     assert old.calls == []
 
 
+def test_retained_columns_are_reused_but_issuer_and_case_limits_are_rechecked(
+    memory: tuple[MemoryBackend, tuple[str, ...]], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from nca.retention import routes as implementation
+
+    store, refs = memory
+    old, replacement = Version("1"), Version("2")
+    catalog = RouteCatalog((route("root", old),), (claim("root", refs),))
+    validate = implementation._read_baseline
+    seen = []
+
+    def checked(assertion: Any) -> Any:
+        seen.append(assertion.issuer)
+        return validate(assertion)
+
+    monkeypatch.setattr(implementation, "_read_baseline", checked)
+    issuers = {"lab"}
+    changes = ((old, replacement),)
+    with pytest.raises(ValueError, match="case budget"):
+        catalog.replace(changes, store, issuers, max_cases=1, budget=1)
+    assert seen == ["lab"]
+    accepted = catalog.replace(changes, store, issuers, max_cases=2, budget=1)
+    assert accepted.accepted and seen == ["lab", "lab"]
+    with pytest.raises(ValueError, match="case budget"):
+        catalog.replace(changes, store, issuers, max_cases=1, budget=1)
+    issuers.clear()
+    with pytest.raises(ValueError, match="trusted"):
+        catalog.replace(changes, store, issuers, max_cases=2, budget=1)
+    issuers.add("lab")
+    assert accepted.catalog.replace(((replacement, Version("3")),), store, issuers, max_cases=2, budget=1).accepted
+    assert seen == ["lab", "lab"]
+
+
+def test_retained_columns_do_not_cache_or_share_a_trust_policy_decision(
+    memory: tuple[MemoryBackend, tuple[str, ...]],
+) -> None:
+    from nca.evidence.trust import Trust
+    from nca.objects import Attestation
+
+    class ChangingTrust(Trust):
+        def __init__(self) -> None:
+            super().__init__({"lab"})
+            self.allowed = True
+            self.seen = []
+
+        def accepts(self, assertion: Attestation) -> bool:
+            self.seen.append(assertion.claim["outcomes"])
+            assert isinstance(assertion.claim, dict)
+            assertion.claim["outcomes"] = "00"
+            return self.allowed
+
+    store, refs = memory
+    old = Version("1")
+    catalog = RouteCatalog((route("root", old),), (claim("root", refs),))
+    trust = ChangingTrust()
+    changes = ((old, Version("2", matches=())),)
+    outcome = catalog.replace(changes, store, trust, max_cases=2, budget=1)
+    assert not outcome.retained.accepted
+    trust.allowed = False
+    with pytest.raises(ValueError, match="trusted"):
+        catalog.replace(changes, store, trust, max_cases=2, budget=1)
+    assert trust.seen == ["11", "11"]
+    assert catalog.retained[0].claim["outcomes"] == "11"
+
+
 def test_no_match_is_an_explicit_noop(memory: tuple[MemoryBackend, tuple[str, ...]]) -> None:
     store, refs = memory
     old = Version("1")

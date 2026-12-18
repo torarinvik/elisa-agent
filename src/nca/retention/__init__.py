@@ -7,9 +7,9 @@ population non-regression after adaptive reuse of those cases.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass
-from typing import cast
+from typing import NamedTuple, cast
 
 from nca.evidence import EVALUATION, Issuers, trusted
 from nca.evidence.attestations import valid_record_evidence
@@ -55,44 +55,58 @@ def _indexed(row: _Baseline) -> dict[Ref, str]:
     return row if isinstance(row, dict) else dict(zip(*row, strict=True))
 
 
+class _EvaluationRow(NamedTuple):
+    identity: str
+    references: tuple[Ref, ...]
+    bits: str
+
+
+def _read_baseline(attestation: Attestation) -> _EvaluationRow:
+    """Check the record evidence independently of a caller's changing trust policy."""
+    claim = attestation.claim
+    identity = claim.get("identity")
+    raw = claim.get("records")
+    records = tuple(raw) if isinstance(raw, (list, tuple)) else ()
+    bits = claim.get("outcomes")
+    if (
+        not isinstance(identity, str)
+        or not identity
+        or identity.partition("#")[0] != attestation.subject
+        or not isinstance(bits, str)
+        or not valid_record_evidence(records, bits, claim.get("benchmark"))
+        or len(set(records)) != len(records)
+    ):
+        raise ValueError("invalid retained evaluation")
+    return _EvaluationRow(identity, records, bits)
+
+
 def _validated_baselines(retained: Sequence[Attestation], issuers: Issuers, *,
                          max_cases: int, columns: bool) -> dict[str, _Baseline]:
-    """Keep native replay inputs in column order until a merge requires indexing."""
+    """Verify trust and record evidence before making any replay calls."""
+    assertions = tuple(retained)
+
+    def checked() -> Iterator[_EvaluationRow]:
+        for attestation in assertions:
+            if attestation.kind != EVALUATION or not trusted(attestation, issuers):
+                raise ValueError("replay requires trusted evaluation attestations")
+            yield _read_baseline(attestation)
+
+    return _merge_baselines(checked(), max_cases=max_cases, columns=columns)
+
+
+def _merge_baselines(rows: Iterable[_EvaluationRow], *, max_cases: int, columns: bool) -> dict[str, _Baseline]:
+    """Keep a single attestation in column order until merging requires indexing."""
     frozen: dict[str, _Baseline] = {}
     cases = 0
-    for attestation in tuple(retained):
-        if attestation.kind != EVALUATION or not trusted(attestation, issuers):
-            raise ValueError("replay requires trusted evaluation attestations")
-        claim = attestation.claim
-        identity = claim.get("identity")
-        raw = claim.get("records")
-        records = tuple(raw) if isinstance(raw, (list, tuple)) else ()
-        bits = claim.get("outcomes")
-        if (
-            not isinstance(identity, str)
-            or not identity
-            or identity.partition("#")[0] != attestation.subject
-            or not isinstance(bits, str)
-            or not valid_record_evidence(records, bits, claim.get("benchmark"))
-        ):
-            raise ValueError("invalid retained evaluation")
-        incoming: _Baseline
-        if columns and type(bits) is str and identity not in frozen:
-            incoming = records, bits
-            count = len(set(records))
-        else:
-            incoming = dict(zip(records, bits, strict=True))
-            count = len(incoming)
-        if count != len(records):
-            raise ValueError("invalid retained evaluation")
+    for identity, records, bits in rows:
         if identity not in frozen:
-            cases += count
+            cases += len(records)
             if cases > max_cases:
                 raise ValueError("retained replay exceeds case budget")
-            frozen[identity] = incoming
+            frozen[identity] = (records, bits) if columns and type(bits) is str else dict(zip(records, bits, strict=True))
             continue
         baseline = frozen[identity] = _indexed(frozen[identity])
-        for reference, bit in _indexed(incoming).items():
+        for reference, bit in zip(records, bits, strict=True):
             if reference in baseline:
                 if baseline[reference] != bit:
                     raise ValueError("trusted retained outcomes disagree")
@@ -135,9 +149,9 @@ def _replay_limits(max_cases: int, max_losses: int) -> None:
             raise ValueError("replay budgets must be nonnegative integers")
 
 
-def _score_route(memory: MemoryBackend, identity: str, baseline: dict[Ref, str],
+def _score_route(memory: MemoryBackend, identity: str, baseline: _Baseline,
                  evaluate: Callable[[str, MemoryRecord], bool], max_losses: int) -> ReplayResult:
-    references, bits = tuple(baseline), tuple(baseline.values())
+    references, bits = (tuple(baseline), tuple(baseline.values())) if isinstance(baseline, dict) else baseline
     outcomes = []
     for reference in references:
         answer = evaluate(identity, memory.get(reference))

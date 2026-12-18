@@ -11,17 +11,21 @@ from __future__ import annotations
 import json
 import math
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from functools import cached_property
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
 from nca.abi import Contract, Manifest, Message, Module, TypeId
-from nca.evidence import EVALUATION, Issuers
+from nca.evidence import EVALUATION, Issuers, trusted
+from nca.evidence.trust import Trust
+from nca.evidence.attestations import _issuer_allowed
 from nca.memory import MemoryBackend, MemoryRecord
 from nca.objects import Attestation, Ref, canonical, object_from
 from nca.planner import Apply, Given, Map, Plan, output_type
-from nca.retention import ReplayGate, ReplayResult, _replay_limits, _score_route, baselines
+from nca.retention import (
+    ReplayGate, ReplayResult, _Baseline, _EvaluationRow, _merge_baselines, _read_baseline, _replay_limits, _score_route,
+)
 from nca.retention.graph import GraphReplayBinding, ReplayPayload, exact_bytes, score_graph_route
 from nca.retention.sampled import SampledDecision, SampledGate
 from nca.router import infer
@@ -160,12 +164,38 @@ class _RetainedEvidence:
     """Share immutable bytes and their eviction index across inherited catalogs."""
 
     encoded: tuple[bytes, ...]
+    _checked: dict[int, tuple[str, _EvaluationRow]] = field(default_factory=dict, init=False, repr=False, compare=False)
 
     def read(self, index: int) -> Attestation:
         attestation = object_from(json.loads(self.encoded[index]))
         if not isinstance(attestation, Attestation) or attestation.kind != EVALUATION:
             raise ValueError("expected a retained evaluation")
         return attestation
+
+    def baselines(self, positions: Sequence[int], issuers: Issuers, max_cases: int) -> dict[str, _Baseline]:
+        staged: dict[int, tuple[str, _EvaluationRow]] = {}
+
+        def checked() -> Iterator[_EvaluationRow]:
+            for index in positions:
+                cached = self._checked.get(index)
+                if isinstance(issuers, Trust):
+                    # A verifier receives a fresh attestation, and current trust
+                    # keys and scheme registrations are consulted every time.
+                    if not trusted(self.read(index), issuers):
+                        raise ValueError("replay requires trusted evaluation attestations")
+                else:
+                    issuer = cached[0] if cached is not None else self.read(index).issuer
+                    if not _issuer_allowed(issuer, issuers):
+                        raise ValueError("replay requires trusted evaluation attestations")
+                if cached is None:
+                    attestation = self.read(index)
+                    cached = attestation.issuer, _read_baseline(attestation)
+                    staged[index] = cached
+                yield cached[1]
+
+        merged = _merge_baselines(checked(), max_cases=max_cases, columns=True)
+        self._checked.update(staged)
+        return merged
 
     @cached_property
     def records(self) -> tuple[tuple[str, tuple[Ref, ...]], ...]:
@@ -422,11 +452,8 @@ class RouteCatalog:
             raise ValueError("cost_budget must be finite and nonnegative")
         self.validate_versions()
         anchors = tuple(anchor for anchor in self.routes if anchor in proposed)
-        positions = sorted(index for anchor in anchors for index in self._by_anchor.get(anchor, ()))
-        assertions = tuple(self._retained.read(index) for index in positions)
-        covered = {attestation.claim["identity"] for attestation in assertions}
-        if sampler is not None:
-            covered = {anchor for anchor in anchors if sampler.knows(anchor)}
+        covered = ({anchor for anchor in anchors if sampler.knows(anchor)} if sampler is not None
+                   else self._by_anchor.keys() & proposed.keys())
         if covered != set(proposed):
             raise ValueError("an affected route has no retained evaluation")
         candidate_catalog = (
@@ -482,7 +509,8 @@ class RouteCatalog:
             return GuardedUpdate(self, catalog, anchors, empty, empty, decision)
 
         _replay_limits(max_cases, max_losses)
-        frozen = baselines(assertions, issuers, max_cases=max_cases)
+        positions = sorted(index for anchor in anchors for index in self._by_anchor[anchor])
+        frozen = self._retained.baselines(positions, issuers, max_cases)
         graphs = {
             anchor: (self._compile_replay(anchor, binding, budget, cost_budget),
                      candidate_catalog._compile_replay(anchor, binding, budget, cost_budget))

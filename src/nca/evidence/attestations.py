@@ -24,9 +24,13 @@ def trusted(attestation: Attestation, issuers: Issuers) -> bool:
     """Whether an attestation is accepted by the supplied issuer/trust policy."""
     if isinstance(issuers, Trust):
         return issuers.accepts(attestation)
+    return _issuer_allowed(attestation.issuer, issuers)
+
+
+def _issuer_allowed(issuer: str, issuers: Collection[str]) -> bool:
     if isinstance(issuers, (str, bytes)):
         raise TypeError("issuer policy must be a collection of names, not one string")
-    return attestation.issuer in issuers
+    return issuer in issuers
 
 
 def benchmark(samples: Sequence[Any]) -> Ref:

@@ -847,7 +847,10 @@ native prices to agree with the modules' declared costs. The supported
 plans use givens and eager effect-free applications with native byte
 implementations. Expert hooks for host-side risk reporting belong to the
 host evaluation path. Evidence validation and coverage run before any
-replay. A catalog snapshot reuses its incumbent tape for the same
+replay. The catalog caches verified record references and outcome bits
+from its immutable evidence. Each attempt checks the current issuer
+policy, including signature verification for signed trust, and enforces
+its own case limit. A catalog snapshot reuses its incumbent tape for the same
 invocation and cost budgets. A successful proposal carries its checked
 tape into the next snapshot. The retained and current loss limits
 apply to each complete route across all of its storage pages.
