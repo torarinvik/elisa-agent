@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, NotRequired, TypedDict
 
 from nca import native
 from nca.memory.records import MemoryFull
+from nca.memory.replay import ResidencyReport, _Policy
 
 
 if TYPE_CHECKING:
@@ -397,6 +398,27 @@ class IndexedStore:
             self._raise(error.code)
             raise
         return result
+
+    def read_and_replay_into(self, expected: PageReceipt, names: Sequence[str], channels: Sequence[ChannelState],
+                             points: array[int] | memoryview, rows: array[int] | memoryview,
+                             payload: bytearray | memoryview, budgets: Sequence[int], *, resident_bytes: int,
+                             resident_entries: int) -> tuple[CachedPageReadResult, ResidencyReport]:
+        """Read one indexed snapshot and replay its visible pages before publishing outputs.
+
+        Use disjoint buffers as for read_working_into. Each simulated byte budget
+        starts cold with the same entry limit. Pending values count as ordinary
+        pages in the simulation. The receipt reports actual reader hits.
+        """
+        policy = _Policy(len(points) // 2, budgets, resident_entries)
+        misses = array("q", [0]) * len(policy.budgets)
+        try:
+            result: CachedPageReadResult = self._kernel.read_and_replay_into(
+                self._path, expected, channels, names, points, rows, payload,
+                {"bytes": resident_bytes, "entries": resident_entries}, self._budget, policy.budgets, misses, False)
+        except self._kernel.RootError as error:
+            self._raise(error.code)
+            raise
+        return result, policy.report(result["rows"], misses)
 
     def read_into(self, points: Sequence[PageLookup], ends: array[int] | memoryview,
                   output: bytearray | memoryview) -> PageReceipt:

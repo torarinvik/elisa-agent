@@ -84,6 +84,10 @@ def read_working_into(path: cstr, expected: PageReceipt, channels: darray[Channe
     try IndexedPages::read_working_into(path, expected, &channels, &names, points, rows, payload, resident, budget, shared) can Global{Read,Write}
 
 @python_release_gil
+def read_and_replay_into(path: cstr, expected: PageReceipt, channels: darray[ChannelState], names: darray[sview], points: view[i64], rows: mutable view[i64], payload: mutable view[u8], resident: ResidentBudget, budget: usize, budgets: view[i64], misses: mutable view[i64], shared: bool) -> CachedPageReadResult error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast, Global.Read, Global.Write]:
+    try IndexedPages::read_and_replay_into(path, expected, &channels, &names, points, rows, payload, resident, budget, budgets, misses, shared) can Global{Read,Write}
+
+@python_release_gil
 def read_records(path: cstr, query: RecordQuery, budget: usize, payload_bytes: usize) -> RecordResult error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
     try IndexedPages::read_records(path, query, budget, payload_bytes)
 
@@ -216,6 +220,7 @@ export pymodule indexed_pages:
     fn change_record
     fn read_records
     fn read_working_into
+    fn read_and_replay_into
     fn advance_encoded
     fn write_frames_encoded
     fn write_frames

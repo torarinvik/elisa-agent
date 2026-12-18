@@ -2621,6 +2621,15 @@ both, so its byte and entry totals stay unchanged.
 Python `Access` objects on each call. The packed trace passes the CPU gate.
 The per-call labeled conversion exceeds the allowance.
 
+For a receipt-checked indexed read and policy comparison in one call, use
+`IndexedStore.read_and_replay_into`. Its static Elisa handler runs on the
+original request pairs and the staged triples before publishing rows or
+payload. The ordinary reader uses an empty handler. All simulated policies
+start cold with the reader's entry limit and treat pending pages as ordinary
+reads. The receipt still counts actual pending hits. The
+`page_journal:fused_points` control checks the same trace and two policies
+as `page_journal:replayed_points` with one native crossing.
+
 For a completed point read, pass its original request pairs and the
 populated prefix of its result triples to `Residency::replay_reads`.
 The Python equivalent is

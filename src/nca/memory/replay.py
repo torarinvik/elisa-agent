@@ -61,11 +61,14 @@ class _Policy:
             raise ValueError("budgets must be nonnegative integer byte counts")
         order = sorted(range(len(budget_bytes)), key=budget_bytes.__getitem__)
         self._positions = tuple(sorted(range(len(order)), key=order.__getitem__))
-        self._budgets = array("q", (budget_bytes[index] for index in order))
+        self.budgets = array("q", (budget_bytes[index] for index in order))
 
     def replay(self, entry: Callable[..., int], *buffers: array[int] | memoryview) -> ResidencyReport:
-        misses = array("q", [0]) * len(self._budgets)
-        reads = entry(*buffers, self._budgets, misses, self._entries)
+        misses = array("q", [0]) * len(self.budgets)
+        reads = entry(*buffers, self.budgets, misses, self._entries)
+        return self.report(reads, misses)
+
+    def report(self, reads: int, misses: array[int]) -> ResidencyReport:
         return ResidencyReport(reads, tuple(misses[index] for index in self._positions))
 
 

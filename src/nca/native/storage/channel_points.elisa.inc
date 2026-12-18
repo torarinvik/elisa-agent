@@ -1,4 +1,4 @@
-include "../resident_pages.elisa.inc"
+include "../residency.elisa.inc"
 
 extend IndexedPages:
     private:
@@ -22,8 +22,22 @@ extend IndexedPages:
                 seen <- seen.add(name)
                 channels.push(try named_channel(stream, directory, catalog.channels, name[:], budget, name[0:0]))
 
-    public:
-        def read_working_into(path: cstr, expected: PageReceipt, channels: darray[ChannelState]&, names: darray[sview]&, points: view[i64], rows: mutable view[i64], payload: mutable view[u8], resident: ResidentBudget, budget: usize, shared: bool = false) -> CachedPageReadResult error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast, Global.Read, Global.Write]:
+        effect SnapshotReads:
+            def observe(points: view[i64], returned: view[i64]) -> bool
+
+        handler static ReadOnly() for SnapshotReads:
+            def observe(points: view[i64], returned: view[i64]) -> bool:
+                true
+
+        handler static Replay(budgets: view[i64], misses: mutable view[i64], entries: i64) for SnapshotReads:
+            def observe(points: view[i64], returned: view[i64]) -> bool can[Memory.Allocate, Abort.Panic, Global.Read, Global.Write]:
+                catch Residency::replay_reads(points, returned, budgets, misses, entries) can Global{Read,Write}:
+                    reads:
+                        reads == returned.len / 3
+                    error failure:
+                        false
+
+        def read_snapshot(path: cstr, expected: PageReceipt, channels: darray[ChannelState]&, names: darray[sview]&, points: view[i64], rows: mutable view[i64], payload: mutable view[u8], resident: ResidentBudget, budget: usize, shared: bool) -> CachedPageReadResult error[RootError] can[SnapshotReads, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast, Global.Read, Global.Write]:
             raise RootError.Conflict if points.len % 2 != 0 or rows.len % 3 != 0 or channels.count != names.count
             raise RootError.Conflict if resident.bytes < 0 or resident.entries < 0 or expected.clock.i64() < 0
             raise RootError.Conflict if any channel in channels where channel.retention < 0
@@ -68,11 +82,20 @@ extend IndexedPages:
                             false
                     if found:
                         raise RootError.Exhausted if rows.len - output.count < 3
-                        output.push(request)
-                        output.push(page.address)
-                        output.push(data.count.i64())
+                        row: i64[3] = [request, page.address, data.count.i64()]
+                        output.extend(row[:])
+            raise RootError.Conflict if not (SnapshotReads.observe(points, output[:]) can Global{Read,Write})
             for index, cell in output[0:output.count].enumerate() |rows|:
                 rows[index] <- cell
             if data.count > 0:
                 _ = memcpy((&payload[0]).cast[mutable void&], (&data[0]).cast[void&], data.count)
             CachedPageReadResult{clock: expected.clock.i64(), rows: output.count.i64() / 3, bytes: data.count.i64(), hits: hits, fetches: points.len.i64() / 2 - hits}
+
+    public:
+        def read_working_into(path: cstr, expected: PageReceipt, channels: darray[ChannelState]&, names: darray[sview]&, points: view[i64], rows: mutable view[i64], payload: mutable view[u8], resident: ResidentBudget, budget: usize, shared: bool = false) -> CachedPageReadResult error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast, Global.Read, Global.Write]:
+            can SnapshotReads with ReadOnly():
+                return try read_snapshot(path, expected, channels, names, points, rows, payload, resident, budget, shared) can Global{Read,Write}
+
+        def read_and_replay_into(path: cstr, expected: PageReceipt, channels: darray[ChannelState]&, names: darray[sview]&, points: view[i64], rows: mutable view[i64], payload: mutable view[u8], resident: ResidentBudget, budget: usize, budgets: view[i64], misses: mutable view[i64], shared: bool = false) -> CachedPageReadResult error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast, Global.Read, Global.Write]:
+            can SnapshotReads with Replay(budgets, misses, resident.entries):
+                return try read_snapshot(path, expected, channels, names, points, rows, payload, resident, budget, shared) can Global{Read,Write}

@@ -797,6 +797,43 @@ def test_working_points_are_atomic_and_snapshot_scoped(tmp_path: Path) -> None:
     assert payload == b"addnew"
 
 
+@pytest.mark.usefixtures("store")
+def test_replay_uses_only_staged_rows_from_the_requested_snapshot(tmp_path: Path) -> None:
+    from nca.memory import ChannelState, replay_reads
+
+    client = IndexedStore(tmp_path / "snapshot")
+    initial = client.create_channels(1, 1, capacity_bytes=256)
+    receipt = client.write_channel(initial, 2, 4, "a", [
+        dict(address=2, bytes=b"", key=b""), dict(address=3, bytes=b"abc", key=b"")])
+    states: list[ChannelState] = [dict(retention=3, pending=True, encoded=b"p")]
+    points = array("q", [0, 2, 0, 1, 0, 3, 0, 3, 0, 4, 0, 4])
+    rows = array("q", [-1]) * 18
+    payload = bytearray(b"!" * 9)
+    budgets = [4, 0, 4, 1]
+    with pytest.raises(StoreConflict):
+        client.read_and_replay_into(initial, ["a"], states, points, rows, payload, budgets,
+                                    resident_bytes=4, resident_entries=2)
+    with pytest.raises(BufferError):
+        client.read_and_replay_into(receipt, ["a"], states, points, rows, memoryview(payload)[:7], budgets,
+                                    resident_bytes=4, resident_entries=2)
+    # Unsorted native budgets fail after staging the read, before any output copy.
+    kernel = client._kernel
+    misses = array("q", [-1, -1])
+    with pytest.raises(kernel.RootError):
+        kernel.read_and_replay_into(client._path, receipt, states, ["a"], points, rows, payload,
+                                    dict(bytes=4, entries=2), client._budget, array("q", [4, 0]), misses, False)
+    assert misses.tolist() == [-1, -1]
+    assert rows.tolist() == [-1] * 18 and payload == b"!" * 9
+    result, report = client.read_and_replay_into(receipt, ["a"], states, points, rows, payload, budgets,
+                                                 resident_bytes=4, resident_entries=2)
+    assert result == dict(clock=4, rows=5, bytes=8, hits=3, fetches=3)
+    assert payload == b"abcabcpp!" and rows[15:].tolist() == [-1] * 3
+    assert rows[:15].tolist() == [0, 2, 0, 2, 3, 3, 3, 3, 6, 4, 4, 7, 5, 4, 8]
+    assert report.reads == 5 and report.misses == (3, 5, 3, 4)
+    if native.load("residency") is not None:
+        assert report == replay_reads(points, rows[:15], budgets, resident_entries=2)
+
+
 def test_indexed_memory_without_sqlite_modules(store: IndexedStore, tmp_path: Path) -> None:
     store.create_channels(1, 1, capacity_bytes=4096)
     subprocess.run([sys.executable, "-c", """

@@ -119,7 +119,7 @@ def encoded_reads() -> Callable[[], int]:
 
 def point_reads(resident_bytes: int, resident_entries: int, fetches: int, *,
                 working: bool = False, indexed: bool = False, shared: bool = False,
-                replay: bool = False) -> Callable[[], int]:
+                replay: Literal["separate", "fused"] | None = None) -> Callable[[], int]:
     directory = TemporaryDirectory()
     path = Path(directory.name) / "memory.sqlite"
     pages = [bytes([address % 256]) * (32 + address % 5 * 24) for address in range(768)]
@@ -165,7 +165,11 @@ def point_reads(resident_bytes: int, resident_entries: int, fetches: int, *,
                                codecs=dict.fromkeys(CHANNELS, Codec(encode, bytes)))
 
     def run() -> int:
-        if indexed and memory is None:
+        if replay == "fused":
+            result, report = client.read_and_replay_into(
+                receipt, CHANNELS, states, points, rows, payload, (resident_bytes, 0),
+                resident_bytes=resident_bytes, resident_entries=resident_entries)
+        elif indexed and memory is None:
             result = client.read_working_into(receipt, CHANNELS, states, points, rows, payload,
                                               resident_bytes=resident_bytes, resident_entries=resident_entries)
         elif memory is None:
@@ -173,9 +177,10 @@ def point_reads(resident_bytes: int, resident_entries: int, fetches: int, *,
                                               resident_bytes=resident_bytes, resident_entries=resident_entries)
         else:
             result = memory.read_encoded_into(points, rows, payload, resident_entries=resident_entries)
-        if replay:
+        if replay == "separate":
             report = replay_reads(points, memoryview(rows)[:3 * result["rows"]], (resident_bytes, 0),
                                   resident_entries=resident_entries)
+        if replay is not None:
             if report.reads != count or report.misses != (fetches, count):
                 raise RuntimeError("replayed misses disagree with the indexed reader")
         if result != expected:
@@ -194,7 +199,12 @@ def channel_points() -> Callable[[], int]:
 
 def replayed_points() -> Callable[[], int]:
     """Read one indexed snapshot and immediately compare two residency budgets."""
-    return point_reads(16_384, 768, 2_837, indexed=True, replay=True)
+    return point_reads(16_384, 768, 2_837, indexed=True, replay="separate")
+
+
+def fused_points() -> Callable[[], int]:
+    """Compare the same two policies inside the receipt-checked read."""
+    return point_reads(16_384, 768, 2_837, indexed=True, replay="fused")
 
 
 def cached_points() -> Callable[[], int]:
