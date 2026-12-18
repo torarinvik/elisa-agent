@@ -2025,13 +2025,13 @@ appends only the new projected rows, numeric action IDs and verdicts to
 the existing learner. A view change still requires full replay.
 `learning.inquiry:appending` measures admission and voting over 32
 then 1,024 coded observations. It checks both votes against independent
-scalar histories and requires two view updates, two plain projections,
+scalar histories and requires two admissions, two view updates, two plain projections,
 one initial replay and one replay that expands the relevance table.
 Elisa's `project_readings` checks all selected probe indices and output
 dimensions before writing directly to row-major replay storage. Elisa
 clears and rehashes private replacement storage before applying pending
 judgements. Python publishes the table only after success. Five samples
-on 18 December 2026 measured 72.31–73.56% outside Elisa, above the 5%
+on 18 December 2026 measured 66.08–67.70% outside Elisa, above the 5%
 budget. The measurement includes action numbering and vote preparation.
 
 The `inquiry rebuild` controls in `benchmarks/episode_cpu.py --workloads`
@@ -2051,7 +2051,16 @@ for a given view. Rebuilding a wider view uses the original set bound.
 Coded replay and inquiry share first-seen action numbering and reject
 non-integer, negative or out-of-range readings before admitting them.
 Coded replay validates the underlying readings, including masked array
-entries, and snapshots them before coding actions. Python reserves private
+entries, and snapshots them before coding actions. Both APIs pass immutable
+tuples of labels and verdicts to the Elisa binding `pack_judgements`.
+It converts verdicts before looking up labels, writing into unpublished
+columns. If conversion fails, newly assigned names are rolled back.
+The CPU controls charge the entire binding to the host, including all
+callbacks. Each coded replay batch crosses this boundary once, and the
+two-batch append control crosses it twice. The replay kernels themselves
+consume numeric views without Python objects.
+
+Python reserves private
 record and class arrays for the first batch. When new actions appear,
 replay copies the published prefix directly into each larger column and
 initializes only the new slots.

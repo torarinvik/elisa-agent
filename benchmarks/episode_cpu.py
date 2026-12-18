@@ -63,7 +63,12 @@ PLANNING_BOUNDARIES = {
     "planning:changing_inverse": ("measure_paths", "encode_paths"),
     "planning:inverse": ("install_paths", "discover_transitions", "inverse_features", "encode_paths"),
 }
-BOUNDARY_ENTRIES = frozenset(name for names in PLANNING_BOUNDARIES.values() for name in names)
+HOST_BOUNDARIES = {
+    ("planning", provider): dict.fromkeys(entries, 1) for provider, entries in PLANNING_BOUNDARIES.items()
+}
+for provider in ("replaying", "replaying_narrow", "replay_choice", "appending"):
+    HOST_BOUNDARIES["episodes", f"learning.inquiry:{provider}"] = {"pack_judgements": 2 if provider == "appending" else 1}
+BOUNDARY_ENTRIES = frozenset((kernel, entry) for (kernel, _), counts in HOST_BOUNDARIES.items() for entry in counts)
 
 
 def instrument_call(source: str, call: str, counted: str, *, boundary: bool) -> str | None:
@@ -94,7 +99,7 @@ def instrument_call(source: str, call: str, counted: str, *, boundary: bool) -> 
 def instrument(source: str, kernel: str, entries: list[str]) -> str:
     for index, entry in enumerate(entries):
         marker = f"int32_t native_status = elisa_pymodule_{kernel}_{entry}("
-        boundary = kernel == "planning" and entry in BOUNDARY_ENTRIES
+        boundary = (kernel, entry) in BOUNDARY_ENTRIES
         counted = f"++calls[{index}]" if boundary else f"\n    elapsed += thread_ns() - started; ++calls[{index}];"
         if boundary or source.count(marker) != 1:
             valued = instrument_call(source, f"elisa_pymodule_{kernel}_{entry}(", counted, boundary=boundary)
@@ -550,9 +555,10 @@ def main() -> int:
         calls = calls * len(entries)
     if len(calls) != len(entries) or min(calls) < 1:
         parser.error("expected a positive call count for each entry")
-    boundaries = PLANNING_BOUNDARIES.get(args.provider, ()) if args.kernel == "planning" else ()
+    host_calls = HOST_BOUNDARIES.get((args.kernel, args.provider), {})
+    boundaries = tuple(host_calls)
     entries = [*entries, *boundaries]
-    calls = [*calls, *([1] * len(boundaries))]
+    calls = [*calls, *host_calls.values()]
     others: dict[str, list[str]] = {}
     other_calls: dict[str, list[Fraction]] = {}
     for other in args.others:

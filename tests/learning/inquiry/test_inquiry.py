@@ -1,5 +1,6 @@
 import pickle
 from random import Random
+from typing import cast
 
 import numpy as np
 import pytest
@@ -425,3 +426,41 @@ def test_rejected_coded_action_keeps_history_aligned(inspect: bool) -> None:
     assert learner.cases == [((0, 0), "first", True), ((1, 0), "next", False)]
     assert learner._plain()[1].tolist() == [0, 1]
     assert learner.votes((1, 0), "next") == (0.0, 1.0)
+
+
+def test_rejected_verdict_does_not_publish_rows_or_number_actions() -> None:
+    learner = Inquiry(range(2), lambda row, probe: row[probe], largest=1, coded=True)
+    learner.judge_rows(np.array([[0, 1]]), ["first"], [True])
+    previous = learner._plain()
+
+    class InvalidVerdict:
+        def __bool__(self) -> bool:
+            raise TypeError("invalid verdict")
+
+    class UntouchedAction:
+        def __hash__(self) -> int:
+            raise AssertionError("action inspected before verdict conversion finished")
+
+    invalid = cast(bool, InvalidVerdict())
+    with pytest.raises(TypeError, match="invalid verdict"):
+        learner.judge_rows(np.array([[1, 0], [1, 1]]), [UntouchedAction(), "next"], [True, invalid])
+    assert learner.judgements == learner._relevance.judgements == 1
+    assert learner._plain()[3] == ["first"]
+    learner.judge_rows(np.array([[1, 0]]), ["next"], [False])
+    assert learner._plain()[1].tolist() == [0, 1]
+    assert learner._plain()[2].tolist() == [True, False]
+    assert previous[2].tolist() == [True]
+
+
+def test_judgement_packing_checks_lengths_before_writing() -> None:
+    from nca import native
+
+    episodes = native.load("episodes")
+    assert episodes is not None
+    actions = np.full(2, -1, dtype=np.int64)
+    good = np.full(2, 9, dtype=np.uint8)
+    for labels, flags in [(("a",), (True, True)), (("a", "b"), (True,))]:
+        assert not episodes.pack_judgements(labels, flags, {}, actions, good)
+    assert not episodes.pack_judgements(("a", "b"), (True, True), {}, actions, good[:1])
+    assert actions.tolist() == [-1, -1]
+    assert good.tolist() == [9, 9]

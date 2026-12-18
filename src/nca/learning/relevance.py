@@ -382,10 +382,15 @@ class ReplayedRelevance:
             if rows.size:
                 values = np.ascontiguousarray(rows, dtype=np.int64)
                 codes.frombytes(values.data.cast("B"))
-            judged.fromlist(list(map(coded.__getitem__, actions)))
-            goods.frombytes(bytes(map(bool, good)))
-            if len(judged) != previous + count or len(goods) != len(judged):
+            numbered = array("q", [0]) * count
+            flags = array("B", [0]) * count
+            if not self._native.pack_judgements(tuple(actions), tuple(good), coded, numbered, flags):
                 raise ValueError("judgements changed while being coded")
+            if previous:
+                judged.extend(numbered)
+                goods.extend(flags)
+            else:
+                self._pending = codes, numbered, flags
         except BaseException:
             self._rollback(previous, known)
             raise

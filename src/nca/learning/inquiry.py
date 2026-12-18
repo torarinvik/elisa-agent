@@ -83,8 +83,8 @@ from .relevance import ReplayedRelevance, _ActionCodes, _check_readings
 
 def _episodes() -> Any:
     module = native.load("episodes")
-    if module is None or not hasattr(module, "probe_costs"):
-        raise RuntimeError("an inquiring learner requires a compiled episodes extension with probe_costs")
+    if module is None or not hasattr(module, "probe_costs") or not hasattr(module, "pack_judgements"):
+        raise RuntimeError("an inquiring learner requires a compiled episodes extension with probe_costs and pack_judgements")
     return module
 
 _History = tuple[np.ndarray, np.ndarray, np.ndarray, list[Hashable]]
@@ -303,8 +303,8 @@ class Inquiry:
                 self._learned(self._kept(readings, action, verdict), action, verdict)
             return
         start = self.judgements
-        labels = list(actions)
-        verdicts = np.frombuffer(bytes(map(bool, good)), dtype=np.bool_)
+        labels = tuple(actions)
+        verdicts = tuple(good)
         if len(labels) != len(rows) or len(verdicts) != len(rows):
             raise ValueError("judgements changed during admission")
         if self._deferred_actions is None and start:
@@ -315,7 +315,7 @@ class Inquiry:
             self._deferred_actions.extend(labels)
         else:
             listed = history[0][start:].tolist()
-            flags = verdicts.tolist()
+            flags = history[2][start:].tolist()
             self.cases.extend(zip(map(tuple, listed), labels, flags, strict=True))
             self._codes.extend(listed)
             self._good.extend(flags)
@@ -443,7 +443,7 @@ class Inquiry:
         first = min(self._images(action), key=lambda image: [codes[index] for index in image])
         return tuple(readings[index] for index in first[len(first) - len(self.view):])
 
-    def _plain(self, incoming: tuple[np.ndarray, list[Hashable], np.ndarray] | None = None) -> _History:
+    def _plain(self, incoming: tuple[np.ndarray, tuple[Hashable, ...], tuple[bool, ...]] | None = None) -> _History:
         """The judgements as their actions share them, as read-only views: readings through each action's turn, the
         action shared, the verdict; and the shared actions as numbered. Kept between calls while the frames stand, in
         buffers that double as the judgements made since are added."""
@@ -477,9 +477,8 @@ class Inquiry:
             codes, actions, good = readings, kinds, verdicts
         if counted < stop:
             if incoming is not None:
-                rows, groups, verdicts_in = incoming
+                rows, labels, flags = incoming
                 codes[counted:stop] = rows
-                good[counted:stop] = verdicts_in
             else:
                 fresh = self.cases[counted:]
                 if frames and self.probes:
@@ -493,15 +492,18 @@ class Inquiry:
                 else:
                     codes[counted:stop] = self._codes[counted:]
                     groups = [self.frame(action)[0] if frames else action for _, action, _ in fresh]
-                good[counted:stop] = self._good[counted:]
+                labels = tuple(groups)
+                flags = tuple(self._good[counted:])
             known = len(names)
             try:
-                actions[counted:stop] = np.fromiter(map(names.__getitem__, groups), np.int64, stop - counted)
+                if not _episodes().pack_judgements(labels, flags, names, actions[counted:stop],
+                                                   good[counted:stop].view(np.uint8)):
+                    raise ValueError("judgements changed during admission")
             except BaseException:
                 while len(names) > known:
                     names.popitem()
                 raise
-        views = tuple(buffer[:stop] for buffer in (codes, actions, good))
+        views = codes[:stop], actions[:stop], good[:stop]
         for view in views:
             view.flags.writeable = False
         self.__dict__["_plained"] = (frames, stop, codes, actions, good, names, views)

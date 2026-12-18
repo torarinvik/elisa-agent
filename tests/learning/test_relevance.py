@@ -598,3 +598,23 @@ def test_replay_draws_even_for_a_single_neutral_guess_but_never_for_a_majority()
     assert learner.choose(pairs, actual) == expected.choice([1])
     assert learner._classes is not previous
     assert actual.getstate() == expected.getstate()
+
+
+def test_replay_keeps_coded_batches_and_scalar_judgements_in_order() -> None:
+    import numpy as np
+
+    learner = ReplayedRelevance(1, largest=1, values={0: 0, 1: 1})
+    reference = Relevance(1, largest=1, apart=True)
+    for round_number in range(2):
+        for labels in (["a", "b"], ["c", "a"]):
+            rows = np.array([[round_number], [1 - round_number]])
+            flags = [True, False]
+            learner.judge_coded(rows, labels, flags)
+            for row, label, flag in zip(rows, labels, flags, strict=True):
+                reference.judge(tuple(row), label, flag)
+            learner.judge((1,), "b", False)
+            reference.judge((1,), "b", False)
+            rows.fill(0)
+            flags.reverse()
+        pairs = [((value,), action) for value in (0, 1) for action in "abc"]
+        np.testing.assert_allclose(learner.votes_many(pairs), [reference.votes(*pair) for pair in pairs])

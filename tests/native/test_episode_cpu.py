@@ -201,23 +201,30 @@ def test_milestone_fails_closed_on_incomplete_or_failed_child(
     ("planning:fresh_watching", ("discover_observations", "goal_values", "encode_observations")),
     ("planning:changing_inverse", ("measure_paths", "encode_paths")),
     ("planning:inverse", ("install_paths", "discover_transitions", "inverse_features", "encode_paths")),
+    ("learning.inquiry:replaying", ("pack_judgements",)),
+    ("learning.inquiry:replaying_narrow", ("pack_judgements",)),
+    ("learning.inquiry:replay_choice", ("pack_judgements",)),
+    ("learning.inquiry:appending", ("pack_judgements",)),
 ])
-def test_planning_boundary_calls_are_counted_without_native_credit(provider: str, expected: tuple[str, ...]) -> None:
+def test_host_boundary_calls_are_counted_without_native_credit(provider: str, expected: tuple[str, ...]) -> None:
     script = Path(__file__).resolve().parents[2] / "benchmarks" / "episode_cpu.py"
     gate = runpy.run_path(str(script))
-    entries = gate["PLANNING_BOUNDARIES"][provider]
+    kernel = "planning" if provider.startswith("planning:") else "episodes"
+    counts = gate["HOST_BOUNDARIES"][kernel, provider]
+    assert counts == dict.fromkeys(expected, 2 if provider == "learning.inquiry:appending" else 1)
+    entries = tuple(counts)
     assert entries == expected
     wrapper = "#include <Python.h>\n" + "".join(
-        f"extern int elisa_pymodule_planning_{entry}(int);\n"
-        f"int wrap_{entry}(int x) {{ return elisa_pymodule_planning_{entry}(nested(x)); }}\n"
+        f"extern int elisa_pymodule_{kernel}_{entry}(int);\n"
+        f"int wrap_{entry}(int x) {{ return elisa_pymodule_{kernel}_{entry}(nested(x)); }}\n"
         for entry in entries
     )
-    instrumented = gate["instrument"](wrapper, "planning", list(entries))
+    instrumented = gate["instrument"](wrapper, kernel, list(entries))
     assert "elapsed +=" not in instrumented
     for index, entry in enumerate(entries):
-        assert f"return (++calls[{index}], elisa_pymodule_planning_{entry}(nested(x)));" in instrumented
+        assert f"return (++calls[{index}], elisa_pymodule_{kernel}_{entry}(nested(x)));" in instrumented
     with pytest.raises(RuntimeError, match="cannot identify one native invocation"):
-        gate["instrument"](wrapper + wrapper, "planning", list(entries))
+        gate["instrument"](wrapper + wrapper, kernel, list(entries))
 
 
 def test_suite_keeps_raw_samples_even_for_failed_controls(

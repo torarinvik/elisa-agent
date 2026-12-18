@@ -282,6 +282,38 @@ def sameness_search(numbers: view[f64], width: i64, good: view[u8], need: view[f
     raise EpisodeError.InvalidContract if width < 2 or not SamenessSearch::well_formed(numbers, width.usize(), good, need, taken)
     SamenessSearch::search(numbers, width.usize(), good, need, taken)
 
+# Python admission only. Immutable tuples keep borrowed items alive across callbacks.
+extern PyTuple_Size(items: py::Object) -> isize
+extern PyTuple_GetItem(items: py::Object, index: isize) -> py::Object?
+extern PyObject_GetItem(mapping: py::Object, key: py::Object) -> py::Object?
+extern PyObject_IsTrue(value: py::Object) -> i32
+extern PyLong_AsLongLong(value: py::Object) -> i64
+extern Py_DecRef(value: py::Object) -> void
+
+# Write unpublished history slots. Finish truth conversion before growing the action map.
+def pack_judgements(labels: py::Object, verdicts: py::Object, names: py::Object, actions: mutable view[i64], good: mutable view[u8]) -> bool can[Abort.Panic]:
+    return false if:
+        actions.len != good.len
+        PyTuple_Size(labels) != actions.len.isize()
+        PyTuple_Size(verdicts) != good.len.isize()
+    for index in 0..<good.len |good|:
+        truth: i32 =
+            value: py::Object = get PyTuple_GetItem(verdicts, index.isize()) else return false
+            PyObject_IsTrue(value)
+        return false if truth < 0
+        good[index] <- truth.u8()
+    for index in 0..<actions.len |actions|:
+        code: i64 =
+            number: py::Object =
+                label: py::Object = get PyTuple_GetItem(labels, index.isize()) else return false
+                get PyObject_GetItem(names, label) else return false
+            defer block:
+                Py_DecRef(number)
+            PyLong_AsLongLong(number)
+        return false if code < 0
+        actions[index] <- code
+    true
+
 # Gather selected probe columns directly into row-major replay storage.
 def project_readings(codes: view[i64], probes: i64, selected: view[i64], result: mutable view[i64]) -> void error[EpisodeError] can[Abort.Panic]:
     raise EpisodeError.InvalidContract if:
@@ -530,6 +562,7 @@ export pymodule episodes:
     fn probe_set_costs
     fn image_set_costs
     fn probe_costs
+    fn pack_judgements
     fn project_readings
     fn project_images
     fn ordered_images
