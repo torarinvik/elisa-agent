@@ -66,13 +66,27 @@ module RelevanceState:
         # Every set of at most `largest` of `width` components, by size and then in
         # lexicographic order, packed as ends into the members.
         def family(width: usize, largest: usize) -> (members: darray[i64], ends: darray[i64]) can[Memory.Allocate, Abort.Panic]:
-            for size in 0..<((largest if largest < width else width) + 1) |members: darray[i64] = [], ends: darray[i64] = [0]| -> (members, ends):
-                members, ends <- grown(members, ends, width, size)
+            # The empty set contributes a second zero offset even at width zero.
+            for size in 1..<((largest if largest < width else width) + 1) |members: darray[i64] = [], ends: darray[i64] = [0, 0]| -> (members, ends):
+                while true |members, ends, chosen: mutable darray[i64] = [place.i64() for place in 0..<size]|:
+                    members <- members.extend(chosen[:])
+                    ends.push(members.count.i64())
+                    # Find the rightmost member that can advance, leaving room for its suffix.
+                    remaining: usize =
+                        while count > 0 and chosen[count - 1] == (width - size + count - 1).i64() |count: mutable usize = size| -> count:
+                            count <- count - 1
+                    break if remaining == 0
+                    _ = |chosen|
+                        pivot = remaining - 1
+                        first = chosen[pivot] + 1
+                        for place in pivot..<size |chosen|:
+                            chosen[place] <- first + (place - pivot).i64()
 
         # Counts the judgements in order: TableFull or RecordsFull, changing nothing, when
         # the table could fill past half or an action has no records.
         def judge(settings: Settings&, records: mutable Records&, classes: mutable Classes&, codes: view[i64], actions: view[i64], good: view[u8]) -> i64 can[Memory.Allocate, Abort.Panic]:
             members, ends = family(settings.width, settings.largest)
+            assert(ends[:].len >= 2)
             judge_family(settings, records, classes, members[:], ends[:], codes, actions, good)
 
         def judge_family(settings: Settings&, records: mutable Records&, classes: mutable Classes&, members: view[i64], ends: view[i64], codes: view[i64], actions: view[i64], good: view[u8], fresh: bool = false) -> i64 can[Abort.Panic]:
@@ -102,6 +116,7 @@ module RelevanceState:
         # The weight judging each query good and the weight judging it bad, two to a query.
         def votes(settings: Settings&, records: Records&, classes: Classes&, queries: view[i64], asked: view[i64], tallies: mutable view[f64]) -> void can[Memory.Allocate, Abort.Panic]:
             members, ends = family(settings.width, settings.largest)
+            assert(ends[:].len >= 2)
             votes_family(settings, records, classes, members[:], ends[:], queries, asked, tallies)
 
         def votes_family(settings: Settings&, records: Records&, classes: Classes&, members: view[i64], ends: view[i64], queries: view[i64], asked: view[i64], tallies: mutable view[f64]) -> void can[Memory.Allocate, Abort.Panic]:
@@ -152,16 +167,6 @@ module RelevanceState:
     def slots(settings: Settings&, classes: Classes&) -> usize:
         classes.keys.len / (2 + settings.largest)
 
-    def grown(members: mutable darray[i64], ends: mutable darray[i64], width: usize, size: usize) -> (members: darray[i64], ends: darray[i64]) can[Memory.Allocate, Abort.Panic]:
-        return (members, ends) if size > width
-        while true |members, ends, chosen: mutable darray[i64] = [place.i64() for place in 0..<size]| -> (members, ends):
-            for member in chosen |members|:
-                members.push(member)
-            ends.push(members.count.i64())
-            pivot: i64 = (place.i64() if chosen[place] < (width - size + place).i64() else last for place in 0..<size with last: i64 = -1)
-            break if pivot < 0
-            chosen <- [chosen[place] if place.i64() < pivot else chosen[pivot.usize()] + 1 + place.i64() - pivot for place in 0..<size]
-
     # Where a class key comes from: the set's members read in a row, then the set and action.
     struct Key:
         members: view[i64]
@@ -177,7 +182,13 @@ module RelevanceState:
 
     # A key's home slot: its parts mixed modulo a prime below 2^31, so no step overflows.
     def mixed(value: i64, part_value: i64) -> i64:
-        (value * 31 + (part_value % 2147483647 + 2147483647) % 2147483647) % 2147483647
+        modulus: i64 = 2147483647
+        # Reduce full-width readings before adding them. Most dense codes
+        # and the first few parts of a key need no reduction at all.
+        combined: i64 =
+            code = part_value if part_value >= -1 and part_value < modulus else part_value % modulus
+            value * 31 + code
+        combined if combined >= 0 and combined < modulus else (combined + modulus) % modulus
 
     def home(settings: Settings&, classes: Classes&, key: Key&) -> usize can[Abort.Panic]:
         (mixed(value, part(key, place)) for place in 0..<(2 + settings.largest) with value: i64 = 17).usize() & (slots(settings, classes) - 1)
@@ -241,7 +252,9 @@ module RelevanceState:
         for set in 0..<sets |good: f64 = 0.0, bad: f64 = 0.0| -> (good, bad):
             continue if records.alive[action.usize() * sets + set] == 0
             share: (good: f64, bad: f64) =
-                slot: usize = place_of(settings, classes, Key{members: members[ends[set].usize()..<ends[set + 1].usize()], row: query, set: set.i64(), action: action})
+                slot: usize =
+                    query_key: Key = Key{members: members[ends[set].usize()..<ends[set + 1].usize()], row: query, set: set.i64(), action: action}
+                    place_of(settings, classes, query_key)
                 vote(records.weight[action.usize() * sets + set], classes.counts[2 * slot], classes.counts[2 * slot + 1])
             good <- good + share.good
             bad <- bad + share.bad

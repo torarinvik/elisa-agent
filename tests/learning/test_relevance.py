@@ -1,4 +1,4 @@
-from itertools import product
+from itertools import combinations, product
 from math import comb
 from random import Random
 
@@ -411,3 +411,17 @@ def test_replay_keys_only_store_realizable_members_across_growth(width: int) -> 
         keys, counts, _ = learner._classes
         assert keys.size == (2 + width) * (counts.size // 2)
         assert learner.largest == 64
+
+
+@pytest.mark.parametrize(("width", "largest"), [(0, 0), (6, 0), (6, 3), (8, 8), (4, 9)])
+def test_replay_class_keys_follow_cardinality_then_lexicographic_order(width: int, largest: int) -> None:
+    learner = ReplayedRelevance(width, largest=largest)
+    observation = tuple(range(width))
+    learner.judge(observation, "first", True)
+    learner.votes(observation, "first")
+    keys, _, used = learner._classes
+    limit = min(width, largest)
+    expected = [subset for size in range(limit + 1) for subset in combinations(observation, size)]
+    actual = sorted(tuple(key) for key in keys.reshape(-1, 2 + limit) if key[0] >= 0)
+    assert used[0] == len(expected)
+    assert actual == [(index, 0, *subset, *([-1] * (limit - len(subset)))) for index, subset in enumerate(expected)]
