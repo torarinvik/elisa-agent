@@ -307,6 +307,30 @@ class Inquiry:
         return float(_episodes().probe_set_cost(codes.ravel(), actions, verdicts.view(np.uint8),
                                                 len(self.probes), members, kind, self.price))
 
+    def costs(self, subsets: Sequence[Sequence[int]], action: Hashable) -> np.ndarray:
+        """Score candidate probe sets in order, sharing one projection of the history."""
+        probes = range(len(self.probes))
+        members: list[int] = []
+        ends = [0]
+        for subset in subsets:
+            indices = list(subset)
+            if indices and isinstance(indices[0], (bool, np.bool_)):
+                members.extend(np.arange(len(probes), dtype=np.int64)[indices].tolist())
+            else:
+                members.extend([probes[index] for index in indices])
+            ends.append(len(members))
+        result = np.zeros(len(ends) - 1)
+        if not result.size:
+            return result
+        codes, actions, verdicts, groups = self._plain()
+        kind = next((index for index, group in enumerate(groups) if group == action), None)
+        if kind is not None:
+            codes = self._shared_readings(codes, actions, groups)
+            _episodes().probe_set_costs(codes.ravel(), actions, verdicts.view(np.uint8), len(probes),
+                                        np.asarray(members, dtype=np.int64), kind, self.price,
+                                        np.asarray(ends, dtype=np.int64), result)
+        return result
+
     def _single(self, codes: np.ndarray, good: np.ndarray) -> float:
         """The least cost of explaining judgements by one probe or by none."""
         offers = np.empty(codes.shape[1])

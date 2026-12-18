@@ -342,14 +342,25 @@ def first_images(codes: view[i64], probes: i64, turns: view[i64], order: view[i6
     raise EpisodeError.InvalidContract if probes < 1 or width < 0 or not FirstImages::well_formed(codes, probes.usize(), turns, order, width.usize(), turned)
     FirstImages::first(codes, probes.usize(), turns, order, width.usize(), turned)
 
-# Minority verdicts plus the class price for one action and a specified probe set.
-def probe_set_cost(codes: view[i64], actions: view[i64], good: view[u8], probes: i64, members: view[i64], action: i64, price: f64) -> f64 error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
+def check_probe_set(codes: view[i64], actions: view[i64], good: view[u8], probes: i64, members: view[i64], action: i64) -> void error[EpisodeError] can[Abort.Panic]:
     raise EpisodeError.InvalidContract if probes < 0 or action < 0 or good.len != actions.len
     raise EpisodeError.InvalidContract if probes == 0 and codes.len != 0
     raise EpisodeError.InvalidContract if probes > 0 and (codes.len % probes.usize() != 0 or codes.len / probes.usize() != actions.len)
     raise EpisodeError.InvalidContract if any member in members where member < 0 or member >= probes
     raise EpisodeError.InvalidContract if any verdict in good where verdict > 1
+
+# Minority verdicts plus the class price for one action and a specified probe set.
+def probe_set_cost(codes: view[i64], actions: view[i64], good: view[u8], probes: i64, members: view[i64], action: i64, price: f64) -> f64 error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
+    try check_probe_set(codes, actions, good, probes, members, action)
     RelevanceState::subset_cost(codes, actions, good, probes.usize(), members, action, price)
+
+# All candidate sets share the same projected observations and action.
+def probe_set_costs(codes: view[i64], actions: view[i64], good: view[u8], probes: i64, members: view[i64], action: i64, price: f64, ends: view[i64], costs: mutable view[f64]) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
+    try check_probe_set(codes, actions, good, probes, members, action)
+    raise EpisodeError.InvalidContract if ends.len != costs.len + 1 or ends[0] != 0 or ends[costs.len] != members.len.i64()
+    raise EpisodeError.InvalidContract if any index in 0..<costs.len where ends[index] > ends[index + 1]
+    for index in 0..<costs.len |costs|:
+        costs[index] <- RelevanceState::subset_cost(codes, actions, good, probes.usize(), members[ends[index].usize()..<ends[index + 1].usize()], action, price)
 
 # What a view of probes leaves unexplained of judgements, and each probe's offer
 # (ProbeCosts::costs); `codes` holds `probes` codes a judgement.
@@ -499,6 +510,7 @@ export pymodule episodes:
     fn fit_trust
     fn least_squares
     fn probe_set_cost
+    fn probe_set_costs
     fn probe_costs
     fn project_images
     fn ordered_images

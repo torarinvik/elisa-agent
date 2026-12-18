@@ -112,3 +112,43 @@ def _rebuilding(count: int) -> tuple[Callable[[], int], Callable[[], None]]:
             raise RuntimeError(f"rebuilt inquiry votes {latest} differ from scalar replay {expected}")
 
     return run, check
+
+
+def costing() -> tuple[Callable[[], int], Callable[[], None]]:
+    """Compare all three-probe subsets for one action with equivalent images."""
+    from itertools import combinations
+    from random import Random
+
+    import numpy as np
+
+    from nca.learning.inquiry import Inquiry
+
+    rng = Random(712)
+    learner = Inquiry(range(6), lambda row, probe: row[probe], largest=3, price=0.3,
+                      turns=[tuple(reversed(range(6)))])
+    for index in range(1024):
+        learner._recorded(tuple(rng.randrange(3) for _ in range(6)), index % 4, index % 3 == 0)
+    learner.view = [1, 3, 4]
+    learner.same = {0: (1,)}
+    learner.pivot = {0: 2}
+    candidates = list(combinations(range(6), 3))
+    expected = []
+    for subset in candidates:
+        classes: dict[tuple[int, ...], list[int]] = {}
+        for (_, action, good), row in zip(learner.cases, learner._codes, strict=True):
+            if action == 0:
+                chosen = min((row, row[::-1]), key=lambda image: [image[i] for i in (2, 3, 1, 3, 4)])
+                classes.setdefault(tuple(chosen[i] for i in subset), [0, 0])[good] += 1
+        expected.append(sum(min(pair) for pair in classes.values()) + learner.price * len(classes))
+    latest = np.empty(len(candidates))
+
+    def run() -> int:
+        nonlocal latest
+        latest = learner.costs(candidates, 0)
+        return len(candidates)
+
+    def check() -> None:
+        if not np.array_equal(latest, expected):
+            raise RuntimeError("candidate costs differ from independent class counts")
+
+    return run, check

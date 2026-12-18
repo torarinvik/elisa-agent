@@ -544,3 +544,29 @@ def test_native_action_cost_rejects_invalid_verdict_and_member() -> None:
         with pytest.raises(episodes.EpisodeError):
             episodes.probe_set_cost(np.array([0]), np.array([0]), np.array([verdict], dtype=np.uint8),
                                     1, np.array([member]), 0, 1.0)
+
+
+@pytest.mark.parametrize("action", ["left", "right", "missing"])
+def test_candidate_costs_preserve_order_and_scalar_indexing(action: str) -> None:
+    learner = Inquiry(range(3), lambda row, probe: row[probe], largest=2, price=0.3, turns=[(2, 1, 0)])
+    learner.view = [0, 2]
+    learner.same = {"left": (1,)}
+    learner.pivot = {"left": 0}
+    for i in range(64):
+        learner._recorded((i % 3, i % 5, i % 7), "left" if i % 2 else "right", i % 3 == 1)
+    subsets: list[list[int]] = [[], [1], [2, 2, -1], [True, False, True], [0, 2], [], [1]]
+    assert learner.costs([], action).shape == (0,)
+    np.testing.assert_array_equal(learner.costs(subsets, action), [learner.cost(row, action) for row in subsets])
+    with pytest.raises(IndexError):
+        learner.costs([[0], [3]], action)
+
+
+@pytest.mark.parametrize("ends", [[], [0, 1], [1, 1, 2], [0, -1, 2], [0, 3, 2], [0, 1, 3]])
+def test_candidate_costs_validate_all_boundaries_before_writing(ends: list[int]) -> None:
+    episodes = native.load("episodes")
+    assert episodes is not None
+    result = np.full(2, -1.0)
+    episodes_args = (np.arange(4), np.array([0, 0]), np.array([0, 1], dtype=np.uint8), 2, np.arange(2), 0, 1.0)
+    with pytest.raises(episodes.EpisodeError):
+        episodes.probe_set_costs(*episodes_args, np.asarray(ends, dtype=np.int64), result)
+    assert result.tolist() == [-1.0, -1.0]
