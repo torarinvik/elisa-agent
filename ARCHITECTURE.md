@@ -3811,7 +3811,9 @@ Direct Python construction still validates all fields independently.
 Within each page, consecutive identical type, producer,
 timestamp or confidence tokens reuse their immutable Python values. Each
 field is compared separately by encoded bytes, preserving signed zero
-and distinguishing booleans, integers and floats. Each request receives
+and distinguishing booleans, integers and floats. Records in the same
+page can reuse the last nonempty parent tuple when all reference bytes
+match in order, including duplicates. Each request receives
 an independent record. Low-level Elisa writers must supply canonical
 numeric tokens, valid text and canonical types.
 The raw edit interface checks identity and links but assumes a canonical

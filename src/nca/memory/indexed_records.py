@@ -69,7 +69,7 @@ def _value(record: MemoryRecord) -> _Value:
 
 @dataclass(slots=True)
 class _PageMetadata:
-    """Reuse immutable metadata only for consecutive matching tokens on one page."""
+    """Reuse the last matching metadata on one page, skipping empty ancestry."""
 
     type_token: bytes | None = None
     producer_token: bytes | None = None
@@ -79,6 +79,8 @@ class _PageMetadata:
     confidence_token: bytes | None = None
     observed_at: float = 0.0
     confidence: float | None = None
+    parent_tokens: Sequence[bytes] = ()
+    parents: tuple[Ref, ...] = ()
 
 
 def _record(value: _Value, metadata: _PageMetadata) -> MemoryRecord:
@@ -99,6 +101,10 @@ def _record(value: _Value, metadata: _PageMetadata) -> MemoryRecord:
         metadata.producer = producer.decode()
         metadata.producer_token = producer
     parents = value["parents"]
+    if parents and parents != metadata.parent_tokens:
+        metadata.parents = tuple(parent.decode("ascii") for parent in parents)
+        metadata.parent_tokens = parents
+    supersedes = value["supersedes"]
     # Only RecordCodec::FullRecord reaches here. The native projection checks
     # canonical types, numeric bounds, producer and ancestry before publication.
     # Each request still gets its own frozen record.
@@ -108,9 +114,9 @@ def _record(value: _Value, metadata: _PageMetadata) -> MemoryRecord:
     assign(record, "payload", value["payload"])
     assign(record, "producer", metadata.producer)
     assign(record, "observed_at", metadata.observed_at)
-    assign(record, "parents", tuple(parent.decode("ascii") for parent in parents) if parents else ())
+    assign(record, "parents", metadata.parents if parents else ())
     assign(record, "confidence", metadata.confidence)
-    assign(record, "supersedes", value["supersedes"].decode("ascii") or None)
+    assign(record, "supersedes", supersedes.decode("ascii") if supersedes else None)
     return record
 
 

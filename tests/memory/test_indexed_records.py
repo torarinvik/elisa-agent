@@ -729,6 +729,28 @@ def test_native_codec_identity(store: IndexedStore, monkeypatch: pytest.MonkeyPa
             assert repr(result.confidence) == repr(confidence)
 
 
+def test_verified_ancestry_preserves_order_duplicates_and_empty_rows(store: IndexedStore) -> None:
+    store.create_channels(1, 1, capacity_bytes=50000)
+    channel = records(store)
+    first = MemoryRecord("item", b"a", "source", 1)
+    second = MemoryRecord("item", b"b", "source", 2)
+    parents = (first.ref, second.ref, first.ref)
+    children = (
+        MemoryRecord("item", b"c", "source", 3, parents),
+        MemoryRecord("item", b"d", "source", 4, parents, supersedes=second.ref),
+        MemoryRecord("item", b"e", "source", 5),
+        MemoryRecord("item", b"f", "source", 6, (second.ref, first.ref, first.ref)),
+    )
+    with expert_scope(BOTH):
+        channel.append_many((first, second, *children))
+        ordered = tuple(channel.get_many(tuple(child.ref for child in children)))
+        replayed = tuple(row[2] for row in channel.replay(after=2, limit=4))
+    for batch in (ordered, replayed):
+        assert batch == children
+        assert batch[0].parents is batch[1].parents
+    assert ordered[0].parents is not replayed[0].parents
+
+
 def test_verified_record_projection_covers_public_fields(store: IndexedStore) -> None:
     from dataclasses import FrozenInstanceError, fields
 
