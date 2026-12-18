@@ -111,12 +111,6 @@ def _check_window(after: int, limit: int) -> None:
         raise ValueError("scan cursor and limit must be nonnegative signed integers")
 
 
-def _next_window(requested: int, returned: int) -> int:
-    # Elisa enforces the byte budget. Probe one extra key after a short
-    # page, then grow geometrically when smaller records all fit.
-    return returned + 1 if returned < requested else 2 * returned
-
-
 class _Row(TypedDict):
     position: int
     reference: bytes
@@ -275,9 +269,10 @@ class IndexedRecords:
                 start += window
             if page["missing"]:
                 raise KeyError(references[start])
-            if not window:
+            if not window or not page["next_window"]:
                 raise RuntimeError("native record lookup made no progress")
-            window = _next_window(len(keys), window)
+            window = page["next_window"]
+            del page
 
     @overload
     def _lookup_pages(self, references: Sequence[Ref], *, payloads: Literal[True]) -> Iterator[Sequence[bytes]]: ...
@@ -311,10 +306,10 @@ class IndexedRecords:
             start += window
             if page["missing"]:
                 raise KeyError(references[start])
-            del page
-            if not window:
+            if not window or not page["next_window"]:
                 raise RuntimeError("native record lookup made no progress")
-            window = _next_window(len(keys), window)
+            window = page["next_window"]
+            del page
 
     def get(self, reference: Ref) -> MemoryRecord:
         require_effect(self.read_effect)

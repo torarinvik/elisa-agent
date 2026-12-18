@@ -21,10 +21,12 @@ struct ReplayRecord:
 struct RecordBatch:
     values: darray[RecordValue]
     missing: bool
+    next_window: usize
 
 struct RecordPayloadBatch:
     values: darray[darray[u8]]
     missing: bool
+    next_window: usize
 
 struct RecordResult:
     receipt: PageReceipt
@@ -148,7 +150,7 @@ extend IndexedPages:
                                     positions[cursor - 1] <- item.address
                                 earlier[cursor - 1]
 
-        def lookup_ordered[Value](path: cstr, name: view[u8], count: usize, budget: usize, payload_bytes: usize) -> (items: darray[Value], absent: bool) error[RootError] can[RecordReferenceSource, RecordCodec::Projection[Value], Global.Read, Global.Write, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+        def lookup_ordered[Value](path: cstr, name: view[u8], count: usize, budget: usize, payload_bytes: usize) -> (items: darray[Value], absent: bool, next_window: usize) error[RootError] can[RecordReferenceSource, RecordCodec::Projection[Value], Global.Read, Global.Write, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             stream: mutable heap void& = get fopen(path.cast[u8&], "rb") else raise RootError.Storage
             defer block:
                 _ = fclose(stream)
@@ -159,7 +161,7 @@ extend IndexedPages:
             channel: NamedChannel = |stream|
                 catalog: ChannelCatalog = try channel_catalog(stream, &directory)
                 try record_channel(stream, &directory, catalog, name, budget)
-            return ([], count != 0) if channel.entries == 0 or count == 0
+            return ([], count != 0, 0) if channel.entries == 0 or count == 0
             raise RootError.Corrupt if channel.number == 0
             # One reference needs no hash table or collision chain.
             positions: darray[u64] = |stream|
@@ -168,12 +170,18 @@ extend IndexedPages:
                     [try reference_position(stream, &directory, channel, reference)]
                 else:
                     try requested_positions(stream, &directory, channel, count) can Global{Read,Write}
-            for index, position in positions.enumerate() |stream, remaining: mutable usize = payload_bytes, values: mutable darray[Value] = []| -> (values, false):
-                return (values, true) if position == 0
+            for index, position in positions.enumerate() |stream, remaining: mutable usize = payload_bytes, values: mutable darray[Value] = []| -> (values, false, count * 2):
+                return (values, true, 0) if position == 0
                 value, used = |stream|
                     body: darray[u8] = |stream|
                         extent: PageExtent = try record_extent(&directory, channel, position)
-                        return (values, false) if extent.length > remaining.u64() and index > 0
+                        if extent.length > remaining.u64() and index > 0:
+                            # Estimate the next page from its first body. Limit speculation
+                            # to this request and always probe one more than we returned.
+                            probe: usize =
+                                capacity: usize = (payload_bytes.u64() / extent.length).usize()
+                                count if capacity > count else capacity
+                            return (values, false, probe if probe > index else index + 1)
                         try verified_body(stream, extent, RecordReferenceSource.at(index), remaining)
                     (try RecordCodec::projected[Value](body[:]), body.count)
                 remaining -= used
@@ -201,26 +209,26 @@ extend IndexedPages:
         def lookup_records(path: cstr, name: view[u8], references: darray[darray[u8]]&, budget: usize, payload_bytes: usize) -> RecordBatch error[RootError] can[Global.Read, Global.Write, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             can RecordReferenceSource with ByteReferences(references):
                 can RecordCodec::Projection[RecordValue] with RecordCodec::FullRecord():
-                    values, missing = try lookup_ordered[RecordValue](path, name, references.count, budget, payload_bytes) can Global{Read,Write}
-                    return RecordBatch{values: values, missing: missing}
+                    values, missing, next_window = try lookup_ordered[RecordValue](path, name, references.count, budget, payload_bytes) can Global{Read,Write}
+                    return RecordBatch{values: values, missing: missing, next_window: next_window}
 
         def lookup_payloads(path: cstr, name: view[u8], references: darray[darray[u8]]&, budget: usize, payload_bytes: usize) -> RecordPayloadBatch error[RootError] can[Global.Read, Global.Write, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             can RecordReferenceSource with ByteReferences(references):
                 can RecordCodec::Projection[darray[u8]] with RecordCodec::PayloadOnly():
-                    values, missing = try lookup_ordered[darray[u8]](path, name, references.count, budget, payload_bytes) can Global{Read,Write}
-                    return RecordPayloadBatch{values: values, missing: missing}
+                    values, missing, next_window = try lookup_ordered[darray[u8]](path, name, references.count, budget, payload_bytes) can Global{Read,Write}
+                    return RecordPayloadBatch{values: values, missing: missing, next_window: next_window}
 
         def lookup_text_records(path: cstr, name: view[u8], references: darray[sview]&, budget: usize, payload_bytes: usize) -> RecordBatch error[RootError] can[Global.Read, Global.Write, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             can RecordReferenceSource with TextReferences(references):
                 can RecordCodec::Projection[RecordValue] with RecordCodec::FullRecord():
-                    values, missing = try lookup_ordered[RecordValue](path, name, references.count, budget, payload_bytes) can Global{Read,Write}
-                    return RecordBatch{values: values, missing: missing}
+                    values, missing, next_window = try lookup_ordered[RecordValue](path, name, references.count, budget, payload_bytes) can Global{Read,Write}
+                    return RecordBatch{values: values, missing: missing, next_window: next_window}
 
         def lookup_text_payloads(path: cstr, name: view[u8], references: darray[sview]&, budget: usize, payload_bytes: usize) -> RecordPayloadBatch error[RootError] can[Global.Read, Global.Write, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             can RecordReferenceSource with TextReferences(references):
                 can RecordCodec::Projection[darray[u8]] with RecordCodec::PayloadOnly():
-                    values, missing = try lookup_ordered[darray[u8]](path, name, references.count, budget, payload_bytes) can Global{Read,Write}
-                    return RecordPayloadBatch{values: values, missing: missing}
+                    values, missing, next_window = try lookup_ordered[darray[u8]](path, name, references.count, budget, payload_bytes) can Global{Read,Write}
+                    return RecordPayloadBatch{values: values, missing: missing, next_window: next_window}
 
         def read_records(path: cstr, query: RecordQuery, budget: usize, payload_bytes: usize) -> RecordResult error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             can RecordBodies with MetadataOnly():

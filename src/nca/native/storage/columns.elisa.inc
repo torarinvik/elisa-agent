@@ -10,6 +10,7 @@ struct PayloadColumns:
     right: darray[u8]
     count: usize
     missing: bool
+    next_window: usize
     empty: bool
 
 extend IndexedPages:
@@ -46,12 +47,13 @@ extend IndexedPages:
                     left_size
                 else:
                     try column_size(batch, right, right_ends.len)
-            return PayloadColumns{left: [], right: [], count: 0, missing: batch.missing, empty: batch.values.count > 0} if left_size == 0 or right_size == 0
+            return PayloadColumns{left: [], right: [], count: 0, missing: batch.missing, next_window: 0, empty: batch.values.count > 0} if left_size == 0 or right_size == 0
             PayloadColumns{
                 left: payload_column(batch, left, left_size, left_ends),
                 right: [] if shared else payload_column(batch, right, right_size, right_ends),
                 count: batch.values.count,
                 missing: batch.missing,
+                next_window: batch.next_window,
                 empty: false
             }
 
@@ -63,8 +65,8 @@ extend IndexedPages:
             stop: usize = left.stop if left.stop > right.stop else right.stop
             can RecordReferenceSource with TextReferences(references):
                 can RecordCodec::Projection[darray[u8]] with RecordCodec::PayloadSpan(origin, stop):
-                    values, missing = try lookup_ordered[darray[u8]](path, name, references.count, budget, payload_bytes) can Global{Read,Write}
-                    batch = RecordPayloadBatch{values: values, missing: missing}
+                    values, missing, next_window = try lookup_ordered[darray[u8]](path, name, references.count, budget, payload_bytes) can Global{Read,Write}
+                    batch = RecordPayloadBatch{values: values, missing: missing, next_window: next_window}
                     # Rebasing can collapse distinct empty windows to the same bounds.
                     shared = left.first == right.first and left.stop == right.stop and left.start == right.start
                     return try packed_columns(&batch, relative_window(left, origin), relative_window(right, origin), shared, left_ends, right_ends)

@@ -908,12 +908,12 @@ def test_lookup_recovers_batch_size_after_a_large_record(store: IndexedStore) ->
         records(store).append_many([large, *small])
         pages = list(channel.payload_pages(keys))
         assert list(pages[0]) == [large.payload]
-        assert len(pages) < 10
+        assert [len(page) for page in pages] == [1, 64]
         assert [value for page in pages for value in page] == [item.payload for item in requested]
         assert list(channel.get_many(keys)) == requested
 
         columns = list(channel._payload_columns(keys, slice(0, 1), slice(1, 3), 5, 9))
-        assert len(columns) < 10
+        assert len(columns) == 2
         offset = 0
         for page in columns:
             assert page is not None
