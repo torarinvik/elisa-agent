@@ -43,6 +43,15 @@ def immediate(askers: darray[NestedRequests::Asker], bounds: NestedRequests::Lim
             outcome: NestedRequests::Served = NestedRequests::served(askers, bounds, signature(2), ports(number), [], NestedRequests::unused())
             return 1000 * outcome.ledger.spent + outcome.ledger.exchanges.count.i64() * 10000000 + (outcome.reply.value[0].i64() if outcome.reply.answered else 999)
 
+# The counter returns zero without asking anything. Even with an empty
+# exchange slice, the recorded result must agree in every field.
+def rejects_changed_reply(askers: darray[NestedRequests::Asker]&, original: NestedRequests::Served&, changed: RequestReply) -> bool can[RequestStorage]:
+    can RequestStorage:
+        replay =
+            altered = NestedRequests::Served{reply: changed, ledger: original.ledger, invocation: original.invocation}
+            NestedRequests::replayed_result(askers, altered, ports(0))
+        not replay.faithful and not replay.reply.answered and replay.reply.value.count == 0
+
 # An inquiry already in progress passes its waiting experts to the host.
 def inherited(askers: darray[NestedRequests::Asker]) -> bool can[RequestStorage]:
     can RequestStorage:
@@ -50,6 +59,11 @@ def inherited(askers: darray[NestedRequests::Asker]) -> bool can[RequestStorage]
             _ =
                 direct = NestedRequests::served(askers, limits(1, 1), signature(2), ports(0), [], NestedRequests::unused())
                 return false if not repeats(NestedRequests::replayed_result(askers, direct, ports(0)), direct.reply)
+                return false if:
+                    not rejects_changed_reply(askers, direct, told(true, 1))
+                    not rejects_changed_reply(askers, direct, RequestReply{answered: true, value: [0, 1], confidence: 1.0})
+                    not rejects_changed_reply(askers, direct, RequestReply{answered: true, value: [0], confidence: 0.5})
+                    not rejects_changed_reply(askers, direct, ForeignRequests::refused())
                 reordered: darray[NestedRequests::Asker] = [askers[1], askers[0]]
                 return false if NestedRequests::replayed_result(reordered, direct, ports(0)).faithful
             capped: NestedRequests::Served =

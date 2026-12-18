@@ -120,12 +120,18 @@ module NestedRequests:
         # Dispatch only through the live catalog. A stored address is never
         # sufficient authority to enter a library after an inquiry returns.
         def replayed_result(askers: darray[Asker]&, result: Served&, ports: darray[darray[u8]]) -> Replayed can[RequestStorage]:
-            call: Invocation = get result.invocation else return Replayed{reply: ForeignRequests::refused(), faithful: false}
+            replay =
+                call: Invocation = get result.invocation else return Replayed{reply: ForeignRequests::refused(), faithful: false}
+                return Replayed{reply: ForeignRequests::refused(), faithful: false} if:
+                    call.selected < 0 or call.selected.usize() >= askers.count
+                    call.stop > result.ledger.exchanges.count
+                    not same_library(askers[call.selected].library, call.library)
+                replayed_by(askers, call.selected, ports, result.ledger.exchanges[call.first:call.stop], call.depth) can RequestStorage
             return Replayed{reply: ForeignRequests::refused(), faithful: false} if:
-                call.selected < 0 or call.selected.usize() >= askers.count
-                call.stop > result.ledger.exchanges.count
-                not same_library(askers[call.selected].library, call.library)
-            replayed_by(askers, call.selected, ports, result.ledger.exchanges[call.first:call.stop], call.depth) can RequestStorage
+                replay.reply.answered != result.reply.answered
+                replay.reply.confidence != result.reply.confidence
+                not same_bytes(replay.reply.value, result.reply.value) can Abort.Panic
+            replay
 
     private:
         # Recursive frames carry no replay descriptor.
@@ -211,4 +217,7 @@ module NestedRequests:
             request >= 0 and request < asker.asks.count.i64()
 
         def same_ports(left: darray[darray[u8]]&, right: darray[darray[u8]]&) -> bool can[Abort.Panic]:
-            left.count == right.count and all port in 0..<left.count where left[port].count == right[port].count and (all index in 0..<left[port].count where left[port][index] == right[port][index])
+            left.count == right.count and all port in 0..<left.count where same_bytes(left[port], right[port]) can Abort.Panic
+
+        def same_bytes(left: darray[u8]&, right: darray[u8]&) -> bool can[Abort.Panic]:
+            left.count == right.count and all index in 0..<left.count where left[index] == right[index]

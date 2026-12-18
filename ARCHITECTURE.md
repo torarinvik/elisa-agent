@@ -408,7 +408,10 @@ Use `NestedRequests::replayed_result` with the original catalog, completed
 result and original input ports. The result records the root registration,
 depth and exchange bounds, even when the ledger already contains earlier
 calls. Replay checks all three entry addresses at that registration before
-dispatching through the live catalog. Keep the libraries loaded and the
+dispatching through the live catalog. It compares the final answer or
+abstention, confidence and every output byte with the recorded reply,
+even for a call that asked no questions. A discrepancy returns an
+unfaithful replay with no answer. Keep the libraries loaded and the
 catalog and ledger unchanged. Address comparisons cannot distinguish
 instances sharing entry points or detect address reuse after reload.
 A suspended inquiry or a root handled entirely by `Outside` has no expert
