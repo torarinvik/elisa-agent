@@ -95,7 +95,7 @@ extend IndexedPages:
             def at(index: usize) -> view[u8]:
                 references[index][:]
 
-        handler static TextReferences(references: darray[sview]&) for RecordReferenceSource:
+        handler static TextReferences(references: view[sview]) for RecordReferenceSource:
             def at(index: usize) -> view[u8]:
                 references[index]
 
@@ -172,20 +172,20 @@ extend IndexedPages:
                     return RecordPayloadBatch{values: values, missing: missing, next_window: next_window}
 
         def lookup_text_records(path: cstr, name: view[u8], references: darray[sview]&, budget: usize, payload_bytes: usize) -> RecordBatch error[RootError] can[Global.Read, Global.Write, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
-            can RecordReferenceSource with TextReferences(references):
+            can RecordReferenceSource with TextReferences(references[:]):
                 can RecordCodec::Projection[RecordValue] with RecordCodec::FullRecord():
                     values, missing, next_window = try lookup_ordered[RecordValue](path, name, references.count, budget, payload_bytes) can Global{Read,Write}
                     return RecordBatch{values: values, missing: missing, next_window: next_window}
 
         def lookup_record_runs(path: cstr, name: view[u8], references: darray[sview]&, budget: usize, payload_bytes: usize) -> GroupedRecordBatch error[RootError] can[Global.Read, Global.Write, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             runs: mutable darray[RecordMetadataRun] = []
-            can RecordReferenceSource with TextReferences(references):
+            can RecordReferenceSource with TextReferences(references[:]):
                 can RecordCodec::Projection[darray[u8]] with RecordCodec::GroupedPayloads(&runs):
                     values, missing, next_window = try lookup_ordered[darray[u8]](path, name, references.count, budget, payload_bytes) can Global{Read,Write}
                     return GroupedRecordBatch{values: values, runs: runs, missing: missing, next_window: next_window}
 
         def lookup_text_payloads(path: cstr, name: view[u8], references: darray[sview]&, budget: usize, payload_bytes: usize) -> RecordPayloadBatch error[RootError] can[Global.Read, Global.Write, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
-            can RecordReferenceSource with TextReferences(references):
+            can RecordReferenceSource with TextReferences(references[:]):
                 can RecordCodec::Projection[darray[u8]] with RecordCodec::PayloadOnly():
                     values, missing, next_window = try lookup_ordered[darray[u8]](path, name, references.count, budget, payload_bytes) can Global{Read,Write}
                     return RecordPayloadBatch{values: values, missing: missing, next_window: next_window}

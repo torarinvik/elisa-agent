@@ -66,6 +66,16 @@ theorem retained_zero_losses (cases : List (Bool × Bool))
     rcases head with ⟨old, current⟩
     cases old <;> cases current <;> simp_all [List.filter]
 
+/-- Applying one loss threshold to the sum of pages is equivalent to scoring
+the concatenated evidence. The result applies to either baseline column. -/
+theorem retained_losses_by_page (pages : List (List (Bool × Bool))) :
+    (pages.flatten.filter (fun pair => pair.1 && !pair.2)).length =
+      (pages.map (fun page => (page.filter (fun pair => pair.1 && !pair.2)).length)).sum := by
+  induction pages with
+  | nil => rfl
+  | cons page rest ih =>
+    simp only [List.flatten_cons, List.filter_append, List.length_append, List.map_cons, List.sum_cons, ih]
+
 
 /-- A managed publication is the old snapshot unless both replay checks accept. -/
 def guardedPublish {S : Type} (original proposed : S) (retained current : Bool) : S :=

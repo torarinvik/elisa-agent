@@ -1,0 +1,54 @@
+include "../../src/nca/native/retention/indexed_graph_replay.elisa.inc"
+
+def seed_replay(path: cstr, channel: sview) -> darray[RecordAppend] error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+    _ = try IndexedPages::create_channels(path, 123, 1, 4096, 65536)
+    records: darray[RecordValue] = [
+        RecordValue{type_id: "case"[:], payload: [65, 65], producer: "fixture"[:], observed_at: "0"[:], parents: [], confidence: "null"[:], supersedes: []},
+        RecordValue{type_id: "case"[:], payload: [65, 64], producer: "fixture"[:], observed_at: "1"[:], parents: [], confidence: "null"[:], supersedes: []},
+        RecordValue{type_id: "case"[:], payload: [66, 67], producer: "fixture"[:], observed_at: "2"[:], parents: [], confidence: "null"[:], supersedes: []}]
+    try IndexedPages::append_records(path, channel, 2, &records, 65536, 4096)
+
+def exercise_replay(path: cstr, channel: sview, references: view[sview]) -> i32 error[IndexedGraphReplayError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+    paths: u8[11] = [46, 47, 112, 111, 114, 116, 115, 46, 115, 111, 0]
+    columns: i64[4] = [11, 1, 1, 2]
+    given: i64[5] = [1, 0, 1, 1, -1]
+    application: i64[6] = [1, 1, 1, 1, -1, 0]
+    incumbent = ReplayGraph{program: given[:], paths: paths[:], columns: columns[:], confidence: 1.0}
+    proposal = ReplayGraph{program: application[:], paths: paths[:], columns: columns[:], confidence: 1.0}
+    baseline: u8[4] = [1, 1, 0, 1]
+    scratch: mutable u8[1] = []
+    source = IndexedGraphCases{path: path, channel: channel, references: references,
+                               inputs: PayloadWindow{first: 0, stop: 1, start: 0},
+                               labels: PayloadWindow{first: 1, stop: 2, start: 0},
+                               directory_bytes: 65536, page_bytes: 180, page_cases: 3}
+    for max_losses in 1..<3 |scratch|:
+        result = |scratch|
+            page_bytes: usize = 180 if max_losses == 1 else 4096
+            try IndexedPages::replay_indexed_graphs(incumbent, proposal, IndexedGraphCases{..source, page_bytes: page_bytes}, baseline[:], scratch[:], max_losses) can Global{Read,Write}
+        verdict = result.verdict
+        return 2 if:
+            verdict.accepted != (max_losses == 2) or verdict.retained_losses != 2 or verdict.retained_wins != 1
+            verdict.current_losses != 2 or verdict.current_wins != 2
+            result.outcomes.count != 4
+            result.outcomes[0] != 0 or result.outcomes[1] != 1 or result.outcomes[2] != 1 or result.outcomes[3] != 0
+    missing: sview[2] = [references[0], "missing"]
+    catch IndexedPages::replay_indexed_graphs(incumbent, proposal, IndexedGraphCases{..source, references: missing[:]}, baseline[:2], scratch[:], 1) can Global{Read,Write}:
+        _: 3
+        error failure:
+            match failure:
+                IndexedGraphReplayError.MissingRecord(index):
+                    return 0 if index == 1 else 4
+                _:
+                    return 5
+
+def main() -> i32 can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+    path: cstr = "indexed-replay.bin"
+    channel: sview = "cases"
+    rows: darray[RecordAppend] =
+        catch seed_replay(path, channel):
+            records: records
+            error failure: return 10 + failure.i32()
+    references: sview[4] = [rows[0].reference[:], rows[1].reference[:], rows[2].reference[:], rows[0].reference[:]]
+    catch exercise_replay(path, channel, references[:]) can Global{Read,Write}:
+        status: status
+        error _: 6

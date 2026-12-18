@@ -865,6 +865,19 @@ Python scorers and sampled admission use the existing host evaluation
 path. The guarded graph catalog benchmark measures the entire update,
 including evidence validation, plan preparation, storage reads and the
 publication decision.
+
+Native callers can run `IndexedPages::replay_indexed_graphs` directly on
+a nonempty list of ordered retained references and trusted baseline bits. It borrows slices of
+the reference list, checks and projects each bounded storage page, and reuses
+one page-sized graph workspace. The result publishes candidate outcomes and
+both route-wide comparisons after all pages succeed. A missing record reports
+its position in the supplied order. `retained_losses_by_page` proves the
+abstract addition of page loss counts. The standalone indexed test checks the
+implementation against known outcomes across repeated references and multiple
+pages. Native callers serialize these calls with other graph execution that
+uses the process-wide library table. The Python catalog still calls the
+projection and replay bindings separately.
+
 Use `benchmarks/episode_cpu.py --cpu-budget 5 --workloads "replay, composed graphs"`
 with `NCA_BENCH_PORTS` set to the compiled `tests/native/ports.elisa` library
 to compare native replay with batched native graphs scored in Python.

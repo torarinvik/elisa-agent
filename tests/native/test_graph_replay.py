@@ -36,6 +36,17 @@ def test_composed_replay_runs_without_cpython(port_library: Path) -> None:
     subprocess.run([program], cwd=directory, check=True, timeout=5)
 
 
+def test_indexed_composed_replay_runs_without_cpython(port_library: Path, tmp_path: Path) -> None:
+    runtime = os.environ.get("ELISA_RUNTIME_OBJ")
+    if not runtime:
+        pytest.skip("set ELISA_RUNTIME_OBJ to link the standalone replay test")
+    (tmp_path / port_library.name).symlink_to(port_library)
+    obj = compile_object("indexed_graph_replay", tmp_path)
+    program = tmp_path / "indexed_graph_replay"
+    subprocess.run(["cc", obj, runtime, "-ldl", "-lm", "-o", program], check=True, timeout=10)
+    subprocess.run([program], cwd=tmp_path, check=True, timeout=5)
+
+
 def test_graph_replay_applies_fresh_priors_and_budgets_to_each_case(library: Path, port_library: Path) -> None:
     identity, mark = PortExpert(library, abi=1), PortExpert(port_library)
     current, candidate = _composition(mark, identity), _composition(identity, identity)
