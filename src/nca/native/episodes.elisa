@@ -328,12 +328,16 @@ def project_images(codes: view[i64], probes: i64, actions: view[i64], turns: vie
     raise EpisodeError.InvalidContract if any place in selected where place < 0 or place >= probes
     FirstImages::project(codes, probes.usize(), actions, turns, offsets, pivots, selected, result, full)
 
-# Derive the comparison order from the pivot and selected probes before choosing images.
-def ordered_images(codes: view[i64], probes: i64, turns: view[i64], selected: view[i64], pivot: i64, turned: mutable view[i64]) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
+def check_image_order(probes: i64, turns: view[i64], selected: view[i64], pivot: i64) -> void error[EpisodeError] can[Abort.Panic]:
     raise EpisodeError.InvalidContract if probes < 1 or pivot < -1 or pivot >= probes
-    raise EpisodeError.InvalidContract if codes.len % probes.usize() != 0 or turned.len != codes.len or turns.len == 0 or turns.len % probes.usize() != 0
+    raise EpisodeError.InvalidContract if turns.len == 0 or turns.len % probes.usize() != 0
     raise EpisodeError.InvalidContract if any place in turns where place < 0 or place >= probes
     raise EpisodeError.InvalidContract if any place in selected where place < 0 or place >= probes
+
+# Derive the comparison order from the pivot and selected probes before choosing images.
+def ordered_images(codes: view[i64], probes: i64, turns: view[i64], selected: view[i64], pivot: i64, turned: mutable view[i64]) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
+    try check_image_order(probes, turns, selected, pivot)
+    raise EpisodeError.InvalidContract if codes.len % probes.usize() != 0 or turned.len != codes.len
     order, width = FirstImages::ordered(turns, probes.usize(), selected, pivot)
     FirstImages::first(codes, probes.usize(), turns, order[:], width, turned)
 
@@ -361,6 +365,20 @@ def probe_set_costs(codes: view[i64], actions: view[i64], good: view[u8], probes
     raise EpisodeError.InvalidContract if any index in 0..<costs.len where ends[index] > ends[index + 1]
     for index in 0..<costs.len |costs|:
         costs[index] <- RelevanceState::subset_cost(codes, actions, good, probes.usize(), members[ends[index].usize()..<ends[index + 1].usize()], action, price)
+
+# Resolve equivalent images only for the action whose candidate costs are requested.
+def image_set_costs(codes: view[i64], actions: view[i64], good: view[u8], probes: i64, members: view[i64], action: i64, price: f64, ends: view[i64], turns: view[i64], selected: view[i64], pivot: i64, costs: mutable view[f64]) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
+    try check_probe_set(codes, actions, good, probes, members, action)
+    try check_image_order(probes, turns, selected, pivot)
+    projected, kinds, verdicts =
+        rows: darray[usize] = [row for row in 0..<actions.len if actions[row] == action]
+        readings: darray[i64] =
+            size: usize = probes.usize()
+            order, width = FirstImages::ordered(turns, size, selected, pivot)
+            for index, row in rows.enumerate() |result: mutable darray[i64] = [0 for _ in 0..<(rows.count * size)]| -> result:
+                FirstImages::first(codes[row * size..<(row + 1) * size], size, turns, order[:], width, result[index * size..<(index + 1) * size])
+        (readings, [action for _ in rows], [good[row] for row in rows])
+    try probe_set_costs(projected[:], kinds[:], verdicts[:], probes, members, action, price, ends, costs)
 
 # What a view of probes leaves unexplained of judgements, and each probe's offer
 # (ProbeCosts::costs); `codes` holds `probes` codes a judgement.
@@ -511,6 +529,7 @@ export pymodule episodes:
     fn least_squares
     fn probe_set_cost
     fn probe_set_costs
+    fn image_set_costs
     fn probe_costs
     fn project_images
     fn ordered_images

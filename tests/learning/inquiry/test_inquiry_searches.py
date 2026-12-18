@@ -590,3 +590,49 @@ def test_candidate_layout_reuse_tracks_current_rows_and_judgements() -> None:
     assert learner.costs(mutable, "a").tolist() == [1.25]
     assert learner.costs([(0, 1)], "a").tolist() == [0.5]
     assert learner.costs([(False, True)], "a").tolist() == [1.25]
+
+
+def test_batched_image_costs_follow_current_frame_view_and_pivot() -> None:
+    learner = Inquiry(range(3), lambda row, probe: row[probe], largest=2, price=0.3, turns=[(2, 0, 1), (1, 2, 0)])
+    learner.frames = {"right": ("left", 1)}
+    learner.same = {"left": (1, 2), "other": (2,)}
+    rng = Random(712)
+    for _ in range(80):
+        learner._recorded(tuple(rng.randrange(3) for _ in range(3)), rng.choice(["left", "right", "other"]),
+                          rng.choice([True, False]))
+    candidates = [(), (0,), (1, 2), (0, 2, 1)]
+    for view in ([], [2], [0, 1]):
+        learner.view = view
+        for pivots in ({}, {"left": 1}, {"other": 0, "left": 2}):
+            learner.pivot = {name: value for name, value in pivots.items()}
+            for group in ("left", "other", "right"):
+                expected = [learner.cost(subset, group) for subset in candidates]
+                np.testing.assert_array_equal(learner.costs(candidates, group), expected)
+
+
+def test_invalid_image_cost_order_preserves_output() -> None:
+    episodes = native.load("episodes")
+    assert episodes is not None
+    result = np.full(2, -1.0)
+    with pytest.raises(episodes.EpisodeError):
+        episodes.image_set_costs(np.arange(4), np.array([0, 1]), np.array([1, 0], dtype=np.uint8),
+                                 2, np.array([0, 1]), 0, 1.0, np.array([0, 1, 2]), np.array([0, 1]),
+                                 np.array([0, 2]), -1, result)
+    assert result.tolist() == [-1.0, -1.0]
+
+
+def test_shared_views_refresh_after_appends_and_changed_frames() -> None:
+    learner = Inquiry(range(2), lambda row, probe: row[probe], largest=1, turns=[(1, 0)])
+    learner._recorded((0, 1), "a", True)
+    initial = learner._plain()
+    assert learner._plain()[0] is initial[0]
+    assert all(not column.flags.writeable for column in initial[:3])
+    initial[3].clear()
+    assert learner._plain()[3] == ["a"]
+    learner._recorded((1, 0), "b", False)
+    assert learner._plain()[0].tolist() == [[0, 1], [1, 0]]
+    assert initial[0].tolist() == [[0, 1]]
+    learner.frames = {"b": ("a", 1)}
+    readings, actions, good, groups = learner._plain()
+    assert readings.tolist() == [[0, 1], [0, 1]]
+    assert actions.tolist() == [0, 0] and good.tolist() == [True, False] and groups == ["a"]

@@ -67,6 +67,7 @@ of them to look through.
 from array import array
 from collections.abc import Callable, Hashable, Sequence
 from itertools import combinations
+from operator import is_
 from pathlib import Path
 from random import Random
 from typing import Any, NamedTuple
@@ -315,8 +316,15 @@ class Inquiry:
             return result
         codes, actions, verdicts, groups = self._plain()
         kind = next((index for index, group in enumerate(groups) if group == action), None)
-        if kind is not None:
-            codes = self._shared_readings(codes, actions, groups)
+        if kind is None:
+            return result
+        same = self.same.get(action)
+        if same:
+            turns = np.asarray([self.turns[0], *(self.turns[index] for index in same)], dtype=np.int64)
+            _episodes().image_set_costs(codes.ravel(), actions, verdicts.view(np.uint8), len(self.probes),
+                                        members, kind, self.price, ends, turns.ravel(),
+                                        np.asarray(self.view, dtype=np.int64), self.pivot.get(action, -1), result)
+        else:
             _episodes().probe_set_costs(codes.ravel(), actions, verdicts.view(np.uint8), len(self.probes),
                                         members, kind, self.price, ends, result)
         return result
@@ -328,7 +336,7 @@ class Inquiry:
         if cached is not None:
             width, previous, members, ends = cached
             if (width == len(self.probes) and len(rows) == len(previous)
-                    and all(a is b for a, b in zip(rows, previous, strict=True))):
+                    and all(map(is_, rows, previous))):
                 return members, ends
         probes = range(len(self.probes))
         packed: list[int] = []
@@ -396,8 +404,10 @@ class Inquiry:
         if done is None or done[0] is not frames or done[1] > len(self._codes):
             empty = (np.empty((0, len(self.probes)), dtype=np.int64), np.empty(0, dtype=np.int64),
                      np.empty(0, dtype=bool))
-            done = (frames, 0, *empty, {})
-        _, counted, codes, actions, good, names = done
+            done = (frames, 0, *empty, {}, None)
+        _, counted, codes, actions, good, names, published = done
+        if counted == len(self._codes) and published is not None:
+            return (*published, list(names))
         if counted < len(self._codes):
             if len(self._codes) > len(actions):
                 room = max(2 * len(actions), len(self._codes), 64)
@@ -408,10 +418,10 @@ class Inquiry:
             codes[counted:len(self._codes)] = np.take_along_axis(raw, turns[[turn for _, turn in fresh]], axis=1)
             actions[counted:len(self._codes)] = [names.setdefault(group, len(names)) for group, _ in fresh]
             good[counted:len(self._codes)] = self._good[counted:]
-            self.__dict__["_plained"] = done = (frames, len(self._codes), codes, actions, good, names)
         views = tuple(buffer[:len(self._codes)] for buffer in (codes, actions, good))
         for view in views:
             view.flags.writeable = False
+        self.__dict__["_plained"] = (frames, len(self._codes), codes, actions, good, names, views)
         return (*views, list(names))
 
     def _shared(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:

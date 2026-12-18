@@ -1895,12 +1895,15 @@ code. Full keys distinguish observations even when their hashes collide.
 `Inquiry.costs(subsets, action)` scores variable-length candidate sets
 in input order. It reuses packed indices when the same immutable integer
 tuples recur in the same order at the same probe width. Scores always
-use current observations. It projects the history once, then `probe_set_costs`
-validates every boundary before writing scores. The
+use current observations. Read-only history views are refreshed on
+appends and frame changes. For equivalent images, `image_set_costs`
+selects the requested group's rows, resolves their images and scores all
+candidates in one call. Other groups go directly to `probe_set_costs`.
+Both paths validate every boundary before writing scores. The
 `learning.inquiry:costing` control compares all twenty three-probe sets
 over six probes with independent counts for 1,024 observations. Five
-samples on 18 December 2026 measured 7.66–9.38% outside Elisa, above
-the 5% budget, with one projection and one scoring call per batch.
+samples on 18 December 2026 measured 3.30–3.78% outside Elisa, within
+the 5% budget, with one native call per batch.
 
 The `inquiry rebuild` controls in `benchmarks/episode_cpu.py --workloads`
 measure rebuilding from retained history and casting the first vote.
