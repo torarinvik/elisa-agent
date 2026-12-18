@@ -45,12 +45,14 @@ def _encode(kernel: ModuleType, pages: dict[str, dict[int, int]], count: int,
     # Leave one slot to observe exhaustion without restarting a sized log.
     capacity = len(accesses) + 1 if type(accesses) is list or type(accesses) is tuple else 64
     trace = array(width, [0]) * capacity
-    missing: list[Access] = []
+    missing: list[object] = []
     start = 0
     while True:
         written = encode(iterator, pages, "channel", "address", "wrote", missing, memoryview(trace)[start:])
         if missing:
-            raise KeyError((missing[0].channel, missing[0].address))
+            if len(missing) != 2:
+                raise RuntimeError("rebuild the residency extension for captured page labels")
+            raise KeyError(tuple(missing))
         if written < 0:
             raise ValueError("page code does not fit the trace")
         start += written

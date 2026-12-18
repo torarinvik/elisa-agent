@@ -50,19 +50,38 @@ extern Py_DecRef(item: py::Object) -> void
 extern PyErr_Occurred() -> py::Object?
 extern PyList_Append(items: py::Object, item: py::Object) -> i32
 
-# Own a lookup result across callbacks that might mutate the dictionary.
-def page_field(directory: py::Object, item: py::Object, field: py::Object) -> py::Object?:
-    key: py::Object = get PyObject_GetAttr(item, field) else return null
-    defer block:
-        Py_DecRef(key)
-    value: py::Object = get PyDict_GetItemWithError(directory, key) else return null
-    Py_IncRef(value)
-    value
-
-def missing_label(missing: py::Object, item: py::Object) -> i64:
-    if PyErr_Occurred() == null:
-        _ = PyList_Append(missing, item)
+# Keep the exact keys used by lookup. Reading attributes again after a miss
+# could report a different page or replace the original error.
+def missing_label(missing: py::Object, channel: py::Object, address: py::Object) -> i64:
+    if PyErr_Occurred() == null and PyList_Append(missing, channel) == 0:
+        _ = PyList_Append(missing, address)
     -1
+
+def missing_channel(missing: py::Object, channel: py::Object, item: py::Object, address_field: py::Object) -> i64:
+    return -1 if PyErr_Occurred() != null
+    address: py::Object = get PyObject_GetAttr(item, address_field) else return -1
+    defer block:
+        Py_DecRef(address)
+    missing_label(missing, channel, address)
+
+@inline(always)
+def page_code(pages: py::Object, item: py::Object, channel_field: py::Object, address_field: py::Object, missing: py::Object) -> i64:
+    channel: py::Object = get PyObject_GetAttr(item, channel_field) else return -1
+    defer block:
+        Py_DecRef(channel)
+    # A label getter or hash may mutate the directory during lookup.
+    directory: py::Object = get PyDict_GetItemWithError(pages, channel) else return missing_channel(missing, channel, item, address_field)
+    Py_IncRef(directory)
+    defer block:
+        Py_DecRef(directory)
+    address: py::Object = get PyObject_GetAttr(item, address_field) else return -1
+    defer block:
+        Py_DecRef(address)
+    number: py::Object = get PyDict_GetItemWithError(directory, address) else return missing_label(missing, channel, address)
+    Py_IncRef(number)
+    defer block:
+        Py_DecRef(number)
+    PyLong_AsLongLong(number)
 
 effect PageToken:
     def store(index: usize, token: i64) -> bool
@@ -84,15 +103,7 @@ def read_labels(items: py::Object, pages: py::Object, channel: py::Object, addre
         item: py::Object = get PyIter_Next(items) else return index.i64()
         defer block:
             Py_DecRef(item)
-        code: i64 =
-            number: py::Object =
-                group: py::Object = get page_field(pages, item, channel) else return missing_label(missing, item)
-                defer block:
-                    Py_DecRef(group)
-                get page_field(group, item, address) else return missing_label(missing, item)
-            defer block:
-                Py_DecRef(number)
-            PyLong_AsLongLong(number)
+        code = page_code(pages, item, channel, address, missing)
         return -1 if code < 0
         write: i32 =
             flag: py::Object = get PyObject_GetAttr(item, wrote) else return -1

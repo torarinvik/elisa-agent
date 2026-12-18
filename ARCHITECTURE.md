@@ -3004,6 +3004,9 @@ reverses the directory order on alternate calls and includes rebuilding
 the index, policy setup and report creation. It starts with numeric
 buffers and does not measure conversion from Python objects.
 
+For labeled logs, the encoder reads each channel and address once. A
+missing page raises `KeyError` with the observed pair before the iterator
+advances. Lookup and iterator exceptions propagate unchanged.
 For up to 2^31 pages, labeled logs use signed 32-bit codes when the host
 has a four-byte integer array type. Larger tables retain 64-bit codes.
 `ResidencyReplay.run_encoded` accepts either signed width. Static handlers

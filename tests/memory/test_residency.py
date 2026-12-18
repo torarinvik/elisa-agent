@@ -88,6 +88,62 @@ def test_labeled_stream_stops_at_first_unknown_page(residency: ModuleType) -> No
     assert error.value.args == (("a", 1),)
 
 
+@pytest.mark.parametrize("count", [1, 2**31 + 1])
+@pytest.mark.parametrize("channel", ["known", "unknown"])
+def test_missing_page_reports_the_original_labels(residency: ModuleType, count: int, channel: str) -> None:
+    from nca.memory.replay import _encode
+
+    reads: list[str] = []
+
+    class ChangingAccess(Access):
+        def __getattribute__(self, name: str) -> object:
+            if name in ("channel", "address"):
+                if name in reads:
+                    pytest.fail(f"read {name} again after lookup failed")
+                reads.append(name)
+            return super().__getattribute__(name)
+
+    access = ChangingAccess(0, channel, 1, None, False)
+    with pytest.raises(KeyError) as error:
+        _encode(residency, {"known": {0: 0}}, count, [access])
+    assert error.value.args == ((channel, 1),)
+    assert reads == ["channel", "address"]
+
+
+def test_channel_hash_error_precedes_address_lookup(residency: ModuleType) -> None:
+    from nca.memory.replay import _encode
+
+    class BrokenChannel(str):
+        def __hash__(self) -> int:
+            raise LookupError("channel hash")
+
+    class UnreadableAddress(Access):
+        def __getattribute__(self, name: str) -> object:
+            if name == "address":
+                raise AssertionError("unexpected address lookup")
+            return super().__getattribute__(name)
+
+    access = UnreadableAddress(0, BrokenChannel("known"), 1, None, False)
+    with pytest.raises(LookupError, match="channel hash"):
+        _encode(residency, {"known": {1: 0}}, 1, [access])
+
+
+def test_label_lookup_holds_directory_across_address_callback(residency: ModuleType) -> None:
+    from nca.memory.replay import _encode
+
+    pages = {"known": {1: 0}}
+
+    class ClearingAccess(Access):
+        def __getattribute__(self, name: str) -> object:
+            if name == "address":
+                pages.clear()
+            return super().__getattribute__(name)
+
+    access = ClearingAccess(0, "known", 1, None, False)
+    assert list(_encode(residency, pages, 1, [access])) == [0]
+    assert not pages
+
+
 def test_compact_encoder_rejects_out_of_range_code_before_narrowing(residency: ModuleType) -> None:
     from nca.memory.replay import _encode
 
