@@ -71,6 +71,21 @@ def test_many_loss_tests_in_one_call_match_tests_one_at_a_time(libraries: dict[s
         assert (Examiner.verdict(verdict), drawn, whole, errors, calls) == one
 
 
+def test_windows_keep_their_judge_and_skip_abstentions(libraries: dict[str, Path]) -> None:
+    # Only the library judge accepts a longer label with the same first byte.
+    cases = LabelledCases([(b"\x00\xff", b"\xff!"), (b"\x01\x00", b"x"),
+                           (b"\x02\xff", b"\xfd"), (b"\x03\xff", b"x")])
+    exact = Examiner(libraries["hesitant"], capacity=2)
+    external = Examiner(libraries["hesitant"], capacity=2, judge=libraries["judge"])
+    for examiner in (exact, external, exact):
+        judged = examiner is external
+        outcomes = bytearray(4)
+        counters = examiner.score_windows(cases, array("q", [2, 0]), cases=2, outcomes=outcomes)
+        assert list(outcomes) == [int(judged), 2, 1, 0]
+        assert list(counters) == [1, 1, 0, 4 if judged else 2, int(judged), int(not judged), 1, 3 if judged else 2]
+        assert examiner.test(cases, cases=4, max_errors=3)[-1] == (7 if judged else 4)
+
+
 def test_scoring_counts_every_case_and_tests_refuse_broken_terms(libraries: dict[str, Path]) -> None:
     generator = random.Random(7)
     pool = drawn_cases(generator, 200, 0.8)

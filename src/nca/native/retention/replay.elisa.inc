@@ -165,13 +165,25 @@ extend Native:
                 same <- left[index] == right[index]
                 break if not same
 
+        effect AnswerCheck:
+            def compare(answer: view[u8], label: view[u8]) -> Judged
+
+        handler static ExactAnswer() for AnswerCheck:
+            def compare(answer: view[u8], label: view[u8]) -> Judged:
+                Judged{verdict: 1 if same_bytes(answer, label) else 0, calls: 0}
+
+        handler static LibraryJudge(entry: void&) for AnswerCheck:
+            def compare(answer: view[u8], label: view[u8]) -> Judged:
+                verdict: i64 = entry.call_as[fn(u8&, usize, u8&, usize) -> i64](&answer[0], answer.len, &label[0], label.len) can[Unsafe.PointerCast, Unsafe.PointerArithmetic]
+                Judged{verdict: verdict if verdict == 0 or verdict == 1 else -1, calls: 1}
+
         def judged(judge: Loaded?, answer: view[u8], label: view[u8]) -> Judged can[Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             requires answer.len > 0 and label.len > 0
             if judge is judging:
-                verdict: i64 = judging.step.call_as[fn(u8&, usize, u8&, usize) -> i64](&answer[0], answer.len, &label[0], label.len) can[Unsafe.PointerCast, Unsafe.PointerArithmetic]
-                Judged{verdict: verdict if verdict == 0 or verdict == 1 else -1, calls: 1}
-            else:
-                Judged{verdict: 1 if same_bytes(answer, label) else 0, calls: 0}
+                can AnswerCheck with LibraryJudge(judging.step):
+                    return AnswerCheck.compare(answer, label)
+            can AnswerCheck with ExactAnswer():
+                return AnswerCheck.compare(answer, label)
 
         # How a version answers a case: asked with no previous output, then judged.
         def answered(expert: Loaded, judge: Loaded?, input: view[u8], label: view[u8], answer: mutable view[u8], confidence: f64) -> Judged can[Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:

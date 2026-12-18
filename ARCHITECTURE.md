@@ -745,7 +745,11 @@ versions of routes in Elisa (`replay` in the episodes kernel,
 and may name a native judge, a library exporting
 `nca_judge_v1(output: view[u8], label: view[u8]) -> i64` that returns 1 for
 right and 0 for wrong; without one, an answer is right when its bytes equal
-the label. A case is a nonempty input and label with its trusted baseline
+the label. The `AnswerCheck` effect has two static handlers, `ExactAnswer`
+and `LibraryJudge`. Evaluation and certification bind one per window.
+Replay selects the handler for the route being checked. Abstentions skip
+the judge, and only external judgements add a library call.
+A case is a nonempty input and label with its trusted baseline
 bit, retained directly or from evaluation attestations validated by
 `retention.baselines`. `gate` replays every case of the routes a proposal
 changes through the candidate and the current version, asked with no

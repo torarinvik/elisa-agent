@@ -107,9 +107,9 @@ extend Native:
             payload[(ends[index - 1].usize() if index > 0 else 0):ends[index].usize()]
 
         # The answers with case `index` asked and judged, its outcome written where there is room.
-        def with_case(answers: Answers, asked: Asked, examining: Examining, cases: LabelledCases, index: usize, answer: mutable view[u8], outcomes: mutable view[u8]) -> Answers can[Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+        def with_case(answers: Answers, expert: Loaded, examining: Examining, cases: LabelledCases, index: usize, answer: mutable view[u8], outcomes: mutable view[u8]) -> Answers can[AnswerCheck, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             requires index < cases.input_ends.len
-            reply: Reply = invoke(asked.expert, cases.inputs[0:0], packed_piece(cases.inputs, cases.input_ends, index), answer, 0, answer.len, 0, 0)
+            reply: Reply = invoke(expert, cases.inputs[0:0], packed_piece(cases.inputs, cases.input_ends, index), answer, 0, answer.len, 0, 0)
             if reply.length < 0 or reply.length.usize() > answer.len:
                 Answers{right: answers.right, wrong: answers.wrong, abstained: answers.abstained, calls: answers.calls + 1, valid: false}
             elif reply.length == 0 or not (reply.confidence >= examining.confidence):
@@ -117,7 +117,7 @@ extend Native:
                     outcomes[index] <- Testing::Abstained
                 Answers{right: answers.right, wrong: answers.wrong, abstained: answers.abstained + 1, calls: answers.calls + 1, valid: answers.valid}
             else:
-                judgement: Judged = judged(asked.judge, answer[0:reply.length.usize()], packed_piece(cases.labels, cases.label_ends, index))
+                judgement: Judged = AnswerCheck.compare(answer[0:reply.length.usize()], packed_piece(cases.labels, cases.label_ends, index))
                 if index < outcomes.len and judgement.verdict >= 0:
                     outcomes[index] <- Testing::Right if judgement.verdict == 1 else Testing::Wrong
                 Answers{right: answers.right + (1 if judgement.verdict == 1 else 0), wrong: answers.wrong + (1 if judgement.verdict == 0 else 0), abstained: answers.abstained, calls: answers.calls + 1 + judgement.calls, valid: answers.valid and judgement.verdict >= 0}
@@ -144,6 +144,15 @@ extend Native:
         def tested_opened(asked: Asked, examining: Examining, test: LossTest, cases: LabelledCases) -> Examined can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             requires test.cases >= 1 and test.max_errors >= 0 and test.max_errors < test.cases and test.batch_limit >= 0
             requires test.first >= 0 and test.first.usize() <= cases.input_ends.len
+            if asked.judge is judging:
+                can AnswerCheck with LibraryJudge(judging.step):
+                    return test_cases(asked.expert, examining, test, cases)
+            can AnswerCheck with ExactAnswer():
+                return test_cases(asked.expert, examining, test, cases)
+
+        def test_cases(expert: Loaded, examining: Examining, test: LossTest, cases: LabelledCases) -> Examined can[AnswerCheck, Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            requires test.cases >= 1 and test.max_errors >= 0 and test.max_errors < test.cases and test.batch_limit >= 0
+            requires test.first >= 0 and test.first.usize() <= cases.input_ends.len
             answer: mutable darray[u8] = [0 for _ in 0..<examining.capacity]
             unscored: mutable darray[u8] = []
             available: i64 = cases.input_ends.len.i64() - test.first
@@ -156,7 +165,7 @@ extend Native:
                 progress <- |answer, unscored|
                     answers: Answers =
                         for index in progress.whole..<progress.drawn + previous |answer, unscored, tally: mutable Answers = progress.answers| -> tally:
-                            tally <- with_case(tally, asked, examining, cases, (test.first + index).usize(), answer[0:answer.count], unscored[0:0])
+                            tally <- with_case(tally, expert, examining, cases, (test.first + index).usize(), answer[0:answer.count], unscored[0:0])
                             break if not tally.valid or errors(tally) > test.max_errors
                     Examined{verdict: Testing::Rejected if not answers.valid or errors(answers) > test.max_errors else progress.verdict, drawn: progress.drawn + previous, whole: progress.drawn + previous, answers: answers}
                 break if progress.verdict == Testing::Rejected
@@ -220,10 +229,18 @@ extend Native:
         # wrong and abstained answers and the calls made.
         def scored_range(examining: Examining, asked: Asked, cases: LabelledCases, first: usize, last: usize, outcomes: mutable view[u8]) -> i64[4] error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             requires first <= last and last <= cases.input_ends.len
+            if asked.judge is judging:
+                can AnswerCheck with LibraryJudge(judging.step):
+                    return try score_cases(asked.expert, examining, cases, first, last, outcomes) can Global{Read,Write}
+            can AnswerCheck with ExactAnswer():
+                return try score_cases(asked.expert, examining, cases, first, last, outcomes) can Global{Read,Write}
+
+        def score_cases(expert: Loaded, examining: Examining, cases: LabelledCases, first: usize, last: usize, outcomes: mutable view[u8]) -> i64[4] error[EpisodeError] can[AnswerCheck, Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            requires first <= last and last <= cases.input_ends.len
             answers: Answers =
                 answer: mutable darray[u8] = [0 for _ in 0..<examining.capacity]
                 for index in first..<last |answer, outcomes, tally: mutable Answers = Answers{right: 0, wrong: 0, abstained: 0, calls: 0, valid: true}| -> tally:
-                    tally <- with_case(tally, asked, examining, cases, index, answer[:], outcomes)
+                    tally <- with_case(tally, expert, examining, cases, index, answer[:], outcomes)
                     break if not tally.valid
             try concluded(answers.valid) can Global{Read,Write}
             [answers.right, answers.wrong, answers.abstained, answers.calls]
