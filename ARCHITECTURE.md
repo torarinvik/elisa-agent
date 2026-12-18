@@ -3747,9 +3747,13 @@ buffer, bounded by `payload_bytes`, serves the scan of later bodies for
 dependent records. The same limit applies to individual
 bodies on lookup and append. Static handlers select metadata scans or verified replay once per page.
 Scans return bounded batches of positions and references without loading
-bodies. For acquisition history,
-`IndexedRecords.replay` reads one append-ordered page from a single
-directory snapshot. Static projection handlers select the row representation.
+bodies. Replay reads one append-ordered page from a single directory
+snapshot. Static projection handlers select the row representation.
+For acquisition history, `replay_payloads` validates every scanned body
+before filtering by exact type and decoded producer. Only matching references
+and payloads cross into Python, plus the final position if the last record
+was skipped. This advances the cursor even on a page with no matches.
+The native scan charges skipped records against both limits.
 Object replay decodes each verified body during the scan, avoiding a second
 array of encoded rows. Packed replay stages encoded rows and validates the
 whole page before writing caller buffers. The count limit and aggregate

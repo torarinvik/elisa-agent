@@ -471,6 +471,8 @@ def test_validation_only_rejects_bad_hex_before_publication(store: IndexedStore,
         # The first page stops before decoding the damaged second body.
         assert channel.replay(limit=1) == ((1, first.ref, first),)
         with pytest.raises(ValueError, match="damaged"):
+            list(channel._replay_payloads("other", "other", after=0, limit=2))
+        with pytest.raises(ValueError, match="damaged"):
             channel.replay(limit=2)
         before = store.inspect()
         with pytest.raises(ValueError, match="damaged"):
@@ -727,6 +729,26 @@ def test_native_codec_identity(store: IndexedStore, monkeypatch: pytest.MonkeyPa
             assert result == record
             assert repr(result.observed_at) == repr(observed)
             assert repr(result.confidence) == repr(confidence)
+
+
+def test_selected_replay_charges_skipped_rows_and_matches_decoded_producers(store: IndexedStore) -> None:
+    store.create_channels(1, 1, capacity_bytes=50000)
+    producer = 'λ"\n\x00'
+    other = MemoryRecord("item", b"unrelated", "other", 1)
+    empty = MemoryRecord("item", b"", producer, 2)
+    wrong = MemoryRecord("other", b"wrong", producer, 3)
+    channel = records(store)
+    with pytest.raises(EffectDenied):
+        list(channel._replay_payloads("item", producer, after=0, limit=3))
+    with expert_scope(BOTH):
+        channel.append_many((other, empty, wrong))
+        assert list(channel._replay_payloads("item", producer, after=0, limit=3)) == [
+            (2, empty.ref, b""), (3, None, b"")]
+        small = store.records(read_effect="read", write_effect="write", payload_bytes=len(other.encode()))
+        assert list(small._replay_payloads("item", producer, after=0, limit=3)) == [(1, None, b"")]
+        channel.close()
+        with pytest.raises(RuntimeError, match="closed"):
+            list(channel._replay_payloads("item", producer, after=0, limit=3))
 
 
 def test_verified_ancestry_preserves_order_duplicates_and_empty_rows(store: IndexedStore) -> None:

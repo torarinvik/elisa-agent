@@ -213,6 +213,21 @@ class IndexedRecords:
         return tuple((row["position"], row["reference"].decode("ascii"), _record(row["value"], metadata))
                      for row in rows)
 
+    def _replay_payloads(self, type_id: str, producer: str, *, after: int,
+                         limit: int) -> Iterator[tuple[int, Ref | None, bytes]]:
+        """Read a verified page. A final skipped row advances the cursor without a payload."""
+        self._check_reader()
+        _check_window(after, limit)
+        query = dict(name=self.channel.encode(), reference=b"", after=after, limit=limit)
+        try:
+            rows = self.store._kernel.replay_payloads(
+                self.store._path, query, type_id, producer, self.store._budget, self._budget)
+        except self.store._kernel.RootError as error:
+            self.store._raise(error.code)
+            raise
+        for row in rows:
+            yield row["position"], row["reference"].decode("ascii") if row["matched"] else None, row["payload"]
+
     def _check_reader(self) -> None:
         require_effect(self.read_effect)
         if self._closed:

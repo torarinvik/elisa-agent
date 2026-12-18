@@ -267,3 +267,41 @@ def _series(stream: FreshCases | CaseSource, errors: int, parameters: bytes) -> 
             raise RuntimeError("consecutive acquisition changed a fit, charge or stream position")
 
     return run, check
+
+
+def history_replay() -> Checked:
+    """Rebuild a bounded refusal index over one shared channel on a cache miss."""
+    from tempfile import TemporaryDirectory
+
+    from nca.effects import expert_scope
+    from nca.memory import IndexedStore, MemoryRecord
+    from nca.retention.history import AcquisitionHistory
+
+    directory = TemporaryDirectory()
+    store = IndexedStore(Path(directory.name) / "history")
+    store.create_channels(1, 1, capacity_bytes=1_000_000)
+    channel = store.records(read_effect="read", write_effect="write")
+    records = [
+        MemoryRecord("entry" if index % 2 == 0 else "other",
+                     b'{"kind":"refusal","key":"' + bytes([index]).hex().encode() + b'"}',
+                     "host" if index % 8 < 2 else "other", index)
+        for index in range(256)
+    ]
+    expected = [(bytes([i]), records[i].ref) for i in range(0, len(records), 8)]
+    with expert_scope(frozenset({"write"})):
+        channel.append_many(records)
+    history: AcquisitionHistory
+    refused: bool
+
+    def run() -> int:
+        nonlocal history, refused
+        history = AcquisitionHistory(channel, context="scope", type_id="entry", producer="host", entries=len(records))
+        with expert_scope(frozenset({"read"})):
+            refused = history.refused(b"missing")
+        return len(records)
+
+    def check() -> None:
+        if refused or history._cursor != len(records) or list(history._index.items()) != expected:
+            raise RuntimeError(f"incorrect scoped history at {directory.name}")
+
+    return run, check

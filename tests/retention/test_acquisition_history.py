@@ -211,3 +211,17 @@ def test_admission_spending_also_survives_restart_without_a_screen(tmp_path: Pat
             assert acquire(Contract(("a",), "b")) is not None
             assert acquire.labels == 8 + required_cases(0.05, decision_level(0.05, index))
             log.memory.close()
+
+
+def test_history_consumes_skipped_positions_without_materializing_records(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    log = history(tmp_path / "history", entries=2)
+    with authority():
+        log.memory.append(MemoryRecord("record", b"unrelated", "other", 0))
+        log.memory.append(MemoryRecord("other", b"unrelated", "host", 0))
+        log.memory.append(MemoryRecord("record", b'{"kind":"refusal","key":"61"}', "host", 0))
+        with monkeypatch.context() as patch:
+            patch.setattr(type(log.memory), "replay", lambda *a, **kw: pytest.fail("full record replay"))
+            assert not log.refused(b"a")
+            assert log.refused(b"a")

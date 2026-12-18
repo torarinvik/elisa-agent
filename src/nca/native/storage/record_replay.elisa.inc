@@ -24,6 +24,11 @@ extend IndexedPages:
             def project(position: u64, reference: view[u8], encoded: darray[u8]) -> ReplayRecord error[RootError]:
                 ReplayRecord{position: position, reference: darray[u8](reference), value: try RecordCodec::decode(encoded[:])}
 
+        handler static SelectedRow(type_id: sview, source: sview) for PageProjection[ReplayPayload]:
+            def project(position: u64, reference: view[u8], encoded: darray[u8]) -> ReplayPayload error[RootError]:
+                can RecordCodec::Projection[ReplayPayload] with RecordCodec::SelectedPayload(position, reference, type_id, source):
+                    return try RecordCodec::projected[ReplayPayload](encoded[:])
+
         def record_rows[Row](stream: mutable void&, directory: PageDirectory&, channel: NamedChannel, query: RecordQuery, payload_bytes: usize) -> darray[Row] error[RootError] can[RecordBodies, PageProjection[Row], Blocking.IO, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             return [] if channel.entries == 0 or query.limit == 0
             raise RootError.Corrupt if channel.number == 0
@@ -100,3 +105,10 @@ extend IndexedPages:
             raise RootError.Conflict if query.reference.len != 0
             can PageProjection[ReplayRecord] with DecodedRow():
                 return try replay_page[ReplayRecord](path, query, budget, payload_bytes)
+
+        def replay_payloads(path: cstr, query: RecordQuery, type_id: sview, source: sview, budget: usize, payload_bytes: usize) -> darray[ReplayPayload] error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+            raise RootError.Conflict if query.reference.len != 0
+            can PageProjection[ReplayPayload] with SelectedRow(type_id, source):
+                rows = try replay_page[ReplayPayload](path, query, budget, payload_bytes)
+                # Preserve the final scanned position even when no records match.
+                return [row for index, row in rows.enumerate() if row.matched or index + 1 == rows.count]

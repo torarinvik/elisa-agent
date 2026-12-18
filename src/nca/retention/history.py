@@ -58,11 +58,13 @@ class AcquisitionHistory:
         while len(self._index) > self.entries:
             self._index.popitem(last=False)
 
-    def _new_records(self) -> Iterator[tuple[Ref, MemoryRecord]]:
+    def _new_payloads(self) -> Iterator[tuple[Ref, bytes]]:
         if isinstance(self.memory, IndexedRecords):
-            for position, reference, record in self.memory.replay(after=self._cursor, limit=self.entries):
+            rows = self.memory._replay_payloads(self.type_id, self.producer, after=self._cursor, limit=self.entries)
+            for position, reference, payload in rows:
                 self._cursor = position
-                yield reference, record
+                if reference is not None:
+                    yield reference, payload
             return
         for position, reference in self.memory.scan(after=self._cursor, limit=self.entries):
             self._cursor = position
@@ -70,13 +72,12 @@ class AcquisitionHistory:
                 record = self.memory.get(reference)
             except KeyError:  # Concurrent eviction can only lose an optimization.
                 continue
-            yield reference, record
+            if record.type_id == self.type_id and record.producer == self.producer:
+                yield reference, record.payload
 
     def refused(self, key: bytes) -> bool:
-        for reference, record in self._new_records():
-            if record.type_id != self.type_id or record.producer != self.producer:
-                continue
-            data = json.loads(record.payload)
+        for reference, payload in self._new_payloads():
+            data = json.loads(payload)
             if data.get("kind") == "refusal":
                 self._index_refusal(bytes.fromhex(data["key"]), reference)
         cached = self._index.get(key)

@@ -22,6 +22,13 @@ struct RecordInput:
     confidence: sview
     supersedes: view[u8]
 
+# A skipped row advances the cursor without copying a reference or payload.
+struct ReplayPayload:
+    position: u64
+    matched: bool
+    reference: darray[u8]
+    payload: darray[u8]
+
 module RecordCodec:
     private:
         # Preserve integers exactly. Only 309-digit magnitudes can straddle
@@ -234,6 +241,13 @@ module RecordCodec:
                     confidence: darray[u8](body[fields.confidence.start:fields.confidence.end]),
                     supersedes: darray[u8](supersedes)
                 }
+
+        handler static SelectedPayload(position: u64, reference: view[u8], type_id: sview, source: sview) for Projection[ReplayPayload]:
+            def project(body: view[u8], fields: RecordFields, text: view[u8], producer: view[u8], references: view[u8], supersedes: view[u8]) -> ReplayPayload error[RootError]:
+                if body[fields.type_start:body.len - 2].sview() == type_id and producer.sview() == source:
+                    ReplayPayload{position: position, matched: true, reference: darray[u8](reference), payload: decode_payload(text)}
+                else:
+                    ReplayPayload{position: position, matched: false, reference: [], payload: []}
 
         handler static PayloadOnly() for Projection[darray[u8]]:
             def project(body: view[u8], fields: RecordFields, text: view[u8], producer: view[u8], references: view[u8], supersedes: view[u8]) -> darray[u8] error[RootError]:
