@@ -203,44 +203,47 @@ module RecordCodec:
                 result <- result.push(byte)
                 index += width
 
-        def reference(bytes: view[u8]) -> darray[u8] error[RootError] can[Abort.Panic, Memory.Allocate]:
-            raise RootError.Corrupt if not valid_reference(bytes)
-            darray[u8](bytes)
+        # Each quoted reference occupies 73 bytes plus the separating comma.
+        def parent_count(bytes: view[u8]) -> usize:
+            0 if bytes.len == 0 else bytes.len / 74 + 1
 
-        def parents(bytes: view[u8]) -> darray[darray[u8]] error[RootError] can[Abort.Panic, Memory.Allocate]:
-            return [] if bytes.len == 0
-            raise RootError.Corrupt if bytes.len % 74 != 73
-            for index in 0..<(bytes.len / 74 + 1) |result: mutable darray[darray[u8]] = []| -> result:
-                result <-
-                    start: usize = index * 74
-                    raise RootError.Corrupt if bytes[start] != 34 or bytes[start + 72] != 34 or (index > 0 and bytes[start - 1] != 44)
-                    result.push(try reference(bytes[start + 1:start + 72]))
+        def check_parents(bytes: view[u8], supersedes: view[u8]) -> void error[RootError] can[Abort.Panic]:
+            raise RootError.Corrupt if bytes.len != 0 and bytes.len % 74 != 73
+            found: bool =
+                for index in 0..<parent_count(bytes) |matched: mutable bool = supersedes.len == 0| -> matched:
+                    parent: view[u8] =
+                        start: usize = index * 74
+                        raise RootError.Corrupt if bytes[start] != 34 or bytes[start + 72] != 34 or (index > 0 and bytes[start - 1] != 44)
+                        bytes[start + 1:start + 72]
+                    raise RootError.Corrupt if not valid_reference(parent)
+                    matched <- matched or parent.sview() == supersedes.sview()
+            raise RootError.Corrupt if not found
 
         def decode_payload(text: view[u8]) -> darray[u8] can[Abort.Panic, Memory.Allocate]:
             [pair(text[index * 2], text[index * 2 + 1]) for index in 0..<(text.len / 2)]
 
     public:
         effect Projection[Value]:
-            def project(body: view[u8], fields: RecordFields, text: view[u8], producer: darray[u8], references: darray[darray[u8]], supersedes: darray[u8]) -> Value error[RootError]
+            def project(body: view[u8], fields: RecordFields, text: view[u8], producer: darray[u8], references: view[u8], supersedes: view[u8]) -> Value error[RootError]
 
         handler static FullRecord() for Projection[RecordValue]:
-            def project(body: view[u8], fields: RecordFields, text: view[u8], producer: darray[u8], references: darray[darray[u8]], supersedes: darray[u8]) -> RecordValue error[RootError]:
+            def project(body: view[u8], fields: RecordFields, text: view[u8], producer: darray[u8], references: view[u8], supersedes: view[u8]) -> RecordValue error[RootError]:
                 RecordValue{
                     type_id: darray[u8](body[fields.type_start:body.len - 2]),
                     payload: decode_payload(text),
                     producer: producer,
                     observed_at: darray[u8](body[fields.observed.start:fields.observed.end]),
-                    parents: references,
+                    parents: [darray[u8](references[index * 74 + 1:index * 74 + 72]) for index in 0..<parent_count(references)],
                     confidence: darray[u8](body[fields.confidence.start:fields.confidence.end]),
-                    supersedes: supersedes
+                    supersedes: darray[u8](supersedes)
                 }
 
         handler static PayloadOnly() for Projection[darray[u8]]:
-            def project(body: view[u8], fields: RecordFields, text: view[u8], producer: darray[u8], references: darray[darray[u8]], supersedes: darray[u8]) -> darray[u8] error[RootError]:
+            def project(body: view[u8], fields: RecordFields, text: view[u8], producer: darray[u8], references: view[u8], supersedes: view[u8]) -> darray[u8] error[RootError]:
                 decode_payload(text)
 
         handler static ValidateOnly() for Projection[void]:
-            def project(body: view[u8], fields: RecordFields, text: view[u8], producer: darray[u8], references: darray[darray[u8]], supersedes: darray[u8]) -> void error[RootError]:
+            def project(body: view[u8], fields: RecordFields, text: view[u8], producer: darray[u8], references: view[u8], supersedes: view[u8]) -> void error[RootError]:
                 return
 
         def validate(body: view[u8]) -> void error[RootError] can[Abort.Panic, Memory.Allocate]:
@@ -257,10 +260,10 @@ module RecordCodec:
             try check_number(body, fields.observed, false)
             text: view[u8] = body[fields.payload.start:fields.payload.end]
             raise RootError.Corrupt if text.len % 2 != 0 or not lowercase_hex(text)
-            supersedes: darray[u8] = [] if fields.supersedes == 0 else try reference(body[fields.supersedes:fields.supersedes + 71])
+            supersedes: view[u8] = body[:0] if fields.supersedes == 0 else body[fields.supersedes:fields.supersedes + 71]
+            raise RootError.Corrupt if supersedes.len != 0 and not valid_reference(supersedes)
             producer = try unescaped(body[fields.producer.start:fields.producer.end])
             raise RootError.Corrupt if producer.count == 0
-            references = try parents(body[fields.parents:fields.parents_end])
-            if supersedes.count != 0:
-                raise RootError.Corrupt if not (any parent in references where parent.as_sview() == supersedes.as_sview())
+            references: view[u8] = body[fields.parents:fields.parents_end]
+            try check_parents(references, supersedes)
             try Projection[Value].project(body, fields, text, producer, references, supersedes)

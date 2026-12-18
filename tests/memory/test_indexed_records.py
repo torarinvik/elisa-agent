@@ -782,6 +782,18 @@ def test_native_decoder_checks_producer_and_supersession(store: IndexedStore) ->
         assert error.value.code == 1
 
 
+def test_parent_validation_continues_after_supersession_match(store: IndexedStore) -> None:
+    first, second = (MemoryRecord("item", data, "source", 1).ref for data in (b"a", b"b"))
+    body = MemoryRecord("item", b"c", "source", 2, (first, second, first), supersedes=first).encode()
+    decode = store._kernel.decode_record
+    assert tuple(decode(body)["parents"]) == (first.encode(), second.encode(), first.encode())
+    start = body.index(second.encode())
+    for position in (start - 2, start - 1, start, start + 70, start + 71):
+        with pytest.raises(store._kernel.RootError) as error:
+            decode(body[:position] + b"X" + body[position + 1:])
+        assert error.value.code == 1
+
+
 def test_replay_page_limits_and_cursor(store: IndexedStore) -> None:
     store.create_channels(1, 1, capacity_bytes=5000)
     first = MemoryRecord("item", b"a", "x", 1)

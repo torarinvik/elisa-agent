@@ -5,7 +5,7 @@ include "../../src/nca/native/storage/record_codec.elisa.inc"
 
 # A projection that ignores the payload must still reject bad hex.
 handler static ProducerSize() for RecordCodec::Projection[usize]:
-    def project(body: view[u8], fields: RecordFields, text: view[u8], producer: darray[u8], references: darray[darray[u8]], supersedes: darray[u8]) -> usize error[RootError]:
+    def project(body: view[u8], fields: RecordFields, text: view[u8], producer: darray[u8], references: view[u8], supersedes: view[u8]) -> usize error[RootError]:
         producer.count
 
 def producer_size(body: sview) -> usize error[RootError] can[Abort.Panic, Memory.Allocate]:

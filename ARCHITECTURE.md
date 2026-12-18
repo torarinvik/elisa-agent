@@ -3912,9 +3912,13 @@ Encoded replay into caller buffers, removal and pre-encoded append use
 `ValidateOnly`, the static `Projection[void]` handler. The codec checks
 that the payload contains an even number of lowercase hex digits before
 invoking any projection, including custom handlers that ignore the payload.
-`ValidateOnly` allocates no decoded payload. Producer and parent validation
-still use temporary storage. Encoded replay validates the entire page
-before writing any caller output.
+`ValidateOnly` allocates no decoded payload. The codec checks every parent
+and supersession membership directly in the encoded body. Projections
+borrow the validated parent list (including quotes and commas) and the
+unquoted supersession reference (empty when absent). Only `FullRecord`
+copies these references into owned storage. Producer decoding still uses
+temporary storage. Encoded replay validates the entire page before writing
+any caller output.
 
 The `indexed record sliced forced eviction` control uses
 `PayloadSlices(slice(None), slice(None))` for the same input and label.
