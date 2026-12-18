@@ -2096,6 +2096,15 @@ after each batch, and rebuilds them from the retained rows when the view
 grows. It returns the final view, its length after each batch, and the
 vote columns. A later call starts a new schedule with an empty view.
 
+Elisa callers that receive batches over time can instead construct an
+`InquiryLoop::indexed_inquiry` and submit batches to `judge_indexed`.
+The learner owns the admitted readings and retains its relevance counts
+between calls. It grows and recounts through the same implementation as
+the packed schedule. `indexed_votes` reads the retained state, and
+`indexed_view` borrows its current view. Input and recoverable capacity
+errors leave the admitted rows and votes intact. The standalone inquiry
+test exercises resumption and rejection without a Python process.
+
 Python reserves private record and class arrays for the first batch.
 Inquiry and Python replay share the same Elisa class-table sizing rule.
 It keeps the power-of-two table at most half full and checks allocation

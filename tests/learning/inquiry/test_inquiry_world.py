@@ -1,4 +1,5 @@
 import os
+import subprocess
 from collections.abc import Sequence
 from pathlib import Path
 from random import Random
@@ -44,6 +45,17 @@ class SplitMixGuesses(Random):
     def choice(self, kept: Sequence[int]) -> int:  # type: ignore[override]
         self.state = mixed(self.state)
         return kept[self.state % len(kept)]
+
+
+def test_indexed_inquiry_retains_state_without_python(tmp_path: Path) -> None:
+    compiler = os.environ.get("ELISA_STAGE1")
+    if compiler is None:
+        pytest.skip("set ELISA_STAGE1 to build the standalone inquiry session")
+    source = Path(__file__).with_name("indexed_inquiry.elisa")
+    program = tmp_path / "indexed_inquiry"
+    subprocess.run([compiler, *native.compile_flags(), "-O2", "-emit", "exe", "-o", program, source],
+                   check=True, timeout=20)
+    subprocess.run([program], check=True, timeout=5)
 
 
 @pytest.fixture(scope="module")

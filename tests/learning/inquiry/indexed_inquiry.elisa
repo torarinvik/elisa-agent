@@ -1,0 +1,54 @@
+extern log(value: f64) -> f64
+extern pow(value: f64, exponent: f64) -> f64
+extern sqrt(value: f64) -> f64
+include "../../../src/nca/native/experts.elisa.inc"
+include "../../../src/nca/native/learning/probe_costs.elisa.inc"
+include "../../../src/nca/native/learning/sameness.elisa.inc"
+include "../../../src/nca/native/learning/relevance_state.elisa.inc"
+include "../../../src/nca/native/learning/turn_alignment.elisa.inc"
+include "../../../src/nca/native/learning/view_growth.elisa.inc"
+include "../../../src/nca/native/learning/inquiry_loop.elisa.inc"
+include "../../../src/nca/native/learning/indexed_inquiry.elisa.inc"
+include "../../../src/nca/native/learning/relevance_replay.elisa.inc"
+
+def retained() -> i32 error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
+    state: mutable InquiryLoop::IndexedInquiry =
+        config: InquiryLoop::IndexedInquiryConfig = InquiryLoop::IndexedInquiryConfig{probes: 2, actions: 2, largest: 1, keep: 0.0, odds: false, price: 0.1, limit: -1}
+        try InquiryLoop::indexed_inquiry(config)
+    _ = |state|
+        readings: i64[4] = [0, 7, 1, 7]
+        actions: i64[2] = [0, 0]
+        good: u8[2] = [1, 0]
+        try InquiryLoop::judge_indexed(state, readings[:], actions[:], good[:])
+    return 1 if InquiryLoop::indexed_view(state).len != 1
+    rejected: i32 = |state|
+        readings: i64[2] = [0, 0x7FFFFFFFFFFFFFFF]
+        actions: i64[1] = [0]
+        good: u8[1] = [1]
+        catch InquiryLoop::judge_indexed(state, readings[:], actions[:], good[:]):
+            _: 2
+            error failure: 0 if failure == EpisodeError.ResourceLimit else 3
+    return rejected if rejected != 0
+    return 4 if InquiryLoop::indexed_judgements(state) != 2
+    _ = |state|
+        readings: darray[i64] = [row.i64() if probe == 0 else 7 for row in 0..<128 for probe in 0..<2]
+        actions: darray[i64] = [1 for _ in 0..<128]
+        good: darray[u8] = [1.u8() for _ in actions]
+        try InquiryLoop::judge_indexed(state, readings[:], actions[:], good[:])
+    return 5 if InquiryLoop::indexed_judgements(state) != 130
+    _ =
+        tallies: mutable f64[6] = |state|
+            readings: i64[6] = [0, 7, 1, 7, 2, 7]
+            asked: i64[3] = [0, 0, 1]
+            output: mutable f64[6] = []
+            try InquiryLoop::indexed_votes(state, readings[:], asked[:], output[:])
+            output
+        return 6 if tallies[0] != 1.0 or tallies[1] != 0.0
+        return 7 if tallies[2] != 0.0 or tallies[3] != 1.0
+        return 8 if tallies[4] != 2.0 or tallies[5] != 0.0
+    0
+
+def main() -> i32 can[Memory.Allocate, Abort.Panic]:
+    catch retained():
+        result: result
+        error failure: 10

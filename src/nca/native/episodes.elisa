@@ -26,6 +26,7 @@ include "./learning/relevance_state.elisa.inc"
 include "./learning/turn_alignment.elisa.inc"
 include "./learning/view_growth.elisa.inc"
 include "./learning/inquiry_loop.elisa.inc"
+include "./learning/indexed_inquiry.elisa.inc"
 include "./learning/relevance_replay.elisa.inc"
 
 # Many witness searches over ground rules, with hints for experts with slots, each goal
@@ -538,6 +539,17 @@ def replay_indexed_inquiry(codes: view[i64], actions: view[i64], good: view[u8],
     batches: InquiryLoop::JudgedBatches = InquiryLoop::JudgedBatches{codes: codes, actions: actions, good: good, ends: ends, queries: queries, asked: asked, query_ends: query_ends, kinds: kinds.usize()}
     output: mutable InquiryLoop::BatchVotes = InquiryLoop::BatchVotes{probes: selected, lengths: lengths, tallies: tallies}
     (try InquiryLoop::replay_judged(settings, batches, output)).i64()
+
+
+extend Native:
+    public:
+        # Opens the world library at `path` and runs the learner against it (InquiryLoop::run).
+        def inquire_world(path: view[u8], settings: InquiryLoop::Inquirer&, seed: u64, view: mutable view[i64], length: usize, steps: mutable InquiryLoop::ChosenSteps&) -> (held: usize, taken: usize) error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            world: Loaded =
+                found: Loaded? = load(try library_path(path), "nca_world_v1") can Global{Read,Write}
+                get found else raise EpisodeError.Unavailable
+            can InquiryWorld with InquiryLoop::LibraryWorld(world.step):
+                try InquiryLoop::run(settings, seed, view, length, steps)
 
 # An inquiring learner run against the world library at `world_path` (InquiryLoop::run): one
 # step per entry of `verdicts`, the chosen action and the verdict on it written for each.
