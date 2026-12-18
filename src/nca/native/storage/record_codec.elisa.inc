@@ -12,6 +12,16 @@ struct RecordValue:
     confidence: darray[u8]
     supersedes: darray[u8]
 
+# A run covers consecutive payloads with exactly the same verified metadata.
+struct RecordMetadataRun:
+    length: mutable usize
+    type_id: darray[u8]
+    producer: darray[u8]
+    observed_at: darray[u8]
+    parents: darray[darray[u8]]
+    confidence: darray[u8]
+    supersedes: darray[u8]
+
 # Batch ingestion borrows UTF-8 and payload bytes for the duration of the call.
 struct RecordInput:
     type_id: sview

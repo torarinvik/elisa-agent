@@ -23,6 +23,12 @@ struct RecordBatch:
     missing: bool
     next_window: usize
 
+struct GroupedRecordBatch:
+    values: darray[darray[u8]]
+    runs: darray[RecordMetadataRun]
+    missing: bool
+    next_window: usize
+
 struct RecordPayloadBatch:
     values: darray[darray[u8]]
     missing: bool
@@ -44,6 +50,12 @@ extend IndexedPages:
             raise RootError.Corrupt if channel.used > catalog.used or channel.position > 0x7fffffffffffffff
             raise RootError.Corrupt if channel.kind == 0 and channel.entries != 0
             channel
+
+        def same_metadata(run: RecordMetadataRun&, item: RecordValue&) -> bool can[Abort.Panic]:
+            return false if run.type_id[:].sview() != item.type_id[:].sview() or run.producer[:].sview() != item.producer[:].sview()
+            return false if run.observed_at[:].sview() != item.observed_at[:].sview() or run.confidence[:].sview() != item.confidence[:].sview()
+            return false if run.supersedes[:].sview() != item.supersedes[:].sview() or run.parents.count != item.parents.count
+            all index in 0..<run.parents.count where run.parents[index][:].sview() == item.parents[index][:].sview()
 
         def record_metadata(stream: mutable void&, item: PageExtent) -> u8[72] error[RootError] can[Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
             raise RootError.Corrupt if item.length != 72 or item.address == 0
@@ -169,6 +181,22 @@ extend IndexedPages:
                 can RecordCodec::Projection[RecordValue] with RecordCodec::FullRecord():
                     values, missing, next_window = try lookup_ordered[RecordValue](path, name, references.count, budget, payload_bytes) can Global{Read,Write}
                     return RecordBatch{values: values, missing: missing, next_window: next_window}
+
+        def lookup_record_runs(path: cstr, name: view[u8], references: darray[sview]&, budget: usize, payload_bytes: usize) -> GroupedRecordBatch error[RootError] can[Global.Read, Global.Write, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+            batch = try lookup_text_records(path, name, references, budget, payload_bytes) can Global{Read,Write}
+            values, runs =
+                for item in batch.values |payloads: mutable darray[darray[u8]] = [], groups: mutable darray[RecordMetadataRun] = []| -> (payloads, groups):
+                    payloads <- payloads.push(item.payload)
+                    count = groups.count
+                    if count > 0 and same_metadata(&groups[count - 1], &item):
+                        groups[count - 1].length <- groups[count - 1].length + 1
+                    else:
+                        groups <- groups.push(RecordMetadataRun{
+                            length: 1, type_id: item.type_id, producer: item.producer,
+                            observed_at: item.observed_at, confidence: item.confidence,
+                            parents: item.parents, supersedes: item.supersedes
+                        })
+            GroupedRecordBatch{values: values, runs: runs, missing: batch.missing, next_window: batch.next_window}
 
         def lookup_text_payloads(path: cstr, name: view[u8], references: darray[sview]&, budget: usize, payload_bytes: usize) -> RecordPayloadBatch error[RootError] can[Global.Read, Global.Write, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             can RecordReferenceSource with TextReferences(references):

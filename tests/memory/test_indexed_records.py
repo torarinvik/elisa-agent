@@ -807,6 +807,31 @@ def test_native_projection_rejects_noncanonical_types(store: IndexedStore, type_
     assert error.value.code == 1
 
 
+def test_record_runs_compare_all_metadata_and_preserve_missing_prefix(store: IndexedStore) -> None:
+    store.create_channels(1, 1, capacity_bytes=50000)
+    channel = records(store)
+    first, second = (MemoryRecord("item", bytes([i]), "source", i) for i in range(2))
+    parents = (first.ref, second.ref)
+    items = (
+        MemoryRecord("item", b"a", "source", 0.0),
+        MemoryRecord("item", b"b", "source", 0.0),
+        MemoryRecord("item", b"c", "source", -0.0),
+        MemoryRecord("item", b"d", "source", -0.0, parents),
+        MemoryRecord("item", b"e", "source", -0.0, parents, supersedes=first.ref),
+        MemoryRecord("item", b"f", "source", -0.0, parents, supersedes=first.ref),
+        MemoryRecord("item", b"g", "source", -0.0, parents[::-1], supersedes=first.ref),
+    )
+    with expert_scope(BOTH):
+        channel.append_many((first, second, *items))
+        refs = tuple(item.ref for item in items)
+        page = store._kernel.lookup_record_runs(
+            store._path, b"records", (*refs, "missing", refs[0]), store._budget, 50000)
+        assert page["missing"]
+        assert [run["length"] for run in page["runs"]] == [2, 1, 1, 2, 1]
+        assert list(page["values"]) == [item.payload for item in items]
+        assert tuple(record.ref for record in channel.get_many(refs)) == refs
+
+
 def test_page_metadata_changes_independently_across_records(store: IndexedStore) -> None:
     store.create_channels(1, 1, capacity_bytes=50000)
     channel = records(store)

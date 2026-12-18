@@ -4,127 +4,16 @@ from __future__ import annotations
 
 from array import array
 from collections.abc import Callable, Iterator, Sequence
-from dataclasses import dataclass
 from pathlib import Path
 from secrets import randbits
 from typing import Literal, TypedDict, TypeVar, overload
 
 from nca.effects import require_effect
+from nca.memory import _record_codec as codec
 from nca.memory.channels import provision, transaction_id
 from nca.memory.indexed import IndexedStore, PageReceipt
 from nca.memory.records import MemoryRecord
 from nca.objects import Ref
-
-
-def _number_token(value: float | None) -> str:
-    if value is None:
-        return "null"
-    if type(value) is int or type(value) is float:
-        return repr(value)
-    if isinstance(value, bool):
-        return "true" if value else "false"
-    if isinstance(value, int):
-        return int.__repr__(value)
-    return float.__repr__(value)
-
-
-def _number_value(token: bytes) -> float:
-    if token in (b"true", b"false"):
-        return token == b"true"
-    # The native decoder checks canonical integer syntax before returning
-    # the token. Only binary float conversion can change its spelling.
-    if ord(".") not in token and ord("e") not in token:
-        return int(token)
-    value = float(token)
-    if repr(value).encode("ascii") != token:
-        raise ValueError("noncanonical memory record number")
-    return value
-
-
-class _Value(TypedDict):
-    type_id: bytes
-    payload: bytes
-    producer: bytes
-    observed_at: bytes
-    parents: Sequence[bytes]
-    confidence: bytes
-    supersedes: bytes
-
-
-class _Replacement(TypedDict):
-    previous: bytes
-    value: _Value
-
-
-def _value(record: MemoryRecord) -> _Value:
-    parents = record.parents
-    return {
-        "type_id": record.type_id.encode(), "payload": record.payload,
-        "producer": record.producer.encode(), "observed_at": _number_token(record.observed_at).encode("ascii"),
-        "parents": [parent.encode() for parent in parents] if parents else (),
-        "confidence": _number_token(record.confidence).encode("ascii"),
-        "supersedes": supersedes.encode() if (supersedes := record.supersedes) else b"",
-    }
-
-
-@dataclass(slots=True)
-class _PageMetadata:
-    """Reuse the last matching metadata on one page, skipping empty ancestry."""
-
-    type_token: bytes | None = None
-    producer_token: bytes | None = None
-    type_id: str = ""
-    producer: str = ""
-    time_token: bytes | None = None
-    confidence_token: bytes | None = None
-    observed_at: float = 0.0
-    confidence: float | None = None
-    parent_tokens: Sequence[bytes] = ()
-    parents: tuple[Ref, ...] = ()
-    superseded_token: bytes | None = None
-    superseded: Ref | None = None
-
-
-def _record(value: _Value, metadata: _PageMetadata) -> MemoryRecord:
-    observed = value["observed_at"]
-    confidence = value["confidence"]
-    if observed != metadata.time_token:
-        metadata.observed_at = _number_value(observed)
-        metadata.time_token = observed
-    if confidence != metadata.confidence_token:
-        metadata.confidence = None if confidence == b"null" else _number_value(confidence)
-        metadata.confidence_token = confidence
-    type_id = value["type_id"]
-    producer = value["producer"]
-    if type_id != metadata.type_token:
-        metadata.type_id = type_id.decode()
-        metadata.type_token = type_id
-    if producer != metadata.producer_token:
-        metadata.producer = producer.decode()
-        metadata.producer_token = producer
-    parents = value["parents"]
-    if parents and parents != metadata.parent_tokens:
-        # FullRecord verifies every reference as ASCII and checks supersession membership.
-        metadata.parents = tuple(map(bytes.decode, parents))
-        metadata.parent_tokens = parents
-        metadata.superseded_token = None
-    supersedes = value["supersedes"]
-    if supersedes and supersedes != metadata.superseded_token:
-        metadata.superseded = metadata.parents[parents.index(supersedes)]
-        metadata.superseded_token = supersedes
-    # Only RecordCodec::FullRecord reaches here. The native projection checks
-    # canonical types, numeric bounds, producer and ancestry before publication.
-    # Each request still gets its own frozen record.
-    record = object.__new__(MemoryRecord)
-    assign = object.__setattr__
-    assign(record, "type_id", metadata.type_id)
-    assign(record, "payload", value["payload"])
-    assign(record, "producer", metadata.producer)
-    assign(record, "observed_at", metadata.observed_at)
-    assign(record, "parents", metadata.parents if parents else ())
-    assign(record, "confidence", metadata.confidence)
-    assign(record, "supersedes", metadata.superseded if supersedes else None)
-    return record
 
 
 def _check_window(after: int, limit: int) -> None:
@@ -226,8 +115,8 @@ class IndexedRecords:
         except self.store._kernel.RootError as error:
             self.store._raise(error.code)
             raise
-        metadata = _PageMetadata()
-        return tuple((row["position"], row["reference"].decode("ascii"), _record(row["value"], metadata))
+        metadata = codec.PageMetadata()
+        return tuple((row["position"], row["reference"].decode("ascii"), codec.record(row["value"], metadata))
                      for row in rows)
 
     def _selected_page(self, project: Callable[..., _Projection], type_id: str, producer: str,
@@ -272,9 +161,8 @@ class IndexedRecords:
         page may see newer commits. Keep the request sequence stable.
         """
         for page in self._lookup_pages(references, payloads=False):
-            metadata = _PageMetadata()
-            for value in page:
-                yield _record(value, metadata)
+            for record in page:
+                yield record
                 self._check_reader()
 
     def get_payloads(self, references: Sequence[Ref]) -> Iterator[bytes]:
@@ -344,9 +232,9 @@ class IndexedRecords:
     def _lookup_pages(self, references: Sequence[Ref], *, payloads: Literal[True]) -> Iterator[Sequence[bytes]]: ...
 
     @overload
-    def _lookup_pages(self, references: Sequence[Ref], *, payloads: Literal[False]) -> Iterator[Sequence[_Value]]: ...
+    def _lookup_pages(self, references: Sequence[Ref], *, payloads: Literal[False]) -> Iterator[Iterator[MemoryRecord]]: ...
 
-    def _lookup_pages(self, references: Sequence[Ref], *, payloads: bool) -> Iterator[Sequence[bytes] | Sequence[_Value]]:
+    def _lookup_pages(self, references: Sequence[Ref], *, payloads: bool) -> Iterator[Sequence[bytes] | Iterator[MemoryRecord]]:
         self._check_reader()
         kernel = self.store._kernel
         start, window = 0, len(references)
@@ -358,7 +246,7 @@ class IndexedRecords:
             # A full slice of a plain tuple covers every later request window.
             if plain_tuple or all(type(key) is str for key in keys):
                 plain_tuple = plain_tuple or (type(references) is tuple and keys is references)
-                lookup = kernel.lookup_text_payloads if payloads else kernel.lookup_text_records
+                lookup = kernel.lookup_text_payloads if payloads else kernel.lookup_record_runs
                 requested = keys
             else:
                 lookup = kernel.lookup_payloads if payloads else kernel.lookup_records
@@ -371,7 +259,13 @@ class IndexedRecords:
                 raise
             window = len(page["values"])
             if window:
-                yield page["values"]
+                if payloads:
+                    yield page["values"]
+                elif "runs" in page:
+                    yield codec.run_records(page["values"], page["runs"])
+                else:
+                    metadata = codec.PageMetadata()
+                    yield (codec.record(value, metadata) for value in page["values"])
             start += window
             if page["missing"]:
                 raise KeyError(references[start])
@@ -393,7 +287,7 @@ class IndexedRecords:
         except self.store._kernel.RootError as error:
             self.store._raise(error.code)
             raise
-        return _record(value, _PageMetadata())
+        return codec.record(value, codec.PageMetadata())
 
     def append(self, record: MemoryRecord) -> Ref:
         return self.append_position(record)[1]
@@ -402,7 +296,7 @@ class IndexedRecords:
         require_effect(self.write_effect)
         if self._closed:
             raise RuntimeError("record channel is closed")
-        value = _value(record)
+        value = codec.value(record)
         try:
             result = self.store._kernel.append_record(
                 self.store._path, self.channel.encode(), randbits(64) or 1, value, self.store._budget, self._budget)
@@ -420,11 +314,11 @@ class IndexedRecords:
         # their scalar semantics, including failures before publication.
         values = [
             {"type_id": item.type_id, "payload": item.payload, "producer": item.producer,
-             "observed_at": _number_token(item.observed_at),
+             "observed_at": codec.number_token(item.observed_at),
              "parents": [parent.encode() for parent in item.parents] if item.parents else (),
-             "confidence": _number_token(item.confidence),
+             "confidence": codec.number_token(item.confidence),
              "supersedes": item.supersedes.encode() if item.supersedes else b""}
-            if type(item.type_id) is str and type(item.producer) is str else _value(item)
+            if type(item.type_id) is str and type(item.producer) is str else codec.value(item)
             for item in records
         ]
         try:
@@ -439,7 +333,7 @@ class IndexedRecords:
     def bind_append(self, records: Sequence[MemoryRecord]) -> Callable[[], tuple[tuple[int, Ref], ...]]:
         """Encode fixed inputs once. Each call verifies and admits them against the live store."""
         try:
-            batch = self.store._kernel.bind_records([_value(item) for item in records], self._budget)
+            batch = self.store._kernel.bind_records([codec.value(item) for item in records], self._budget)
         except self.store._kernel.RootError as error:
             self.store._raise(error.code)
             raise
@@ -472,8 +366,8 @@ class IndexedRecords:
         require_effect(self.write_effect)
         if self._closed:
             raise RuntimeError("record channel is closed")
-        packed: list[_Replacement] = [
-            {"previous": previous.encode(), "value": _value(item)} for previous, item in requests
+        packed: list[codec.Replacement] = [
+            {"previous": previous.encode(), "value": codec.value(item)} for previous, item in requests
         ]
         try:
             results = self.store._kernel.replace_records(

@@ -152,6 +152,9 @@ def lookup_text_records(path: cstr, name: view[u8], references: darray[sview], b
     try IndexedPages::lookup_text_records(path, name, &references, budget, payload_bytes) can Global{Read,Write}
 
 @python_release_gil
+def lookup_record_runs(path: cstr, name: view[u8], references: darray[sview], budget: usize, payload_bytes: usize) -> GroupedRecordBatch error[RootError] can[Global.Read, Global.Write, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+    try IndexedPages::lookup_record_runs(path, name, &references, budget, payload_bytes) can Global{Read,Write}
+
 def lookup_text_payloads(path: cstr, name: view[u8], references: darray[sview], budget: usize, payload_bytes: usize) -> RecordPayloadBatch error[RootError] can[Global.Read, Global.Write, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
     try IndexedPages::lookup_text_payloads(path, name, &references, budget, payload_bytes) can Global{Read,Write}
 
@@ -224,6 +227,7 @@ export pymodule indexed_pages:
     fn lookup_records
     fn lookup_payloads
     fn lookup_text_records
+    fn lookup_record_runs
     fn lookup_text_payloads
     fn lookup_columns
     fn replay_records
