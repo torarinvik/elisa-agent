@@ -127,6 +127,11 @@ class InverseBatch(Generic[S, A]):
         return self._run(self._initial, rate, rounds, None if paths is None else self._pack(paths))
 
 
+def _check_observation_view(events: memoryview) -> None:
+    if events.ndim != 1 or not events.c_contiguous or events.itemsize != 8 or events.format not in ("q", "l"):
+        raise TypeError("observations must be a contiguous signed 64-bit vector")
+
+
 class GoalBatch(Generic[G, S, A]):
     """An installed stationary model and the moves observed under it (§92.1)."""
 
@@ -213,7 +218,7 @@ class GoalBatch(Generic[G, S, A]):
         except self._kernel.PlanningError as error:
             raise ValueError(f"invalid goal prediction input: {error}") from error
 
-    def posterior(self, events: Sequence[tuple[S, A, int]] | array[int] | None = None) -> dict[G, float]:
+    def posterior(self, events: Sequence[tuple[S, A, int]] | array[int] | memoryview | None = None) -> dict[G, float]:
         """Weigh the initial goals after all events, with one native call."""
         weights = array("d", bytes(8 * len(self._keys)))
         self.posterior_into(weights, events)
@@ -231,12 +236,14 @@ class GoalBatch(Generic[G, S, A]):
 
         return labels(self._ids), labels(self._columns)
 
-    def posterior_labels_into(self, weights: array[float], events: array[int]) -> None:
+    def posterior_labels_into(self, weights: array[float], events: array[int] | memoryview) -> None:
         """Filter consecutive (state, action, horizon) triples of signed 64-bit integers.
 
         State and action labels are the original integers supplied to the model.
         The stream can change every batch without conversion to Python tuples.
         """
+        if isinstance(events, memoryview):
+            _check_observation_view(events)
         states, actions = self._integer_labels
         if not states and not events:
             self.posterior_into(weights)
@@ -249,11 +256,16 @@ class GoalBatch(Generic[G, S, A]):
             raise ValueError(f"invalid labeled evidence or unsupported goal: {error}") from error
 
     def posterior_into(self, weights: array[float],
-                       events: Sequence[tuple[S, A, int]] | array[int] | None = None) -> None:
+                       events: Sequence[tuple[S, A, int]] | array[int] | memoryview | None = None) -> None:
         """Write the goals' posterior weights, in the order of the goals given, into ``weights``, after the installed
-        events or those given, labeled or as ``encode`` gives them."""
+        events or those given. Packed pairs from ``encode`` can also arrive in a
+        contiguous signed 64-bit memoryview."""
         if events is None or isinstance(events, array):
             self._infer(weights, self._requests if events is None else events)
+            return
+        if isinstance(events, memoryview):
+            _check_observation_view(events)
+            self._infer(weights, events)
             return
         # Label hashing may re-enter inference. Take exclusive use until the native call returns.
         try:
@@ -266,7 +278,7 @@ class GoalBatch(Generic[G, S, A]):
         finally:
             self._idle.append(requests)
 
-    def _infer(self, weights: array[float], requests: array[int]) -> None:
+    def _infer(self, weights: array[float], requests: array[int] | memoryview) -> None:
         try:
             self._kernel.infer_goals_into(
                 len(self._columns), self._ends, self._targets, self._chances, self._values,

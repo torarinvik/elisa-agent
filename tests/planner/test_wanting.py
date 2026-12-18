@@ -205,6 +205,26 @@ def test_nested_goal_observations_keep_independent_encodings() -> None:
     assert batch.posterior(encoded) == batch.posterior() == batch.posterior(events) == expected
 
 
+def test_posterior_borrows_packed_observation_slices() -> None:
+    from nca import native
+
+    if native.load("planning") is None:
+        pytest.skip("requires the native planning extension")
+    events = [(2, "left", 2), (2, "stay", 1)]
+    other = [(2, "right", 2), (2, "right", 1)]
+    batch = Watching({1: 1., 3: 1.}, MOVES, line, reached, sureness=1.).prepare(events)
+    first, second = batch.encode(events), batch.encode(other)
+    storage = array("q", [-1, *first, *second, -1])
+    packed = memoryview(storage).toreadonly()
+    assert batch.posterior(packed[1:1 + len(first)]) == batch.posterior(events)
+    assert batch.posterior(packed[1 + len(first):-1]) == batch.posterior(other)
+    for invalid in (packed[::2], packed.cast("B"), packed.cast("B").cast("q", (2, 5))):
+        weights = array("d", [-1., -1.])
+        with pytest.raises(TypeError, match="signed 64-bit vector"):
+            batch.posterior_into(weights, invalid)
+        assert list(weights) == [-1., -1.]
+
+
 def test_observation_labels_can_release_the_input_during_encoding() -> None:
     from nca import native
 
@@ -283,7 +303,8 @@ def test_integer_label_stream_tracks_changing_evidence_and_preserves_output_on_f
     batch = watcher.prepare(events)
     weights = array("d", [0., 0.])
     for stream in (events, events[::-1], [], events[1:]):
-        batch.posterior_labels_into(weights, array("q", (v for event in stream for v in event)))
+        storage = array("q", [99, *(v for event in stream for v in event)])
+        batch.posterior_labels_into(weights, memoryview(storage)[1:].toreadonly())
         assert weights.tolist() == list(batch.posterior(stream).values())
     for invalid in ([low, 11], [0, 11, 1], [high, 0, 1], [low, -7, 0]):
         previous = weights[:]

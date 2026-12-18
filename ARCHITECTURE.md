@@ -2736,7 +2736,8 @@ Use `python benchmarks/episode_cpu.py planning:watching --kernel planning --entr
 to check posterior weights from 768 observations on an installed model.
 `GoalBatch.posterior_into` writes the weights into the caller's buffer, and
 `encode` gives the moves as the native filter reads them.
-`planning:encoded_watching` alternates two streams that arrive encoded,
+Packed pairs can be passed as contiguous signed 64-bit views of existing
+storage. `planning:encoded_watching` alternates two slices of one buffer,
 `planning:changing_watching` encodes labeled moves on every batch, and
 `planning:fresh_watching` also includes callback discovery and valuation.
 Three static handlers share the observation traversal. In addition to

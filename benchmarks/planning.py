@@ -1427,7 +1427,15 @@ def _watching(*, finite: bool = False, reachable: bool = False, changing: bool =
             return len(schedules[0])
 
         return native_labels
-    streams = [installed.encode(observations) for observations in schedules] if encoded else schedules
+    if encoded:
+        requests = array("q")
+        for observations in schedules:
+            requests.extend(installed.encode(observations))
+        stride = len(requests) // len(schedules)
+        journal = memoryview(requests).toreadonly()
+        streams = [journal[start:start + stride] for start in range(0, len(journal), stride)]
+    else:
+        streams = schedules
     batch = 0
 
     def run() -> int:
