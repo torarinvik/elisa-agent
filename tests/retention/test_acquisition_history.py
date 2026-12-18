@@ -225,3 +225,47 @@ def test_history_consumes_skipped_positions_without_materializing_records(
             patch.setattr(type(log.memory), "replay", lambda *a, **kw: pytest.fail("full record replay"))
             assert not log.refused(b"a")
             assert log.refused(b"a")
+
+
+def test_native_history_decodes_the_last_member_and_empty_keys(tmp_path: Path,
+                                                               monkeypatch: pytest.MonkeyPatch) -> None:
+    log = history(tmp_path / "history")
+    payloads = (
+        b'{"kind":"refusal","kind":"attempt","key":"01"}',
+        b'{"kind":"attempt","kind":"refusal","key":"02","k\\u0065y":"00ff"}',
+        b'{"kind":"ref\\u0075sal","key":""}',
+        b'{"kind":null}',
+    )
+    with authority():
+        refs = [log.memory.append(MemoryRecord("record", data, "host", 0)) for data in payloads]
+        monkeypatch.setattr(log, "_read_payload", lambda *_: pytest.fail("compatibility reader"))
+        assert not log.refused(b"missing")
+        assert list(log._index.items()) == [(b"\x00\xff", refs[1]), (b"", refs[2])]
+        assert log._cursor == len(payloads)
+
+
+@pytest.mark.parametrize(("bad", "error"), [
+    (b"{", ValueError), (b'{"kind":"refusal"}', KeyError),
+    (b'{"kind":"refusal","key":5}', TypeError), (b'{"kind":"refusal","key":"a"}', ValueError),
+    (b'{"kind":"refusal","key":"gg"}', ValueError), (b"[]", AttributeError),
+])
+def test_history_errors_preserve_partial_progress(tmp_path: Path, bad: bytes, error: type[Exception]) -> None:
+    log = history(tmp_path / "history")
+    with authority():
+        first = log.memory.append(MemoryRecord("record", b'{"kind":"refusal","key":"61"}', "host", 0))
+        log.memory.append(MemoryRecord("record", bad, "host", 0))
+        log.memory.append(MemoryRecord("record", b'{"kind":"refusal","key":"62"}', "host", 0))
+        with pytest.raises(error):
+            log.refused(b"b")
+        assert log._cursor == 2
+        assert list(log._index.items()) == [(b"a", first)]
+        assert log.refused(b"b")
+
+
+def test_history_legacy_json_encodings_remain_visible(tmp_path: Path) -> None:
+    log = history(tmp_path / "history")
+    with authority():
+        legacy = '{"kind":"refusal","key":"AB CD"}'.encode("utf-16")
+        log.memory.append(MemoryRecord("record", legacy, "host", 0))
+        assert log.refused(bytes.fromhex("abcd"))
+        assert log._compatibility_reads == 1

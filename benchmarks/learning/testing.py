@@ -298,6 +298,8 @@ def history_replay() -> Checked:
         history = AcquisitionHistory(channel, context="scope", type_id="entry", producer="host", entries=len(records))
         with expert_scope(frozenset({"read"})):
             refused = history.refused(b"missing")
+        if history._compatibility_reads:
+            raise RuntimeError("history replay used Python JSON decoding")
         return len(records)
 
     def check() -> None:

@@ -7,7 +7,7 @@ from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from secrets import randbits
-from typing import Literal, TypedDict, overload
+from typing import Literal, TypedDict, TypeVar, overload
 
 from nca.effects import require_effect
 from nca.memory.channels import provision, transaction_id
@@ -125,6 +125,16 @@ def _check_window(after: int, limit: int) -> None:
         raise ValueError("scan cursor and limit must be nonnegative signed integers")
 
 
+_Projection = TypeVar("_Projection")
+
+
+class _HistoryEvent(TypedDict):
+    position: int
+    reference: bytes
+    value: bytes
+    needs_decode: bool
+
+
 class _Row(TypedDict):
     position: int
     reference: bytes
@@ -213,18 +223,25 @@ class IndexedRecords:
         return tuple((row["position"], row["reference"].decode("ascii"), _record(row["value"], metadata))
                      for row in rows)
 
-    def _replay_payloads(self, type_id: str, producer: str, *, after: int,
-                         limit: int) -> Iterator[tuple[int, Ref | None, bytes]]:
-        """Read a verified page. A final skipped row advances the cursor without a payload."""
+    def _selected_page(self, project: Callable[..., _Projection], type_id: str, producer: str,
+                       after: int, limit: int) -> _Projection:
         self._check_reader()
         _check_window(after, limit)
         query = dict(name=self.channel.encode(), reference=b"", after=after, limit=limit)
         try:
-            rows = self.store._kernel.replay_payloads(
+            return project(
                 self.store._path, query, type_id, producer, self.store._budget, self._budget)
         except self.store._kernel.RootError as error:
             self.store._raise(error.code)
             raise
+
+    def _history_events(self, type_id: str, producer: str, *, after: int, limit: int) -> list[_HistoryEvent]:
+        return self._selected_page(self.store._kernel.replay_history, type_id, producer, after, limit)
+
+    def _replay_payloads(self, type_id: str, producer: str, *, after: int,
+                         limit: int) -> Iterator[tuple[int, Ref | None, bytes]]:
+        """Read a verified page. A final skipped row advances the cursor without a payload."""
+        rows = self._selected_page(self.store._kernel.replay_payloads, type_id, producer, after, limit)
         for row in rows:
             yield row["position"], row["reference"].decode("ascii") if row["matched"] else None, row["payload"]
 

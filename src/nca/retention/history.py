@@ -12,7 +12,6 @@ from __future__ import annotations
 import json
 import uuid
 from collections import OrderedDict
-from collections.abc import Iterator
 from dataclasses import asdict
 from fractions import Fraction
 
@@ -44,6 +43,7 @@ class AcquisitionHistory:
         self.memory, self.context = memory, context
         self.type_id, self.producer, self.entries = type_id, producer, entries
         self._cursor = 0
+        self._compatibility_reads = 0
         self._index: OrderedDict[bytes, Ref] = OrderedDict()
 
     def key(self, contract: Contract, tolerance: float, confidence: float,
@@ -58,13 +58,23 @@ class AcquisitionHistory:
         while len(self._index) > self.entries:
             self._index.popitem(last=False)
 
-    def _new_payloads(self) -> Iterator[tuple[Ref, bytes]]:
+    def _read_payload(self, reference: Ref, payload: bytes) -> None:
+        data = json.loads(payload)
+        if data.get("kind") == "refusal":
+            self._index_refusal(bytes.fromhex(data["key"]), reference)
+
+    def _refresh_index(self) -> None:
         if isinstance(self.memory, IndexedRecords):
-            rows = self.memory._replay_payloads(self.type_id, self.producer, after=self._cursor, limit=self.entries)
-            for position, reference, payload in rows:
-                self._cursor = position
-                if reference is not None:
-                    yield reference, payload
+            events = self.memory._history_events(self.type_id, self.producer, after=self._cursor, limit=self.entries)
+            for event in events:
+                self._cursor = event["position"]
+                if event["reference"]:
+                    reference = event["reference"].decode("ascii")
+                    if event["needs_decode"]:
+                        self._compatibility_reads += 1
+                        self._read_payload(reference, event["value"])
+                    else:
+                        self._index_refusal(event["value"], reference)
             return
         for position, reference in self.memory.scan(after=self._cursor, limit=self.entries):
             self._cursor = position
@@ -73,13 +83,10 @@ class AcquisitionHistory:
             except KeyError:  # Concurrent eviction can only lose an optimization.
                 continue
             if record.type_id == self.type_id and record.producer == self.producer:
-                yield reference, record.payload
+                self._read_payload(reference, record.payload)
 
     def refused(self, key: bytes) -> bool:
-        for reference, payload in self._new_payloads():
-            data = json.loads(payload)
-            if data.get("kind") == "refusal":
-                self._index_refusal(bytes.fromhex(data["key"]), reference)
+        self._refresh_index()
         cached = self._index.get(key)
         if cached is None:
             return False

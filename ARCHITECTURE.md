@@ -3749,19 +3749,24 @@ bodies on lookup and append. Static handlers select metadata scans or verified r
 Scans return bounded batches of positions and references without loading
 bodies. Replay reads one append-ordered page from a single directory
 snapshot. Static projection handlers select the row representation.
-For acquisition history, `replay_payloads` validates every scanned body
-before filtering by exact type and decoded producer. Only matching references
-and payloads cross into Python, plus the final position if the last record
-was skipped. This advances the cursor even on a page with no matches.
-The native scan charges skipped records against both limits.
+For acquisition history, `replay_history` uses `replay_payloads` to validate
+every scanned body before filtering by exact type and decoded producer.
+The scan charges skipped records against both limits. Elisa parses matching
+history objects in a scratch arena reset after each row. The last occurrence
+of a JSON field wins. Refusal keys are decoded from lowercase hex, including
+the empty key. The adapter receives the key and reference for each refusal
+and the final scanned position even on a page with no matches. Unsupported
+encodings and malformed records carry the original bytes for the Python
+compatibility reader, so earlier refusals stay indexed if decoding fails.
+The history CPU gate rejects any batch using that reader.
 Object replay decodes each verified body during the scan, avoiding a second
 array of encoded rows. Packed replay stages encoded rows and validates the
 whole page before writing caller buffers. The count limit and aggregate
 encoded body budget both apply.
 An oversized first record fails explicitly. Otherwise the caller resumes
 after the last returned position. Decoded values, metadata and Python
-objects take additional space. History still interprets refusal payloads
-in Python and rechecks a cached hit for concurrent eviction.
+objects take additional space. Python maintains the bounded refusal index
+and rechecks a cached hit for concurrent eviction.
 
 Point lookup scans the channel's metadata extents in the directory
 linearly. A zero flag byte leaves the CRC seed unchanged, so the

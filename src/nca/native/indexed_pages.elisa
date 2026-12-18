@@ -3,6 +3,7 @@ include "./storage/channel_writes.elisa.inc"
 include "./storage/channel_points.elisa.inc"
 include "./storage/records.elisa.inc"
 include "./storage/columns.elisa.inc"
+include "./storage/history.elisa.inc"
 
 @python_release_gil
 def create(path: cstr, identity: u64, transaction: u64, clock: u64, changes: darray[PageChange], budget: usize) -> PageReceipt error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
@@ -128,6 +129,11 @@ def replay_payloads(path: cstr, query: RecordQuery, type_id: sview, source: svie
     try IndexedPages::replay_payloads(path, query, type_id, source, budget, payload_bytes)
 
 @python_release_gil
+def replay_history(path: cstr, query: RecordQuery, type_id: sview, source: sview, budget: usize, payload_bytes: usize) -> darray[HistoryEvent] error[RootError] can[Global.Read, Global.Write, Atomics.Exchange, Atomics.Load, Atomics.Store, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+    rows = try IndexedPages::replay_payloads(path, query, type_id, source, budget, payload_bytes)
+    RecordCodec::history_events(&rows) can Global{Read,Write}
+
+@python_release_gil
 def lookup_records(path: cstr, name: view[u8], references: darray[darray[u8]], budget: usize, payload_bytes: usize) -> RecordBatch error[RootError] can[Global.Read, Global.Write, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
     try IndexedPages::lookup_records(path, name, &references, budget, payload_bytes) can Global{Read,Write}
 
@@ -216,6 +222,7 @@ export pymodule indexed_pages:
     fn lookup_columns
     fn replay_records
     fn replay_payloads
+    fn replay_history
     fn replay_records_into
     fn decode_record
     fn encode_record
