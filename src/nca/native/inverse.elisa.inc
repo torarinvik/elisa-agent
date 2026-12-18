@@ -332,14 +332,15 @@ module Inverse:
                             first <- stop
                 impossible: f64 = log(0.0)
                 weights: mutable darray[f64] = [log(priors[goal]) for goal in supported]
-                for event in 0..<count |weights| -> weights:
+                # Apply each shift before the next addition. The final
+                # softmax centers the last event (or the unobserved prior).
+                for event in 0..<count |weights, shift: mutable f64 = 0.0| -> weights:
                     best: f64 = |weights|
                         for goal in 0..<goals |weights, best: mutable f64 = impossible| -> best:
-                            weights[goal] <- weights[goal] + likelihoods[event * goals + goal]
+                            weights[goal] <- (weights[goal] - shift) + likelihoods[event * goals + goal]
                             best <- weights[goal] if weights[goal] > best
                     raise PlanningError.InvalidCost if not Stochastic::finite(best)
-                    for goal in 0..<goals |weights|:
-                        weights[goal] -= best
+                    shift <- best
             scale: f64 = |posterior|
                 best: f64 =
                     for weight in posterior |best: mutable f64 = log(0.0)| -> best:

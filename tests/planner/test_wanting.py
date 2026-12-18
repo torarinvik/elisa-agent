@@ -439,6 +439,10 @@ def test_installed_goal_inference_retains_rare_evidence_and_supports_deep_querie
 
     if native.load("planning") is None:
         pytest.skip("requires the native planning extension")
+    # Each observation has finite log likelihood, but two uncentered
+    # additions would put both supported goals at negative infinity.
+    rare = Watching({0: 1., 4: 1.}, MOVES, line, lambda _, state: 1e308 if state == 3 else 0., sureness=1.)
+    assert rare.prepare([(2, "left", 1)] * 3).posterior() == {0: .5, 4: .5}
     watching = Watching({0: 1., 4: 1.}, MOVES, line, reached, sureness=1000.)
     events = [(1, "right", 1), (3, "left", 1)]
     assert watching.prepare(events).posterior() == pytest.approx({0: .5, 4: .5})
