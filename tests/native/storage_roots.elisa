@@ -220,14 +220,8 @@ def run(argc: i64, argv: mutable void&) -> i32 error[RootError] can[Abort.Panic,
 def main(argc: i64, argv: mutable void&) -> i32 can[Abort.Panic, Memory.Allocate, Blocking.IO, Memory.Release, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
     catch run(argc, argv):
         status: status
-        error failure:
-            if failure == RootError.Corrupt:
-                100
-            elif failure == RootError.Unsupported:
-                101
-            elif failure == RootError.Conflict:
-                102
-            elif failure == RootError.Storage:
-                103
-            else:
-                104
+        RootError.Corrupt: 100
+        RootError.Unsupported: 101
+        RootError.Conflict: 102
+        RootError.Storage: 103
+        error _: 104
