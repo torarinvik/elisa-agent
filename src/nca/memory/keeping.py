@@ -11,7 +11,7 @@ from __future__ import annotations
 from array import array
 from collections import Counter, OrderedDict
 from collections.abc import Callable, Hashable, Iterable, Iterator, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from typing import Generic, Protocol, TypeVar
 
 from nca import native
@@ -22,7 +22,7 @@ RECALLED = 4
 Item = TypeVar("Item", bound=Hashable)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True, weakref_slot=True)
 class Access:
     """One read or write of an entry: at which step, which entry, by whom, and, of a read, whether the entry was
     resident."""
@@ -33,6 +33,14 @@ class Access:
     reader: str | None
     resident: bool
     wrote: bool = False
+
+    # Keep the named state of logs written before Access used slots.
+    def __getstate__(self) -> dict[str, object]:
+        return {field.name: getattr(self, field.name) for field in fields(self)}
+
+    def __setstate__(self, state: dict[str, object]) -> None:
+        for field in fields(self):
+            object.__setattr__(self, field.name, state[field.name])
 
 
 @dataclass(frozen=True)

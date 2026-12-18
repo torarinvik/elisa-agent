@@ -1,5 +1,7 @@
 """What to keep resident and what to fetch ahead: rules change the cost of reads and never the reads (§85)."""
 import json
+import pickle
+import weakref
 from collections.abc import Iterable, Sequence
 from pathlib import Path
 from random import Random
@@ -9,6 +11,14 @@ import pytest
 from nca.memory import Access, Codec, Groups, Guarded, ReadTogether, Recent, Store, Use, WorkingMemory, hindsight
 
 JSON = Codec(lambda item: json.dumps(item).encode(), json.loads)
+
+
+def test_access_preserves_named_log_state() -> None:
+    access = Access(3, "notes", 1, "reader", False, True)
+    assert weakref.ref(access)() is access
+    assert access.__getstate__() == dict(step=3, channel="notes", address=1, reader="reader",
+                                        resident=False, wrote=True)
+    assert pickle.loads(pickle.dumps(access)) == access
 
 
 class Contrary:
