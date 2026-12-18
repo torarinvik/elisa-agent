@@ -3569,6 +3569,9 @@ to the descriptor.
 exclusive advisory lock, checks the store identity and expected generation,
 appends an immutable manifest, then replaces the alternating descriptor.
 Each write completes with `fflush` and `fsync` before the next step.
+Each lock scope obtains the physical file end together with the root.
+A new append starts after any orphan bytes. The publisher takes a fresh
+measurement under its exclusive lock before accepting a staged offset.
 Cooperating processes must lock the same file and keep its path stable.
 An update retry against the current transaction must match both its
 predecessor and its exact bytes. Stale updates conflict. A failure during

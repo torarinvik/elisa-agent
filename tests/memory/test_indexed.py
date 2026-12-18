@@ -76,6 +76,27 @@ def test_retry_after_reopen_with_unpublished_tail(store: IndexedStore, tmp_path:
     assert path.read_bytes() == after
 
 
+def test_retry_and_next_commit_use_distinct_append_positions(store: IndexedStore, tmp_path: Path) -> None:
+    path = tmp_path / "store"
+    initial = store.create(42, 1, [])
+    rows = array("Q", [1, 0, 3, 0])
+    with path.open("ab") as stream:
+        stream.write(b"orphan before publication")
+    first_end = path.stat().st_size
+    published = store.update_encoded(initial, 2, rows, b"one", clock=1)
+    with path.open("ab") as stream:
+        stream.write(b"orphan after publication")
+    image = path.read_bytes()
+    assert image[first_end:first_end + 3] == b"one"
+
+    reopened = IndexedStore(path)
+    assert reopened.update_encoded(initial, 2, rows, b"one", clock=1) == published
+    assert path.read_bytes() == image
+    latest = reopened.update_encoded(published, 3, rows, b"two", clock=2)
+    assert path.read_bytes()[8192:len(image) + 3] == image[8192:] + b"two"
+    assert IndexedStore(path).inspect() == latest
+
+
 def test_retry_checks_predecessor_manifest(store: IndexedStore, tmp_path: Path) -> None:
     path = tmp_path / "store"
     initial = store.create(42, 1, [])

@@ -8,7 +8,7 @@ struct CheckpointVersion:
 
 struct CheckpointBase:
     root: StoreRoot
-    retry_start: u64? = null
+    append_offset: u64
 
 # Inspect a store under a shared lock through a single file handle. No writes, truncation,
 # or allocation proportional to file length.
@@ -31,22 +31,29 @@ module StoreRecovery:
 
     public:
         def read_root(stream: mutable void&) -> StoreRoot error[RootError] can[Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
-            root: StoreRoot = try descriptor(stream)
-            raise RootError.Corrupt if (try manifest_checksum(stream, root)) != root.checksum
-            root
+            base: CheckpointBase = try verified_base(stream)
+            base.root
+
+        # The end includes orphan bytes and is valid only under this lock.
+        def verified_base(stream: mutable void&) -> CheckpointBase error[RootError] can[Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
+            base: CheckpointBase = try descriptor(stream)
+            raise RootError.Corrupt if (try manifest_checksum(stream, base.root)) != base.root.checksum
+            base
 
         # A caller retaining the verified snapshot can skip a redundant
         # manifest scan. Generation-only writers must verify it from disk.
         def matched(stream: mutable void&, version: CheckpointVersion, transaction: u64, payload: u64) -> CheckpointBase error[RootError] can[Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
             prior, start = |stream|
-                current: StoreRoot = try descriptor(stream)
-                raise RootError.Conflict if current.store != version.store
-                if current.generation == version.generation:
-                    if version.expected is expected:
-                        raise RootError.Conflict if not identical(current, expected)
-                    else:
-                        raise RootError.Corrupt if (try manifest_checksum(stream, current)) != current.checksum
-                    return CheckpointBase{root: current}
+                current: StoreRoot = |stream|
+                    base: CheckpointBase = try descriptor(stream)
+                    raise RootError.Conflict if base.root.store != version.store
+                    if base.root.generation == version.generation:
+                        if version.expected is expected:
+                            raise RootError.Conflict if not identical(base.root, expected)
+                        else:
+                            raise RootError.Corrupt if (try manifest_checksum(stream, base.root)) != base.root.checksum
+                        return base
+                    base.root
                 # A lost acknowledgement can leave the exact successor installed.
                 # Recover its original append position even with a later orphan tail.
                 raise RootError.Conflict if current.generation == 0 or current.generation - 1 != version.generation or current.transaction != transaction
@@ -65,7 +72,7 @@ module StoreRecovery:
             if version.expected is expected:
                 raise RootError.Conflict if not identical(prior, expected)
             if (try manifest_checksum(stream, prior)) == prior.checksum:
-                CheckpointBase{root: prior, retry_start: start}
+                CheckpointBase{root: prior, append_offset: start}
             else:
                 raise RootError.Corrupt
 
@@ -73,16 +80,18 @@ module StoreRecovery:
         def identical(left: StoreRoot, right: StoreRoot) -> bool:
             left.store == right.store and left.generation == right.generation and left.transaction == right.transaction and left.offset == right.offset and left.length == right.length and left.checksum == right.checksum
 
-        def descriptor(stream: mutable void&) -> StoreRoot error[RootError] can[Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
+        def descriptor(stream: mutable void&) -> CheckpointBase error[RootError] can[Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
             raise RootError.Storage if fseek(stream, 0, FILEIO_SEEK_END) != 0
             size: i64 = ftell(stream)
             raise RootError.Storage if size < 0
             raise RootError.Corrupt if size < StoreRoots::DataStart.i64()
-            even: mutable u8[64] = []
-            odd: mutable u8[64] = []
-            raise RootError.Storage if fseek(stream, 0, FILEIO_SEEK_SET) != 0 or fread((&even[0]).cast[mutable void&], 1, 64, stream) != 64
-            raise RootError.Storage if fseek(stream, StoreRoots::SlotBytes.isize(), FILEIO_SEEK_SET) != 0 or fread((&odd[0]).cast[mutable void&], 1, 64, stream) != 64
-            try StoreRoots::selected(even[0:64], odd[0:64], size.u64())
+            root: StoreRoot = |stream|
+                even: mutable u8[64] = []
+                odd: mutable u8[64] = []
+                raise RootError.Storage if fseek(stream, 0, FILEIO_SEEK_SET) != 0 or fread((&even[0]).cast[mutable void&], 1, 64, stream) != 64
+                raise RootError.Storage if fseek(stream, StoreRoots::SlotBytes.isize(), FILEIO_SEEK_SET) != 0 or fread((&odd[0]).cast[mutable void&], 1, 64, stream) != 64
+                try StoreRoots::selected(even[0:64], odd[0:64], size.u64())
+            CheckpointBase{root: root, append_offset: size.u64()}
 
         def manifest_checksum(stream: mutable void&, root: StoreRoot) -> u64 error[RootError] can[Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
             raise RootError.Storage if fseek(stream, root.offset.isize(), FILEIO_SEEK_SET) != 0

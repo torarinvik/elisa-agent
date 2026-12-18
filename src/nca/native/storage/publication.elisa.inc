@@ -70,9 +70,10 @@ module StorePublication:
             requires manifest.len > 0
             raise RootError.Storage if not PosixFile::lock_exclusive(stream)
             root: StoreRoot = |stream|
-                generation: u64 = |stream|
+                generation, offset = |stream|
                     if request.previous is expected:
-                        current: StoreRoot = try StoreRecovery::read_root(stream)
+                        base: CheckpointBase = try StoreRecovery::verified_base(stream)
+                        current: StoreRoot = base.root
                         raise RootError.Conflict if current.store != request.store
                         raise RootError.Exhausted if expected == 0xffffffffffffffff
                         if current.transaction == request.transaction:
@@ -83,17 +84,9 @@ module StorePublication:
                             raise RootError.Uncertain if not PosixFile::synchronize(stream)
                             return current
                         raise RootError.Conflict if current.generation != expected
-                        current.generation + 1
+                        (current.generation + 1, base.append_offset)
                     else:
-                        0
-                offset: u64 =
-                    if generation == 0:
-                        StoreRoots::DataStart
-                    else:
-                        raise RootError.Storage if fseek(stream, 0, FILEIO_SEEK_END) != 0
-                        size: isize = ftell(stream)
-                        raise RootError.Storage if size < 0
-                        size.u64()
+                        (0.u64(), StoreRoots::DataStart)
                 raise RootError.Conflict if (start != 0 or data.len != 0) and start != offset
                 raise RootError.Exhausted if data.len.u64() > 0x7fffffffffffffff - offset
                 raise RootError.Exhausted if manifest.len.u64() > 0x7fffffffffffffff - offset - data.len.u64()
