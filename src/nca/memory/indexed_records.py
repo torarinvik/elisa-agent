@@ -248,11 +248,17 @@ class IndexedRecords:
         maximum = (1 << 63) - 1
         first = dict(first=left.start or 0, stop=left.stop or maximum, start=left_start)
         second = dict(first=right.start or 0, stop=right.stop or maximum, start=right_start)
+        shared = first == second
         start, window = 0, len(references)
+        plain_tuple = False
         while start < len(references):
             keys = references[start:start + window]
-            requested = keys if all(type(key) is str for key in keys) else tuple(key.encode() for key in keys)
-            shared = first == second
+            requested: tuple[str, ...] | tuple[bytes, ...]
+            if plain_tuple or all(type(key) is str for key in keys):
+                plain_tuple = plain_tuple or (type(references) is tuple and keys is references)
+                requested = keys
+            else:
+                requested = tuple(key.encode() for key in keys)
             left_ends = array("q", [0]) * len(keys)
             right_ends = array("q") if shared else array("q", [0]) * len(keys)
             try:
@@ -292,11 +298,14 @@ class IndexedRecords:
         self._check_reader()
         kernel = self.store._kernel
         start, window = 0, len(references)
+        plain_tuple = False
         while start < len(references):
             keys = tuple(references[start:start + window])
             # Scalar reads call encode(), which a string subclass can override.
             requested: tuple[str, ...] | tuple[bytes, ...]
-            if all(type(key) is str for key in keys):
+            # A full slice of a plain tuple covers every later request window.
+            if plain_tuple or all(type(key) is str for key in keys):
+                plain_tuple = plain_tuple or (type(references) is tuple and keys is references)
                 lookup = kernel.lookup_text_payloads if payloads else kernel.lookup_text_records
                 requested = keys
             else:
