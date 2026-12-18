@@ -1016,7 +1016,10 @@ producers in the original planner order. Rebuild the snapshot after
 declaration changes.
 
 Python assigns type and scope indices, orders distinct sequence sources
-and packs each declaration once. [Scopes::populate](src/nca/native/scopes.elisa.inc)
+and packs each declaration once. Elisa converts local input types into
+ordered absolute vertices and a bitmap in the same registration call.
+Duplicate inputs retain their positions while sharing one bitmap entry.
+[Scopes::populate](src/nca/native/scopes.elisa.inc)
 expands the templates into disjoint output columns in place. Each scope
 gets all declarations followed by its maps in target then source order.
 Callable ports are absolute indices. Ordinary ports start as local types
@@ -2608,7 +2611,7 @@ Python reference each batch. A bytearray compares the output buffer in
 place, keeping the full check in host CPU time without boxing each charge.
 The composite control counts both `route_bounds` and `risk_prices` so it
 includes production of the rate rows and their consumption in search.
-Use `planning:single --kernel planning --entry populate --entry solve --entry extract`
+Use `planning:single --kernel planning --entry register_ground --entry solve --entry extract`
 to include repeated registration and Python tree construction. This path
 currently exceeds the CPU budget. Ground templates defer repeated-argument
 detection until the first position-sensitive query. Elisa checks ordinary

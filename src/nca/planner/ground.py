@@ -342,9 +342,6 @@ class GroundPlanner:
         # for repeated argument types, including in slot and map scopes.
         self._scopes = tuple(scopes)
         given_vertices, given_limits = array("q"), array("q")
-        for position, scope in enumerate(scopes):
-            given_vertices.extend(position * len(types) + self._targets[t] for t in scope)
-            given_limits.append(len(given_vertices))
         self._scope_givens = (given_limits, given_vertices)
         width = len(types)
         ids = self._targets
@@ -368,9 +365,10 @@ class GroundPlanner:
                 (item for item in instances if not item.module.manifest.contract.polymorphic),
                 key=lambda item: item.generation)
             source_order = (*(item.contract.output for item in declared), *outputs)
-        for scope, position in scope_ids.items():
+        for scope in scopes:
             for name in scope:
-                self._given[position * width + ids[name]] = 1
+                given_vertices.append(ids[name])
+            given_limits.append(len(given_vertices))
             if map_sources is not None:
                 # Only the root can map within the certified depth.
                 if scope == root:
@@ -420,12 +418,13 @@ class GroundPlanner:
         columns = (width, len(contracts), sequences, sources, limits, self._declarations,
                    self._outputs, self._splits, self._ends, self._inputs)
         try:
-            filled = kernel.populate(*columns, self._prices, self._fixed, self._rates)
+            filled = kernel.register_ground(given_limits, given_vertices, self._given,
+                                            *columns, self._prices, self._fixed, self._rates)
         except self._planning_error as error:
             if error.code != 3:  # PlanningError.InvalidCost
                 raise
-            # Invalid costs disable priced queries. Reinstall without charges
-            # so reachability and position queries remain available.
+            # Givens are already absolute. Retry only template expansion,
+            # without charges, to retain reachability and position queries.
             self._priced = False
             self._prices = array("d", [0.]) * rules
             self._fixed = array("d", [0.]) * ports

@@ -782,3 +782,29 @@ def test_map_generation_uses_source_availability_and_rejects_corrupt_ports() -> 
         kernel.generations(bytes(4), outputs, ends, inputs, [5], [-1, -1, -1], [], [1], result)
     with pytest.raises(kernel.PlanningError):
         kernel.stable([1, -1, 0, 1], bytes(4), outputs, ends, inputs, 2, 3, 12, array("q", [0]))
+
+
+def test_ground_registration_packs_ordered_scope_members() -> None:
+    kernel = native.load("planning")
+    assert kernel is not None
+    members = array("q", [1, 1, 0, 1, 0])
+    given = bytearray([9] * 6)
+    columns = [array("q") for _ in range(5)]
+    charges = [array("d") for _ in range(3)]
+    assert kernel.register_ground([3, 3, 5], members, given, 2, 0, [], [], [0, 0, 0],
+                                  *columns, *charges) == 0
+    assert list(members) == [1, 1, 0, 5, 4]
+    assert list(given) == [1, 1, 0, 0, 1, 1]
+
+
+def test_ground_registration_rejects_invalid_scope_members() -> None:
+    kernel = native.load("planning")
+    assert kernel is not None
+    for width, limits, member, size in [
+        (2, [0], 0, 4), (2, [1, 0], 0, 4), (2, [0, 2], 0, 4), (2, [0, 0], 0, 4),
+        (2, [1, 1], -1, 4), (2, [1, 1], 2, 4), (2, [1, 1], 0, 3), (2**62, [1, 1], 0, 4),
+    ]:
+        with pytest.raises(kernel.PlanningError):
+            kernel.register_ground(limits, array("q", [member]), bytearray(size), width, 0,
+                                   [], [], [0, 0], *(array("q") for _ in range(5)),
+                                   *(array("d") for _ in range(3)))

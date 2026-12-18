@@ -22,6 +22,28 @@ module Scopes:
             raise PlanningError.InvalidGraph if consumed.usize() != sources.len
 
     public:
+        # Convert local type numbers to ordered absolute vertices in place.
+        # Keep duplicates for position queries while marking each vertex once.
+        # Discard both output buffers on error.
+        def pack_givens(types: i64, limits: view[i64], members: mutable view[i64], given: mutable view[u8]) -> void error[PlanningError] can[Abort.Panic]:
+            raise PlanningError.InvalidGraph if types <= 0 or limits.len == 0
+            raise PlanningError.ResourceLimit if types > 9223372036854775807 / limits.len.i64()
+            raise PlanningError.InvalidWorkspace if given.len.i64() != types * limits.len.i64()
+            for place in 0..<given.len |given|:
+                given[place] <- 0
+            consumed =
+                for scope, stop in limits.enumerate() |start: mutable i64 = 0, members, given| -> start:
+                    raise PlanningError.InvalidGraph if stop < start or stop.usize() > members.len
+                    for position in start..<stop |members, given|:
+                        vertex =
+                            local = members[position]
+                            raise PlanningError.InvalidGraph if local < 0 or local >= types
+                            scope.i64() * types + local
+                        members[position] <- vertex
+                        given[vertex] <- 1
+                    start <- stop
+            raise PlanningError.InvalidGraph if consumed.usize() != members.len
+
         def populate(types: i64, count: i64, sequences: view[i64], sources: view[i64], limits: view[i64], origins: mutable view[i64], outputs: mutable view[i64], splits: mutable view[i64], ends: mutable view[i64], inputs: mutable view[i64], prices: mutable view[f64], fixed: mutable view[f64], rates: mutable view[f64]) -> i64 error[PlanningError] can[Abort.Panic]:
             scopes: i64 = limits.len.i64()
             raise PlanningError.InvalidGraph if types <= 0 or scopes <= 0 or count < 0
