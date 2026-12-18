@@ -4,7 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 
 from nca.abi import TypeId, canonical_type
 from nca.objects import Ref, canonical
@@ -14,8 +14,18 @@ class MemoryFull(RuntimeError):
     """Appending would exceed the persistent logical-byte capacity."""
 
 
-@dataclass(frozen=True)
-class MemoryRecord:
+class _RecordState:
+    """Keep vars(record) available without retaining a dictionary per record."""
+
+    __slots__ = ()
+
+    @property
+    def __dict__(self) -> dict[str, object]:
+        return {field.name: getattr(self, field.name) for field in fields(MemoryRecord)}
+
+
+@dataclass(frozen=True, slots=True, weakref_slot=True)
+class MemoryRecord(_RecordState):
     type_id: TypeId
     payload: bytes
     producer: str
@@ -44,6 +54,24 @@ class MemoryRecord:
                 raise TypeError("parent references must be strings")
         if self.supersedes is not None and self.supersedes not in self.parents:
             raise ValueError("superseded record must be a parent")
+
+    # Older records were pickled with a dictionary of named fields.
+    def __getstate__(self) -> dict[str, object]:
+        state = {field.name: getattr(self, field.name) for field in fields(self)}
+        if type(self) is not MemoryRecord:
+            # A subclass can have a separate instance dictionary.
+            return {**vars(self), **state}
+        return state
+
+    def __setstate__(self, state: dict[str, object]) -> None:
+        if hasattr(self, "type_id"):
+            raise AttributeError("cannot restore an initialized memory record")
+        names = {field.name for field in fields(self)}
+        for name in names:
+            object.__setattr__(self, name, state[name])
+        if type(self) is not MemoryRecord:
+            vars(self).update((name, value) for name, value in state.items() if name not in names)
+        self.__post_init__()
 
     def encode(self) -> bytes:
         """Canonical transport encoding; no interpretation of payload contents."""

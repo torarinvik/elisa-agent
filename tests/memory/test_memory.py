@@ -3,7 +3,9 @@ from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
+import pickle
 import sqlite3
+import weakref
 
 import pytest
 
@@ -27,6 +29,36 @@ def record(value: bytes = b"\x00\xff", **kwargs: object) -> MemoryRecord:
 
 def store(path: Path, capacity: int = 10000) -> IndexedRecords:
     return record_store(path, capacity_bytes=capacity, read_effect=READ, write_effect=WRITE)
+
+
+def test_record_preserves_named_state_and_weak_references() -> None:
+    parent = record().ref
+    child = record(b"child", parents=(parent,), supersedes=parent, confidence=.5)
+    state = dict(type_id="observation", payload=b"child", producer="producer@version",
+                 observed_at=1., parents=(parent,), confidence=.5, supersedes=parent)
+    assert weakref.ref(child)() is child
+    assert child.__getstate__() == state
+    vars(child).clear()
+    assert vars(child) == state
+    with pytest.raises(AttributeError, match="initialized"):
+        child.__setstate__(state)
+    restored = object.__new__(MemoryRecord)
+    restored.__setstate__(state)
+    assert restored == pickle.loads(pickle.dumps(child)) == child
+    assert restored.encode() == child.encode()
+    assert restored.ref == child.ref
+
+    class ExtendedRecord(MemoryRecord):
+        pass
+
+    extended = ExtendedRecord("observation", b"data", "source", 1.)
+    object.__setattr__(extended, "note", "extra")
+    duplicate = object.__new__(ExtendedRecord)
+    duplicate.__setstate__(extended.__getstate__())
+    assert duplicate == extended
+    assert vars(duplicate)["note"] == "extra"
+    with pytest.raises(ValueError, match="confidence"):
+        object.__new__(MemoryRecord).__setstate__({**state, "confidence": 2.})
 
 
 def test_record_snapshots_mutable_parents() -> None:

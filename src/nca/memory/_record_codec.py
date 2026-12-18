@@ -121,19 +121,29 @@ def record(value: Value, metadata: PageMetadata) -> MemoryRecord:
     return _materialize(value["payload"], metadata, parents, superseded)
 
 
+# Resolve the frozen record slots once for verified native projections.
+# Bind by name so changing the dataclass field order cannot swap values.
+_set_type_id = vars(MemoryRecord)["type_id"].__set__
+_set_payload = vars(MemoryRecord)["payload"].__set__
+_set_producer = vars(MemoryRecord)["producer"].__set__
+_set_observed_at = vars(MemoryRecord)["observed_at"].__set__
+_set_parents = vars(MemoryRecord)["parents"].__set__
+_set_confidence = vars(MemoryRecord)["confidence"].__set__
+_set_supersedes = vars(MemoryRecord)["supersedes"].__set__
+
+
 def _materialize(payload: bytes, metadata: PageMetadata, parents: tuple[Ref, ...], superseded: Ref | None) -> MemoryRecord:
     # Both native projections check
     # canonical types, numeric bounds, producer and ancestry before publication.
     # Each request still gets its own frozen record.
     record = object.__new__(MemoryRecord)
-    assign = object.__setattr__
-    assign(record, "type_id", metadata.type_id)
-    assign(record, "payload", payload)
-    assign(record, "producer", metadata.producer)
-    assign(record, "observed_at", metadata.observed_at)
-    assign(record, "parents", parents)
-    assign(record, "confidence", metadata.confidence)
-    assign(record, "supersedes", superseded)
+    _set_type_id(record, metadata.type_id)
+    _set_payload(record, payload)
+    _set_producer(record, metadata.producer)
+    _set_observed_at(record, metadata.observed_at)
+    _set_parents(record, parents)
+    _set_confidence(record, metadata.confidence)
+    _set_supersedes(record, superseded)
     return record
 
 

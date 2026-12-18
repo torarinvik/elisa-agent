@@ -4152,8 +4152,11 @@ For plain string references, `lookup_record_runs` groups consecutive
 records on each page. The static `GroupedPayloads` handler compares verified
 fields in place and copies metadata only at the start of each run. A run shares the type, producer, exact numeric tokens,
 ordered parents and supersession reference. Each request retains its own
-payload and receives a distinct frozen Python record. Byte references
-use the ungrouped projection.
+payload and receives a distinct frozen Python record. The Python adapter
+fills named slots directly from verified projections. `vars(record)` returns
+a snapshot of the public fields. Weak references, named pickle state and
+canonical record bytes are preserved. Byte references use the ungrouped
+projection.
 The iterator yields decoded records in request order and raises `KeyError`
 at the first missing reference. Each page has a single snapshot and a
 shared encoded body budget. Subsequent pages may see newer commits.
