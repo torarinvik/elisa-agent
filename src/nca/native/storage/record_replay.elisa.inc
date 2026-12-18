@@ -28,6 +28,8 @@ extend IndexedPages:
                 true
 
             def on_empty(stream: mutable void&, directory: PageDirectory&, channel: NamedChannel, budget: usize) -> bool error[RootError]:
+                return false if channel.entries == 0
+                raise RootError.Corrupt if channel.number == 0
                 _ = |stream|
                     body: darray[u8] = |stream|
                         position = try reference_position(stream, directory, channel, reference)

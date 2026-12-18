@@ -4119,8 +4119,8 @@ The shared Elisa decoder rejects empty producers and requires a superseded
 reference to occur among the parents before returning a record. The same
 checks apply to replay, payload projection and column extraction.
 For plain string references, `lookup_record_runs` groups consecutive
-records on each page after the static `FullRecord` projection has decoded
-and verified them. A run shares the type, producer, exact numeric tokens,
+records on each page. The static `GroupedPayloads` handler compares verified
+fields in place and copies metadata only at the start of each run. A run shares the type, producer, exact numeric tokens,
 ordered parents and supersession reference. Each request retains its own
 payload and receives a distinct frozen Python record. Byte references
 use the ungrouped projection.
@@ -4276,8 +4276,8 @@ invoking any projection, including custom handlers that ignore the payload.
 `ValidateOnly` allocates no decoded payload. The codec checks every parent
 and supersession membership directly in the encoded body. Projections
 borrow the validated parent list (including quotes and commas) and the
-unquoted supersession reference (empty when absent). Only `FullRecord`
-copies these references into owned storage. The layout scan records the
+unquoted supersession reference (empty when absent). `FullRecord` copies
+these references per record and `GroupedPayloads` once per run. The layout scan records the
 length of the producer's unescaped prefix. Projection handlers borrow
 decoded UTF-8 bytes from the record for plain names and from temporary
 storage for escaped names. A full record owns its own copy in both cases.

@@ -832,6 +832,24 @@ def test_record_runs_compare_all_metadata_and_preserve_missing_prefix(store: Ind
         assert tuple(record.ref for record in channel.get_many(refs)) == refs
 
 
+def test_record_runs_own_escaped_metadata_across_growth(store: IndexedStore) -> None:
+    store.create_channels(1, 1, capacity_bytes=500000)
+    channel = records(store)
+    roots = tuple(MemoryRecord("item", bytes([i]), "source", i) for i in range(8))
+    parents = tuple(root.ref for root in roots)
+    items = tuple(
+        MemoryRecord("item", bytes([i]), f'λ\n"{i // 2}', i // 2, parents, supersedes=parents[0])
+        for i in range(128)
+    )
+    with expert_scope(BOTH):
+        channel.append_many((*roots, *items))
+        refs = tuple(item.ref for item in items)
+        page = store._kernel.lookup_record_runs(
+            store._path, b"records", refs, store._budget, 500000)
+        assert [run["length"] for run in page["runs"]] == [2] * 64
+        assert tuple(channel.get_many(refs)) == items
+
+
 def test_page_metadata_changes_independently_across_records(store: IndexedStore) -> None:
     store.create_channels(1, 1, capacity_bytes=50000)
     channel = records(store)
