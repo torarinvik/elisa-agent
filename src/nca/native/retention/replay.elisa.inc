@@ -73,7 +73,7 @@ extend Native:
         struct Libraries:
             names: darray[cstr]
             versions: Versions?
-            steps: darray[Loaded?]
+            steps: darray[ExpertStep?]
             judges: darray[Loaded?]
 
         # A span of fitted parameters, or none.
@@ -141,11 +141,11 @@ extend Native:
         # The libraries with the expert of `index` opened, if it was not already.
         def with_step(libraries: mutable Libraries, index: i64) -> Libraries can[Memory.Allocate, Abort.Panic]:
             return libraries if libraries.steps[index] != null
-            opened: Loaded? =
+            opened: ExpertStep? =
                 if libraries.versions is versions and versions.spans[2 * index] != PlainVersion:
-                    load(libraries.names[index], "nca_fitted_step_v1", versions.parameters[versions.spans[2 * index].usize():versions.spans[2 * index + 1].usize()]) can Global{Read,Write}
+                    load_step(libraries.names[index], versions.parameters[versions.spans[2 * index].usize():versions.spans[2 * index + 1].usize()]) can Global{Read,Write}
                 else:
-                    load(libraries.names[index]) can Global{Read,Write}
+                    load_step(libraries.names[index]) can Global{Read,Write}
             libraries.steps[index] <- opened
             libraries
 
@@ -186,7 +186,7 @@ extend Native:
                 return AnswerCheck.compare(answer, label)
 
         # How a version answers a case: asked with no previous output, then judged.
-        def answered(expert: Loaded, judge: Loaded?, input: view[u8], label: view[u8], answer: mutable view[u8], confidence: f64) -> Judged can[Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+        def answered(expert: ExpertStep, judge: Loaded?, input: view[u8], label: view[u8], answer: mutable view[u8], confidence: f64) -> Judged can[Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             requires input.len > 0 and answer.len > 0
             reply: Reply = invoke(expert, input[0:0], input, answer, 0, answer.len, 0, 0)
             if reply.length < 0:
@@ -198,7 +198,7 @@ extend Native:
                 Judged{verdict: judgement.verdict, calls: judgement.calls + 1}
 
         # The current version's answer, asked only where it is not yet known.
-        def current_answer(installed: Loaded, judge: Loaded?, known: u8, input: view[u8], label: view[u8], answer: mutable view[u8], confidence: f64) -> Judged can[Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+        def current_answer(installed: ExpertStep, judge: Loaded?, known: u8, input: view[u8], label: view[u8], answer: mutable view[u8], confidence: f64) -> Judged can[Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             if known == UnknownCase:
                 answered(installed, judge, input, label, answer, confidence)
             else:

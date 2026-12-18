@@ -228,7 +228,7 @@ extend Native:
         # Describe a situation, rank the experts of the branch's group that fit it, likeliest for their
         # cost first, let an exploring group put one of them first, and let the first `offered` of them
         # wait as a new branch.
-        def lead(search: lmut Search, experts: darray[RoutedExpert]&, describer: Loaded, keyring: Keyring, routing: Routing, exploration: Exploration, situation: view[u8], branch: Branch) -> void can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+        def lead(search: lmut Search, experts: darray[RoutedExpert]&, describer: ExpertStep, keyring: Keyring, routing: Routing, exploration: Exploration, situation: view[u8], branch: Branch) -> void can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             requires situation.len > 0
             # A description must fill its width with finite numbers.
             described: bool =
@@ -320,8 +320,8 @@ extend Native:
         # The libraries opened so far for a batch, the describer's among them, and the host's step, if
         # there is a host.
         struct Asking:
-            loaded: darray[Loaded?]
-            describer: Loaded
+            loaded: darray[ExpertStep?]
+            describer: ExpertStep
             host: Host?
 
         # Step an expert with the host, as `invoke` steps a library.
@@ -400,7 +400,7 @@ extend Native:
                         search.promotions.credits.count.i64() - 1 if branch.proposal >= 0 and search.promotions.proposals[branch.proposal].place > 0 else branch.credit
                     search.promotions.asked <- search.promotions.asked.push(index)
                     if not expert.hosted and asking.loaded[index] == null:
-                        asking.loaded[index] <- load(expert.library) can Global{Read,Write}
+                        asking.loaded[index] <- load_step(expert.library) can Global{Read,Write}
                     situation: view[u8] = observation if branch.start < 0 else search.situations[branch.start:branch.start + branch.length]
                     answer: Reply? =
                         if expert.leads_to >= 0:
@@ -480,7 +480,7 @@ extend Native:
             outcome: Outcome = |counts, rewards, output, lengths, choices|
                 asking: mutable Asking =
                     library: cstr = (&describer[0]).cast[cstr] can Unsafe.PointerCast
-                    if (load(library) can Global{Read,Write}) is describing:
+                    if (load_step(library) can Global{Read,Write}) is describing:
                         Asking{loaded: [null for _ in experts], describer: describing, host: host}
                     else:
                         raise EpisodeError.Unavailable

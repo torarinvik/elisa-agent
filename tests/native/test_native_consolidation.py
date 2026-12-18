@@ -225,6 +225,29 @@ def test_fitting_leaves_a_refused_or_declined_route_unchanged(libraries: dict[st
 
 
 
+def test_mixed_steps_keep_parameters_with_their_versions(libraries: dict[str, Path]) -> None:
+    replay = NativeReplay(capacity=3, max_cases=3)
+    plain = replay.route(replay.library(libraries["expert"]))
+    replay.retain(plain, b"\x01", b"\x01", passed=True)
+    learner = replay.learner(libraries["learner"])
+    for key in (3, 7):
+        route = replay.route(replay.fitted(learner, bytes([key])))
+        replay.retain(route, b"\x01", bytes([1 ^ key]), passed=True)
+    recorded = replay.record([1, 0, 2, 1, 0])
+    assert [recorded.answer(i) for i in range(5)] == [b"\x02", b"\x01", b"\x06", b"\x02", b"\x01"]
+
+
+def test_fitted_step_never_falls_back_to_plain(libraries: dict[str, Path]) -> None:
+    replay, route = routed(libraries, 1)
+    # A zero-length span still requests the fitted ABI. This plain library
+    # exports no such symbol, even if its ordinary step is already resident.
+    assert replay.record([0]).answer(0) == b"\x00"
+    version = replay.current(route)
+    replay._spans[2 * version] = replay._spans[2 * version + 1] = 0
+    with pytest.raises(RuntimeError, match="error code 3"):
+        replay.record([0])
+
+
 def test_versions_whose_parameters_lie_outside_the_arena_are_refused(libraries: dict[str, Path]) -> None:
     replay, route = routed(libraries, 4)
     replay.consolidate_fitted(route, replay.learner(libraries["learner"]), range(4))

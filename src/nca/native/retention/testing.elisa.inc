@@ -57,7 +57,7 @@ extend Native:
     private:
         # A frozen expert and its judge, opened for one call.
         struct Asked:
-            expert: Loaded
+            expert: ExpertStep
             judge: Loaded?
 
         # Answers judged so far: their kinds, the calls made and whether one broke its contract.
@@ -92,11 +92,7 @@ extend Native:
         def opened(examining: Examining, parameters: view[u8]?) -> Asked error[EpisodeError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             judge: Loaded? = (load(try library_path(examining.judge), "nca_judge_v1") can Global{Read,Write}) if examining.judge.len > 0 else null
             raise EpisodeError.Unavailable if examining.judge.len > 0 and judge == null
-            expert: Loaded? =
-                if parameters is fitted:
-                    load(try library_path(examining.expert), "nca_fitted_step_v1", fitted) can Global{Read,Write}
-                else:
-                    load(try library_path(examining.expert)) can Global{Read,Write}
+            expert: ExpertStep? = load_step(try library_path(examining.expert), parameters) can Global{Read,Write}
             if expert is step:
                 Asked{expert: step, judge: judge}
             else:
@@ -107,7 +103,7 @@ extend Native:
             payload[(ends[index - 1].usize() if index > 0 else 0):ends[index].usize()]
 
         # The answers with case `index` asked and judged, its outcome written where there is room.
-        def with_case(answers: Answers, expert: Loaded, examining: Examining, cases: LabelledCases, index: usize, answer: mutable view[u8], outcomes: mutable view[u8]) -> Answers can[AnswerCheck, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+        def with_case(answers: Answers, expert: ExpertStep, examining: Examining, cases: LabelledCases, index: usize, answer: mutable view[u8], outcomes: mutable view[u8]) -> Answers can[AnswerCheck, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             requires index < cases.input_ends.len
             reply: Reply = invoke(expert, cases.inputs[0:0], packed_piece(cases.inputs, cases.input_ends, index), answer, 0, answer.len, 0, 0)
             if reply.length < 0 or reply.length.usize() > answer.len:
@@ -150,7 +146,7 @@ extend Native:
             can AnswerCheck with ExactAnswer():
                 return test_cases(asked.expert, examining, test, cases)
 
-        def test_cases(expert: Loaded, examining: Examining, test: LossTest, cases: LabelledCases) -> Examined can[AnswerCheck, Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+        def test_cases(expert: ExpertStep, examining: Examining, test: LossTest, cases: LabelledCases) -> Examined can[AnswerCheck, Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             requires test.cases >= 1 and test.max_errors >= 0 and test.max_errors < test.cases and test.batch_limit >= 0
             requires test.first >= 0 and test.first.usize() <= cases.input_ends.len
             answer: mutable darray[u8] = [0 for _ in 0..<examining.capacity]
@@ -235,7 +231,7 @@ extend Native:
             can AnswerCheck with ExactAnswer():
                 return try score_cases(asked.expert, examining, cases, first, last, outcomes) can Global{Read,Write}
 
-        def score_cases(expert: Loaded, examining: Examining, cases: LabelledCases, first: usize, last: usize, outcomes: mutable view[u8]) -> i64[4] error[EpisodeError] can[AnswerCheck, Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+        def score_cases(expert: ExpertStep, examining: Examining, cases: LabelledCases, first: usize, last: usize, outcomes: mutable view[u8]) -> i64[4] error[EpisodeError] can[AnswerCheck, Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             requires first <= last and last <= cases.input_ends.len
             answers: Answers =
                 answer: mutable darray[u8] = [0 for _ in 0..<examining.capacity]

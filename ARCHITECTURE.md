@@ -816,6 +816,10 @@ the recorded inputs and answers, and `nca_fitted_step_v1`, which answers
 with them (both in `src/nca/native/abi/expert_abi.elisa`). Consolidation
 and acquisition share the `ParameterFit` effect. Its static `LibraryLearner`
 handler passes borrowed example and parameter buffers to the learner.
+The private `ExpertStep` type binds a plain entry or a fitted entry with
+its borrowed parameters. The loader chooses the symbol from the presence
+of a parameter span, including an empty span. A missing fitted entry
+returns `Unavailable`. Raw library symbols cannot be passed to `invoke`.
 Consolidation borrows an ordered prefix directly from retained inputs.
 Other selections are packed in request order, including repeated cases.
 A missing fit entry raises `Unavailable`, while a learner that declines

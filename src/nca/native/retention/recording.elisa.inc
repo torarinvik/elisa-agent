@@ -27,7 +27,7 @@ extend Native:
 
         # Whether a library answers each recorded case as it was recorded, abstaining where the
         # recording has no answer: 1 if so, 0 if not, -1 where an answer breaks its contract.
-        def reproduces(expert: Loaded, retained: RetainedCases, cases: view[i64], answers: view[u8], answer_ends: view[i64], scratch: mutable view[u8], confidence: f64) -> i64 can[Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+        def reproduces(expert: ExpertStep, retained: RetainedCases, cases: view[i64], answers: view[u8], answer_ends: view[i64], scratch: mutable view[u8], confidence: f64) -> i64 can[Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             for position in 0..<cases.len |scratch, verdict: mutable i64 = 1| -> verdict:
                 verdict <-
                     length: i64 = answer_length(expert, packed_piece(retained.inputs, retained.input_ends, cases[position].usize()), scratch, confidence)

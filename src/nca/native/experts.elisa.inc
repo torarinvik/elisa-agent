@@ -82,19 +82,29 @@ module Native:
             InvalidObservation
             ResourceLimit
 
-        # An opened entry point. A fitted version's step also takes the parameters its learner
-        # fitted, borrowed for the call that loaded it.
+        # Symbols remain valid until ResidentLibraries::settled ends the call.
         struct Loaded:
             handle: void&
             step: void&
-            parameters: view[u8]?
 
-        # The entry point `symbol` of the library at `path`, opened unless it is resident. It stays
-        # valid until the call ends with `ResidentLibraries::settled`.
-        def load(path: cstr, symbol: cstr = "nca_step_v1", parameters: view[u8]? = null) -> Loaded? can[Abort.Panic, Memory.Allocate]:
+        def load(path: cstr, symbol: cstr) -> Loaded? can[Abort.Panic, Memory.Allocate]:
             if (ResidentLibraries::opened(path) can Global{Read,Write}) is handle:
                 if lookup_symbol(handle, symbol) is step:
-                    return Loaded{handle: handle, step: step, parameters: parameters}
+                    return Loaded{handle: handle, step: step}
+            null
+
+        # Only the fitted ABI accepts a parameter span. Even an empty span
+        # selects that ABI and borrows its backing for this call.
+        enum ExpertStep:
+            Plain(entry: void&)
+            Fitted(entry: void&, parameters: view[u8])
+
+        def load_step(path: cstr, parameters: view[u8]? = null) -> ExpertStep? can[Abort.Panic, Memory.Allocate]:
+            if parameters is fitted:
+                if (load(path, "nca_fitted_step_v1") can Global{Read,Write}) is implementation:
+                    return ExpertStep.Fitted(implementation.step, fitted)
+            elif (load(path, "nca_step_v1") can Global{Read,Write}) is implementation:
+                return ExpertStep.Plain(implementation.step)
             null
 
         # End a call that loaded libraries, closing those past the resident limit.
@@ -152,7 +162,7 @@ module Native:
             Reply{length: written if written >= 0 and written.usize() <= capacity else -1, confidence: confidence}
 
         @inline(always)
-        def invoke(expert: Loaded, carry: view[u8], message: view[u8], storage: mutable view[u8], offset: usize, capacity: usize, prior: usize, prior_length: usize) -> Reply can[Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+        def invoke(expert: ExpertStep, carry: view[u8], message: view[u8], storage: mutable view[u8], offset: usize, capacity: usize, prior: usize, prior_length: usize) -> Reply can[Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             requires message.len > 0
             requires capacity > 0
             requires offset <= storage.len and capacity <= storage.len - offset
@@ -165,15 +175,16 @@ module Native:
                 else:
                     &message[0]
             size: usize = prior_length if prior_length > 0 else carry.len
-            if expert.parameters is fitted:
-                chance: mutable f64 = 0.0
-                length: i64 = |storage, chance|
-                    # A fitted step takes its parameters first; empty ones point at the message.
-                    parameter_bytes: u8& = &fitted[0] if fitted.len > 0 else &message[0]
-                    expert.step.call_as[fn(u8&, usize, u8&, usize, u8&, usize, mutable u8&, usize, mutable f64&) -> i64](parameter_bytes, fitted.len, &message[0], message.len, previous, size, &storage[offset], capacity, &chance) can[Unsafe.PointerCast, Unsafe.PointerArithmetic]
-                Reply{length: length if length >= 0 and length.usize() <= capacity else -1, confidence: chance}
-            else:
-                unary_step(expert.step, message, previous, size, storage, offset, capacity)
+            match expert:
+                ExpertStep.Plain(entry):
+                    unary_step(entry, message, previous, size, storage, offset, capacity)
+                ExpertStep.Fitted(entry, fitted):
+                    chance: mutable f64 = 0.0
+                    length: i64 = |storage, chance|
+                        # A fitted step takes its parameters first; empty ones point at the message.
+                        parameter_bytes: u8& = &fitted[0] if fitted.len > 0 else &message[0]
+                        entry.call_as[fn(u8&, usize, u8&, usize, u8&, usize, mutable u8&, usize, mutable f64&) -> i64](parameter_bytes, fitted.len, &message[0], message.len, previous, size, &storage[offset], capacity, &chance) can[Unsafe.PointerCast, Unsafe.PointerArithmetic]
+                    Reply{length: length if length >= 0 and length.usize() <= capacity else -1, confidence: chance}
 
         struct Traversal:
             cost: i64
@@ -184,7 +195,7 @@ module Native:
 
         # An empty path here denotes one dynamically selected expert. Unreachable
         # plans are rejected by the caller before any library is opened.
-        def traverse(carry: view[u8], experts: darray[Expert]&, loaded: mutable view[Loaded?], counts: view[i64], rewards: view[f64], path: view[i64], first: i64, threshold: f64, observation: view[u8], prior: usize, prior_length: usize, offset: usize, capacity: usize, output: mutable view[u8], scratch: mutable view[u8], alternate: mutable view[u8]) -> Traversal can[Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+        def traverse(carry: view[u8], experts: darray[Expert]&, loaded: mutable view[ExpertStep?], counts: view[i64], rewards: view[f64], path: view[i64], first: i64, threshold: f64, observation: view[u8], prior: usize, prior_length: usize, offset: usize, capacity: usize, output: mutable view[u8], scratch: mutable view[u8], alternate: mutable view[u8]) -> Traversal can[Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             requires first >= 0
             requires observation.len > 0
             requires capacity > 0
@@ -196,7 +207,7 @@ module Native:
             for hop in 0..<hops |loaded, output, scratch, alternate, size: mutable usize = 0, score: mutable f64 = 1.0, cost: mutable i64 = 0, calls: mutable i64 = 0, choice: mutable i64 = -1, length: mutable i64 = 0, failure: mutable Failure = Failure.None| -> Traversal{cost: cost, calls: calls, choice: choice, length: length, failure: failure}:
                 index: usize = first.usize() if hop == 0 else path[hop].usize()
                 if loaded[index] == null:
-                    loaded[index] <- load(experts[index].library) can Global{Read,Write}
+                    loaded[index] <- load_step(experts[index].library) can Global{Read,Write}
                 if loaded[index] is expert:
                     final: bool = hop + 1 == hops
                     # Two reusable spans suffice at arbitrary depth. Only the
@@ -323,7 +334,7 @@ module Native:
                 spent, attempts, accepted, last, size, failed, released =
                     scratch: mutable darray[u8] = [0 for _ in 0..<(intermediate_capacity if route.indices.count > 1 else 0)]
                     alternate: mutable darray[u8] = [0 for _ in 0..<(intermediate_capacity if route.indices.count > 2 else 0)]
-                    loaded: mutable darray[Loaded?] = [null for _ in 0..<experts.count]
+                    loaded: mutable darray[ExpertStep?] = [null for _ in 0..<experts.count]
                     spent, attempts, accepted, last, size, failed =
                         retained: usize = state[1].usize() if state.len == 2 else 0
                         remaining: i64 = episode.budget - state[0] if state.len == 2 else episode.budget

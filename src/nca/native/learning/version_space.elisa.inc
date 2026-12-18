@@ -51,7 +51,7 @@ extend Native:
 
         # The length of a hypothesis's answer to a case: nought where it abstains, -1 where
         # the answer breaks its contract.
-        def answer_length(expert: Loaded, input: view[u8], answer: mutable view[u8], confidence: f64) -> i64 can[Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+        def answer_length(expert: ExpertStep, input: view[u8], answer: mutable view[u8], confidence: f64) -> i64 can[Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             requires input.len > 0 and answer.len > 0
             reply: Reply = invoke(expert, input[0:0], input, answer, 0, answer.len, 0, 0)
             if reply.length < 0 or reply.length.usize() > answer.len:
@@ -76,7 +76,7 @@ extend Native:
             raise EpisodeError.Unavailable if any index in 0..<kept.len where kept[index] == 1 and libraries.steps[index] == null
             libraries
 
-        def consistent(expert: Loaded, cases: LabelledCases, answer: mutable view[u8], confidence: f64) -> Consistency can[Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+        def consistent(expert: ExpertStep, cases: LabelledCases, answer: mutable view[u8], confidence: f64) -> Consistency can[Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             for case in 0..<cases.input_ends.len |answer, tried: mutable Consistency = Consistency{asked: 0, agreed: true, sound: true}| -> tried:
                 tried <-
                     length: i64 = answer_length(expert, packed_piece(cases.inputs, cases.input_ends, case), answer, confidence)
