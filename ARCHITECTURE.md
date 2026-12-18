@@ -1016,11 +1016,14 @@ producers in the original planner order. Rebuild the snapshot after
 declaration changes.
 
 Python assigns type and scope indices and packs each declaration once.
-Repeated ground registrations can reuse one unexpanded template per
-process. Reuse requires the same ordered immutable manifests, type and
-scope numbering, and pricing mode. Specialized instances and mutable
-charges bypass reuse. Each registration binds the current experts, copies
-the template into private columns and runs native validation and expansion.
+Repeated ground registrations can reuse one type and scope layout and
+its unexpanded declaration columns per process. Reuse requires the same
+ordered immutable manifests, root inputs, goals and pricing mode. Each
+planner owns a copy of the local input IDs before Elisa relocates them.
+Required positions are expanded separately for each request.
+Specialized instances and mutable charges bypass reuse. Ground registration
+reads each manifest once, binds the current experts, copies the template
+into private columns and runs native validation and expansion.
 Ground and specialized graphs share Elisa's sequence source ordering.
 Each scope considers its inputs before producer outputs, keeping only the
 first occurrence of each sequence type. Static handlers for `SourceOutput`

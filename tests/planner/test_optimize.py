@@ -631,3 +631,60 @@ def test_registration_rechecks_mutable_slot_charges() -> None:
     for price in (2., 2., 4., 5.):
         charges[0] = Calls(price)
         assert GroundPlanner([source, owner], ()).solve([1]).cost(0, "b") == price + 1.
+
+
+def test_ground_layout_reuse_isolates_positions_and_tracks_goal_changes() -> None:
+    from nca import native
+    from nca.optimize import GroundPlanner, _reference_min
+
+    if native.load("planning") is None:
+        pytest.skip("native planning disabled")
+    modules = [Stub(Manifest("pair", "1", Contract(("a", "a"), "b"))),
+               Stub(Manifest("wrap", "1", Contract((), "c", ((("a", "a"), "b"),)),
+                             calls=(Calls(1.),)))]
+    available = ["a", "a", "seq[a]"]
+    goals = ["seq[b]"]
+    for position in (0, 1, 0, 1):
+        required = frozenset({position})
+        planner = GroundPlanner(modules, available, goals=goals, required=required)
+        for goal in ("b", "c", "seq[b]"):
+            assert planner.minimum(goal, 2, fuel=3) == _reference_min(
+                modules, available, goal, 2, 3, required=required)
+        planner._targets.clear()
+        planner._scope_givens[0][0] = -1
+        planner._scope_givens[1][0] = -1
+    goals[0] = "seq[c]"
+    assert GroundPlanner(modules, available, goals=goals).minimum("seq[c]", 2, fuel=4) == (
+        _reference_min(modules, available, "seq[c]", 2, 4))
+    available[:] = ["c"]
+    assert GroundPlanner(modules, available, goals=goals).minimum("c", 2) == (Given("c"), 0.)
+
+
+def test_ground_registration_reads_each_manifest_once() -> None:
+    from nca import native
+    from nca.optimize import GroundPlanner
+
+    if native.load("planning") is None:
+        pytest.skip("native planning disabled")
+
+    class Provider:
+        def __init__(self, manifest: Manifest) -> None:
+            self._manifest = manifest
+            self.reads = 0
+
+        @property
+        def manifest(self) -> Manifest:
+            self.reads += 1
+            return self._manifest
+
+        @manifest.setter
+        def manifest(self, value: Manifest) -> None:
+            self._manifest = value
+
+        def invoke(self) -> None:
+            raise AssertionError("planning cannot execute an expert")
+
+    provider = Provider(Manifest("source", "1", Contract((), "a")))
+    for _ in range(3):
+        GroundPlanner([provider], ())
+    assert provider.reads == 3

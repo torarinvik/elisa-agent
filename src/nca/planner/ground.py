@@ -9,7 +9,6 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from functools import cached_property, partial
 from itertools import islice
-from types import ModuleType
 from typing import TYPE_CHECKING
 
 from nca import native
@@ -91,20 +90,34 @@ def _immutable_declaration(manifest: Manifest, expected: bool) -> bool:
 @dataclass(frozen=True, slots=True, eq=False)
 class _Registration:
     manifests: tuple[Manifest, ...]
-    names: tuple[TypeId, ...]
-    scopes: tuple[tuple[TypeId, ...], ...]
+    root: tuple[TypeId, ...]
+    goals: tuple[TypeId, ...]
     expected: bool
 
     def matches(self, other: _Registration) -> bool:
         return (self.expected == other.expected and len(self.manifests) == len(other.manifests)
                 and all(map(operator.is_, self.manifests, other.manifests))
-                and self.names == other.names and self.scopes == other.scopes)
+                and self.root == other.root and self.goals == other.goals)
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class _Layout:
+    names: tuple[TypeId, ...]
+    targets: dict[TypeId, int]
+    scopes: tuple[tuple[TypeId, ...], ...]
+    shared_root: bool
+    given_limits: array[int]
+    given_vertices: array[int]
+    sequence_ids: dict[TypeId, int]
+    sequences: array[int]
+    outputs: tuple[TypeId, ...]
 
 
 @dataclass(frozen=True, slots=True, eq=False)
 class _DeclarationTemplate:
     """Private unexpanded columns. Installed planners always copy into their own arrays."""
 
+    layout: _Layout
     outputs: array[int]
     splits: array[int]
     ends: array[int]
@@ -147,7 +160,15 @@ class GroundPlanner:
                  max_specialization_bytes: int = DEFAULT_SPECIALIZATION_BYTES,
                  _probe: bool = False,
                  _prepared: list[Instance] | JoinedGraph | FirstMap | ScopedGrounding | None = None) -> None:
-        generic = any(m.manifest.contract.variables for m in modules)
+        modules = tuple(modules)
+        root, goals = tuple(available), tuple(goals)
+        registration = _Registration(tuple(m.manifest for m in modules), root, goals, expected)
+        previous, template = _recent
+        repeated = previous is not None and registration.matches(previous)
+        if not repeated:
+            template = None
+        # Only immutable ground libraries have reusable templates.
+        generic = template is None and any(m.contract.variables for m in registration.manifests)
         if generic and not supported_instances(modules, available, goals):
             for module in modules:
                 contract = module.manifest.contract
@@ -176,7 +197,6 @@ class GroundPlanner:
         self._schedule = array("q")
         self._order_cells = max_specialization_bytes // 8
         self._scoped = kernel.scoped
-        root = tuple(available)
         if any(not 0 <= i < len(root) for i in required):
             raise ValueError("required position outside available inputs")
         if not 0 <= max_expansion_bytes <= sys.maxsize:
@@ -229,7 +249,9 @@ class GroundPlanner:
                 kernel, modules, root, goals, specialization_fuel or 0, max_specialization_bytes,
                 priced=self._priced, expected=expected), root, goals, required)
         else:
-            self._install_instances(kernel, modules, instances, root, goals, required, expected, map_sources)
+            if instances is None:
+                self._ground_modules = modules
+            self._install_instances(registration, instances, required, map_sources, repeated, template)
         self._base_rules = len(self._outputs)
         self._base_width = self._width
         self._offset = 0
@@ -341,76 +363,87 @@ class GroundPlanner:
         self._optional = (array("q", graph.given_types) if not required and graph.independent
                           else None)
 
-    def _install_instances(self, kernel: ModuleType, modules: Sequence[Module],
-                           instances: Sequence[Instance] | None, root: tuple[TypeId, ...],
-                           goals: Sequence[TypeId], required: frozenset[int], expected: bool,
-                           map_sources: tuple[TypeId, ...] | None) -> None:
-        # Ground declarations already have concrete contracts and registration
-        # order. Only specialization needs per-instance bindings and generations.
+    def _install_instances(self, registration: _Registration, instances: Sequence[Instance] | None,
+                           required: frozenset[int], map_sources: tuple[TypeId, ...] | None,
+                           repeated: bool, template: _DeclarationTemplate | None) -> None:
+        global _recent
+        kernel = self._kernel
+        root, goals, expected = registration.root, registration.goals, registration.expected
         if instances is None:
-            self._ground_modules = tuple(modules)
-            manifests = tuple(module.manifest for module in self._ground_modules)
-            contracts = tuple(m.contract for m in manifests)
+            manifests = registration.manifests
         else:
             self._instances = instances
             manifests = tuple(item.module.manifest for item in instances)
-            contracts = tuple(item.contract for item in instances)
-        scopes = {root: None}
-        outputs = tuple(contract.output for contract in contracts)
-        types = dict.fromkeys((*root, *goals, *outputs))
-        template_ports = 0
-        shared_root = False
-        for contract in contracts:
-            template_ports += len(contract.inputs) + len(contract.slots)
-            for name in contract.inputs:
-                types[name] = None
-            for inputs, target in contract.slots:
-                scopes[inputs] = None
-                shared_root |= inputs == root
-                for name in inputs:
+        if template is None:
+            contracts = (tuple(m.contract for m in manifests) if instances is None else
+                         tuple(item.contract for item in instances))
+            scopes = {root: None}
+            outputs = tuple(contract.output for contract in contracts)
+            types = dict.fromkeys((*root, *goals, *outputs))
+            template_ports = 0
+            shared_root = False
+            for contract in contracts:
+                template_ports += len(contract.inputs) + len(contract.slots)
+                for name in contract.inputs:
                     types[name] = None
-                types[target] = None
-        for name in tuple(types):
-            if variables_of(name):
-                raise ValueError("expected ground types")
-            while (element := elem_type(name)) is not None:
-                types[element] = None
-                if map_sources is None or name in map_sources:
-                    scopes[(element,)] = None
-                name = element
-        if not types:
-            raise ValueError("include at least one goal or registered type")
-        self._names = tuple(types)
-        self._targets = {name: i for i, name in enumerate(types)}
-        self._type_count = len(types)
-        self._width = len(scopes) * self._type_count
-        scope_ids = {scope: i for i, scope in enumerate(scopes)}
-        # The recursive planner additionally requires supplied positions
-        # for repeated argument types, including in slot and map scopes.
-        self._scopes = tuple(scopes)
-        given_vertices, given_limits = array("q"), array("q")
-        self._scope_givens = (given_limits, given_vertices)
-        width = len(types)
-        ids = self._targets
-        sequence_ids: dict[TypeId, int] = {}
-        sequences = array("q")
-        for name in types:
-            element = elem_type(name)
-            if element is not None:
-                sequence_ids[name] = len(sequence_ids)
-                sequences.extend((ids[name], ids[element], scope_ids.get((element,), -1)))
+                for inputs, target in contract.slots:
+                    scopes[inputs] = None
+                    shared_root |= inputs == root
+                    for name in inputs:
+                        types[name] = None
+                    types[target] = None
+            for name in tuple(types):
+                if variables_of(name):
+                    raise ValueError("expected ground types")
+                while (element := elem_type(name)) is not None:
+                    types[element] = None
+                    if map_sources is None or name in map_sources:
+                        scopes[(element,)] = None
+                    name = element
+            if not types:
+                raise ValueError("include at least one goal or registered type")
+            ids = {name: i for i, name in enumerate(types)}
+            scope_ids = {scope: i for i, scope in enumerate(scopes)}
+            # The recursive planner additionally requires supplied positions
+            # for repeated argument types, including in slot and map scopes.
+            given_vertices, given_limits = array("q"), array("q")
+            sequence_ids: dict[TypeId, int] = {}
+            sequences = array("q")
+            for name in types:
+                element = elem_type(name)
+                if element is not None:
+                    sequence_ids[name] = len(sequence_ids)
+                    sequences.extend((ids[name], ids[element], scope_ids.get((element,), -1)))
 
+            for scope in scopes:
+                for name in scope:
+                    given_vertices.append(ids[name])
+                given_limits.append(len(given_vertices))
+
+            names = tuple(types)
+            ordered_scopes = tuple(scopes)
+        else:
+            layout = template.layout
+            names, ids = layout.names, layout.targets.copy()
+            ordered_scopes, shared_root = layout.scopes, layout.shared_root
+            given_limits = layout.given_limits[:]
+            # Native registration relocates local type IDs in place.
+            given_vertices = layout.given_vertices[:]
+            sequence_ids, sequences = layout.sequence_ids, layout.sequences
+            outputs = layout.outputs
+            template_ports = len(template.inputs)
+        self._names, self._targets = names, ids
+        self._scopes = ordered_scopes
+        self._scope_givens = (given_limits, given_vertices)
+        width = self._type_count = len(names)
+        self._width = len(ordered_scopes) * width
         self._given = bytearray(self._width)
-        for scope in scopes:
-            for name in scope:
-                given_vertices.append(ids[name])
-            given_limits.append(len(given_vertices))
 
         sources: Sequence[int] = ()
         if map_sources is not None:
             # Only the root can map within the certified depth.
             sources = tuple(sequence_ids[name] for name in map_sources)
-        limits = array("q", [len(sources)]) * len(scopes)
+        limits = array("q", [len(sources)]) * len(ordered_scopes)
         if sequence_ids and map_sources is None:
             # Elisa admits each scope's givens before the declared and
             # specialized producer outputs, in that order (THEORY §2.2).
@@ -422,22 +455,22 @@ class GroundPlanner:
                 source_order = (*(item.contract.output for item in declared), *outputs)
             # Each scope contributes at most one row per produced sequence
             # plus its own givens. Keep row IDs packed across both calls.
-            capacity = len(scopes) * len(sequence_ids)
-            if len(sequence_ids) > len(contracts):
+            capacity = len(ordered_scopes) * len(sequence_ids)
+            if len(sequence_ids) > len(manifests):
                 # Destination-only types can greatly outnumber producers.
                 produced = len(sequence_ids.keys() & outputs)
-                capacity = min(capacity, len(scopes) * produced + len(given_vertices))
+                capacity = min(capacity, len(ordered_scopes) * produced + len(given_vertices))
             rows = array("q", [0]) * capacity
-            count = kernel.map_sources_into(given_vertices, given_limits,
-                                            [sequence_ids.get(name, -1) for name in types],
-                                            [ids[name] for name in source_order], limits, rows)
-            if count > capacity:
+            written = kernel.map_sources_into(given_vertices, given_limits,
+                                              [sequence_ids.get(name, -1) for name in names],
+                                              [ids[name] for name in source_order], limits, rows)
+            if written > capacity:
                 raise RuntimeError("sequence source count exceeds registration bound")
-            sources = rows if count == capacity else memoryview(rows)[:count]
+            sources = rows if written == capacity else memoryview(rows)[:written]
 
         maps = len(sequence_ids) * len(sources)
-        rules = len(scopes) * len(contracts) + maps
-        ports = len(scopes) * template_ports + 2 * maps
+        rules = len(ordered_scopes) * len(manifests) + maps
+        ports = len(ordered_scopes) * template_ports + 2 * maps
         self._declarations = array("q", [0]) * rules
         self._outputs = array("q", [0]) * rules
         self._splits = array("q", [0]) * rules
@@ -447,13 +480,8 @@ class GroundPlanner:
         self._fixed = array("d", [0.]) * ports
         self._rates = array("d", [0.]) * ports
 
-        # Specialized contracts can differ even for the same manifest.
-        global _recent
-        previous, template = _recent
-        key = _Registration(manifests, self._names, self._scopes, expected) if instances is None else None
-        repeated = key is not None and previous is not None and key.matches(previous)
-        if repeated and template is not None:
-            count = len(contracts)
+        count = len(manifests)
+        if template is not None:
             self._outputs[:count] = template.outputs
             self._splits[:count] = template.splits
             self._ends[:count] = template.ends
@@ -463,16 +491,17 @@ class GroundPlanner:
             self._rates[:template_ports] = template.rates
         else:
             self._pack_declarations(contracts, manifests, scope_ids, expected)
-            if key is not None:
-                template = None
-                if repeated and self._priced and all(_immutable_declaration(m, expected) for m in manifests):
-                    count = len(contracts)
+            if instances is None:
+                if (repeated and self._priced and all(type(t) is str for t in (*root, *goals))
+                        and all(_immutable_declaration(m, expected) for m in manifests)):
+                    layout = _Layout(names, ids.copy(), ordered_scopes, shared_root, given_limits[:],
+                                     given_vertices[:], sequence_ids, sequences, outputs)
                     template = _DeclarationTemplate(
-                        self._outputs[:count],
+                        layout, self._outputs[:count],
                         self._splits[:count], self._ends[:count], self._inputs[:template_ports],
                         self._prices[:count], self._fixed[:template_ports], self._rates[:template_ports])
-                _recent = key, template
-        columns = (width, len(contracts), sequences, sources, limits, self._declarations,
+                _recent = registration, template
+        columns = (width, count, sequences, sources, limits, self._declarations,
                    self._outputs, self._splits, self._ends, self._inputs)
         try:
             filled = kernel.register_ground(given_limits, given_vertices, self._given,
