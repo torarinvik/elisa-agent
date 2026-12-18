@@ -436,6 +436,29 @@ def test_shared_native_store_tracks_record_changes_and_rejects_clock_drift(tmp_p
         other.close()
 
 
+@pytest.mark.parametrize("entry_limit, expected_hits", [(2, 0), (3, 1)])
+def test_working_replay_respects_remaining_cache_and_pending_pages(
+    tmp_path: Path, entry_limit: int, expected_hits: int,
+) -> None:
+    memory = WorkingMemory({"seen": 2}, store=indexed_store(tmp_path), codecs={"seen": JSON},
+                           resident_bytes=4, resident_entries=entry_limit, log=8)
+    memory.write("seen", 0)
+    memory.pin("seen", 0)
+    memory.advance()
+    memory.advance_encoded(array("q", [1, -1, 1, -1]), b"12")
+    assert memory.at("seen", 0) == 0
+    memory.write("seen", 3)
+    assert memory.paging.resident_entries == 2
+    before = vars(memory.paging).copy(), list(memory.accesses)
+    points = array("q", [0, 0, 0, 1, 0, 2, 0, 2, 0, 3, 0, 3])
+    rows, payload = array("q", [-1] * 18), bytearray(5)
+    receipt, report = memory.read_and_replay_into(points, rows, payload, [4, 0, 4], resident_entries=8)
+    assert payload == b"02233" and rows[-3:].tolist() == [-1] * 3
+    assert receipt == dict(clock=3, rows=5, bytes=5, hits=2 + expected_hits, fetches=4 - expected_hits)
+    assert report.reads == 5 and report.misses == (5 - 2 * expected_hits, 5, 5 - 2 * expected_hits)
+    assert (vars(memory.paging), list(memory.accesses)) == before
+
+
 def test_shared_batches_validate_inside_the_native_call(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     path = tmp_path / "shared"
     store = Store(path, capacity_bytes=4096)
@@ -451,7 +474,11 @@ def test_shared_batches_validate_inside_the_native_call(tmp_path: Path, monkeypa
     monkeypatch.setattr(store.store, "inspect", unexpected)
     with pytest.raises(StoreConflict):
         fixed.read_encoded_into(points, rows, payload, resident_entries=1)
+    with pytest.raises(StoreConflict):
+        fixed.read_and_replay_into(points, rows, payload, [1], resident_entries=1)
     assert rows.tolist() == [-1] * 3 and payload == b"!"
+    result, report = memory.read_and_replay_into(points, rows, payload, [1], resident_entries=1)
+    assert result["rows"] == report.reads == 1 and report.misses == (1,)
     assert memory.read_encoded_into(points, rows, payload, resident_entries=1)["rows"] == 1
     assert rows.tolist() == [0, 0, 1] and payload == b"7"
     assert memory.advance_encoded(array("q", [-1, -1]), b"") == 1
@@ -459,6 +486,8 @@ def test_shared_batches_validate_inside_the_native_call(tmp_path: Path, monkeypa
     rows[0], payload[0] = -1, 33
     with pytest.raises(StoreConflict):
         memory.read_encoded_into(points, rows, payload, resident_entries=1)
+    with pytest.raises(StoreConflict):
+        memory.read_and_replay_into(points, rows, payload, [1], resident_entries=1)
     assert rows.tolist() == [-1, 0, 1] and payload == b"!"
     with pytest.raises(StoreConflict):
         memory.advance_encoded(array("q", [1, -1]), b"9")

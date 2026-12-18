@@ -165,7 +165,10 @@ def point_reads(resident_bytes: int, resident_entries: int, fetches: int, *,
                                codecs=dict.fromkeys(CHANNELS, Codec(encode, bytes)))
 
     def run() -> int:
-        if replay == "fused":
+        if replay == "fused" and memory is not None:
+            result, report = memory.read_and_replay_into(
+                points, rows, payload, (resident_bytes, 0), resident_entries=resident_entries)
+        elif replay == "fused":
             result, report = client.read_and_replay_into(
                 receipt, CHANNELS, states, points, rows, payload, (resident_bytes, 0),
                 resident_bytes=resident_bytes, resident_entries=resident_entries)
@@ -205,6 +208,14 @@ def replayed_points() -> Callable[[], int]:
 def fused_points() -> Callable[[], int]:
     """Compare the same two policies inside the receipt-checked read."""
     return point_reads(16_384, 768, 2_837, indexed=True, replay="fused")
+
+
+def indexed_working_replay() -> Callable[[], int]:
+    return point_reads(16_384, 768, 2_837, indexed=True, working=True, replay="fused")
+
+
+def shared_working_replay() -> Callable[[], int]:
+    return point_reads(16_384, 768, 2_837, indexed=True, working=True, shared=True, replay="fused")
 
 
 def cached_points() -> Callable[[], int]:

@@ -402,7 +402,7 @@ class IndexedStore:
     def read_and_replay_into(self, expected: PageReceipt, names: Sequence[str], channels: Sequence[ChannelState],
                              points: array[int] | memoryview, rows: array[int] | memoryview,
                              payload: bytearray | memoryview, budgets: Sequence[int], *, resident_bytes: int,
-                             resident_entries: int) -> tuple[CachedPageReadResult, ResidencyReport]:
+                             resident_entries: int, _shared: bool = False) -> tuple[CachedPageReadResult, ResidencyReport]:
         """Read one indexed snapshot and replay its visible pages before publishing outputs.
 
         Use disjoint buffers as for read_working_into. Each simulated byte budget
@@ -414,7 +414,7 @@ class IndexedStore:
         try:
             result: CachedPageReadResult = self._kernel.read_and_replay_into(
                 self._path, expected, channels, names, points, rows, payload,
-                {"bytes": resident_bytes, "entries": resident_entries}, self._budget, policy.budgets, misses, False)
+                {"bytes": resident_bytes, "entries": resident_entries}, self._budget, policy.budgets, misses, _shared)
         except self._kernel.RootError as error:
             self._raise(error.code)
             raise

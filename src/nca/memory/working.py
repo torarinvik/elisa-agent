@@ -22,11 +22,12 @@ from __future__ import annotations
 import time
 from array import array
 from collections import OrderedDict, deque
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 
 from nca.memory.backend import MemoryBackend
 from nca.memory.records import MemoryRecord
+from nca.memory.replay import ResidencyReport
 from nca.objects import Ref
 from nca.memory.keeping import Access, Ahead, Guarded, Keeping, Use, _victims
 from nca.memory.channels import IndexedChannels, Store
@@ -212,6 +213,33 @@ class WorkingMemory:
         paging, access logs and learned policies. Keep the memory and disjoint
         buffers exclusive to this call. Failure leaves both outputs intact.
         """
+        pages, names, channels, available, entries = self._read_context(payload, resident_entries)
+        if isinstance(pages, IndexedChannels):
+            return pages.store.read_working_into(
+                pages.receipt, names, channels, points, rows, payload,
+                resident_bytes=available, resident_entries=entries, _shared=isinstance(pages, Store))
+        journal = PageJournal(pages)
+        return journal._read_working_into(self.step, names, channels, points, rows, payload, available, entries)
+
+    def read_and_replay_into(self, points: array[int] | memoryview, rows: array[int] | memoryview,
+                             payload: bytearray | memoryview, budgets: Sequence[int], *,
+                             resident_entries: int) -> tuple[CachedPageReadResult, ResidencyReport]:
+        """Read indexed pages and compare cold byte budgets on the same snapshot.
+
+        Follow read_encoded_into for buffer layout and ownership. Each simulation
+        uses the remaining entry limit, counts pending pages as ordinary reads
+        and ignores missing pages. The receipt describes the actual read.
+        """
+        pages, names, channels, available, entries = self._read_context(payload, resident_entries)
+        if not isinstance(pages, IndexedChannels):
+            raise ValueError("snapshot replay requires indexed working memory")
+        return pages.store.read_and_replay_into(
+            pages.receipt, names, channels, points, rows, payload, budgets,
+            resident_bytes=available, resident_entries=entries, _shared=isinstance(pages, Store))
+
+    def _read_context(
+        self, payload: bytearray | memoryview, resident_entries: int,
+    ) -> tuple[IndexedChannels | SQLiteStore, tuple[str, ...], list[ChannelState], int, int]:
         if self._pages is None or not self._codecs:
             raise ValueError("encoded reads require paged channels")
         if type(resident_entries) is not int or resident_entries < 0:
@@ -229,12 +257,7 @@ class WorkingMemory:
                                  encoded=page[0] if page is not None else b""))
         if isinstance(self._pages, Store):
             self._pages.check_clock(self.step)
-        if isinstance(self._pages, IndexedChannels):
-            return self._pages.store.read_working_into(
-                self._pages.receipt, names, channels, points, rows, payload,
-                resident_bytes=available, resident_entries=resident_entries, _shared=isinstance(self._pages, Store))
-        journal = PageJournal(self._pages)
-        return journal._read_working_into(self.step, names, channels, points, rows, payload, available, resident_entries)
+        return self._pages, names, channels, available, resident_entries
 
     def advance_encoded(self, sizes: array[int] | memoryview, payload: bytes | memoryview) -> int:
         """Commit a sequence of already encoded steps in one native transaction.

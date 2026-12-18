@@ -477,6 +477,15 @@ def test_live_batch_failure_preserves_pending_state_clock_and_expiry(journal_pat
     assert memory.step == 2 and store.read("page", 2) == []
 
 
+def test_working_replay_requires_an_indexed_snapshot(journal_path: tuple[Path, Store]) -> None:
+    _, store = journal_path
+    memory = WorkingMemory({"a": None}, store=store, codecs={"a": Codec(encode_bytes, bytes)})
+    rows, payload = array("q", [-1] * 3), bytearray(b"!")
+    with pytest.raises(ValueError, match="indexed working memory"):
+        memory.read_and_replay_into(array("q", [0, 0]), rows, payload, [1], resident_entries=1)
+    assert rows.tolist() == [-1] * 3 and payload == b"!"
+
+
 def test_working_reads_match_at_for_pins_retention_and_pending_writes(journal_path: tuple[Path, Store]) -> None:
     path, store = journal_path
     store.write([("a", 0, b"pin", None), ("a", 1, b"expired", None), ("a", 4, b"live", None),

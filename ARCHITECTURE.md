@@ -4055,6 +4055,15 @@ limits apply. Neither cap covers pending writes, policy metadata or
 temporary buffers used to materialize bulk reads. The receipt counts pending reads and cache hits together.
 These reads keep their own statistics and bypass interactive policy training.
 
+For indexed working memory, `WorkingMemory.read_and_replay_into` accepts
+the same buffers plus a sequence of byte budgets. One native call returns
+the actual read receipt and a cold residency report in budget order. Each
+simulation uses the remaining entry limit and the requested byte budget.
+Pending values participate as ordinary pages in replay. Fixed handles
+require the original receipt. Shared handles can follow newer commits at
+the same clock. Both reject clock drift before publishing output. Legacy
+SQLite journals support separate reads and replay only.
+
 Numerical bounds rely on compiler, ABI and IEEE behavior stated in the relevant
 chapters and source docstrings. Differential tests provide implementation
 coverage; exact-real Lean theorems do not prove arbitrary compiled arithmetic.
