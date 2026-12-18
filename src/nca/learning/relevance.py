@@ -304,6 +304,23 @@ class ReplayedRelevance:
         while len(self._actions) > known:
             self._actions.popitem()
 
+    def _seed_columns(self, rows: np.ndarray, actions: np.ndarray, good: np.ndarray,
+                      groups: Sequence[Hashable]) -> None:
+        """Snapshot Inquiry's dense, first-seen action IDs into a new learner."""
+        if self._judgements or self._actions:
+            raise ValueError("replay columns require a fresh learner")
+        if (rows.shape != (len(actions), self.components) or actions.ndim != 1 or good.shape != actions.shape
+                or rows.dtype != np.int64 or actions.dtype != np.int64 or good.dtype != np.bool_):
+            raise ValueError("expected aligned reading, action and verdict columns")
+        names = {name: index for index, name in enumerate(groups)}
+        codes, judged, verdicts = array("q"), array("q"), array("B")
+        codes.frombytes(memoryview(np.ascontiguousarray(rows).reshape(-1)).cast("B"))
+        judged.frombytes(memoryview(actions).cast("B"))
+        verdicts.frombytes(memoryview(good).cast("B"))
+        self._pending = codes, judged, verdicts
+        self._actions = names
+        self._judgements = len(actions)
+
     def judge_coded(self, rows: np.ndarray, actions: Sequence[Hashable], good: Sequence[bool]) -> None:
         """``judge`` for rows already coded by the shared ``values``, one row of components per action."""
         count = len(actions)

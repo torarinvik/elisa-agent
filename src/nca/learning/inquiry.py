@@ -370,7 +370,10 @@ class Inquiry:
         return (*views, list(names))
 
     def _shared(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-        """The judgements, each in the alike image that reads first."""
+        return self._shared_columns()[:3]
+
+    def _shared_columns(self) -> tuple[np.ndarray, np.ndarray, np.ndarray, list[Hashable]]:
+        """The judgements in their first alike images, with the action names in code order."""
         codes, actions, good, groups = self._plain()
         if any(self.same.get(group) for group in groups):
             codes = codes.copy()
@@ -378,7 +381,7 @@ class Inquiry:
             if self.same.get(group):
                 rows = actions == kind
                 codes[rows] = self._imaged(codes[rows], self.same[group], self.pivot.get(group))
-        return codes, actions, good
+        return codes, actions, good, groups
 
     def _imaged(self, codes: np.ndarray, same: Sequence[int], pivot: int | None) -> np.ndarray:
         """Each row in its alike image that reads first: by ``pivot`` in every image, then through the view."""
@@ -481,14 +484,12 @@ class Inquiry:
 
     def _learn(self) -> None:
         """Learn over the view afresh from the judgements kept, each read through its action's turn."""
-        self._relevance = ReplayedRelevance(len(self.view), largest=self.largest, keep=self.keep, odds=self.odds,
-                                            values=self._names)
-        if len(self.turns) == 1 and self.cases:
-            codes, _, good = self._plain()[:3]
-            self._relevance.judge_coded(codes[:, self.view], [action for _, action, _ in self.cases], good.tolist())
-            return
-        for (readings, action, good), codes in zip(self.cases, self._codes, strict=True):
-            self._relevance.judge(self._first(readings, codes, action), self.frame(action)[0], good)
+        learner = ReplayedRelevance(len(self.view), largest=self.largest, keep=self.keep, odds=self.odds,
+                                    values=self._names)
+        if self.cases:
+            codes, actions, good, groups = self._shared_columns()
+            learner._seed_columns(codes[:, self.view], actions, good, groups)
+        self._relevance = learner
 
 
 class WorldRun(NamedTuple):

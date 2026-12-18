@@ -274,3 +274,26 @@ def test_a_coded_learner_refuses_readings_that_are_not_codes() -> None:
         learner.judge(("a", 0), 0, True)
     with pytest.raises(ValueError, match="only a coded learner"):
         Inquiry(range(2), lambda situation, probe: situation[probe], largest=1).judge_rows(np.zeros((1, 2)), [0], [True])
+
+
+@pytest.mark.parametrize("view", [[], [2, 0]])
+@pytest.mark.parametrize("pivot", [False, True])
+def test_column_replay_matches_individual_judgements_across_frames(view: list[int], pivot: bool) -> None:
+    from nca.learning.relevance import ReplayedRelevance
+
+    learner = Inquiry(range(3), lambda row, probe: row[probe], largest=2, keep=0.9, turns=[(1, 2, 0), (2, 0, 1)])
+    learner.view = view
+    learner.frames = {"left": ("shared", 1), "right": ("shared", 2)}
+    learner.same = {"shared": (1, 2)}
+    if pivot:
+        learner.pivot = {"shared": 1}
+    rng = Random(712)
+    for index in range(64):
+        learner._recorded(tuple(rng.randrange(3) for _ in range(3)), ("left", "right", "other")[index % 3],
+                          rng.choice([True, False]))
+    reference = ReplayedRelevance(len(view), largest=2, keep=0.9, values=learner._names.copy())
+    for (row, action, good), codes in zip(learner.cases, learner._codes, strict=True):
+        reference.judge(learner._first(row, codes, action), learner.frame(action)[0], good)
+    learner._learn()
+    pairs = [(tuple(row[i] for i in view), group) for row, _, _ in learner.cases for group in ("shared", "other")]
+    np.testing.assert_array_equal(learner._relevance.votes_many(pairs), reference.votes_many(pairs))

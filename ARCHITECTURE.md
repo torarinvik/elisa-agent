@@ -1873,6 +1873,12 @@ certification 0.88–1.14%, both over. Certification's native batch now takes 0.
 two clock reads, now weighs as much as the allowance; its three records are already
 read with interned field names.
 
+When Inquiry rebuilds its learner, it snapshots the selected numeric
+readings, dense action IDs and verdicts from the shared columns. Action
+names are registered once per group. The same Elisa `first_images`
+operation used for view selection resolves equivalent images for replay.
+The snapshot stays independent of later updates to Inquiry's buffers.
+
 The separate `learning.inquiry:replaying` control starts a fresh
 `ReplayedRelevance` learner with 64 coded judgements and four queries.
 Python reserves private record and class arrays for the first batch.
