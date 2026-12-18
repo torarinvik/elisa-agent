@@ -60,31 +60,31 @@ module Residency:
         def replay_reads(points: view[i64], rows: view[i64], budgets: view[i64], misses: mutable view[i64], entries: i64) -> i64 error[ResidencyError] can[Memory.Allocate, Abort.Panic, Global.Read, Global.Write]:
             raise ResidencyError.InvalidPage if points.len % 2 != 0 or rows.len % 3 != 0 or rows.len / 3 > points.len / 2
             raise ResidencyError.TraceTooLong if rows.len / 3 >= 1152921504606846975
-            sizes, trace, returned =
+            sizes, trace, returned, addresses =
                 count = rows.len.i64() / 3
-                limit = ResidentBudget{bytes: count, entries: count}
-                for index in 0..<count |directory: mutable ResidentPages = PageResidency::empty(), sizes: mutable darray[i64] = [], codes: mutable darray[i64] = [0 for _ in 0..<count]| -> (sizes, codes, directory):
-                    codes[index] <- |directory, sizes|
+                for index in 0..<count |directory: mutable JournalIndex = JournalIndex{heads: {}, links: []}, unique: mutable darray[PageAddress] = [], sizes: mutable darray[i64] = [], codes: mutable darray[i64] = [0 for _ in 0..<count]| -> (sizes, codes, directory, unique):
+                    codes[index] <- |directory, unique, sizes|
                         page: PageAddress =
                             request = rows[3 * index]
                             raise ResidencyError.InvalidPage if request < 0 or request >= points.len / 2 or (index > 0 and request <= rows[3 * index - 3])
                             PageAddress{channel: points[2 * request], address: points[2 * request + 1]}
                         raise ResidencyError.InvalidPage if page.channel < 0 or page.address != rows[3 * index + 1]
+                        bucket, head, slot = probe_reads(&directory, &unique, page)
                         size: i64 =
                             start: i64 = 0 if index == 0 else rows[3 * index - 1]
                             end = rows[3 * index + 2]
                             raise ResidencyError.InvalidSize if end < start
                             end - start
-                        slot = PageResidency::locate(&directory, page)
                         if slot < 0:
-                            next = sizes.count
-                            directory <- PageResidency::remember(directory, page, PageSpan{first: next, end: next + 1}, limit) can Global{Read,Write}
+                            next = sizes.count.i64()
+                            directory.links <- directory.links.push(head)
+                            directory.heads <- directory.heads.put(bucket, next) can Global{Read,Write}
+                            unique <- unique.push(page)
                             sizes <- sizes.push(size)
-                            next.i64()
+                            next
                         else:
-                            found = directory.pages[slot].span.first
-                            raise ResidencyError.InvalidSize if sizes[found] != size
-                            found.i64()
+                            raise ResidencyError.InvalidSize if sizes[slot] != size
+                            slot
             # A page cannot be absent and present in the same snapshot.
             # Only omitted requests need a lookup against the completed index.
             if rows.len / 3 < points.len / 2:
@@ -94,7 +94,8 @@ module Residency:
                             row += 3
                         else:
                             missing = PageAddress{channel: points[2 * request], address: points[2 * request + 1]}
-                            raise ResidencyError.InvalidPage if missing.channel < 0 or PageResidency::locate(&returned, missing) >= 0
+                            _, _, found = probe_reads(&returned, &addresses, missing)
+                            raise ResidencyError.InvalidPage if missing.channel < 0 or found >= 0
             try replay(sizes[:], trace[:], budgets, misses, entries)
 
         # Resolve journal points against this batch's size table. Negative
@@ -123,19 +124,38 @@ module Residency:
             def token(index: usize) -> i64 error[ResidencyError]
 
     private:
-        # Each slot is already the page number in the caller's immutable table.
+        # Dense slots refer to unique pages, even when requests repeat.
         struct JournalIndex:
             heads: mutable dict[u64, i64]
             links: mutable darray[i64]
 
+        effect AddressRows:
+            def address(slot: i64) -> PageAddress
+
+        handler static JournalRows(points: view[i64]) for AddressRows:
+            def address(slot: i64) -> PageAddress:
+                PageAddress{channel: points[2 * slot], address: points[2 * slot + 1]}
+
+        handler static ReadRows(pages: darray[PageAddress]&) for AddressRows:
+            def address(slot: i64) -> PageAddress:
+                pages[slot]
+
         def probe(directory: JournalIndex&, points: view[i64], page: PageAddress) -> (bucket: u64, head: i64, match_slot: i64) can[Abort.Panic]:
+            can AddressRows with JournalRows(points):
+                return probe_bucket(directory, page)
+
+        def probe_reads(directory: JournalIndex&, pages: darray[PageAddress]&, page: PageAddress) -> (bucket: u64, head: i64, match_slot: i64) can[Abort.Panic]:
+            can AddressRows with ReadRows(pages):
+                return probe_bucket(directory, page)
+
+        def probe_bucket(directory: JournalIndex&, page: PageAddress) -> (bucket: u64, head: i64, match_slot: i64) can[AddressRows, Abort.Panic]:
             key = PageResidency::hash(page)
             first: i64 = get directory.heads[key] else -1
-            while slot >= 0 |slot: mutable i64 = first|:
-                if points[2 * slot] == page.channel and points[2 * slot + 1] == page.address:
-                    return (key, first, slot)
-                slot <- directory.links[slot]
-            (key, first, -1)
+            found: i64 =
+                while slot >= 0 |slot: mutable i64 = first| -> slot:
+                    break if PageResidency::same_address(AddressRows.address(slot), page)
+                    slot <- directory.links[slot]
+            (key, first, found)
 
         handler static JournalTrace(directory: JournalIndex&, points: view[i64], accesses: view[i64]) for Trace:
             def token(index: usize) -> i64 error[ResidencyError]:

@@ -2786,7 +2786,10 @@ The Python equivalent is
 Elisa checks request order, address agreement, cumulative byte ends
 and consistent sizes and visibility for repeated pages. An omitted request
 for a page returned elsewhere in the batch invalidates the report. Supply
-one snapshot per call.
+one snapshot per call. A static address handler resolves collisions against
+a table containing one address per distinct returned page. The journal
+handler borrows the original pairs instead. Both use the same bucket
+lookup and compare the full channel and address.
 The metadata cannot establish that two buffers came from the same read.
 Only returned pages count. Missing requests have no row, and a returned
 pending value is simulated as an ordinary page even if the original

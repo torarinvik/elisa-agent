@@ -176,6 +176,23 @@ def test_missing_requests_respect_snapshot_visibility(residency: ModuleType) -> 
     assert misses[0] == 1
 
 
+def test_snapshot_collisions_distinguish_absent_and_repeated_pages(residency: ModuleType) -> None:
+    # All three pairs hash to zero. The first request has no result.
+    first = (0, 0)
+    second = (1, 6238072747940578789)
+    absent = (3, 2185194620014831856)
+    points = array("q", absent + first + second + first)
+    rows = array("q", [1, 0, 1, 2, second[1], 3, 3, 0, 4])
+    budgets, misses = array("q", [1, 3]), array("q", [-1, -1])
+    assert residency.replay_reads(points, rows, budgets, misses, 2) == 3
+    assert list(misses) == [3, 2]
+    for hidden in (first, second):
+        points[:2] = array("q", hidden)
+        with pytest.raises(residency.ResidencyError):
+            residency.replay_reads(points, rows, budgets, misses, 2)
+        assert list(misses) == [3, 2]
+
+
 def test_address_replay_uses_both_fields_and_full_width_writes(residency: ModuleType) -> None:
     largest = 2**63 - 1
     sizes = array("q", [1, 0, 9])

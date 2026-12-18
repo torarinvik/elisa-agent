@@ -50,6 +50,9 @@ struct ResidentPages:
 # Page spans point into the immutable prefix of the batch's staged output.
 module PageResidency:
     public:
+        def same_address(left: PageAddress, right: PageAddress) -> bool:
+            left.channel == right.channel and left.address == right.address
+
         def hash(address: PageAddress) -> u64:
             ctx_hash_u64(address.channel.u64()) ^ address.address.u64()
 
@@ -110,7 +113,7 @@ module PageResidency:
         # Membership checks while planning a batch must not promote a page.
         def locate(cache: ResidentPages&, page: PageAddress) -> i64 can[Abort.Panic]:
             while slot >= 0 |slot: mutable i64 = get cache.index[hash(page)] else -1|:
-                if cache.pages[slot].address.channel == page.channel and cache.pages[slot].address.address == page.address:
+                if same_address(cache.pages[slot].address, page):
                     return slot
                 slot <- cache.pages[slot].collision
             -1
