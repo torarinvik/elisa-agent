@@ -1882,6 +1882,9 @@ View growth, shedding and cost computation use the same operation in
 full-width mode. The current view still determines which image wins,
 but all probes of the winning image are available for comparison.
 Groups without alternative images retain their original orientation.
+Inquiry reuses packed transformations while the ordered groups have
+the same turns and pivots. Each projection reads the current probe view
+and observations. The packed transformation cache is excluded from saves.
 Elisa writes the projection into the new learner's appendable row buffer.
 The learner copies shared action IDs and verdicts so subsequent changes
 to Inquiry's columns cannot affect pending judgements.
@@ -1909,7 +1912,7 @@ The `inquiry rebuild` controls in `benchmarks/episode_cpu.py --workloads`
 measure rebuilding from retained history and casting the first vote.
 They require one `project_images` and one `relevance_replay` call per batch
 and compare against scalar judgement replay. Five samples on 18 December
-2026 measured 42.07–45.92% outside Elisa for 64 cases and 1.19–1.62%
+2026 measured 35.63–45.49% outside Elisa for 64 cases and 1.07–1.44%
 for 1,024 cases. Only the longer history met the 5% budget.
 
 The separate `learning.inquiry:replaying` control starts a fresh

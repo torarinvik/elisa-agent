@@ -70,6 +70,7 @@ from itertools import combinations
 from operator import is_
 from pathlib import Path
 from random import Random
+from types import ModuleType
 from typing import Any, NamedTuple
 
 import numpy as np
@@ -140,7 +141,8 @@ class Inquiry:
 
     def __getstate__(self) -> dict[str, Any]:
         """What is saved: the judgements and the view, from which the learner over the view is made again."""
-        return {name: value for name, value in self.__dict__.items() if name not in ("_relevance", "_met", "_plained", "_candidates")}
+        derived = ("_relevance", "_met", "_plained", "_candidates", "_projection")
+        return {name: value for name, value in self.__dict__.items() if name not in derived}
 
     def __setstate__(self, state: dict[str, Any]) -> None:
         self.__dict__.update({"shortlist": None, "frames": {}, "sheds": False, "alike": False, "steady": False,
@@ -523,29 +525,41 @@ class Inquiry:
         self.view = view[:length].tolist()
         return grown
 
-    def _project(self, codes: np.ndarray, actions: np.ndarray, groups: Sequence[Hashable], *, full: bool = False) -> array:
+    def _project(self, codes: np.ndarray, actions: np.ndarray, groups: Sequence[Hashable], *,
+                 full: bool = False, episodes: ModuleType | None = None) -> array:
         """Project equivalent images without gathering and scattering a matrix per group."""
         if not self.same:
             result = array("q")
             rows = codes if full else codes[:, self.view]
             result.frombytes(memoryview(np.ascontiguousarray(rows).reshape(-1)).cast("B"))
             return result
+        turns, offsets, pivots = self._projection_columns(groups)
+        width = len(self.probes) if full else len(self.view)
+        result = array("q", [0]) * (len(actions) * width)
+        kernel = _episodes() if episodes is None else episodes
+        kernel.project_images(codes.ravel(), len(self.probes), actions, turns, offsets, pivots,
+                              np.asarray(self.view, dtype=np.int64), result, full)
+        return result
+
+    def _projection_columns(self, groups: Sequence[Hashable]) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Keep the group transformations independent of the changing probe view."""
+        layout = tuple((tuple(self.same.get(group, ())), self.pivot.get(group, -1)) for group in groups)
+        cached = self.__dict__.get("_projection")
+        if cached is not None and cached[0] is self.turns and cached[1] == layout:
+            return cached[2]
         turns: list[tuple[int, ...]] = []
         offsets = [0]
         pivots = []
-        for group in groups:
-            same = self.same.get(group)
+        for same, pivot in layout:
             if same:
                 turns.append(self.turns[0])
                 turns.extend(self.turns[index] for index in same)
             offsets.append(len(turns) * len(self.probes))
-            pivots.append(self.pivot.get(group, -1))
-        width = len(self.probes) if full else len(self.view)
-        result = array("q", [0]) * (len(actions) * width)
-        _episodes().project_images(codes.ravel(), len(self.probes), actions, np.asarray(turns, dtype=np.int64).ravel(),
-                                   np.asarray(offsets, dtype=np.int64), np.asarray(pivots, dtype=np.int64),
-                                   np.asarray(self.view, dtype=np.int64), result, full)
-        return result
+            pivots.append(pivot)
+        columns = (np.asarray(turns, dtype=np.int64).ravel(), np.asarray(offsets, dtype=np.int64),
+                   np.asarray(pivots, dtype=np.int64))
+        self._projection = self.turns, layout, columns
+        return columns
 
     def _learn(self) -> None:
         """Learn over the view afresh from the judgements kept, each read through its action's turn."""
@@ -553,7 +567,8 @@ class Inquiry:
                                     values=self._names)
         if self.cases:
             codes, actions, good, groups = self._plain()
-            learner._seed_columns(self._project(codes, actions, groups), actions, good, groups)
+            rows = self._project(codes, actions, groups, episodes=learner._native)
+            learner._seed_columns(rows, actions, good, groups)
         self._relevance = learner
 
 

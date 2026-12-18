@@ -636,3 +636,24 @@ def test_shared_views_refresh_after_appends_and_changed_frames() -> None:
     readings, actions, good, groups = learner._plain()
     assert readings.tolist() == [[0, 1], [0, 1]]
     assert actions.tolist() == [0, 0] and good.tolist() == [True, False] and groups == ["a"]
+
+
+def test_projection_columns_follow_group_order_turns_and_pivots() -> None:
+    learner = Inquiry(range(3), lambda row, probe: row[probe], largest=2, turns=[(2, 0, 1), (1, 2, 0)])
+    learner.same = {"a": (1,), "b": (2,)}
+    groups = ["a", "b"]
+    original = learner._projection_columns(groups)
+    assert "_projection" not in learner.__getstate__()
+    learner.view = [2, 1]
+    assert learner._projection_columns(groups) is original
+    groups.reverse()
+    turns, offsets, pivots = learner._projection_columns(groups)
+    assert turns.tolist() == [0, 1, 2, 1, 2, 0, 0, 1, 2, 2, 0, 1]
+    assert offsets.tolist() == [0, 6, 12]
+    assert pivots.tolist() == [-1, -1]
+    learner.pivot["b"] = 1
+    assert learner._projection_columns(groups)[2].tolist() == [1, -1]
+    del learner.same["a"]
+    assert learner._projection_columns(groups)[1].tolist() == [0, 6, 6]
+    learner.turns = (learner.turns[0], learner.turns[2], learner.turns[1])
+    assert learner._projection_columns(groups)[0].tolist() == [0, 1, 2, 2, 0, 1]
