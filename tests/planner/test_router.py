@@ -87,6 +87,8 @@ def test_type_terms_round_trip_and_substitution_commutes_with_seq() -> None:
         term = random_term(rng, 4)
         text = format_type(term)
         assert parse_type(text) == term
+        spaced = text.replace("[", " [\u2003").replace(",", "\t, ").replace("]", "\n]")
+        assert canonical_type(spaced) == text
         assert elem_type(seq_type(text)) == text
         binding = {f"v{i}": random_term(rng, 2) for i in range(3)}
         assert (substitute(parse_type(seq_type(text)), binding)
@@ -98,6 +100,8 @@ def test_malformed_and_noncanonical_types_are_rejected() -> None:
     for bad in ("", "seq[", "seq[]", "a]", "a b", "seq[a]]", "pair[a,]", "[a]", "a$"):
         with pytest.raises(ValueError):
             parse_type(bad)
+        with pytest.raises(ValueError):
+            canonical_type(bad)
     with pytest.raises(ValueError, match="canonical"):
         Contract(("pair[a.v1, b.v1]",), C)
     assert Contract(("seq[?a]",), "length.v1").free == {"a"}

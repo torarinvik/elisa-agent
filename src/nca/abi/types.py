@@ -101,7 +101,14 @@ def format_type(term: Term) -> TypeId:
 
 def canonical_type(type_id: TypeId) -> TypeId:
     """``type_id`` in canonical form, without whitespace."""
-    return format_type(parse_type(type_id))
+    # Validate before removing whitespace so adjacent names cannot fuse.
+    # The grammar preserves every non-whitespace character of a valid term.
+    term = parse_type(type_id)
+    if isinstance(term, App) and not term.args:
+        return term.name
+    if type(type_id) is not str:
+        return format_type(term)
+    return "".join(type_id.split())
 
 
 def type_variables(term: Term) -> frozenset[VarName]:
