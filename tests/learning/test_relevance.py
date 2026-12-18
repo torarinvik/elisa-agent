@@ -232,6 +232,18 @@ def test_replay_capacity_and_query_failures_leave_state_and_tallies_unchanged() 
     assert list(tallies) == [2, 0]
 
 
+def test_single_judgement_overflow_preserves_pending_rows() -> None:
+    learner = ReplayedRelevance(2, largest=1, values={0: 0, 1: 1, 2: 1 << 70})
+    learner.judge((0, 1), "first", True)
+    with pytest.raises(OverflowError):
+        learner.judge((0, 2), "discard", False)
+    assert learner.judgements == 1
+    assert learner._actions == {"first": 0}
+    learner.judge((1, 0), "second", False)
+    assert learner.votes((1, 0), "second") == (0.0, 3.0)
+    assert learner.votes((0, 1), "first") == (3.0, 0.0)
+
+
 def test_failed_coded_judgement_preserves_previous_batch_and_action_order() -> None:
     import numpy as np
 

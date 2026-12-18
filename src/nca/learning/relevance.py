@@ -284,11 +284,25 @@ class ReplayedRelevance:
         codes, actions, goods = self._pending
         verdict = 1 if good else 0
         row = self._coded(observation)
-        index = self._actions.setdefault(action, len(self._actions))
-        codes.extend(row)
-        actions.append(index)
-        goods.append(verdict)
+        previous, known = len(goods), len(self._actions)
+        try:
+            index = self._actions.setdefault(action, known)
+            codes.extend(row)
+            actions.append(index)
+            goods.append(verdict)
+        except BaseException:
+            self._rollback(previous, known)
+            raise
         self._judgements += 1
+
+    def _rollback(self, previous: int, known: int) -> None:
+        """Discard a partially appended judgement or batch and its new action IDs."""
+        codes, actions, goods = self._pending
+        del codes[previous * self.components:]
+        del actions[previous:]
+        del goods[previous:]
+        while len(self._actions) > known:
+            self._actions.popitem()
 
     def judge_coded(self, rows: np.ndarray, actions: Sequence[Hashable], good: Sequence[bool]) -> None:
         """``judge`` for rows already coded by the shared ``values``, one row of components per action."""
@@ -306,11 +320,7 @@ class ReplayedRelevance:
             if len(judged) != previous + count or len(goods) != len(judged):
                 raise ValueError("judgements changed while being coded")
         except BaseException:
-            del codes[previous * self.components:]
-            del judged[previous:]
-            del goods[previous:]
-            while len(coded) > known:
-                coded.popitem()
+            self._rollback(previous, known)
             raise
         self._judgements += count
 
