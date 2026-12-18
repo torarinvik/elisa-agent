@@ -3916,9 +3916,11 @@ invoking any projection, including custom handlers that ignore the payload.
 and supersession membership directly in the encoded body. Projections
 borrow the validated parent list (including quotes and commas) and the
 unquoted supersession reference (empty when absent). Only `FullRecord`
-copies these references into owned storage. Producer decoding still uses
-temporary storage. Encoded replay validates the entire page before writing
-any caller output.
+copies these references into owned storage. The layout scan records the
+length of the producer's unescaped prefix. Projection handlers borrow
+decoded UTF-8 bytes from the record for plain names and from temporary
+storage for escaped names. A full record owns its own copy in both cases.
+Encoded replay validates the entire page before writing any caller output.
 
 The `indexed record sliced forced eviction` control uses
 `PayloadSlices(slice(None), slice(None))` for the same input and label.

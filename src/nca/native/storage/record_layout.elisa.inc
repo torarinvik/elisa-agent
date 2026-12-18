@@ -10,7 +10,7 @@ struct RecordFields:
     confidence: RecordSpan
     observed: RecordSpan
     payload: RecordSpan
-    producer: RecordSpan
+    producer: (start: usize, end: usize, plain: usize)
     parents: usize
     parents_end: usize
     supersedes: usize
@@ -31,12 +31,20 @@ module RecordLayout:
             position if position < body.len else raise RootError.Corrupt
 
         # Only the producer may contain escaped quotes and arbitrary UTF-8.
-        def producer_end(body: view[u8], start: usize) -> usize error[RootError] can[Abort.Panic]:
-            while offset < body.len |offset: mutable usize = start|:
-                return offset if body[offset] == 34 and offset > start
-                raise RootError.Corrupt if body[offset] < 32 or body[offset] == 34
-                offset <- offset + (2 if body[offset] == 92 else 1)
-            raise RootError.Corrupt
+        def producer_span(body: view[u8], start: usize) -> (start: usize, end: usize, plain: usize) error[RootError] can[Abort.Panic]:
+            # Capture the plain prefix while locating the closing quote.
+            end, first_escape =
+                while offset < body.len |offset: mutable usize = start, first: mutable usize = body.len| -> (offset, first):
+                    break if body[offset] == 34
+                    raise RootError.Corrupt if body[offset] < 32
+                    if body[offset] == 92:
+                        raise RootError.Corrupt if body.len - offset < 2
+                        first <- offset if first == body.len else first
+                        offset += 2
+                    else:
+                        offset += 1
+            raise RootError.Corrupt if end == start or end == body.len
+            (start: start, end: end, plain: (first_escape if first_escape < end else end) - start)
 
     public:
         def read(body: view[u8]) -> RecordFields error[RootError] can[Abort.Panic]:
@@ -51,9 +59,9 @@ module RecordLayout:
             payload: RecordSpan =
                 first: usize = try after(body, end, "],\"payload\":\"")
                 RecordSpan{start: first, end: try delimiter(body, first, 34)}
-            producer: RecordSpan =
+            producer: (start: usize, end: usize, plain: usize) =
                 first: usize = try after(body, payload.end, "\",\"producer\":\"")
-                RecordSpan{start: first, end: try producer_end(body, first)}
+                try producer_span(body, first)
             supersedes, type_start =
                 value: usize = try after(body, producer.end, "\",\"supersedes\":")
                 if value < body.len and body[value] == 34:

@@ -168,11 +168,8 @@ module RecordCodec:
         def pair(high: u8, low: u8) -> u8:
             (nibble(high) << 4) | nibble(low)
 
-        def unescaped(text: view[u8]) -> darray[u8] error[RootError] can[Abort.Panic, Memory.Allocate]:
-            first_escape: usize =
-                while index < text.len and text[index] != 92 |index: mutable usize = 0| -> index:
-                    index += 1
-            return darray[u8](text) if first_escape == text.len
+        def unescaped(text: view[u8], first_escape: usize) -> darray[u8] error[RootError] can[Abort.Panic, Memory.Allocate]:
+            requires first_escape < text.len
             # Each escape consumes more bytes than it produces.
             result: mutable darray[u8] = []
             result <- result.reserve(text.len)
@@ -224,14 +221,14 @@ module RecordCodec:
 
     public:
         effect Projection[Value]:
-            def project(body: view[u8], fields: RecordFields, text: view[u8], producer: darray[u8], references: view[u8], supersedes: view[u8]) -> Value error[RootError]
+            def project(body: view[u8], fields: RecordFields, text: view[u8], producer: view[u8], references: view[u8], supersedes: view[u8]) -> Value error[RootError]
 
         handler static FullRecord() for Projection[RecordValue]:
-            def project(body: view[u8], fields: RecordFields, text: view[u8], producer: darray[u8], references: view[u8], supersedes: view[u8]) -> RecordValue error[RootError]:
+            def project(body: view[u8], fields: RecordFields, text: view[u8], producer: view[u8], references: view[u8], supersedes: view[u8]) -> RecordValue error[RootError]:
                 RecordValue{
                     type_id: darray[u8](body[fields.type_start:body.len - 2]),
                     payload: decode_payload(text),
-                    producer: producer,
+                    producer: darray[u8](producer),
                     observed_at: darray[u8](body[fields.observed.start:fields.observed.end]),
                     parents: [darray[u8](references[index * 74 + 1:index * 74 + 72]) for index in 0..<parent_count(references)],
                     confidence: darray[u8](body[fields.confidence.start:fields.confidence.end]),
@@ -239,11 +236,11 @@ module RecordCodec:
                 }
 
         handler static PayloadOnly() for Projection[darray[u8]]:
-            def project(body: view[u8], fields: RecordFields, text: view[u8], producer: darray[u8], references: view[u8], supersedes: view[u8]) -> darray[u8] error[RootError]:
+            def project(body: view[u8], fields: RecordFields, text: view[u8], producer: view[u8], references: view[u8], supersedes: view[u8]) -> darray[u8] error[RootError]:
                 decode_payload(text)
 
         handler static PayloadSpan(first: usize, stop: usize) for Projection[darray[u8]]:
-            def project(body: view[u8], fields: RecordFields, text: view[u8], producer: darray[u8], references: view[u8], supersedes: view[u8]) -> darray[u8] error[RootError]:
+            def project(body: view[u8], fields: RecordFields, text: view[u8], producer: view[u8], references: view[u8], supersedes: view[u8]) -> darray[u8] error[RootError]:
                 # Clip before converting byte positions to hex offsets.
                 end: usize =
                     limit: usize = text.len / 2
@@ -252,7 +249,7 @@ module RecordCodec:
                 decode_payload(text[first * 2:end * 2])
 
         handler static ValidateOnly() for Projection[void]:
-            def project(body: view[u8], fields: RecordFields, text: view[u8], producer: darray[u8], references: view[u8], supersedes: view[u8]) -> void error[RootError]:
+            def project(body: view[u8], fields: RecordFields, text: view[u8], producer: view[u8], references: view[u8], supersedes: view[u8]) -> void error[RootError]:
                 return
 
         def validate(body: view[u8]) -> void error[RootError] can[Abort.Panic, Memory.Allocate]:
@@ -271,8 +268,13 @@ module RecordCodec:
             raise RootError.Corrupt if text.len % 2 != 0 or not lowercase_hex(text)
             supersedes: view[u8] = body[:0] if fields.supersedes == 0 else body[fields.supersedes:fields.supersedes + 71]
             raise RootError.Corrupt if supersedes.len != 0 and not valid_reference(supersedes)
-            producer = try unescaped(body[fields.producer.start:fields.producer.end])
-            raise RootError.Corrupt if producer.count == 0
+            producer: view[u8] = body[fields.producer.start:fields.producer.end]
+            raise RootError.Corrupt if producer.len == 0
             references: view[u8] = body[fields.parents:fields.parents_end]
             try check_parents(references, supersedes)
-            try Projection[Value].project(body, fields, text, producer, references, supersedes)
+            first_escape: usize = fields.producer.plain
+            if first_escape < producer.len:
+                decoded = try unescaped(producer, first_escape)
+                try Projection[Value].project(body, fields, text, decoded[:], references, supersedes)
+            else:
+                try Projection[Value].project(body, fields, text, producer, references, supersedes)
