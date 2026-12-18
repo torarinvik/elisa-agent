@@ -3810,6 +3810,15 @@ edits, including a removal whose following append fails. Concurrent readers
 can observe intermediate states. The caller must apply its protection and
 eviction policy before requesting removals.
 
+Run `python benchmarks/episode_cpu.py --cpu-budget 5 --workloads 'indexed record mixed'`
+to measure complete record decoding, payload pages and shared full-payload
+columns separately. Each batch reads one 8192-byte payload followed by
+four passes over 64 distinct 64-byte payloads. The encoded size of the
+first record sets the page budget. Each control expects nine native calls
+for 257 requests. Timings include building the public results from a fixed
+request tuple. Checks verify order, repeated values and column offsets
+outside each timed sample.
+
 Run `python benchmarks/episode_cpu.py --workloads 'indexed record turnover'`
 to measure 16 replacements per batch over 32 retained records with 128-byte
 payloads. Each timed batch includes request packing and checks every charge,

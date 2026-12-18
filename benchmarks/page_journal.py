@@ -465,6 +465,70 @@ fixed_eviction = partial(record_eviction, fixed=True)
 fixed_forced_eviction = partial(record_eviction, fixed=True, forced=True)
 
 
+def mixed_recall(kind: Literal["records", "payloads", "columns"]) -> tuple[Callable[[], int], Callable[[], None]]:
+    """Read a full-page record followed by four passes over 64 smaller records."""
+    from itertools import accumulate
+
+    from nca.effects import expert_scope
+    from nca.memory import IndexedStore, MemoryRecord
+
+    directory = TemporaryDirectory()
+    store = IndexedStore(Path(directory.name) / "records")
+    large = MemoryRecord("item", b"x" * 8192, "source", 1.0)
+    small = [MemoryRecord("item", bytes([i]) * 64, "source", 2.0) for i in range(64)]
+    store.create_channels(1, 1, capacity_bytes=1000000)
+    with expert_scope(frozenset({"write"})):
+        store.records(read_effect="read", write_effect="write").append_many([large, *small])
+    channel = store.records(read_effect="read", write_effect="write", payload_bytes=len(large.encode()))
+    items = (large, *small * 4)
+    keys = tuple(item.ref for item in items)
+    payloads = tuple(item.payload for item in items)
+    data = b"".join(payloads)
+    ends = tuple(accumulate(map(len, payloads)))
+    result: object = None
+    columns: list[tuple[bytes, array[int], bytes, array[int]] | None] = []
+
+    def run() -> int:
+        nonlocal result, columns
+        with expert_scope(frozenset({"read"})):
+            if kind == "records":
+                result = tuple(channel.get_many(keys))
+            elif kind == "payloads":
+                result = tuple(channel.payload_pages(keys))
+            else:
+                columns = list(channel._payload_columns(keys, slice(None), slice(None), 0, 0))
+        return len(keys)
+
+    def check() -> None:
+        if kind == "columns":
+            start = 0
+            for page in columns:
+                if page is None:
+                    raise RuntimeError("empty mixed recall projection")
+                left, offsets, right, other = page
+                stop = start + len(offsets)
+                first = ends[start - 1] if start else 0
+                if (tuple(offsets) != ends[start:stop] or offsets != other
+                        or left != data[first:ends[stop - 1]] or left != right):
+                    raise RuntimeError("incorrect projected payloads or offsets")
+                start = stop
+            if start == len(keys):
+                return
+        elif kind == "records":
+            if result == items:
+                return
+        elif isinstance(result, tuple) and tuple(value for page in result for value in page) == payloads:
+            return
+        raise RuntimeError(f"incorrect mixed recall in {directory.name}")
+
+    return run, check
+
+
+mixed_records = partial(mixed_recall, "records")
+mixed_payloads = partial(mixed_recall, "payloads")
+mixed_columns = partial(mixed_recall, "columns")
+
+
 def record_turnover_scalar() -> tuple[Callable[[], int], Callable[[], None]]:
     """Comparison control with two Python calls per replacement."""
     return record_turnover(batched=False)
