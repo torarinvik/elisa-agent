@@ -81,6 +81,8 @@ class _PageMetadata:
     confidence: float | None = None
     parent_tokens: Sequence[bytes] = ()
     parents: tuple[Ref, ...] = ()
+    superseded_token: bytes | None = None
+    superseded: Ref | None = None
 
 
 def _record(value: _Value, metadata: _PageMetadata) -> MemoryRecord:
@@ -102,9 +104,14 @@ def _record(value: _Value, metadata: _PageMetadata) -> MemoryRecord:
         metadata.producer_token = producer
     parents = value["parents"]
     if parents and parents != metadata.parent_tokens:
-        metadata.parents = tuple(parent.decode("ascii") for parent in parents)
+        # FullRecord verifies every reference as ASCII and checks supersession membership.
+        metadata.parents = tuple(map(bytes.decode, parents))
         metadata.parent_tokens = parents
+        metadata.superseded_token = None
     supersedes = value["supersedes"]
+    if supersedes and supersedes != metadata.superseded_token:
+        metadata.superseded = metadata.parents[parents.index(supersedes)]
+        metadata.superseded_token = supersedes
     # Only RecordCodec::FullRecord reaches here. The native projection checks
     # canonical types, numeric bounds, producer and ancestry before publication.
     # Each request still gets its own frozen record.
@@ -116,7 +123,7 @@ def _record(value: _Value, metadata: _PageMetadata) -> MemoryRecord:
     assign(record, "observed_at", metadata.observed_at)
     assign(record, "parents", metadata.parents if parents else ())
     assign(record, "confidence", metadata.confidence)
-    assign(record, "supersedes", supersedes.decode("ascii") if supersedes else None)
+    assign(record, "supersedes", metadata.superseded if supersedes else None)
     return record
 
 

@@ -763,7 +763,7 @@ def test_verified_ancestry_preserves_order_duplicates_and_empty_rows(store: Inde
         MemoryRecord("item", b"c", "source", 3, parents),
         MemoryRecord("item", b"d", "source", 4, parents, supersedes=second.ref),
         MemoryRecord("item", b"e", "source", 5),
-        MemoryRecord("item", b"f", "source", 6, (second.ref, first.ref, first.ref)),
+        MemoryRecord("item", b"f", "source", 6, (second.ref, first.ref, first.ref), supersedes=second.ref),
     )
     with expert_scope(BOTH):
         channel.append_many((first, second, *children))
@@ -772,6 +772,8 @@ def test_verified_ancestry_preserves_order_duplicates_and_empty_rows(store: Inde
     for batch in (ordered, replayed):
         assert batch == children
         assert batch[0].parents is batch[1].parents
+        assert batch[1].supersedes is batch[1].parents[1]
+        assert batch[3].supersedes is batch[3].parents[0]
     assert ordered[0].parents is not replayed[0].parents
 
 
