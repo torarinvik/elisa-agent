@@ -298,13 +298,14 @@ class Inquiry:
     def cost(self, subset: Sequence[int], action: Hashable) -> float:
         """What the set leaves unexplained of the judgements ``action`` shares: those outside their class's majority,
         and ``price`` a class."""
-        classes: dict[tuple[int, ...], list[int]] = {}
-        codes, actions, verdicts = self._shared()
-        groups = self._plain()[3]
-        for row, kind, good in zip(codes[:, list(subset)].tolist(), actions.tolist(), verdicts.tolist(), strict=True):
-            if groups[kind] == action:
-                classes.setdefault(tuple(row), [0, 0])[good] += 1
-        return sum(min(counts) for counts in classes.values()) + self.price * len(classes)
+        members = np.arange(len(self.probes), dtype=np.int64)[list(subset)]
+        codes, actions, verdicts, groups = self._plain()
+        kind = next((index for index, group in enumerate(groups) if group == action), None)
+        if kind is None:
+            return 0.0
+        codes = self._shared_readings(codes, actions, groups)
+        return float(_episodes().probe_set_cost(codes.ravel(), actions, verdicts.view(np.uint8),
+                                                len(self.probes), members, kind, self.price))
 
     def _single(self, codes: np.ndarray, good: np.ndarray) -> float:
         """The least cost of explaining judgements by one probe or by none."""
@@ -358,7 +359,7 @@ class Inquiry:
             if len(self._codes) > len(actions):
                 room = max(2 * len(actions), len(self._codes), 64)
                 codes, actions, good = (np.resize(buffer, (room, *buffer.shape[1:])) for buffer in (codes, actions, good))
-            turns = np.array(self.turns)
+            turns = np.array(self.turns, dtype=np.int64)
             fresh = [self.frame(action) for _, action, _ in self.cases[counted:]]
             raw = np.array(self._codes[counted:], dtype=np.int64)
             codes[counted:len(self._codes)] = np.take_along_axis(raw, turns[[turn for _, turn in fresh]], axis=1)
@@ -373,10 +374,13 @@ class Inquiry:
     def _shared(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """The judgements in their first alike images."""
         codes, actions, good, groups = self._plain()
+        return self._shared_readings(codes, actions, groups), actions, good
+
+    def _shared_readings(self, codes: np.ndarray, actions: np.ndarray, groups: Sequence[Hashable]) -> np.ndarray:
         if self.same and any(self.same.get(group) for group in groups):
             projected = self._project(codes, actions, groups, full=True)
             codes = np.frombuffer(projected, dtype=np.int64).reshape(codes.shape)
-        return codes, actions, good
+        return codes
 
     def _pivot(self) -> bool:
         """For each shared action with a likeness, tell the alike images apart by the probe that leaves its

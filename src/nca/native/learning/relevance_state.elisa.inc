@@ -38,6 +38,27 @@ module RelevanceState:
             counts: mutable view[i64]
             used: mutable view[i64]
 
+        # One set and action (§54). Size the table by observations, even for sparse codes.
+        def subset_cost(codes: view[i64], actions: view[i64], good: view[u8], width: usize, members: view[i64], action: i64, price: f64) -> f64 can[Memory.Allocate, Abort.Panic]:
+            capacity: usize =
+                matches: usize = (total + 1 for kind in actions if kind == action with total: usize = 0)
+                while size < 2 * matches |size: mutable usize = 1| -> size:
+                    size <- size * 2
+            classes: mutable Classes =
+                keys: mutable darray[i64] = [-1 for _ in 0..<(capacity * (2 + members.len))]
+                counts: mutable darray[i64] = [0 for _ in 0..<(2 * capacity)]
+                used: mutable darray[i64] = [0]
+                Classes{keys: keys[:], counts: counts[:], used: used[:]}
+            settings: Settings = Settings{width: width, largest: members.len, keep: 0.0, negligible: 0.5, odds: false}
+            for row, kind in actions.enumerate() |classes|:
+                continue if kind != action
+                key: Key = Key{members: members, row: codes[row * width..<(row + 1) * width], set: 0, action: action}
+                cell: usize = |classes|
+                    slot: usize = filled(settings, classes, place_of(settings, classes, key), key)
+                    2 * slot + good[row].usize()
+                classes.counts[cell] <- classes.counts[cell] + 1
+            (bad = classes.counts[2 * slot], yes = classes.counts[2 * slot + 1], total + (bad if bad < yes else yes) for slot in 0..<capacity with total: i64 = 0).f64() + price * classes.used[0].f64()
+
         const Judged: i64 = 0
         const TableFull: i64 = 1
         const RecordsFull: i64 = 2

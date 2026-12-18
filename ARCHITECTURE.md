@@ -1886,6 +1886,12 @@ Elisa writes the projection into the new learner's appendable row buffer.
 The learner copies shared action IDs and verdicts so subsequent changes
 to Inquiry's columns cannot affect pending judgements.
 
+`Inquiry.cost` resolves the action group and probe indices in Python.
+Elisa's `probe_set_cost` uses the relevance class table to count minority
+verdicts and distinct classes for that group. Table capacity depends on
+the number of matching judgements, independent of the largest reading
+code. Full keys distinguish observations even when their hashes collide.
+
 The `inquiry rebuild` controls in `benchmarks/episode_cpu.py --workloads`
 measure rebuilding from retained history and casting the first vote.
 They require one `project_images` and one `relevance_replay` call per batch

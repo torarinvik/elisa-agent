@@ -498,3 +498,49 @@ def test_projection_validates_width_before_writing(full: bool) -> None:
         episodes.project_images(np.arange(4), 2, np.zeros(2, dtype=np.int64), np.array([0, 1]),
                                 np.array([0, 2]), np.array([-1]), np.array([0]), output, full)
     assert np.all(output == -1)
+
+
+@pytest.mark.parametrize("seed", range(8))
+def test_action_cost_matches_grouped_majorities(seed: int) -> None:
+    rng = Random(seed)
+    learner = Inquiry(range(3), lambda row, probe: row[probe], largest=2, price=0.3, turns=[(2, 0, 1)])
+    learner.frames = {"other": ("shared", 1)}
+    learner.same = {"shared": (1,)}
+    learner.pivot = {"shared": 1}
+    learner.view = [2, 0]
+    for _ in range(80):
+        learner._recorded(tuple(rng.randrange(3) for _ in range(3)), rng.choice(["shared", "other", "third"]),
+                          rng.choice([True, False]))
+    codes, actions, good = learner._shared()
+    groups = learner._plain()[3]
+    for subset in ([], [0], [1, -1], [2, 1, 2], [True, False, True]):
+        for action in ("shared", "other", "third", "missing"):
+            classes: dict[tuple[int, ...], list[int]] = {}
+            for row, kind, verdict in zip(codes[:, subset], actions, good, strict=True):
+                if groups[kind] == action:
+                    classes.setdefault(tuple(row), [0, 0])[int(verdict)] += 1
+            expected = sum(min(pair) for pair in classes.values()) + learner.price * len(classes)
+            assert learner.cost(subset, action) == expected
+
+
+def test_action_cost_handles_colliding_sparse_codes_and_empty_rows() -> None:
+    learner = Inquiry([0], lambda row, probe: row[probe], largest=1, coded=True)
+    assert learner.cost([], "a") == 0.0
+    for reading in (0, 2147483647, 2**63 - 1):
+        learner._recorded((reading,), "a", reading == 0)
+    assert learner.cost([0], "a") == 3.0
+    assert learner.cost([], "a") == 2.0
+    with pytest.raises(IndexError):
+        learner.cost([1], "a")
+    empty = Inquiry([], lambda row, probe: row[probe], largest=0)
+    empty._recorded((), "a", True)
+    assert empty.cost([], "a") == 1.0
+
+
+def test_native_action_cost_rejects_invalid_verdict_and_member() -> None:
+    episodes = native.load("episodes")
+    assert episodes is not None
+    for verdict, member in [(2, 0), (0, -1), (0, 1)]:
+        with pytest.raises(episodes.EpisodeError):
+            episodes.probe_set_cost(np.array([0]), np.array([0]), np.array([verdict], dtype=np.uint8),
+                                    1, np.array([member]), 0, 1.0)
