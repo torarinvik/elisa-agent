@@ -178,6 +178,25 @@ def test_address_replay_rejects_invalid_directory_or_access_before_output(
     assert misses[0] == -1
 
 
+def test_journal_bucket_collisions_preserve_page_identity(residency: ModuleType) -> None:
+    # Each address equals the channel hash, placing all three in bucket zero.
+    first = (0, 0)
+    second = (1, 6238072747940578789)
+    missing = (3, 2185194620014831856)
+    pages = array("q", first + second)
+    sizes = array("q", [1, 2])
+    accesses = array("q", first + second + first + first)
+    budgets = array("q", [0, 1, 3])
+    misses = array("q", [-1] * 3)
+    assert residency.replay_points(pages, sizes, accesses, budgets, misses, 2) == 4
+    assert list(misses) == [4, 3, 2]
+    with pytest.raises(residency.ResidencyError):
+        residency.replay_points(pages, sizes, accesses + array("q", missing), budgets, misses, 2)
+    with pytest.raises(residency.ResidencyError):
+        residency.replay_points(pages + array("q", first), array("q", [1, 2, 3]), accesses, budgets, misses, 2)
+    assert list(misses) == [4, 3, 2]
+
+
 def test_captured_trace_owns_page_order_and_restarts_each_policy(residency: ModuleType) -> None:
     sizes = {("b", 0): 9, ("a", 0): 1}
     log = [Access(i, channel, 0, None, False, i == 0) for i, channel in enumerate("baaba")]

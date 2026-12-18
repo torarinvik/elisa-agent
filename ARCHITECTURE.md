@@ -2798,8 +2798,9 @@ When a producer already supplies numeric journal points, use
 unique (channel index, address) pairs and one byte count per pair in
 matching order. Each access uses the same channel numbering and a
 nonnegative address for a read or its bitwise complement for a write.
-Elisa builds a batch-local directory using `PageResidency`, checks both
-fields on lookup and packs the indices before replay. Keeping directory
+Elisa borrows the address pairs for the call and stores bucket heads
+and one collision link per page. Each slot is the page's original row.
+Lookups compare both fields before packing the indices for replay. Keeping directory
 lookups separate from rank updates reduced CPU time on the journal
 control. Journal and packed inputs use static handlers for `Residency::Trace`.
 Native callers can supply their own handler to `Residency::replay_trace`.

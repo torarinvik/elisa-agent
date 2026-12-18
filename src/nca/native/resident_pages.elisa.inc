@@ -49,10 +49,11 @@ struct ResidentPages:
 # An index entry names a bucket; occupants still compare both address fields.
 # Page spans point into the immutable prefix of the batch's staged output.
 module PageResidency:
-    private:
+    public:
         def hash(address: PageAddress) -> u64:
             ctx_hash_u64(address.channel.u64()) ^ address.address.u64()
 
+    private:
         def unlink(cache: lmut ResidentPages, slot: i64) -> void can[Abort.Panic]:
             requires slot >= 0 and slot < cache.pages.count
             earlier: i64 = cache.pages[slot].earlier
