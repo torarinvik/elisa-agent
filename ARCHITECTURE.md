@@ -3926,7 +3926,11 @@ More generally, `PayloadSlices(slice(None, n), slice(n, None))` selects
 a prefix and the remaining bytes. Bounds are nonnegative, stop is
 exclusive and clipped to the payload, and stride must be one.
 For indexed records, `IndexedPages::lookup_columns` verifies a bounded
-page and packs both ranges in the same call. Both columns must fit before
+page and packs both ranges in the same call. The static `PayloadSpan`
+projection checks the entire payload and decodes only the contiguous
+span from the earlier start to the later stop, clipped to each record.
+This includes the gap between disjoint ranges. The page budget still
+counts whole encoded records. Both columns must fit before
 Elisa writes either set of cumulative offsets into the caller's buffers.
 Equal ranges at equal offsets share the left column. Python checks
 read access again on each resume. An empty replay takes ownership of

@@ -242,6 +242,15 @@ module RecordCodec:
             def project(body: view[u8], fields: RecordFields, text: view[u8], producer: darray[u8], references: view[u8], supersedes: view[u8]) -> darray[u8] error[RootError]:
                 decode_payload(text)
 
+        handler static PayloadSpan(first: usize, stop: usize) for Projection[darray[u8]]:
+            def project(body: view[u8], fields: RecordFields, text: view[u8], producer: darray[u8], references: view[u8], supersedes: view[u8]) -> darray[u8] error[RootError]:
+                # Clip before converting byte positions to hex offsets.
+                end: usize =
+                    limit: usize = text.len / 2
+                    return [] if first >= limit or first >= stop
+                    stop if stop < limit else limit
+                decode_payload(text[first * 2:end * 2])
+
         handler static ValidateOnly() for Projection[void]:
             def project(body: view[u8], fields: RecordFields, text: view[u8], producer: darray[u8], references: view[u8], supersedes: view[u8]) -> void error[RootError]:
                 return

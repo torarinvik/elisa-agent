@@ -1052,6 +1052,29 @@ def test_ordered_lookup_matches_scalar_reference_encoding(store: IndexedStore) -
         assert list(page[1]) == list(page[3]) == [6, 7]
 
 
+@pytest.mark.parametrize(("left", "right"), [
+    (slice(5, 8), slice(1, 3)),
+    (slice(3, 7), slice(4, None)),
+    (slice(2, 5), slice(2, 5)),
+    (slice(2, 5), slice(1 << 62, None)),
+])
+def test_column_decode_preserves_absolute_windows(store: IndexedStore, left: slice, right: slice) -> None:
+    store.create_channels(1, 1, capacity_bytes=5000)
+    channel = store.records(read_effect="read", write_effect="write")
+    values = b"abcdef", b"0123456789"
+    with expert_scope(BOTH):
+        keys = tuple(channel.append(MemoryRecord("item", data, "source", i)) for i, data in enumerate(values))
+        page, = channel._payload_columns(keys, left, right, 5, 9)
+    if any(not value[part] for value in values for part in (left, right)):
+        assert page is None
+        return
+    assert page is not None
+    for part, start, data, ends in ((left, 5, page[0], page[1]), (right, 9, page[2], page[3])):
+        first, second = (value[part] for value in values)
+        assert data == first + second
+        assert list(ends) == [start + len(first), start + len(data)]
+
+
 def test_column_preflight_preserves_offsets_and_missing_prefix(store: IndexedStore) -> None:
     from array import array
 
@@ -1081,3 +1104,8 @@ def test_column_preflight_preserves_offsets_and_missing_prefix(store: IndexedSto
     result = store._kernel.lookup_columns(store._path, b"records", keys, full, dict(full, first=1),
                                           left, right, store._budget, 4096)
     assert result["empty"] and list(left) == [-1, -1] and list(right) == [-2, -2]
+    # Both selections clip to empty, but distinct requests still require two buffers.
+    with pytest.raises(store._kernel.RootError) as error:
+        store._kernel.lookup_columns(store._path, b"records", keys, dict(full, first=5, stop=0),
+                                     dict(full, first=5), left, array("q"), store._budget, 4096)
+    assert error.value.code == 6 and list(left) == [-1, -1]

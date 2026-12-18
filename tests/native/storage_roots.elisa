@@ -12,7 +12,18 @@ def producer_size(body: sview) -> usize error[RootError] can[Abort.Panic, Memory
     can RecordCodec::Projection[usize] with ProducerSize():
         return try RecordCodec::projected[usize](body) can[Abort.Panic, Memory.Allocate]
 
+def middle_byte(body: sview) -> darray[u8] error[RootError] can[Abort.Panic, Memory.Allocate]:
+    can RecordCodec::Projection[darray[u8]] with RecordCodec::PayloadSpan(1, 2):
+        return try RecordCodec::projected[darray[u8]](body) can[Abort.Panic, Memory.Allocate]
+
 def checked_projection() -> bool error[RootError] can[Abort.Panic, Memory.Allocate]:
+    selected = try middle_byte("{\"confidence\":null,\"observed_at\":1,\"parents\":[],\"payload\":\"00abff\",\"producer\":\"source\",\"supersedes\":null,\"type\":\"item\"}")
+    return false if selected.count != 1 or selected[0] != 171
+    rejected_suffix: bool =
+        catch middle_byte("{\"confidence\":null,\"observed_at\":1,\"parents\":[],\"payload\":\"00abfF\",\"producer\":\"source\",\"supersedes\":null,\"type\":\"item\"}"):
+            _: false
+            error failure: failure == RootError.Corrupt
+    return false if not rejected_suffix
     return false if (try producer_size("{\"confidence\":null,\"observed_at\":1,\"parents\":[],\"payload\":\"ab\",\"producer\":\"source\",\"supersedes\":null,\"type\":\"item\"}")) != 6
     catch producer_size("{\"confidence\":null,\"observed_at\":1,\"parents\":[],\"payload\":\"aB\",\"producer\":\"source\",\"supersedes\":null,\"type\":\"item\"}"):
         _: false
