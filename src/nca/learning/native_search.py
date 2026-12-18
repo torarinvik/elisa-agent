@@ -184,9 +184,11 @@ def _ground_rules(modules: Sequence[Module], universe: tuple[TypeId, ...]) -> li
 class NativeWitnessLibrary:
     """`propose`'s search, without queries, in Elisa, set up once for many targets.
 
-    ``libraries[i]`` steps module ``i`` through its ``nca_step_v2``, ``nca_step_v3`` (with slots)
-    or ``nca_step_v1``; its ``nca_witness_v1`` or ``nca_witness_next_v1`` decomposes goals, and
-    an expert with one slot decomposes them through ``nca_slot_witness_v1`` and a hint. With
+    The contract of module ``i`` determines which step ``libraries[i]`` must export.
+    Experts with slots require ``nca_step_v3``. Slot-free experts use ``nca_step_v2`` or
+    the unary ``nca_step_v1``. Search rejects a missing compatible step before execution.
+    Goal decomposition uses ``nca_witness_v1`` or ``nca_witness_next_v1``. An expert
+    with one slot can decompose goals through ``nca_slot_witness_v1`` and a hint. With
     ``hints``, every decomposed rule is also tried with each hint of its inputs: scope inputs of
     their types, then constant rules' values, as `fit_witness` in nca-structural-experts offers
     them, but uncharged. Each search has its own memo and expansions and no execution budget

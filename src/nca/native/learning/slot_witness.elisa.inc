@@ -38,9 +38,12 @@ extend Native:
                         failed <- true
                         break
             return null if failed
-            return stepped(expert, arguments, room.usize()) if not expert.slotted
-            frame: mutable SlotFrame = SlotFrame{experts: [each for each in experts], route: [step for step in route], slots: [child for child in children[expert.inputs.usize():children.count]], room: room}
-            slot_stepped(expert, arguments, &frame)
+            match expert.step:
+                SearchStep.Slots(entry):
+                    frame: mutable SlotFrame = SlotFrame{experts: [each for each in experts], route: [step for step in route], slots: [child for child in children[expert.inputs.usize():children.count]], room: room}
+                    slot_stepped(entry, arguments, &frame)
+                _:
+                    stepped(expert, arguments, room.usize())
 
         # Where the route starting at `at` ends.
         def route_end(experts: darray[SearchExpert]&, route: darray[i64]&, at: i64) -> i64 can[Abort.Panic]:
@@ -56,11 +59,11 @@ extend Native:
                 cursor <- route_end(experts, route, cursor)
 
         # A version 3 step's answer on `arguments`, its slots answered through the frame.
-        def slot_stepped(expert: SearchExpert&, arguments: darray[darray[u8]]&, frame: mutable SlotFrame&) -> darray[u8]? can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+        def slot_stepped(entry: void&, arguments: darray[darray[u8]]&, frame: mutable SlotFrame&) -> darray[u8]? can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             table: SlotCalls =
                 context: mutable void&? = frame.cast[mutable void&?] can Unsafe.PointerCast
-                SlotCalls{context: context, slots: expert.slots, call: frame_call}
-            can ExpertPorts with SlottedPorts(expert.step.step, &table):
+                SlotCalls{context: context, slots: frame.slots.count.i64(), call: frame_call}
+            can ExpertPorts with SlottedPorts(entry, &table):
                 port_answer(arguments, frame.room.usize(), false)
 
         # A slot call from an expert: the frame's route for the slot on the given arguments.

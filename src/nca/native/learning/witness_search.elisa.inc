@@ -38,13 +38,13 @@ extend Native:
             Single(entry: void&)
             Resumable(entry: void&)
 
-        # An expert's step and whether it takes ordered ports (version 2 or 3) or one message
-        # (version 1) and slots (version 3), its witness entry point and whether that resumes,
-        # its slot witness, and its contract's variable, input and slot counts.
+        enum SearchStep:
+            Message(entry: void&)
+            Ports(entry: void&)
+            Slots(entry: void&)
+
         struct SearchExpert:
-            step: Loaded
-            ported: bool
-            slotted: bool
+            step: SearchStep
             witness: WitnessSource?
             slot_witness: Loaded?
             query_witness: RequestLibrary?
@@ -298,10 +298,15 @@ extend Native:
         # an answer that can match may take. The storage starts with one unused byte and the port
         # bounds end with an unused entry, so no buffer passed is empty.
         def stepped(expert: SearchExpert&, arguments: darray[darray[u8]]&, room: usize) -> darray[u8]? can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-            return messaged(expert.step, arguments[0], room) if not expert.ported and arguments.count == 1
-            return null if not expert.ported
-            can ExpertPorts with PlainPorts(expert.step.step):
-                port_answer(arguments, room, true)
+            match expert.step:
+                SearchStep.Message(entry):
+                    messaged(entry, arguments[0], room) if arguments.count == 1 else null
+                SearchStep.Ports(entry):
+                    can ExpertPorts with PlainPorts(entry):
+                        port_answer(arguments, room, true)
+                SearchStep.Slots(_):
+                    # Only route evaluation can supply a slot frame.
+                    null
 
         # ABI 2 permits an empty answer. A slot step must supply at least one byte.
         def port_answer(arguments: darray[darray[u8]]&, room: usize, accepts_empty: bool) -> darray[u8]? can[Memory.Allocate, Abort.Panic, ExpertPorts]:
@@ -316,10 +321,10 @@ extend Native:
             [byte for byte in output[:written.usize()]]
 
         # A version 1 step's answer on one message, with no previous output.
-        def messaged(step: Loaded, message: darray[u8]&, room: usize) -> darray[u8]? can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+        def messaged(entry: void&, message: darray[u8]&, room: usize) -> darray[u8]? can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             return null if room == 0 or message.count == 0
             output: mutable darray[u8] = [0.u8() for _ in 0..<room]
-            reply = unary_step(step.step, message[:], &message[0], 0, output[:], 0, room)
+            reply = unary_step(entry, message[:], &message[0], 0, output[:], 0, room)
             [byte for byte in output[:reply.length.usize()]] if reply.length >= 0 else null
 
         def joined(arguments: darray[darray[u8]]&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
@@ -371,7 +376,7 @@ extend Native:
         # The experts and rules every search shares.
         def search_library(paths: view[u8], path_ends: view[i64], shapes: view[i64], rule_columns: view[i64], rule_ends: view[i64], patterns: EnumerationTables, fallback_size: i64, fallback_work: i64, value_room: i64, hinted: bool) -> SearchContext error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             raise EpisodeError.InvalidContract if shapes.len != 3 * path_ends.len
-            experts: darray[SearchExpert] = [try shaped((try search_expert(paths, path_ends, index) can Global{Read,Write}), shapes, index) for index in 0..<path_ends.len]
+            experts: darray[SearchExpert] = [(try search_expert(paths, path_ends, index, shapes[3 * index], shapes[3 * index + 1], shapes[3 * index + 2]) can Global{Read,Write}) for index in 0..<path_ends.len]
             rules: darray[SearchRule] = [try search_rule(rule_columns, rule_ends, index, experts) for index in 0..<rule_ends.len]
             fallback: EnumerationSpace = try enumeration_library([expert for expert in experts], patterns, value_room)
             SearchContext{experts: experts, rules: rules, fallback: fallback, fallback_size: fallback_size, fallback_work: fallback_work, hinted: hinted, oracle: null, query_limit: 0}
@@ -389,24 +394,27 @@ extend Native:
             Goal{scope: [kind for kind in scope], inputs: [[value_at(values, value_ends, example * width + position) for position in 0..<scope.len] for example in first..<last], output: goal, answers: [value_at(values, value_ends, example * width + scope.len) for example in first..<last]}
 
         # Expert `index`: its step, and its witness where it exports one.
-        def search_expert(paths: view[u8], path_ends: view[i64], index: usize) -> SearchExpert error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+        def search_expert(paths: view[u8], path_ends: view[i64], index: usize, variables: i64 = 0, inputs: i64 = 0, slots: i64 = 0) -> SearchExpert error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            raise EpisodeError.InvalidContract if variables < 0 or inputs < 0 or slots < 0
             path: cstr =
                 first: i64 = path_ends[index - 1] if index > 0 else 0
                 raise EpisodeError.InvalidContract if path_ends[index] <= first or path_ends[index].usize() > paths.len
                 try library_path(paths[first.usize():path_ends[index].usize()])
+            if slots > 0:
+                if (load(path, "nca_step_v3") can Global{Read,Write}) is slotted:
+                    return witnessed(path, slotted.handle, SearchStep.Slots(slotted.step), variables, inputs, slots) can Global{Read,Write}
+                raise EpisodeError.InvalidContract
             if (load(path, "nca_step_v2") can Global{Read,Write}) is ported:
-                return witnessed(path, ported, true, false) can Global{Read,Write}
-            if (load(path, "nca_step_v3") can Global{Read,Write}) is slotted:
-                return witnessed(path, slotted, true, true) can Global{Read,Write}
+                return witnessed(path, ported.handle, SearchStep.Ports(ported.step), variables, inputs, slots) can Global{Read,Write}
             step: Loaded =
                 messaged: Loaded? = load(path, "nca_step_v1") can Global{Read,Write}
                 get messaged else raise EpisodeError.Unavailable
-            witnessed(path, step, false, false) can Global{Read,Write}
+            witnessed(path, step.handle, SearchStep.Message(step.step), variables, inputs, slots) can Global{Read,Write}
 
-        def witnessed(path: cstr, step: Loaded, ported: bool, slotted: bool) -> SearchExpert can[Memory.Allocate, Abort.Panic]:
+        def witnessed(path: cstr, handle: void&, step: SearchStep, variables: i64, inputs: i64, slots: i64) -> SearchExpert can[Memory.Allocate, Abort.Panic]:
             slot_witness: Loaded? = load(path, "nca_slot_witness_v1") can Global{Read,Write}
-            query_witness: RequestLibrary? = ForeignRequests::entries(step.handle, "nca_query_witness_v2")
-            SearchExpert{step: step, ported: ported, slotted: slotted, witness: (witness_source(path) can Global{Read,Write}), slot_witness: slot_witness, query_witness: query_witness, variables: 0, inputs: 0, slots: 0}
+            query_witness: RequestLibrary? = ForeignRequests::entries(handle, "nca_query_witness_v2")
+            SearchExpert{step: step, witness: (witness_source(path) can Global{Read,Write}), slot_witness: slot_witness, query_witness: query_witness, variables: variables, inputs: inputs, slots: slots}
 
         def witness_source(path: cstr) -> WitnessSource? can[Memory.Allocate, Abort.Panic]:
             if (load(path, "nca_witness_v1") can Global{Read,Write}) is single:
@@ -414,12 +422,6 @@ extend Native:
             if (load(path, "nca_witness_next_v1") can Global{Read,Write}) is resumable:
                 return WitnessSource.Resumable(resumable.step)
             null
-
-        # The expert with its contract's variable, input and slot counts, the three `shapes`
-        # columns from `3 * index`.
-        def shaped(expert: SearchExpert, shapes: view[i64], index: usize) -> SearchExpert error[EpisodeError]:
-            raise EpisodeError.InvalidContract if 3 * index + 3 > shapes.len or shapes[3 * index] < 0 or shapes[3 * index + 1] < 0 or shapes[3 * index + 2] < 0 or (shapes[3 * index + 2] > 0 and not expert.slotted)
-            SearchExpert{step: expert.step, ported: expert.ported, slotted: expert.slotted, witness: expert.witness, slot_witness: expert.slot_witness, query_witness: expert.query_witness, variables: shapes[3 * index], inputs: shapes[3 * index + 1], slots: shapes[3 * index + 2]}
 
         # Rule `index`; a decomposed rule's expert must export a witness.
         def search_rule(columns: view[i64], ends: view[i64], index: usize, experts: darray[SearchExpert]&) -> SearchRule error[EpisodeError] can[Memory.Allocate, Abort.Panic]:

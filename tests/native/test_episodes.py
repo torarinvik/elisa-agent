@@ -1437,6 +1437,21 @@ def test_native_search_deduplicates_only_complete_results_of_the_same_type() -> 
         assert list(work) == counts
 
 
+def test_native_search_rejects_slot_only_library_without_a_slot_contract(tmp_path: Path) -> None:
+    compiler, runtime = os.getenv("ELISA_STAGE1"), os.getenv("ELISA_RUNTIME_OBJ")
+    if not compiler or not runtime:
+        pytest.skip("set ELISA_STAGE1 and ELISA_RUNTIME_OBJ to build the slot expert")
+    library = tmp_path / "slots.so"
+    native.build_expert(Path(compiler), HERE / "slots.elisa", Path(runtime), library)
+    declaration = Declaration("sample.unary", "source", "result")
+    declaration.manifest = replace(declaration.manifest, effects=frozenset())
+    search = NativeEnumeration([declaration], [library], declaration.manifest.contract,
+                               types=("source", "result"))
+    with pytest.raises(RuntimeError) as unavailable:
+        search.search(b"ab", array("q", [1, 2]), array("q", [1]), max_size=2, max_work=200, value_room=2)
+    assert getattr(unavailable.value, "code") == 3
+
+
 @pytest.mark.parametrize("room", [1, 2])
 def test_native_search_unary_response_bounds(library: Path, room: int) -> None:
     declaration = Declaration("sample.unary", "source", "result")
