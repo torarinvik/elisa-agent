@@ -399,3 +399,25 @@ def test_coded_history_pickle_preserves_votes_and_accepts_scalar_updates() -> No
     assert restored.cases == learner.cases
     for row, action, _ in restored.cases:
         assert restored.votes(row, action) == learner.votes(row, action)
+
+
+@pytest.mark.parametrize("inspect", [False, True])
+def test_rejected_coded_action_keeps_history_aligned(inspect: bool) -> None:
+    learner = Inquiry(range(2), lambda row, probe: row[probe], largest=1, coded=True)
+    learner.judge_rows(np.array([[0, 0]]), ["first"], [True])
+    if inspect:
+        assert len(learner.cases) == 1
+
+    class InvalidAction:
+        def __hash__(self) -> int:
+            raise TypeError("invalid action")
+
+    with pytest.raises(TypeError, match="invalid action"):
+        learner.judge_rows(np.array([[0, 1], [1, 1]]), ["discard", InvalidAction()], [True, False])
+    assert learner.judgements == learner._relevance.judgements == 1
+    assert learner.studied == 2
+    assert learner._plain()[3] == ["first"]
+    learner.judge_rows(np.array([[1, 0]]), ["next"], [False])
+    assert learner.cases == [((0, 0), "first", True), ((1, 0), "next", False)]
+    assert learner._plain()[1].tolist() == [0, 1]
+    assert learner.votes((1, 0), "next") == (0.0, 1.0)

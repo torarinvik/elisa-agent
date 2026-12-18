@@ -90,6 +90,15 @@ def _episodes() -> Any:
 Case = tuple[tuple[Hashable, ...], Hashable, bool]
 
 
+class _ActionCodes(dict[Hashable, int]):
+    """Number shared actions densely in first-seen order."""
+
+    def __missing__(self, action: Hashable) -> int:
+        code = len(self)
+        self[action] = code
+        return code
+
+
 class SelfCodes(dict):
     """Codes for readings that are already non-negative integers: each reading is its own code."""
 
@@ -308,11 +317,14 @@ class Inquiry:
         labels, verdicts = list(actions), list(map(bool, good))
         if len(labels) != len(rows) or len(verdicts) != len(rows):
             raise ValueError("judgements changed during admission")
+        if self._deferred_actions is None and start:
+            # Flush earlier scalar updates before validating the incoming action column.
+            self._plain()
+        history = self._plain((rows, labels, verdicts))[0]
         if self._deferred_actions is not None:
-            self._plain((rows, labels, verdicts))
             self._deferred_actions.extend(labels)
         else:
-            listed = rows.tolist()
+            listed = history[start:].tolist()
             self.cases.extend(zip(map(tuple, listed), labels, verdicts, strict=True))
             self._codes.extend(listed)
             self._good.extend(verdicts)
@@ -456,7 +468,7 @@ class Inquiry:
         if done is None or done[0] is not frames or done[1] > stop:
             empty = (np.empty((0, len(self.probes)), dtype=np.int64), np.empty(0, dtype=np.int64),
                      np.empty(0, dtype=bool))
-            done = (frames, 0, *empty, {}, None)
+            done = (frames, 0, *empty, _ActionCodes(), None)
         _, counted, codes, actions, good, names, published = done
         if incoming is not None:
             stop += len(incoming[0])
@@ -493,7 +505,7 @@ class Inquiry:
                 good[counted:stop] = self._good[counted:]
             known = len(names)
             try:
-                actions[counted:stop] = [names.setdefault(group, len(names)) for group in groups]
+                actions[counted:stop] = np.fromiter(map(names.__getitem__, groups), np.int64, stop - counted)
             except BaseException:
                 while len(names) > known:
                     names.popitem()
