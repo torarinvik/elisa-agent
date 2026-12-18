@@ -36,6 +36,7 @@ finds which of them matter.
 
 from array import array
 from collections.abc import Callable, Hashable, Sequence
+from functools import lru_cache
 from itertools import combinations
 from math import comb, log
 from operator import itemgetter
@@ -247,6 +248,12 @@ def _check_readings(rows: np.ndarray) -> None:
         raise ValueError("coded readings must fit in signed 64-bit integers")
 
 
+@lru_cache
+def _set_count(components: int, largest: int) -> int:
+    """Number of records per action for a given component layout."""
+    return sum(comb(components, size) for size in range(min(largest, components) + 1))
+
+
 class ReplayedRelevance:
     """``Relevance`` with each action apart and no ordered or context components, counted in Elisa.
 
@@ -269,7 +276,7 @@ class ReplayedRelevance:
             raise RuntimeError("replayed relevance requires a compiled episodes extension with relevance_replay")
         self._native, self.components, self.largest = module, components, largest
         self.keep, self.negligible, self.odds = keep, negligible, odds
-        self._sets = sum(comb(components, size) for size in range(min(largest, components) + 1))
+        self._sets = _set_count(components, largest)
         self._values: dict[Hashable, int] = {} if values is None else values
         self._actions = _ActionCodes()
         self._judgements = 0
@@ -393,32 +400,37 @@ class ReplayedRelevance:
         # Consecutive alternatives often share an immutable observation.
         previous: Observation | None = None
         row: list[int] = []
-        readings: list[int] = []
+        readings: list[int] | None = None
         alternatives: list[int] = []
         actions_by_name = self._actions
         unknown = len(actions_by_name)
         for observation, action in pairs:
             if previous is None or observation is not previous:
+                if readings is None and alternatives:
+                    # Expand the common prefix only when a different row arrives.
+                    readings = row * len(alternatives)
                 row = self._coded(observation)
                 previous = observation if type(observation) is tuple else None
-            readings.extend(row)
+            if readings is not None:
+                readings.extend(row)
             alternatives.append(actions_by_name.get(action, unknown))
-        queries = np.array(readings, dtype=np.int64)
-        asked = np.array(alternatives, dtype=np.int64)
+        shared = readings is None and bool(alternatives)
+        queries = array("q", row if readings is None else readings)
+        asked = array("q", alternatives)
         settings = (self.components, self.largest, float(self.keep), float(self.negligible), bool(self.odds))
         if goods:
             records, classes = self._reserve(len(goods))
             batch = (*records, *classes, *settings, codes, actions, goods, queries, asked, votes.reshape(-1))
             if self._classes and classes is not self._classes:
-                status = self._native.relevance_grow_replay(*self._classes, *batch)
+                status = self._native.relevance_grow_replay(*self._classes, *batch, shared)
             else:
-                status = self._native.relevance_replay(*batch, not self._classes)
+                status = self._native.relevance_replay(*batch, not self._classes, shared)
             if status != self._JUDGED:
                 raise RuntimeError(f"reserved relevance storage rejected with status {status}")
             self._records, self._classes = records, classes
             self._pending = (array("q"), array("q"), array("B"))
         else:
-            self._native.relevance_votes(*self._records, *self._classes, *settings, queries, asked, votes.reshape(-1))
+            self._native.relevance_votes(*self._records, *self._classes, *settings, queries, asked, votes.reshape(-1), shared)
         return votes
 
     def votes(self, observation: Observation, action: Hashable) -> tuple[float, float]:

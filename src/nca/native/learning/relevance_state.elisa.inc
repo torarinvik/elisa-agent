@@ -89,9 +89,13 @@ module RelevanceState:
                 # Writes go through the caller's arrays, so this loop yields nothing.
                 for row, action in actions.enumerate():
                     first = action.usize() * sets
-                    for set in 0..<sets:
-                        continue if records.alive[first + set] == 0
-                        judged_class(settings, records, classes, Key{members: members[ends[set].usize()..<ends[set + 1].usize()], row: codes[row * settings.width..<(row + 1) * settings.width], set: set.i64(), action: action}, first + set, good[row] == 1)
+                    _ =
+                        readings = codes[row * settings.width..<(row + 1) * settings.width]
+                        verdict = good[row] == 1
+                        for set in 0..<sets:
+                            continue if records.alive[first + set] == 0
+                            key: Key = Key{members: members[ends[set].usize()..<ends[set + 1].usize()], row: readings, set: set.i64(), action: action}
+                            judged_class(settings, records, classes, key, first + set, verdict)
                     dropped(settings, records, first, sets)
             Judged
 
@@ -103,8 +107,10 @@ module RelevanceState:
         def votes_family(settings: Settings&, records: Records&, classes: Classes&, members: view[i64], ends: view[i64], queries: view[i64], asked: view[i64], tallies: mutable view[f64]) -> void can[Memory.Allocate, Abort.Panic]:
             requires ends.len >= 2
             sets: usize = ends.len - 1
-            for query in 0..<asked.len |tallies|:
-                share: (good: f64, bad: f64) = voted(settings, records, classes, members, ends, sets, queries[query * settings.width..<(query + 1) * settings.width], asked[query])
+            # All actions can borrow the same observation row.
+            stride = 0 if queries.len == settings.width else settings.width
+            for query, action in asked.enumerate() |tallies|:
+                share: (good: f64, bad: f64) = voted(settings, records, classes, members, ends, sets, queries[query * stride:query * stride + settings.width], action)
                 tallies[2 * query] <- share.good
                 tallies[2 * query + 1] <- share.bad
 

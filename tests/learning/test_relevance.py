@@ -232,6 +232,49 @@ def test_replay_capacity_and_query_failures_leave_state_and_tallies_unchanged() 
     assert list(tallies) == [2, 0]
 
 
+def test_shared_votes_distinguish_colliding_codes_after_growth() -> None:
+    import numpy as np
+
+    # Each pair has the same remainder under the class table modulus.
+    largest = 2**63 - 1
+    codes = [0, 2**31 - 1, largest, largest % (2**31 - 1)]
+    learner = ReplayedRelevance(1, largest=2, values={code: code for code in codes})
+    rows = np.array(codes, dtype=np.int64).reshape(-1, 1)
+    for repeats in (1, 16):
+        learner.judge_coded(np.tile(rows, (repeats, 1)), ["a"] * 4 * repeats, [True, False] * 2 * repeats)
+        for index, code in enumerate(codes):
+            row = (code,)
+            expected = [1, 0] if index % 2 == 0 else [0, 1]
+            assert learner.votes_many([(row, "a"), (row, "b")]).tolist() == [expected, [0, 0]]
+
+
+def test_shared_queries_require_one_row_and_explicit_broadcast() -> None:
+    from array import array
+
+    learner = ReplayedRelevance(1, largest=1)
+    observation = (0,)
+    learner.judge(observation, "a", True)
+    learner.judge(observation, "b", False)
+    pairs = [(observation, "a"), (observation, "b"), (observation, "unknown")]
+    expected = [[2, 0], [0, 2], [0, 0]]
+    assert learner.votes_many(pairs).tolist() == expected
+    assert learner.votes_many(pairs).tolist() == expected
+    state = (*learner._records, *learner._classes, 1, 1, 0.0, 1e-9, False)
+    asked = array("q", [0, 1, 2])
+    answers = array("d", [-1] * 6)
+    votes = learner._native.relevance_votes
+    with pytest.raises(learner._native.EpisodeError):
+        votes(*state, array("q", [0]), asked, answers)
+    with pytest.raises(learner._native.EpisodeError):
+        votes(*state, array("q", [0, 1]), asked, answers, True)
+    assert list(answers) == [-1] * 6
+    votes(*state, array("q", [0]), asked, answers, True)
+    assert list(answers) == [2, 0, 0, 2, 0, 0]
+    for _ in range(40):
+        learner.judge(observation, "a", True)
+    assert learner.votes_many(pairs).tolist() == expected
+
+
 def test_replay_preserves_query_order_across_shared_and_changing_observations() -> None:
     learner = ReplayedRelevance(1, largest=1)
     first, second = (0,), (1,)
