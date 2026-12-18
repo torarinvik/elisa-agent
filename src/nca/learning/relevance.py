@@ -454,7 +454,6 @@ class ReplayedRelevance:
     def _evaluate(self, pairs: Sequence[tuple[Observation, Hashable]], tallies: np.ndarray,
                   guesses: Random | None) -> int | None:
         """Flush pending rows, fill tallies and optionally select an alternative."""
-        codes, actions, goods = self._pending
         # Consecutive alternatives often share an immutable observation.
         previous: Observation | None = None
         row: list[int] = []
@@ -475,6 +474,23 @@ class ReplayedRelevance:
         shared = readings is None and bool(alternatives)
         queries = array("q", row if readings is None else readings)
         asked = array("q", alternatives)
+        return self._evaluate_columns(queries, asked, tallies, shared=shared, guesses=guesses)
+
+    @_relevance_operation
+    def _votes_indexed(self, rows: np.ndarray, actions: np.ndarray) -> np.ndarray:
+        """Query already-coded columns in this learner's action numbering."""
+        if not self._judgements or (not len(actions) and not self._pending[2]):
+            return np.zeros((len(actions), 2))
+        votes = np.empty((len(actions), 2))
+        try:
+            self._evaluate_columns(rows.ravel(), np.ascontiguousarray(actions), votes.ravel())
+        except self._native.EpisodeError as error:
+            raise ValueError("invalid coded relevance query") from error
+        return votes
+
+    def _evaluate_columns(self, queries: array | np.ndarray, asked: array | np.ndarray, tallies: np.ndarray,
+                          *, shared: bool = False, guesses: Random | None = None) -> int | None:
+        codes, actions, goods = self._pending
         settings = (self.components, self._member_limit, float(self.keep), float(self.negligible), bool(self.odds))
         count = None
         if goods:

@@ -191,7 +191,13 @@ def appending_indexed() -> tuple[Callable[[], int], Callable[[], None]]:
     return _appending(typed=True, indexed=True)
 
 
-def _appending(*, typed: bool, indexed: bool = False) -> tuple[Callable[[], int], Callable[[], None]]:
+def appending_and_voting_indexed() -> tuple[Callable[[], int], Callable[[], None]]:
+    """Keep both the incoming judgments and the outgoing queries numeric."""
+    return _appending(typed=True, indexed=True, indexed_votes=True)
+
+
+def _appending(*, typed: bool, indexed: bool = False,
+               indexed_votes: bool = False) -> tuple[Callable[[], int], Callable[[], None]]:
     import numpy as np
 
     from nca.learning.inquiry import Inquiry, InquiryActionCatalog
@@ -211,6 +217,8 @@ def _appending(*, typed: bool, indexed: bool = False) -> tuple[Callable[[], int]
     latest: list[np.ndarray] = []
     ids = np.asarray(actions, dtype=np.int64)
     catalog = InquiryActionCatalog(range(4))
+    queries = np.asarray([row for row, _ in pairs], dtype=np.int64)
+    alternatives = np.asarray([action for _, action in pairs], dtype=np.int64)
 
     def run() -> int:
         learner = Inquiry(range(6), lambda row, probe: row[probe], largest=1, limit=1, coded=True, price=0.1)
@@ -222,7 +230,10 @@ def _appending(*, typed: bool, indexed: bool = False) -> tuple[Callable[[], int]
                 learner.judge_rows(rows[batch], actions[batch], verdicts[batch])
             if learner.view != [0]:
                 raise RuntimeError("expected a stable one-probe view")
-            latest.append(learner._relevance.votes_many(pairs))
+            if indexed_votes:
+                latest.append(learner.votes_indexed_rows(queries, alternatives, catalog=catalog))
+            else:
+                latest.append(learner._relevance.votes_many(pairs))
         return len(rows)
 
     def check() -> None:

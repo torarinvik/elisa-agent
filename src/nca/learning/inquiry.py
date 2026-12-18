@@ -390,6 +390,27 @@ class Inquiry:
         self.studied += len(self.probes) * len(rows)
         self._replayed(start, history)
 
+    def votes_indexed_rows(self, rows: np.ndarray, actions: np.ndarray, *,
+                           catalog: InquiryActionCatalog) -> np.ndarray:
+        """Vote on coded observations already projected onto the current view.
+
+        Each row is in the same order and coding as the result of observing the
+        requested action. Action IDs index the supplied catalog.
+        """
+        if not isinstance(self._names, SelfCodes):
+            raise ValueError("only a coded learner is given rows of readings")
+        rows, actions = np.asarray(rows), np.asarray(actions)
+        if actions.ndim != 1 or rows.shape != (len(actions), len(self.view)):
+            raise ValueError("expected one row over the current view per indexed action")
+        if rows.dtype != np.int64 or actions.dtype != np.int64:
+            raise TypeError("expected int64 readings and action IDs")
+        if len(actions) and (actions.min() < 0 or actions.max() >= len(catalog.actions)):
+            raise ValueError("action ID outside the inquiry catalog")
+        if self._indexed_catalog is catalog and not self.frames:
+            return self._relevance._votes_indexed(rows, actions)
+        return self._relevance.votes_many([(row, self.frame(catalog.actions[index])[0])
+                                           for row, index in zip(rows.tolist(), actions, strict=True)])
+
     def _recorded(self, situation: Any, action: Hashable, good: bool) -> tuple[Hashable, ...]:
         """Reads every probe in ``situation`` and keeps the judgement; returns the readings."""
         return self._kept(tuple(self.read(situation, probe) for probe in self.probes), action, good)

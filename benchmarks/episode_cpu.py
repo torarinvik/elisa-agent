@@ -271,6 +271,12 @@ def measure(run: Callable[[], int], check: Callable[[], None] | None, clock: Any
 
 # The representative sustained control of each workload: its name, provider, kernel, further
 # arguments, and the test libraries (tests/native) it reads from the environment.
+INDEXED_INQUIRY_ENTRIES = (
+    "--entry", "view_replay", "--entry", "project_readings", "--entry", "relevance_replay", "--entry",
+    "relevance_grow_replay", "--entry", "pack_indexed_judgements", "--calls-per-batch", "2",
+    "--calls-per-batch", "2", "--calls-per-batch", "1", "--calls-per-batch", "1", "--calls-per-batch", "2",
+)
+
 WORKLOADS: tuple[tuple[str, str, str, tuple[str, ...], tuple[str, ...]], ...] = (
     ("planning", "planning:batched", "planning", (), ()),
     ("changing risk, mappings", "planning:mapped_risk", "planning", ("--entry", "risk_prices"), ()),
@@ -447,9 +453,9 @@ WORKLOADS: tuple[tuple[str, str, str, tuple[str, ...], tuple[str, ...]], ...] = 
      ("--entry", "view_replay", "--entry", "project_readings", "--entry", "relevance_replay", "--entry", "relevance_grow_replay",
       "--calls-per-batch", "2", "--calls-per-batch", "2", "--calls-per-batch", "1", "--calls-per-batch", "1"), ()),
     ("inquiry append, numeric actions and verdicts", "learning.inquiry:appending_indexed", "episodes",
-     ("--entry", "view_replay", "--entry", "project_readings", "--entry", "relevance_replay", "--entry",
-      "relevance_grow_replay", "--entry", "pack_indexed_judgements", "--calls-per-batch", "2",
-      "--calls-per-batch", "2", "--calls-per-batch", "1", "--calls-per-batch", "1", "--calls-per-batch", "2"), ()),
+     INDEXED_INQUIRY_ENTRIES, ()),
+    ("inquiry append and vote, numeric columns", "learning.inquiry:appending_and_voting_indexed", "episodes",
+     INDEXED_INQUIRY_ENTRIES, ()),
     ("live judging", "learning.inquiry:judging", "episodes", ("--entry", "inquire"), ("WORLD",)),
 )
 

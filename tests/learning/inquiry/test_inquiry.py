@@ -443,6 +443,16 @@ def test_indexed_batches_defer_labels_and_keep_independent_catalogs() -> None:
         assert indexed.judgements == control.judgements
         assert "cases" not in vars(indexed)
         assert indexed.view == control.view
+        projected = rows[:, indexed.view]
+        expected = [control.votes(row.tolist(), catalog.actions[action])
+                    for row, action in zip(rows, actions, strict=True)]
+        np.testing.assert_array_equal(indexed.votes_indexed_rows(projected, actions, catalog=catalog), expected)
+        # Flushed queries use the same action numbering as incremental replay.
+        np.testing.assert_array_equal(indexed.votes_indexed_rows(projected, actions, catalog=catalog), expected)
+        np.testing.assert_array_equal(indexed.votes_indexed_rows(projected[::2], actions[::2], catalog=catalog),
+                                      expected[::2])
+        with pytest.raises(ValueError, match="action ID outside the inquiry catalog"):
+            indexed.votes_indexed_rows(projected, actions + len(catalog.actions), catalog=catalog)
         for row, action in zip(rows, actions, strict=True):
             assert indexed.votes(row.tolist(), catalog.actions[action]) == control.votes(row.tolist(), catalog.actions[action])
 
@@ -450,6 +460,7 @@ def test_indexed_batches_defer_labels_and_keep_independent_catalogs() -> None:
     assert restored.cases == indexed.cases == control.cases
     assert restored.view == control.view
     assert restored.votes((0, 1), "right") == control.votes((0, 1), "right")
+    np.testing.assert_array_equal(restored.votes_indexed_rows(projected, actions, catalog=catalog), expected)
     indexed.judge_rows(rows[:1], ["new"], good[:1])
     assert catalog.actions == ("left", "right", "unused")
     other = Inquiry(range(2), getitem, largest=1, coded=True, price=.1)

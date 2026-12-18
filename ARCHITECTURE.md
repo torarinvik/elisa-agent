@@ -2080,6 +2080,9 @@ before the tail becomes visible. With a stable catalog and plain view
 growth, Inquiry keeps the history numeric until a caller requests the
 Python cases or saves the model. Switching catalogs or using action
 transforms resolves the labels through the ordinary admission path.
+`Inquiry.votes_indexed_rows` takes the same action catalog and readings
+already projected onto the current view. When the learner holds those
+action IDs, the replay binding consumes the columns directly.
 
 Python reserves private record and class arrays for the first batch.
 Inquiry and Python replay share the same Elisa class-table sizing rule.
