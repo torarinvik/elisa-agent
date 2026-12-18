@@ -2075,10 +2075,11 @@ consume numeric views without Python objects.
 
 Numeric producers can install an `InquiryActionCatalog` and pass int64
 action IDs and boolean verdicts to `Inquiry.judge_indexed_rows`. The
-Elisa kernel stages the columns and checks the readings and action IDs
-before the tail becomes visible. With a stable catalog and plain view
-growth, Inquiry keeps the history numeric until a caller requests the
-Python cases or saves the model. Switching catalogs or using action
+Elisa kernel stages the columns, checks the readings and action IDs, and
+replays view growth in one call before the tail becomes visible.
+With a stable catalog and plain view growth, Inquiry keeps the history
+numeric until a caller requests the Python cases or saves the model.
+Switching catalogs or using action
 transforms resolves the labels through the ordinary admission path.
 `Inquiry.votes_indexed_rows` takes the same action catalog and readings
 already projected onto the current view. When the learner holds those

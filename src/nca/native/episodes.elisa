@@ -519,6 +519,18 @@ def view_replay(codes: view[i64], actions: view[i64], good: view[u8], start: i64
     raise EpisodeError.InvalidContract if start < 0 or start.usize() > actions.len
     ViewGrowth::replayed(judged, start.usize(), view, length.usize(), largest, price, limit, offers).i64()
 
+# Stage an indexed tail and replay its growth before publishing the new history.
+def stage_indexed_judgements(codes: view[i64], actions: view[i64], verdicts: view[u8], count: usize, readings: mutable view[i64], judged: mutable view[i64], good: mutable view[u8], probes: i64, view: mutable view[i64], length: i64, largest: i64, price: f64, limit: i64) -> i64 error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
+    raise EpisodeError.InvalidContract if:
+        probes < 0 or actions.len > judged.len or good.len != judged.len
+        probes == 0 and readings.len != 0
+        probes > 0 and (readings.len % probes.usize() != 0 or readings.len / probes.usize() != judged.len)
+    start: usize = judged.len - actions.len
+    return -1 if not pack_indexed_judgements(codes, actions, verdicts, count, readings[start * probes.usize():], judged[start:], good[start:])
+    return length if probes == 0 or largest < 1
+    offers: mutable darray[f64] = [0.0 for _ in 0..<probes.usize()]
+    try view_replay(readings, judged, good, start.i64(), probes, view, length, largest, price, limit, offers[:])
+
 # An inquiring learner run against the world library at `world_path` (InquiryLoop::run): one
 # step per entry of `verdicts`, the chosen action and the verdict on it written for each.
 # Returns the view's length, its probes in `view`; `taken` gets the steps run before the world ended.
@@ -590,7 +602,7 @@ export pymodule episodes:
     fn probe_costs
     fn pack_judgements
     fn pack_typed_judgements
-    fn pack_indexed_judgements
+    fn stage_indexed_judgements
     fn project_readings
     fn project_images
     fn ordered_images

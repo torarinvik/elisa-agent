@@ -66,6 +66,7 @@ of them to look through.
 
 from array import array
 from collections.abc import Callable, Hashable, Sequence
+from dataclasses import dataclass
 from functools import cached_property
 from itertools import combinations
 from operator import is_
@@ -106,11 +107,14 @@ class InquiryActionCatalog:
         return self._labels
 
 
-class _IndexedJudgements(NamedTuple):
+@dataclass(slots=True)
+class _IndexedJudgements:
     rows: np.ndarray
     actions: np.ndarray
     good: np.ndarray
     catalog: InquiryActionCatalog
+    view: np.ndarray
+    held: int
 
 
 class SelfCodes(dict):
@@ -304,17 +308,21 @@ class Inquiry:
     def _replayed(self, start: int, history: _History) -> None:
         """Grows the view after each judgement past the first ``start`` natively, then learns over it."""
         held = list(self.view)
-        codes, actions, good, groups = history
         if self.largest >= 1 and self.probes:
+            codes, actions, good, _ = history
             view = np.zeros(len(self.probes), dtype=np.int64)
             view[:len(held)] = held
             length = _episodes().view_replay(codes.ravel(), actions, good.view(np.uint8), start, len(self.probes),
                                              view, len(held), self.largest, float(self.price),
                                              -1 if self.limit is None else self.limit, np.empty(len(self.probes)))
             self.view = view[:length].tolist()
-        if self.view != held:
+        self._relearn(start, history, view_changed=self.view != held)
+
+    def _relearn(self, start: int, history: _History, *, view_changed: bool) -> None:
+        if view_changed:
             self._learn(history)
         else:
+            codes, actions, good, groups = history
             rows = self._project(codes[start:], actions[start:], groups, episodes=self._relevance._native)
             self._relevance._append_columns(rows, actions[start:], good[start:], groups)
 
@@ -384,11 +392,16 @@ class Inquiry:
             self.judge_rows(rows, [catalog.actions[index] for index in actions], good)
             return
         start = self.judgements
-        incoming = _IndexedJudgements(rows, actions, good, catalog)
+        held = len(self.view)
+        view = np.empty(len(self.probes), dtype=np.int64)
+        view[:held] = self.view
+        incoming = _IndexedJudgements(rows, actions, good, catalog, view, held)
         history = self._plain(incoming)
         self._indexed_catalog = catalog
         self.studied += len(self.probes) * len(rows)
-        self._replayed(start, history)
+        if incoming.held != held:
+            self.view = view[:incoming.held].tolist()
+        self._relearn(start, history, view_changed=incoming.held != held)
 
     def votes_indexed_rows(self, rows: np.ndarray, actions: np.ndarray, *,
                            catalog: InquiryActionCatalog) -> np.ndarray:
@@ -550,7 +563,9 @@ class Inquiry:
                      np.empty(0, dtype=bool))
             done = (frames, 0, *empty, _ActionCodes(), None)
         _, counted, codes, actions, good, names, published = done
-        if incoming is not None:
+        if isinstance(incoming, _IndexedJudgements):
+            stop += len(incoming.rows)
+        elif incoming is not None:
             stop += len(incoming[0])
         if counted == stop and published is not None:
             return (*published, list(names))
@@ -567,12 +582,16 @@ class Inquiry:
         if isinstance(incoming, _IndexedJudgements):
             if self._indexed_catalog is not incoming.catalog:
                 names = _ActionCodes(incoming.catalog._indices)
-            if not _episodes().pack_indexed_judgements(
+            length = _episodes().stage_indexed_judgements(
                 incoming.rows.ravel(), np.ascontiguousarray(incoming.actions),
                 np.ascontiguousarray(incoming.good).view(np.uint8), len(names),
-                codes[counted:stop].ravel(), actions[counted:stop], good[counted:stop].view(np.uint8),
-            ):
+                codes[:stop].ravel(), actions[:stop], good[:stop].view(np.uint8), len(self.probes),
+                incoming.view, incoming.held, self.largest, float(self.price),
+                -1 if self.limit is None else self.limit,
+            )
+            if length < 0:
                 raise ValueError("indexed inquiry requires nonnegative readings and action IDs in the catalog")
+            incoming.held = length
         elif counted < stop:
             if incoming is not None:
                 rows, labels, flags = incoming

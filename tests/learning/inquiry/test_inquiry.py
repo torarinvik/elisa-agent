@@ -487,6 +487,24 @@ def test_rejected_indexed_append_preserves_the_prior_history() -> None:
     assert learner.cases == [((0, 0), "a", True), ((1, 1), "a", False), ((0, 0), "b", True)]
 
 
+def test_rejected_indexed_growth_leaves_the_staged_tail_unpublished() -> None:
+    from operator import getitem
+
+    catalog = InquiryActionCatalog(("a",))
+    learner = Inquiry(range(1), getitem, largest=1, coded=True)
+    rows, actions, good = np.array([[0]]), np.array([0]), np.array([True])
+    learner.judge_indexed_rows(rows, actions, good, catalog=catalog)
+    counts = learner.judgements, learner.studied
+    learner.price = float("nan")
+    with pytest.raises(learner._relevance._native.EpisodeError):
+        learner.judge_indexed_rows(rows + 1, actions, ~good, catalog=catalog)
+    assert (learner.judgements, learner.studied) == counts
+    assert learner.view == []
+    learner.price = .1
+    learner.judge_indexed_rows(rows + 2, actions, ~good, catalog=catalog)
+    assert learner.cases == [((0,), "a", True), ((2,), "a", False)]
+
+
 def test_packed_verdicts_are_snapshotted_before_label_callbacks() -> None:
     from unittest.mock import patch
 
