@@ -236,15 +236,11 @@ handler static StorePaths(ids: py::Object, columns: py::Object, width: i64, last
                 row * width + column
         true
 
-def visit_paths(paths: py::Object, count: usize) -> i64 can[ObservedPath, Abort.Panic]:
-    return -1 if PySequence_Size(paths) != count.isize()
+def visit_paths(paths: view[py::Object], count: usize) -> i64 can[ObservedPath, Abort.Panic]:
+    return -1 if paths.len != count
     written: usize =
-        for position in 0..<count |start: mutable usize = 0| -> start:
-            path: py::Object =
-                item: py::Object = get PySequence_GetItem(paths, position.isize()) else return -1
-                defer block:
-                    Py_DecRef(item)
-                get PySequence_Tuple(item) else return -1
+        for position, item in paths.enumerate() |start: mutable usize = 0| -> start:
+            path: py::Object = get PySequence_Tuple(item) else return -1
             defer block:
                 Py_DecRef(path)
             return -1 if PyTuple_Size(path) != 2
@@ -253,8 +249,9 @@ def visit_paths(paths: py::Object, count: usize) -> i64 can[ObservedPath, Abort.
             start <-
                 stop: usize =
                     length: isize = PySequence_Size(moves)
-                    return -1 if length < 0 or length.usize() > (9223372036854775807 / 8) - start
-                    return -1 if PySequence_Size(states) != length + 1
+                    return -1 if:
+                        length < 0 or length.usize() > (9223372036854775807 / 8) - start
+                        PySequence_Size(states) != length + 1
                     start + length.usize()
                 return -1 if not ObservedPath.accept(position, states, moves, start, stop)
                 stop
@@ -263,12 +260,12 @@ def visit_paths(paths: py::Object, count: usize) -> i64 can[ObservedPath, Abort.
 permission PathInput:
     includes ObservedPath
 
-def measure_paths(paths: py::Object, boundaries: mutable view[i64]) -> i64 can[Abort.Panic]:
+def measure_paths(paths: view[py::Object], boundaries: mutable view[i64]) -> i64 can[Abort.Panic]:
     can ObservedPath as PathInput:
         can ObservedPath with MeasurePaths(boundaries):
             return visit_paths(paths, boundaries.len)
 
-def encode_paths(paths: py::Object, ids: py::Object, columns: py::Object, width: i64, choices: mutable view[i64], boundaries: view[i64]) -> bool can[Abort.Panic]:
+def encode_paths(paths: view[py::Object], ids: py::Object, columns: py::Object, width: i64, choices: mutable view[i64], boundaries: view[i64]) -> bool can[Abort.Panic]:
     return false if width <= 0
     can ObservedPath as PathInput:
         can ObservedPath with StorePaths(ids, columns, width, last_transition_row(width), choices, boundaries):
@@ -296,7 +293,7 @@ handler static InstallPaths(layers: py::Object, boundaries: mutable view[i64]) f
         boundaries[position] <- stop.i64()
         true
 
-def install_paths(paths: py::Object, layers: py::Object, boundaries: mutable view[i64]) -> i64 can[Abort.Panic]:
+def install_paths(paths: view[py::Object], layers: py::Object, boundaries: mutable view[i64]) -> i64 can[Abort.Panic]:
     return -1 if PyList_Size(layers) != 0
     can ObservedPath as PathInput:
         can ObservedPath with InstallPaths(layers, boundaries):

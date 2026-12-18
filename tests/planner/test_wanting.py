@@ -658,6 +658,28 @@ def test_inverse_installation_rechecks_path_lengths_after_callbacks() -> None:
         learner.prepare(paths)
 
 
+def test_inverse_path_encoding_keeps_later_paths_alive_during_label_lookup() -> None:
+    from nca import native
+
+    kernel = native.load("planning")
+    if kernel is None:
+        pytest.skip("requires the native planning extension")
+
+    class ReleasingLabel(str):
+        def __hash__(self) -> int:
+            paths.clear()
+            return super().__hash__()
+
+    paths = [([2, 1], [ReleasingLabel("left")]), ([1, 0], ["left"])]
+    ends = array("q", [0, 0])
+    choices = array("q", [0, 0])
+    assert kernel.measure_paths(paths, ends) == 2
+    assert kernel.encode_paths(paths, {2: 2, 1: 1}, {"left": 1}, 3, choices, ends)
+    assert not paths
+    assert choices == array("q", [7, 4])
+    assert not kernel.encode_paths(paths, {}, {}, 3, choices, ends)
+
+
 def test_inverse_path_handlers_validate_each_boundary_and_preserve_lookup_errors() -> None:
     from nca import native
 

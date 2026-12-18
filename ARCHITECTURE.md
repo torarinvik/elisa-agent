@@ -2685,7 +2685,10 @@ to alternate two sets of observations on one installed model. Substitute
 `planning:installed_inverse` for fixed evidence or `planning:inverse`
 to include fresh callback installation. Each batch checks all weights
 after 100 training rounds. The Python binding uses three static handlers
-for `ObservedPath`. Installation groups decision states by remaining
+for `ObservedPath`. Each traversal holds a read-only view of the outer
+path sequence so a label callback can clear the original list without
+invalidating later paths. The next call takes a fresh snapshot.
+Installation groups decision states by remaining
 depth and records cumulative path lengths in the same pass. Replacement
 paths only need measurement. Encoding rechecks every boundary after
 model callbacks and fills the caller's choice buffer. The standalone
