@@ -61,7 +61,7 @@ module InquiryLoop:
         # of `view` held, and returns how many the view holds at the end; the steps run
         # before the world ended are filled in and their count returned beside it.
         def run(settings: Inquirer&, seed: u64, view: mutable view[i64], length: usize, steps: mutable ChosenSteps&) -> (held: usize, taken: usize) error[EpisodeError] can[Memory.Allocate, Abort.Panic, InquiryWorld]:
-            for step in 0..<steps.verdicts.len |view, steps, held: mutable usize = length, taken: mutable usize = 0, state: mutable Inquiring = fresh(settings, length, seed)| -> (held, taken):
+            for step in 0..<steps.verdicts.len |view, steps, held: mutable usize = length, taken: mutable usize = 0, state: mutable Inquiring = try fresh(settings, length, seed)| -> (held, taken):
                 offers: Offered = try offered(step.i64(), settings.probes)
                 break if offers.count == 0
                 state <- try stepped(settings, state, view[0..<held], offers, step, steps)
@@ -109,8 +109,8 @@ module InquiryLoop:
 
     const FirstSlots: usize = 64
 
-    def fresh(settings: Inquirer&, width: usize, seed: u64) -> Inquiring can[Memory.Allocate, Abort.Panic]:
-        Inquiring{codes: [], actions: [], good: [], numbers: [], counted: empty_counts(settings, width), offers: [0.0 for _ in 0..<settings.probes], random: seed, frames: [], same: [], pivots: [], realigned: false, told: false}
+    def fresh(settings: Inquirer&, width: usize, seed: u64) -> Inquiring error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
+        Inquiring{codes: [], actions: [], good: [], numbers: [], counted: try empty_counts(settings, width, 0), offers: [0.0 for _ in 0..<settings.probes], random: seed, frames: [], same: [], pivots: [], realigned: false, told: false}
 
     # One step: the offer chosen, the world's verdict on it written into `steps`, and the
     # learner with the judgement kept.
@@ -215,11 +215,29 @@ module InquiryLoop:
         (grown, try relearned(settings, state, view[0..<grown]) if grown != held or state.realigned or state.told else state)
 
     def relevance(settings: Inquirer&, width: usize) -> RelevanceState::Settings:
-        RelevanceState::Settings{width: width, largest: settings.largest.usize(), keep: settings.keep, negligible: 1e-9, odds: settings.odds}
+        # A set cannot read more members than this view exposes.
+        bound = settings.largest.usize()
+        RelevanceState::Settings{width: width, largest: width if width < bound else bound, keep: settings.keep, negligible: 1e-9, odds: settings.odds}
 
-    def empty_counts(settings: Inquirer&, width: usize) -> RelevanceCounts can[Memory.Allocate, Abort.Panic]:
-        members, ends = RelevanceState::family(width, settings.largest.usize())
-        RelevanceCounts{members: members, ends: ends, alive: [], predicted: [], contradicted: [], right: [], weight: [], keys: [-1 for _ in 0..<FirstSlots * (2 + settings.largest.usize())], counts: [0 for _ in 0..<2 * FirstSlots], used: [0]}
+    # Open addressing requires a power of two and at most half occupancy.
+    def table_slots(current: usize, used: usize, sets: usize, rows: usize, largest: usize) -> usize error[EpisodeError]:
+        # A slot needs two counters and a key of at least two i64 values.
+        # Bound the larger allocation in bytes before doubling the table.
+        maximum_slots: usize =
+            maximum_bytes: usize = 18446744073709551615
+            raise EpisodeError.ResourceLimit if largest > maximum_bytes / 8 - 2
+            maximum_bytes / 8 / (2 + largest)
+        raise EpisodeError.ResourceLimit if current == 0 or current > maximum_slots or sets == 0
+        while true |slots: mutable usize = current| -> slots:
+            break if used <= slots / 2 and rows <= (slots / 2 - used) / sets
+            raise EpisodeError.ResourceLimit if slots > maximum_slots / 2
+            slots <- 2 * slots
+
+    def empty_counts(settings: Inquirer&, width: usize, rows: usize) -> RelevanceCounts error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
+        rules = relevance(settings, width)
+        members, ends = RelevanceState::family(width, rules.largest)
+        slots = try table_slots(FirstSlots, 0, ends.count - 1, rows, rules.largest)
+        RelevanceCounts{members: members, ends: ends, alive: [], predicted: [], contradicted: [], right: [], weight: [], keys: [-1 for _ in 0..<slots * (2 + rules.largest)], counts: [0 for _ in 0..<2 * slots], used: [0]}
 
     # The world's offers for `step`, asking again with more room when it needs it.
     def offered(step: i64, probes: usize) -> Offered error[EpisodeError] can[Memory.Allocate, Abort.Panic, InquiryWorld]:
@@ -328,16 +346,12 @@ module InquiryLoop:
             status: i64 = RelevanceState::judge_family(rules, records_of(counted), classes_of(counted), counted.members[:], counted.ends[:], codes[:], actions[:], good[:])
             break if status == RelevanceState::Judged
             raise EpisodeError.ResourceLimit if status != RelevanceState::TableFull and status != RelevanceState::RecordsFull
-            counted <- (regrown(settings, rules, counted, 2 * (counted.used[0].usize() + sets * actions.count)) if status == RelevanceState::TableFull else widened(settings, counted, kinds.usize() * sets))
+            counted <- (try regrown(rules, counted, actions.count) if status == RelevanceState::TableFull else widened(settings, counted, kinds.usize() * sets))
 
-    # The counts with a class table of at least `needed` slots, a power of two.
-    def regrown(settings: Inquirer&, rules: RelevanceState::Settings&, counted: mutable RelevanceCounts, needed: usize) -> RelevanceCounts can[Memory.Allocate, Abort.Panic]:
+    def regrown(rules: RelevanceState::Settings&, counted: mutable RelevanceCounts, rows: usize) -> RelevanceCounts error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
         fresh: mutable RelevanceCounts =
-            slots: usize =
-                while true |slots: mutable usize = counted.counts.count / 2| -> slots:
-                    break if slots >= needed
-                    slots <- 2 * slots
-            RelevanceCounts{members: counted.members, ends: counted.ends, alive: counted.alive, predicted: counted.predicted, contradicted: counted.contradicted, right: counted.right, weight: counted.weight, keys: [-1 for _ in 0..<slots * (2 + settings.largest.usize())], counts: [0 for _ in 0..<2 * slots], used: [0]}
+            slots = try table_slots(counted.counts.count / 2, counted.used[0].usize(), counted.ends.count - 1, rows, rules.largest)
+            RelevanceCounts{members: counted.members, ends: counted.ends, alive: counted.alive, predicted: counted.predicted, contradicted: counted.contradicted, right: counted.right, weight: counted.weight, keys: [-1 for _ in 0..<slots * (2 + rules.largest)], counts: [0 for _ in 0..<2 * slots], used: [0]}
         RelevanceState::regrow(rules, classes_of(counted), classes_of(fresh))
         fresh
 
@@ -351,7 +365,7 @@ module InquiryLoop:
         state.counted <-
             sharing: Shared = shared(settings, state, view, true)
             codes: darray[i64] = [sharing.codes[judgement * settings.probes + probe.usize()] for judgement in 0..<state.good.count for probe in view]
-            try counted_into(settings, empty_counts(settings, view.len), view.len, codes, sharing.kinds, state.good, sharing.count.i64())
+            try counted_into(settings, try empty_counts(settings, view.len, state.good.count), view.len, codes, sharing.kinds, state.good, sharing.count.i64())
         state
 
     # The judgements as their actions share them: each read through its action's turn and

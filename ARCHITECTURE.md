@@ -1958,7 +1958,11 @@ per action. Mutable observations and mixed batches retain separate rows.
 Elisa enumerates the component sets once for both judging and voting. The
 standalone inquiry loop retains this enumeration with the counts across
 votes, judgements and table growth. Rebuilding the counts creates a new
-enumeration for the current view. The loop prepares a separate history
+enumeration for the current view. The loop sizes each key to the smaller
+of the configured set bound and the current view width. On a rebuild it
+reserves space for the known history in one allocation per column.
+Incremental growth uses the same half-full limit and checks the byte
+capacity of the key table before doubling. The loop prepares a separate history
 for shedding only when realignment can remove probes.
 
 Five samples of the fresh replay control on 18 December 2026 measured
