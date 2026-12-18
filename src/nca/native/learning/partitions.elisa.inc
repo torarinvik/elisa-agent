@@ -23,9 +23,10 @@ module Partitions:
 
         # Whether the measurements are finite and ordered and the labels are below `classes`.
         def well_formed(values: view[f64], labels: view[i64], classes: usize) -> bool can[Abort.Panic]:
-            return false if values.len != labels.len or values.len > MaxObservations
-            return false if any label in labels where label < 0 or label.usize() >= classes
-            return false if any value in values where not (value - value == 0.0)
+            return false if:
+                values.len != labels.len or values.len > MaxObservations
+                any label in labels where label < 0 or label.usize() >= classes
+                any value in values where not (value - value == 0.0)
             not (any position in 1..<values.len where values[position - 1] > values[position])
 
         # The best cut of the observations, labels seen first in all of them standing among equals.

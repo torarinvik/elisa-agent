@@ -434,8 +434,9 @@ def fixed_transitions(states: py::Object, actions: py::Object, model: py::Object
 
 def discover_transitions(groups: py::Object, depths: view[i64], actions: py::Object, model: py::Object, ids: py::Object, reached: py::Object, publish: fn(view[i64], view[i64], view[f64]) -> bool) -> bool can[Abort.Panic, Memory.Allocate]:
     count: isize = PyTuple_Size(groups)
-    return false if count < 0 or PyDict_Size(ids) != 0
-    return false if depths.len != 0 and depths.len.i64() != count.i64()
+    return false if:
+        count < 0 or PyDict_Size(ids) != 0
+        depths.len != 0 and depths.len.i64() != count.i64()
     can TransitionRoots as RootInput:
         can TransitionRoots with OrderedRoots(groups):
             return discover_rows(depths, count, actions, model, ids, reached, publish)

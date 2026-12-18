@@ -71,8 +71,9 @@ extend IndexedPages:
         # value_digest frames each UTF-8 string by its byte length. Outcomes
         # constrain the evidence but do not contribute to the benchmark identity.
         def check_evidence(outcomes: view[u8], expected: view[u8]) -> bool error[RootError] can[EvidenceSource, Abort.Panic, Memory.Allocate]:
-            return false if outcomes.len == 0 or expected.len != 71
-            return false if any bit in outcomes where bit != '0' and bit != '1'
+            return false if:
+                outcomes.len == 0 or expected.len != 71
+                any bit in outcomes where bit != '0' and bit != '1'
             actual: u8[71] =
                 encoded: dstr =
                     header: mutable dstr = ""

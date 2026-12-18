@@ -52,9 +52,10 @@ extend IndexedPages:
             channel
 
         def same_metadata(run: RecordMetadataRun&, item: RecordValue&) -> bool can[Abort.Panic]:
-            return false if run.type_id[:].sview() != item.type_id[:].sview() or run.producer[:].sview() != item.producer[:].sview()
-            return false if run.observed_at[:].sview() != item.observed_at[:].sview() or run.confidence[:].sview() != item.confidence[:].sview()
-            return false if run.supersedes[:].sview() != item.supersedes[:].sview() or run.parents.count != item.parents.count
+            return false if:
+                run.type_id[:].sview() != item.type_id[:].sview() or run.producer[:].sview() != item.producer[:].sview()
+                run.observed_at[:].sview() != item.observed_at[:].sview() or run.confidence[:].sview() != item.confidence[:].sview()
+                run.supersedes[:].sview() != item.supersedes[:].sview() or run.parents.count != item.parents.count
             all index in 0..<run.parents.count where run.parents[index][:].sview() == item.parents[index][:].sview()
 
         def record_metadata(stream: mutable void&, item: PageExtent) -> u8[72] error[RootError] can[Blocking.IO, Abort.Panic, Unsafe.PointerCast]:

@@ -64,8 +64,9 @@ def visit_observations(events: py::Object, count: usize) -> bool can[Observation
             get PySequence_Tuple(item) else return false
         defer block:
             Py_DecRef(event)
-        return false if PyTuple_Size(event) != 3
-        return false if not Observation.accept(index, event)
+        return false if:
+            PyTuple_Size(event) != 3
+            not Observation.accept(index, event)
     if PyIter_Next(iterator) is extra:
         Py_DecRef(extra)
         return false

@@ -55,9 +55,10 @@ module TrustFitting:
         # Whether the names are well formed: entries name known columns, each name ends after
         # the one before and holds at most one entry per source, and names name known answers.
         def kept(names: KeptNames, answers: usize, sources: usize) -> bool can[Abort.Panic]:
-            return false if names.ends.len != names.named.len or names.words.len != names.columns.len * answers
-            return false if any column in names.columns where column < 0 or column >= sources.i64()
-            return false if any right in names.named where right < 0 or right >= answers.i64()
+            return false if:
+                names.ends.len != names.named.len or names.words.len != names.columns.len * answers
+                any column in names.columns where column < 0 or column >= sources.i64()
+                any right in names.named where right < 0 or right >= answers.i64()
             last: i64 = for end in names.ends |previous: i64 = 0| -> previous:
                 previous <- -1 if previous < 0 or end < previous or end - previous > sources.i64() else end
             last == names.columns.len.i64()

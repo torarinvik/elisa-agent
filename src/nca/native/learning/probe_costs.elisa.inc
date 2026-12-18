@@ -147,8 +147,9 @@ module FirstImages:
                     turned[row * probes + place] <- reading[turns[chosen * probes + place].usize()]
 
         def well_formed(codes: view[i64], probes: usize, turns: view[i64], order: view[i64], width: usize, turned: view[i64]) -> bool can[Abort.Panic]:
-            return false if probes == 0 or codes.len % probes != 0 or turned.len != codes.len or turns.len == 0 or turns.len % probes != 0
-            return false if order.len != (turns.len / probes) * width
+            return false if:
+                probes == 0 or codes.len % probes != 0 or turned.len != codes.len or turns.len == 0 or turns.len % probes != 0
+                order.len != (turns.len / probes) * width
             not (any place in turns where place < 0 or place.usize() >= probes) and not (any place in order where place < 0 or place.usize() >= probes)
 
     def earliest(reading: view[i64], order: view[i64], width: usize, images: usize) -> usize can[Abort.Panic]:
