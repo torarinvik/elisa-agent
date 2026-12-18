@@ -52,40 +52,32 @@ handler static StoreObservations(ids: py::Object, columns: py::Object, width: i6
             left
         true
 
-def visit_observations(events: py::Object, count: usize) -> bool can[Observation, Abort.Panic]:
-    iterator: py::Object = get PyObject_GetIter(events) else return false
-    defer block:
-        Py_DecRef(iterator)
-    for index in 0..<count:
-        event: py::Object =
-            item: py::Object = get PyIter_Next(iterator) else return false
-            defer block:
-                Py_DecRef(item)
-            get PySequence_Tuple(item) else return false
+# The binding pins the outer sequence. Freeze each row separately before
+# label lookup because hashing a label may invoke Python and mutate the row.
+def visit_observations(events: view[py::Object]) -> bool can[Observation, Abort.Panic]:
+    for index, item in events.enumerate():
+        event: py::Object = get PySequence_Tuple(item) else return false
         defer block:
             Py_DecRef(event)
         return false if:
             PyTuple_Size(event) != 3
             not Observation.accept(index, event)
-    if PyIter_Next(iterator) is extra:
-        Py_DecRef(extra)
-        return false
     PyErr_Occurred() == null
 
 permission ObservationInput:
     includes Observation
 
-def group_observations(events: py::Object, count: i64, layers: py::Object) -> bool can[Abort.Panic]:
-    return false if count < 0 or PyDict_Size(layers) != 0
+def group_observations(events: view[py::Object], count: i64, layers: py::Object) -> bool can[Abort.Panic]:
+    return false if count < 0 or count.usize() != events.len or PyDict_Size(layers) != 0
     can Observation as ObservationInput:
         can Observation with GroupObservations(layers):
-            return visit_observations(events, count.usize())
+            return visit_observations(events)
 
-def encode_observations(events: py::Object, ids: py::Object, columns: py::Object, width: i64, output: mutable view[i64]) -> bool can[Abort.Panic]:
-    return false if width <= 0 or output.len % 2 != 0
+def encode_observations(events: view[py::Object], ids: py::Object, columns: py::Object, width: i64, output: mutable view[i64]) -> bool can[Abort.Panic]:
+    return false if width <= 0 or output.len % 2 != 0 or events.len != output.len / 2
     can Observation as ObservationInput:
         can Observation with StoreObservations(ids, columns, width, last_transition_row(width), output):
-            return visit_observations(events, output.len / 2)
+            return visit_observations(events)
 
 extern PyDict_New() -> py::Object?
 extern PyDict_Keys(mapping: py::Object) -> py::Object?
@@ -103,7 +95,7 @@ def earlier_horizon(left: i64, right: i64) -> bool:
 
 # Hold roots in private lists so callbacks can mutate the original input.
 # Only occupied depths are sorted. Discovery visits them in reverse order.
-def discover_observations(events: py::Object, count: i64, actions: py::Object, model: py::Object, ids: py::Object, reached: py::Object, publish: fn(view[i64], view[i64], view[f64]) -> bool) -> bool error[PlanningError] can[Abort.Panic, Memory.Allocate]:
+def discover_observations(events: view[py::Object], count: i64, actions: py::Object, model: py::Object, ids: py::Object, reached: py::Object, publish: fn(view[i64], view[i64], view[f64]) -> bool) -> bool error[PlanningError] can[Abort.Panic, Memory.Allocate]:
     layers: py::Object = get PyDict_New() else return false
     defer block:
         Py_DecRef(layers)

@@ -205,6 +205,47 @@ def test_nested_goal_observations_keep_independent_encodings() -> None:
     assert batch.posterior(encoded) == batch.posterior() == batch.posterior(events) == expected
 
 
+def test_observation_labels_can_release_the_input_during_encoding() -> None:
+    from nca import native
+
+    if native.load("planning") is None:
+        pytest.skip("requires the native planning extension")
+    events = [(2, "left", 2), (2, "stay", 1)]
+    batch = Watching({1: 1., 3: 1.}, MOVES, line, reached, sureness=1.).prepare(events)
+    expected = batch.encode(events)
+
+    class ReleasingLabel(str):
+        def __hash__(self) -> int:
+            events.clear()
+            return super().__hash__()
+
+    events[0] = (2, ReleasingLabel("left"), 2)
+    assert batch.encode(events) == expected
+    assert not events
+
+
+def test_goal_valuation_pins_both_label_sequences_through_callbacks() -> None:
+    from nca import native
+
+    kernel = native.load("planning")
+    if kernel is None:
+        pytest.skip("requires the native planning extension")
+    states = [1, 2]
+    goals = [10, 20, 30]
+    output = array("d", [9.]) * 6
+    calls = []
+
+    def value(goal: int, state: int) -> float:
+        states.clear()
+        goals.clear()
+        calls.append((goal, state))
+        return float(goal + state)
+
+    assert kernel.goal_values(states, goals, {1}, array("d", [1., 0., 1.]), value, output)
+    assert calls == [(10, 1), (30, 1)]
+    assert output.tolist() == [11., 0., 31., 0., 0., 0.]
+
+
 def test_observation_encoding_preserves_label_errors_and_integer_limits() -> None:
     from nca import native
 

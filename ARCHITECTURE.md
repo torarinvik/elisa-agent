@@ -2729,6 +2729,10 @@ to check posterior weights from 768 observations on an installed model.
 `planning:changing_watching` encodes labeled moves on every batch, and
 `planning:fresh_watching` also includes callback discovery and valuation.
 The binding uses two static handlers for the same observation traversal.
+Observation batches and valuation labels enter as read-only Elisa object
+views. Each call holds an immutable tuple of references while callbacks
+run. Replacing entries in the caller's list cannot change that traversal.
+Each observation row is frozen separately before looking up its labels.
 For Python callback models, `discover_observations` collects roots in
 observation order, sorts only occupied horizons in Elisa and discovers
 transitions in the same call. Static `TransitionRoots` handlers supply

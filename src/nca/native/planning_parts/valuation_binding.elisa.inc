@@ -24,23 +24,19 @@ handler static SupportedValues(reached: py::Object, priors: view[f64]) for Valua
 permission ValueInput:
     includes Valuation
 
-def collect_values(states: py::Object, goals: py::Object, value: fn(py::Object, py::Object) -> f64, output: mutable view[f64]) -> bool can[Valuation, Abort.Panic]:
+def collect_values(states: view[py::Object], goals: view[py::Object], value: fn(py::Object, py::Object) -> f64, output: mutable view[f64]) -> bool can[Valuation, Abort.Panic]:
     written: usize = |output|
-        width: usize =
-            count: isize = PyTuple_Size(goals)
-            return false if count <= 0
-            count.usize()
-        return false if output.len % width != 0 or PyTuple_Size(states) != (output.len / width).isize()
-        for row in 0..<(output.len / width) |output, offset: mutable usize = 0| -> offset:
-            state: py::Object = get PyTuple_GetItem(states, row.isize()) else return false
+        return false if:
+            goals.len == 0 or output.len % goals.len != 0
+            states.len != output.len / goals.len
+        for state in states |output, offset: mutable usize = 0| -> offset:
             enabled: bool =
                 member: i32 = Valuation.include_state(state)
                 return false if member < 0
                 member != 0
-            for column in 0..<width |output, offset|:
+            for column, goal in goals.enumerate() |output, offset|:
                 output[offset] <-
                     if enabled and Valuation.include_goal(column):
-                        goal: py::Object = get PyTuple_GetItem(goals, column.isize()) else return false
                         score: f64 = value(goal, state)
                         return false if PyErr_Occurred() != null
                         score
@@ -49,13 +45,13 @@ def collect_values(states: py::Object, goals: py::Object, value: fn(py::Object, 
                 offset += 1
     written == output.len
 
-def goal_values(states: py::Object, goals: py::Object, reached: py::Object, priors: view[f64], value: fn(py::Object, py::Object) -> f64, output: mutable view[f64]) -> bool can[Abort.Panic]:
-    return false if PyTuple_Size(goals) != priors.len.isize() or PySet_Size(reached) < 0
+def goal_values(states: view[py::Object], goals: view[py::Object], reached: py::Object, priors: view[f64], value: fn(py::Object, py::Object) -> f64, output: mutable view[f64]) -> bool can[Abort.Panic]:
+    return false if goals.len != priors.len or PySet_Size(reached) < 0
     can Valuation as ValueInput:
         can Valuation with SupportedValues(reached, priors):
             return collect_values(states, goals, value, output)
 
-def choice_values(states: py::Object, goals: py::Object, value: fn(py::Object, py::Object) -> f64, output: mutable view[f64]) -> bool can[Abort.Panic]:
+def choice_values(states: view[py::Object], goals: view[py::Object], value: fn(py::Object, py::Object) -> f64, output: mutable view[f64]) -> bool can[Abort.Panic]:
     can Valuation as ValueInput:
         can Valuation with AllValues():
             return collect_values(states, goals, value, output)
@@ -68,7 +64,7 @@ def mapped_bound(key: py::Object, mapping: py::Object) -> f64:
         Py_DecRef(number)
     PyFloat_AsDouble(number)
 
-def pack_risk_rates(rows: py::Object, references: py::Object, output: mutable view[f64]) -> bool can[Abort.Panic]:
+def pack_risk_rates(rows: view[py::Object], references: view[py::Object], output: mutable view[f64]) -> bool can[Abort.Panic]:
     choice_values(rows, references, mapped_bound, output)
 
 extern PyObject_CallOneArg(callback: py::Object, argument: py::Object) -> py::Object?
