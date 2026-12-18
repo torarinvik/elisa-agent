@@ -370,10 +370,7 @@ class Inquiry:
         return (*views, list(names))
 
     def _shared(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-        return self._shared_columns()[:3]
-
-    def _shared_columns(self) -> tuple[np.ndarray, np.ndarray, np.ndarray, list[Hashable]]:
-        """The judgements in their first alike images, with the action names in code order."""
+        """The judgements in their first alike images."""
         codes, actions, good, groups = self._plain()
         if any(self.same.get(group) for group in groups):
             codes = codes.copy()
@@ -381,7 +378,7 @@ class Inquiry:
             if self.same.get(group):
                 rows = actions == kind
                 codes[rows] = self._imaged(codes[rows], self.same[group], self.pivot.get(group))
-        return codes, actions, good, groups
+        return codes, actions, good
 
     def _imaged(self, codes: np.ndarray, same: Sequence[int], pivot: int | None) -> np.ndarray:
         """Each row in its alike image that reads first: by ``pivot`` in every image, then through the view."""
@@ -481,13 +478,32 @@ class Inquiry:
         self.view = view[:length].tolist()
         return grown
 
+    def _project(self, codes: np.ndarray, actions: np.ndarray, groups: Sequence[Hashable]) -> np.ndarray:
+        """Project equivalent images without gathering and scattering a matrix per group."""
+        turns: list[tuple[int, ...]] = []
+        offsets = [0]
+        pivots = []
+        for group in groups:
+            same = self.same.get(group)
+            if same:
+                turns.append(self.turns[0])
+                turns.extend(self.turns[index] for index in same)
+            offsets.append(len(turns) * len(self.probes))
+            pivots.append(self.pivot.get(group, -1))
+        result = np.empty((len(actions), len(self.view)), dtype=np.int64)
+        _episodes().project_images(codes.ravel(), len(self.probes), actions, np.asarray(turns, dtype=np.int64).ravel(),
+                                   np.asarray(offsets, dtype=np.int64), np.asarray(pivots, dtype=np.int64),
+                                   np.asarray(self.view, dtype=np.int64), result.ravel())
+        return result
+
     def _learn(self) -> None:
         """Learn over the view afresh from the judgements kept, each read through its action's turn."""
         learner = ReplayedRelevance(len(self.view), largest=self.largest, keep=self.keep, odds=self.odds,
                                     values=self._names)
         if self.cases:
-            codes, actions, good, groups = self._shared_columns()
-            learner._seed_columns(codes[:, self.view], actions, good, groups)
+            codes, actions, good, groups = self._plain()
+            rows = self._project(codes, actions, groups) if self.same else codes[:, self.view]
+            learner._seed_columns(rows, actions, good, groups)
         self._relevance = learner
 
 

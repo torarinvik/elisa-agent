@@ -123,11 +123,25 @@ module FirstImages:
             width: usize = told + selected.len
             ([turns[image * probes + (turns[column * probes + pivot.usize()] if column < told else selected[column - told]).usize()] for image in 0..<images for column in 0..<width], width)
 
+        # Each action group owns a slice of turns. Empty slices keep the original row.
+        def project(codes: view[i64], probes: usize, actions: view[i64], turns: view[i64], offsets: view[i64], pivots: view[i64], selected: view[i64], result: mutable view[i64]) -> void can[Memory.Allocate, Abort.Panic]:
+            orders = [ordered(turns[offsets[group].usize()..<offsets[group + 1].usize()], probes, selected, pivots[group]) for group in 0..<pivots.len]
+            for row in 0..<actions.len |result|:
+                reading: view[i64] = codes[row * probes..<(row + 1) * probes]
+                base, images =
+                    group: usize = actions[row].usize()
+                    start: usize = offsets[group].usize()
+                    images: usize = (offsets[group + 1].usize() - start) / probes
+                    (start + probes * earliest(reading, orders[group].order[:], orders[group].width, images), images)
+                for place in 0..<selected.len |result|:
+                    probe: usize = selected[place].usize()
+                    result[row * selected.len + place] <- reading[probe if images == 0 else turns[base + probe].usize()]
+
         def first(codes: view[i64], probes: usize, turns: view[i64], order: view[i64], width: usize, turned: mutable view[i64]) -> void can[Abort.Panic]:
             images: usize = turns.len / probes
             for row in 0..<(codes.len / probes) |turned|:
                 reading: view[i64] = codes[row * probes..<(row + 1) * probes]
-                chosen: usize = (image if earlier(reading, order, width, image, held) else held for image in 1..<images with held: usize = 0)
+                chosen: usize = earliest(reading, order, width, images)
                 for place in 0..<probes |turned|:
                     turned[row * probes + place] <- reading[turns[chosen * probes + place].usize()]
 
@@ -135,6 +149,10 @@ module FirstImages:
             return false if probes == 0 or codes.len % probes != 0 or turned.len != codes.len or turns.len == 0 or turns.len % probes != 0
             return false if order.len != (turns.len / probes) * width
             not (any place in turns where place < 0 or place.usize() >= probes) and not (any place in order where place < 0 or place.usize() >= probes)
+
+    def earliest(reading: view[i64], order: view[i64], width: usize, images: usize) -> usize can[Abort.Panic]:
+        return 0 if images < 2
+        (image if earlier(reading, order, width, image, held) else held for image in 1..<images with held: usize = 0)
 
     # Whether `image` reads strictly before `held` at the ordered places.
     def earlier(reading: view[i64], order: view[i64], width: usize, image: usize, held: usize) -> bool can[Abort.Panic]:

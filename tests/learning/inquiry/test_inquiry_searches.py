@@ -419,3 +419,32 @@ def test_invalid_image_order_leaves_destination_untouched(turns: list[int], sele
         episodes.ordered_images(codes, 2, np.array(turns, dtype=np.int64), np.array(selected, dtype=np.int64),
                                 pivot, turned)
     assert turned.tolist() == [-1, -1]
+
+
+@pytest.mark.parametrize("seed", range(12))
+def test_grouped_projection_matches_independent_images(seed: int) -> None:
+    generator = np.random.default_rng(seed)
+    inquiry = Inquiry(range(4), lambda row, probe: row[probe], largest=2, turns=[(1, 0, 3, 2), (3, 2, 1, 0)])
+    inquiry.same = {"a": (1, 2), "b": (2,)}
+    inquiry.pivot = {"a": 2}
+    inquiry.view = [int(p) for p in generator.permutation(4)[:seed % 5]]
+    groups = ["unchanged", "a", "b", "other"]
+    actions = generator.integers(0, len(groups), size=40, dtype=np.int64)
+    codes = generator.integers(0, 3, size=(40, 4), dtype=np.int64)
+    expected = codes.copy()
+    for kind, group in enumerate(groups):
+        if group in inquiry.same:
+            rows = actions == kind
+            expected[rows] = inquiry._imaged(codes[rows], inquiry.same[group], inquiry.pivot.get(group))
+    np.testing.assert_array_equal(inquiry._project(codes, actions, groups), expected[:, inquiry.view])
+
+
+@pytest.mark.parametrize("bounds", [[0], [1, 2, 4], [0, -2, 4], [0, 3, 4], [0, 6, 4], [0, 2, 6]])
+def test_projection_rejects_bad_group_boundaries_before_writing(bounds: list[int]) -> None:
+    episodes = native.load("episodes")
+    assert episodes is not None
+    output = np.full(2, -1, dtype=np.int64)
+    with pytest.raises(episodes.EpisodeError):
+        episodes.project_images(np.arange(4), 2, np.arange(2), np.array([0, 1, 1, 0]),
+                                np.array(bounds), np.array([-1, 0]), np.array([0]), output)
+    assert output.tolist() == [-1, -1]
