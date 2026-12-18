@@ -468,6 +468,10 @@ def test_validation_only_rejects_bad_hex_before_publication(store: IndexedStore,
             dict(channel=1, address=2, bytes=body),
             dict(channel=2, address=2, bytes=b"\x00" + reference),
         ])
+        # The first page stops before decoding the damaged second body.
+        assert channel.replay(limit=1) == ((1, first.ref, first),)
+        with pytest.raises(ValueError, match="damaged"):
+            channel.replay(limit=2)
         before = store.inspect()
         with pytest.raises(ValueError, match="damaged"):
             channel.remove(reference.decode())

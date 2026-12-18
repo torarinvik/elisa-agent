@@ -81,42 +81,6 @@ extend IndexedPages:
             try verify_identity(body[0:body.count], reference)
             body
 
-        # Select the body policy once per page. Metadata scans never open
-        # payload extents. A replay stops before a later body that cannot fit.
-        effect RecordBodies:
-            def include_payload() -> bool
-
-        handler static MetadataOnly() for RecordBodies:
-            def include_payload() -> bool:
-                false
-
-        handler static VerifiedReplay() for RecordBodies:
-            def include_payload() -> bool:
-                true
-
-        def record_rows(stream: mutable void&, directory: PageDirectory&, channel: NamedChannel, query: RecordQuery, payload_bytes: usize) -> darray[RecordRow] error[RootError] can[RecordBodies, Blocking.IO, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
-            return [] if channel.entries == 0 or query.limit == 0
-            raise RootError.Corrupt if channel.number == 0
-            if query.reference.len != 0:
-                position: u64 = try reference_position(stream, directory, channel, query.reference, query.after)
-                return [] if position == 0
-                extent: PageExtent = try record_extent(directory, channel, position)
-                return [RecordRow{position: position, reference: darray[u8](query.reference), encoded: try verified_body(stream, extent, query.reference, payload_bytes)}]
-            first, end = record_range(directory, channel, query.after)
-            for item in directory.entries[first:end] |stream, remaining: mutable usize = payload_bytes, rows: mutable darray[RecordRow] = []| -> rows:
-                return rows if rows.count == query.limit
-                bytes: u8[72] = try record_metadata(stream, item)
-                encoded: darray[u8] = |stream|
-                    if RecordBodies.include_payload():
-                        raise RootError.Corrupt if item.address == 0
-                        extent: PageExtent = try record_extent(directory, channel, item.address)
-                        return rows if extent.length > remaining.u64() and rows.count != 0
-                        try verified_body(stream, extent, bytes[1:72], remaining)
-                    else:
-                        []
-                remaining -= encoded.count
-                rows.push(RecordRow{position: item.address, reference: darray[u8](bytes[1:72]), encoded: encoded})
-
         effect RecordReferenceSource:
             def at(index: usize) -> view[u8]
 
@@ -187,24 +151,6 @@ extend IndexedPages:
                 remaining -= used
                 values <- values.push(value)
 
-        def replay_page(path: cstr, query: RecordQuery, budget: usize, payload_bytes: usize) -> RecordResult error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
-            can RecordBodies with VerifiedReplay():
-                return try read_record_page(path, query, budget, payload_bytes)
-
-        def read_record_page(path: cstr, query: RecordQuery, budget: usize, payload_bytes: usize) -> RecordResult error[RootError] can[RecordBodies, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
-            stream: mutable heap void& = get fopen(path.cast[u8&], "rb") else raise RootError.Storage
-            defer block:
-                _ = fclose(stream)
-            directory: PageDirectory = |stream|
-                empty: LookupIndex = LookupIndex{heads: {}, links: []}
-                scan: DirectoryScan = try read_directory(stream, budget, DirectoryMode.Full, &empty)
-                scan.directory
-            channel: NamedChannel = |stream|
-                catalog: ChannelCatalog = try channel_catalog(stream, &directory)
-                try record_channel(stream, &directory, catalog, query.name, budget)
-            rows: darray[RecordRow] = try record_rows(stream, &directory, channel, query, payload_bytes)
-            RecordResult{receipt: PageReceipts::of(&directory), used: channel.used, entries: channel.entries, position: channel.position, rows: rows}
-
     public:
         def lookup_records(path: cstr, name: view[u8], references: darray[darray[u8]]&, budget: usize, payload_bytes: usize) -> RecordBatch error[RootError] can[Global.Read, Global.Write, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             can RecordReferenceSource with ByteReferences(references):
@@ -230,31 +176,7 @@ extend IndexedPages:
                     values, missing, next_window = try lookup_ordered[darray[u8]](path, name, references.count, budget, payload_bytes) can Global{Read,Write}
                     return RecordPayloadBatch{values: values, missing: missing, next_window: next_window}
 
-        def read_records(path: cstr, query: RecordQuery, budget: usize, payload_bytes: usize) -> RecordResult error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
-            can RecordBodies with MetadataOnly():
-                return try read_record_page(path, query, budget, payload_bytes)
-
-        def replay_records_into(path: cstr, query: RecordQuery, rows: mutable view[u64], references: mutable view[u8], payload: mutable view[u8], budget: usize, payload_bytes: usize) -> usize error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
-            raise RootError.Conflict if query.reference.len != 0
-            raise RootError.Exhausted if query.limit > rows.len / 2 or query.limit > references.len / 71
-            page: RecordResult =
-                capacity: usize = payload.len if payload.len < payload_bytes else payload_bytes
-                try replay_page(path, query, budget, capacity)
-            # Match object replay validation before touching any caller storage.
-            for row in page.rows:
-                try RecordCodec::validate(row.encoded[:])
-            for index, row in page.rows[:].enumerate() |rows, references, payload, end: mutable usize = 0|:
-                _ = memcpy((&references[index * 71]).cast[mutable void&], (&row.reference[0]).cast[void&], 71)
-                _ = memcpy((&payload[end]).cast[mutable void&], (&row.encoded[0]).cast[void&], row.encoded.count)
-                end += row.encoded.count
-                rows[index * 2] <- row.position
-                rows[index * 2 + 1] <- end.u64()
-            page.rows.count
-
-        def replay_records(path: cstr, query: RecordQuery, budget: usize, payload_bytes: usize) -> darray[ReplayRecord] error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
-            raise RootError.Conflict if query.reference.len != 0
-            page: RecordResult = try replay_page(path, query, budget, payload_bytes)
-            [ReplayRecord{position: row.position, reference: row.reference, value: try RecordCodec::decode(row.encoded[0:row.encoded.count])} for row in page.rows]
+include "./record_replay.elisa.inc"
 
 # The codec supplies canonical bodies. Elisa verifies the digest and
 # checks provenance against the same generation used for publication.

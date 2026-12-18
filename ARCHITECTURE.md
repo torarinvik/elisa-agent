@@ -3749,8 +3749,11 @@ bodies on lookup and append. Static handlers select metadata scans or verified r
 Scans return bounded batches of positions and references without loading
 bodies. For acquisition history,
 `IndexedRecords.replay` reads one append-ordered page from a single
-directory snapshot. Elisa verifies and decodes each body before returning
-the page. The count limit and aggregate encoded body budget both apply.
+directory snapshot. Static projection handlers select the row representation.
+Object replay decodes each verified body during the scan, avoiding a second
+array of encoded rows. Packed replay stages encoded rows and validates the
+whole page before writing caller buffers. The count limit and aggregate
+encoded body budget both apply.
 An oversized first record fails explicitly. Otherwise the caller resumes
 after the last returned position. Decoded values, metadata and Python
 objects take additional space. History still interprets refusal payloads
