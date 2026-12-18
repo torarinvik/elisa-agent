@@ -35,6 +35,15 @@ def test_goal_controls_validate_entries_and_refuse_disabled_native_execution() -
         assert "native execution is disabled" in rows[0]
 
 
+def test_inquiry_rebuilds_require_native_image_selection_and_replay() -> None:
+    result = controls("inquiry rebuild")
+    assert result.returncode == 1
+    for provider in ("rebuilding", "rebuilding_long"):
+        rows = [row for row in result.stdout.splitlines() if f"`learning.inquiry:{provider}`" in row]
+        assert len(rows) == 1
+        assert "native execution is disabled" in rows[0]
+
+
 def test_acquisition_controls_require_sources_and_native_execution(monkeypatch: pytest.MonkeyPatch) -> None:
     for library in ("LEARNER", "JUDGE"):
         monkeypatch.setenv(f"NCA_BENCH_{library}", "unused")

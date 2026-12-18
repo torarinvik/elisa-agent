@@ -67,3 +67,48 @@ def replaying() -> tuple[Callable[[], int], Callable[[], None]]:
             raise RuntimeError("replayed votes differ from independent action histories")
 
     return run, check
+
+
+def rebuilding() -> tuple[Callable[[], int], Callable[[], None]]:
+    """Rebuild a changed view from a short retained history and vote once."""
+    return _rebuilding(64)
+
+
+def rebuilding_long() -> tuple[Callable[[], int], Callable[[], None]]:
+    """Repeat the same view change over a longer retained history."""
+    return _rebuilding(1024)
+
+
+def _rebuilding(count: int) -> tuple[Callable[[], int], Callable[[], None]]:
+    from math import isclose
+    from random import Random
+
+    from nca.learning.inquiry import Inquiry
+    from nca.learning.relevance import Relevance
+
+    rng = Random(712)
+    learner = Inquiry(range(6), lambda row, probe: row[probe], largest=2, keep=0.95,
+                      turns=[tuple(reversed(range(6)))])
+    for index in range(count):
+        learner._recorded(tuple(rng.randrange(3) for _ in range(6)), index % 4, index % 3 == 0)
+    learner.view = [1, 3, 4]
+    learner.frames = {1: (0, 1)}
+    learner.same = {0: (1,)}
+    learner.pivot = {0: 2}
+    reference = Relevance(3, largest=2, keep=0.95, apart=True)
+    for (row, action, good), codes in zip(learner.cases, learner._codes, strict=True):
+        reference.judge(learner._first(row, codes, action), learner.frame(action)[0], good)
+    expected = reference.votes((1, 2, 0), 0)
+    latest = (0.0, 0.0)
+
+    def run() -> int:
+        nonlocal latest
+        learner._learn()
+        latest = learner._relevance.votes((1, 2, 0), 0)
+        return count
+
+    def check() -> None:
+        if not all(isclose(a, b, rel_tol=1e-12) for a, b in zip(latest, expected, strict=True)):
+            raise RuntimeError(f"rebuilt inquiry votes {latest} differ from scalar replay {expected}")
+
+    return run, check

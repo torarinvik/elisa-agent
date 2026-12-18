@@ -340,6 +340,10 @@ WORKLOADS: tuple[tuple[str, str, str, tuple[str, ...], tuple[str, ...]], ...] = 
     ("expert execution", "execution.streams:sequence_execution", "episodes", ("--entry", "run_sequence_map"),
      ("PORT_EXPERT",)),
     ("relevance replay", "learning.inquiry:replaying", "episodes", ("--entry", "relevance_replay"), ()),
+    ("inquiry rebuild, 64", "learning.inquiry:rebuilding", "episodes",
+     ("--entry", "first_images", "--entry", "relevance_replay"), ()),
+    ("inquiry rebuild, 1024", "learning.inquiry:rebuilding_long", "episodes",
+     ("--entry", "first_images", "--entry", "relevance_replay"), ()),
     ("live judging", "learning.inquiry:judging", "episodes", ("--entry", "inquire"), ("WORLD",)),
 )
 
@@ -425,7 +429,7 @@ def main() -> int:
                       "enumerate_structures", "compile_structures")
     episode_entries = ("acquire_packed_series", "acquire_source_series", "acquire_fitted", "acquire_sourced", "run", "run_witness", "run_prepared_witness", "run_prepared_witness_batches", "run_graph", "run_prepared_graph", "run_slotted_graph", "run_slotted_programs",
                        "run_sequence_map", "run_computed_map", "run_nested_map", "run_inner_computed_map",
-                       "run_graph_maps", "run_routed", "fit_trust", "least_squares", "fit_affine", "apply_affine", "fit_split", "fit_regions", "version_fit", "version_predict", "version_question", "behaviour_classes", "version_narrow", "relevance_replay", "inquire", "score_windows")
+                       "run_graph_maps", "run_routed", "fit_trust", "least_squares", "fit_affine", "apply_affine", "fit_split", "fit_regions", "version_fit", "version_predict", "version_question", "behaviour_classes", "version_narrow", "first_images", "relevance_replay", "inquire", "score_windows")
     branching_entries = ("plan", "stochastic_decide", "stochastic_plan")
     parser.add_argument("--entry", choices=("fresh", "reachable", *episode_entries, *causal_entries, *branching_entries, "replay", "record_answers", "consolidate_selected", "consolidate_fitted", "compact_parameters", "sample", "loss_test", "loss_tests", "score", "replay_points", "replay_reads", "lessons", "replay_prefetch", "prefetch", "read_groups", "simulate", "inverse", "inverse_paths", "infer_goals", "infer_goals_into", "infer_labeled_goals_into", "meaningful_choice", "solve", "pareto", "join", "install", "scoped", "scoped_packed",
                                             "ordered_solve", "ordered_pareto", "populate", "write", "write_encoded", "advance_encoded", "update", "update_encoded", "compact_to", "append_bound_records", "lookup_records", "lookup_payloads", "lookup_text_records", "replay_payloads", "replay_history", "refresh_history", "lookup_text_payloads", "lookup_columns", "valid_record_evidence", "valid_text_evidence", "evict_encoded_into", "evict_text_summary", "evict_text_into", "evict_records_into", "append_record_columns", "remove_record", "append_record", "replace_records", "write_frames_encoded", "read_into", "read_encoded_into", "read_cached_into", "read_working_into", "read_and_replay_into",
