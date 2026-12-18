@@ -64,6 +64,17 @@ def test_single_probe_cost_matches_the_reference(seed: int) -> None:
     assert inquiry._single(codes, good) == expected
 
 
+def _imaged(inquiry: Inquiry, codes: np.ndarray, same: Sequence[int], pivot: int | None) -> np.ndarray:
+    """Compare one group at a time against the grouped projection."""
+    episodes = native.load("episodes")
+    assert episodes is not None
+    turns = np.asarray([inquiry.turns[0], *(inquiry.turns[index] for index in same)], dtype=np.int64)
+    turned = np.empty(codes.shape, dtype=np.int64)
+    episodes.ordered_images(codes.ravel(), codes.shape[1], turns.ravel(), np.asarray(inquiry.view, dtype=np.int64),
+                            -1 if pivot is None else pivot, turned.ravel())
+    return turned
+
+
 def _reference_imaged(codes: np.ndarray, turns: np.ndarray, order: np.ndarray) -> np.ndarray:
     """The NumPy choice of each row's first image, kept as the reference."""
     seen = codes[:, order]
@@ -85,7 +96,7 @@ def test_first_images_match_the_reference(seed: int) -> None:
     same, pivot = (1, 2, 3), (None if seed % 2 else int(generator.integers(0, probes)))
     chosen = np.array(turns)[[0, *same]]
     order = np.hstack((chosen[:, [] if pivot is None else chosen[:, pivot]], chosen[:, inquiry.view])).astype(int)
-    np.testing.assert_array_equal(inquiry._imaged(codes, same, pivot), _reference_imaged(codes, chosen, order))
+    np.testing.assert_array_equal(_imaged(inquiry, codes, same, pivot), _reference_imaged(codes, chosen, order))
 
 
 def _reference_growth(learner: Inquiry) -> list[int]:
@@ -290,9 +301,9 @@ def _reference_pivot(learner: Inquiry) -> dict[Hashable, int]:
         candidates = (range(len(learner.probes)) if learner.shortlist is None
                       else np.argsort(_reference_ranked(mine, verdicts, learner.price), kind="stable")[:learner.shortlist].tolist())
         best = learner.pivot.get(group)
-        least = learner._single(learner._imaged(mine, same, best), verdicts)
+        least = learner._single(_imaged(learner, mine, same, best), verdicts)
         for pivot in candidates:
-            offer = learner._single(learner._imaged(mine, same, pivot), verdicts)
+            offer = learner._single(_imaged(learner, mine, same, pivot), verdicts)
             if offer < least:
                 least, best = offer, pivot
         if best is not None:
@@ -435,7 +446,9 @@ def test_grouped_projection_matches_independent_images(seed: int) -> None:
     for kind, group in enumerate(groups):
         if group in inquiry.same:
             rows = actions == kind
-            expected[rows] = inquiry._imaged(codes[rows], inquiry.same[group], inquiry.pivot.get(group))
+            expected[rows] = _imaged(inquiry, codes[rows], inquiry.same[group], inquiry.pivot.get(group))
+    full = inquiry._project(codes, actions, groups, full=True)
+    np.testing.assert_array_equal(full, expected.ravel())
     projected = inquiry._project(codes, actions, groups)
     np.testing.assert_array_equal(projected, expected[:, inquiry.view].ravel())
 
@@ -474,3 +487,14 @@ def test_replay_owns_projected_rows_and_snapshots_shared_columns(equivalent: boo
     assert learner.votes((0 if equivalent else 1,), "first") == (2, 0)
     assert learner.votes((1,), "second") == (0, 2)
     assert learner.votes((0,), "third") == (2, 0)
+
+
+@pytest.mark.parametrize("full", [False, True])
+def test_projection_validates_width_before_writing(full: bool) -> None:
+    episodes = native.load("episodes")
+    assert episodes is not None
+    output = np.full(2 if full else 4, -1, dtype=np.int64)
+    with pytest.raises(episodes.EpisodeError):
+        episodes.project_images(np.arange(4), 2, np.zeros(2, dtype=np.int64), np.array([0, 1]),
+                                np.array([0, 2]), np.array([-1]), np.array([0]), output, full)
+    assert np.all(output == -1)

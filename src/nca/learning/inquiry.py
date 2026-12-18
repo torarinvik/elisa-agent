@@ -373,23 +373,10 @@ class Inquiry:
     def _shared(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """The judgements in their first alike images."""
         codes, actions, good, groups = self._plain()
-        if any(self.same.get(group) for group in groups):
-            codes = codes.copy()
-        for kind, group in enumerate(groups):
-            if self.same.get(group):
-                rows = actions == kind
-                codes[rows] = self._imaged(codes[rows], self.same[group], self.pivot.get(group))
+        if self.same and any(self.same.get(group) for group in groups):
+            projected = self._project(codes, actions, groups, full=True)
+            codes = np.frombuffer(projected, dtype=np.int64).reshape(codes.shape)
         return codes, actions, good
-
-    def _imaged(self, codes: np.ndarray, same: Sequence[int], pivot: int | None) -> np.ndarray:
-        """Each row in its alike image that reads first: by ``pivot`` in every image, then through the view."""
-        turns = np.asarray([self.turns[0], *(self.turns[index] for index in same)], dtype=np.int64)
-        selected = np.asarray(self.view, dtype=np.int64)
-        codes = np.ascontiguousarray(codes, dtype=np.int64)
-        turned = np.empty_like(codes)
-        _episodes().ordered_images(codes.ravel(), codes.shape[1], turns.ravel(), selected,
-                                   -1 if pivot is None else pivot, turned.ravel())
-        return turned
 
     def _pivot(self) -> bool:
         """For each shared action with a likeness, tell the alike images apart by the probe that leaves its
@@ -479,11 +466,12 @@ class Inquiry:
         self.view = view[:length].tolist()
         return grown
 
-    def _project(self, codes: np.ndarray, actions: np.ndarray, groups: Sequence[Hashable]) -> array:
+    def _project(self, codes: np.ndarray, actions: np.ndarray, groups: Sequence[Hashable], *, full: bool = False) -> array:
         """Project equivalent images without gathering and scattering a matrix per group."""
         if not self.same:
             result = array("q")
-            result.frombytes(memoryview(np.ascontiguousarray(codes[:, self.view]).reshape(-1)).cast("B"))
+            rows = codes if full else codes[:, self.view]
+            result.frombytes(memoryview(np.ascontiguousarray(rows).reshape(-1)).cast("B"))
             return result
         turns: list[tuple[int, ...]] = []
         offsets = [0]
@@ -495,10 +483,11 @@ class Inquiry:
                 turns.extend(self.turns[index] for index in same)
             offsets.append(len(turns) * len(self.probes))
             pivots.append(self.pivot.get(group, -1))
-        result = array("q", [0]) * (len(actions) * len(self.view))
+        width = len(self.probes) if full else len(self.view)
+        result = array("q", [0]) * (len(actions) * width)
         _episodes().project_images(codes.ravel(), len(self.probes), actions, np.asarray(turns, dtype=np.int64).ravel(),
                                    np.asarray(offsets, dtype=np.int64), np.asarray(pivots, dtype=np.int64),
-                                   np.asarray(self.view, dtype=np.int64), result)
+                                   np.asarray(self.view, dtype=np.int64), result, full)
         return result
 
     def _learn(self) -> None:

@@ -124,7 +124,8 @@ module FirstImages:
             ([turns[image * probes + (turns[column * probes + pivot.usize()] if column < told else selected[column - told]).usize()] for image in 0..<images for column in 0..<width], width)
 
         # Each action group owns a slice of turns. Empty slices keep the original row.
-        def project(codes: view[i64], probes: usize, actions: view[i64], turns: view[i64], offsets: view[i64], pivots: view[i64], selected: view[i64], result: mutable view[i64]) -> void can[Memory.Allocate, Abort.Panic]:
+        def project(codes: view[i64], probes: usize, actions: view[i64], turns: view[i64], offsets: view[i64], pivots: view[i64], selected: view[i64], result: mutable view[i64], full: bool) -> void can[Memory.Allocate, Abort.Panic]:
+            width: usize = probes if full else selected.len
             orders = [ordered(turns[offsets[group].usize()..<offsets[group + 1].usize()], probes, selected, pivots[group]) for group in 0..<pivots.len]
             for row in 0..<actions.len |result|:
                 reading: view[i64] = codes[row * probes..<(row + 1) * probes]
@@ -133,9 +134,9 @@ module FirstImages:
                     start: usize = offsets[group].usize()
                     images: usize = (offsets[group + 1].usize() - start) / probes
                     (start + probes * earliest(reading, orders[group].order[:], orders[group].width, images), images)
-                for place in 0..<selected.len |result|:
-                    probe: usize = selected[place].usize()
-                    result[row * selected.len + place] <- reading[probe if images == 0 else turns[base + probe].usize()]
+                for place in 0..<width |result|:
+                    probe: usize = place if full else selected[place].usize()
+                    result[row * width + place] <- reading[probe if images == 0 else turns[base + probe].usize()]
 
         def first(codes: view[i64], probes: usize, turns: view[i64], order: view[i64], width: usize, turned: mutable view[i64]) -> void can[Abort.Panic]:
             images: usize = turns.len / probes
