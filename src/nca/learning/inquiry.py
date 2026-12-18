@@ -66,6 +66,7 @@ of them to look through.
 
 from array import array
 from collections.abc import Callable, Hashable, Sequence
+from functools import cached_property
 from itertools import combinations
 from operator import is_
 from pathlib import Path
@@ -132,20 +133,50 @@ class Inquiry:
             raise ValueError("a turn puts each probe in one place")
         self.frames: dict[Hashable, tuple[Hashable, int]] = {}
         self.view: list[int] = []
-        self.cases: list[Case] = []
+        self._deferred_actions: list[Hashable] | None = [] if coded else None
         self.looked = self.studied = 0
         self._relevance = ReplayedRelevance(0, largest=largest, keep=keep, odds=odds)
-        self._codes: list[list[int]] = []
-        self._good: list[bool] = []
+        if not coded:
+            self._materialize()
         self._names: dict[Hashable, int] = SelfCodes() if coded else {}
+
+    def _materialize(self) -> tuple[list[Case], list[list[int]], list[bool]]:
+        """Expose live lists once, retaining the original action objects for coded cases."""
+        labels = self._deferred_actions
+        codes: list[list[int]] = []
+        good: list[bool] = []
+        cases: list[Case] = []
+        if labels:
+            readings, _, verdicts = self.__dict__["_plained"][-1]
+            codes = readings.tolist()
+            good = verdicts.tolist()
+            cases = list(zip(map(tuple, codes), labels, good, strict=True))
+        self.__dict__.update(cases=cases, _codes=codes, _good=good)
+        self._deferred_actions = None
+        return cases, codes, good
+
+    @cached_property
+    def cases(self) -> list[Case]:
+        """Recorded readings, actions and verdicts in judgement order."""
+        return self._materialize()[0]
+
+    @cached_property
+    def _codes(self) -> list[list[int]]:
+        return self._materialize()[1]
+
+    @cached_property
+    def _good(self) -> list[bool]:
+        return self._materialize()[2]
 
     def __getstate__(self) -> dict[str, Any]:
         """What is saved: the judgements and the view, from which the learner over the view is made again."""
-        derived = ("_relevance", "_met", "_plained", "_candidates", "_projection")
+        if self._deferred_actions is not None:
+            self._materialize()
+        derived = ("_deferred_actions", "_relevance", "_met", "_plained", "_candidates", "_projection")
         return {name: value for name, value in self.__dict__.items() if name not in derived}
 
     def __setstate__(self, state: dict[str, Any]) -> None:
-        self.__dict__.update({"shortlist": None, "frames": {}, "sheds": False, "alike": False, "steady": False,
+        self.__dict__.update({"_deferred_actions": None, "shortlist": None, "frames": {}, "sheds": False, "alike": False, "steady": False,
                               "same": {}, "pivot": {}, "pairs": False, "coarsest": False,
                               "odds": False} | state)
         self.__dict__.setdefault("turns", (tuple(range(len(self.probes))),))
@@ -153,7 +184,7 @@ class Inquiry:
 
     @property
     def judgements(self) -> int:
-        return len(self.cases)
+        return len(self.cases) if self._deferred_actions is None else len(self._deferred_actions)
 
     @property
     def looking_at(self) -> tuple[Hashable, ...]:
@@ -239,10 +270,10 @@ class Inquiry:
             self._recorded(situation, action, good)
         self._replayed(start)
 
-    def _replayed(self, start: int, incoming: np.ndarray | None = None) -> None:
+    def _replayed(self, start: int) -> None:
         """Grows the view after each judgement past the first ``start`` natively, then learns over it."""
         held = list(self.view)
-        codes, actions, good, groups = self._plain(incoming)
+        codes, actions, good, groups = self._plain()
         if self.largest >= 1 and self.probes:
             view = np.zeros(len(self.probes), dtype=np.int64)
             view[:len(held)] = held
@@ -269,19 +300,24 @@ class Inquiry:
             return
         if rows.dtype.kind == "u" and rows.size and int(rows.max()) > np.iinfo(np.int64).max:
             raise ValueError("coded readings must fit in signed 64-bit integers")
-        snapshot = rows.astype(np.int64, order="C", copy=True)
-        start, listed = len(self.cases), snapshot.tolist()
-        if not self._plainly_grown() or self.__dict__.get("_met"):
-            for readings, action, verdict in zip(map(tuple, listed), actions, map(bool, good), strict=True):
+        if not self._plainly_grown() or self.__dict__.get("_met") or self.frames:
+            for readings, action, verdict in zip(map(tuple, rows.tolist()), actions, map(bool, good), strict=True):
                 self._learned(self._kept(readings, action, verdict), action, verdict)
             return
-        verdicts = list(map(bool, good))
-        cases = list(zip(map(tuple, listed), actions, verdicts, strict=True))
-        self.studied += len(self.probes) * len(listed)
-        self.cases.extend(cases)
-        self._codes.extend(listed)
-        self._good.extend(verdicts)
-        self._replayed(start, snapshot)
+        start = self.judgements
+        labels, verdicts = list(actions), list(map(bool, good))
+        if len(labels) != len(rows) or len(verdicts) != len(rows):
+            raise ValueError("judgements changed during admission")
+        if self._deferred_actions is not None:
+            self._plain((rows, labels, verdicts))
+            self._deferred_actions.extend(labels)
+        else:
+            listed = rows.tolist()
+            self.cases.extend(zip(map(tuple, listed), labels, verdicts, strict=True))
+            self._codes.extend(listed)
+            self._good.extend(verdicts)
+        self.studied += len(self.probes) * len(rows)
+        self._replayed(start)
 
     def _recorded(self, situation: Any, action: Hashable, good: bool) -> tuple[Hashable, ...]:
         """Reads every probe in ``situation`` and keeps the judgement; returns the readings."""
@@ -404,19 +440,28 @@ class Inquiry:
         first = min(self._images(action), key=lambda image: [codes[index] for index in image])
         return tuple(readings[index] for index in first[len(first) - len(self.view):])
 
-    def _plain(self, incoming: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray, np.ndarray, list[Hashable]]:
+    def _plain(self, incoming: tuple[np.ndarray, list[Hashable], list[bool]] | None = None) -> tuple[np.ndarray, np.ndarray, np.ndarray, list[Hashable]]:
         """The judgements as their actions share them, as read-only views: readings through each action's turn, the
         action shared, the verdict; and the shared actions as numbered. Kept between calls while the frames stand, in
         buffers that double as the judgements made since are added."""
         frames, done = self.frames, self.__dict__.get("_plained")
-        if done is None or done[0] is not frames or done[1] > len(self._codes):
+        if self._deferred_actions and done is not None:
+            if frames:
+                self._materialize()
+                done = None
+            else:
+                # A replacement empty frame map leaves the retained raw rows unchanged.
+                frames = done[0]
+        stop = self.judgements
+        if done is None or done[0] is not frames or done[1] > stop:
             empty = (np.empty((0, len(self.probes)), dtype=np.int64), np.empty(0, dtype=np.int64),
                      np.empty(0, dtype=bool))
             done = (frames, 0, *empty, {}, None)
         _, counted, codes, actions, good, names, published = done
-        if counted == len(self._codes) and published is not None:
+        if incoming is not None:
+            stop += len(incoming[0])
+        if counted == stop and published is not None:
             return (*published, list(names))
-        stop = len(self._codes)
         if stop > len(actions):
             room = max(2 * len(actions), stop, 64)
             readings = np.empty((room, len(self.probes)), dtype=np.int64)
@@ -428,24 +473,24 @@ class Inquiry:
                 verdicts[:counted] = good[:counted]
             codes, actions, good = readings, kinds, verdicts
         if counted < stop:
-            fresh = self.cases[counted:]
-            if frames and self.probes:
-                aligned = [self.frame(action) for _, action, _ in fresh]
-                turns = np.asarray(self.turns, dtype=np.int64)
-                chosen = np.asarray([turn for _, turn in aligned], dtype=np.int64)
-                raw = np.asarray(self._codes[counted:], dtype=np.int64)
-                _episodes().apply_turns(raw.ravel(), len(self.probes), turns.ravel(), chosen,
-                                        codes[counted:stop].ravel())
-                groups = [group for group, _ in aligned]
+            if incoming is not None:
+                rows, groups, verdicts_in = incoming
+                codes[counted:stop] = rows
+                good[counted:stop] = verdicts_in
             else:
-                # Earlier single judgements may still need to be materialized.
-                split = stop if incoming is None else max(counted, stop - len(incoming))
-                if counted < split:
-                    codes[counted:split] = self._codes[counted:split]
-                if incoming is not None and split < stop:
-                    codes[split:stop] = incoming[split - stop:]
-                groups = [self.frame(action)[0] if frames else action for _, action, _ in fresh]
-            good[counted:stop] = self._good[counted:]
+                fresh = self.cases[counted:]
+                if frames and self.probes:
+                    aligned = [self.frame(action) for _, action, _ in fresh]
+                    turns = np.asarray(self.turns, dtype=np.int64)
+                    chosen = np.asarray([turn for _, turn in aligned], dtype=np.int64)
+                    raw = np.asarray(self._codes[counted:], dtype=np.int64)
+                    _episodes().apply_turns(raw.ravel(), len(self.probes), turns.ravel(), chosen,
+                                            codes[counted:stop].ravel())
+                    groups = [group for group, _ in aligned]
+                else:
+                    codes[counted:stop] = self._codes[counted:]
+                    groups = [self.frame(action)[0] if frames else action for _, action, _ in fresh]
+                good[counted:stop] = self._good[counted:]
             known = len(names)
             try:
                 actions[counted:stop] = [names.setdefault(group, len(names)) for group in groups]
@@ -598,7 +643,7 @@ class Inquiry:
         """Learn over the view afresh from the judgements kept, each read through its action's turn."""
         learner = ReplayedRelevance(len(self.view), largest=self.largest, keep=self.keep, odds=self.odds,
                                     values=self._names)
-        if self.cases:
+        if self.judgements:
             codes, actions, good, groups = self._plain()
             rows = self._project(codes, actions, groups, episodes=learner._native)
             learner._append_columns(rows, actions, good, groups)

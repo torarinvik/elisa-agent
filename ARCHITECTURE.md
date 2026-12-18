@@ -1912,13 +1912,19 @@ over six probes with independent counts for 1,024 observations. Five
 samples on 18 December 2026 measured 3.30–3.78% outside Elisa, within
 the 5% budget, with one native call per batch.
 
+Plain coded batches retain their numeric readings and verdicts in the
+history columns, alongside the original action objects. Inspecting the
+case lists, serializing the learner or making a scalar update materializes
+the lists. Subsequent appends update those same lists so callers holding
+a reference see new judgements.
+
 When plain view growth leaves the selected probes unchanged, Inquiry
 appends only the new projected rows, numeric action IDs and verdicts to
 the existing learner. A view change still requires full replay.
 `learning.inquiry:appending` measures admission and voting over 32
 then 1,024 coded observations. It checks both votes against independent
 scalar histories and requires two growth calls, two replay calls and one
-table expansion. Five samples on 18 December 2026 measured 39.00–40.26%
+table expansion. Five samples on 18 December 2026 measured 24.76–25.34%
 outside Elisa, above the 5% budget.
 
 The `inquiry rebuild` controls in `benchmarks/episode_cpu.py --workloads`

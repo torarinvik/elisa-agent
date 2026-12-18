@@ -363,3 +363,39 @@ def test_empty_coded_batch_and_out_of_range_readings_leave_history_unchanged() -
     with pytest.raises(ValueError, match="64-bit"):
         learner.judge_rows(np.array([[2**63]], dtype=np.uint64), ["a"], [True])
     assert learner.judgements == learner.studied == learner._relevance.judgements == 0
+
+
+@pytest.mark.parametrize("first", ["cases", "_codes", "_good"])
+def test_coded_history_materializes_live_lists_on_first_inspection(first: str) -> None:
+    learner = Inquiry(range(2), lambda row, probe: row[probe], largest=1, coded=True)
+    rows = np.array([[0, 1], [1, 0]], dtype=np.int32)
+    learner.judge_rows(rows, [1, True], [True, False])
+    rows.fill(0)
+    learner.frames = {}
+    learner.judge_rows(np.array([[1, 1]]), [2], [True])
+    assert learner.judgements == 3
+    assert not {"cases", "_codes", "_good"}.intersection(vars(learner))
+    initial = getattr(learner, first)
+    cases = learner.cases
+    assert cases == [((0, 1), 1, True), ((1, 0), True, False), ((1, 1), 2, True)]
+    assert cases[1][1] is True
+    learner.judge_rows(np.array([[0, 0]]), ["new"], [False])
+    assert learner.cases is cases and getattr(learner, first) is initial
+    assert cases[-1] == ((0, 0), "new", False)
+    assert learner._codes == [[0, 1], [1, 0], [1, 1], [0, 0]]
+    assert learner._good == [True, False, True, False]
+
+
+def test_coded_history_pickle_preserves_votes_and_accepts_scalar_updates() -> None:
+    from operator import getitem
+
+    learner = Inquiry(range(2), getitem, largest=1, coded=True, price=0.1)
+    learner.judge_rows(np.array([[0, 1], [1, 1]]), ["a", "a"], [True, False])
+    assert "cases" not in vars(learner)
+    restored = pickle.loads(pickle.dumps(learner))
+    assert learner.cases == restored.cases
+    for target in (learner, restored):
+        target.judge((1, 0), "b", True)
+    assert restored.cases == learner.cases
+    for row, action, _ in restored.cases:
+        assert restored.votes(row, action) == learner.votes(row, action)
