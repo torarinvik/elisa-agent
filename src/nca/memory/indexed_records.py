@@ -186,8 +186,8 @@ class IndexedRecords:
         if not hasattr(kernel, "lookup_columns"):
             raise RuntimeError("payload projections require a rebuilt indexed_pages extension")
         maximum = (1 << 63) - 1
-        first = dict(first=left.start or 0, stop=left.stop or maximum, start=left_start)
-        second = dict(first=right.start or 0, stop=right.stop or maximum, start=right_start)
+        first = dict(first=left.start or 0, stop=maximum if left.stop is None else left.stop, start=left_start)
+        second = dict(first=right.start or 0, stop=maximum if right.stop is None else right.stop, start=right_start)
         shared = first == second
         start, window = 0, len(references)
         plain_tuple = False

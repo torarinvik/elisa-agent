@@ -1183,6 +1183,9 @@ def test_ordered_lookup_matches_scalar_reference_encoding(store: IndexedStore) -
     (slice(3, 7), slice(4, None)),
     (slice(2, 5), slice(2, 5)),
     (slice(2, 5), slice(1 << 62, None)),
+    (slice(None, 0), slice(None)),
+    (slice(None), slice(0, 0)),
+    (slice(0, 0), slice(0, 0)),
 ])
 def test_column_decode_preserves_absolute_windows(store: IndexedStore, left: slice, right: slice) -> None:
     store.create_channels(1, 1, capacity_bytes=5000)
