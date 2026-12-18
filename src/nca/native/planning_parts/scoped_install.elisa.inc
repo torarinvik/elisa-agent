@@ -335,25 +335,18 @@ extend Specialize:
         def distinct(values: view[i64]) -> bool can[Abort.Panic]:
             not (any place in 0..<values.len where holds(values[place + 1:values.len], values[place]))
 
-        # Whether some instance takes a type twice that some scope supplies.
-        def repeats_supplied(instances: InstanceTypes&, supplied: view[bool]) -> bool can[Abort.Panic]:
-            any index in 0..<instances.input_ends.count where takes_supplied_twice(span_of(instances.inputs[0:instances.inputs.count], instances.input_ends[0:instances.input_ends.count], index.i64()), supplied)
-
-        def takes_supplied_twice(arguments: view[i64], supplied: view[bool]) -> bool can[Abort.Panic]:
-            any place in 0..<arguments.len where supplied[arguments[place]] and holds(arguments[place + 1:arguments.len], arguments[place])
-
         # The given bitmap: each scope's types, and which types some scope supplies.
-        def marked_givens(catalog: ScopeCatalog&, given: mutable view[u8]) -> (given: mutable view[u8], supplied: darray[bool]) can[Memory.Allocate, Abort.Panic]:
+        def marked_givens(catalog: ScopeCatalog&, given: mutable view[u8]) -> (given: mutable view[u8], supplied: darray[u8]) can[Memory.Allocate, Abort.Panic]:
             types: i64 = WordTables::count(&catalog.types)
             scopes: i64 = WordTables::count(&catalog.scopes)
             # The bitmap may still hold an earlier request's marks.
             given <-
                 for place in 0..<types * scopes |given| -> given:
                     given[place] <- 0
-            for scope in 0..<scopes |given, supplied: mutable darray[bool] = [false for _ in 0..<types]| -> (given, supplied):
+            for scope in 0..<scopes |given, supplied: mutable darray[u8] = [0.u8() for _ in 0..<types]| -> (given, supplied):
                 for member in members_of(catalog, scope) |given, supplied|:
                     given[scope * types + member] <- 1
-                    supplied[member] <- true
+                    supplied[member] <- 1
 
         # Where each part of the layout starts (see the start of this file).
         def layout_offsets(catalog: ScopeCatalog&, goals: i64, instances: i64, capacity: i64) -> LayoutOffsets error[PlanningError] can[Abort.Panic]:
@@ -422,11 +415,13 @@ extend Specialize:
                     ordered: darray[i64] = try source_order(arities, program, ends, rules[0:rules.count], numbered.instances.outputs[0:numbered.instances.outputs.count])
                     sequence_sources(&numbered.catalog, sequence, ordered[0:ordered.count])
                 try populated(types, scopes, rows[0:rows.count], sources[0:sources.count], limits[0:limits.count], rules[0:rules.count], &numbered.instances, charges, slots, columns)
-            rebind given, supplied: darray[bool] =
-                marked_givens(&numbered.catalog, given)
+            repeated = |given|
+                rebind given, supplied: mutable darray[u8] =
+                    marked_givens(&numbered.catalog, given)
+                try Positions::repeats(supplied[:], order[0:0], numbered.instances.input_ends[:], numbered.instances.inputs[:])
             rebind layout =
                 try written_layout(&numbered.catalog, numbered.goals[0:numbered.goals.count], order, grounded, layout)
-            ScopedLayout{types: types, scopes: scopes, instances: order.len.i64(), rules: rule_count, ports: port_count, type_words: numbered.catalog.types.words.count.i64(), supplied: numbered.catalog.scope_types.count.i64(), repeated_supplied: repeats_supplied(&numbered.instances, supplied[0:supplied.count]), independent: numbered.distinct_givens and not sequences and not holds(numbered.instances.slot_scopes[0:numbered.instances.slot_scopes.count], 0)}
+            ScopedLayout{types: types, scopes: scopes, instances: order.len.i64(), rules: rule_count, ports: port_count, type_words: numbered.catalog.types.words.count.i64(), supplied: numbered.catalog.scope_types.count.i64(), repeated_supplied: repeated, independent: numbered.distinct_givens and not sequences and not holds(numbered.instances.slot_scopes[0:numbered.instances.slot_scopes.count], 0)}
 
     public:
         # Grounds every scope, installs the instances as the scoped graph in `columns` and

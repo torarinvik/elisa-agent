@@ -163,7 +163,7 @@ class GroundPlanner:
         self._declarations = array("q")
         self._joined: JoinedGraph | None = None
         self._scoped_graph: ScopedGraph | None = None
-        self._implicit_positions = False
+        self._implicit_positions: bool | None = None
         self._required = required
         self._expansion_budget = max_expansion_bytes
         if isinstance(instances, JoinedGraph):
@@ -292,11 +292,16 @@ class GroundPlanner:
                                        for inputs, _ in item.contract.slots)])
         outputs = tuple(item.contract.output for item in instances)
         types = dict.fromkeys((*root, *goals, *outputs))
+        template_ports = 0
         for item in instances:
             contract = item.contract
-            types.update(dict.fromkeys(contract.inputs))
+            template_ports += len(contract.inputs) + len(contract.slots)
+            for name in contract.inputs:
+                types[name] = None
             for inputs, target in contract.slots:
-                types.update(dict.fromkeys((*inputs, target)))
+                for name in inputs:
+                    types[name] = None
+                types[target] = None
         for name in tuple(types):
             if variables_of(name):
                 raise ValueError("expected ground types")
@@ -321,10 +326,6 @@ class GroundPlanner:
             given_vertices.extend(position * len(types) + self._targets[t] for t in scope)
             given_limits.append(len(given_vertices))
         self._scope_givens = (given_limits, given_vertices)
-        supplied = {t for scope in scopes for t in scope}
-        self._implicit_positions = any(
-            len(args) != len(set(args)) and any(t in supplied and args.count(t) > 1 for t in args)
-            for item in instances for args in (item.contract.inputs,))
         width = len(types)
         ids = self._targets
         sequence_ids: dict[TypeId, int] = {}
@@ -341,9 +342,12 @@ class GroundPlanner:
         # The reference tries the elements of the givens, then those of the ground
         # sequences that modules declare, in module order, then those of polymorphic
         # producers (THEORY §2.2).
-        declared = sorted((item for item in instances if not item.module.manifest.contract.polymorphic),
-                          key=lambda item: item.generation)
-        source_order = (*(item.contract.output for item in declared), *outputs)
+        source_order: tuple[TypeId, ...] = ()
+        if sequence_ids and map_sources is None:
+            declared = sorted(
+                (item for item in instances if not item.module.manifest.contract.polymorphic),
+                key=lambda item: item.generation)
+            source_order = (*(item.contract.output for item in declared), *outputs)
         for scope, position in scope_ids.items():
             for name in scope:
                 self._given[position * width + ids[name]] = 1
@@ -359,8 +363,7 @@ class GroundPlanner:
 
         maps = len(sequence_ids) * len(sources)
         rules = len(scopes) * len(instances) + maps
-        ports = len(scopes) * sum(len(i.contract.inputs) + len(i.contract.slots)
-                                  for i in instances) + 2 * maps
+        ports = len(scopes) * template_ports + 2 * maps
         self._declarations = array("q", [0]) * rules
         self._outputs = array("q", [0]) * rules
         self._splits = array("q", [0]) * rules
@@ -423,7 +426,14 @@ class GroundPlanner:
 
     @cached_property
     def _positional(self) -> PositionGraph | None:
-        if not self._implicit_positions:
+        needed = self._implicit_positions
+        if needed is None:
+            # Only the first scope's templates use local argument indices.
+            count = len(self._instances)
+            needed = self._kernel.needs_positions(
+                self._type_count, memoryview(self._given)[:self._base_width],
+                memoryview(self._splits)[:count], memoryview(self._ends)[:count], self._inputs)
+        if not needed:
             return None
         patterns = (b"" if self._joined is None else
                     bytes(bool(m.manifest.contract.free) for m in self._joined.modules))

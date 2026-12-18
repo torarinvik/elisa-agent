@@ -3,6 +3,7 @@
 from array import array
 from dataclasses import dataclass
 from random import Random
+from unittest.mock import patch
 
 import pytest
 
@@ -182,3 +183,31 @@ def test_witness_batch_overrides_depth_without_exposing_internal_goals() -> None
     queries[1] = 2  # Internal single-position vertex.
     with pytest.raises(kernel.PlanningError):
         batch.refresh(queries)
+
+
+def test_supplied_repetitions_are_local_to_ordinary_arguments() -> None:
+    kernel = native.load("planning")
+    assert kernel is not None
+    given = bytes([0, 0, 0, 0, 1, 0])
+    assert kernel.needs_positions(3, given, [1], [3], [5, 1, 1])
+    assert not kernel.needs_positions(3, given, [1], [2], [1, 1])
+    assert not kernel.needs_positions(3, given, [0, 1], [1, 2], [1, 1])
+    assert not kernel.needs_positions(3, given, [0], [2], [0, 0])
+    assert not kernel.needs_positions(3, given, [], [], [])
+    for width, start, stop, argument in [(0, 0, 1, 1), (3, -1, 1, 1), (3, 0, 2, 1),
+                                         (3, 0, 1, -1), (3, 0, 1, 3)]:
+        with pytest.raises(kernel.PlanningError):
+            kernel.needs_positions(width, given, [start], [stop], [argument])
+
+
+def test_cost_queries_defer_position_detection() -> None:
+    kernel = native.load("planning")
+    assert kernel is not None
+    module = Declaration(Manifest("pair", "1", Contract(("a", "a"), "b")))
+    with patch.object(kernel, "needs_positions", wraps=kernel.needs_positions) as detect:
+        graph = GroundPlanner([module], ("a", "a"))
+        assert graph.solve([1]).result(0, "b") is not None
+        detect.assert_not_called()
+        assert graph.shallow("b") is not None
+        assert graph.stable("b") is not None
+        detect.assert_called_once()

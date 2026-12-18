@@ -2609,8 +2609,11 @@ place, keeping the full check in host CPU time without boxing each charge.
 The composite control counts both `route_bounds` and `risk_prices` so it
 includes production of the rate rows and their consumption in search.
 Use `planning:single --kernel planning --entry populate --entry solve --entry extract`
-to include repeated registration and Python tree
-construction. This path currently exceeds the CPU budget.
+to include repeated registration and Python tree construction. This path
+currently exceeds the CPU budget. Ground templates defer repeated-argument
+detection until the first position-sensitive query. Elisa checks ordinary
+arguments against types supplied by any scope, resetting marks between rules.
+Scoped installation shares this check while its supply bitmap is available.
 Run `python benchmarks/episode_cpu.py --workloads 'inverse fit'` to check
 fixed paths, replacement paths and fresh installation separately.
 Use `python benchmarks/episode_cpu.py planning:changing_inverse --kernel planning --entry inverse_paths`

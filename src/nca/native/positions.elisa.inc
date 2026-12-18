@@ -73,6 +73,34 @@ module Positions:
                 start <- ends[rule]
 
     public:
+        # Each type is absent, available, or already seen in this rule.
+        # Empty splits denote rows of ordinary arguments without slot ports.
+        def repeats(supplied: mutable view[u8], splits: view[i64], ends: view[i64], inputs: view[i64]) -> bool error[PlanningError] can[Abort.Panic]:
+            raise PlanningError.InvalidGraph if splits.len != 0 and splits.len != ends.len
+            for rule, stop in ends.enumerate() |previous: mutable i64 = 0, found: mutable bool = false, supplied| -> found:
+                _ = |found, supplied|
+                    arguments =
+                        start = previous if splits.len == 0 else splits[rule]
+                        raise PlanningError.InvalidGraph if start < previous or stop < start or stop.usize() > inputs.len
+                        inputs[start:stop]
+                    for argument in arguments |found, supplied|:
+                        raise PlanningError.InvalidGraph if argument < 0 or argument.usize() >= supplied.len
+                        if supplied[argument] != 0:
+                            found <- true if supplied[argument] == 2
+                            supplied[argument] <- 2
+                    for argument in arguments |supplied|:
+                        supplied[argument] <- 1 if supplied[argument] == 2
+                previous <- stop
+
+        def needs_positions(width: usize, given: view[u8], splits: view[i64], ends: view[i64], inputs: view[i64]) -> bool error[PlanningError] can[Abort.Panic, Memory.Allocate]:
+            raise PlanningError.InvalidGraph if:
+                width == 0 or given.len == 0 or given.len % width != 0
+                splits.len != ends.len
+            supplied: mutable darray[u8] =
+                for vertex, mark in given.enumerate() |flags: mutable darray[u8] = [0.u8() for _ in 0..<width]| -> flags:
+                    flags[vertex.usize() % width] <- 1 if mark != 0
+            try repeats(supplied[:], splits, ends, inputs)
+
         # Root type indices remain unchanged. The given position is -1
         # for the first occurrence. Discard partial output on error.
         def expand(width: i64, limits: view[i64], supplied: view[i64], required: view[i64], outputs: view[i64], splits: view[i64], ends: view[i64], inputs: view[i64], vertices: mutable view[i64], given: mutable view[u8], positions: mutable view[i64], targets: mutable view[i64], origins: mutable view[i64], boundaries: mutable view[i64], children: mutable view[i64], claims: mutable view[i64], installed: view[i64], generations: mutable view[i64], patterns: view[u8]) -> Expansion error[PlanningError] can[Abort.Panic, Memory.Allocate]:
