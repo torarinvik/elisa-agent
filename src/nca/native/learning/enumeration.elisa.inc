@@ -280,9 +280,10 @@ extend Native:
         # values and then its label. `counters[5 t:5 t + 5]` receive search t's work, candidates,
         # evaluations, kept routes and whether its work ran out.
         def enumerate_routes(paths: view[u8], path_ends: view[i64], tables: EnumerationTables, scope: view[i64], target: i64, values: view[u8], value_ends: view[i64], target_ends: view[i64], largest: i64, work: i64, value_room: i64, routes: mutable view[i64], route_ends: mutable view[i64], counters: mutable view[i64]) -> i64 error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-            raise EpisodeError.InvalidContract if largest < 1 or work < 1 or value_room < 1 or tables.universe_ends.len == 0 or value_ends.len % (scope.len + 1) != 0 or route_ends.len != target_ends.len or counters.len != 5 * target_ends.len
-            raise EpisodeError.InvalidContract if target < 0 or target.usize() >= tables.universe_ends.len or any kind in scope where kind < 0 or kind.usize() >= tables.universe_ends.len
-            raise EpisodeError.InvalidContract if not all index in 0..<target_ends.len where target_ends[index] > (target_ends[index - 1] if index > 0 else 0) and target_ends[index].usize() * (scope.len + 1) <= value_ends.len
+            raise EpisodeError.InvalidContract if:
+                largest < 1 or work < 1 or value_room < 1 or tables.universe_ends.len == 0 or value_ends.len % (scope.len + 1) != 0 or route_ends.len != target_ends.len or counters.len != 5 * target_ends.len
+                target < 0 or target.usize() >= tables.universe_ends.len or any kind in scope where kind < 0 or kind.usize() >= tables.universe_ends.len
+                not all index in 0..<target_ends.len where target_ends[index] > (target_ends[index - 1] if index > 0 else 0) and target_ends[index].usize() * (scope.len + 1) <= value_ends.len
             try check_packed(values, value_ends)
             searched: darray[EnumerationState] =
                 library: EnumerationSpace = try enumeration_space(paths, path_ends, tables, scope, target, value_room) can Global{Read,Write}

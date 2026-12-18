@@ -119,8 +119,9 @@ extend Native:
 
         # Every span is plain or lies in an arena of `length` bytes.
         def check_spans(spans: view[i64], length: usize) -> void error[EpisodeError] can[Abort.Panic]:
-            raise EpisodeError.InvalidContract if spans.len % 2 != 0
-            raise EpisodeError.InvalidContract if any version in 0..<spans.len / 2 where not ((spans[2 * version] == PlainVersion and spans[2 * version + 1] == PlainVersion) or (spans[2 * version] >= 0 and spans[2 * version] <= spans[2 * version + 1] and spans[2 * version + 1].usize() <= length))
+            raise EpisodeError.InvalidContract if:
+                spans.len % 2 != 0
+                any version in 0..<spans.len / 2 where not ((spans[2 * version] == PlainVersion and spans[2 * version + 1] == PlainVersion) or (spans[2 * version] >= 0 and spans[2 * version] <= spans[2 * version + 1] and spans[2 * version + 1].usize() <= length))
 
         def is_library(index: i64, count: usize) -> bool:
             index >= 0 and index.usize() < count
@@ -129,14 +130,16 @@ extend Native:
             raise EpisodeError.InvalidContract if replaying.capacity <= 0 or replaying.max_losses < 0 or not (replaying.confidence >= 0.0 and replaying.confidence <= 1.0)
             # Each route names its current version's library and a judge's or -1, and each proposal a row.
             width: usize = routes.len / ReplayColumns
-            raise EpisodeError.InvalidContract if routes.len % ReplayColumns != 0 or width == 0 or candidates.len % width != 0 or tallies != candidates.len * TallyColumns or verdicts != ReplayVerdictColumns * (candidates.len / width)
-            raise EpisodeError.InvalidContract if any route in 0..<width where not is_library(routes[ReplayColumns * route], libraries) or (routes[ReplayColumns * route + 1] != -1 and not is_library(routes[ReplayColumns * route + 1], libraries))
-            raise EpisodeError.InvalidContract if any candidate in candidates where candidate != -1 and not is_library(candidate, libraries)
+            raise EpisodeError.InvalidContract if:
+                routes.len % ReplayColumns != 0 or width == 0 or candidates.len % width != 0 or tallies != candidates.len * TallyColumns or verdicts != ReplayVerdictColumns * (candidates.len / width)
+                any route in 0..<width where not is_library(routes[ReplayColumns * route], libraries) or (routes[ReplayColumns * route + 1] != -1 and not is_library(routes[ReplayColumns * route + 1], libraries))
+                any candidate in candidates where candidate != -1 and not is_library(candidate, libraries)
             try check_packed(retained.inputs, retained.input_ends)
             try check_packed(retained.labels, retained.label_ends)
-            raise EpisodeError.InvalidObservation if retained.label_ends.len != retained.input_ends.len or owners.len != retained.input_ends.len or retained.baseline.len != retained.input_ends.len or known.len != retained.input_ends.len or outcomes != retained.input_ends.len
-            raise EpisodeError.InvalidObservation if (any bit in retained.baseline where bit > 1) or (any state in known where state > RightCase)
-            raise EpisodeError.InvalidObservation if any owner in owners where owner < 0 or owner.usize() >= width
+            raise EpisodeError.InvalidObservation if:
+                retained.label_ends.len != retained.input_ends.len or owners.len != retained.input_ends.len or retained.baseline.len != retained.input_ends.len or known.len != retained.input_ends.len or outcomes != retained.input_ends.len
+                (any bit in retained.baseline where bit > 1) or (any state in known where state > RightCase)
+                any owner in owners where owner < 0 or owner.usize() >= width
 
         # The libraries with the expert of `index` opened, if it was not already.
         def with_step(libraries: mutable Libraries, index: i64) -> Libraries can[Memory.Allocate, Abort.Panic]:

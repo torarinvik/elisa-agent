@@ -12,8 +12,9 @@ module Scopes:
                     value: i64 = sequences[row * 3 + column]
                     raise PlanningError.InvalidGraph if value < (-1 if column == 2 else 0) or value >= (scopes if column == 2 else types)
             for source in sources:
-                raise PlanningError.InvalidGraph if source < 0 or source.usize() >= sequences.len / 3
-                raise PlanningError.InvalidGraph if sequences[source * 3 + 2] < 0
+                raise PlanningError.InvalidGraph if:
+                    source < 0 or source.usize() >= sequences.len / 3
+                    sequences[source * 3 + 2] < 0
             consumed: i64 =
                 for limit in limits |start: mutable i64 = 0| -> start:
                     raise PlanningError.InvalidGraph if limit < start or limit.usize() > sources.len
@@ -26,8 +27,9 @@ module Scopes:
             raise PlanningError.InvalidGraph if types <= 0 or scopes <= 0 or count < 0
             raise PlanningError.ResourceLimit if types > 9223372036854775807 / scopes
             try validate(types, scopes, sequences, sources, limits)
-            raise PlanningError.InvalidWorkspace if origins.len != outputs.len or outputs.len != splits.len or outputs.len != ends.len or outputs.len != prices.len
-            raise PlanningError.InvalidWorkspace if inputs.len != fixed.len or inputs.len != rates.len or count > outputs.len.i64() / scopes
+            raise PlanningError.InvalidWorkspace if:
+                origins.len != outputs.len or outputs.len != splits.len or outputs.len != ends.len or outputs.len != prices.len
+                inputs.len != fixed.len or inputs.len != rates.len or count > outputs.len.i64() / scopes
             _ =
                 ports: i64 =
                     length: i64 = ends[count - 1] if count > 0 else 0

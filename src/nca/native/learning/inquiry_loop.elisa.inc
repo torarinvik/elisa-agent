@@ -274,8 +274,9 @@ module InquiryLoop:
                 break if status >= -1
                 room <- ((-2 - status).usize() if (-2 - status).usize() > room else 2 * room)
         return Offered{count: 0, actions: [], codes: []} if count == WorldEnded
-        raise EpisodeError.InvalidResponse if count < 1 or count.usize() * (1 + probes) > rows.count
-        raise EpisodeError.InvalidResponse if any entry in rows[0..<count.usize() * (1 + probes)] where entry < 0
+        raise EpisodeError.InvalidResponse if:
+            count < 1 or count.usize() * (1 + probes) > rows.count
+            any entry in rows[0..<count.usize() * (1 + probes)] where entry < 0
         actions: darray[i64] = [rows[offer * (1 + probes)] for offer in 0..<count.usize()]
         codes: darray[i64] = [rows[offer * (1 + probes) + 1 + probe] for offer in 0..<count.usize() for probe in 0..<probes]
         Offered{count: count.usize(), actions: actions, codes: codes}

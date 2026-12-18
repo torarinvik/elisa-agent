@@ -5,8 +5,9 @@ include "std:collections.elisa"
 module Witness:
     private:
         def decision(node: i64, vertex: i64, layered: bool, given: view[u8], outputs: view[i64], rules: view[i64]) -> i64 error[PlanningError] can[Abort.Panic]:
-            raise PlanningError.InvalidGraph if node < 0 or node.usize() >= rules.len or vertex < 0 or vertex.usize() >= given.len
-            raise PlanningError.InvalidGraph if layered and node % given.len.i64() != vertex
+            raise PlanningError.InvalidGraph if:
+                node < 0 or node.usize() >= rules.len or vertex < 0 or vertex.usize() >= given.len
+                layered and node % given.len.i64() != vertex
             rule: i64 = rules[node]
             if rule < 0:
                 raise PlanningError.InvalidGraph if given[vertex] == 0 or rule != (-1 if layered else -1 - vertex)
@@ -36,8 +37,9 @@ module Witness:
         # Frontier mode uses floor -1 and traverses all linked roots.
         def extract(given: view[u8], outputs: view[i64], ends: view[i64], inputs: view[i64], rules: view[i64], starts: view[i64], children: view[i64], links: view[i64], floor: i64, first: i64, target: i64) -> darray[i64] error[PlanningError] can[Memory.Allocate, Abort.Panic]:
             width: i64 = given.len.i64()
-            raise PlanningError.InvalidGraph if width <= 0 or outputs.len != ends.len or floor < -1 or first < -1
-            raise PlanningError.InvalidGraph if target < 0 or target.usize() >= given.len
+            raise PlanningError.InvalidGraph if:
+                width <= 0 or outputs.len != ends.len or floor < -1 or first < -1
+                target < 0 or target.usize() >= given.len
             if floor >= 0:
                 raise PlanningError.InvalidGraph if first < floor or floor % width != 0 or rules.len % given.len != 0
             else:

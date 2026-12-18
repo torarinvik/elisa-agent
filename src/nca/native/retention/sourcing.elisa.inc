@@ -80,9 +80,10 @@ extend Native:
                 packed_piece(data, ends, index)
 
         def first_decisions(examining: Examining, plan: DecisionPlan, drawing: Drawing, source: view[u8], streams: usize, room: i64, parameters: mutable view[u8], counters: mutable view[i64], levels: mutable view[f64]) -> void error[EpisodeError] can[StreamSettings, Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-            raise EpisodeError.InvalidContract if room < 0 or levels.len != streams or counters.len != Acquisition::Counters * streams
-            raise EpisodeError.InvalidContract if streams > 0 and room.usize() > parameters.len / streams
-            raise EpisodeError.InvalidContract if parameters.len != room.usize() * streams
+            raise EpisodeError.InvalidContract if:
+                room < 0 or levels.len != streams or counters.len != Acquisition::Counters * streams
+                streams > 0 and room.usize() > parameters.len / streams
+                parameters.len != room.usize() * streams
             return if streams == 0
             rule: AcquisitionRule = try acquisition_rule(plan, drawing)
             for stream in 0..<streams |parameters, counters, levels|:

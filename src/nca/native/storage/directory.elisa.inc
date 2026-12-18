@@ -273,8 +273,9 @@ extend IndexedPages:
             count: usize = rows.len / 4
             raise RootError.Exhausted if budget < 16 or count > (budget - 16) / 40
             # Monotone ends and an exact final end bound every borrowed slice.
-            raise RootError.Conflict if (0 if count == 0 else rows[rows.len - 2]) != payload.len.u64()
-            raise RootError.Conflict if any index in 0..<count where rows[4 * index + 3] > 1 or (index > 0 and rows[4 * index + 2] < rows[4 * index - 2])
+            raise RootError.Conflict if:
+                (0 if count == 0 else rows[rows.len - 2]) != payload.len.u64()
+                any index in 0..<count where rows[4 * index + 3] > 1 or (index > 0 and rows[4 * index + 2] < rows[4 * index - 2])
             count
 
         def merged(old: darray[PageExtent], start: u64, changes: darray[PageChange]&, budget: usize) -> darray[PageExtent] error[RootError] can[Abort.Panic, Memory.Allocate]:

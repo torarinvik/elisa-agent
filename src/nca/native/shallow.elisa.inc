@@ -255,19 +255,22 @@ module Shallow:
         # projection entries and the schedule capacity (-1 for fixed order).
         def ordered_batch(orders: view[i64], base: view[u8], producers: view[i64], boundaries: view[i64], dependencies: view[i64], installed: view[i64], origins: view[i64], layout: view[i64], allowed: view[u8], given: view[u8], outputs: view[i64], ends: view[i64], inputs: view[i64], generations: view[i64], requests: view[i64], override_depth: i64, cells: i64, result: mutable view[i64]) -> i64 error[PlanningError] can[Abort.Panic, Memory.Allocate]:
             if orders.len != 0:
-                raise PlanningError.InvalidGraph if orders.len % 5 != 0 or orders.len / 5 != layout.len / 4
-                raise PlanningError.InvalidGraph if boundaries.len != producers.len or installed.len != producers.len
+                raise PlanningError.InvalidGraph if:
+                    orders.len % 5 != 0 or orders.len / 5 != layout.len / 4
+                    boundaries.len != producers.len or installed.len != producers.len
                 for row in 0..<orders.len / 5:
                     start: usize = row * 5
                     raise PlanningError.InvalidGraph if orders[start + 4] < -1
                     for column in 0..<4:
                         index: usize = start + column
                         raise PlanningError.InvalidGraph if orders[index] < (orders[index - 5] if row > 0 else 0)
-                raise PlanningError.InvalidGraph if orders[orders.len - 5].usize() != base.len or orders[orders.len - 4].usize() != producers.len
-                raise PlanningError.InvalidGraph if orders[orders.len - 3].usize() != dependencies.len or orders[orders.len - 2].usize() != origins.len
-            raise PlanningError.InvalidGraph if allowed.len != given.len or override_depth < -1
-            raise PlanningError.InvalidGraph if layout.len % 4 != 0 or requests.len % 4 != 0
-            raise PlanningError.InvalidGraph if outputs.len != ends.len or outputs.len != generations.len
+                raise PlanningError.InvalidGraph if:
+                    orders[orders.len - 5].usize() != base.len or orders[orders.len - 4].usize() != producers.len
+                    orders[orders.len - 3].usize() != dependencies.len or orders[orders.len - 2].usize() != origins.len
+            raise PlanningError.InvalidGraph if:
+                allowed.len != given.len or override_depth < -1
+                layout.len % 4 != 0 or requests.len % 4 != 0
+                outputs.len != ends.len or outputs.len != generations.len
             raise PlanningError.InvalidWorkspace if cells < 0
             raise PlanningError.ResourceLimit if result.len / 3 < requests.len / 4
             for graph in 0..<layout.len / 4 |vertices: mutable i64 = 0, rules: mutable i64 = 0, ports: mutable i64 = 0|:

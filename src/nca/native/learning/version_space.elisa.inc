@@ -62,9 +62,10 @@ extend Native:
                 0
 
         def check_hypotheses(hypotheses: Hypotheses, kept: view[u8], counters: usize) -> void error[EpisodeError] can[Abort.Panic]:
-            raise EpisodeError.InvalidContract if hypotheses.capacity <= 0 or not (hypotheses.confidence >= 0.0 and hypotheses.confidence <= 1.0)
-            raise EpisodeError.InvalidContract if hypotheses.ends.len == 0 or kept.len != hypotheses.ends.len or counters != VersionSpaces::Counters
-            raise EpisodeError.InvalidContract if any mark in kept where mark > 1
+            raise EpisodeError.InvalidContract if:
+                hypotheses.capacity <= 0 or not (hypotheses.confidence >= 0.0 and hypotheses.confidence <= 1.0)
+                hypotheses.ends.len == 0 or kept.len != hypotheses.ends.len or counters != VersionSpaces::Counters
+                any mark in kept where mark > 1
 
         # The libraries of the kept hypotheses, opened; Unavailable where one does not open.
         def kept_libraries(names: darray[cstr], kept: view[u8]) -> Libraries error[EpisodeError] can[Memory.Allocate, Abort.Panic]:

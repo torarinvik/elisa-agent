@@ -251,8 +251,9 @@ module ScopedBatch:
         # plan did not fit in the words left.
         def shallow(library: ScopedLibrary, requests: ScopedRequests, limits: BatchLimits, first: i64, plans: mutable PlanColumns) -> i64 error[PlanningError] can[Memory.Allocate, Abort.Panic]:
             count: i64 = requests.given_ends.len.i64()
-            raise PlanningError.InvalidWorkspace if requests.goal_ends.len.i64() != count or plans.ends.len.i64() != count or plans.statuses.len.i64() != count or first < 0 or first > count
-            raise PlanningError.InvalidWorkspace if limits.words <= 0 or limits.cells <= 0 or limits.positions <= 0 or limits.decisions <= 0 or limits.grounding < 0 or limits.depth < 0
+            raise PlanningError.InvalidWorkspace if:
+                requests.goal_ends.len.i64() != count or plans.ends.len.i64() != count or plans.statuses.len.i64() != count or first < 0 or first > count
+                limits.words <= 0 or limits.cells <= 0 or limits.positions <= 0 or limits.decisions <= 0 or limits.grounding < 0 or limits.depth < 0
             while request < count and not full |request: mutable i64 = first, written: mutable i64 = (plans.ends[first - 1] if first > 0 else 0), full: mutable bool = false, install: mutable InstallBuffers = install_buffers(min(256, limits.words), min(256, limits.cells)), positions: mutable PositionBuffers = position_buffers(min(256, limits.positions)), plans| -> request:
                 words, cells, position_cells = (install.pool.count.i64(), install.outputs.count.i64(), positions.vertices.count.i64())
                 rebind install, positions, plan: darray[i64], status: i64 =

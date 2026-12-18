@@ -31,9 +31,10 @@ module FittedStatus:
 extend Native:
     private:
         def check_fitting(versions: Versions, routes: view[i64], route: i64, fitting: Fitting, verdict: usize) -> void error[EpisodeError] can[Abort.Panic]:
-            raise EpisodeError.InvalidContract if route < 0 or route.usize() >= routes.len / ReplayColumns or verdict != ReplayVerdictColumns
-            raise EpisodeError.InvalidContract if not is_library(fitting.slot, versions.ends.len) or versions.spans[2 * fitting.slot] != PlainVersion
-            raise EpisodeError.InvalidContract if fitting.room_first < 0 or fitting.room_first > fitting.room_stop or fitting.room_stop.usize() > versions.parameters.len
+            raise EpisodeError.InvalidContract if:
+                route < 0 or route.usize() >= routes.len / ReplayColumns or verdict != ReplayVerdictColumns
+                not is_library(fitting.slot, versions.ends.len) or versions.spans[2 * fitting.slot] != PlainVersion
+                fitting.room_first < 0 or fitting.room_first > fitting.room_stop or fitting.room_stop.usize() > versions.parameters.len
             # The slot is free: no route answers or judges with it.
             raise EpisodeError.InvalidContract if any place in routes where place == fitting.slot
 

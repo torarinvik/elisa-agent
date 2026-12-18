@@ -361,8 +361,9 @@ extend Specialize:
             raise PlanningError.InvalidGraph if ends.len == 0 or program.len < 3
             head: i64 =
                 start: i64 = program.len.i64() - 3
-                raise PlanningError.InvalidGraph if (ends[ends.len - 2] if ends.len > 1 else 0) != start
-                raise PlanningError.InvalidGraph if program[start + 1] != -1 or program[start + 2] != -1
+                raise PlanningError.InvalidGraph if:
+                    (ends[ends.len - 2] if ends.len > 1 else 0) != start
+                    program[start + 1] != -1 or program[start + 2] != -1
                 program[start]
             raise PlanningError.InvalidGraph if head < 0 or head.usize() >= arities.len or arities[head] != 1
             head
@@ -404,8 +405,9 @@ extend Specialize:
                         raise PlanningError.InvalidGraph if element == expanded.terms
                         flags[(index + 1) * width + ids[element]] <- 1
                 layout: darray[RuleLayout] = try layouts(arities, program, ends)
-                raise PlanningError.ResourceLimit if expanded.records > cells / (1 + candidates.count.i64())
-                raise PlanningError.ResourceLimit if nested and expanded.records > cells / (1 + candidates.count.i64()) / (1 + candidates.count.i64())
+                raise PlanningError.ResourceLimit if:
+                    expanded.records > cells / (1 + candidates.count.i64())
+                    nested and expanded.records > cells / (1 + candidates.count.i64()) / (1 + candidates.count.i64())
                 (offsets, given, try columns(records[0:expanded.records], layout[0:layout.count], ids[0:ids.count], candidates[0:candidates.count], given[0:given.count], width, nested), expanded)
             while cursor.usize() < decisions.count |cursor: mutable i64 = 0, decisions: mutable darray[i64] = try selected(given[0:given.count], graph, fuel, cells, nested, pool[0:space.terms], arities, program, ends, offsets[0:offsets.count], available, records[0:space.records])| -> decisions:
                 arity: i64 = decisions[cursor + 1]
@@ -555,8 +557,9 @@ extend Specialize:
             raise PlanningError.InvalidWorkspace if requests.len % 3 != 0 or cells < 0
             count: i64 = requests.len.i64() / 3
             raise PlanningError.ResourceLimit if result.len.i64() < count
-            raise PlanningError.InvalidWorkspace if (requests[requests.len - 3] if count > 0 else 0) != available.len.i64()
-            raise PlanningError.InvalidWorkspace if (requests[requests.len - 2] if count > 0 else 0) != goals.len.i64()
+            raise PlanningError.InvalidWorkspace if:
+                (requests[requests.len - 3] if count > 0 else 0) != available.len.i64()
+                (requests[requests.len - 2] if count > 0 else 0) != goals.len.i64()
             rules: darray[i64] = try forward_rules(arities, program[0:program.len - 3], ends[0:ends.len - 1])
             layout: darray[RuleLayout] = try layouts(arities, program, ends)
             for row in 0..<count |start: mutable i64 = 0, first: mutable i64 = 0, cursor: mutable i64 = count, pool, records, cache, terms, result| -> cursor:

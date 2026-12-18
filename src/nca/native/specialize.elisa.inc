@@ -206,8 +206,9 @@ module Specialize:
         # Only dependencies in the preceding layer can supply a binding.
         # The first layer admits nullary producers alongside the givens.
         def scan(arities: view[i64], program: view[i64], ends: view[i64], available: view[i64], fuel: i64, pool: mutable view[i64], records: mutable view[i64], source_head: i64) -> (space: Specialization, first: MapLayer) error[PlanningError] can[Memory.Allocate, Abort.Panic]:
-            raise PlanningError.InvalidGraph if fuel < 0 or (ends[ends.len - 1] if ends.len > 0 else 0) != program.len.i64()
-            raise PlanningError.InvalidGraph if source_head < -1 or source_head >= arities.len.i64()
+            raise PlanningError.InvalidGraph if:
+                fuel < 0 or (ends[ends.len - 1] if ends.len > 0 else 0) != program.len.i64()
+                source_head < -1 or source_head >= arities.len.i64()
             initial: i64 = try seed(available, arities, pool)
             for layer in 0..<fuel |state: mutable Specialization = Specialization{terms: initial, records: 0}, pool, records| -> (state, MapLayer{depth: 0, source: -1, unique: false, given: false}):
                 boundary: i64 = 0 if layer == 0 else state.terms
@@ -329,8 +330,9 @@ module Specialize:
                         cache[row]
 
         def trace(arities: view[i64], program: view[i64], ends: view[i64], available: view[i64], goals: view[i64], fuel: i64, head: i64, pool: mutable view[i64], records: mutable view[i64], cache: mutable view[i64]) -> ReachTrace error[PlanningError] can[Memory.Allocate, Abort.Panic]:
-            raise PlanningError.InvalidGraph if fuel < 0 or head < 0 or head.usize() >= arities.len or arities[head] != 1
-            raise PlanningError.InvalidGraph if (ends[ends.len - 1] if ends.len > 0 else 0) != program.len.i64()
+            raise PlanningError.InvalidGraph if:
+                fuel < 0 or head < 0 or head.usize() >= arities.len or arities[head] != 1
+                (ends[ends.len - 1] if ends.len > 0 else 0) != program.len.i64()
             for token in goals:
                 raise PlanningError.InvalidGraph if token < 0
             while cursor.usize() < goals.len |cursor: mutable i64 = 0|:
@@ -411,8 +413,9 @@ module Specialize:
         def coverage_batch(arities: view[i64], program: view[i64], ends: view[i64], available: view[i64], goals: view[i64], requests: view[i64], head: i64, pool: mutable view[i64], records: mutable view[i64], cache: mutable view[i64], result: mutable view[i64]) -> i64 error[PlanningError] can[Memory.Allocate, Abort.Panic]:
             raise PlanningError.InvalidWorkspace if requests.len % 3 != 0 or result.len != 2 * (requests.len / 3)
             count: i64 = requests.len.i64() / 3
-            raise PlanningError.InvalidWorkspace if (requests[requests.len - 3] if count > 0 else 0) != available.len.i64()
-            raise PlanningError.InvalidWorkspace if (requests[requests.len - 2] if count > 0 else 0) != goals.len.i64()
+            raise PlanningError.InvalidWorkspace if:
+                (requests[requests.len - 3] if count > 0 else 0) != available.len.i64()
+                (requests[requests.len - 2] if count > 0 else 0) != goals.len.i64()
             for index in 0..<count |start: mutable i64 = 0, first: mutable i64 = 0, pool, records, cache, result| -> count:
                 stop: i64 = requests[index * 3]
                 last: i64 = requests[index * 3 + 1]
@@ -579,8 +582,9 @@ module Specialize:
                             offset <- try end_of(program, arities, offset)
                             size += 1
                     while cursor < space.records and records[cursor] == rule.i64() |cursor, nodes, ports, origins, outputs, limits, inputs, prices|:
-                        raise PlanningError.ResourceLimit if nodes.usize() >= origins.len or nodes.usize() >= outputs.len or nodes.usize() >= limits.len or nodes.usize() >= prices.len
-                        raise PlanningError.ResourceLimit if inputs.len.i64() - ports < size
+                        raise PlanningError.ResourceLimit if:
+                            nodes.usize() >= origins.len or nodes.usize() >= outputs.len or nodes.usize() >= limits.len or nodes.usize() >= prices.len
+                            inputs.len.i64() - ports < size
                         origins[nodes] <- cursor
                         outputs[nodes] <- vertices[records[cursor + 1]]
                         prices[nodes] <- charges[rule]

@@ -125,8 +125,9 @@ module Tables:
 
         # This runner grants no effects. An omitted declaration cannot establish purity.
         def routed(library: usize, manifest: ExpertManifest) -> Matched error[RunnerError] can[Abort.Panic, Memory.Allocate]:
-            raise RunnerError.UnknownExpert if (get manifest.effects else raise RunnerError.UnknownExpert).count != 0
-            raise RunnerError.UnknownExpert if manifest.contract.inputs.count != 1 or manifest.contract.slots.count != 0 or not (any entry in manifest.entries where entry == "nca_step_v1")
+            raise RunnerError.UnknownExpert if:
+                (get manifest.effects else raise RunnerError.UnknownExpert).count != 0
+                manifest.contract.inputs.count != 1 or manifest.contract.slots.count != 0 or not (any entry in manifest.entries where entry == "nca_step_v1")
             cost: f64 = manifest.costs.cost
             raise RunnerError.UnknownExpert if not (cost >= 1.0 and cost <= LargestCost and cost.i64().f64() == cost)
             Matched{library: library, input_type: [byte for byte in manifest.contract.inputs[0]], output_type: [byte for byte in manifest.contract.output], cost: cost.i64()}

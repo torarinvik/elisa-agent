@@ -233,8 +233,9 @@ module Residency:
             try validate(sizes, budgets, misses.len.i64())
             # Each working array uses signed 64-bit byte offsets and a sentinel slot.
             raise ResidencyError.TraceTooLong if count >= 1152921504606846975
-            raise ResidencyError.InvalidBudget if budgets.len >= 1152921504606846975
-            raise ResidencyError.InvalidBudget if entries < 0
+            raise ResidencyError.InvalidBudget if:
+                budgets.len >= 1152921504606846975
+                entries < 0
             stops, reads =
                 # Reverse positions make the most recent touches a prefix.
                 # Only track ranks when the entry limit can bind.
@@ -315,8 +316,9 @@ module Hindsight:
                     token = try Residency::Trace.token(index)
                     token if token >= 0 else -(token + 1)
                 raise ResidencyError.InvalidPage if page >= written.len
-                raise ResidencyError.InvalidTime if index > 0 and steps[index] < steps[index - 1]
-                raise ResidencyError.InvalidTime if steps[index] > end or written[page] < 0 or written[page] > steps[index]
+                raise ResidencyError.InvalidTime if:
+                    index > 0 and steps[index] < steps[index - 1]
+                    steps[index] > end or written[page] < 0 or written[page] > steps[index]
 
         def extract(written: view[i64], steps: view[i64], count: usize, end: i64, output: mutable view[i64]) -> i64 error[ResidencyError] can[Residency::Trace, Abort.Panic, Memory.Allocate]:
             raise ResidencyError.InvalidOutput if output.len / 9 < count

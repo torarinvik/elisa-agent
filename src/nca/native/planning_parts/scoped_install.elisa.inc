@@ -100,8 +100,9 @@ extend Specialize:
         def in_rule_order(grounded: view[i64], rules: i64) -> darray[i64] error[PlanningError] can[Memory.Allocate, Abort.Panic]:
             starts: darray[i64] =
                 while cursor < grounded.len.i64() |cursor: mutable i64 = 0, starts: mutable darray[i64] = []| -> starts:
-                    raise PlanningError.InvalidGraph if grounded[cursor] < 1 or cursor + 1 + grounded[cursor] > grounded.len.i64()
-                    raise PlanningError.InvalidGraph if grounded[cursor + 1] < 0 or grounded[cursor + 1] >= rules
+                    raise PlanningError.InvalidGraph if:
+                        grounded[cursor] < 1 or cursor + 1 + grounded[cursor] > grounded.len.i64()
+                        grounded[cursor + 1] < 0 or grounded[cursor + 1] >= rules
                     starts.push(cursor)
                     cursor <- cursor + 1 + grounded[cursor]
             # Each rule's instances, linked newest first, so reading them back keeps the order found.
@@ -431,8 +432,9 @@ extend Specialize:
         # Grounds every scope, installs the instances as the scoped graph in `columns` and
         # `given`, and writes the layout; see the start of this file.
         def install_scoped(arities: view[i64], program: view[i64], ends: view[i64], slots: SlotPatterns, sequence: i64, available: view[i64], goals: view[i64], fuel: i64, charges: RuleCharges, pool: mutable view[i64], records: mutable view[i64], grounded: mutable view[i64], given: mutable view[u8], columns: mutable GraphColumns, layout: mutable view[i64]) -> ScopedLayout error[PlanningError] can[Memory.Allocate, Abort.Panic]:
-            raise PlanningError.InvalidGraph if slots.target_ends.len != slots.input_ends.len or slots.rule_slots.len != ends.len
-            raise PlanningError.InvalidGraph if charges.costs.len > 0 and charges.costs.len != ends.len
+            raise PlanningError.InvalidGraph if:
+                slots.target_ends.len != slots.input_ends.len or slots.rule_slots.len != ends.len
+                charges.costs.len > 0 and charges.costs.len != ends.len
             written: i64 = try ground(arities, program, ends, slots.inputs, slots.input_ends, slots.rule_slots, sequence, available, fuel, pool, records, grounded)
             order: darray[i64] = try in_rule_order(grounded[0:written], ends.len.i64())
             numbered: NumberedInstances = try numbered_instances(arities, program, ends, slots, sequence, available, goals, grounded[0:written], order[0:order.count])

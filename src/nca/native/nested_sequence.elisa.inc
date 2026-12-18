@@ -120,8 +120,9 @@ extend Native:
                 program.push(word)
 
         def run_inner_computed_map(program: view[i64], paths: view[u8], columns: view[i64], confidence: f64, payload: view[u8], scratch: mutable view[u8], output: mutable view[u8]) -> SequenceOutcome error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-            raise EpisodeError.InvalidContract if program.len < 10 or program[0] < 8 or program[2] != 1
-            raise EpisodeError.InvalidContract if not (confidence >= 0.0 and confidence <= 1.0)
+            raise EpisodeError.InvalidContract if:
+                program.len < 10 or program[0] < 8 or program[2] != 1
+                not (confidence >= 0.0 and confidence <= 1.0)
             calls: darray[GraphCall] = try packed_calls(paths, columns)
             computed: view[i64] = program[1:program.len]
             checked: CheckedMap = try check_computed(computed, calls[0:calls.count])
@@ -141,8 +142,9 @@ extend Native:
                     raise failure
 
         def run_nested_map(program: view[i64], paths: view[u8], columns: view[i64], confidence: f64, payload: view[u8], scratch: mutable view[u8], output: mutable view[u8]) -> SequenceOutcome error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-            raise EpisodeError.InvalidContract if program.len < 5 or program[0] < 2 or program[1] != 1 or program[2] < 0 or program[3] <= 0 or program[4] <= 0
-            raise EpisodeError.InvalidContract if not (confidence >= 0.0 and confidence <= 1.0)
+            raise EpisodeError.InvalidContract if:
+                program.len < 5 or program[0] < 2 or program[1] != 1 or program[2] < 0 or program[3] <= 0 or program[4] <= 0
+                not (confidence >= 0.0 and confidence <= 1.0)
             calls: darray[GraphCall] = try packed_calls(paths, columns)
             cost, applications, ports = try tape_statistics(program[5:program.len], calls[0:calls.count], 1, program[2])
             loaded: mutable darray[Loaded?] = []

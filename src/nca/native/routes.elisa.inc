@@ -46,8 +46,9 @@ module Routes:
                     raise EpisodeError.InvalidContract if witness.len - cursor < 2
                     origin: i64 = witness[cursor]
                     raise EpisodeError.UnsupportedWitness if origin < 0 or witness[cursor + 1] != 1
-                    raise EpisodeError.InvalidContract if witness.len - cursor < 3 or origin.usize() >= experts.count
-                    raise EpisodeError.InvalidContract if witness[cursor + 2] != path.count.i64()
+                    raise EpisodeError.InvalidContract if:
+                        witness.len - cursor < 3 or origin.usize() >= experts.count
+                        witness[cursor + 2] != path.count.i64()
                     path.push(origin)
                     experts[origin]
                 raise EpisodeError.InvalidContract if expert.input_type != current

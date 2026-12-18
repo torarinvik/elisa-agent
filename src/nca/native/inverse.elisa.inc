@@ -11,8 +11,9 @@ module Inverse:
             ensure actions > 0
             raise PlanningError.InvalidGraph if actions <= 0 or ends.len == 0 or ends.len.i64() % actions != 0
             states: i64 = ends.len.i64() / actions
-            raise PlanningError.InvalidGraph if root < -1 or root >= states or (root >= 0 and limits.len == 0)
-            raise PlanningError.InvalidGraph if any choice in observations where choice < 0 or choice >= ends.len.i64()
+            raise PlanningError.InvalidGraph if:
+                root < -1 or root >= states or (root >= 0 and limits.len == 0)
+                any choice in observations where choice < 0 or choice >= ends.len.i64()
             raise PlanningError.InvalidCost if (any weight in weights where not Stochastic::finite(weight)) or (any value in features where not Stochastic::finite(value))
             raise PlanningError.ResourceLimit if weights.len.i64() >= 9223372036854775807 / 16 / max(max(actions, states), 1)
             raise PlanningError.InvalidGraph if features.len.i64() != states * weights.len.i64()

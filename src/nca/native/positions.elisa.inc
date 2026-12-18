@@ -49,9 +49,10 @@ module Positions:
             size
 
         def validate(width: i64, limits: view[i64], supplied: view[i64], required: view[i64], outputs: view[i64], splits: view[i64], ends: view[i64], inputs: view[i64]) -> void error[PlanningError] can[Abort.Panic]:
-            raise PlanningError.InvalidGraph if width <= 0 or limits.len == 0 or outputs.len != splits.len or outputs.len != ends.len
-            raise PlanningError.InvalidGraph if limits.len.i64() > 9223372036854775807 / width
-            raise PlanningError.InvalidGraph if limits[limits.len - 1] != supplied.len.i64()
+            raise PlanningError.InvalidGraph if:
+                width <= 0 or limits.len == 0 or outputs.len != splits.len or outputs.len != ends.len
+                limits.len.i64() > 9223372036854775807 / width
+                limits[limits.len - 1] != supplied.len.i64()
             for available, stop in limits.enumerate() |start: mutable i64 = 0|:
                 raise PlanningError.InvalidGraph if stop < start or stop.usize() > supplied.len
                 for vertex in supplied[start:stop]:
@@ -62,8 +63,9 @@ module Positions:
                 previous <- position
             raise PlanningError.InvalidGraph if inputs.len.i64() != (0 if ends.len == 0 else ends[ends.len - 1])
             for rule, target in outputs.enumerate() |start: mutable i64 = 0|:
-                raise PlanningError.InvalidGraph if target < 0 or target / width >= limits.len.i64()
-                raise PlanningError.InvalidGraph if splits[rule] < start or ends[rule] < splits[rule] or ends[rule].usize() > inputs.len
+                raise PlanningError.InvalidGraph if:
+                    target < 0 or target / width >= limits.len.i64()
+                    splits[rule] < start or ends[rule] < splits[rule] or ends[rule].usize() > inputs.len
                 for source in inputs[start:splits[rule]]:
                     raise PlanningError.InvalidGraph if source < 0 or source / width >= limits.len.i64()
                 for source in inputs[splits[rule]:ends[rule]]:
@@ -75,8 +77,9 @@ module Positions:
         # for the first occurrence. Discard partial output on error.
         def expand(width: i64, limits: view[i64], supplied: view[i64], required: view[i64], outputs: view[i64], splits: view[i64], ends: view[i64], inputs: view[i64], vertices: mutable view[i64], given: mutable view[u8], positions: mutable view[i64], targets: mutable view[i64], origins: mutable view[i64], boundaries: mutable view[i64], children: mutable view[i64], claims: mutable view[i64], installed: view[i64], generations: mutable view[i64], patterns: view[u8]) -> Expansion error[PlanningError] can[Abort.Panic, Memory.Allocate]:
             try validate(width, limits, supplied, required, outputs, splits, ends, inputs)
-            raise PlanningError.InvalidWorkspace if installed.len != outputs.len or generations.len != targets.len
-            raise PlanningError.InvalidWorkspace if given.len != vertices.len or positions.len != vertices.len or origins.len != targets.len or boundaries.len != targets.len
+            raise PlanningError.InvalidWorkspace if:
+                installed.len != outputs.len or generations.len != targets.len
+                given.len != vertices.len or positions.len != vertices.len or origins.len != targets.len or boundaries.len != targets.len
             raise PlanningError.ResourceLimit if width.usize() > vertices.len or required.len > claims.len / width.usize()
             for generation in installed:
                 raise PlanningError.InvalidGraph if generation < 0 or (patterns.len > 0 and (generation == 0 or generation.usize() > patterns.len))

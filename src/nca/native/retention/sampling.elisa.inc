@@ -130,16 +130,18 @@ extend Native:
             start >= 0 and ends[index] > start and ends[index].usize() <= length
 
         def check_sampling(libraries: usize, routes: view[i64], candidates: view[i64], retained: RetainedCases, pools: Pools, sampling: Sampling, positions: view[i64], losses: usize, outcomes: usize, verdicts: usize) -> void error[EpisodeError] can[Abort.Panic]:
-            raise EpisodeError.InvalidContract if sampling.capacity <= 0 or not (sampling.confidence >= 0.0 and sampling.confidence <= 1.0)
-            raise EpisodeError.InvalidContract if not (sampling.tolerance > 0.0 and sampling.tolerance < 1.0 and sampling.risk > 0.0 and sampling.risk < 1.0)
+            raise EpisodeError.InvalidContract if:
+                sampling.capacity <= 0 or not (sampling.confidence >= 0.0 and sampling.confidence <= 1.0)
+                not (sampling.tolerance > 0.0 and sampling.tolerance < 1.0 and sampling.risk > 0.0 and sampling.risk < 1.0)
             count: usize = pools.ends.len
             raise EpisodeError.InvalidContract if routes.len != ReplayColumns * count or count == 0 or candidates.len % count != 0 or losses != candidates.len or verdicts != VerdictColumns * (candidates.len / count)
             for route in 0..<count:
                 raise EpisodeError.InvalidContract if routes[ReplayColumns * route + 1] != -1 and not is_library(routes[ReplayColumns * route + 1], libraries)
             for candidate in candidates:
                 raise EpisodeError.InvalidContract if candidate != -1 and not is_library(candidate, libraries)
-            raise EpisodeError.InvalidObservation if retained.label_ends.len != retained.input_ends.len or retained.baseline.len != retained.input_ends.len or outcomes != retained.input_ends.len
-            raise EpisodeError.InvalidObservation if positions.len != count + 1 or positions[count] < 0
+            raise EpisodeError.InvalidObservation if:
+                retained.label_ends.len != retained.input_ends.len or retained.baseline.len != retained.input_ends.len or outcomes != retained.input_ends.len
+                positions.len != count + 1 or positions[count] < 0
             for route in 0..<count |start: mutable i64 = 0|:
                 raise EpisodeError.InvalidObservation if pools.ends[route] < start or pools.ends[route].usize() > pools.cases.len or positions[route] < 0 or positions[route] > pools.ends[route] - start
                 start <- pools.ends[route]
@@ -281,8 +283,9 @@ extend Native:
         # Withdraw from one route without recycling a draw. Positions ends
         # with the decision count, which withdrawal must never change.
         def withdraw_cases(route: i64, owners: view[i64], membership: mutable view[u8], cases: mutable view[i64], positions: mutable view[i64], removed: view[i64], retire: bool = false) -> usize error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
-            raise EpisodeError.InvalidObservation if route < 0 or positions.len < 2 or route.usize() >= positions.len - 1
-            raise EpisodeError.InvalidObservation if membership.len < (owners.len + 7) / 8
+            raise EpisodeError.InvalidObservation if:
+                route < 0 or positions.len < 2 or route.usize() >= positions.len - 1
+                membership.len < (owners.len + 7) / 8
             drawn: i64 = positions[route]
             raise EpisodeError.InvalidObservation if drawn < 0 or drawn.usize() > cases.len
             # Validate uniqueness before compaction. A repeated drawn case

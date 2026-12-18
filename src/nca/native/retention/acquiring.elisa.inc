@@ -45,9 +45,10 @@ struct AcquisitionRule:
 extend Native:
     private:
         def acquisition_rule(plan: DecisionPlan, drawing: Drawing) -> AcquisitionRule error[EpisodeError] can[Abort.Panic]:
-            raise EpisodeError.InvalidContract if drawing.train < 1 or drawing.batch_limit < 0 or drawing.first < 0
-            raise EpisodeError.InvalidContract if plan.cases < 1 or plan.decisions < 1 or plan.decisions > LargestExactCount or plan.stages < 1 or plan.stages > LargestExactCount
-            raise EpisodeError.InvalidContract if not (plan.confidence >= 1.0e-280 and plan.confidence < 1.0 and plan.tolerance > 0.0 and plan.tolerance < 1.0)
+            raise EpisodeError.InvalidContract if:
+                drawing.train < 1 or drawing.batch_limit < 0 or drawing.first < 0
+                plan.cases < 1 or plan.decisions < 1 or plan.decisions > LargestExactCount or plan.stages < 1 or plan.stages > LargestExactCount
+                not (plan.confidence >= 1.0e-280 and plan.confidence < 1.0 and plan.tolerance > 0.0 and plan.tolerance < 1.0)
 
             level: mutable f64[1] = []
             cutoff: i64 = decision_cutoff(plan.confidence, plan.decisions, plan.stages, plan.cases, plan.tolerance, level[0:1])

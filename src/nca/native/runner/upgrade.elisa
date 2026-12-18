@@ -22,8 +22,9 @@ extend BatchStorage:
 
         def upgrade(source: cstr, staging: cstr, destination: cstr) -> void error[RunnerError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             store: BatchStore = try opened(source)
-            raise RunnerError.State if store.directory.clock == 0 or store.directory.root.transaction == 0xffffffffffffffff
-            raise RunnerError.State if store.directory.firsts.count == 0 or store.directory.firsts[0].channel == 0
+            raise RunnerError.State if:
+                store.directory.clock == 0 or store.directory.root.transaction == 0xffffffffffffffff
+                store.directory.firsts.count == 0 or store.directory.firsts[0].channel == 0
             state: darray[u8] = try bound_state(&store)
             catch publish_upgrade(&store, staging, destination, state[0:state.count]):
                 _: return

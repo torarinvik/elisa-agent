@@ -38,9 +38,10 @@ extend IndexedPages:
                         false
 
         def read_snapshot(path: cstr, expected: PageReceipt, channels: darray[ChannelState]&, names: darray[sview]&, points: view[i64], rows: mutable view[i64], payload: mutable view[u8], resident: ResidentBudget, budget: usize, shared: bool) -> CachedPageReadResult error[RootError] can[SnapshotReads, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast, Global.Read, Global.Write]:
-            raise RootError.Conflict if points.len % 2 != 0 or rows.len % 3 != 0 or channels.count != names.count
-            raise RootError.Conflict if resident.bytes < 0 or resident.entries < 0 or expected.clock.i64() < 0
-            raise RootError.Conflict if any channel in channels where channel.retention < 0
+            raise RootError.Conflict if:
+                points.len % 2 != 0 or rows.len % 3 != 0 or channels.count != names.count
+                resident.bytes < 0 or resident.entries < 0 or expected.clock.i64() < 0
+                any channel in channels where channel.retention < 0
             output, data, hits =
                 stream: mutable heap void& = get fopen(path.cast[u8&], "rb") else raise RootError.Storage
                 defer block:

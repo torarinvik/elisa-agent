@@ -9,8 +9,9 @@ module PackedSequence:
             affordable: bool
 
         def length_word(payload: view[u8], offset: i64) -> i64 error[EpisodeError] can[Abort.Panic]:
-            raise EpisodeError.InvalidObservation if offset < 0 or offset > payload.len.i64() - 8
-            raise EpisodeError.InvalidObservation if payload[offset + 7] >= 128
+            raise EpisodeError.InvalidObservation if:
+                offset < 0 or offset > payload.len.i64() - 8
+                payload[offset + 7] >= 128
             for byte in 0..<8 |word: mutable i64 = 0| -> word:
                 word <- word | (payload[offset + byte].i64() << (8 * byte))
 
@@ -21,8 +22,9 @@ module PackedSequence:
                 raise EpisodeError.InvalidObservation if count > (payload.len.i64() - 8) / 9
                 fits: bool = count <= affordable
                 if fits:
-                    raise EpisodeError.ResourceLimit if capacity < 8 or count > (capacity - 8) / 8
-                    raise EpisodeError.ResourceLimit if count > 0 and item_capacity > (capacity - 8 - count * 8) / count
+                    raise EpisodeError.ResourceLimit if:
+                        capacity < 8 or count > (capacity - 8) / 8
+                        count > 0 and item_capacity > (capacity - 8 - count * 8) / count
                 for row in 0..<count |cursor: mutable i64 = 8, bytes: mutable darray[u8] = [], ends: mutable darray[i64] = []| -> (cursor, bytes, ends, fits):
                     cursor <- |bytes, ends|
                         size: i64 = try length_word(payload, cursor)
@@ -128,13 +130,15 @@ module MapWitness:
             raise EpisodeError.UnsupportedWitness if rows.count == 0
             depth, leaf, used =
                 while witness[rows[root].start] == -2 |depth: mutable i64 = 0, root: mutable i64 = rows.count.i64() - 1, used: mutable darray[bool] = [false for _ in rows]| -> (depth, root, used):
-                    raise EpisodeError.InvalidContract if depth + 1 >= source.len.i64() or depth + 1 >= target.len.i64()
-                    raise EpisodeError.InvalidContract if source[depth] != source[0] or target[depth] != source[0]
+                    raise EpisodeError.InvalidContract if:
+                        depth + 1 >= source.len.i64() or depth + 1 >= target.len.i64()
+                        source[depth] != source[0] or target[depth] != source[0]
                     root <- |used|
                         first, body =
                             lifted: Row = rows[root]
-                            raise EpisodeError.InvalidContract if lifted.limit - lifted.inputs != 2
-                            raise EpisodeError.InvalidContract if not same(witness[lifted.start + 3:lifted.inputs], source[depth + 1:source.len])
+                            raise EpisodeError.InvalidContract if:
+                                lifted.limit - lifted.inputs != 2
+                                not same(witness[lifted.start + 3:lifted.inputs], source[depth + 1:source.len])
                             (witness[lifted.inputs + 1], witness[lifted.inputs])
                         raise EpisodeError.InvalidContract if body < 0 or body >= root or first < 0 or first >= root
                         used[first] <-
@@ -155,8 +159,9 @@ module MapWitness:
         # Remap each subtree separately. A node reachable from both sides is
         # copied into both tapes and checked in each side's own type context.
         def split(witness: view[i64], source: view[i64], element: view[i64], widths: view[i64], limit: i64, nested: bool = false) -> Branches error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
-            raise EpisodeError.InvalidContract if source.len == 0 or element.len == 0
-            raise EpisodeError.InvalidContract if not same(source[1:source.len], element)
+            raise EpisodeError.InvalidContract if:
+                source.len == 0 or element.len == 0
+                not same(source[1:source.len], element)
             rows: darray[Row] = try offsets(witness, widths, limit)
             raise EpisodeError.UnsupportedWitness if rows.count == 0
             branches: view[Row] = rows[0:rows.count - 1]
@@ -173,8 +178,9 @@ module MapWitness:
         def body(witness: view[i64], source: view[i64], element: view[i64], widths: view[i64], limit: i64, nested: bool = false) -> darray[i64] error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
             branches: Branches = try split(witness, source, element, widths, limit, nested)
             raise EpisodeError.UnsupportedWitness if branches.source.count < 3 or branches.source[0] != -1
-            raise EpisodeError.InvalidContract if branches.source[1] != 0 or branches.source[2] != branches.source.count.i64() - 3
-            raise EpisodeError.InvalidContract if not same(branches.source[3:branches.source.count], source)
+            raise EpisodeError.InvalidContract if:
+                branches.source[1] != 0 or branches.source[2] != branches.source.count.i64() - 3
+                not same(branches.source[3:branches.source.count], source)
             branches.body
 
 struct SequenceOutcome:
@@ -195,8 +201,9 @@ extend Native:
             try prepare_typed_graph(contracts, [element], episode, target, body[0:body.count])
 
         def run_sequence_map(program: view[i64], paths: view[u8], columns: view[i64], confidence: f64, payload: view[u8], scratch: mutable view[u8], output: mutable view[u8]) -> SequenceOutcome error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-            raise EpisodeError.InvalidContract if program.len < 4 or program[0] != 1 or program[1] < 0 or program[2] <= 0 or program[3] <= 0
-            raise EpisodeError.InvalidContract if not (confidence >= 0.0 and confidence <= 1.0)
+            raise EpisodeError.InvalidContract if:
+                program.len < 4 or program[0] != 1 or program[1] < 0 or program[2] <= 0 or program[3] <= 0
+                not (confidence >= 0.0 and confidence <= 1.0)
             calls: darray[GraphCall] = try packed_calls(paths, columns)
             cost, applications, ports = try tape_statistics(program[4:program.len], calls[0:calls.count], 1, program[1])
             loaded: mutable darray[Loaded?] = []

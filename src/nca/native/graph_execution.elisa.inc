@@ -123,12 +123,14 @@ extend Native:
 
 
         def check_observations(episode: GraphEpisode, given_count: i64, payload: view[u8], ends: view[i64], output_size: usize, count: usize, choices_size: usize) -> void error[EpisodeError] can[Abort.Panic]:
-            raise EpisodeError.InvalidContract if episode.capacity <= 0 or episode.intermediate_capacity <= 0
-            raise EpisodeError.InvalidContract if not (episode.confidence >= 0.0 and episode.confidence <= 1.0)
-            raise EpisodeError.InvalidObservation if choices_size != count or count > output_size / episode.capacity.usize()
-            raise EpisodeError.InvalidObservation if (ends.len / count if count > 0 else 0) != given_count.usize() and count > 0
-            raise EpisodeError.InvalidObservation if (ends.len % count if count > 0 else ends.len) != 0
-            raise EpisodeError.InvalidObservation if (ends[ends.len - 1] if ends.len > 0 else 0) != payload.len.i64()
+            raise EpisodeError.InvalidContract if:
+                episode.capacity <= 0 or episode.intermediate_capacity <= 0
+                not (episode.confidence >= 0.0 and episode.confidence <= 1.0)
+            raise EpisodeError.InvalidObservation if:
+                choices_size != count or count > output_size / episode.capacity.usize()
+                (ends.len / count if count > 0 else 0) != given_count.usize() and count > 0
+                (ends.len % count if count > 0 else ends.len) != 0
+                (ends[ends.len - 1] if ends.len > 0 else 0) != payload.len.i64()
             for stop in ends |first: mutable i64 = 0|:
                 raise EpisodeError.InvalidObservation if stop <= first or stop.usize() > payload.len
                 first <- stop
@@ -153,8 +155,9 @@ extend Native:
             return Outcome{spent: 0, attempts: 0, accepted: 0} if lengths.len == 0
             if cost >= 0 and applications > 0:
                 payload_bytes: i64 = largest_row(ends, given_count)
-                raise EpisodeError.ResourceLimit if payload_bytes > scratch.len.i64()
-                raise EpisodeError.ResourceLimit if applications - 1 > (scratch.len.i64() - payload_bytes) / episode.intermediate_capacity
+                raise EpisodeError.ResourceLimit if:
+                    payload_bytes > scratch.len.i64()
+                    applications - 1 > (scratch.len.i64() - payload_bytes) / episode.intermediate_capacity
             frame: mutable GraphScratch = GraphScratch{values: [], starts: [0 for _ in 0..<ports], stops: [0 for _ in 0..<ports]}
             row_ends: mutable darray[i64] = [0 for _ in 0..<given_count]
             previous: mutable darray[u8] = [0 for _ in 0..<episode.capacity]
@@ -200,9 +203,10 @@ extend Native:
                         ports: i64 = columns[row * 4 + 1]
                         cost: i64 = columns[row * 4 + 2]
                         abi: i64 = columns[row * 4 + 3]
-                        raise EpisodeError.InvalidContract if limit <= first or limit.usize() > paths.len
-                        raise EpisodeError.InvalidContract if paths[limit - 1] != 0 or paths[first] == 0
-                        raise EpisodeError.InvalidContract if ports < 0 or cost <= 0 or (abi != 2 and (abi != 1 or ports != 1))
+                        raise EpisodeError.InvalidContract if:
+                            limit <= first or limit.usize() > paths.len
+                            paths[limit - 1] != 0 or paths[first] == 0
+                            ports < 0 or cost <= 0 or (abi != 2 and (abi != 1 or ports != 1))
                         library: cstr = (&paths[first]).cast[cstr] can Unsafe.PointerCast
                         GraphCall{library: library, ports: ports, cost: cost, abi: abi.i32()}
                     calls.push(call)

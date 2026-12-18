@@ -121,8 +121,9 @@ module Native:
                 raise EpisodeError.InvalidObservation if not (reward == -1.0 or (reward >= 0.0 and reward <= 1.0))
             raise EpisodeError.InvalidContract if confirmed.len != experts or paid.len != experts
             for index, count in confirmed.enumerate():
-                raise EpisodeError.InvalidContract if count < 0 or count > LargestExactCount - feedback.len.i64()
-                raise EpisodeError.InvalidContract if not (paid[index] >= 0.0 and paid[index] <= count.f64())
+                raise EpisodeError.InvalidContract if:
+                    count < 0 or count > LargestExactCount - feedback.len.i64()
+                    not (paid[index] >= 0.0 and paid[index] <= count.f64())
 
         # Packed values end where `ends` says, each after the one before and none empty.
         def check_packed(payload: view[u8], ends: view[i64]) -> void error[EpisodeError] can[Abort.Panic]:
@@ -307,11 +308,13 @@ module Native:
         def advance_borrowed(state: mutable view[i64], carry: mutable view[u8], minimum_cost: bool, from_witness: bool, given: view[i64], witness: view[i64], intermediate_capacity: i64, experts: darray[Expert], confirmed: mutable view[i64], paid: mutable view[f64], episode: Episode, feedback: view[f64], output: mutable view[u8], lengths: mutable view[i64], choices: mutable view[i64]) -> Outcome error[EpisodeError] can[ObservationSource, Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             raise EpisodeError.InvalidContract if state.len != 0 and state.len != 2
             if state.len == 2:
-                raise EpisodeError.InvalidContract if carry.len.i64() != episode.capacity
-                raise EpisodeError.InvalidContract if state[0] < 0 or state[0] > episode.budget
-                raise EpisodeError.InvalidContract if state[1] < 0 or state[1].usize() > carry.len
-            raise EpisodeError.InvalidContract if episode.capacity <= 0 or intermediate_capacity <= 0
-            raise EpisodeError.InvalidContract if not (episode.confidence >= 0.0 and episode.confidence <= 1.0)
+                raise EpisodeError.InvalidContract if:
+                    carry.len.i64() != episode.capacity
+                    state[0] < 0 or state[0] > episode.budget
+                    state[1] < 0 or state[1].usize() > carry.len
+            raise EpisodeError.InvalidContract if:
+                episode.capacity <= 0 or intermediate_capacity <= 0
+                not (episode.confidence >= 0.0 and episode.confidence <= 1.0)
             raise EpisodeError.InvalidObservation if feedback.len > output.len / episode.capacity.usize() or choices.len != feedback.len or lengths.len != feedback.len
             try check_evidence(confirmed, paid, experts.count, feedback)
             route: Route =

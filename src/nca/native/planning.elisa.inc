@@ -91,14 +91,16 @@ module Planning:
     public:
         def validate(count: usize, outputs: view[i64], splits: view[i64], ends: view[i64], inputs: view[i64], prices: view[f64], fixed: view[f64], rates: view[f64]) -> void error[PlanningError] can[Abort.Panic]:
             ensure inputs.len == fixed.len and inputs.len == rates.len
-            raise PlanningError.InvalidGraph if count == 0 or outputs.len != splits.len or outputs.len != ends.len or outputs.len != prices.len
-            raise PlanningError.InvalidGraph if inputs.len != fixed.len or inputs.len != rates.len
+            raise PlanningError.InvalidGraph if:
+                count == 0 or outputs.len != splits.len or outputs.len != ends.len or outputs.len != prices.len
+                inputs.len != fixed.len or inputs.len != rates.len
             for vertex in inputs:
                 raise PlanningError.InvalidGraph if vertex < 0 or vertex.usize() >= count
             consumed: i64 =
                 for rule in 0..<outputs.len |start: mutable i64 = 0| -> start:
-                    raise PlanningError.InvalidGraph if outputs[rule] < 0 or outputs[rule].usize() >= count
-                    raise PlanningError.InvalidGraph if splits[rule] < start or ends[rule] < splits[rule] or ends[rule].usize() > inputs.len
+                    raise PlanningError.InvalidGraph if:
+                        outputs[rule] < 0 or outputs[rule].usize() >= count
+                        splits[rule] < start or ends[rule] < splits[rule] or ends[rule].usize() > inputs.len
                     raise PlanningError.InvalidCost if not (prices[rule] >= 0.0 and prices[rule] - prices[rule] == 0.0)
                     for port in start..<splits[rule]:
                         raise PlanningError.InvalidCost if not (fixed[port] >= 0.0 and rates[port] >= 0.0 and fixed[port] - fixed[port] == 0.0 and rates[port] - rates[port] == 0.0)
@@ -193,8 +195,9 @@ module Planning:
         def ordered(schedule: view[i64], given: view[u8], outputs: view[i64], splits: view[i64], ends: view[i64], inputs: view[i64], prices: view[f64], fixed: view[f64], rates: view[f64], lengths: view[i64], fuel: i64, compensated: bool, costs: mutable view[f64], choices: mutable view[i64]) -> i64 error[PlanningError] can[Memory.Allocate, Abort.Panic]:
             try validate(given.len, outputs, splits, ends, inputs, prices, fixed, rates)
             try Precedence::validate(schedule, outputs.len)
-            raise PlanningError.InvalidWorkspace if fuel < 0 or costs.len % given.len != 0 or costs.len / given.len != lengths.len
-            raise PlanningError.InvalidWorkspace if choices.len % given.len != 0
+            raise PlanningError.InvalidWorkspace if:
+                fuel < 0 or costs.len % given.len != 0 or costs.len / given.len != lengths.len
+                choices.len % given.len != 0
             if lengths.len == 0:
                 raise PlanningError.InvalidWorkspace if choices.len != 0
                 return 0
@@ -225,8 +228,9 @@ module Planning:
                 raise PlanningError.InvalidCost if lengths[row] < 0
 
             def evaluate(row: usize, given: view[u8]) -> void error[PlanningError]:
-                raise PlanningError.InvalidWorkspace if inputs.len != fixed.len or inputs.len != rates.len
-                raise PlanningError.InvalidWorkspace if given.len != costs.len or given.len != scratch.len or fuel < 0
+                raise PlanningError.InvalidWorkspace if:
+                    inputs.len != fixed.len or inputs.len != rates.len
+                    given.len != costs.len or given.len != scratch.len or fuel < 0
                 can Decisions as SearchOutput:
                     can Decisions with PricesOnly():
                         try relax(outputs[0:0], given, outputs, splits, ends, inputs, prices, fixed, rates, lengths[row].f64(), fuel, compensated, costs, scratch)

@@ -20,8 +20,9 @@ module AffineMaps:
         # settle stay at nought. InvalidObservation where a number is not finite or the fit
         # finds no finite map; ResourceLimit where the decomposition does not settle.
         def fit(inputs: view[f64], outputs: view[f64], count: usize, width: usize, cutoff: f64, weights: mutable view[f64], design: mutable view[f64], work: mutable view[f64]) -> i64 error[EpisodeError] can[Abort.Panic]:
-            raise EpisodeError.InvalidContract if count == 0 or inputs.len != count * width or outputs.len % count != 0 or not (cutoff >= 0.0)
-            raise EpisodeError.InvalidContract if weights.len != (width + 1) * (outputs.len / count) or design.len != design_needed(count, width) or work.len != work_needed(count, width)
+            raise EpisodeError.InvalidContract if:
+                count == 0 or inputs.len != count * width or outputs.len % count != 0 or not (cutoff >= 0.0)
+                weights.len != (width + 1) * (outputs.len / count) or design.len != design_needed(count, width) or work.len != work_needed(count, width)
             raise EpisodeError.InvalidObservation if not finite(inputs) or not finite(outputs)
             for place in 0..<design.len |design|:
                 design[place] <- inputs[place / (width + 1) * width + place % (width + 1)] if place % (width + 1) < width else 1.0

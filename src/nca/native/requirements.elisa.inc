@@ -66,8 +66,9 @@ module Requirements:
         # exactly sized suffixes. Only ordinary arguments inherit obligations.
         def expand(types: i64, required: view[i64], base: Expansion, given: mutable view[u8], outputs: mutable view[i64], splits: mutable view[i64], ends: mutable view[i64], inputs: mutable view[i64], prices: mutable view[f64], fixed: mutable view[f64], rates: mutable view[f64], origins: mutable view[i64]) -> i64 error[PlanningError] can[Abort.Panic, Memory.Allocate]:
             raise PlanningError.InvalidGraph if types <= 0 or base.vertices < types or base.rules < 0 or base.ports < 0
-            raise PlanningError.InvalidWorkspace if base.vertices.usize() > given.len or base.rules.usize() > outputs.len or base.ports.usize() > inputs.len
-            raise PlanningError.InvalidWorkspace if outputs.len != splits.len or outputs.len != ends.len or outputs.len != prices.len or inputs.len != fixed.len or inputs.len != rates.len
+            raise PlanningError.InvalidWorkspace if:
+                base.vertices.usize() > given.len or base.rules.usize() > outputs.len or base.ports.usize() > inputs.len
+                outputs.len != splits.len or outputs.len != ends.len or outputs.len != prices.len or inputs.len != fixed.len or inputs.len != rates.len
             for vertex in required:
                 raise PlanningError.InvalidGraph if vertex < 0 or vertex >= types or given[vertex] == 0
             for index in 0..<base.rules:

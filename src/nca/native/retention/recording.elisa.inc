@@ -15,12 +15,14 @@ struct Recording:
 extend Native:
     private:
         def check_recording(libraries: usize, routes: view[i64], owners: view[i64], retained: RetainedCases, cases: view[i64], route: i64, capacity: i64, confidence: f64, answer_ends: usize) -> void error[EpisodeError] can[Abort.Panic]:
-            raise EpisodeError.InvalidContract if capacity <= 0 or not (confidence >= 0.0 and confidence <= 1.0) or routes.len % ReplayColumns != 0 or answer_ends != cases.len
-            raise EpisodeError.InvalidContract if any route in 0..<routes.len / ReplayColumns where not is_library(routes[ReplayColumns * route], libraries)
+            raise EpisodeError.InvalidContract if:
+                capacity <= 0 or not (confidence >= 0.0 and confidence <= 1.0) or routes.len % ReplayColumns != 0 or answer_ends != cases.len
+                any route in 0..<routes.len / ReplayColumns where not is_library(routes[ReplayColumns * route], libraries)
             try check_packed(retained.inputs, retained.input_ends)
-            raise EpisodeError.InvalidObservation if owners.len != retained.input_ends.len
-            raise EpisodeError.InvalidObservation if any owner in owners where owner < 0 or owner.usize() >= routes.len / ReplayColumns
-            raise EpisodeError.InvalidObservation if any case in cases where case < 0 or case.usize() >= owners.len or (route >= 0 and owners[case] != route)
+            raise EpisodeError.InvalidObservation if:
+                owners.len != retained.input_ends.len
+                any owner in owners where owner < 0 or owner.usize() >= routes.len / ReplayColumns
+                any case in cases where case < 0 or case.usize() >= owners.len or (route >= 0 and owners[case] != route)
 
         def recorded(recording: Recording, length: i64) -> Recording:
             Recording{cases: recording.cases + 1, answered: recording.answered + (1 if length > 0 else 0), bytes: recording.bytes + length}
@@ -102,8 +104,9 @@ extend Native:
         # taken, or -1 where no option reproduces the recording and nothing is replayed; `verdict`
         # receives the proposal's acceptance, cases and calls.
         def consolidate_selected(versions: Versions, routes: mutable view[i64], owners: view[i64], retained: RetainedCases, replaying: Replaying, known: mutable view[u8], outcomes: mutable view[u8], tallies: mutable view[i64], verdict: mutable view[i64], route: i64, options: view[i64], cases: view[i64], answers: mutable view[u8], answer_ends: mutable view[i64]) -> i64 error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-            raise EpisodeError.InvalidContract if route < 0 or route.usize() >= routes.len / ReplayColumns or verdict.len != ReplayVerdictColumns or options.len == 0
-            raise EpisodeError.InvalidContract if any option in options where not is_library(option, versions.ends.len)
+            raise EpisodeError.InvalidContract if:
+                route < 0 or route.usize() >= routes.len / ReplayColumns or verdict.len != ReplayVerdictColumns or options.len == 0
+                any option in options where not is_library(option, versions.ends.len)
             _ = try record_answers(versions, routes, owners, retained, cases, route, replaying.capacity, replaying.confidence, answers, answer_ends) can Global{Read,Write}
             chosen: i64 = try first_reproducing(versions, options, retained, cases, answers, answer_ends, replaying.capacity, replaying.confidence) can Global{Read,Write}
             if chosen < 0:

@@ -72,8 +72,9 @@ module BatchStorage:
         def checked(path: cstr, directory: PageSnapshot&) -> void error[RunnerError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             raise RunnerError.State if directory.clock > Saving::LastAddress.u64()
             if (try lookup(path, directory, LearnedState, 0xffffffffffffffff)) is checkpoint:
-                raise RunnerError.State if checkpoint.address != directory.clock or directory.clock == 0
-                raise RunnerError.State if (try lookup(path, directory, LearnedState, directory.clock - 1)) != null
+                raise RunnerError.State if:
+                    checkpoint.address != directory.clock or directory.clock == 0
+                    (try lookup(path, directory, LearnedState, directory.clock - 1)) != null
             else:
                 raise RunnerError.State if directory.clock != 0
             if (try lookup(path, directory, Results, 0xffffffffffffffff)) is result:

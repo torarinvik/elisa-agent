@@ -141,14 +141,17 @@ module Manifests:
 
         # Refuses a manifest that is not well formed (§93.3, conditions 1 to 4).
         def checked(manifest: ExpertManifest) -> void error[ManifestError] can[Abort.Panic]:
-            raise ManifestError.EmptyName if manifest.identity.len == 0 or manifest.version.len == 0
-            raise ManifestError.EmptyName if any name in manifest.entries where name.len == 0
-            raise ManifestError.EmptyName if any effect in (get manifest.effects else []) where effect.len == 0
+            raise ManifestError.EmptyName if:
+                manifest.identity.len == 0 or manifest.version.len == 0
+                any name in manifest.entries where name.len == 0
+                any effect in (get manifest.effects else []) where effect.len == 0
             raise ManifestError.NonCanonicalType if not canonical_contract(manifest.contract)
-            raise ManifestError.InvalidCost if not (finite(manifest.costs.cost) and manifest.costs.cost > 0.0)
-            raise ManifestError.InvalidCost if not (all_counted(manifest.costs.calls) and all_counted(get manifest.costs.expected else []))
-            raise ManifestError.CallsPerSlot if manifest.costs.calls.count != manifest.contract.slots.count
-            raise ManifestError.CallsPerSlot if (get manifest.costs.expected else manifest.costs.calls).count != manifest.contract.slots.count
+            raise ManifestError.InvalidCost if:
+                not (finite(manifest.costs.cost) and manifest.costs.cost > 0.0)
+                not (all_counted(manifest.costs.calls) and all_counted(get manifest.costs.expected else []))
+            raise ManifestError.CallsPerSlot if:
+                manifest.costs.calls.count != manifest.contract.slots.count
+                (get manifest.costs.expected else manifest.costs.calls).count != manifest.contract.slots.count
             raise ManifestError.DuplicateEntry if any position in 0..<manifest.entries.count where named_before(manifest.entries, position)
             raise ManifestError.Steps if not one_step(manifest.entries, manifest.contract.slots.count > 0)
 

@@ -53,8 +53,9 @@ extend Native:
                 first <- |experts|
                     row_columns: view[i64] = columns[RoutedColumns * row:RoutedColumns * (row + 1)]
                     limit: i64 = row_columns[0]
-                    raise EpisodeError.InvalidContract if limit <= first or limit.usize() > paths.len or paths[limit - 1] != 0 or (paths[first] == 0 and limit > first + 1)
-                    raise EpisodeError.InvalidContract if row_columns[3] <= 0 or row_columns[4] < 0 or row_columns[5] < -1
+                    raise EpisodeError.InvalidContract if:
+                        limit <= first or limit.usize() > paths.len or paths[limit - 1] != 0 or (paths[first] == 0 and limit > first + 1)
+                        row_columns[3] <= 0 or row_columns[4] < 0 or row_columns[5] < -1
                     expert: RoutedExpert =
                         library: cstr = (&paths[first]).cast[cstr] can Unsafe.PointerCast
                         RoutedExpert{library: library, input_type: row_columns[1], output_type: row_columns[2], cost: row_columns[3], group: row_columns[4], leads_to: row_columns[5], hosted: limit == first + 1}
@@ -449,12 +450,14 @@ extend Native:
             search
 
         def check_routing(experts: darray[RoutedExpert]&, keys: view[f64], owners: view[i64], confirmed: view[i64], paid: view[f64], routing: Routing, exploration: Exploration, payload: view[u8], ends: view[i64], feedback: view[f64], output: usize, lengths: usize, choices: usize) -> void error[EpisodeError] can[Abort.Panic]:
-            raise EpisodeError.InvalidContract if routing.capacity <= 0 or routing.budget < 0 or routing.step_budget < -1 or routing.situation_capacity <= 0
-            raise EpisodeError.InvalidContract if not (routing.confidence >= 0.0 and routing.confidence <= 1.0)
-            raise EpisodeError.InvalidContract if not (routing.sharpness > 0.0 and finite(routing.sharpness))
+            raise EpisodeError.InvalidContract if:
+                routing.capacity <= 0 or routing.budget < 0 or routing.step_budget < -1 or routing.situation_capacity <= 0
+                not (routing.confidence >= 0.0 and routing.confidence <= 1.0)
+                not (routing.sharpness > 0.0 and finite(routing.sharpness))
             # A description of `width` doubles takes 8 bytes for each.
-            raise EpisodeError.InvalidContract if routing.width <= 0 or routing.width > 9223372036854775807 / 8 or (routing.offered < 1 and routing.offered != -1)
-            raise EpisodeError.InvalidContract if keys.len % routing.width.usize() != 0 or keys.len / routing.width.usize() != owners.len
+            raise EpisodeError.InvalidContract if:
+                routing.width <= 0 or routing.width > 9223372036854775807 / 8 or (routing.offered < 1 and routing.offered != -1)
+                keys.len % routing.width.usize() != 0 or keys.len / routing.width.usize() != owners.len
             for owner in owners:
                 raise EpisodeError.InvalidContract if owner < 0 or owner.usize() >= experts.count
             for value in keys:
@@ -462,8 +465,9 @@ extend Native:
             try check_evidence(confirmed, paid, experts.count, feedback)
             try check_exploration(exploration, experts.count)
             try check_packed(payload, ends)
-            raise EpisodeError.InvalidObservation if feedback.len != ends.len or lengths != ends.len or choices != ends.len
-            raise EpisodeError.InvalidObservation if ends.len > output / routing.capacity.usize()
+            raise EpisodeError.InvalidObservation if:
+                feedback.len != ends.len or lengths != ends.len or choices != ends.len
+                ends.len > output / routing.capacity.usize()
 
         def routed_run(paths: view[u8], columns: view[i64], describer: view[u8], keys: view[f64], owners: view[i64], confirmed: mutable view[i64], paid: mutable view[f64], routing: Routing, exploration: Exploration, payload: view[u8], ends: view[i64], feedback: view[f64], output: mutable view[u8], lengths: mutable view[i64], choices: mutable view[i64], host: Host?) -> Outcome error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             raise EpisodeError.InvalidContract if describer.len < 2 or describer[describer.len - 1] != 0 or describer[0] == 0

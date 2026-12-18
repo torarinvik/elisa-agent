@@ -117,11 +117,13 @@ module Pareto:
             try Planning::validate(given.len, outputs, splits, ends, inputs, prices, fixed, rates)
             try Precedence::validate(schedule, outputs.len)
             raise PlanningError.InvalidGraph if goal < 0 or goal.usize() >= given.len
-            raise PlanningError.InvalidWorkspace if fuel < 0 or best.len != lengths.len
-            raise PlanningError.InvalidWorkspace if costs.len != risks.len or costs.len != links.len or costs.len != rules.len or costs.len != starts.len
+            raise PlanningError.InvalidWorkspace if:
+                fuel < 0 or best.len != lengths.len
+                costs.len != risks.len or costs.len != links.len or costs.len != rules.len or costs.len != starts.len
             if streaming:
-                raise PlanningError.InvalidGraph if width < 0 or indices.len != outputs.len
-                raise PlanningError.InvalidGraph if any column in indices where column < -1 or column >= width
+                raise PlanningError.InvalidGraph if:
+                    width < 0 or indices.len != outputs.len
+                    any column in indices where column < -1 or column >= width
                 if lengths.len == 0:
                     raise PlanningError.InvalidWorkspace if errors.len != 0
                 else:

@@ -47,8 +47,9 @@ extend IndexedPages:
             channel: NamedChannel = |stream|
                 try named_channel(stream, directory, catalog.channels, name, budget, name[0:0])
             raise RootError.Conflict if channel.kind == 1
-            raise RootError.Corrupt if channel.used > catalog.used or channel.position > 0x7fffffffffffffff
-            raise RootError.Corrupt if channel.kind == 0 and channel.entries != 0
+            raise RootError.Corrupt if:
+                channel.used > catalog.used or channel.position > 0x7fffffffffffffff
+                channel.kind == 0 and channel.entries != 0
             channel
 
         def same_metadata(run: RecordMetadataRun&, item: RecordValue&) -> bool can[Abort.Panic]:
@@ -318,8 +319,9 @@ extend IndexedPages:
                     position: u64 = try reference_position(stream, &directory, old, change.reference)
                     if position != change.remove:
                         raise RootError.Conflict if expected != null
-                        raise RootError.Corrupt if old.number == 0
-                        raise RootError.Corrupt if position == 0
+                        raise RootError.Corrupt if:
+                            old.number == 0
+                            position == 0
                         body: darray[u8] = try loaded_extent(stream, try record_extent(&directory, old, position), payload_bytes)
                         return (ChannelFrame{directory: directory, catalog: catalog, edits: [], removed: [], deleted: 0}, position) if same_bytes(body[0:body.count], change.encoded) else raise RootError.DigestMismatch
                     elif position == 0:

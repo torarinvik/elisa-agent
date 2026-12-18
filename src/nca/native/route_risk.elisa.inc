@@ -10,14 +10,16 @@ module RouteRisk:
         # -1 is structural, -2 is unknown, and -3-i names evidence column i.
         def validate(width: i64, sources: view[i64], splits: view[i64], ends: view[i64], inputs: view[i64], fixed: view[f64], rates: view[f64], roots: view[i64]) -> void error[PlanningError] can[Abort.Panic]:
             ensure inputs.len == fixed.len and inputs.len == rates.len
-            raise PlanningError.InvalidGraph if width < 0 or sources.len != splits.len or sources.len != ends.len
-            raise PlanningError.InvalidGraph if inputs.len != fixed.len or inputs.len != rates.len
+            raise PlanningError.InvalidGraph if:
+                width < 0 or sources.len != splits.len or sources.len != ends.len
+                inputs.len != fixed.len or inputs.len != rates.len
             for root in roots:
                 raise PlanningError.InvalidGraph if root < 0 or root.usize() >= sources.len
             consumed: i64 =
                 for row, source in sources.enumerate() |start: mutable i64 = 0| -> start:
-                    raise PlanningError.InvalidGraph if source >= row or (source <= -3 and -3 - source >= width)
-                    raise PlanningError.InvalidGraph if splits[row] < start or ends[row] < splits[row] or ends[row].usize() > inputs.len
+                    raise PlanningError.InvalidGraph if:
+                        source >= row or (source <= -3 and -3 - source >= width)
+                        splits[row] < start or ends[row] < splits[row] or ends[row].usize() > inputs.len
                     for child in inputs[start:ends[row]]:
                         raise PlanningError.InvalidGraph if child < 0 or child >= row
                     for port in start..<splits[row]:
@@ -61,8 +63,9 @@ module RouteRisk:
             if lengths.len == 0:
                 raise PlanningError.InvalidWorkspace if result.len != 0 or (bounds.len != 0 and bounds.len != width.usize())
                 return 0
-            raise PlanningError.InvalidWorkspace if result.len % lengths.len != 0 or result.len / lengths.len != roots.len
-            raise PlanningError.InvalidWorkspace if bounds.len != width.usize() and (bounds.len % lengths.len != 0 or bounds.len / lengths.len != width.usize())
+            raise PlanningError.InvalidWorkspace if:
+                result.len % lengths.len != 0 or result.len / lengths.len != roots.len
+                bounds.len != width.usize() and (bounds.len % lengths.len != 0 or bounds.len / lengths.len != width.usize())
             raise PlanningError.InvalidCost if any length in lengths where length < 0
             for bound in bounds:
                 raise PlanningError.InvalidCost if bound != -1.0 and not (bound >= 0.0 and bound - bound == 0.0)

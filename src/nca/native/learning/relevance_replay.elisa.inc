@@ -23,14 +23,15 @@ def replay_into(alive: mutable view[u8], predicted: mutable view[u8], contradict
     raise EpisodeError.InvalidContract if width < 0 or largest < 0 or not (keep >= 0.0 and keep < 1.0) or not (negligible > 0.0 and negligible < 1.0)
     # Only fresh histories may share a workspace. Check all shapes and
     # action IDs before the first history can publish a tally.
-    raise EpisodeError.InvalidContract if histories == 0 or (histories > 1 and not fresh)
-    raise EpisodeError.InvalidContract if choices.len > 0 and (choices.len != histories or asked.len == 0 or not fresh)
-    raise EpisodeError.InvalidContract if actions.len % histories != 0 or asked.len % histories != 0
-    raise EpisodeError.InvalidContract if good.len != actions.len
-    raise EpisodeError.InvalidContract if not valid_replay_readings(codes, width.usize(), actions.len)
-    raise EpisodeError.InvalidContract if any action in actions where action < 0
-    raise EpisodeError.InvalidContract if tallies.len % 2 != 0 or tallies.len / 2 != (asked.len if choices.len == 0 else asked.len / histories)
-    raise EpisodeError.InvalidContract if not valid_replay_readings(queries, width.usize(), histories if shared else asked.len)
+    raise EpisodeError.InvalidContract if:
+        histories == 0 or (histories > 1 and not fresh)
+        choices.len > 0 and (choices.len != histories or asked.len == 0 or not fresh)
+        actions.len % histories != 0 or asked.len % histories != 0
+        good.len != actions.len
+        not valid_replay_readings(codes, width.usize(), actions.len)
+        any action in actions where action < 0
+        tallies.len % 2 != 0 or tallies.len / 2 != (asked.len if choices.len == 0 else asked.len / histories)
+        not valid_replay_readings(queries, width.usize(), histories if shared else asked.len)
     _ = |tallies, choices|
         settings: RelevanceState::Settings = RelevanceState::Settings{width: width.usize(), largest: largest.usize(), keep: keep, negligible: negligible, odds: odds}
         records: mutable RelevanceState::Records = RelevanceState::Records{alive: alive, predicted: predicted, contradicted: contradicted, right: right, weight: weight}
@@ -63,8 +64,9 @@ def relevance_replay_choice(alive: mutable view[u8], predicted: mutable view[u8]
     try InquiryLoop::relevance_options(tallies, asked)
 
 def relevance_votes(alive: mutable view[u8], predicted: mutable view[u8], contradicted: mutable view[i64], right: mutable view[i64], weight: mutable view[f64], keys: mutable view[i64], counts: mutable view[i64], used: mutable view[i64], width: i64, largest: i64, keep: f64, negligible: f64, odds: bool, queries: view[i64], asked: view[i64], tallies: mutable view[f64], shared: bool = false) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
-    raise EpisodeError.InvalidContract if width < 0 or largest < 0 or tallies.len % 2 != 0 or tallies.len / 2 != asked.len
-    raise EpisodeError.InvalidContract if not valid_replay_readings(queries, width.usize(), 1.usize() if shared else asked.len)
+    raise EpisodeError.InvalidContract if:
+        width < 0 or largest < 0 or tallies.len % 2 != 0 or tallies.len / 2 != asked.len
+        not valid_replay_readings(queries, width.usize(), 1.usize() if shared else asked.len)
     settings: RelevanceState::Settings = RelevanceState::Settings{width: width.usize(), largest: largest.usize(), keep: keep, negligible: negligible, odds: odds}
     records: mutable RelevanceState::Records = RelevanceState::Records{alive: alive, predicted: predicted, contradicted: contradicted, right: right, weight: weight}
     classes: mutable RelevanceState::Classes = RelevanceState::Classes{keys: keys, counts: counts, used: used}

@@ -457,8 +457,9 @@ module PageJournal:
             try read_points(path, &memory, names, points, rows, payload, budget) can Global{Read,Write}
 
         def read_working_into(path: cstr, memory: WorkingRead&, names: darray[sview]&, points: view[i64], rows: mutable view[i64], payload: mutable view[u8], budget: ResidentBudget) -> CachedPageReadResult error[PageJournalError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Global.Read, Global.Write]:
-            raise PageJournalError.InvalidFrame if memory.clock < 0 or memory.channels.count != names.count
-            raise PageJournalError.InvalidFrame if any channel in memory.channels where channel.retention < 0
+            raise PageJournalError.InvalidFrame if:
+                memory.clock < 0 or memory.channels.count != names.count
+                any channel in memory.channels where channel.retention < 0
             try read_points(path, memory, names, points, rows, payload, budget) can Global{Read,Write}
 
         def write_encoded(path: cstr, names: darray[sview]&, frames: view[i64], groups: view[i64], pages: view[i64], payload: view[u8]) -> i64 error[PageJournalError] can[Abort.Panic, Memory.Allocate]:

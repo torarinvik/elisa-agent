@@ -79,8 +79,9 @@ module StorePublication:
                         if current.transaction == request.transaction:
                             raise RootError.Conflict if current.generation != expected + 1 or not (try matches(stream, current, manifest))
                             if start != 0:
-                                raise RootError.Conflict if current.offset < start or current.offset - start != data.len.u64()
-                                raise RootError.Conflict if not (try same_bytes_at(stream, start, data))
+                                raise RootError.Conflict if:
+                                    current.offset < start or current.offset - start != data.len.u64()
+                                    not (try same_bytes_at(stream, start, data))
                             raise RootError.Uncertain if not PosixFile::synchronize(stream)
                             return current
                         raise RootError.Conflict if current.generation != expected
@@ -88,11 +89,13 @@ module StorePublication:
                     else:
                         (0.u64(), StoreRoots::DataStart)
                 raise RootError.Conflict if (start != 0 or data.len != 0) and start != offset
-                raise RootError.Exhausted if data.len.u64() > 0x7fffffffffffffff - offset
-                raise RootError.Exhausted if manifest.len.u64() > 0x7fffffffffffffff - offset - data.len.u64()
+                raise RootError.Exhausted if:
+                    data.len.u64() > 0x7fffffffffffffff - offset
+                    manifest.len.u64() > 0x7fffffffffffffff - offset - data.len.u64()
                 StoreRoot{store: request.store, generation: generation, transaction: request.transaction, offset: offset + data.len.u64(), length: manifest.len.u64(), checksum: StoreRoots::checksum(manifest)}
-            raise RootError.Storage if data.len > 0 and not written(stream, start, data)
-            raise RootError.Storage if not persisted(stream, root.offset, manifest)
+            raise RootError.Storage if:
+                data.len > 0 and not written(stream, start, data)
+                not persisted(stream, root.offset, manifest)
             try StorePublication::install(stream, root)
             root
 

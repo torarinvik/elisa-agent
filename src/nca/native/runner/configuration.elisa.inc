@@ -143,23 +143,26 @@ module Configurations:
 
         # What `NativeChooser` refuses when it is configured; routing checks the rest of a batch.
         def checked(configuration: RunnerConfiguration) -> void error[RunnerError] can[Abort.Panic, Memory.Allocate]:
-            raise RunnerError.Configuration if configuration.width <= 0 or not (finite(configuration.sharpness) and configuration.sharpness > 0.0)
-            raise RunnerError.Configuration if not (finite(configuration.lasting) and configuration.lasting > 0.0)
-            raise RunnerError.Configuration if any kind in configuration.kinds where kind < GivenSignal or kind > StaleSignal
-            raise RunnerError.Configuration if configuration.folder.len == 0 or configuration.describer.len == 0
-            raise RunnerError.Configuration if any byte in configuration.folder where byte == 0
-            raise RunnerError.Configuration if any byte in configuration.describer where byte == 0
-            raise RunnerError.Configuration if configuration.terms.capacity <= 0 or configuration.terms.capacity > 4294967295
+            raise RunnerError.Configuration if:
+                configuration.width <= 0 or not (finite(configuration.sharpness) and configuration.sharpness > 0.0)
+                not (finite(configuration.lasting) and configuration.lasting > 0.0)
+                any kind in configuration.kinds where kind < GivenSignal or kind > StaleSignal
+                configuration.folder.len == 0 or configuration.describer.len == 0
+                any byte in configuration.folder where byte == 0
+                any byte in configuration.describer where byte == 0
+                configuration.terms.capacity <= 0 or configuration.terms.capacity > 4294967295
             _ =
                 given: usize = given_signals(&configuration)
                 for expert in configuration.experts:
-                    raise RunnerError.Configuration if expert.group < 0 or expert.leads_to < -1 or expert.doubts.count != given
-                    raise RunnerError.Configuration if expert.keys.count % configuration.width.usize() != 0
-                    raise RunnerError.Configuration if any value in expert.doubts where not finite(value)
-                    raise RunnerError.Configuration if any value in expert.keys where not finite(value)
+                    raise RunnerError.Configuration if:
+                        expert.group < 0 or expert.leads_to < -1 or expert.doubts.count != given
+                        expert.keys.count % configuration.width.usize() != 0
+                        any value in expert.doubts where not finite(value)
+                        any value in expert.keys where not finite(value)
                 for exploring in configuration.explorings |claimed: mutable set[i64] = {}| -> claimed:
-                    raise RunnerError.Configuration if not (finite_and_not_negative(exploring.rate) and finite_and_not_negative(exploring.cap) and finite_and_not_negative(exploring.start) and finite_and_not_negative(exploring.trust) and finite_and_not_negative(exploring.floor) and finite_and_not_negative(exploring.opportunities))
-                    raise RunnerError.Configuration if not (exploring.pace > 0.0 and exploring.pace <= 1.0)
+                    raise RunnerError.Configuration if:
+                        not (finite_and_not_negative(exploring.rate) and finite_and_not_negative(exploring.cap) and finite_and_not_negative(exploring.start) and finite_and_not_negative(exploring.trust) and finite_and_not_negative(exploring.floor) and finite_and_not_negative(exploring.opportunities))
+                        not (exploring.pace > 0.0 and exploring.pace <= 1.0)
                     for group in exploring.groups |claimed|:
                         raise RunnerError.Configuration if group < 0 or group in claimed
                         claimed <- claimed.add(group)

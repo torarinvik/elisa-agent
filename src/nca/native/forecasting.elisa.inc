@@ -42,23 +42,26 @@ module Forecasting:
 
     public:
         def seal(probabilities: view[f64], least: f64) -> darray[f64] error[ForecastError] can[Memory.Allocate, Abort.Panic]:
-            raise ForecastError.InvalidModel if not (least > 0.0 and least <= 1.0)
-            raise ForecastError.InvalidModel if any chance in probabilities where not (chance >= 0.0 and chance <= 1.0)
+            raise ForecastError.InvalidModel if:
+                not (least > 0.0 and least <= 1.0)
+                any chance in probabilities where not (chance >= 0.0 and chance <= 1.0)
             [log(chance if chance > least else least) for chance in probabilities]
 
         # Rows are (action, outcome) pairs, using -1 for a missing outcome.
         # The log score table is action-major, then model-major, then outcome-major.
         # The complete batch is validated before publishing new beliefs.
         def score(actions: i64, outcomes: i64, scores: view[f64], rows: view[i64], broad: f64, share: f64, weights: mutable view[f64]) -> f64 error[ForecastError] can[Abort.Panic, Memory.Allocate]:
-            raise ForecastError.InvalidModel if actions < 1 or outcomes < 1 or weights.len == 0
-            raise ForecastError.InvalidModel if not (share >= 0.0 and share < 1.0)
-            raise ForecastError.InvalidModel if not (broad <= 0.0 and (finite(broad) or broad == log(0.0)))
+            raise ForecastError.InvalidModel if:
+                actions < 1 or outcomes < 1 or weights.len == 0
+                not (share >= 0.0 and share < 1.0)
+                not (broad <= 0.0 and (finite(broad) or broad == log(0.0)))
             surprise, work =
                 models: i64 = weights.len.i64() - 1
-                raise ForecastError.InvalidModel if models > scores.len.i64() / actions / outcomes or scores.len.i64() != models * outcomes * actions
-                raise ForecastError.InvalidModel if any score in scores where not (score <= 0.0 and finite(score))
-                raise ForecastError.InvalidModel if any weight in weights where not (weight <= 0.0 and (finite(weight) or weight == log(0.0)))
-                raise ForecastError.InvalidModel if not (any weight in weights where finite(weight))
+                raise ForecastError.InvalidModel if:
+                    models > scores.len.i64() / actions / outcomes or scores.len.i64() != models * outcomes * actions
+                    any score in scores where not (score <= 0.0 and finite(score))
+                    any weight in weights where not (weight <= 0.0 and (finite(weight) or weight == log(0.0)))
+                    not (any weight in weights where finite(weight))
                 _ =
                     total: f64 = shifted_mass(weights, 0.0)
                     if total < 0.999999999 or total > 1.000000001:

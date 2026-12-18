@@ -164,13 +164,15 @@ module BranchSearch:
         @inline(always)
         def search(actions: i64, outcomes: i64, targets: view[i64], observations: view[i64], rewards: view[f64], leaves: view[f64], initial: view[f64], depth: i64, budget: i64, discount: f64, retain: bool, alternatives: bool, stochastic: bool, ends: view[i64], probabilities: view[f64]) -> BranchRun error[BranchError] can[Memory.Allocate, Abort.Panic]:
             states: i64 = initial.len.i64()
-            raise BranchError.InvalidModel if states <= 0 or actions <= 0 or outcomes <= 0 or targets.len != observations.len or targets.len != rewards.len or leaves.len != initial.len
-            raise BranchError.InvalidModel if not complete_rows(actions, states, ends.len.i64() if stochastic else targets.len.i64())
+            raise BranchError.InvalidModel if:
+                states <= 0 or actions <= 0 or outcomes <= 0 or targets.len != observations.len or targets.len != rewards.len or leaves.len != initial.len
+                not complete_rows(actions, states, ends.len.i64() if stochastic else targets.len.i64())
             if stochastic:
                 raise BranchError.InvalidModel if probabilities.len != targets.len
                 try validate_probabilities(ends, probabilities)
-            raise BranchError.InvalidModel if (any target in targets where target < 0 or target >= states) or (any seen in observations where seen < 0 or seen >= outcomes)
-            raise BranchError.InvalidModel if (any reward in rewards where not finite(reward)) or (any value in leaves where not finite(value)) or not (discount > 0.0 and discount <= 1.0)
+            raise BranchError.InvalidModel if:
+                (any target in targets where target < 0 or target >= states) or (any seen in observations where seen < 0 or seen >= outcomes)
+                (any reward in rewards where not finite(reward)) or (any value in leaves where not finite(value)) or not (discount > 0.0 and discount <= 1.0)
             raise BranchError.InvalidBelief if (any weight in initial where not (weight >= 0.0 and finite(weight))) or not (any weight in initial where weight > 0.0)
             raise BranchError.InvalidModel if depth < 0 or budget < 1
             raise BranchError.BudgetExceeded if depth > budget or depth >= 1152921504606846975 / states

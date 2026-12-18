@@ -237,8 +237,9 @@ extend Specialize:
         # Grounds every scope, in rounds until the map results settle, and writes each
         # distinct instance of the last round to `output`; gives the words written.
         def ground(arities: view[i64], program: view[i64], ends: view[i64], slot_program: view[i64], slot_ends: view[i64], rule_slots: view[i64], sequence: i64, available: view[i64], fuel: i64, pool: mutable view[i64], records: mutable view[i64], output: mutable view[i64]) -> i64 error[PlanningError] can[Memory.Allocate, Abort.Panic]:
-            raise PlanningError.InvalidGraph if fuel < 0 or rule_slots.len != ends.len or (sequence >= 0 and sequence.usize() >= arities.len)
-            raise PlanningError.InvalidGraph if (rule_slots[rule_slots.len - 1] if rule_slots.len > 0 else 0) != slot_ends.len.i64()
+            raise PlanningError.InvalidGraph if:
+                fuel < 0 or rule_slots.len != ends.len or (sequence >= 0 and sequence.usize() >= arities.len)
+                (rule_slots[rule_slots.len - 1] if rule_slots.len > 0 else 0) != slot_ends.len.i64()
             rules: darray[RuleShape] = try shapes(arities, program, ends)
             last: Round =
                 for _ in 0..<(fuel + 1) |state: mutable Grounding = Grounding{keys: WordTables::empty(), results: WordTables::empty(), first_result: [], next_result: []}, latest: mutable Round = Round{rows: [], positions: []}, pool, records| -> latest:

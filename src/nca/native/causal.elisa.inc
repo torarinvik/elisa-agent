@@ -46,8 +46,9 @@ module Causal:
                                 start: i64 = begin_at(parent_ends, variable)
                                 raise CausalError.InvalidGraph if finish < start or finish > parents.len.i64()
                                 for parent in parents[start:finish] |rows: mutable i64 = local_noise| -> rows:
-                                    raise CausalError.InvalidGraph if parent < 0 or parent >= variable
-                                    raise CausalError.InvalidGraph if rows > (responses.len.i64() - response_end) / domains[parent]
+                                    raise CausalError.InvalidGraph if:
+                                        parent < 0 or parent >= variable
+                                        rows > (responses.len.i64() - response_end) / domains[parent]
                                     rows *= domains[parent]
                             raise CausalError.InvalidGraph if size > responses.len.i64() - response_end
                             for value in responses[response_end:response_end + size]:

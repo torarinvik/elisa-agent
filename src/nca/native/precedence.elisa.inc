@@ -35,8 +35,9 @@ module Precedence:
         # enable earlier bindings in a previously installed prefix.
         def arrange(given: view[u8], outputs: view[i64], ends: view[i64], inputs: view[i64], declarations: view[i64], active: usize, variants: view[i64], projected: bool, schedule: mutable view[i64]) -> i64 error[PlanningError] can[Memory.Allocate, Abort.Panic]:
             requires active <= outputs.len
-            raise PlanningError.InvalidGraph if outputs.len == 0 or ends.len != outputs.len or declarations.len != outputs.len
-            raise PlanningError.InvalidGraph if ends[ends.len - 1] != inputs.len.i64()
+            raise PlanningError.InvalidGraph if:
+                outputs.len == 0 or ends.len != outputs.len or declarations.len != outputs.len
+                ends[ends.len - 1] != inputs.len.i64()
             for vertex in inputs:
                 raise PlanningError.InvalidGraph if vertex < 0 or vertex.usize() >= given.len
             arity, groups =

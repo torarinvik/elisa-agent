@@ -100,12 +100,14 @@ extend IndexedPages:
                     bytes: mutable darray[u8] = [0 for _ in 0..<item.length.usize()]
                     try staged_read(stream, directory.end_offset, pending, item, bytes[0:bytes.count])
                     catalog: view[u8] = bytes[0:bytes.count]
-                    raise RootError.Corrupt if catalog.len < 25
-                    raise RootError.Corrupt if catalog[0] > 2
+                    raise RootError.Corrupt if:
+                        catalog.len < 25
+                        catalog[0] > 2
                     if same_bytes(catalog[25:catalog.len], name):
-                        raise RootError.Corrupt if found.number != 0
-                        raise RootError.Corrupt if item.address == 0
-                        raise RootError.Corrupt if item.address > 0x7fffffffffffffff
+                        raise RootError.Corrupt if:
+                            found.number != 0
+                            item.address == 0
+                            item.address > 0x7fffffffffffffff
                         found <- try validated_channel(directory, item.address, catalog)
 
         def validated_channel(directory: PageDirectory&, number: u64, catalog: view[u8]) -> NamedChannel error[RootError] can[Abort.Panic]:
@@ -115,8 +117,9 @@ extend IndexedPages:
                 start, middle =
                     metadata: u64 = 2 * number
                     (upper_bound(&directory.entries, metadata - 2, 0xffffffffffffffff), upper_bound(&directory.entries, metadata - 1, 0xffffffffffffffff))
-                raise RootError.Corrupt if (middle - start).u64() != channel.entries
-                raise RootError.Corrupt if upper_bound(&directory.entries, 2 * number, 0xffffffffffffffff) - middle != middle - start
+                raise RootError.Corrupt if:
+                    (middle - start).u64() != channel.entries
+                    upper_bound(&directory.entries, 2 * number, 0xffffffffffffffff) - middle != middle - start
                 for index, item in directory.entries[start:middle].enumerate() |remaining: mutable u64 = channel.used| -> remaining:
                     raise RootError.Corrupt if item.address > channel.position or item.length > remaining
                     remaining <- remaining - item.length

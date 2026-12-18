@@ -151,8 +151,9 @@ module AdaptivePlanning:
         # deepest horizon. The budget covers all searches for one visit.
         def run(depths: view[i64], costs: view[f64], rate: f64, settle: i64, period: i64, contexts: view[i64], beliefs: view[f64], visits: mutable view[i64], losses: mutable view[f64], reflex: i64, budget: i64, actions: i64, outcomes: i64, ends: view[i64], targets: view[i64], observations: view[i64], chances: view[f64], rewards: view[f64], leaves: view[f64], discount: f64) -> AdaptiveEpisode error[AdaptiveError] can[Interaction, Memory.Allocate, Abort.Panic]:
             try check(depths, costs, rate, settle, period, contexts, visits, losses)
-            raise AdaptiveError.InvalidEpisode if leaves.len == 0 or beliefs.len % leaves.len != 0 or beliefs.len / leaves.len != contexts.len
-            raise AdaptiveError.InvalidEpisode if depths[0] < 0 or reflex < 0 or reflex >= actions or budget < 1
+            raise AdaptiveError.InvalidEpisode if:
+                leaves.len == 0 or beliefs.len % leaves.len != 0 or beliefs.len / leaves.len != contexts.len
+                depths[0] < 0 or reflex < 0 or reflex >= actions or budget < 1
             can Feedback as Interaction:
                 can Feedback with Supplied(beliefs, leaves.len):
                     return try episode(depths, costs, rate, settle, period, contexts, visits, losses, reflex, budget, actions, outcomes, ends, targets, observations, chances, rewards, leaves, discount)
@@ -161,11 +162,12 @@ module AdaptivePlanning:
         # state. The host supplies reproducible draws in [0,1).
         def simulate(depths: view[i64], costs: view[f64], rate: f64, settle: i64, period: i64, contexts: view[i64], belief: view[f64], actual: i64, draws: view[f64], visits: mutable view[i64], losses: mutable view[f64], reflex: i64, budget: i64, actions: i64, outcomes: i64, ends: view[i64], targets: view[i64], observations: view[i64], chances: view[f64], rewards: view[f64], leaves: view[f64], discount: f64) -> AdaptiveSimulation error[AdaptiveError] can[Interaction, Memory.Allocate, Abort.Panic]:
             try check(depths, costs, rate, settle, period, contexts, visits, losses)
-            raise AdaptiveError.InvalidEpisode if belief.len != leaves.len or belief.len.i64() >= 576460752303423487 or actual < 0 or actual >= belief.len.i64() or not (belief[actual] > 0.0)
-            raise AdaptiveError.InvalidEpisode if depths[0] < 0 or reflex < 0 or reflex >= actions or budget < 1
-            raise AdaptiveError.InvalidEpisode if draws.len != contexts.len and (ends.len > 0 or draws.len != 0)
-            raise AdaptiveError.InvalidEpisode if any draw in draws where not (draw >= 0.0 and draw < 1.0)
-            raise AdaptiveError.InvalidEpisode if any mass in belief where not (mass >= 0.0 and mass - mass == 0.0)
+            raise AdaptiveError.InvalidEpisode if:
+                belief.len != leaves.len or belief.len.i64() >= 576460752303423487 or actual < 0 or actual >= belief.len.i64() or not (belief[actual] > 0.0)
+                depths[0] < 0 or reflex < 0 or reflex >= actions or budget < 1
+                draws.len != contexts.len and (ends.len > 0 or draws.len != 0)
+                any draw in draws where not (draw >= 0.0 and draw < 1.0)
+                any mass in belief where not (mass >= 0.0 and mass - mass == 0.0)
             state: mutable SimulationState = SimulationState{actual: actual, shown: [], paid: []}
             workspace: mutable darray[f64] = [belief[i] if i < belief.len else 0.0 for i in 0..<(2 * belief.len)]
             can Feedback as Interaction:

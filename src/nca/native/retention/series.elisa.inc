@@ -21,13 +21,14 @@ extend Native:
                 try acquire_source_with_rule(examining, rule, drawing, source, settings, parameters, counters, level) can Global{Read,Write}
 
         def consecutive(examining: Examining, series: AcquisitionSeries, drawing: Drawing, parameters: mutable view[u8], counters: mutable view[i64], levels: mutable view[f64], progress: mutable view[i64]) -> void error[EpisodeError] can[AcquisitionInput, Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-            raise EpisodeError.InvalidContract if progress.len != 2 or drawing.train < 1 or drawing.batch_limit < 0 or drawing.first < 0
-            raise EpisodeError.InvalidContract if series.index < 0 or series.index > 67108864 or levels.len > 67108864 - series.index.usize()
-            raise EpisodeError.InvalidContract if series.cases < 1 or series.cases > LargestExactCount - drawing.train
-            raise EpisodeError.InvalidContract if not (series.confidence >= 1.0e-280 and series.confidence < 1.0 and series.tolerance > 0.0 and series.tolerance < 1.0)
-            raise EpisodeError.InvalidContract if counters.len != Acquisition::Counters * levels.len
-            raise EpisodeError.InvalidContract if levels.len > 0 and series.room > parameters.len / levels.len
-            raise EpisodeError.InvalidContract if parameters.len != series.room * levels.len
+            raise EpisodeError.InvalidContract if:
+                progress.len != 2 or drawing.train < 1 or drawing.batch_limit < 0 or drawing.first < 0
+                series.index < 0 or series.index > 67108864 or levels.len > 67108864 - series.index.usize()
+                series.cases < 1 or series.cases > LargestExactCount - drawing.train
+                not (series.confidence >= 1.0e-280 and series.confidence < 1.0 and series.tolerance > 0.0 and series.tolerance < 1.0)
+                counters.len != Acquisition::Counters * levels.len
+                levels.len > 0 and series.room > parameters.len / levels.len
+                parameters.len != series.room * levels.len
             progress[0] <- 0
             progress[1] <- 0
             cutoffs: darray[i64] = |levels|

@@ -61,10 +61,11 @@ extend Native:
                 first <- |calls|
                     fields: view[i64] = columns[row * SlottedColumns:(row + 1) * SlottedColumns]
                     call: SlottedCall =
-                        raise EpisodeError.InvalidContract if fields[0] <= first or fields[0].usize() > paths.len
-                        raise EpisodeError.InvalidContract if paths[fields[0] - 1] != 0 or paths[first] == 0
-                        raise EpisodeError.InvalidContract if fields[1] < 0 or fields[2] < 0 or fields[3] <= 0
-                        raise EpisodeError.InvalidContract if not (fields[4] == 3 or (fields[4] == 2 and fields[2] == 0) or (fields[4] == 1 and fields[1] == 1 and fields[2] == 0))
+                        raise EpisodeError.InvalidContract if:
+                            fields[0] <= first or fields[0].usize() > paths.len
+                            paths[fields[0] - 1] != 0 or paths[first] == 0
+                            fields[1] < 0 or fields[2] < 0 or fields[3] <= 0
+                            not (fields[4] == 3 or (fields[4] == 2 and fields[2] == 0) or (fields[4] == 1 and fields[1] == 1 and fields[2] == 0))
                         library: cstr = (&paths[first]).cast[cstr] can Unsafe.PointerCast
                         SlottedCall{library: library, ports: fields[1], slots: fields[2], cost: fields[3], abi: fields[4].i32()}
                     calls.push(call)

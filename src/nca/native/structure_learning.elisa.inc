@@ -79,10 +79,12 @@ module StructureLearning:
             raise CausalError.InvalidCost if not (sample_size > 0.0 and sample_size - sample_size == 0.0)
             offsets: darray[i64] =
                 width: i64 = domains.len.i64()
-                raise CausalError.InvalidGraph if width <= 0 or weights.len == 0 or members.len.i64() % width != 0 or members.len.i64() / width != weights.len.i64()
-                raise CausalError.InvalidGraph if any size in domains where size < 1 or size == 9223372036854775807
-                raise CausalError.InvalidCost if any weight in weights where not (weight - weight == 0.0 or weight == log(0.0))
-                raise CausalError.InvalidCost if not (any weight in weights where weight - weight == 0.0)
+                raise CausalError.InvalidGraph if:
+                    width <= 0 or weights.len == 0 or members.len.i64() % width != 0 or members.len.i64() / width != weights.len.i64()
+                    any size in domains where size < 1 or size == 9223372036854775807
+                raise CausalError.InvalidCost if:
+                    any weight in weights where not (weight - weight == 0.0 or weight == log(0.0))
+                    not (any weight in weights where weight - weight == 0.0)
                 if any slot in 0..<members.len.i64() where members[slot] < 0 or members[slot] >= children.len.i64() or children[members[slot]] != slot % width:
                     raise CausalError.InvalidGraph
                 else:

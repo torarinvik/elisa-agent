@@ -80,11 +80,13 @@ module RecordCodec:
             spelling.as_sview() == text
 
         def check_number(body: view[u8], span: RecordSpan, confidence: bool) -> void error[RootError] can[Abort.Panic, Memory.Allocate]:
-            raise RootError.Corrupt if span.start >= span.end or span.end > body.len
-            raise RootError.Corrupt if span.end - span.start > 310
+            raise RootError.Corrupt if:
+                span.start >= span.end or span.end > body.len
+                span.end - span.start > 310
             token: sview = body[span.start:span.end].sview()
-            raise RootError.Corrupt if any byte in token where byte == 0
-            raise RootError.Corrupt if not canonical_number(token, confidence)
+            raise RootError.Corrupt if:
+                any byte in token where byte == 0
+                not canonical_number(token, confidence)
 
         def append_text(data: mutable dstr, text: sview, budget: usize) -> dstr error[RootError] can[Abort.Panic, Memory.Allocate]:
             raise RootError.Exhausted if data.count > budget or text.len.usize() > budget - data.count
@@ -198,8 +200,9 @@ module RecordCodec:
                     else:
                         raise RootError.Corrupt if text.len - index < 2
                         if text[index + 1] == 117:
-                            raise RootError.Corrupt if text.len - index < 6 or text[index + 2] != 48 or text[index + 3] != 48
-                            raise RootError.Corrupt if not hex_byte(text[index + 4]) or not hex_byte(text[index + 5])
+                            raise RootError.Corrupt if:
+                                text.len - index < 6 or text[index + 2] != 48 or text[index + 3] != 48
+                                not hex_byte(text[index + 4]) or not hex_byte(text[index + 5])
                             control: u8 = pair(text[index + 4], text[index + 5])
                             raise RootError.Corrupt if control >= 32 or escape(control) != 0
                             (control, 6.usize())

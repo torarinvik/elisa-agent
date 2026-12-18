@@ -56,13 +56,15 @@ module StoreRecovery:
                     base.root
                 # A lost acknowledgement can leave the exact successor installed.
                 # Recover its original append position even with a later orphan tail.
-                raise RootError.Conflict if current.generation == 0 or current.generation - 1 != version.generation or current.transaction != transaction
-                raise RootError.Conflict if current.offset < payload
+                raise RootError.Conflict if:
+                    current.generation == 0 or current.generation - 1 != version.generation or current.transaction != transaction
+                    current.offset < payload
                 prior: StoreRoot = |stream|
                     slot: mutable u8[64] = []
                     even: bool = version.generation % 2 == 0
-                    raise RootError.Storage if fseek(stream, 0 if even else StoreRoots::SlotBytes.isize(), FILEIO_SEEK_SET) != 0
-                    raise RootError.Storage if fread((&slot[0]).cast[mutable void&], 1, 64, stream) != 64
+                    raise RootError.Storage if:
+                        fseek(stream, 0 if even else StoreRoots::SlotBytes.isize(), FILEIO_SEEK_SET) != 0
+                        fread((&slot[0]).cast[mutable void&], 1, 64, stream) != 64
                     if even:
                         try StoreRoots::selected(slot[0:64], slot[0:0], current.offset)
                     else:
@@ -88,8 +90,9 @@ module StoreRecovery:
             root: StoreRoot = |stream|
                 even: mutable u8[64] = []
                 odd: mutable u8[64] = []
-                raise RootError.Storage if fseek(stream, 0, FILEIO_SEEK_SET) != 0 or fread((&even[0]).cast[mutable void&], 1, 64, stream) != 64
-                raise RootError.Storage if fseek(stream, StoreRoots::SlotBytes.isize(), FILEIO_SEEK_SET) != 0 or fread((&odd[0]).cast[mutable void&], 1, 64, stream) != 64
+                raise RootError.Storage if:
+                    fseek(stream, 0, FILEIO_SEEK_SET) != 0 or fread((&even[0]).cast[mutable void&], 1, 64, stream) != 64
+                    fseek(stream, StoreRoots::SlotBytes.isize(), FILEIO_SEEK_SET) != 0 or fread((&odd[0]).cast[mutable void&], 1, 64, stream) != 64
                 try StoreRoots::selected(even[0:64], odd[0:64], size.u64())
             CheckpointBase{root: root, append_offset: size.u64()}
 

@@ -24,8 +24,9 @@ extend Specialize:
         # Givens precede installed declarations and each consists of one
         # ground term. Validate even declarations the search never visits.
         def producers(arities: view[i64], program: view[i64], ends: view[i64], givens: i64) -> darray[Producer] error[PlanningError] can[Memory.Allocate, Abort.Panic]:
-            raise PlanningError.InvalidGraph if givens < 0 or givens.usize() > ends.len
-            raise PlanningError.InvalidGraph if (ends[ends.len - 1] if ends.len > 0 else 0) != program.len.i64()
+            raise PlanningError.InvalidGraph if:
+                givens < 0 or givens.usize() > ends.len
+                (ends[ends.len - 1] if ends.len > 0 else 0) != program.len.i64()
             for index, stop in ends.enumerate() |rules: mutable darray[Producer] = []| -> rules:
                 first: i64 = 0 if index == 0 else ends[index - 1]
                 raise PlanningError.InvalidGraph if stop <= first or stop.usize() > program.len
@@ -111,8 +112,9 @@ extend Specialize:
         # Search at increasing depth, then in declaration order. The caller
         # provides disjoint buffers and an explicit candidate visit budget.
         def pattern_plan(arities: view[i64], program: view[i64], ends: view[i64], givens: i64, target: view[i64], sequence: i64, fuel: i64, cells: i64, terms: mutable view[i64], links: mutable view[i64], trail: mutable view[i64], result: mutable view[i64]) -> i64 error[PlanningError] can[Memory.Allocate, Abort.Panic]:
-            raise PlanningError.InvalidGraph if fuel <= 0 or cells < 0 or sequence < 0 or sequence.usize() >= arities.len or arities[sequence] != 1
-            raise PlanningError.InvalidGraph if (try end_of(target, arities, 0)) != target.len.i64() or (any token in target where token < 0)
+            raise PlanningError.InvalidGraph if:
+                fuel <= 0 or cells < 0 or sequence < 0 or sequence.usize() >= arities.len or arities[sequence] != 1
+                (try end_of(target, arities, 0)) != target.len.i64() or (any token in target where token < 0)
             raise PlanningError.InvalidWorkspace if links.len != terms.len or trail.len <= terms.len
             raise PlanningError.ResourceLimit if target.len > terms.len or result.len == 0
             rules: darray[Producer] = try producers(arities, program, ends, givens)

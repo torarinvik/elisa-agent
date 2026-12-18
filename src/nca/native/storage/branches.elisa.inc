@@ -47,8 +47,9 @@ module PageBranches:
         # tree is compacted or released. No file authority is needed to speculate.
         def write[Owner](tree: mutable PageTree[Owner]&, parent: PageTip[Owner], point: PageLookup, bytes: view[u8]) -> void error[RootError] can[Abort.Panic, Memory.Allocate]:
             raise RootError.Conflict if parent.scope != tree.scope or parent.node > tree.revisions.count or point.channel == 0
-            raise RootError.Exhausted if tree.revisions.count >= tree.revision_limit
-            raise RootError.Exhausted if tree.payload.count > tree.private_bytes or bytes.len > tree.private_bytes - tree.payload.count
+            raise RootError.Exhausted if:
+                tree.revisions.count >= tree.revision_limit
+                tree.payload.count > tree.private_bytes or bytes.len > tree.private_bytes - tree.payload.count
             tree.revisions <- tree.revisions.push(PageRevision[Owner]{parent: parent, point: point, start: tree.payload.count, end: tree.payload.count + bytes.len})
             tree.payload <- tree.payload.extend(bytes)
 

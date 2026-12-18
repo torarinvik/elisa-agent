@@ -181,8 +181,9 @@ module GraphTape:
                             limit: i64 = first + arity
                             price: i64 =
                                 for port, child in witness[first:limit].enumerate() |price: mutable i64 = expert.cost if expert.cost <= episode.budget else -1| -> price:
-                                    raise EpisodeError.InvalidContract if child < 0 or child.usize() >= nodes.count
-                                    raise EpisodeError.InvalidContract if nodes[child].type_handle != expert.inputs[port]
+                                    raise EpisodeError.InvalidContract if:
+                                        child < 0 or child.usize() >= nodes.count
+                                        nodes[child].type_handle != expert.inputs[port]
                                     price <- price_with_child(price, nodes[child].price, episode.budget)
                             Node{type_handle: expert.output, opcode: origin, first: first, limit: limit, price: price}
                     type_cells -= node.tokens.count.i64()
@@ -269,8 +270,9 @@ module GraphTape:
         def compile(witness: view[i64], givens: darray[PortType]&, experts: darray[PortExpert]&, episode: GraphEpisode) -> Tape error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
             try check_givens(givens, episode)
             for expert in experts:
-                raise EpisodeError.InvalidContract if expert.output < 0 or expert.cost <= 0 or (any handle in expert.inputs where handle < 0)
-                raise EpisodeError.InvalidContract if expert.abi != 2 and (expert.abi != 1 or expert.inputs.count != 1)
+                raise EpisodeError.InvalidContract if:
+                    expert.output < 0 or expert.cost <= 0 or (any handle in expert.inputs where handle < 0)
+                    expert.abi != 2 and (expert.abi != 1 or expert.inputs.count != 1)
             return Tape{codes: [], cost: -1, applications: 0, ports: 0} if witness.len == 0
             nodes: darray[Node] =
                 contracts: GraphContracts = GraphContracts{arities: [], patterns: [], ends: [], costs: []}

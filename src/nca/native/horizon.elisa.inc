@@ -68,10 +68,11 @@ module AdaptiveHorizon:
 
         def validate_model(depths: view[i64], costs: view[f64], rate: f64, settle: i64, check: i64, visits: view[i64], losses: view[f64]) -> void error[HorizonError] can[Abort.Panic]:
             width: i64 = depths.len.i64()
-            raise HorizonError.InvalidModel if width < 1 or costs.len != depths.len or visits.len == 0 or losses.len.i64() % width != 0 or losses.len.i64() / width != visits.len.i64()
-            raise HorizonError.InvalidModel if settle < 1 or check < 1 or not (rate > 0.0 and rate <= 1.0)
-            raise HorizonError.InvalidModel if (any price in costs where not finite(price)) or (any count in visits where count < 0)
-            raise HorizonError.InvalidModel if any loss in losses where not ((loss >= 0.0 and finite(loss)) or loss == -1.0)
+            raise HorizonError.InvalidModel if:
+                width < 1 or costs.len != depths.len or visits.len == 0 or losses.len.i64() % width != 0 or losses.len.i64() / width != visits.len.i64()
+                settle < 1 or check < 1 or not (rate > 0.0 and rate <= 1.0)
+                (any price in costs where not finite(price)) or (any count in visits where count < 0)
+                any loss in losses where not ((loss >= 0.0 and finite(loss)) or loss == -1.0)
             for index in 1..<width:
                 raise HorizonError.InvalidModel if depths[index] <= depths[index - 1]
 
@@ -99,8 +100,9 @@ module AdaptiveHorizon:
         def judge(context: i64, best: f64, values: view[f64], rate: f64, losses: mutable view[f64]) -> void error[HorizonError] can[Abort.Panic]:
             row: mutable view[f64] = |losses|
                 width = values.len.i64()
-                raise HorizonError.InvalidModel if width < 1 or losses.len.i64() % width != 0 or context < 0 or context >= losses.len.i64() / width
-                raise HorizonError.InvalidModel if not (rate > 0.0 and rate <= 1.0)
+                raise HorizonError.InvalidModel if:
+                    width < 1 or losses.len.i64() % width != 0 or context < 0 or context >= losses.len.i64() / width
+                    not (rate > 0.0 and rate <= 1.0)
                 base = context * width
                 losses[base:base + width]
             raise HorizonError.InvalidModel if values.len != row.len

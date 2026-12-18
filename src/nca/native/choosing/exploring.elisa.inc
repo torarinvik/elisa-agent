@@ -182,22 +182,25 @@ extend Native:
             exploration.parameters.len / ExploringColumns
 
         def check_exploration(exploration: Exploration, experts: usize) -> void error[EpisodeError] can[Abort.Panic]:
-            raise EpisodeError.InvalidContract if exploration.parameters.len % ExploringColumns != 0
-            raise EpisodeError.InvalidContract if exploration.allowances.len != explorings_in(exploration) or exploration.given_up.len != explorings_in(exploration)
-            raise EpisodeError.InvalidContract if exploration.trust.len != explorings_in(exploration) * exploration.kinds.len or exploration.lasting.len != exploration.kinds.len
-            raise EpisodeError.InvalidContract if exploration.given.len != exploration.kinds.len * experts or exploration.taken.len != experts or exploration.last.len != experts
-            raise EpisodeError.InvalidContract if exploration.tally.len != 2 or exploration.usual.len != 1
-            raise EpisodeError.InvalidContract if not finite_at_least(exploration.parameters, 0.0) or not finite_at_least(exploration.allowances, 0.0) or not finite_at_least(exploration.given_up, 0.0)
-            raise EpisodeError.InvalidContract if not finite_at_least(exploration.trust, 0.0) or not all_finite(exploration.given)
+            raise EpisodeError.InvalidContract if:
+                exploration.parameters.len % ExploringColumns != 0
+                exploration.allowances.len != explorings_in(exploration) or exploration.given_up.len != explorings_in(exploration)
+                exploration.trust.len != explorings_in(exploration) * exploration.kinds.len or exploration.lasting.len != exploration.kinds.len
+                exploration.given.len != exploration.kinds.len * experts or exploration.taken.len != experts or exploration.last.len != experts
+                exploration.tally.len != 2 or exploration.usual.len != 1
+                not finite_at_least(exploration.parameters, 0.0) or not finite_at_least(exploration.allowances, 0.0) or not finite_at_least(exploration.given_up, 0.0)
+                not finite_at_least(exploration.trust, 0.0) or not all_finite(exploration.given)
             for row in 0..<explorings_in(exploration):
                 terms: Allowance = allowance_of(exploration, row.i64())
                 raise EpisodeError.InvalidContract if not (terms.pace > 0.0 and terms.pace <= 1.0) or exploration.allowances[row] > terms.cap
             for exploring in exploration.groups:
                 raise EpisodeError.InvalidContract if exploring < -1 or exploring >= explorings_in(exploration).i64()
             for signal, kind in exploration.kinds.enumerate():
-                raise EpisodeError.InvalidContract if kind < GivenSignal or kind > StaleSignal
-                raise EpisodeError.InvalidContract if kind == StaleSignal and not (finite(exploration.lasting[signal]) and exploration.lasting[signal] > 0.0)
-            raise EpisodeError.InvalidContract if exploration.tally[0] < 0 or exploration.tally[1] < 0
-            raise EpisodeError.InvalidContract if not (exploration.usual[0] >= 0.0 and exploration.usual[0] <= 1.0)
+                raise EpisodeError.InvalidContract if:
+                    kind < GivenSignal or kind > StaleSignal
+                    kind == StaleSignal and not (finite(exploration.lasting[signal]) and exploration.lasting[signal] > 0.0)
+            raise EpisodeError.InvalidContract if:
+                exploration.tally[0] < 0 or exploration.tally[1] < 0
+                not (exploration.usual[0] >= 0.0 and exploration.usual[0] <= 1.0)
             for index, count in exploration.taken.enumerate():
                 raise EpisodeError.InvalidContract if count < 0 or exploration.last[index] < -1 or exploration.last[index] > exploration.tally[0]
