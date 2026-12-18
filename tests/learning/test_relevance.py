@@ -206,6 +206,42 @@ def test_replay_flushes_empty_queries_and_counts_each_judgement_once() -> None:
     assert learner.judgements == 2
 
 
+def test_replay_rejects_mutation_from_a_verdict_before_state_is_corrupted() -> None:
+    import numpy as np
+
+    learner = ReplayedRelevance(1, largest=1, values={0: 0, 1: 1})
+    learner.judge((0,), "first", True)
+
+    class ReentrantVerdict:
+        def __bool__(self) -> bool:
+            learner.judge((1,), "nested", True)
+            return True
+
+    with pytest.raises(RuntimeError, match="already processing"):
+        learner.judge_coded(np.array([[1]], dtype=np.int64), ["outer"], [ReentrantVerdict()])
+    assert learner.judgements == 1
+    assert learner.votes((0,), "first") == (2.0, 0.0)
+    assert learner.votes((1,), "nested") == (0.0, 0.0)
+    learner.judge_coded(np.array([[1]], dtype=np.int64), ["outer"], [True])
+    assert learner.judgements == 2
+    assert learner.votes((1,), "outer") == (2.0, 0.0)
+
+
+def test_replay_rejects_recursive_queries_during_label_lookup() -> None:
+    learner = ReplayedRelevance(1, largest=1)
+    learner.judge((0,), "a", True)
+
+    class ReentrantLabel(str):
+        def __hash__(self) -> int:
+            learner.votes((0,), "a")
+            return super().__hash__()
+
+    with pytest.raises(RuntimeError, match="already processing"):
+        learner.votes((0,), ReentrantLabel("a"))
+    assert learner.judgements == 1
+    assert learner.votes((0,), "a") == (2.0, 0.0)
+
+
 def test_replay_capacity_and_query_failures_leave_state_and_tallies_unchanged() -> None:
     from array import array
 

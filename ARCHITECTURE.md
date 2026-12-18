@@ -2063,6 +2063,9 @@ entries, and snapshots them before coding actions. Both APIs pass immutable
 tuples of labels and verdicts to the Elisa binding `pack_judgements`.
 It converts verdicts before looking up labels, writing into unpublished
 columns. If conversion fails, newly assigned names are rolled back.
+An action, verdict or observation callback cannot recursively judge or
+flush the same learner during an operation. The inner call raises
+`RuntimeError` before it can change the pending columns.
 The CPU controls charge the entire binding to the host, including all
 callbacks. Each coded replay batch crosses this boundary once, and the
 two-batch append control crosses it twice. The replay kernels themselves

@@ -36,12 +36,12 @@ finds which of them matter.
 
 from array import array
 from collections.abc import Callable, Hashable, Sequence
-from functools import lru_cache
+from functools import lru_cache, wraps
 from itertools import combinations, islice
 from math import comb, log
 from operator import itemgetter
 from random import Random
-from typing import Any
+from typing import Any, Concatenate, ParamSpec, TypeVar
 
 import numpy as np
 
@@ -257,6 +257,28 @@ def _replay_layout(components: int, largest: int) -> tuple[int, int]:
     return members, sum(comb(components, size) for size in range(members + 1))
 
 
+_RelevanceArguments = ParamSpec("_RelevanceArguments")
+_RelevanceResult = TypeVar("_RelevanceResult")
+
+
+def _relevance_operation(
+    operation: Callable[Concatenate["ReplayedRelevance", _RelevanceArguments], _RelevanceResult],
+) -> Callable[Concatenate["ReplayedRelevance", _RelevanceArguments], _RelevanceResult]:
+    """Keep callbacks outside other operations on the same pending columns."""
+    @wraps(operation)
+    def run(learner: "ReplayedRelevance", /, *args: _RelevanceArguments.args,
+            **kwargs: _RelevanceArguments.kwargs) -> _RelevanceResult:
+        if learner._in_operation:
+            raise RuntimeError("relevance is already processing another operation")
+        learner._in_operation = True
+        try:
+            return operation(learner, *args, **kwargs)
+        finally:
+            learner._in_operation = False
+
+    return run
+
+
 class ReplayedRelevance:
     """``Relevance`` with each action apart and no ordered or context components, counted in Elisa.
 
@@ -283,6 +305,7 @@ class ReplayedRelevance:
         self._values: dict[Hashable, int] = {} if values is None else values
         self._actions = _ActionCodes()
         self._judgements = 0
+        self._in_operation = False
         self._pending: tuple[array, array, array] = (array("q"), array("q"), array("B"))
         self._records: tuple[np.ndarray, ...] = ()
         self._classes: tuple[np.ndarray, ...] = ()
@@ -314,6 +337,7 @@ class ReplayedRelevance:
             raise ValueError(f"an observation has {self.components} components")
         return [self._values.setdefault(reading, len(self._values)) for reading in observation]
 
+    @_relevance_operation
     def judge(self, observation: Observation, action: Hashable, good: bool) -> None:
         """Record that ``action`` at ``observation`` is good or bad."""
         codes, actions, goods = self._pending
@@ -339,6 +363,7 @@ class ReplayedRelevance:
         while len(self._actions) > known:
             self._actions.popitem()
 
+    @_relevance_operation
     def _append_columns(self, rows: array, actions: np.ndarray, good: np.ndarray,
                         groups: Sequence[Hashable]) -> None:
         """Append Inquiry columns in first-seen group order, taking ownership of fresh rows."""
@@ -361,6 +386,7 @@ class ReplayedRelevance:
             raise
         self._judgements += len(actions)
 
+    @_relevance_operation
     def judge_coded(self, rows: np.ndarray, actions: Sequence[Hashable], good: Sequence[bool]) -> None:
         """``judge`` for rows already coded by the shared ``values``, one row of components per action."""
         # Replay stores every reading. Subclass reductions can ignore masked
@@ -416,6 +442,7 @@ class ReplayedRelevance:
         self._evaluate(pairs, votes.ravel(), None)
         return votes
 
+    @_relevance_operation
     def _evaluate(self, pairs: Sequence[tuple[Observation, Hashable]], tallies: np.ndarray,
                   guesses: Random | None) -> int | None:
         """Flush pending rows, fill tallies and optionally select an alternative."""
