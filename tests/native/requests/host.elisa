@@ -134,24 +134,29 @@ def deliveries(handle: void&) -> bool can[RequestStorage]:
 # cancel a later generation, and only the pair owns its cleanup.
 def interleaved(counter: RequestLibrary, pair: RequestLibrary, handle: void&) -> bool can[RequestStorage]:
     can RequestStorage:
-        before: i64 = endings(handle)
-        counting: Heard = sampled(counter, 3)
-        adding: Heard = sampled(pair, 4)
-        return false if counting.state != TurnState.Asking or adding.state != TurnState.Asking
-        next: Heard =
-            reply: RequestReply = told(true, 4)
-            ForeignRequests::resumed(adding, reply)
-        return false if next.state != TurnState.Asking or next.request != 1
-        ForeignRequests::dropped(adding)
-        return false if endings(handle) != before
-        ForeignRequests::dropped(next)
-        ForeignRequests::dropped(next)
-        return false if endings(handle) != before + 1
         finished: Heard =
+            counting: Heard = sampled(counter, 3)
+            return false if counting.state != TurnState.Asking
+            _ =
+                before: i64 = endings(handle)
+                _ =
+                    next: Heard =
+                        adding: Heard = sampled(pair, 4)
+                        return false if adding.state != TurnState.Asking
+                        defer block:
+                            ForeignRequests::dropped(adding)
+                        reply: RequestReply = told(true, 4)
+                        ForeignRequests::resumed(adding, reply)
+                    return false if next.state != TurnState.Asking or next.request != 1
+                    return false if endings(handle) != before
+                    ForeignRequests::dropped(next)
+                    ForeignRequests::dropped(next)
+                return false if endings(handle) != before + 1
             reply: RequestReply = told(true, 2)
             ForeignRequests::resumed(counting, reply)
-        answer: RequestReply = ForeignRequests::concluded(finished)
-        return false if not answer.answered or answer.value.count != 1 or answer.value[0] != 3
+        _ =
+            answer: RequestReply = ForeignRequests::concluded(finished)
+            return false if not answer.answered or answer.value.count != 1 or answer.value[0] != 3
         ForeignRequests::dropped(finished)
         late: RequestReply = told(true, 0)
         ForeignRequests::resumed(finished, late).state == TurnState.Failed

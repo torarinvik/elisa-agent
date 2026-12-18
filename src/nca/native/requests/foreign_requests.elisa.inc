@@ -17,13 +17,25 @@ effect Outside:
     # Asks whoever started the inquiry for an answer of type OUTPUT to PORTS.
     def ask(output: i64, ports: darray[darray[u8]]) -> RequestReply
 
+# A suspension can outlive the installation, so it cannot borrow a pointer.
+# Each calling convention has its own address type. Keep the library loaded
+# until all its invocations have ended.
+struct RequestBegin:
+    address: uintptr
+
+struct RequestResume:
+    address: uintptr
+
+struct RequestCancel:
+    address: uintptr
+
 # Only the originating library can interpret a cell and generation.
 struct RequestActions:
-    resume: uintptr
-    cancel: uintptr
+    resume: RequestResume
+    cancel: RequestCancel
 
 struct RequestLibrary:
-    begin: uintptr
+    begin: RequestBegin
     actions: RequestActions
 
 # The host keeps the callbacks with the ticket until it resumes or cancels.
@@ -61,7 +73,9 @@ module ForeignRequests:
             resume: uintptr = address_of(lookup_symbol(handle, "nca_request_resume_v1"))
             cancel: uintptr = address_of(lookup_symbol(handle, "nca_request_cancel_v1"))
             return null if begin == 0 or resume == 0 or cancel == 0
-            RequestLibrary{begin: begin, actions: RequestActions{resume: resume, cancel: cancel}}
+            RequestLibrary{begin: RequestBegin{address: begin},
+                           actions: RequestActions{resume: RequestResume{address: resume},
+                                                   cancel: RequestCancel{address: cancel}}}
 
         # Starts an invocation on PORTS.
         def begun(library: RequestLibrary, ports: darray[darray[u8]]&) -> Heard can[RequestStorage]:
@@ -77,7 +91,7 @@ module ForeignRequests:
                     receiver: TurnReceiver = receiver_of(&delivery)
                     empty: u8 = 0
                     nowhere: i64 = 0
-                    entry: void& = library.begin.cast[void&]
+                    entry: void& = library.begin.address.cast[void&]
                     entry.call_as[fn(u8&, usize, i64&, usize, i64&, usize, mutable RequestTurn&, TurnReceiver&) -> i64]((&bytes[0] if bytes.count > 0 else &empty), bytes.count, (&starts[0] if starts.count > 0 else &nowhere), starts.count, (&stops[0] if stops.count > 0 else &nowhere), stops.count, &turn, &receiver)
                 return checked_turn(library.actions, state, turn, delivery) can RequestStorage
 
@@ -89,7 +103,7 @@ module ForeignRequests:
                 state: i64 = |turn, delivery|
                     receiver: TurnReceiver = receiver_of(&delivery)
                     empty: u8 = 0
-                    entry: void& = ticket.actions.resume.cast[void&]
+                    entry: void& = ticket.actions.resume.address.cast[void&]
                     entry.call_as[fn(u64, u64, u8&, usize, i64, f64, mutable RequestTurn&, TurnReceiver&) -> i64](ticket.cell, ticket.generation, (&reply.value[0] if reply.value.count > 0 else &empty), reply.value.count, (TurnState.Answered.i64() if reply.answered else TurnState.Abstained.i64()), reply.confidence, &turn, &receiver)
                 return checked_turn(ticket.actions, state, turn, delivery) can RequestStorage
 
@@ -116,7 +130,7 @@ module ForeignRequests:
     private:
         def cancel(ticket: RequestTicket) -> void:
             trusted Unsafe.PointerCast, Unsafe.PointerArithmetic:
-                _ = ticket.actions.cancel.cast[void&].call_as[fn(u64, u64) -> i64](ticket.cell, ticket.generation)
+                _ = ticket.actions.cancel.address.cast[void&].call_as[fn(u64, u64) -> i64](ticket.cell, ticket.generation)
 
         # Decode the integer only at the library boundary. A rejected question
         # still owns a suspended computation that its library must release.

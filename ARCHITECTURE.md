@@ -373,6 +373,9 @@ ever suspended through another library's frames. Such a library exports
 `TurnState` at the library boundary. Only a question carries a pending
 ticket. It binds the cell and generation to the originating library's
 resume and cancel entries. Neither operation accepts a second library.
+The host gives begin, resume and cancel addresses distinct nominal types.
+This prevents mixing entry roles after lookup. The loader still trusts
+the signatures exported under the versioned symbol names.
 The provider checks the generation and claims the continuation once,
 including when a caller retries a stale ticket. The host must keep the
 library loaded until all its tickets are settled. It requires one delivery whose port

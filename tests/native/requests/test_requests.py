@@ -57,3 +57,29 @@ def test_request_host_permission_grants(tmp_path: Path) -> None:
     diagnostics = result.stdout + result.stderr
     assert "no explicit local effect grant" not in diagnostics, diagnostics
     assert "redundantly" not in diagnostics, diagnostics
+
+
+@pytest.mark.parametrize("stage", [0, 1])
+def test_request_entry_roles_are_not_interchangeable(tmp_path: Path, stage: int) -> None:
+    compiler = os.getenv("ELISACORE_BIN" if stage == 0 else "ELISA_STAGE1")
+    if not compiler:
+        pytest.skip(f"set the Stage{stage} compiler to check request entry types")
+    flags = native.compile_flags() if stage else ()
+    host = HERE.parents[2] / "src/nca/native/requests/foreign_requests.elisa.inc"
+    source = tmp_path / "callbacks.elisa"
+    for field in ("resume", "cancel"):
+        source.write_text(f'''@link_name("dlsym")
+extern lookup_symbol(library: void&, name: cstr) -> void&?
+include "{host}"
+def selected(actions: RequestActions) -> RequestResume:
+    actions.{field}
+''')
+        obj = tmp_path / f"{field}.o"
+        result = subprocess.run([compiler, *flags, "-O2", "-emit", "obj", "-o", obj, source],
+                                capture_output=True, text=True, timeout=30)
+        diagnostics = result.stdout + result.stderr
+        if field == "resume":
+            assert result.returncode == 0 and obj.is_file(), diagnostics
+        else:
+            assert result.returncode != 0 and not obj.exists(), diagnostics
+            assert "RequestResume" in diagnostics or "selected@" in diagnostics, diagnostics
