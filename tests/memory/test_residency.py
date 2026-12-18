@@ -19,6 +19,33 @@ def residency() -> ModuleType:
     return kernel
 
 
+def test_trace_width_covers_both_read_and_write_codes() -> None:
+    from nca.memory.replay import _encode
+
+    for count, width in ((2**31, 4), (2**31 + 1, 8)):
+        code = count - 1
+        accesses = [Access(0, "a", 0, None, False, wrote) for wrote in (True, False)]
+        trace = _encode({"a": {0: code}}, count, iter(accesses))
+        assert trace.itemsize == (width if array("i").itemsize == 4 else 8)
+        assert list(trace) == [~code, code]
+
+
+def test_compact_replay_matches_wide_and_rejects_invalid_tail(residency: ModuleType) -> None:
+    replay = ResidencyReplay({("a", 0): 0, ("b", 9): 7}, [7, 0, 7], resident_entries=1)
+    tokens = [~0, 0, ~1, 0, 1, 1]
+    expected = replay.run_encoded(array("q", tokens))
+    assert replay.run_encoded(memoryview(array("i", tokens))) == expected
+    # Unsigned values are numeric page codes, never reinterpreted as writes.
+    with pytest.raises(residency.ResidencyError):
+        replay.run_encoded(array("I", [2**32 - 1]))
+    for invalid in (-2**31, 2**31 - 1, 2, ~2):
+        misses = array("q", [-1, -1])
+        with pytest.raises(residency.ResidencyError):
+            residency.replay_compact(array("q", [0, 7]), array("i", [*tokens, invalid]),
+                                     array("q", [0, 7]), misses)
+        assert list(misses) == [-1, -1]
+
+
 def test_labeled_pages_preserve_interleaved_codes_and_missing_keys(residency: ModuleType) -> None:
     sizes = {("a", 7): 3, ("b", 7): 8, ("a", 2): 5}
     log = [Access(i, channel, address, None, False, wrote=i == 0)

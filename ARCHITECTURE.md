@@ -2766,7 +2766,7 @@ in that prefix, including pages of size zero. Each move updates both
 Fenwick paths only below their first common ancestor. In reverse time,
 the first ancestor of the new slot reaching the old slot already covers
 both, so its byte and entry totals stay unchanged.
-`residency:labeled --kernel residency` additionally translates the
+`residency:labeled --kernel residency --entry replay_compact` additionally translates the
 Python `Access` objects on each call. The packed trace passes the CPU gate.
 The per-call labeled conversion exceeds the allowance.
 
@@ -2811,6 +2811,12 @@ reverses the directory order on alternate calls and includes rebuilding
 the index, policy setup and report creation. It starts with numeric
 buffers and does not measure conversion from Python objects.
 
+For up to 2^31 pages, labeled logs use signed 32-bit codes when the host
+has a four-byte integer array type. Larger tables retain 64-bit codes.
+`ResidencyReplay.run_encoded` accepts either signed width. Static handlers
+widen each token on demand, preserving complemented writes. Sizes, budgets
+and miss counters stay 64-bit regardless of the trace width.
+
 For repeated policy comparisons on one fixed log, capture it once with
 `trace = ResidencyTrace(sizes, accesses)`. Each call to
 `trace.run(budgets, resident_entries=limit)` starts empty. The snapshot
@@ -2819,7 +2825,7 @@ original mapping cannot change the meaning of a code. Capture again when
 the log or page sizes change. The `residency:captured` control alternates
 entry limits and budget order, charging policy setup and report creation.
 `residency:fresh` charges label conversion on every call for the same
-policies. Both use `--kernel residency --entry replay` and compare
+policies. Both use `--kernel residency --entry replay_compact` and compare
 against explicit eviction.
 
 `residency:lessons --kernel residency --entry lessons` checks

@@ -82,6 +82,17 @@ def check_prefetch() -> bool can[Abort.Panic, Memory.Allocate, Global.Read, Glob
         error failure:
             false
 
+def check_compact() -> bool can[Memory.Allocate, Abort.Panic]:
+    sizes: i64[2] = [0, 7]
+    trace: i32[6] = [-1, 0, -2, 0, 1, 1]
+    budgets: i64[2] = [0, 7]
+    misses: mutable i64[2] = []
+    catch Residency::replay_compact(sizes[:], trace[:], budgets[:], misses[:], 1):
+        reads:
+            reads == 4 and misses[0] == 3 and misses[1] == 2
+        error failure:
+            false
+
 def check_points() -> bool can[Memory.Allocate, Abort.Panic, Global.Read, Global.Write]:
     points: i64[4] = [1, 7, 0, 7]
     sizes: i64[2] = [0, 4]
@@ -133,6 +144,7 @@ def check_interrupted_trace() -> bool can[Memory.Allocate, Abort.Panic]:
                 return misses[0] == 7 and misses[1] == 9
 
 def main() -> i32 can[Memory.Allocate, Abort.Panic, Global.Read, Global.Write]:
+    return 12 if not check_compact()
     return 11 if not (check_inconsistent_snapshot() can Global{Read,Write})
     return 10 if not check_interrupted_trace()
     return 9 if not (check_reads() can Global{Read,Write})

@@ -148,6 +148,10 @@ module Residency:
                     slot
                 page if address >= 0 else -1 - page
 
+        handler static CompactTrace(trace: view[i32]) for Trace:
+            def token(index: usize) -> i64 error[ResidencyError]:
+                trace[index].i64()
+
         handler static PackedTrace(trace: view[i64]) for Trace:
             def token(index: usize) -> i64 error[ResidencyError]:
                 trace[index]
@@ -157,6 +161,11 @@ module Residency:
         # index. A write is the bitwise complement of that index.
         def replay(sizes: view[i64], trace: view[i64], budgets: view[i64], misses: mutable view[i64], entries: i64 = 9223372036854775807) -> i64 error[ResidencyError] can[Memory.Allocate, Abort.Panic]:
             can Trace with PackedTrace(trace):
+                return try replay_trace(sizes, trace.len, budgets, misses, entries)
+
+        # Sign extension preserves complemented writes, including the last i32 page.
+        def replay_compact(sizes: view[i64], trace: view[i32], budgets: view[i64], misses: mutable view[i64], entries: i64 = 9223372036854775807) -> i64 error[ResidencyError] can[Memory.Allocate, Abort.Panic]:
+            can Trace with CompactTrace(trace):
                 return try replay_trace(sizes, trace.len, budgets, misses, entries)
 
         # Resolve each access once. Publish only after every token validates.

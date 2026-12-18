@@ -33,14 +33,16 @@ def _pages(sizes: Mapping[Key, int]) -> tuple[dict[str, dict[int, int]], array[i
     return pages, weights
 
 
-def _encode(pages: dict[str, dict[int, int]], accesses: Iterable[Access]) -> array[int]:
-    trace = array("q")
+def _encode(pages: dict[str, dict[int, int]], count: int, accesses: Iterable[Access]) -> array[int]:
+    # Page count bounds both the highest read code and its complemented write.
+    trace = array("i" if count <= 1 << 31 and array("i").itemsize == 4 else "q")
+    append = trace.append
     for access in accesses:
         try:
             page = pages[access.channel][access.address]
         except KeyError:
             raise KeyError((access.channel, access.address)) from None
-        trace.append(~page if access.wrote else page)
+        append(~page if access.wrote else page)
     return trace
 
 
@@ -67,6 +69,13 @@ class _Policy:
         misses = array("q", [0]) * len(self.budgets)
         reads = entry(*buffers, self.budgets, misses, self._entries)
         return self.report(reads, misses)
+
+    def replay_codes(self, kernel: ModuleType, sizes: array[int], trace: array[int] | memoryview) -> ResidencyReport:
+        # Other integer sequences retain the wide binding's numeric conversion.
+        compact = ((isinstance(trace, array) and trace.typecode == "i")
+                   or (isinstance(trace, memoryview) and trace.format == "i"))
+        entry = kernel.replay_compact if compact and trace.itemsize == 4 else kernel.replay
+        return self.replay(entry, sizes, trace)
 
     def report(self, reads: int, misses: array[int]) -> ResidencyReport:
         return ResidencyReport(reads, tuple(misses[index] for index in self._positions))
@@ -111,12 +120,12 @@ class ResidencyTrace:
     def __init__(self, sizes: Mapping[Key, int], accesses: Iterable[Access]) -> None:
         self._kernel = _kernel()
         pages, self._sizes = _pages(sizes)
-        self._trace = _encode(pages, accesses)
+        self._trace = _encode(pages, len(self._sizes), accesses)
 
     def run(self, budgets: Sequence[int], *, resident_entries: int | None = None) -> ResidencyReport:
         """Start empty and return miss counts in the supplied budget order."""
         policy = _Policy(len(self._sizes), budgets, resident_entries)
-        return policy.replay(self._kernel.replay, self._sizes, self._trace)
+        return policy.replay_codes(self._kernel, self._sizes, self._trace)
 
 
 class ResidencyReplay:
@@ -138,14 +147,14 @@ class ResidencyReplay:
 
     def run(self, accesses: Iterable[Access]) -> ResidencyReport:
         """Use the keys and write flags in a log. Recorded hit flags are ignored."""
-        return self.run_encoded(_encode(self._pages, accesses))
+        return self.run_encoded(_encode(self._pages, len(self._sizes), accesses))
 
     def run_encoded(self, trace: array[int] | memoryview) -> ResidencyReport:
-        """Use a contiguous signed 64-bit buffer, with page codes in mapping order.
+        """Use a contiguous signed 32- or 64-bit buffer, with page codes in mapping order.
 
         A read is the zero-based page code. A write is its bitwise complement.
         """
-        return self._policy.replay(self._kernel.replay, self._sizes, trace)
+        return self._policy.replay_codes(self._kernel, self._sizes, trace)
 
 
 def hindsight_into(written: array[int] | memoryview, steps: array[int] | memoryview,
