@@ -507,7 +507,7 @@ def test_rejected_indexed_growth_leaves_the_staged_tail_unpublished() -> None:
     assert learner.cases == [((0,), "a", True), ((2,), "a", False)]
 
 
-def test_indexed_replay_borrows_grown_history_and_flushes_before_scalar_judging() -> None:
+def test_replay_borrows_grown_history_and_flushes_before_scalar_judging() -> None:
     from operator import getitem
 
     catalog = InquiryActionCatalog(("a", "b"))
@@ -523,11 +523,12 @@ def test_indexed_replay_borrows_grown_history_and_flushes_before_scalar_judging(
     for batch in (slice(0, 8), slice(8, 82), slice(82, None)):
         indexed.judge_indexed_rows(rows[batch], actions[batch], good[batch], catalog=catalog)
         control.judge_rows(rows[batch], [catalog.actions[action] for action in actions[batch]], good[batch])
-    assert indexed._relevance._projected is not None
-    assert not indexed._relevance._pending[0]
+    for learner in (indexed, control):
+        assert learner._relevance._projected is not None
+        assert not learner._relevance._pending[0]
     indexed.judge((1, 0, 1), "c", True)
     control.judge((1, 0, 1), "c", True)
-    assert indexed._relevance._projected is None
+    assert indexed._relevance._projected is control._relevance._projected is None
     assert indexed.view == control.view == [2, 0]
     assert indexed.cases == control.cases
     for row, action in zip(rows.tolist(), actions, strict=True):

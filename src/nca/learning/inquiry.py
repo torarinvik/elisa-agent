@@ -309,6 +309,7 @@ class Inquiry:
     def _replayed(self, start: int, history: _History) -> None:
         """Grows the view after each judgement past the first ``start`` natively, then learns over it."""
         held = list(self.view)
+        selected: np.ndarray | None = None
         if self.largest >= 1 and self.probes:
             codes, actions, good, _ = history
             view = np.zeros(len(self.probes), dtype=np.int64)
@@ -316,8 +317,13 @@ class Inquiry:
             length = _episodes().view_replay(codes.ravel(), actions, good.view(np.uint8), start, len(self.probes),
                                              view, len(held), self.largest, float(self.price),
                                              -1 if self.limit is None else self.limit, np.empty(len(self.probes)))
-            self.view = view[:length].tolist()
-        self._relearn(start, history, view_changed=self.view != held)
+            selected = view[:length]
+            self.view = selected.tolist()
+        changed = self.view != held
+        # Keep scalar judgements and their appended rows in one pending replay.
+        if self.same or (not changed and self._relevance._pending[2]):
+            selected = None
+        self._relearn(start, history, view_changed=changed, selected=selected)
 
     def _relearn(self, start: int, history: _History, *, view_changed: bool,
                  selected: np.ndarray | None = None) -> None:

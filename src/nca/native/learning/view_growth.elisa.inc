@@ -72,6 +72,7 @@ module ViewGrowth:
         # grown, from the first `length` entries held, over each longer prefix in turn (§54).
         def replayed(judged: ProbeCosts::Judgements&, start: usize, view: mutable view[i64], length: usize, largest: i64, price: f64, limit: i64, offers: mutable view[f64]) -> usize can[Memory.Allocate, Abort.Panic]:
             for seen in (start + 1)..<(judged.actions.len + 1) |view, held: mutable usize = length| -> held:
+                break if held >= view.len or (limit >= 0 and held.i64() >= limit)
                 prefix: ProbeCosts::Judgements = ProbeCosts::Judgements{codes: judged.codes[0..<seen * judged.probes], actions: judged.actions[0..<seen], good: judged.good[0..<seen], probes: judged.probes, values: judged.values, kinds: judged.kinds}
                 held <- grown(prefix, view, held, largest, price, limit, offers)
 

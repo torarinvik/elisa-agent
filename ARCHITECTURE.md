@@ -2110,18 +2110,16 @@ IDs before extending those lists. If hashing an action fails, the
 partial batch and its new IDs are discarded.
 
 When plain view growth leaves the selected probes unchanged, Inquiry
-appends only the new projected rows, numeric action IDs and verdicts to
-the existing learner. A view change still requires full replay.
+appends the new readings, numeric action IDs and verdicts to the existing
+learner. A view change requires full replay.
 `learning.inquiry:appending` measures admission and voting over 32
 then 1,024 coded observations. It checks both votes against independent
-scalar histories and requires two admissions, two view updates, two plain projections,
-one initial replay and one replay that expands the relevance table.
-Elisa's `project_readings` checks all selected probe indices and output
-dimensions before writing directly to row-major replay storage. Elisa
-clears and rehashes private replacement storage before applying pending
-judgements. Python publishes the table only after success. Five samples
-on 18 December 2026 measured 66.08–67.70% outside Elisa, above the 5%
-budget. The measurement includes action numbering and vote preparation.
+scalar histories. Each labeled batch numbers its actions and then updates
+the view. On a plain view, voting projects the pending rows directly from
+the retained history as it replays them. If pending scalar judgments already
+own projected rows, the next batch joins them in the same replay.
+Native view growth stops scanning successive judgment prefixes when the
+view reaches its configured limit or holds every probe.
 
 The `inquiry rebuild` controls in `benchmarks/episode_cpu.py --workloads`
 measure rebuilding from retained history and casting the first vote.
