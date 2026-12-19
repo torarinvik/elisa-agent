@@ -646,6 +646,7 @@ export pymodule episodes:
     fn fit_trust
     fn least_squares
     fn centered_regression
+    fn fit_centered_graph
     fn pack_regression_examples = FloatRows::pack_regression
     fn capture_regression_examples = FloatRows::capture_regression
     fn fit_polynomial_projection

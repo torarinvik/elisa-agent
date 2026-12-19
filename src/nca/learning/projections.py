@@ -279,6 +279,27 @@ def fit_regression_projection(measurement: Module, rows: Sequence[tuple[Any, ...
     return ProjectionEncoder(measurement, direction, projection_cost) if any(direction) else None
 
 
+def fit_graph_regression_projection(measurement: Module, source: GraphFloatRows, inputs: Packed,
+                                    feedback: array | memoryview, *,
+                                    projection_cost: float) -> ProjectionEncoder | None:
+    """Fit centered slopes from the prepared graph that implements the measurement.
+
+    The fitted encoder uses the measurement for inference. A zero direction
+    produces no encoder.
+    """
+    count = len(feedback)
+    if source.contract != measurement.manifest.contract or source.steps != count or count < 2:
+        raise ValueError("native graph, measurement and feedback must have matching contracts and rows")
+    if not math.isfinite(projection_cost) or projection_cost < 0:
+        raise ValueError("projection cost must be finite and nonnegative")
+    direction = None
+    if type(source) is GraphFloatRows:
+        direction = source._fit_centered(inputs, feedback, _PRECISION * max(count, source.width))
+    if direction is None:
+        direction = regression_direction_packed(source.observe(inputs), feedback, source.width)
+    return ProjectionEncoder(measurement, direction, projection_cost) if any(direction) else None
+
+
 def _regression_direction(values: Sequence[tuple[float, ...]],
                           targets: Sequence[float]) -> tuple[float, ...]:
     """Fit already validated, aligned finite training snapshots."""

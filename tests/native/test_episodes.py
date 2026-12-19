@@ -1540,11 +1540,11 @@ def fp64_rows_library(tmp_path_factory: pytest.TempPathFactory) -> Path:
 
 
 @pytest.mark.skipif(os.getenv("NCA_NATIVE") == "0", reason="native execution disabled")
-def test_polynomial_fitting_observes_a_prepared_graph(fp64_rows_library: Path) -> None:
+def test_fitting_observes_a_prepared_graph(fp64_rows_library: Path) -> None:
     from struct import Struct
 
     from nca.learning.observations import GraphFloatRows
-    from nca.learning.projections import PolynomialRegressionFitting
+    from nca.learning.projections import PolynomialRegressionFitting, fit_graph_regression_projection
 
     measurement = Declaration("column-swap", "source", "observation")
     session = GraphSession([(measurement, PortExpert(fp64_rows_library))], ["source"], ["observation"])
@@ -1567,6 +1567,16 @@ def test_polynomial_fitting_observes_a_prepared_graph(fp64_rows_library: Path) -
     source = GraphFloatRows(graph, width=2)
     assert source.contract == measurement.manifest.contract
     assert tuple(source.observe(inputs)) == tuple(value for x, y in points for value in (y, x))
+    linear = array("d", (2.0 * y - 3.0 * x + 1.0 for x, y in points))
+    centered = fit_graph_regression_projection(measurement, source, inputs, linear, projection_cost=0)
+    reference = fit_graph_regression_projection(measurement, source, inputs, memoryview(linear), projection_cost=0)
+    assert centered is not None and reference is not None
+    assert centered.direction == reference.direction == pytest.approx((2.0, -3.0))
+    assert centered.constructor == reference.constructor
+    assert fit_graph_regression_projection(measurement, source, inputs,
+        array("d", [1.0]) * steps, projection_cost=0) is None
+    with pytest.raises(ValueError, match="matching contracts and rows"):
+        fit_graph_regression_projection(measurement, source, inputs, linear[:-1], projection_cost=0)
     expected = fitting.fit(array("d", (value for x, y in points for value in (y, x))), feedback)
     actual = fitting.fit_graph(source, inputs, feedback)
     assert len(actual) == len(expected) == 2
@@ -1586,11 +1596,17 @@ def test_polynomial_fitting_observes_a_prepared_graph(fp64_rows_library: Path) -
     # A corrupted FP64 encoding is rejected, and replacing the row permits a retry.
     data[:16] = layout.pack(float("nan"), 0.0)
     with pytest.raises(ValueError, match="complete finite"):
+        fit_graph_regression_projection(measurement, source, inputs, linear, projection_cost=0)
+    assert graph.result()[:3] == (steps, steps, steps)
+    with pytest.raises(ValueError, match="complete finite"):
         fitting.fit_graph(source, inputs, feedback)
     assert graph.result()[:3] == (steps, steps, steps)
     data[:16] = layout.pack(*points[0])
     invalid_feedback = array("d", feedback)
     invalid_feedback[-1] = float("nan")
+    with pytest.raises(ValueError, match="regression fit requires finite observations"):
+        fit_graph_regression_projection(measurement, source, inputs, invalid_feedback, projection_cost=0)
+    assert graph.result()[:3] == (steps, steps, steps)
     with pytest.raises(ValueError, match="polynomial fit requires aligned finite data"):
         fitting.fit_graph(source, inputs, invalid_feedback)
     assert graph.result()[:3] == (steps, steps, steps)

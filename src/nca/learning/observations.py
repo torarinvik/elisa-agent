@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 from array import array
-from typing import TYPE_CHECKING
+from collections.abc import Callable
+from typing import TYPE_CHECKING, TypeVar
 
 from nca.episodes import Packed, PreparedGraph
 from nca.native import load
@@ -13,6 +14,7 @@ if TYPE_CHECKING:
 
 
 _INVALID_ROW = "native graph must return one complete finite FP64 row per observation"
+_Fit = TypeVar("_Fit")
 
 
 class GraphFloatRows:
@@ -35,9 +37,10 @@ class GraphFloatRows:
         self._rows = array("d", bytes(8 * graph.steps * width))
         self._view = memoryview(self._rows).toreadonly()
         self._phase = array("q", [0])
-        self._grow = (getattr(module, "grow_polynomial_graph", None)
-                      if type(graph) is PreparedGraph and graph._map_scratch is None
-                      and graph._execute is getattr(module, "run_prepared_graph", None) else None)
+        ordinary = (type(graph) is PreparedGraph and graph._map_scratch is None
+                    and graph._execute is getattr(module, "run_prepared_graph", None))
+        self._grow = getattr(module, "grow_polynomial_graph", None) if ordinary else None
+        self._centered = getattr(module, "fit_centered_graph", None) if ordinary else None
 
     def observe(self, inputs: Packed) -> memoryview:
         """Borrow the complete decoded batch until the next observation."""
@@ -51,19 +54,32 @@ class GraphFloatRows:
 
     def _grow_polynomial(self, inputs: Packed, feedback: array | memoryview,
                          degree: int, terms: int, precision: float, tolerance: float) -> PolynomialGrowth | None:
+        return self._fit(inputs, feedback, self._grow,
+            "polynomial fit requires aligned finite data and a settled, finite solution",
+            degree, terms, precision, tolerance)
+
+    def _fit_centered(self, inputs: Packed, feedback: array | memoryview,
+                      cutoff: float) -> tuple[float, ...] | None:
+        direction = self._fit(inputs, feedback, self._centered,
+            "regression fit requires finite observations and a settled, finite solution",
+            cutoff)
+        return tuple(direction) if direction is not None else None
+
+    def _fit(self, inputs: Packed, feedback: array | memoryview,
+             execute: Callable[..., _Fit] | None, invalid_fit: str, *arguments: object) -> _Fit | None:
         # The separate operations also accept custom buffers and aliased borrowed rows.
-        if (self._grow is None or type(inputs) is not Packed
+        if (execute is None or type(inputs) is not Packed
                 or type(feedback) is not array or feedback.typecode != "d"
                 or feedback is self._rows
                 or isinstance(inputs.data, memoryview) and inputs.data.obj is self._rows
                 or isinstance(inputs.ends, memoryview) and inputs.ends.obj is self._rows):
             return None
         try:
-            return self._graph._execute_through(inputs, self._grow, self._phase,
-                self._graph.capacity, self.width, self._rows, feedback, degree, terms, precision, tolerance)
+            return self._graph._execute_through(inputs, execute, self._phase,
+                self._graph.capacity, self.width, self._rows, feedback, *arguments)
         except self._module.EpisodeError as error:
             if self._phase[0] == 0:
                 raise
             if self._phase[0] == 1:
                 raise ValueError(_INVALID_ROW) from error
-            raise ValueError("polynomial fit requires aligned finite data and a settled, finite solution") from error
+            raise ValueError(invalid_fit) from error

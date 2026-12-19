@@ -26,10 +26,12 @@ from collections.abc import Callable, Iterator
 from itertools import chain
 
 from nca.abi import Contract, Manifest
+from nca.episodes import Packed, PreparedGraph
 from nca.learning.discovery import Proposal
 from nca.learning.numeric import regression_direction_packed
 from nca.learning.projections import (
     PolynomialEncoder, PolynomialRegressionFitting, ProjectionEncoder, _regression_direction,
+    fit_graph_regression_projection,
     fit_polynomial_regression_features,
     fit_polynomial_regression_packed,
 )
@@ -255,12 +257,26 @@ class SwapMeasurement:
         return right, left
 
 
-def _graph_projection(native_decode: bool) -> Checked:
+def _prepare_swap_graph(payload: bytes, row_size: int) -> tuple[SwapMeasurement, PreparedGraph, Packed]:
     import os
     from pathlib import Path
+
+    from nca.episodes import GraphSession, PortExpert
+
+    inputs = Packed(payload, array("q", range(row_size, len(payload) + 1, row_size)))
+    measurement = SwapMeasurement()
+    library = PortExpert(Path(os.environ["NCA_BENCH_FP64_ROWS"]))
+    session = GraphSession([(measurement, library)], ["source"], ["observation"], allow=frozenset())
+    handle = session.planner.type_handle
+    session.planner.run(array("q", [handle("source")]), array("q", [1, handle("observation"), 3]))
+    graph = session.prepare(0, steps=APPLIED, output_type="observation", capacity=24, budget=APPLIED,
+                            confidence=1., scratch=bytearray(row_size))
+    return measurement, graph, inputs
+
+
+def _graph_projection(native_decode: bool) -> Checked:
     from struct import Struct
 
-    from nca.episodes import GraphSession, Packed, PortExpert
     from nca.learning.observations import GraphFloatRows
 
     rows, feedback = _polynomial_examples()
@@ -268,14 +284,7 @@ def _graph_projection(native_decode: bool) -> Checked:
     layout = Struct("<dd")
     # The same generating polynomial sees the source after its native swap.
     payload = b"".join(layout.pack(right, left) for (left, right), in rows)
-    inputs = Packed(payload, array("q", range(layout.size, len(payload) + 1, layout.size)))
-    measurement = SwapMeasurement()
-    library = PortExpert(Path(os.environ["NCA_BENCH_FP64_ROWS"]))
-    session = GraphSession([(measurement, library)], ["source"], ["observation"], allow=frozenset())
-    handle = session.planner.type_handle
-    session.planner.run(array("q", [handle("source")]), array("q", [1, handle("observation"), 3]))
-    graph = session.prepare(0, steps=APPLIED, output_type="observation", capacity=24, budget=APPLIED,
-                            confidence=1., scratch=bytearray(layout.size))
+    measurement, graph, inputs = _prepare_swap_graph(payload, layout.size)
     fitting = PolynomialRegressionFitting(measurement, dimension=2, max_degree=5, max_terms=100,
         max_error=1e-9, lifting_cost=0, projection_cost=0)
     if native_decode:
@@ -306,3 +315,29 @@ def polynomial_graph() -> Checked:
 def polynomial_graph_reference() -> Checked:
     """Decode the same native replies row by row in Python before fitting."""
     return _graph_projection(native_decode=False)
+
+
+def centered_graph() -> Checked:
+    """Fit linear slopes from a prepared graph and FP64 supervision."""
+    from struct import Struct
+
+    from nca.learning.observations import GraphFloatRows
+
+    rows, _ = _polynomial_examples()
+    layout = Struct("<dd")
+    payload = b"".join(layout.pack(right, left) for (left, right), in rows)
+    measurement, graph, inputs = _prepare_swap_graph(payload, layout.size)
+    source = GraphFloatRows(graph, width=2)
+    feedback = array("d", (3.0 * left - 2.0 * right + 0.75 for (left, right), in rows))
+    latest: ProjectionEncoder | None = None
+
+    def run() -> int:
+        nonlocal latest
+        latest = fit_graph_regression_projection(measurement, source, inputs, feedback, projection_cost=0)
+        return APPLIED
+
+    def check() -> None:
+        if latest is None or not _close(latest.direction, [(3.0, -2.0)]):
+            raise RuntimeError("the fitted graph projection differs from the generating slopes")
+
+    return run, check
