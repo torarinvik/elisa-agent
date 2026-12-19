@@ -1406,9 +1406,13 @@ def test_native_search_retains_routes_across_growth() -> None:
     enumeration = NativeEnumeration([], [], contract, types=["item"])
     witnesses = NativeWitnessLibrary([], [], contract, types=["item"], fallback_size=1, fallback_work=128)
 
-    # Start without output space to force a retry after growing the per-type buckets.
-    routes, offsets, counts = enumeration.search(
-        values, ends, targets, max_size=1, max_work=128, value_room=1, room=0)
+    kernel = enumeration.experts.kernel
+    settings = dict(max_size=1, max_work=128, value_room=1)
+    with patch.object(kernel, "enumerate_routes_packed", wraps=kernel.enumerate_routes_packed) as enumerate_routes:
+        routes, offsets, counts = enumeration.search(values, ends, targets, room=0, **settings)
+        enumerate_routes.assert_called_once()
+    with patch.object(kernel, "enumerate_routes_packed", None):
+        assert enumeration.search(values, ends, targets, room=0, **settings) == (routes, offsets, counts)
     assert list(routes) == [-64, -1]
     assert list(offsets) == [1, 2, 2]
     assert list(counts) == [128, 64, 64, 64, 0, 2, 1, 1, 1, 0, 128, 64, 64, 64, 0]

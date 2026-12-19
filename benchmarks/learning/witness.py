@@ -10,7 +10,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from nca.abi import Contract, Manifest
-from nca.learning.native_search import NativeWitnessLibrary
+from nca.learning.native_search import NativeEnumeration, NativeWitnessLibrary
 
 
 class _Flip:
@@ -34,9 +34,19 @@ def fit_zero_room() -> tuple[Callable[[], int], Callable[[], None]]:
     return _composed(0, fit=True)
 
 
-def _composed(room: int | None, *, fit: bool = False) -> tuple[Callable[[], int], Callable[[], None]]:
+def enumeration() -> tuple[Callable[[], int], Callable[[], None]]:
+    return _composed(None, enumerate_routes=True)
+
+
+def enumeration_zero_room() -> tuple[Callable[[], int], Callable[[], None]]:
+    return _composed(0, enumerate_routes=True)
+
+
+def _composed(room: int | None, *, fit: bool = False,
+              enumerate_routes: bool = False) -> tuple[Callable[[], int], Callable[[], None]]:
     library = Path(os.environ["NCA_BENCH_PORT_EXPERT"])
-    search = NativeWitnessLibrary(
+    implementation = NativeEnumeration if enumerate_routes else NativeWitnessLibrary
+    search = implementation(
         [_Flip("source", "middle"), _Flip("middle", "target")], [library, library],
         Contract(("source",), "target"), types=("source", "middle", "target"))
     count = 512
@@ -49,7 +59,11 @@ def _composed(room: int | None, *, fit: bool = False) -> tuple[Callable[[], int]
 
     def run() -> int:
         nonlocal result
-        if fit:
+        if isinstance(search, NativeEnumeration):
+            routes, offsets, _ = search.search(values, ends, targets, max_size=3,
+                                                max_work=64, value_room=1, room=room)
+            result = routes, offsets
+        elif fit:
             routes, offsets, _ = search.fit(values, ends, targets, max_depth=3,
                                            max_expansions=32, max_work=64, room=room)
             result = routes, offsets

@@ -107,8 +107,8 @@ def _searched(call: Callable[[array, array], int], targets: int, room: int | Non
         room = -2 - written
 
 
-def _witness_output(kernel: Any, operation: str, arguments: tuple[Any, ...], targets: int,
-                    room: int | None, *counters: array) -> tuple[array, array]:
+def _route_output(kernel: Any, operation: str, arguments: tuple[Any, ...], targets: int,
+                  room: int | None, *counters: array) -> tuple[array, array]:
     room = 16 * targets if room is None else index(room)
     if room < 0:
         raise ValueError("room must be non-negative")
@@ -155,9 +155,10 @@ class NativeEnumeration:
         if any(type(n) is not int or n < 1 for n in (max_size, max_work, value_room)):
             raise ValueError("budgets must be positive integers")
         counters = array("q", [0]) * (5 * len(target_ends))
-        routes, route_ends = _searched(lambda routes, ends: self.experts.kernel.enumerate_routes(
-            *self.experts.paths, *self.experts.tables, self._scope, self._target, values, value_ends, target_ends,
-            max_size, max_work, value_room, routes, ends, counters), len(target_ends), room)
+        arguments = (*self.experts.paths, *self.experts.tables, self._scope, self._target,
+                     values, value_ends, target_ends, max_size, max_work, value_room)
+        routes, route_ends = _route_output(self.experts.kernel, "enumerate_routes", arguments,
+                                         len(target_ends), room, counters)
         return routes, route_ends, counters
 
     def plan(self, route: Sequence[int]) -> Plan:
@@ -263,7 +264,7 @@ class NativeWitnessLibrary:
             raise ValueError("the query limit is a non-negative integer")
         arguments = (*self._fixed, values, value_ends, target_ends, depth, expansions,
                      b"" if oracle is None else native.library_path(oracle), query_limit)
-        return _witness_output(self.experts.kernel, "search_witnesses", arguments, len(target_ends), room)
+        return _route_output(self.experts.kernel, "search_witnesses", arguments, len(target_ends), room)
 
     def fit(self, values: bytes, value_ends: array, target_ends: array, *, max_depth: int, max_expansions: int,
             max_work: int, room: int | None = None, oracle: Path | None = None,
@@ -290,7 +291,7 @@ class NativeWitnessLibrary:
         fixed = (*self._fixed[:11], *self._fixed[12:])
         arguments = (*fixed, values, value_ends, target_ends, max_depth, max_expansions, max_work,
                      max(1, self._fixed[11]), b"" if oracle is None else native.library_path(oracle), query_limit)
-        routes, route_ends = _witness_output(self.experts.kernel, "fit_witnesses", arguments, len(target_ends), room, counters)
+        routes, route_ends = _route_output(self.experts.kernel, "fit_witnesses", arguments, len(target_ends), room, counters)
         return routes, route_ends, counters
 
     def plan(self, route: Sequence[int]) -> Plan:
