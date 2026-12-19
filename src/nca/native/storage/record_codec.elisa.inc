@@ -252,16 +252,15 @@ module RecordCodec:
             all index in 0..<run.parents.count where run.parents[index][:].sview() == references[index * 74 + 1:index * 74 + 72].sview()
 
         def append_run[@owner](runs: mutable darray[RecordMetadataRun]& @owner, body: view[u8], fields: RecordFields, producer: view[u8], references: view[u8], supersedes: view[u8]) -> void can[Abort.Panic, Memory.Allocate]:
-            in owner:
-                runs.push(RecordMetadataRun{
-                    length: 1,
-                    type_id: darray[u8](body[fields.type_start:body.len - 2]),
-                    producer: darray[u8](producer),
-                    observed_at: darray[u8](body[fields.observed.start:fields.observed.end]),
-                    parents: owned_parents(references),
-                    confidence: darray[u8](body[fields.confidence.start:fields.confidence.end]),
-                    supersedes: darray[u8](supersedes)
-                })
+            runs.push(RecordMetadataRun{
+                length: 1,
+                type_id: darray[u8](body[fields.type_start:body.len - 2]),
+                producer: darray[u8](producer),
+                observed_at: darray[u8](body[fields.observed.start:fields.observed.end]),
+                parents: owned_parents(references),
+                confidence: darray[u8](body[fields.confidence.start:fields.confidence.end]),
+                supersedes: darray[u8](supersedes)
+            })
 
     public:
         effect Projection[Value]:
