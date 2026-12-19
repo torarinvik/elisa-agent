@@ -139,6 +139,36 @@ def test_periodic_native_entry_counts(batches: int, calls: int, valid: bool) -> 
             measure(*arguments)
 
 
+def test_every_other_form_names_a_native_control() -> None:
+    script = Path(__file__).resolve().parents[2] / "benchmarks" / "episode_cpu.py"
+    module = runpy.run_path(str(script))
+    providers = {provider for _, provider, *_ in module["WORKLOADS"]}
+    for provider, (kind, bound) in module["FORMS"].items():
+        assert kind in ("reference", "conversion", "single step")
+        assert provider in providers and bound in providers
+        assert bound not in module["FORMS"]
+
+
+@pytest.mark.parametrize(("native_share", "expected"), [(0.5, 0), (9.0, 1)])
+def test_another_form_passes_only_while_its_native_control_complies(
+        native_share: float, expected: int, monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str]) -> None:
+    script = Path(__file__).resolve().parents[2] / "benchmarks" / "episode_cpu.py"
+    workloads = runpy.run_path(str(script))["workloads"]
+
+    def run(command: list[str], **_: object) -> subprocess.CompletedProcess[str]:
+        share = 60.0 if command[2] == "residency:labeled" else native_share
+        report = json.dumps(dict(cpu_budget_percent=5, within_budget=share <= 5, within_growth_budget=None,
+                                 samples=[dict(outside_percent=share, mean_batch_ms=1)] * 5))
+        return subprocess.CompletedProcess(command, 0, report, "")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    assert workloads(["residency:labeled"], 5) == expected
+    row = capsys.readouterr().out.splitlines()[-1]
+    assert "60.00–60.00%" in row and "conversion of `residency:encoded`" in row
+    assert ("does not comply" in row) == bool(expected)
+
+
 @pytest.mark.parametrize(("peak", "milestone", "stretch"), [
     (1.0, True, True), (1.000001, True, False), (5.0, True, False), (5.000001, False, False),
 ])

@@ -1999,6 +1999,16 @@ providers. Both modes report the two ceilings from the same unrounded
 samples. Every sample must meet the selected ceiling. Process failures,
 missing native entries and requested memory limits still gate the run.
 
+Some controls are kept beside the recurring form of their operation, and
+`FORMS` in `benchmarks/episode_cpu.py` lists them. A reference is a Python
+implementation that verifies the native one. A conversion control hands Python
+objects to every call. A single-step control crosses once per small step.
+Each names the native control that takes the same data packed or runs the
+same steps in batches. The table reports such a control's shares like any
+other. Its pass cell names the native control instead of a verdict; that
+control is measured in the same invocation, and the run fails when it does
+not meet the ceiling.
+
 Add `--reports PATH` to a workload run to save the command, exit status,
 standard output (including the unrounded JSON samples) and standard error
 of each completed child. Choose a new directory outside the checkout.

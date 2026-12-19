@@ -279,6 +279,34 @@ INDEXED_INQUIRY_ENTRIES = (
     "--calls-per-batch", "2", "--calls-per-batch", "2",
 )
 
+# Controls that are not the recurring form of their operation, each with what it is and the
+# native control the budget binds in its place. A "reference" is a Python implementation kept
+# to verify the native one. A "conversion" control hands Python objects to every call; its
+# native control takes the same data packed. A "single step" control crosses once per small
+# step; its native control runs the same steps in batches.
+FORMS: dict[str, tuple[str, str]] = {
+    "retained_replay:composed_reference": ("reference", "retained_replay:composed"),
+    "learning.acquisition:polynomial_graph_reference": ("reference", "learning.acquisition:polynomial_graph"),
+    "learning.acquisition:polynomial_snapshots": ("conversion", "learning.acquisition:polynomial_packed"),
+    "learning.acquisition:vector_fit": ("conversion", "learning.acquisition:packed_fit"),
+    "residency:fresh": ("conversion", "residency:captured"),
+    "residency:labeled": ("conversion", "residency:encoded"),
+    "page_journal:mixed_records": ("conversion", "page_journal:mixed_payloads"),
+    "planning:fresh_watching": ("conversion", "planning:watching"),
+    "planning:changing_watching": ("conversion", "planning:labeled_watching"),
+    "learning.inquiry:appending": ("single step", "learning.inquiry:replaying_retained_indexed_windows"),
+    "learning.inquiry:appending_typed": ("single step", "learning.inquiry:replaying_retained_indexed_windows"),
+    "learning.inquiry:appending_indexed": ("single step", "learning.inquiry:replaying_retained_indexed_windows"),
+    "learning.inquiry:appending_and_voting_indexed": ("single step", "learning.inquiry:replaying_retained_indexed_windows"),
+    "learning.inquiry:replaying_retained_indexed_batches": ("single step", "learning.inquiry:replaying_retained_indexed_windows"),
+    "learning.inquiry:replaying_indexed_schedule": ("single step", "learning.inquiry:replaying_sustained_indexed_schedule"),
+    "learning.inquiry:rebuilding": ("single step", "learning.inquiry:judging"),
+    "learning.inquiry:rebuilding_long": ("single step", "learning.inquiry:judging"),
+    "learning.inquiry:replaying_narrow": ("single step", "learning.inquiry:replaying_histories_narrow"),
+    "learning.inquiry:replaying": ("single step", "learning.inquiry:replaying_histories"),
+    "learning.inquiry:replay_choice": ("single step", "learning.inquiry:choosing_histories"),
+}
+
 WORKLOADS: tuple[tuple[str, str, str, tuple[str, ...], tuple[str, ...]], ...] = (
     ("planning", "planning:batched", "planning", (), ()),
     ("changing risk, mappings", "planning:mapped_risk", "planning", ("--entry", "risk_prices"), ()),
@@ -538,8 +566,51 @@ def workloads(selected: list[str], budget: int = 1, reports: Path | None = None)
         return _workloads(selected, budget, reports, shared)
 
 
+def _measure(entry: tuple[str, str, str, tuple[str, ...], tuple[str, ...]], budget: int, reports: Path | None,
+             environment: dict[str, str]) -> tuple[str, bool]:
+    """Run one control in its own process; return its table cells before the pass cell, and whether it complied."""
+    name, provider, kernel, arguments, libraries = entry
+    missing = [f"NCA_BENCH_{library}" for library in libraries if f"NCA_BENCH_{library}" not in os.environ]
+    if missing:
+        return f"| {name} | `{provider}` | not run: set {', '.join(missing)} | | | |", False
+    try:
+        done = subprocess.run([sys.executable, __file__, provider, "--kernel", kernel,
+                               "--cpu-budget", str(budget), *arguments],
+                              env=environment, capture_output=True, text=True, timeout=280)
+    except subprocess.TimeoutExpired:
+        return f"| {name} | `{provider}` | timed out | | | |", False
+    if reports is not None:
+        # Preserve failed controls as well as passing samples.
+        path = reports / (provider.replace(":", "-") + ".json")
+        path.write_text(json.dumps(dict(command=done.args, returncode=done.returncode,
+                                        stdout=done.stdout, stderr=done.stderr), indent=2))
+    start = done.stdout.find("{")
+    try:
+        report = json.loads(done.stdout[start:]) if start >= 0 else {}
+        samples = report["samples"]
+        if len(samples) != DEFAULT_SAMPLES or report["cpu_budget_percent"] != budget:
+            raise ValueError("incomplete sample set or mismatched CPU budget")
+        status = cpu_status(samples, budget)
+        shares = [sample["outside_percent"] for sample in samples]
+        batch = sum(sample["mean_batch_ms"] for sample in samples) / len(samples)
+        compliant = status["within_budget"] and report["within_budget"] is True and report["within_growth_budget"] is not False
+        # A process can print a compliant sample and still fail during cleanup.
+        if done.returncode and compliant:
+            raise ValueError(f"exit {done.returncode} after CPU report")
+    except (KeyError, TypeError, ValueError) as error:
+        reason = (done.stderr.strip().splitlines() or [f"invalid CPU report ({error})"])[-1]
+        return f"| {name} | `{provider}` | failed: {reason[:100]} | | | |", False
+    return (f"| {name} | `{provider}` | {min(shares):.2f}–{max(shares):.2f}% | {batch:.3f} ms | "
+            f"{'yes' if status['within_milestone'] else 'no'} | {'yes' if status['within_stretch'] else 'no'} |"), compliant
+
+
 def _workloads(selected: list[str], budget: int, reports: Path | None, shared: str) -> int:
-    """Run each workload's control in its own process and print one table row each."""
+    """Run each workload's control in its own process and print one table row each.
+
+    A control listed in ``FORMS`` is measured and reported like any other, but it is not the
+    recurring form of its operation: the budget binds the native control it names. Its pass
+    cell names that control, which is measured in the same invocation and must comply.
+    """
     unknown = [part for part in selected
                if not part or not any(part in provider or part in name for name, provider, *_ in WORKLOADS)]
     if unknown:
@@ -551,50 +622,28 @@ def _workloads(selected: list[str], budget: int, reports: Path | None, shared: s
         (str(Path(__file__).parent), os.environ.get("PYTHONPATH", ""))))
     print(f"CPU budget {budget}% per sample")
     print("| Workload | Control | Outside Elisa | A batch | 5% | 1% | Pass |\n| --- | --- | --- | --- | --- | --- | --- |")
+    entries = {entry[1]: entry for entry in WORKLOADS}
+    measured: dict[str, tuple[str, bool]] = {}
+
+    def measure(provider: str) -> tuple[str, bool]:
+        if provider not in measured:
+            measured[provider] = _measure(entries[provider], budget, reports, environment)
+        return measured[provider]
+
     failed = 0
-    for name, provider, kernel, arguments, libraries in WORKLOADS:
+    for name, provider, *_ in WORKLOADS:
         if selected and not any(part in provider or part in name for part in selected):
             continue
-        missing = [f"NCA_BENCH_{library}" for library in libraries if f"NCA_BENCH_{library}" not in os.environ]
-        if missing:
-            print(f"| {name} | `{provider}` | not run: set {', '.join(missing)} | | | | |", flush=True)
-            failed += 1
+        cells, compliant = measure(provider)
+        form = FORMS.get(provider)
+        if form is None or compliant or "%" not in cells:
+            failed += not compliant
+            print(f"{cells} {'yes' if compliant else 'no' if '%' in cells else ''} |", flush=True)
             continue
-        try:
-            done = subprocess.run([sys.executable, __file__, provider, "--kernel", kernel,
-                                   "--cpu-budget", str(budget), *arguments],
-                                  env=environment, capture_output=True, text=True, timeout=280)
-        except subprocess.TimeoutExpired:
-            print(f"| {name} | `{provider}` | timed out | | | | |", flush=True)
-            failed += 1
-            continue
-        if reports is not None:
-            # Preserve failed controls as well as passing samples.
-            path = reports / (provider.replace(":", "-") + ".json")
-            path.write_text(json.dumps(dict(command=done.args, returncode=done.returncode,
-                                            stdout=done.stdout, stderr=done.stderr), indent=2))
-        start = done.stdout.find("{")
-        try:
-            report = json.loads(done.stdout[start:]) if start >= 0 else {}
-            samples = report["samples"]
-            if len(samples) != DEFAULT_SAMPLES or report["cpu_budget_percent"] != budget:
-                raise ValueError("incomplete sample set or mismatched CPU budget")
-            status = cpu_status(samples, budget)
-            shares = [sample["outside_percent"] for sample in samples]
-            batch = sum(sample["mean_batch_ms"] for sample in samples) / len(samples)
-            compliant = status["within_budget"] and report["within_budget"] is True and report["within_growth_budget"] is not False
-            # A process can print a compliant sample and still fail during cleanup.
-            if done.returncode and compliant:
-                raise ValueError(f"exit {done.returncode} after CPU report")
-        except (KeyError, TypeError, ValueError) as error:
-            reason = (done.stderr.strip().splitlines() or [f"invalid CPU report ({error})"])[-1]
-            print(f"| {name} | `{provider}` | failed: {reason[:100]} | | | | |", flush=True)
-            failed += 1
-            continue
-        failed += not compliant
-        print(f"| {name} | `{provider}` | {min(shares):.2f}–{max(shares):.2f}% | {batch:.3f} ms | "
-              f"{'yes' if status['within_milestone'] else 'no'} | {'yes' if status['within_stretch'] else 'no'} | "
-              f"{'yes' if compliant else 'no'} |", flush=True)
+        kind, native_provider = form
+        bound = measure(native_provider)[1]
+        failed += not bound
+        print(f"{cells} {kind} of `{native_provider}`{'' if bound else ', which does not comply'} |", flush=True)
     return 1 if failed else 0
 
 
