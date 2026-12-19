@@ -5,14 +5,14 @@ from __future__ import annotations
 import operator
 import sys
 from array import array
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from functools import cached_property, partial
 from itertools import islice
 from typing import TYPE_CHECKING
 
 from nca import native
-from nca.abi import Calls, Contract, Manifest, Module, TypeId, elem_type, variables_of
+from nca.abi import Contract, Manifest, Module, TypeId, elem_type, variables_of
 from nca.planner.positions import PositionGraph
 from nca.planner.scoped import ScopedGraph, install_scopes
 from nca.planner.specialize import (
@@ -22,6 +22,8 @@ from nca.planner.specialize import (
     JoinedGraph,
     ScopedGrounding,
     UnsupportedContract as UnsupportedContract,
+    _immutable_charges,
+    _immutable_pattern,
     scoped_fallback,
     specialize,
     supported_instances,
@@ -58,8 +60,11 @@ def _packable(value: float) -> bool:
 
 def priced(modules: Sequence[Module], expected: bool) -> bool:
     """Whether every module has a nonnegative cost and one nonnegative charge per slot."""
-    for module in modules:
-        m = module.manifest
+    return _complete_prices((module.manifest for module in modules), expected)
+
+
+def _complete_prices(manifests: Iterable[Manifest], expected: bool) -> bool:
+    for m in manifests:
         calls = m.expected_calls if expected and m.expected_calls is not None else m.calls
         if (not _nonnegative(m.cost)
                 or len(calls) != len(m.contract.slots)
@@ -83,17 +88,23 @@ def grounded(modules: Sequence[Module], available: Sequence[TypeId],
 
 def _immutable_declaration(manifest: Manifest, expected: bool) -> bool:
     """Only reuse concrete, immutable ABI data. Ignore unrelated expert metadata."""
-    if type(manifest) is not Manifest or type(manifest.contract) is not Contract:
-        return False
-    contract = manifest.contract
-    calls = manifest.expected_calls if expected and manifest.expected_calls is not None else manifest.calls
-    return (type(contract.inputs) is tuple and type(contract.slots) is tuple
-            and type(contract.output) is str and all(type(t) is str for t in contract.inputs)
-            and all(type(slot) is tuple and type(slot[0]) is tuple and type(slot[1]) is str
-                    and all(type(t) is str for t in slot[0]) for slot in contract.slots)
-            and type(manifest.cost) in (int, float) and type(calls) is tuple
-            and all(type(c) is Calls and type(c.fixed) in (int, float)
-                    and type(c.per_element) in (int, float) for c in calls))
+    return _immutable_charges(manifest, expected) and _immutable_pattern(manifest.contract)
+
+
+# Request inputs and goals do not affect price completeness.
+_recent_prices: tuple[tuple[Manifest, ...], bool, bool] | None = None
+
+
+def _registered_prices(manifests: tuple[Manifest, ...], expected: bool) -> bool:
+    global _recent_prices
+    recent = _recent_prices
+    if (recent is not None and expected == recent[1] and len(manifests) == len(recent[0])
+            and all(map(operator.is_, manifests, recent[0]))):
+        return recent[2]
+    complete = _complete_prices(manifests, expected)
+    if all(_immutable_declaration(m, expected) for m in manifests):
+        _recent_prices = manifests, expected, complete
+    return complete
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -192,7 +203,7 @@ class GroundPlanner:
         # Without complete prices the graph still answers depth and prefix queries.
         # Native population validates all ground prices. Specialization may
         # omit declarations, so validate the whole generic library up front.
-        self._priced = not generic or priced(modules, expected)
+        self._priced = not generic or _registered_prices(registration.manifests, expected)
         kernel = native.load("planning")
         if kernel is None:
             raise RuntimeError("ground planning requires the native planning extension")

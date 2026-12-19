@@ -11,9 +11,9 @@ from array import array
 from collections.abc import Mapping, Sequence
 from types import ModuleType
 
-from nca.abi import Binding, Module, TypeId, parse_type
+from nca.abi import Binding, Manifest, Module, TypeId, parse_type
 
-from nca.planner.specialize import Instance, UnsupportedContract, _decode, _Program
+from nca.planner.specialize import Instance, UnsupportedContract, _decode, _immutable_charges, _immutable_pattern, _Program
 
 # Grounding words and graph cells that sufficed for an earlier request: later ones start there.
 _capacity_hint = (0, 0)
@@ -25,12 +25,12 @@ _PROGRAM_CACHE = 32
 class _Library:
     """A library's patterns in the native encoding, prepared once."""
 
-    def __init__(self, modules: Sequence[Module]) -> None:
+    def __init__(self, modules: Sequence[Module], manifests: tuple[Manifest, ...]) -> None:
         program = _Program()
         slot_inputs, slot_input_ends = array("q"), array("q")
         slot_targets, slot_target_ends, rule_slots = array("q"), array("q"), array("q")
-        for module in modules:
-            contract = module.manifest.contract
+        for manifest in manifests:
+            contract = manifest.contract
             program.register((contract.output, *contract.inputs), forward=True)
             numbers = {name: -1 - index for index, name in enumerate(program.names[-1])}
             for inputs, target in contract.slots:
@@ -43,6 +43,7 @@ class _Library:
                 raise UnsupportedContract("slot variables must occur in the inputs")
             rule_slots.append(len(slot_input_ends))
         self.modules = tuple(modules)
+        self.manifests = manifests
         self.program = program
         self.slots = (slot_inputs, slot_input_ends, slot_targets, slot_target_ends, rule_slots)
         self._words: dict[TypeId, array[int]] = {}
@@ -82,27 +83,32 @@ class _Library:
 
     def charges(self, priced: bool, expected: bool) -> tuple[array[float], array[float], array[float]]:
         """Each rule's price and each slot's charges, or nothing for an unpriced library."""
-        key = priced and expected
         if not priced:
             return array("d"), array("d"), array("d")
-        if key not in self._charges:
-            costs, fixed, rates = array("d"), array("d"), array("d")
-            for module in self.modules:
-                manifest = module.manifest
-                costs.append(manifest.cost)
-                calls = (manifest.expected_calls if expected and manifest.expected_calls is not None
-                         else manifest.calls)
-                fixed.extend(call.fixed for call in calls)
-                rates.extend(call.per_element for call in calls)
-            self._charges[key] = (costs, fixed, rates)
-        return self._charges[key]
+        found = self._charges.get(expected)
+        if found is not None:
+            return found
+        costs, fixed, rates = array("d"), array("d"), array("d")
+        for manifest in self.manifests:
+            costs.append(manifest.cost)
+            calls = (manifest.expected_calls if expected and manifest.expected_calls is not None
+                     else manifest.calls)
+            fixed.extend(call.fixed for call in calls)
+            rates.extend(call.per_element for call in calls)
+        charges = (costs, fixed, rates)
+        if all(_immutable_charges(m, expected) for m in self.manifests):
+            self._charges[expected] = charges
+        return charges
 
 
 def _library(modules: Sequence[Module]) -> _Library:
-    key = tuple((id(module), id(module.manifest)) for module in modules)
+    manifests = tuple(module.manifest for module in modules)
+    key = tuple((id(module), id(manifest)) for module, manifest in zip(modules, manifests, strict=True))
     library = _programs.pop(key, None)
-    if library is None or any(a is not b for a, b in zip(library.modules, modules, strict=True)):
-        library = _Library(modules)
+    if library is None:
+        library = _Library(modules, manifests)
+        if not all(type(m) is Manifest and _immutable_pattern(m.contract) for m in manifests):
+            return library
     _programs[key] = library
     if len(_programs) > _PROGRAM_CACHE:
         del _programs[next(iter(_programs))]
@@ -152,7 +158,7 @@ class _Instances(Sequence[Instance]):
             rule = graph.layout[graph.instance_at + graph.instances + index] - 1
             module = graph.library.modules[rule]
             binding = graph.binding(graph.layout[graph.instance_at + index], rule)
-            found = Instance(module, module.manifest.contract.instance(binding), rule + 1, binding)
+            found = Instance(module, graph.library.manifests[rule].contract.instance(binding), rule + 1, binding)
             self._decoded[index] = found
         return found
 

@@ -1535,9 +1535,11 @@ its rule's price and slot charges, and has `Scopes::populate` copy it into
 every scope and append the map rules. It also writes the layout Python
 needs to decode a type or an instance on demand, and reports whether the
 position graph is needed and whether the givens are independent.
-[install_scopes](src/nca/planner/scoped.py) prepares a library's patterns
-once and keeps the result as a `ScopedGraph`, whose type names and
-instances decode only when a plan names them. The grounding words share
+[install_scopes](src/nca/planner/scoped.py) reuses immutable declaration
+patterns and installs each request as a `ScopedGraph`. Charges are reusable
+only when the active pricing mode uses immutable data. Mutable charges are
+read at each installation. Type names and instances decode only when a
+plan names them. The grounding words share
 `max_specialization_bytes`, and each graph column holds at most that many
 bytes. `GroundPlanner` uses it for free contracts with slots,
 for free contracts that meet sequences, and wherever the map-source probe
@@ -2745,9 +2747,11 @@ Measure changing input scopes separately with
 `planning:binding_installation --kernel planning --entry install_joined`.
 Repeated installations of the same immutable contracts reuse the
 declaration checks for grounding. Input types and goals still determine
-whether the request needs separate scopes. Installations share the read-only
-declaration words and reuse encoded input types when their constructors
-belong to the declaration catalog. Constructors introduced by one request
+whether the request needs separate scopes. Exact type strings reuse their
+canonical-form checks. Price completeness is checked once per immutable
+manifest set and pricing mode. Installations share the read-only declaration
+words and reuse encoded input types when their constructors belong to the
+declaration catalog. Constructors introduced by one request
 keep that request's numbering. Current prices and each newly grounded graph
 remain independent.
 Elisa grows the flat join's typed workspace within the term and record

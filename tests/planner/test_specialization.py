@@ -52,6 +52,33 @@ def test_grounding_registration_rechecks_mutable_input_patterns() -> None:
     assert not supported_instances(modules, ("left[a]",), ("box[b]",))
 
 
+def test_specialization_rechecks_mutable_expected_slot_charges() -> None:
+    from typing import cast
+
+    from nca.planner.specialize import UnsupportedContract
+
+    charges = [Calls(2.)]
+    member = Declaration(Manifest("member", "1", Contract(("?item",), "box[?item]")))
+    contract = Contract(("seed[?item]",), "result", ((("seed[?item]",), "box[seed[?item]]"),))
+    owner = Declaration(Manifest("owner", "1", contract, calls=(Calls(1.),),
+                                 expected_calls=cast(tuple[Calls, ...], charges)))
+    modules = (member, owner)
+
+    def planner(item: str, *, expected: bool) -> GroundPlanner:
+        return GroundPlanner(modules, (f"seed[{item}]",), goals=("result",),
+                             specialization_fuel=3, expected=expected)
+
+    assert planner("left", expected=False).solve([1], fuel=3).cost(0, "result") == 2.
+    assert planner("right", expected=True).solve([1], fuel=3).cost(0, "result") == 3.
+    charges[:] = []
+    unpriced = planner("left", expected=True)
+    assert unpriced.shallow("result", fuel=3) is not None
+    with pytest.raises(UnsupportedContract, match="priced"):
+        unpriced.solve([1], fuel=3)
+    charges[:] = [Calls(5.)]
+    assert planner("right", expected=True).solve([1], fuel=3).cost(0, "result") == 6.
+
+
 def test_instances_match_both_search_oracles() -> None:
     rng = Random(1703)
     templates = [

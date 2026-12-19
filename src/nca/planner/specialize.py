@@ -13,7 +13,7 @@ from itertools import islice
 from types import ModuleType
 
 from nca.abi import (
-    App, Binding, Contract, Module, Term, TypeId, Var, VarName, canonical_type, elem_type, match_type,
+    App, Binding, Calls, Contract, Manifest, Module, Term, TypeId, Var, VarName, canonical_type, elem_type, match_type,
     parse_type, seq_type, type_variables, variables_of,
 )
 
@@ -39,6 +39,22 @@ class Instance:
 def _types(contract: Contract) -> tuple[TypeId, ...]:
     return (contract.output, *contract.inputs,
             *(t for inputs, target in contract.slots for t in (*inputs, target)))
+
+
+def _immutable_pattern(contract: Contract) -> bool:
+    return (type(contract) is Contract and type(contract.inputs) is tuple and type(contract.slots) is tuple
+            and type(contract.output) is str and all(type(t) is str for t in contract.inputs)
+            and all(type(slot) is tuple and type(slot[0]) is tuple and type(slot[1]) is str
+                    and all(type(t) is str for t in slot[0]) for slot in contract.slots))
+
+
+def _immutable_charges(manifest: Manifest, expected: bool) -> bool:
+    if type(manifest) is not Manifest or type(manifest.cost) not in (float, int):
+        return False
+    calls = manifest.expected_calls if expected and manifest.expected_calls is not None else manifest.calls
+    return type(calls) is tuple and all(
+        type(c) is Calls and type(c.fixed) in (int, float) and type(c.per_element) in (int, float)
+        for c in calls)
 
 
 def _contains_sequence(term: Term) -> bool:
@@ -114,10 +130,7 @@ def _grounding_library(contracts: tuple[Contract, ...]) -> _GroundingLibrary:
         sequence_pattern=polymorphic_source and any(
             _contains_sequence(parse_type(t)) for rule in patterns for t in rule),
     )
-    if (all(type(c) is Contract and type(c.inputs) is tuple and type(c.slots) is tuple
-            and all(type(slot) is tuple and type(slot[0]) is tuple for slot in c.slots)
-            for c in contracts)
-            and all(type(t) is str for rule in patterns for t in rule)):
+    if all(_immutable_pattern(c) for c in contracts):
         _recent_grounding_library = library
     return library
 
@@ -127,13 +140,19 @@ def scoped_fallback(modules: Sequence[Module]) -> bool:
     return _grounding_library(tuple(m.manifest.contract for m in modules)).input_determined
 
 
+@lru_cache(maxsize=4096)
+def _canonical_scope_type(type_id: TypeId) -> bool:
+    return canonical_type(type_id) == type_id
+
+
 def supported_instances(modules: Sequence[Module], available: Sequence[TypeId],
                         goals: Sequence[TypeId]) -> bool:
     """Check installation prerequisites. Forward closure checks reachable map sources."""
     library = _grounding_library(tuple(m.manifest.contract for m in modules))
     if not library.free and not library.may_need_sources(available, goals):
         return True
-    if not all(canonical_type(t) == t for t in (*available, *goals)):
+    if not all(_canonical_scope_type(t) if type(t) is str else canonical_type(t) == t
+               for t in (*available, *goals)):
         return False
     # The early return excludes the case with neither free variables nor
     # map sources. Scoped and polymorphic libraries need input determination.
