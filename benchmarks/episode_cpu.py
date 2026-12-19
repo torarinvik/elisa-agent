@@ -72,6 +72,7 @@ for provider in ("replaying", "replaying_narrow", "replay_choice", "appending"):
     HOST_BOUNDARIES["episodes", f"learning.inquiry:{provider}"] = {"pack_judgements": 2 if provider == "appending" else 1}
 HOST_BOUNDARIES["episodes", "learning.inquiry:appending_typed"] = {"stage_typed_judgements": 2}
 HOST_BOUNDARIES["episodes", "learning.inquiry:replaying_fresh_label_windows"] = {"encode_catalog_actions": 4}
+HOST_BOUNDARIES["episodes", "learning.acquisition:vector_fit"] = {"pack_affine_examples": 1}
 for provider in ("labeled", "fresh"):
     HOST_BOUNDARIES["residency", f"residency:{provider}"] = {"encode_compact": 1}
 BOUNDARY_ENTRIES = frozenset((kernel, entry) for (kernel, _), counts in HOST_BOUNDARIES.items() for entry in counts)
@@ -382,6 +383,7 @@ WORKLOADS: tuple[tuple[str, str, str, tuple[str, ...], tuple[str, ...]], ...] = 
     ("prefetch selection", "residency:prefetch", "residency", ("--entry", "prefetch"), ()),
     ("read associations", "residency:groups", "residency", ("--entry", "read_groups"), ()),
     ("training, trust", "learning.trust:fitting", "episodes", ("--entry", "fit_trust"), ()),
+    ("training, interfaces from tuples", "learning.acquisition:vector_fit", "episodes", ("--entry", "fit_affine"), ()),
     ("training, interfaces", "learning.acquisition:packed_fit", "episodes", ("--entry", "fit_affine"), ()),
     ("regression projection, Python rows", "learning.acquisition:centered_projection", "episodes",
      ("--entry", "centered_regression"), ()),

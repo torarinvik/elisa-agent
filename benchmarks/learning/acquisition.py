@@ -5,7 +5,7 @@ episodes --entry <entry>`` and ``PYTHONPATH`` naming the ``benchmarks``
 folder. Each fit maps 256 examples of eight inputs to four outputs.
 
 ``vector_fit`` (entry ``fit_affine``) fits from tuples, as
-``fit_vector_affine`` is called, checking every number in Python first.
+``fit_vector_affine`` is called, including validation and packing of each row.
 ``packed_fit`` (entry ``fit_affine``) fits the same examples packed, with an
 ``AffineFitting`` reused from fit to fit, as an acquisition loop proposing
 candidates does; a candidate's identity digest is made only once it is read.

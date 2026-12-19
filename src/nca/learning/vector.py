@@ -2,8 +2,8 @@
 
 The episodes kernel fits a map by least squares of least norm (Elisa Learn's Jacobi
 decomposition) and applies it a batch of vectors at a time. ``AffineFitting`` keeps the
-buffers for fitting packed examples of one shape again and again; ``fit_vector_affine``
-takes tuples and checks each number in Python first.
+buffers for fitting packed examples of one shape again and again. ``fit_vector_affine``
+can validate and pack ordinary tuples through the native boundary.
 """
 
 import math
@@ -128,6 +128,15 @@ def fit_vector_affine(contract: Contract, keys: Sequence[Any], labels: Sequence[
     """
     if not keys or len(keys) != len(labels):
         raise ValueError("vector fitting needs aligned nonempty observations")
+    if (type(keys) in (list, tuple) and type(labels) in (list, tuple)
+            and type(keys[0]) is tuple and type(labels[0]) is tuple):
+        pack = getattr(native.load("episodes"), "pack_affine_examples", None)
+        if pack is not None:
+            width, responses = len(keys[0]), len(labels[0])
+            inputs = array("d", bytes(8 * len(keys) * width))
+            outputs = array("d", bytes(8 * len(labels) * responses))
+            if pack(tuple(keys), tuple(labels), width, responses, inputs, outputs):
+                return AffineFitting(len(keys), width, responses).fit(contract, inputs, outputs, cost=cost)
     xs, ys = list(map(_vector, keys)), list(map(_vector, labels))
     if any(len(x) != len(xs[0]) for x in xs) or any(len(y) != len(ys[0]) for y in ys):
         raise ValueError("inconsistent vector dimensions")

@@ -2708,9 +2708,12 @@ still packs each name in Python as it keeps it.
 
 `learning.acquisition:vector_fit --kernel episodes --entry fit_affine`
 acquires a vector interface (§36.19) from 256 examples of eight inputs and
-four outputs, as `fit_vector_affine` is called with tuples: 0.34 ms a batch,
-65.27–65.74% CPU outside Elisa, nearly all of it checking each of the 3,072
-numbers in Python. `learning.acquisition:packed_fit` fits the same examples
+four outputs, as `fit_vector_affine` is called with tuples.
+`pack_affine_examples` checks exact tuple rows and finite, exact floats
+and packs both columns in one call. Custom sequences and tuple subclasses
+use the Python observation rules. The CPU control charges the entire packing
+call to the host because it reads Python objects.
+`learning.acquisition:packed_fit` fits the same examples
 packed through an `AffineFitting` reused from fit to fit, as a loop proposing
 candidates does: 0.12 ms a batch, 0.51–0.60%. An adapter's manifest, whose
 name digests its weights, is made when first read, so a candidate that is

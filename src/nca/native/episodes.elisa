@@ -14,6 +14,7 @@ include "./retention/sourcing.elisa.inc"
 include "./retention/series.elisa.inc"
 include "./asking/trust.elisa.inc"
 include "./learning/affine.elisa.inc"
+include "./learning/affine_binding.elisa.inc"
 include "./learning/polynomial_fit.elisa.inc"
 include "./learning/observations.elisa.inc"
 include "./learning/partitions.elisa.inc"
@@ -696,6 +697,7 @@ export pymodule episodes:
     fn fit_split
     fn fit_regions
     fn fit_affine
+    fn pack_affine_examples = AffineRows::pack
     fn apply_affine
     fn run_routed
     fn run_routed_hosted
