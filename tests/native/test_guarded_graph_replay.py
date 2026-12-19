@@ -7,6 +7,7 @@ from typing import Never
 
 import pytest
 
+from nca import native
 from nca.abi import Contract, Manifest, Message
 from nca.effects import effect_scope, expert_scope
 from nca.episodes import GraphSession, Packed, PortExpert
@@ -57,6 +58,7 @@ def test_guard_uses_native_retained_pages_and_keeps_current_successes(
 
             monkeypatch.setattr(type(store), "get", host_decode)
             monkeypatch.setattr(type(store), "get_many", host_decode)
+            monkeypatch.setattr(type(store), "_payload_columns", host_decode)
             router = Router(original)
             replay = ReplayContext(store, {"lab"}, max_cases=3, budget=2, cost_budget=2, max_losses=1)
             missing = Version("finish", ("feature",), "output", "unregistered")
@@ -76,6 +78,49 @@ def test_guard_uses_native_retained_pages_and_keeps_current_successes(
             assert accepted.accepted and router.catalog is accepted.catalog
             assert accepted.retained.routes[0].wins == 3
             assert router.catalog.routes["root"].plan.module is same
+            store.remove(refs[-1])
+            with pytest.raises(KeyError) as absent:
+                router.replace_experts(((same, current),), replay)
+            assert absent.value.args == (refs[-1],)
+            assert router.catalog is accepted.catalog
+    finally:
+        store.close()
+
+
+@pytest.mark.parametrize("failure", ["short payload", "storage budget", "graph scratch"])
+def test_indexed_graph_errors_preserve_the_catalog(tmp_path: Path, port_library: Path, failure: str,
+                                                   monkeypatch: pytest.MonkeyPatch) -> None:
+    current = Version("flip", ("input",), "output")
+    proposal = Version("flip", ("input",), "output", "2")
+    port = PortExpert(port_library)
+    binding = GraphReplayBinding({expert.manifest.ref: port for expert in (current, proposal)},
+                                 capacity=1, scratch_bytes=0 if failure == "graph scratch" else 1)
+    codec = ReplayPayload("input", PayloadSlices(slice(0, 1), slice(1, 2)))
+    route = ProtectedRoute("root", ("input",), Apply(current, (Given("input", 0),)),
+                           codec, exact_bytes, graph_replay=binding)
+    store = record_store(tmp_path / "records.bin", capacity_bytes=4096, read_effect="read", write_effect="write")
+    try:
+        with effect_scope(frozenset({"read", "write"})), expert_scope(frozenset({"read", "write"})):
+            record = store.append(MemoryRecord("case", b"A" if failure == "short payload" else b"A@", "source", 0))
+            claim = evaluation("root", benchmark((record,)), (True,), "lab", records=(record,))
+            catalog = RouteCatalog((route,), (claim,))
+            router = Router(catalog)
+            context = ReplayContext(store, {"lab"}, max_cases=1, budget=1)
+            if failure == "storage budget":
+                monkeypatch.setattr(store, "_budget", 0)
+                expected = BufferError
+            elif failure == "graph scratch":
+                expected = native.load("episodes").EpisodeError
+            else:
+                expected = ValueError
+            with pytest.raises(expected) as raised:
+                router.replace_experts(((current, proposal),), context)
+            if failure == "graph scratch":
+                assert raised.value.code == 7
+                assert raised.value.variant == "ResourceLimit"
+            elif failure == "short payload":
+                assert "must be nonempty" in str(raised.value)
+            assert router.catalog is catalog
     finally:
         store.close()
 

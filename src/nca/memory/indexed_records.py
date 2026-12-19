@@ -21,6 +21,10 @@ def _check_window(after: int, limit: int) -> None:
         raise ValueError("scan cursor and limit must be nonnegative signed integers")
 
 
+def _payload_window(part: slice, start: int = 0) -> dict[str, int]:
+    return dict(first=part.start or 0, stop=(1 << 63) - 1 if part.stop is None else part.stop, start=start)
+
+
 _Projection = TypeVar("_Projection")
 
 
@@ -162,6 +166,12 @@ class IndexedRecords:
         self._check_reader()
         return name
 
+    def _projection_source(self, left: slice, right: slice, page_cases: int) -> dict[str, object]:
+        """Describe bounded native reads after checking this channel's read capability."""
+        return dict(path=self.store._path, inputs=_payload_window(left), labels=_payload_window(right),
+                    directory_bytes=self.store._budget, page_bytes=self._budget, page_cases=page_cases,
+                    channel=self._reader_name())
+
     def _writer_name(self) -> bytes:
         name = self.channel.encode()
         self._check_writer()
@@ -199,9 +209,8 @@ class IndexedRecords:
         kernel = self.store._kernel
         if not hasattr(kernel, "lookup_columns"):
             raise RuntimeError("payload projections require a rebuilt indexed_pages extension")
-        maximum = (1 << 63) - 1
-        first = dict(first=left.start or 0, stop=maximum if left.stop is None else left.stop, start=left_start)
-        second = dict(first=right.start or 0, stop=maximum if right.stop is None else right.stop, start=right_start)
+        first = _payload_window(left, left_start)
+        second = _payload_window(right, right_start)
         shared = first == second
         start, window = 0, len(references)
         plain_tuple = False

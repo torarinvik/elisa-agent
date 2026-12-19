@@ -35,10 +35,10 @@ extend IndexedPages:
             bits: mutable view[u8]
             graph: GraphReplayWorkspace
 
-        def score_graph_page(source: IndexedGraphCases&, first: usize, stop: usize, current: ReplayGraph, candidate: ReplayGraph, baseline: view[u8], buffers: mutable IndexedGraphBuffers&, outcomes: mutable view[u8]) -> (verdict: GraphReplayVerdict, count: usize, next_window: usize) error[IndexedGraphReplayError] can[Global.Read, Global.Write, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+        def score_graph_page(source: IndexedGraphCases&, first: usize, stop: usize, current: ReplayGraph, candidate: ReplayGraph, baseline: view[u8], buffers: mutable IndexedGraphBuffers&, outcomes: mutable view[u8]) -> (verdict: GraphReplayVerdict, count: usize, next_window: usize) error[IndexedGraphReplayError] can[GraphReplayProjection, Global.Read, Global.Write, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             verdict, count, next_window = |buffers|
                 columns: PayloadColumns =
-                    catch lookup_columns(source.path, source.channel, source.references[first:stop], source.inputs, source.labels, buffers.input_ends, buffers.label_ends, source.directory_bytes, source.page_bytes) can Global{Read,Write}:
+                    catch GraphReplayProjection.read(source, first, stop, buffers.input_ends, buffers.label_ends) can Global{Read,Write}:
                         page: page
                         error failure: raise IndexedGraphReplayError.Storage(failure)
                 count: usize = columns.count
@@ -65,9 +65,20 @@ extend IndexedPages:
             (verdict, count, next_window)
 
     public:
+        effect GraphReplayProjection:
+            def read(source: IndexedGraphCases&, first: usize, stop: usize, input_ends: mutable view[i64], label_ends: mutable view[i64]) -> PayloadColumns error[RootError] can[Global.Read, Global.Write, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]
+
+        handler static FileGraphReplayProjection() for GraphReplayProjection:
+            def read(source: IndexedGraphCases&, first: usize, stop: usize, input_ends: mutable view[i64], label_ends: mutable view[i64]) -> PayloadColumns error[RootError] can[Global.Read, Global.Write, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+                try lookup_columns(source.path, source.channel, source.references[first:stop], source.inputs, source.labels, input_ends, label_ends, source.directory_bytes, source.page_bytes) can Global{Read,Write}
+
         # Trusted caller supplies the ordered retained references and attested bits.
         # Publish candidate outcomes and the route-wide counts together.
         def replay_indexed_graphs(current: ReplayGraph, candidate: ReplayGraph, source: IndexedGraphCases, baseline: view[u8], scratch: mutable view[u8], max_losses: i64) -> IndexedGraphReplay error[IndexedGraphReplayError] can[Global.Read, Global.Write, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            can GraphReplayProjection with FileGraphReplayProjection():
+                return try replay_projected_indexed_graphs(current, candidate, source, baseline, scratch, max_losses) can Global{Read,Write}
+
+        def replay_projected_indexed_graphs(current: ReplayGraph, candidate: ReplayGraph, source: IndexedGraphCases, baseline: view[u8], scratch: mutable view[u8], max_losses: i64) -> IndexedGraphReplay error[IndexedGraphReplayError] can[GraphReplayProjection, Global.Read, Global.Write, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             totals, outcomes = |scratch|
                 count: usize = source.references.len
                 raise IndexedGraphReplayError.InvalidRequest if:

@@ -875,8 +875,12 @@ its position in the supplied order. `retained_losses_by_page` proves the
 abstract addition of page loss counts. The standalone indexed test checks the
 implementation against known outcomes across repeated references and multiple
 pages. Native callers serialize these calls with other graph execution that
-uses the process-wide library table. The Python catalog still calls the
-projection and replay bindings separately.
+uses the process-wide library table. The Python catalog uses one indexed
+replay call for this codec. A static projection handler releases the GIL
+during storage reads and reacquires it before graph execution and resident
+library access. The binding checks read access before handing off and again
+before the catalog consumes the result. Storage and execution failures
+keep their existing Python exception categories.
 
 Use `benchmarks/episode_cpu.py --cpu-budget 5 --workloads "replay, composed graphs"`
 with `NCA_BENCH_PORTS` set to the compiled `tests/native/ports.elisa` library

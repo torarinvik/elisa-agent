@@ -4,6 +4,7 @@ include "./storage/channel_points.elisa.inc"
 include "./storage/records.elisa.inc"
 include "./storage/columns.elisa.inc"
 include "./storage/history.elisa.inc"
+include "./retention/indexed_graph_replay_binding.elisa.inc"
 
 @python_release_gil
 def create(path: cstr, identity: u64, transaction: u64, clock: u64, changes: darray[PageChange], budget: usize) -> PageReceipt error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
@@ -213,6 +214,8 @@ def append_record(path: cstr, name: view[u8], transaction: u64, value: RecordVal
     try IndexedPages::append_record(path, name, transaction, &value, budget, payload_bytes)
 
 export pymodule indexed_pages:
+    fn keep_libraries
+    fn replay_indexed_graphs
     fn bind_records
     fn append_bound_records
     fn append_record_columns

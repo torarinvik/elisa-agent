@@ -243,13 +243,6 @@ def score(examining: Examining, cases: LabelledCases, outcomes: mutable view[u8]
 def score_windows(examining: Examining, cases: LabelledCases, firsts: view[i64], count: i64, outcomes: mutable view[u8], counters: mutable view[i64]) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
     try Native::score_windows(examining, cases, firsts, count, outcomes, counters) can Global{Read,Write}
 
-# Keep at most `limit` expert libraries open between calls, closing the least recently used now,
-# and give how many are open.
-def keep_libraries(limit: i64) -> i64 error[EpisodeError] can[Abort.Panic, Memory.Allocate]:
-    raise EpisodeError.InvalidContract if limit < 0
-    raise EpisodeError.ReleaseFailed if not (ResidentLibraries::kept(limit) can Global{Read,Write})
-    ResidentLibraries::resident() can Global.Read
-
 # The expert libraries in the folder at the NUL-terminated `folder`, each with its checked
 # manifest or the reason it was refused (§93.4).
 def discover_libraries(folder: view[u8]) -> Discovery error[ManifestError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast, Unsafe.PointerArithmetic]:

@@ -20,6 +20,12 @@ error EpisodeError:
     UnsupportedWitness
     ResourceLimit
 
+# Keep at most `limit` expert libraries open between calls and report how many remain.
+def keep_libraries(limit: i64) -> i64 error[EpisodeError] can[Abort.Panic, Memory.Allocate]:
+    raise EpisodeError.InvalidContract if limit < 0
+    raise EpisodeError.ReleaseFailed if not (ResidentLibraries::kept(limit) can Global{Read,Write})
+    ResidentLibraries::resident() can Global.Read
+
 # Types are handles the caller gives: equal handles name the same type, and a handle is
 # never negative.
 struct Expert:
