@@ -2169,6 +2169,12 @@ to the selected probe columns and reads the original rows directly.
 already projected onto the current view. When the learner holds those
 action IDs, the replay binding consumes the columns directly.
 
+`InquiryActionCatalog.prepare` resolves a tuple of labels in one binding
+call and publishes an immutable action column only after every lookup
+succeeds. Label hashing and equality retain Python's order and exception
+behavior. The fresh-label CPU control charges the encoder to the host,
+including its native loop, because lookups can invoke Python callbacks.
+
 For a complete schedule of plain coded judgments and queries,
 `replay_indexed_inquiry` submits numeric columns and paired cumulative
 batch ends in one call. Query rows contain all probes, so Elisa can grow

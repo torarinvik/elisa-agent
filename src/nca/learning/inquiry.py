@@ -109,7 +109,13 @@ class InquiryActionCatalog:
 
     def prepare(self, actions: Sequence[Hashable]) -> "PreparedInquiryActions":
         """Encode a reusable action column, raising KeyError for an unknown label."""
-        codes = np.fromiter(map(self._indices.__getitem__, actions), dtype=np.int64)
+        encode = getattr(native.load("episodes"), "encode_catalog_actions", None) if type(actions) is tuple and actions else None
+        if encode is None:
+            codes = np.fromiter(map(self._indices.__getitem__, actions), dtype=np.int64)
+        else:
+            codes = np.empty(len(actions), dtype=np.int64)
+            if not encode(actions, self._indices, codes):
+                raise ValueError("invalid inquiry action column")
         return PreparedInquiryActions(self, np.frombuffer(codes.tobytes(), dtype=np.int64))
 
 

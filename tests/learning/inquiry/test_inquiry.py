@@ -616,6 +616,46 @@ def test_retained_inquiry_accepts_prepared_columns_with_the_same_catalog() -> No
         np.testing.assert_array_equal(replayed.votes, expected_replay.votes)
 
 
+def test_bulk_catalog_encoding_preserves_label_order_and_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    from nca import native
+
+    kernel = native.load("episodes")
+    encode = getattr(kernel, "encode_catalog_actions", None)
+    if encode is None:
+        pytest.skip("requires the bulk catalog encoder")
+    calls = []
+    lookups = []
+
+    class Label:
+        def __init__(self, text: str) -> None:
+            self.text = text
+
+        def __hash__(self) -> int:
+            lookups.append(self.text)
+            return hash(self.text)
+
+        def __eq__(self, other: object) -> bool:
+            return isinstance(other, str) and self.text == other
+
+    def record(labels: tuple[Label, ...], indices: dict[str, int], codes: np.ndarray) -> bool:
+        calls.append(len(labels))
+        return encode(labels, indices, codes)
+
+    monkeypatch.setattr(kernel, "encode_catalog_actions", record)
+    catalog = InquiryActionCatalog(("first", "second"))
+    first, second, missing = map(Label, ("first", "second", "missing"))
+    with pytest.raises(KeyError) as caught:
+        catalog.prepare((second, missing, first))
+    assert caught.value.args[0] is missing
+    assert lookups == ["second", "missing"]
+    lookups.clear()
+    prepared = catalog.prepare((second, first, second))
+    assert calls == [3, 3]
+    assert lookups == ["second", "first", "second"]
+    np.testing.assert_array_equal(prepared._codes, [1, 0, 1])
+    assert not prepared._codes.flags.writeable
+
+
 def test_retained_schedule_reports_and_preserves_only_the_completed_prefix() -> None:
     rows = np.array([[0, 7], [1, 7], [2, np.iinfo(np.int64).max], [1, 7]], dtype=np.int64)
     actions = np.zeros(4, dtype=np.int64)
