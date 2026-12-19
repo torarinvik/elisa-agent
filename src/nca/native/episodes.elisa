@@ -305,12 +305,26 @@ def pack_judgements(labels: py::Object, verdicts: py::Object, names: py::Object,
 # Typed verdict producers bypass per-value Python truth conversion.
 # Copy the verdicts before hashing any label, which can call the host.
 def pack_typed_judgements(labels: py::Object, verdicts: view[u8], names: py::Object, actions: mutable view[i64], good: mutable view[u8]) -> bool can[Abort.Panic]:
-    return false if:
-        actions.len != good.len or verdicts.len != good.len
-        PyTuple_Size(labels) != actions.len.isize()
+    return false if not typed_judgements_shaped(labels, verdicts.len, actions.len, good.len)
+    pack_typed_values(labels, verdicts, names, actions, good)
+
+def typed_judgements_shaped(labels: py::Object, verdicts: usize, actions: usize, good: usize) -> bool:
+    ensure not result or verdicts == good
+    actions == good and verdicts == good and PyTuple_Size(labels) == actions.isize()
+
+def pack_typed_values(labels: py::Object, verdicts: view[u8], names: py::Object, actions: mutable view[i64], good: mutable view[u8]) -> bool can[Abort.Panic]:
+    requires good.len == verdicts.len
     for index, verdict in verdicts.enumerate() |good|:
         good[index] <- 1 if verdict != 0 else 0
     pack_judgement_labels(labels, names, actions)
+
+# Snapshot numeric observations and verdicts before resolving any Python label.
+def stage_typed_judgements(rows: view[i64], labels: py::Object, verdicts: view[u8], names: py::Object, readings: mutable view[i64], actions: mutable view[i64], good: mutable view[u8]) -> bool can[Abort.Panic]:
+    return false if rows.len != readings.len or not typed_judgements_shaped(labels, verdicts.len, actions.len, good.len)
+    for index, reading in rows.enumerate() |readings|:
+        return false if reading < 0
+        readings[index] <- reading
+    pack_typed_values(labels, verdicts, names, actions, good)
 
 @inline(always)
 def pack_judgement_labels(labels: py::Object, names: py::Object, actions: mutable view[i64]) -> bool can[Abort.Panic]:
@@ -624,6 +638,7 @@ export pymodule episodes:
     fn probe_costs
     fn pack_judgements
     fn pack_typed_judgements
+    fn stage_typed_judgements
     fn stage_indexed_judgements
     fn replay_indexed_inquiry
     fn open_indexed_inquiry

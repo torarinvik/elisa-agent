@@ -206,7 +206,7 @@ def test_milestone_fails_closed_on_incomplete_or_failed_child(
     ("learning.inquiry:replaying_narrow", ("pack_judgements",)),
     ("learning.inquiry:replay_choice", ("pack_judgements",)),
     ("learning.inquiry:appending", ("pack_judgements",)),
-    ("learning.inquiry:appending_typed", ("pack_typed_judgements",)),
+    ("learning.inquiry:appending_typed", ("stage_typed_judgements",)),
     ("residency:labeled", ("encode_compact",)),
     ("residency:fresh", ("encode_compact",)),
 ])

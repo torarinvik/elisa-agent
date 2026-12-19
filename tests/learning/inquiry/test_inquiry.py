@@ -691,20 +691,40 @@ def test_packed_verdicts_are_snapshotted_before_label_callbacks() -> None:
     learner = Inquiry(range(2), lambda row, probe: row[probe], largest=1, coded=True)
     flags = np.array([True, False, False, True])
     verdicts = flags[::2]
+    readings = np.array([[0, 1], [1, 1]], dtype=np.int64)
 
     class MutatingAction(str):
         def __hash__(self) -> int:
             flags[::2] = [False, True]
+            readings[:, 0] = 2
             return super().__hash__()
 
     kernel = native.load("episodes")
     assert kernel is not None
-    with patch.object(kernel, "pack_typed_judgements", wraps=kernel.pack_typed_judgements) as packed:
-        learner.judge_rows(np.array([[0, 1], [1, 1]]), [MutatingAction("a"), "a"], verdicts)
+    with patch.object(kernel, "stage_typed_judgements", wraps=kernel.stage_typed_judgements) as packed:
+        learner.judge_rows(readings, [MutatingAction("a"), "a"], verdicts)
         assert packed.call_count == 1
     assert verdicts.tolist() == [False, True]
     assert learner._plain()[2].tolist() == [True, False]
+    assert [case[0] for case in learner.cases] == [(0, 1), (1, 1)]
     assert [case[2] for case in learner.cases] == [True, False]
+
+
+def test_typed_staging_rejects_negative_readings_before_hashing_labels() -> None:
+    learner = Inquiry(range(2), lambda row, probe: row[probe], largest=1, coded=True)
+    learner.judge_rows(np.array([[0, 1]], dtype=np.int64), ["first"], np.array([True]))
+
+    class UntouchedAction:
+        def __hash__(self) -> int:
+            raise AssertionError("action inspected before readings were checked")
+
+    with pytest.raises(ValueError, match="reads non-negative integers"):
+        learner.judge_rows(np.array([[1, 0], [2, -1]], dtype=np.int64),
+                           [UntouchedAction(), "last"], np.array([True, False]))
+    assert learner.judgements == 1
+    assert learner._plain()[3] == ["first"]
+    learner.judge_rows(np.array([[3, 0]], dtype=np.int64), ["next"], np.array([False]))
+    assert learner.cases == [((0, 1), "first", True), ((3, 0), "next", False)]
 
 
 def test_rejected_verdict_does_not_publish_rows_or_number_actions() -> None:

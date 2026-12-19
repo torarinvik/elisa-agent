@@ -74,7 +74,7 @@ from pathlib import Path
 from random import Random
 from threading import Lock
 from types import ModuleType
-from typing import Any, NamedTuple, NoReturn, Self
+from typing import Any, NamedTuple, NoReturn, Self, SupportsIndex
 
 import numpy as np
 
@@ -360,25 +360,33 @@ class Inquiry:
         rows = np.asarray(rows)
         if rows.ndim != 2 or rows.shape != (len(actions), len(self.probes)) or len(good) != len(actions):
             raise ValueError(f"each situation is a row of {len(self.probes)} readings, one per judged action")
-        _check_readings(rows)
+        typed_verdicts = good if type(good) is np.ndarray and good.ndim == 1 and good.dtype == np.bool_ else None
+        plain = self._plainly_grown() and not (self.__dict__.get("_met") or self.frames)
+        stage = None
+        if (len(rows) and typed_verdicts is not None and plain
+                and self._deferred_actions is not None and self._indexed_catalog is None
+                and type(actions) in (tuple, list)
+                and rows.dtype == np.int64 and rows.flags.c_contiguous and rows.flags.aligned):
+            stage = getattr(_episodes(), "stage_typed_judgements", None)
+        if stage is None:
+            _check_readings(rows)
         if not len(rows):
             return
         if self._indexed_catalog is not None:
             self._materialize()
-        if not self._plainly_grown() or self.__dict__.get("_met") or self.frames:
+        if not plain:
             for readings, action, verdict in zip(map(tuple, rows.tolist()), actions, map(bool, good), strict=True):
                 self._learned(self._kept(readings, action, verdict), action, verdict)
             return
         start = self.judgements
         labels = tuple(actions)
-        verdicts = (good if type(good) is np.ndarray and good.ndim == 1 and good.dtype == np.bool_
-                    else tuple(good))
+        verdicts = tuple(good) if typed_verdicts is None else typed_verdicts
         if len(labels) != len(rows) or len(verdicts) != len(rows):
             raise ValueError("judgements changed during admission")
         if self._deferred_actions is None and start:
             # Flush earlier scalar updates before validating the incoming action column.
             self._plain()
-        history = self._plain((rows, labels, verdicts))
+        history = self._plain((rows, labels, verdicts), stage=stage)
         if self._deferred_actions is not None:
             self._deferred_actions.extend(labels)
         else:
@@ -570,7 +578,8 @@ class Inquiry:
         first = min(self._images(action), key=lambda image: [codes[index] for index in image])
         return tuple(readings[index] for index in first[len(first) - len(self.view):])
 
-    def _plain(self, incoming: tuple[np.ndarray, tuple[Hashable, ...], tuple[bool, ...] | np.ndarray] | _IndexedJudgements | None = None) -> _History:
+    def _plain(self, incoming: tuple[np.ndarray, tuple[Hashable, ...], tuple[bool, ...] | np.ndarray] | _IndexedJudgements | None = None,
+               *, stage: Callable[..., bool] | None = None) -> _History:
         """The judgements as their actions share them, as read-only views: readings through each action's turn, the
         action shared, the verdict; and the shared actions as numbered. Kept between calls while the frames stand, in
         buffers that double as the judgements made since are added."""
@@ -620,7 +629,8 @@ class Inquiry:
         elif counted < stop:
             if incoming is not None:
                 rows, labels, flags = incoming
-                codes[counted:stop] = rows
+                if stage is None:
+                    codes[counted:stop] = rows
             else:
                 fresh = self.cases[counted:]
                 if frames and self.probes:
@@ -638,12 +648,18 @@ class Inquiry:
                 flags = tuple(self._good[counted:])
             known = len(names)
             try:
-                kernel = _episodes()
                 destination = good[counted:stop].view(np.uint8)
-                admitted = (kernel.pack_typed_judgements(labels, np.ascontiguousarray(flags).view(np.uint8),
-                                                        names, actions[counted:stop], destination)
-                            if isinstance(flags, np.ndarray)
-                            else kernel.pack_judgements(labels, flags, names, actions[counted:stop], destination))
+                if stage is not None:
+                    admitted = stage(rows.ravel(), labels, np.ascontiguousarray(flags).view(np.uint8),
+                                     names, codes[counted:stop].ravel(), actions[counted:stop], destination)
+                    if not admitted:
+                        _check_readings(rows)
+                else:
+                    kernel = _episodes()
+                    admitted = (kernel.pack_typed_judgements(labels, np.ascontiguousarray(flags).view(np.uint8),
+                                                            names, actions[counted:stop], destination)
+                                if isinstance(flags, np.ndarray)
+                                else kernel.pack_judgements(labels, flags, names, actions[counted:stop], destination))
                 if not admitted:
                     raise ValueError("judgements changed during admission")
             except BaseException:
@@ -943,7 +959,7 @@ class IndexedInquirySession:
     def __exit__(self, *exc: object) -> None:
         self.close()
 
-    def __reduce_ex__(self, protocol: int) -> NoReturn:
+    def __reduce_ex__(self, protocol: SupportsIndex) -> NoReturn:
         raise TypeError("indexed inquiry sessions own native state and cannot be copied or pickled")
 
 

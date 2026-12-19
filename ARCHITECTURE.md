@@ -2142,8 +2142,11 @@ entries, and snapshots them before coding actions. Both APIs pass immutable
 tuples of labels and verdicts to the Elisa binding `pack_judgements`.
 It converts verdicts before looking up labels, writing into unpublished
 columns. Inquiry can also pass a one-dimensional NumPy boolean column to
-`pack_typed_judgements`. Elisa snapshots those verdicts before it hashes
-action labels. If conversion fails, newly assigned names are rolled back.
+`pack_typed_judgements`. With contiguous, aligned int64 readings, the
+plain deferred-history path uses `stage_typed_judgements` to check and
+copy the readings into the unpublished tail during the same call. Elisa
+snapshots the readings and verdicts before it hashes action labels. If
+conversion fails, newly assigned names are rolled back.
 An action, verdict or observation callback cannot recursively judge or
 flush the same learner during an operation. The inner call raises
 `RuntimeError` before it can change the pending columns.
