@@ -1413,6 +1413,9 @@ def test_native_search_retains_routes_across_growth() -> None:
         enumerate_routes.assert_called_once()
     with patch.object(kernel, "enumerate_routes_packed", None):
         assert enumeration.search(values, ends, targets, room=0, **settings) == (routes, offsets, counts)
+    with patch.object(kernel, "enumerate_routes", wraps=kernel.enumerate_routes) as bounded:
+        assert enumeration.search(values, ends, targets, room=len(targets), **settings) == (routes, offsets, counts)
+        bounded.assert_called_once()
     assert list(routes) == [-64, -1]
     assert list(offsets) == [1, 2, 2]
     assert list(counts) == [128, 64, 64, 64, 0, 2, 1, 1, 1, 0, 128, 64, 64, 64, 0]
@@ -1506,6 +1509,24 @@ def test_native_search_port_boundaries(port_library: Path, inputs: tuple[bytes, 
     assert list(route) == expected
     assert list(offsets) == [len(expected)]
     assert counts[-1] == 0
+
+
+def test_enumeration_buffer_bound_includes_type_bindings(port_library: Path) -> None:
+    declaration = Declaration("sample.polymorphic", "?value", "box[?value]")
+    declaration.manifest = replace(declaration.manifest, effects=frozenset())
+    search = NativeEnumeration([declaration], [port_library], Contract(("item",), "box[item]"),
+                               types=("item", "box[item]"))
+    kernel = search.experts.kernel
+    args = b"\x02\x03", array("q", [1, 2]), array("q", [1])
+    settings = dict(max_size=2, max_work=200, value_room=1)
+    with patch.object(kernel, "enumerate_routes_packed", wraps=kernel.enumerate_routes_packed) as packed:
+        reference = search.search(*args, room=3, **settings)
+        packed.assert_called_once()
+    with patch.object(kernel, "enumerate_routes", wraps=kernel.enumerate_routes) as bounded:
+        assert search.search(*args, room=4, **settings) == reference
+        assert len(bounded.call_args.args[-3]) == 4
+        bounded.assert_called_once()
+    assert list(reference[0]) == [0, 0, -1]
 
 
 @pytest.fixture(scope="module")

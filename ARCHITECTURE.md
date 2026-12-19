@@ -3990,6 +3990,13 @@ space. Growing that space preserves completed searches and keeps each
 target's oracle budget within one execution. Elisa selects a static output
 handler for the owned result or for the existing fixed-buffer interface.
 The fixed-buffer entry continues to report the capacity needed.
+Bottom-up enumeration uses it directly when the requested capacity covers
+every target's route bound. A given costs one and an application costs at
+least one in addition to its children's costs. The cost limit thus bounds
+the node count, and one plus the largest binding width bounds the words
+per node. [`routeWords_le`](lean/NCA/Planning/Routing.lean) proves the
+arithmetic bound given these encoding and cost assumptions. Differential
+tests check the encoding and the execution paths.
 
 The native storage format in `storage/roots.elisa.inc` reserves two 4 KiB
 slots at offsets 0 and 4096. Each starts with eight little-endian 64-bit

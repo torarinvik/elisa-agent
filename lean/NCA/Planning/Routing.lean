@@ -302,4 +302,27 @@ theorem eligible_append (later : V → List (Rule V)) {k absent : Nat}
 
 end PrefixSearch
 
+/-- A route's preorder has one record per node. When every record has
+positive cost and at most `width` words, the cost budget bounds the number
+of words in the concatenated records. -/
+theorem routeWords_le (records : List (Nat × Nat)) (width budget : Nat)
+    (cost : (records.map Prod.fst).sum ≤ budget)
+    (positive : ∀ r ∈ records, 1 ≤ r.1)
+    (bounded : ∀ r ∈ records, r.2 ≤ width) :
+    (records.map Prod.snd).sum ≤ width * budget := by
+  have aggregate : (records.map Prod.snd).sum ≤ width * (records.map Prod.fst).sum := by
+    clear cost
+    induction records with
+    | nil => simp
+    | cons r rest ih =>
+      have head : r.2 ≤ width * r.1 := calc
+        r.2 ≤ width := bounded r (List.mem_cons_self)
+        _ = width * 1 := (Nat.mul_one width).symm
+        _ ≤ width * r.1 := Nat.mul_le_mul_left width (positive r (List.mem_cons_self))
+      have tail := ih
+        (fun item h => positive item (List.mem_cons_of_mem _ h))
+        (fun item h => bounded item (List.mem_cons_of_mem _ h))
+      simpa [Nat.mul_add] using Nat.add_le_add head tail
+  exact Nat.le_trans aggregate (Nat.mul_le_mul_left width cost)
+
 end NCA

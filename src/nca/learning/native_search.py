@@ -41,9 +41,10 @@ class _Experts:
 
     def __init__(self, modules: Sequence[Module], libraries: Sequence[Path], types: Sequence[TypeId],
                  costs: Sequence[int]) -> None:
-        self.kernel = native.load("episodes")
-        if self.kernel is None:
+        kernel = native.load("episodes")
+        if kernel is None:
             raise RuntimeError("missing episodes extension")
+        self.kernel = kernel
         if len(libraries) != len(modules):
             raise ValueError("one library per module is required")
         if any(module.manifest.effects != frozenset() for module in modules):
@@ -141,6 +142,7 @@ class NativeEnumeration:
         self.contract = contract
         self._scope = array("q", map(self.experts.index, contract.inputs))
         self._target = self.experts.index(contract.output)
+        self._words_per_node = 1 + max(map(len, self.experts.names), default=0)
 
     def search(self, values: bytes, value_ends: array, target_ends: array, *, max_size: int, max_work: int,
                value_room: int, room: int | None = None) -> tuple[array, array, array]:
@@ -157,8 +159,20 @@ class NativeEnumeration:
         counters = array("q", [0]) * (5 * len(target_ends))
         arguments = (*self.experts.paths, *self.experts.tables, self._scope, self._target,
                      values, value_ends, target_ends, max_size, max_work, value_room)
-        routes, route_ends = _route_output(self.experts.kernel, "enumerate_routes", arguments,
-                                         len(target_ends), room, counters)
+        targets = len(target_ends)
+        room = 16 * targets if room is None else index(room)
+        # Each given costs one and each application costs at least one plus
+        # its children's costs. Each node writes one word and its bindings.
+        capacity = targets * max_size * self._words_per_node
+        kernel = self.experts.kernel
+        if capacity <= room:
+            ends = array("q", [0]) * targets
+            routes = array("q", [0]) * capacity
+            written = kernel.enumerate_routes(*arguments, routes, ends, counters)
+            if not 0 <= written <= capacity:
+                raise RuntimeError("native enumeration exceeded the route size bound")
+            return routes[:written], ends, counters
+        routes, route_ends = _route_output(kernel, "enumerate_routes", arguments, targets, room, counters)
         return routes, route_ends, counters
 
     def plan(self, route: Sequence[int]) -> Plan:

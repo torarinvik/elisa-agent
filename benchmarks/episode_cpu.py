@@ -304,7 +304,7 @@ WORKLOADS: tuple[tuple[str, str, str, tuple[str, ...], tuple[str, ...]], ...] = 
     ("witness fit, zero room", "learning.witness:fit_zero_room", "episodes",
      ("--entry", "fit_witnesses_packed"), ("PORT_EXPERT",)),
     ("bottom-up enumeration", "learning.witness:enumeration", "episodes",
-     ("--entry", "enumerate_routes_packed"), ("PORT_EXPERT",)),
+     ("--entry", "enumerate_routes"), ("PORT_EXPERT",)),
     ("bottom-up enumeration, zero room", "learning.witness:enumeration_zero_room", "episodes",
      ("--entry", "enumerate_routes_packed"), ("PORT_EXPERT",)),
     ("planning with slots", "grounding.scopes:batched", "planning", ("--entry", "scoped_shallow"), ()),
