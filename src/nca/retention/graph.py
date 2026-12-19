@@ -5,6 +5,7 @@ from __future__ import annotations
 from array import array
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
+from functools import cached_property
 from math import floor
 from types import MappingProxyType, ModuleType
 from typing import TYPE_CHECKING, Any, NamedTuple, NotRequired, TypedDict
@@ -35,7 +36,7 @@ class GraphReplayVerdict(NamedTuple):
 class _IndexedReplayResult(TypedDict):
     verdict: dict[str, Any]
     outcomes: bytes
-    program: NotRequired[list[int]]
+    program: NotRequired[bytes]
 
 
 class _AdmittedGraph(NamedTuple):
@@ -43,9 +44,14 @@ class _AdmittedGraph(NamedTuple):
     manifests: tuple[Manifest, ...]
 
 
-class _IndexedEvidence(NamedTuple):
+@dataclass(frozen=True)
+class _IndexedEvidence:
     references: tuple[Ref, ...]
     bits: bytes
+
+    @cached_property
+    def outcomes(self) -> tuple[bool, ...]:
+        return tuple(map(bool, self.bits))
 
     @classmethod
     def from_baseline(cls, baseline: _Baseline) -> _IndexedEvidence:
@@ -353,7 +359,8 @@ def admit_indexed_candidate(memory: IndexedRecords, route: ProtectedRoute, evide
                               session._indexed_proposal(proposal), max_losses, binding, budget=budget,
                               cost_budget=price)
     verdict = GraphReplayVerdict(**row["verdict"])
-    retained, incumbent = _graph_results(route.anchor, evidence.references, verdict, row["outcomes"], max_losses)
+    retained, incumbent = _graph_results(route.anchor, evidence.references, verdict, row["outcomes"], max_losses,
+                                         evidence=evidence)
     object.__setattr__(binding, "_registration", registration)
     admitted = None
     if retained.accepted and incumbent.accepted:
@@ -364,10 +371,11 @@ def admit_indexed_candidate(memory: IndexedRecords, route: ProtectedRoute, evide
 
 
 def _graph_results(anchor: str, references: tuple[Ref, ...], verdict: GraphReplayVerdict,
-                   outcomes: bytes | bytearray, max_losses: int) -> tuple[ReplayResult, ReplayResult]:
+                   outcomes: bytes | bytearray, max_losses: int, *,
+                   evidence: _IndexedEvidence | None = None) -> tuple[ReplayResult, ReplayResult]:
     if len(outcomes) != len(references):
         raise RuntimeError("graph replay did not score every retained case")
-    scored = tuple(map(bool, outcomes))
+    scored = evidence.outcomes if evidence is not None and outcomes == evidence.bits else tuple(map(bool, outcomes))
     return (
         ReplayResult(anchor, references, scored, verdict.retained_losses, verdict.retained_wins,
                      verdict.retained_losses <= max_losses),

@@ -59,12 +59,27 @@ def replay_indexed_graphs(current: ReplayGraph, candidate: ReplayGraph, location
             error failure:
                 raise indexed_binding_error(failure)
 
-def admit_indexed_graph(current: ReplayGraph, proposal: IndexedGraphProposal, location: IndexedGraphLocation, references: darray[sview], baseline: view[u8], scratch_bytes: usize, max_losses: i64) -> IndexedGraphAdmission error[IndexedGraphBindingError] can[Global.Read, Global.Write, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+struct IndexedGraphAdmissionBytes:
+    verdict: GraphReplayVerdict
+    outcomes: darray[u8]
+    program: darray[u8]
+
+# CPython borrows native-endian i64 words from these bytes on later calls.
+# Keep the typed tape in the standalone Elisa interface.
+def admitted_tape_bytes(words: view[i64]) -> darray[u8] error[IndexedGraphBindingError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+    return [] if words.len == 0
+    raise IndexedGraphBindingError.InvalidRequest if words.len > 0x7FFFFFFFFFFFFFFF.usize() / 8
+    bytes: mutable darray[u8] = [0 for _ in 0..<(words.len * 8)]
+    _ = memcpy((&bytes[0]).cast[mutable void&], (&words[0]).cast[void&], bytes.count)
+    bytes
+
+def admit_indexed_graph(current: ReplayGraph, proposal: IndexedGraphProposal, location: IndexedGraphLocation, references: darray[sview], baseline: view[u8], scratch_bytes: usize, max_losses: i64) -> IndexedGraphAdmissionBytes error[IndexedGraphBindingError] can[Global.Read, Global.Write, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
     source = indexed_graph_source(location, references[:])
     scratch: mutable darray[u8] = [0 for _ in 0..<scratch_bytes]
     can IndexedPages::GraphReplayProjection with PythonGraphReplayProjection():
         catch IndexedPages::admit_projected_graph(current, proposal, source, baseline, scratch[:], max_losses) can Global{Read,Write}:
             completed:
-                return completed
+                program: darray[u8] = try admitted_tape_bytes(completed.program[:])
+                return IndexedGraphAdmissionBytes{verdict: completed.verdict, outcomes: completed.outcomes, program: program}
             error failure:
                 raise indexed_binding_error(failure)

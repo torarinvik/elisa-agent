@@ -84,6 +84,7 @@ def test_guard_uses_native_retained_pages_and_keeps_current_successes(
             accepted = router.replace_experts(((current, same),), replay)
             assert accepted.accepted and router.catalog is accepted.catalog
             assert accepted.retained.routes[0].wins == 3
+            assert accepted.retained.routes[0].outcomes == (True, True, True)
             assert router.catalog.routes["root"].plan.module is same
             store.remove(refs[-1])
             with pytest.raises(KeyError) as absent:
@@ -189,6 +190,13 @@ def test_single_indexed_update_uses_native_types_and_updates_dependencies(
                 catalog.replan(proposal, store, {"lab"}, max_cases=0, budget=1)
             admitted = catalog.replan(proposal, store, {"lab"}, max_cases=1, budget=1)
             assert admitted.accepted and admitted.catalog.routes[anchors[1]] is routes[1]
+            _, _, tape = admitted.catalog._graph_tapes[anchors[0]]
+            expected = binding.compile(proposal[anchors[0]], (new,), ("input",), budget=1, cost_budget=None)
+            assert tape._program.readonly and isinstance(tape._program.obj, bytes)
+            assert tape._program.tobytes() == expected._program.tobytes()
+            reverted = admitted.catalog.replan({anchors[0]: routes[0].plan}, store, {"lab"}, max_cases=1, budget=1)
+            assert reverted.accepted and reverted.current.routes[0].outcomes == (True,)
+            assert reverted.current.routes[0].outcomes is admitted.current.routes[0].outcomes
             assert admitted.catalog.dependents(old) == {anchors[1]}
             assert admitted.catalog.dependents(new) == {anchors[0]}
             assert catalog.dependents(old) == set(anchors) and not catalog.dependents(new)

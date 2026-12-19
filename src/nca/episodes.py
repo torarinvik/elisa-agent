@@ -657,12 +657,11 @@ class GraphSession:
             words = self._prepare(self._experts, self._givens, options, witness)
         return self._prepared_graph(words, output_type, capacity, confidence, scratch, workspace)
 
-    def _prepared_graph(self, words: Sequence[int], goal: TypeId, capacity: int, confidence: float,
+    def _prepared_graph(self, words: Sequence[int] | bytes, goal: TypeId, capacity: int, confidence: float,
                         scratch: bytearray, workspace: Workspace) -> PreparedGraph:
-        program = array("q", words)
-        return PreparedGraph(self._run_prepared, memoryview(program).toreadonly(), self._paths,
-                             self._call_columns, confidence, capacity, scratch, workspace,
-                             contract=Contract(self._input_types, goal))
+        program = memoryview(words).cast("q") if type(words) is bytes else memoryview(array("q", words)).toreadonly()
+        return PreparedGraph(self._run_prepared, program, self._paths, self._call_columns,
+                             confidence, capacity, scratch, workspace, contract=Contract(self._input_types, goal))
 
     def prepare_sequence_map(self, row: int, *, input_element: TypeId, output_element: TypeId,
                              element_capacity: int, budget: int, confidence: float,

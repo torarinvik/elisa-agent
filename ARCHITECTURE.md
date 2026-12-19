@@ -856,9 +856,11 @@ from its immutable evidence. Each attempt checks the current issuer
 policy, including signature verification for signed trust, and enforces
 its own case limit. A catalog snapshot reuses its incumbent tape for the same
 invocation and cost budgets. A successful proposal carries its checked
-tape into the next snapshot. The binding also keeps the most recent graph
-registration for its immutable libraries, exact expert objects and manifests,
-and ordered type tables. Changing proposals with the same registration reuse
+tape into the next snapshot. The Python binding returns the accepted tape
+as native-endian bytes. The catalog retains a read-only 64-bit view for
+later Elisa calls without rebuilding a Python integer sequence. The binding
+also keeps the most recent graph registration for its immutable libraries,
+exact expert objects and manifests, and ordered type tables. Changing proposals with the same registration reuse
 those tables and prepare a freshly checked tape. The catalog uses its
 child-first plan traversal for both dependency indexing and witness encoding.
 The retained and current loss
@@ -870,7 +872,8 @@ multi-port observations from decoded records. Routes with arbitrary
 Python scorers and sampled admission use the existing host evaluation
 path. The guarded graph catalog benchmark measures the entire update,
 including evidence validation, plan preparation, storage reads and the
-publication decision.
+publication decision. When candidate bits match the retained evidence
+exactly, both public replay results share the decoded attested outcomes.
 
 Native callers can run `IndexedPages::replay_indexed_graphs` directly on
 a nonempty list of ordered retained references and trusted baseline bits. It borrows slices of
