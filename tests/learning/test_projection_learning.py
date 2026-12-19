@@ -446,6 +446,55 @@ def test_polynomial_growth_snapshot_reuse_preserves_models_and_runtime_source() 
     assert source.calls == 104  # Inference still invokes the original source.
 
 
+@fitted_natively
+@pytest.mark.parametrize("scenario, failure, message, observed", [
+    ("bad number", ValueError, "finite floats", [0, 1]),
+    ("ragged", ValueError, "dimension differs", [0, 1, 2]),
+    ("callback failure", RuntimeError, "measurement failed", [0, 1]),
+    ("changed declaration", PermissionError, "effects", [0]),
+])
+def test_native_snapshot_capture_preserves_callback_and_failure_order(
+        scenario: str, failure: type[Exception], message: str, observed: list[int],
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    from dataclasses import replace
+
+    from nca.effects import effect_scope
+    from nca.learning.projections import fit_polynomial_regression_features
+
+    kernel = native.load("episodes")
+    capture = getattr(kernel, "capture_regression_examples", None)
+    if capture is None:
+        pytest.skip("needs native snapshot capture")
+    invocations: list[int] = []
+    boundaries = []
+
+    class Source(Measurement):
+        def invoke(self, value: int) -> tuple[float, ...]:
+            invocations.append(value)
+            if scenario == "changed declaration":
+                self.manifest = replace(self.manifest, effects=frozenset({"hypothetical-effect"}))
+            if value == 1:
+                if scenario == "bad number":
+                    return (float("nan"),)
+                if scenario == "ragged":
+                    return (1.0, 2.0)
+                if scenario == "callback failure":
+                    raise RuntimeError("measurement failed")
+            return (float(value),)
+
+    def record(*arguments: object) -> int:
+        boundaries.append(1)
+        return int(capture(*arguments))
+
+    monkeypatch.setattr(kernel, "capture_regression_examples", record)
+    with effect_scope(frozenset()), pytest.raises(failure, match=message):
+        fit_polynomial_regression_features(Source(), [(0,), (1,), (2,)], [1.0, 2.0, 3.0],
+                    max_degree=2, max_terms=10, max_error=0, lifting_cost=0, projection_cost=0,
+                    reuse_observations=True)
+    assert boundaries == [1]
+    assert invocations == observed
+
+
 @pytest.mark.parametrize("effects,slotted", [(None, False), (frozenset({"effect"}), False),
                                             (frozenset(), True)])
 def test_polynomial_growth_snapshot_reuse_requires_pure_slot_free_source(

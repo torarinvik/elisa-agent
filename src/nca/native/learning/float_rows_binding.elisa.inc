@@ -2,6 +2,10 @@ extern PyTuple_New(size: isize) -> py::Object?
 extern PyFloat_FromDouble(value: f64) -> py::Object?
 extern PyObject_Type(value: py::Object) -> py::Object?
 extern PyFloat_AsDouble(value: py::Object) -> f64
+extern PyIter_Check(value: py::Object) -> i32
+extern PyIter_Next(value: py::Object) -> py::Object?
+extern PyObject_CallOneArg(callback: py::Object, value: py::Object) -> py::Object?
+extern PyErr_Occurred() -> py::Object?
 
 module FloatRows:
     public:
@@ -13,7 +17,60 @@ module FloatRows:
         def pack_regression(rows: py::Object, targets: py::Object, width: usize, design: mutable view[f64], feedback: mutable view[f64]) -> bool can[Abort.Panic]:
             pack_columns(rows, targets, width, null, design, feedback)
 
+        # Each observed row is owned until its validation and copy finish.
+        # The caller publishes the design only on success.
+        def capture_regression(iterator: py::Object, normalize: py::Object, width: usize, design: mutable view[f64]) -> i64 can[Abort.Panic]:
+            return CaptureStatus.Misaligned.i64() if PyIter_Check(iterator) == 0 or width == 0 or design.len % width != 0
+            can SnapshotSource with PythonSnapshots(iterator):
+                return capture_rows(normalize, width, design).i64()
+
     private:
+        enum CaptureStatus:
+            Complete
+            InconsistentWidth
+            InvalidObservation
+            Misaligned
+
+        effect SnapshotSource:
+            def next() -> py::Object?
+
+        handler static PythonSnapshots(iterator: py::Object) for SnapshotSource:
+            def next() -> py::Object?:
+                PyIter_Next(iterator)
+
+        # A malformed observation fails before the next callback. A dimension
+        # discrepancy is reported after validating the remaining observations.
+        def capture_rows(normalize: py::Object, width: usize, design: mutable view[f64]) -> CaptureStatus can[Abort.Panic, SnapshotSource]:
+            tuple_type: py::Object = get take_type(PyTuple_New(0)) else return CaptureStatus.InvalidObservation
+            defer block:
+                Py_DecRef(tuple_type)
+            float_type: py::Object = get take_type(PyFloat_FromDouble(0.0)) else return CaptureStatus.InvalidObservation
+            defer block:
+                Py_DecRef(float_type)
+            offset, ragged, excess =
+                while true |design, offset: usize = 0, ragged: bool = false, excess: bool = false| -> (offset, ragged, excess):
+                    value: py::Object = get SnapshotSource.next() else break
+                    defer block:
+                        Py_DecRef(value)
+                    if offset < design.len and exact_type(value, tuple_type) and PyTuple_Size(value) == width.isize():
+                        return CaptureStatus.InvalidObservation if not pack_values(value, float_type, design[offset:offset + width])
+                        offset <- offset + width
+                    else:
+                        row: py::Object = get PyObject_CallOneArg(normalize, value) else return CaptureStatus.InvalidObservation
+                        defer block:
+                            Py_DecRef(row)
+                        if PyTuple_Size(row) != width.isize():
+                            ragged <- true
+                        elif offset < design.len:
+                            return CaptureStatus.InvalidObservation if not pack_values(row, float_type, design[offset:offset + width])
+                            offset <- offset + width
+                        else:
+                            excess <- true
+            return CaptureStatus.InvalidObservation if PyErr_Occurred() != null
+            return CaptureStatus.InconsistentWidth if ragged
+            return CaptureStatus.Misaligned if excess or offset != design.len
+            CaptureStatus.Complete
+
         def pack_columns(keys: py::Object, labels: py::Object, width: usize, responses: usize?, inputs: mutable view[f64], outputs: mutable view[f64]) -> bool can[Abort.Panic]:
             count: isize = PyTuple_Size(keys)
             return false if count <= 0 or PyTuple_Size(labels) != count

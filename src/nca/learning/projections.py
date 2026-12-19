@@ -450,6 +450,39 @@ def fit_polynomial_regression_packed(measurement: Module, observations: array | 
     return fitting.fit(observations, feedback)
 
 
+def _capture_polynomial_rows(measurement: Module, rows: Sequence[tuple[Any, ...]], count: int,
+                             max_terms: int, capture: Callable[..., int]) -> tuple[array, int] | None:
+    """Keep the scoped callback and let Elisa consume the resulting rows."""
+    def normalize(observation: Any) -> tuple[float, ...]:
+        try:
+            return _vector(observation)
+        except StopIteration as error:
+            raise RuntimeError("generator raised StopIteration") from error
+
+    observations = (invoke_scoped(measurement, *row) for row in rows)
+    try:
+        observation = next(observations)
+    except StopIteration:
+        raise IndexError("tuple index out of range") from None
+    first = normalize(observation)
+    width = len(first)
+    if not width or width > max_terms:
+        for observation in observations:
+            normalize(observation)
+        return None
+    design = array("d", [0.0]) * (count * width)
+    design[:width] = array("d", first)
+    result = capture(observations, normalize, width, memoryview(design)[width:])
+    # The binding returns the ordinal of FloatRows.CaptureStatus.
+    if result == 1:
+        raise ValueError("polynomial input dimension differs from training")
+    if result == 2:
+        raise ValueError("numeric observations must be finite floats")
+    if result != 0:
+        raise ValueError("polynomial regression needs rectangular, aligned observations")
+    return design, width
+
+
 def fit_polynomial_regression_features(measurement: Module,
         rows: Sequence[tuple[Any, ...]], feedback: Sequence[float], *, max_degree: int,
         max_terms: int, max_error: float, lifting_cost: float,
@@ -479,17 +512,25 @@ def fit_polynomial_regression_features(measurement: Module,
         raise ValueError("observation reuse requires known empty effects and no slots")
     targets = tuple(map(_observation, feedback))
     if reuse_observations:
-        snapshots = tuple(_vector(invoke_scoped(measurement, *row)) for row in rows)
-        dimension = len(snapshots[0])
-        # With no terms or no permitted degree, there is no fit to prepare.
-        if not dimension or dimension > max_terms:
-            return []
-        columns = _pack_regression_examples(snapshots, targets, dimension)
-        if columns is None:
-            if any(len(snapshot) != dimension for snapshot in snapshots):
-                raise ValueError("polynomial input dimension differs from training")
-            columns = array("d", (value for snapshot in snapshots for value in snapshot)), array("d", targets)
-        del snapshots
+        columns: tuple[array, array] | None
+        capture = getattr(load("episodes"), "capture_regression_examples", None)
+        if capture is not None:
+            captured = _capture_polynomial_rows(measurement, rows, len(targets), max_terms, capture)
+            if captured is None:
+                return []
+            design, dimension = captured
+            columns = design, array("d", targets)
+        else:
+            snapshots = tuple(_vector(invoke_scoped(measurement, *row)) for row in rows)
+            dimension = len(snapshots[0])
+            if not dimension or dimension > max_terms:
+                return []
+            columns = _pack_regression_examples(snapshots, targets, dimension)
+            if columns is None:
+                if any(len(snapshot) != dimension for snapshot in snapshots):
+                    raise ValueError("polynomial input dimension differs from training")
+                columns = array("d", (value for snapshot in snapshots for value in snapshot)), array("d", targets)
+            del snapshots
         return fit_polynomial_regression_packed(measurement, *columns,
             dimension=dimension, max_degree=max_degree, max_terms=max_terms, max_error=max_error,
             lifting_cost=lifting_cost, projection_cost=projection_cost)
