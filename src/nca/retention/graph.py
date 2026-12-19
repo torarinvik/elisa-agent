@@ -7,11 +7,11 @@ from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from math import floor
 from types import MappingProxyType, ModuleType
-from typing import TYPE_CHECKING, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple, NotRequired, TypedDict
 
 from nca import native
 from nca.abi import Manifest, Message, Module, TypeId
-from nca.episodes import GraphSession, Packed, PortExpert, PreparedGraph
+from nca.episodes import GraphSession, Packed, PortExpert, PreparedGraph, Workspace, _raise_graph_limit
 from nca.memory import IndexedRecords, MemoryBackend, MemoryRecord
 from nca.objects import Ref
 from nca.planner.terms import Apply, Plan, output_type, plan_postorder
@@ -30,6 +30,12 @@ class GraphReplayVerdict(NamedTuple):
     retained_wins: int
     current_losses: int
     current_wins: int
+
+
+class _IndexedReplayResult(TypedDict):
+    verdict: dict[str, Any]
+    outcomes: bytes
+    program: NotRequired[list[int]]
 
 
 def _program(graph: PreparedGraph) -> dict[str, object]:
@@ -162,6 +168,16 @@ class GraphReplayBinding:
 
     def _compile_nodes(self, nodes: tuple[Plan, ...], modules: tuple[Module, ...], available: tuple[TypeId, ...], *,
                        budget: int, cost_budget: float | None) -> PreparedGraph:
+        registration = self._registration_for(nodes, modules, available, cost_budget)
+        graph = registration.session._prepare_plan_nodes(
+            nodes, steps=0, capacity=self.capacity, budget=budget, confidence=0.0, scratch=bytearray(),
+            cost_budget=None if cost_budget is None else floor(cost_budget),
+            intermediate_capacity=self.intermediate_capacity, tape_cells=self.tape_cells)
+        object.__setattr__(self, "_registration", registration)
+        return graph
+
+    def _registration_for(self, nodes: tuple[Plan, ...], modules: tuple[Module, ...], available: tuple[TypeId, ...],
+                          cost_budget: float | None) -> _GraphRegistration:
         entries = []
         experts = []
         kinds = [output_type(nodes[-1])]
@@ -190,16 +206,9 @@ class GraphReplayBinding:
         previous = self._registration
         if (previous is not None and previous.kernel is kernel and previous.inputs == available
                 and previous.types == types and previous.experts == registered):
-            session = previous.session
-        else:
-            session = GraphSession(entries, available, types, allow=frozenset())
-        graph = session._prepare_plan_nodes(nodes, steps=0, capacity=self.capacity, budget=budget,
-                                            cost_budget=None if cost_budget is None else floor(cost_budget),
-                                            confidence=0.0, scratch=bytearray(),
-                                            intermediate_capacity=self.intermediate_capacity, tape_cells=self.tape_cells)
-        if previous is None or session is not previous.session:
-            object.__setattr__(self, "_registration", _GraphRegistration(kernel, available, types, registered, session))
-        return graph
+            return previous
+        session = GraphSession(entries, available, types, allow=frozenset())
+        return _GraphRegistration(kernel, available, types, registered, session)
 
 
 def _graph_cases(memory: MemoryBackend, route: ProtectedRoute, references: tuple[Ref, ...],
@@ -226,16 +235,18 @@ def _graph_cases(memory: MemoryBackend, route: ProtectedRoute, references: tuple
         yield Packed(inputs, ends), Packed(labels, label_ends)
 
 
-def _score_indexed_graph(memory: IndexedRecords, codec: ReplayPayload, references: tuple[Ref, ...],
-                         bits: bytes, current: PreparedGraph, candidate: PreparedGraph,
-                         max_losses: int, binding: GraphReplayBinding) -> tuple[GraphReplayVerdict, bytes]:
+def _call_indexed_graph(memory: IndexedRecords, codec: ReplayPayload, references: tuple[Ref, ...], bits: bytes,
+                        current: dict[str, object], candidate: dict[str, object], max_losses: int,
+                        binding: GraphReplayBinding, *, budget: int | None = None,
+                        cost_budget: int | None = None) -> _IndexedReplayResult:
     kernel = memory.store._kernel
-    replay = getattr(kernel, "replay_indexed_graphs", None)
+    entry = "replay_indexed_graphs" if budget is None else "admit_indexed_graph"
+    replay = getattr(kernel, entry, None)
     if replay is None:
         raise RuntimeError("indexed graph replay requires a rebuilt indexed_pages extension")
     source = memory._projection_source(codec.slices.input, codec.slices.label, binding.batch_cases)
     try:
-        result = replay(*_graph_programs(current, candidate), source, references, bits,
+        result = replay(current, candidate, source, references, bits,
                         binding.scratch_bytes, min(max_losses, len(references)))
     except kernel.IndexedGraphBindingError as error:
         memory._check_reader()
@@ -245,21 +256,26 @@ def _score_indexed_graph(memory: IndexedRecords, codec: ReplayPayload, reference
             raise ValueError("graph replay inputs and labels must be nonempty") from error
         if error.variant == "Storage":
             memory.store._raise(error.payload["code"])
-        if error.variant == "Execution":
+        if error.variant in {"Execution", "Preparation"}:
             episode_kernel = native.load("episodes")
             assert episode_kernel is not None
             code = error.payload["code"]
             error_class = episode_kernel.EpisodeError
             variant = error_class.variants[code - 1]
-            failure = error_class(f"Elisa function 'replay_graphs' failed with EpisodeError.{variant} (error code {code})")
-            vars(failure).update(code=code, variant=variant, function="replay_graphs", payload=None,
+            function = "replay_graphs"
+            if error.variant == "Preparation":
+                assert budget is not None
+                _raise_graph_limit(variant, budget, cost_budget)
+                function = "prepare_explicit_typed_graph" if candidate["target"] else "prepare_explicit_graph"
+            failure = error_class(f"Elisa function '{function}' failed with EpisodeError.{variant} (error code {code})")
+            vars(failure).update(code=code, variant=variant, function=function, payload=None,
                                  parameter=None, expected=None, path=None)
             raise failure from error
         if error.variant == "InvalidRequest":
             raise ValueError("invalid indexed graph replay request") from error
         raise
     memory._check_reader()
-    return GraphReplayVerdict(**result["verdict"]), result["outcomes"]
+    return result
 
 
 def _score_graph_pages(pages: Iterator[tuple[Packed, Packed]], bits: memoryview,
@@ -292,17 +308,49 @@ def score_graph_route(memory: MemoryBackend, route: ProtectedRoute, baseline: _B
     references, outcomes_text = (tuple(baseline), "".join(baseline.values())) if isinstance(baseline, dict) else baseline
     bits = outcomes_text.encode("ascii").translate(_BASELINE_BYTES)
     if references and type(route.decode) is ReplayPayload and isinstance(memory, IndexedRecords):
-        verdict, outcomes = _score_indexed_graph(memory, route.decode, references, bits, current, candidate,
-                                                 max_losses, binding)
+        result = _call_indexed_graph(memory, route.decode, references, bits, *_graph_programs(current, candidate),
+                                     max_losses, binding)
+        verdict, outcomes = GraphReplayVerdict(**result["verdict"]), result["outcomes"]
     else:
         verdict, outcomes = _score_graph_pages(_graph_cases(memory, route, references, binding.batch_cases),
                                                memoryview(bits), current, candidate, max_losses, binding.scratch_bytes)
+    return _graph_results(route.anchor, references, verdict, outcomes, max_losses)
+
+
+def admit_indexed_candidate(memory: IndexedRecords, route: ProtectedRoute, baseline: _Baseline,
+                            current: PreparedGraph, nodes: tuple[Plan, ...], modules: tuple[Module, ...],
+                            binding: GraphReplayBinding, budget: int, cost_budget: float | None,
+                            max_losses: int) -> tuple[ReplayResult, ReplayResult, PreparedGraph | None]:
+    """Check a fresh indexed proposal and keep its tape only after both guards pass."""
+    assert type(route.decode) is ReplayPayload
+    references, outcomes_text = (tuple(baseline), "".join(baseline.values())) if isinstance(baseline, dict) else baseline
+    registration = binding._registration_for(nodes, modules, route.available, cost_budget)
+    session = registration.session
+    price = None if cost_budget is None else floor(cost_budget)
+    proposal = session._explicit_plan(nodes, capacity=binding.capacity, budget=budget, confidence=0.0,
+                                      cost_budget=price, intermediate_capacity=binding.intermediate_capacity,
+                                      tape_cells=binding.tape_cells)
+    bits = outcomes_text.encode("ascii").translate(_BASELINE_BYTES)
+    row = _call_indexed_graph(memory, route.decode, references, bits, _program(current),
+                              session._indexed_proposal(proposal), max_losses, binding, budget=budget, cost_budget=price)
+    verdict = GraphReplayVerdict(**row["verdict"])
+    retained, incumbent = _graph_results(route.anchor, references, verdict, row["outcomes"], max_losses)
+    object.__setattr__(binding, "_registration", registration)
+    graph = None
+    if retained.accepted and incumbent.accepted:
+        graph = session._prepared_graph(row["program"], proposal.goal, binding.capacity, 0.0, bytearray(),
+                                        Workspace(0, binding.capacity))
+    return retained, incumbent, graph
+
+
+def _graph_results(anchor: str, references: tuple[Ref, ...], verdict: GraphReplayVerdict,
+                   outcomes: bytes | bytearray, max_losses: int) -> tuple[ReplayResult, ReplayResult]:
     if len(outcomes) != len(references):
         raise RuntimeError("graph replay did not score every retained case")
     scored = tuple(map(bool, outcomes))
     return (
-        ReplayResult(route.anchor, references, scored, verdict.retained_losses, verdict.retained_wins,
+        ReplayResult(anchor, references, scored, verdict.retained_losses, verdict.retained_wins,
                      verdict.retained_losses <= max_losses),
-        ReplayResult(route.anchor, references, scored, verdict.current_losses, verdict.current_wins,
+        ReplayResult(anchor, references, scored, verdict.current_losses, verdict.current_wins,
                      verdict.current_losses <= max_losses),
     )

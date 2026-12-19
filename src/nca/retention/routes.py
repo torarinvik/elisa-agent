@@ -20,14 +20,14 @@ from nca.abi import Contract, Manifest, Message, Module, TypeId
 from nca.evidence import EVALUATION, Issuers, trusted
 from nca.evidence.trust import Trust
 from nca.evidence.attestations import _issuer_allowed
-from nca.memory import MemoryBackend, MemoryRecord
+from nca.memory import IndexedRecords, MemoryBackend, MemoryRecord
 from nca.objects import Attestation, Ref, canonical, object_from
 from nca.planner import Apply, Given, Map, Plan, output_type
 from nca.planner.terms import plan_postorder
 from nca.retention import (
     ReplayGate, ReplayResult, _Baseline, _EvaluationRow, _merge_baselines, _read_baseline, _replay_limits, _score_route,
 )
-from nca.retention.graph import GraphReplayBinding, ReplayPayload, exact_bytes, score_graph_route
+from nca.retention.graph import GraphReplayBinding, ReplayPayload, admit_indexed_candidate, exact_bytes, score_graph_route
 from nca.retention.sampled import SampledDecision, SampledGate
 from nca.router import infer
 from nca.runtime import Resolver, RiskLedger, execute
@@ -444,6 +444,22 @@ class RouteCatalog:
             if anchors
             else self
         )
+        if sampler is None and len(anchors) == 1 and isinstance(memory, IndexedRecords):
+            anchor = anchors[0]
+            route = self.routes[anchor]
+            binding = route.graph_replay
+            if type(binding) is GraphReplayBinding and type(route.decode) is ReplayPayload:
+                _replay_limits(max_cases, max_losses)
+                evidence = self._retained.baselines(self._by_anchor[anchor], issuers, max_cases)[anchor]
+                current_tape = self._compile_replay(anchor, binding, budget, cost_budget)
+                retained, incumbent, tape = admit_indexed_candidate(
+                    memory, route, evidence, current_tape, candidate_catalog._graph_nodes[anchor],
+                    candidate_catalog._replay_modules(anchor), binding, budget, cost_budget, max_losses)
+                catalog = self
+                if tape is not None:
+                    candidate_catalog._graph_tapes[anchor] = budget, cost_budget, tape
+                    catalog = candidate_catalog
+                return GuardedUpdate(self, catalog, anchors, ReplayGate((retained,)), ReplayGate((incumbent,)))
         baseline: dict[str, list[bool]] = {anchor: [] for anchor in anchors}
 
         def run(anchor: str, plan: Plan, record: MemoryRecord) -> bool:
@@ -523,8 +539,7 @@ class RouteCatalog:
         if known is not None and known[0] == budget and known[1] == cost_budget:
             return known[2]
         route = self.routes[anchor]
-        keys = self._dependencies[anchor]
-        modules = tuple(module for key, (module, _) in self._metadata.items() if key in keys)
+        modules = self._replay_modules(anchor)
         if type(binding) is GraphReplayBinding:
             graph = binding._compile_nodes(self._graph_nodes[anchor], modules, route.available, budget=budget,
                                            cost_budget=cost_budget)
@@ -532,3 +547,7 @@ class RouteCatalog:
             graph = binding.compile(route.plan, modules, route.available, budget=budget, cost_budget=cost_budget)
         self._graph_tapes[anchor] = budget, cost_budget, graph
         return graph
+
+    def _replay_modules(self, anchor: str) -> tuple[Module, ...]:
+        keys = self._dependencies[anchor]
+        return tuple(module for key, (module, _) in self._metadata.items() if key in keys)

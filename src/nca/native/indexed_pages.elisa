@@ -216,6 +216,7 @@ def append_record(path: cstr, name: view[u8], transaction: u64, value: RecordVal
 export pymodule indexed_pages:
     fn keep_libraries
     fn replay_indexed_graphs
+    fn admit_indexed_graph
     fn bind_records
     fn append_bound_records
     fn append_record_columns

@@ -881,8 +881,13 @@ its position in the supplied order. `retained_losses_by_page` proves the
 abstract addition of page loss counts. The standalone indexed test checks the
 implementation against known outcomes across repeated references and multiple
 pages. Native callers serialize these calls with other graph execution that
-uses the process-wide library table. The Python catalog uses one indexed
-replay call for this codec. A static projection handler releases the GIL
+uses the process-wide library table. `IndexedPages::admit_indexed_graph`
+also compiles a proposal and returns its tape on acceptance. For an exact update affecting one
+indexed route, the catalog sends a fresh witness and the incumbent tape in
+one call. Elisa checks and prepares the proposal before reading any cases,
+then returns its tape only when both replay comparisons accept it. Updates
+across several routes still prepare every affected tape before any replay.
+A static projection handler releases the GIL
 during storage reads and reacquires it before graph execution and resident
 library access. The binding checks read access before handing off and again
 before the catalog consumes the result. Storage and execution failures

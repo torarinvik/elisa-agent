@@ -12,6 +12,7 @@ error IndexedGraphReplayError:
     EmptyPayload
     Storage(reason: RootError)
     Execution(reason: EpisodeError)
+    Preparation(reason: EpisodeError)
 
 struct IndexedGraphCases:
     path: cstr
@@ -27,8 +28,30 @@ struct IndexedGraphReplay:
     verdict: GraphReplayVerdict
     outcomes: darray[u8]
 
+struct IndexedGraphProposal:
+    experts: darray[PortExpert]
+    contracts: GraphContracts
+    target: view[i64]
+    givens: darray[PortType]
+    episode: GraphEpisode
+    witness: view[i64]
+    invocations: i64
+    paths: view[u8]
+    columns: view[i64]
+
+struct IndexedGraphAdmission:
+    verdict: GraphReplayVerdict
+    outcomes: darray[u8]
+    program: darray[i64]
+
 extend IndexedPages:
     private:
+        def compile_proposal(proposal: IndexedGraphProposal&) -> darray[i64] error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
+            if proposal.target.len == 0:
+                try Native::prepare_explicit_graph(proposal.experts, proposal.givens, proposal.episode, proposal.witness, proposal.invocations, 0)
+            else:
+                try Native::prepare_explicit_typed_graph(proposal.contracts, proposal.givens, proposal.episode, proposal.target, proposal.witness, proposal.invocations, 0)
+
         struct IndexedGraphBuffers:
             input_ends: mutable view[i64]
             label_ends: mutable view[i64]
@@ -77,6 +100,23 @@ extend IndexedPages:
         def replay_indexed_graphs(current: ReplayGraph, candidate: ReplayGraph, source: IndexedGraphCases, baseline: view[u8], scratch: mutable view[u8], max_losses: i64) -> IndexedGraphReplay error[IndexedGraphReplayError] can[Global.Read, Global.Write, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             can GraphReplayProjection with FileGraphReplayProjection():
                 return try replay_projected_indexed_graphs(current, candidate, source, baseline, scratch, max_losses) can Global{Read,Write}
+
+        def admit_indexed_graph(current: ReplayGraph, proposal: IndexedGraphProposal, source: IndexedGraphCases, baseline: view[u8], scratch: mutable view[u8], max_losses: i64) -> IndexedGraphAdmission error[IndexedGraphReplayError] can[Global.Read, Global.Write, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            can GraphReplayProjection with FileGraphReplayProjection():
+                return try admit_projected_graph(current, proposal, source, baseline, scratch, max_losses) can Global{Read,Write}
+
+        # Keep a proposal tape private until both replay comparisons accept.
+        def admit_projected_graph(current: ReplayGraph, proposal: IndexedGraphProposal, source: IndexedGraphCases, baseline: view[u8], scratch: mutable view[u8], max_losses: i64) -> IndexedGraphAdmission error[IndexedGraphReplayError] can[GraphReplayProjection, Global.Read, Global.Write, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            replay, program = |scratch|
+                program: darray[i64] =
+                    catch compile_proposal(&proposal):
+                        words: words
+                        error failure: raise IndexedGraphReplayError.Preparation(failure)
+                replay: IndexedGraphReplay = |scratch|
+                    candidate = ReplayGraph{program: program[:], paths: proposal.paths, columns: proposal.columns, confidence: proposal.episode.confidence}
+                    try replay_projected_indexed_graphs(current, candidate, source, baseline, scratch, max_losses) can Global{Read,Write}
+                (replay, program if replay.verdict.accepted else [])
+            IndexedGraphAdmission{verdict: replay.verdict, outcomes: replay.outcomes, program: program}
 
         def replay_projected_indexed_graphs(current: ReplayGraph, candidate: ReplayGraph, source: IndexedGraphCases, baseline: view[u8], scratch: mutable view[u8], max_losses: i64) -> IndexedGraphReplay error[IndexedGraphReplayError] can[GraphReplayProjection, Global.Read, Global.Write, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             totals, outcomes = |scratch|

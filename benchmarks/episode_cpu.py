@@ -255,8 +255,8 @@ def measure(run: Callable[[], int], check: Callable[[], None] | None, clock: Any
     inside = clock.episode_elapsed() - before
     counts = {name: clock.episode_calls(i) - calls[i] for i, name in enumerate(entries)}
     # Periodic refills can round up or down only for a partial period.
-    # Every timed entry must actually run inside the measured interval.
-    if any(count < 1 or abs(count - batches * expected) >= 1
+    # A zero expectation asserts that a warmup-only entry stays out of the samples.
+    if any((expected > 0 and count < 1) or abs(count - batches * expected) >= 1
            for count, expected in zip(counts.values(), calls_per_batch, strict=True)):
         raise RuntimeError(f"unexpected native call counts {counts}")
     if not 0 < inside <= total:
@@ -388,8 +388,8 @@ WORKLOADS: tuple[tuple[str, str, str, tuple[str, ...], tuple[str, ...]], ...] = 
       "--calls-per-batch", "1", "--calls-per-batch", "2"), ("FP64_ROWS",)),
     ("replay", "retained_replay:native", "episodes", ("--entry", "replay"), ("EXPERT", "HESITANT")),
     ("replay, composed graphs", "retained_replay:composed", "episodes", ("--entry", "replay_graphs"), ("PORTS",)),
-    ("replay, guarded graph catalog", "retained_replay:guarded_graph", "episodes",
-     ("--entry", "prepare_explicit_graph", "--with", "indexed_pages:replay_indexed_graphs:1"),
+    ("replay, guarded graph catalog", "retained_replay:guarded_graph", "indexed_pages",
+     ("--entry", "admit_indexed_graph", "--with", "episodes:prepare_explicit_graph:0"),
      ("PORTS",)),
     ("replay, composed graphs, Python scoring", "retained_replay:composed_reference", "episodes",
      ("--entry", "run_prepared_graph", "--calls-per-batch", "2"), ("PORTS",)),
@@ -591,11 +591,11 @@ def main() -> int:
                        "replay_indexed_inquiry", "step_retained_inquiry", "replay_retained_inquiry")
     branching_entries = ("plan", "stochastic_decide", "stochastic_plan")
     parser.add_argument("--entry", choices=("fresh", "reachable", *episode_entries, *causal_entries, *branching_entries, "replay", "replay_compact", "record_answers", "consolidate_selected", "consolidate_fitted", "compact_parameters", "sample", "loss_test", "loss_tests", "score", "replay_points", "capture_compact", "replay_reads", "lessons", "lessons_compact", "replay_prefetch", "prefetch", "read_groups", "simulate", "inverse", "inverse_paths", "infer_goals", "infer_goals_into", "expected_moves", "infer_labeled_goals_into", "meaningful_choice", "solve", "pareto", "join", "install", "scoped", "scoped_packed",
-                                            "minimum", "ordered_solve", "ordered_pareto", "populate", "register_ground", "map_sources", "map_sources_into", "write", "write_encoded", "advance_encoded", "update", "update_encoded", "compact_to", "append_bound_records", "lookup_records", "lookup_payloads", "lookup_text_records", "lookup_record_runs", "replay_payloads", "replay_history", "refresh_history", "lookup_text_payloads", "lookup_columns", "replay_indexed_graphs", "valid_record_evidence", "valid_text_evidence", "evict_encoded_into", "evict_text_summary", "evict_text_into", "evict_records_into", "append_record_columns", "remove_record", "append_record", "replace_records", "write_frames_encoded", "read_into", "read_encoded_into", "read_cached_into", "read_working_into", "read_and_replay_into",
+                                            "minimum", "ordered_solve", "ordered_pareto", "populate", "register_ground", "map_sources", "map_sources_into", "write", "write_encoded", "advance_encoded", "update", "update_encoded", "compact_to", "append_bound_records", "lookup_records", "lookup_payloads", "lookup_text_records", "lookup_record_runs", "replay_payloads", "replay_history", "refresh_history", "lookup_text_payloads", "lookup_columns", "replay_indexed_graphs", "admit_indexed_graph", "valid_record_evidence", "valid_text_evidence", "evict_encoded_into", "evict_text_summary", "evict_text_into", "evict_records_into", "append_record_columns", "remove_record", "append_record", "replace_records", "write_frames_encoded", "read_into", "read_encoded_into", "read_cached_into", "read_working_into", "read_and_replay_into",
                                             "forward", "specialize", "ground", "install_scoped", "scoped_shallow", "scoped_slotted", "generations", "positional", "map_witness", "map_batch", "map_indexed_batch", "coverage", "coverage_batch", "witnesses", "ordered_witnesses", "stable", "shallow", "prefixes", "depths", "extract", "risk_prices", "route_bounds"),
                         action="append", help="native operation (repeat for multiple operations)")
     parser.add_argument("--with", dest="others", action="append", default=[], metavar="KERNEL:ENTRY:CALLS",
-                        help="also time this entry of another kernel, called this often per batch, perhaps a share such as 1/16 (repeat)")
+                        help="expected calls per batch to an entry in another kernel, 0 for warmup only (repeat)")
     parser.add_argument("--profile-host", action="store_true",
                         help="also time host-charged calls without crediting them as native CPU")
     parser.add_argument("--batches", type=int, default=32)
@@ -612,7 +612,7 @@ def main() -> int:
     # The entries of each kernel that names its own; the planning kernel has those no other names.
     owned = {"goal_model": ("fresh", "reachable"), "episodes": (*episode_entries, "replay", "record_answers", "consolidate_selected", "consolidate_fitted", "compact_parameters", "sample", "loss_test", "loss_tests", "score"), "causal": causal_entries, "branching": branching_entries,
              "residency": ("replay", "replay_compact", "replay_points", "capture_compact", "replay_reads", "lessons", "lessons_compact", "replay_prefetch", "prefetch", "read_groups"), "adaptive": ("run", "simulate"), "decoding": ("decode_many",),
-             "indexed_pages": ("read_encoded_into", "read_into", "update", "update_encoded", "compact_to", "append_bound_records", "lookup_records", "lookup_payloads", "lookup_text_records", "lookup_record_runs", "replay_payloads", "replay_history", "refresh_history", "lookup_text_payloads", "lookup_columns", "replay_indexed_graphs", "valid_record_evidence", "valid_text_evidence", "evict_encoded_into", "evict_text_summary", "evict_text_into", "evict_records_into", "append_record_columns", "remove_record", "append_record", "replace_records", "write_frames_encoded", "advance_encoded", "read_working_into", "read_and_replay_into"),
+             "indexed_pages": ("read_encoded_into", "read_into", "update", "update_encoded", "compact_to", "append_bound_records", "lookup_records", "lookup_payloads", "lookup_text_records", "lookup_record_runs", "replay_payloads", "replay_history", "refresh_history", "lookup_text_payloads", "lookup_columns", "replay_indexed_graphs", "admit_indexed_graph", "valid_record_evidence", "valid_text_evidence", "evict_encoded_into", "evict_text_summary", "evict_text_into", "evict_records_into", "append_record_columns", "remove_record", "append_record", "replace_records", "write_frames_encoded", "advance_encoded", "read_working_into", "read_and_replay_into"),
              "page_journal": ("write", "write_encoded", "advance_encoded", "read_into", "read_cached_into",
                               "read_working_into")}
     claimed = {entry for names in owned.values() for entry in names}
@@ -639,10 +639,10 @@ def main() -> int:
     for other in args.others:
         kernel, name, count = other.split(":")
         share = Fraction(count)
-        if kernel == args.kernel or name in others.setdefault(kernel, []) or share <= 0:
-            parser.error("name each other kernel's entry once, with a positive call count or share such as 1/16")
+        if kernel == args.kernel or name in others.setdefault(kernel, []) or share < 0:
+            parser.error("name each other kernel's entry once, with a nonnegative call count or share such as 1/16")
         others[kernel].append(name)
-        if args.batches * share < 1:
+        if 0 < args.batches * share < 1:
             parser.error(f"increase --batches to measure at least one call to {kernel}:{name}")
         other_calls.setdefault(kernel, []).append(share)
     if args.batches < 2 or args.samples < 2:

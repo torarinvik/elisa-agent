@@ -27,25 +27,44 @@ error IndexedGraphBindingError:
     EmptyPayload
     Storage(code: i64)
     Execution(code: i64)
+    Preparation(code: i64)
+
+def indexed_binding_error(failure: IndexedGraphReplayError) -> IndexedGraphBindingError:
+    match failure:
+        IndexedGraphReplayError.InvalidRequest:
+            return IndexedGraphBindingError.InvalidRequest
+        IndexedGraphReplayError.MissingRecord(index):
+            return IndexedGraphBindingError.MissingRecord(index)
+        IndexedGraphReplayError.EmptyPayload:
+            return IndexedGraphBindingError.EmptyPayload
+        IndexedGraphReplayError.Storage(reason):
+            return IndexedGraphBindingError.Storage(reason.i64() + 1)
+        IndexedGraphReplayError.Execution(reason):
+            return IndexedGraphBindingError.Execution(reason.i64() + 1)
+        IndexedGraphReplayError.Preparation(reason):
+            return IndexedGraphBindingError.Preparation(reason.i64() + 1)
+
+def indexed_graph_source[@refs](location: IndexedGraphLocation, references: view[sview] @refs) -> IndexedGraphCases:
+    IndexedGraphCases{path: location.path, channel: location.channel, references: references,
+                      inputs: location.inputs, labels: location.labels, directory_bytes: location.directory_bytes,
+                      page_bytes: location.page_bytes, page_cases: location.page_cases}
 
 def replay_indexed_graphs(current: ReplayGraph, candidate: ReplayGraph, location: IndexedGraphLocation, references: darray[sview], baseline: view[u8], scratch_bytes: usize, max_losses: i64) -> IndexedGraphReplay error[IndexedGraphBindingError] can[Global.Read, Global.Write, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-    source = IndexedGraphCases{path: location.path, channel: location.channel, references: references[:],
-                               inputs: location.inputs, labels: location.labels, directory_bytes: location.directory_bytes,
-                               page_bytes: location.page_bytes, page_cases: location.page_cases}
+    source = indexed_graph_source(location, references[:])
     scratch: mutable darray[u8] = [0 for _ in 0..<scratch_bytes]
     can IndexedPages::GraphReplayProjection with PythonGraphReplayProjection():
         catch IndexedPages::replay_projected_indexed_graphs(current, candidate, source, baseline, scratch[:], max_losses) can Global{Read,Write}:
             completed:
                 return completed
             error failure:
-                match failure:
-                    IndexedGraphReplayError.InvalidRequest:
-                        raise IndexedGraphBindingError.InvalidRequest
-                    IndexedGraphReplayError.MissingRecord(index):
-                        raise IndexedGraphBindingError.MissingRecord(index)
-                    IndexedGraphReplayError.EmptyPayload:
-                        raise IndexedGraphBindingError.EmptyPayload
-                    IndexedGraphReplayError.Storage(reason):
-                        raise IndexedGraphBindingError.Storage(reason.i64() + 1)
-                    IndexedGraphReplayError.Execution(reason):
-                        raise IndexedGraphBindingError.Execution(reason.i64() + 1)
+                raise indexed_binding_error(failure)
+
+def admit_indexed_graph(current: ReplayGraph, proposal: IndexedGraphProposal, location: IndexedGraphLocation, references: darray[sview], baseline: view[u8], scratch_bytes: usize, max_losses: i64) -> IndexedGraphAdmission error[IndexedGraphBindingError] can[Global.Read, Global.Write, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+    source = indexed_graph_source(location, references[:])
+    scratch: mutable darray[u8] = [0 for _ in 0..<scratch_bytes]
+    can IndexedPages::GraphReplayProjection with PythonGraphReplayProjection():
+        catch IndexedPages::admit_projected_graph(current, proposal, source, baseline, scratch[:], max_losses) can Global{Read,Write}:
+            completed:
+                return completed
+            error failure:
+                raise indexed_binding_error(failure)
