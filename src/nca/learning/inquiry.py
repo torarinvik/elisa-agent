@@ -117,16 +117,21 @@ class InquiryActionCatalog:
         kernel = native.load("episodes") if type(actions) is tuple and actions else None
         encode = getattr(kernel, "encode_catalog_actions", None)
         text_labels = self._text_labels
-        encode_text = getattr(kernel, "encode_text_catalog_actions", None) if text_labels is not None else None
-        if encode is None and encode_text is None:
+        match = getattr(kernel, "match_text_catalog_actions", None) if text_labels is not None else None
+        if encode is None:
             codes = np.fromiter(map(self._indices.__getitem__, actions), dtype=np.int64)
         else:
             codes = np.empty(len(actions), dtype=np.int64)
-            accepted = (encode_text(actions, text_labels, self._indices, codes) if encode_text is not None
-                        else encode(actions, self._indices, codes))
-            if not accepted:
+            # Identity runs no Python code; labels from the first miss on are looked up in order.
+            matched = match(actions, text_labels, codes) if match is not None else 0
+            if matched < 0:
                 raise ValueError("invalid inquiry action column")
-        return PreparedInquiryActions(self, np.frombuffer(codes.tobytes(), dtype=np.int64))
+            if matched < len(actions):
+                rest = actions[matched:] if matched else actions
+                if not encode(rest, self._indices, codes[matched:]):
+                    raise ValueError("invalid inquiry action column")
+        codes.flags.writeable = False
+        return PreparedInquiryActions(self, codes)
 
 
 @dataclass(frozen=True, slots=True, eq=False)

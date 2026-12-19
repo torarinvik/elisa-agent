@@ -344,28 +344,24 @@ def encode_catalog_actions(labels: py::Object, names: py::Object, actions: mutab
     return false if PyTuple_Size(labels) != actions.len.isize()
     pack_judgement_labels(labels, names, actions)
 
-# The immutable views keep both tuples alive. Exact built-in catalog keys
-# can match by identity, which requires no Python call. At the first miss,
-# continue in dictionary order, including any host effects of its lookups.
-def encode_text_catalog_actions(labels: view[py::Object], known: view[py::Object], names: py::Object, actions: mutable view[i64]) -> bool can[Abort.Panic]:
-    return false if labels.len != actions.len
-    for index, label in labels.enumerate() |actions|:
-        code: usize =
-            for position, key in known.enumerate() |found: usize = known.len| -> found:
-                if label == key:
-                    found <- position
-                    break
-        return pack_catalog_view(labels[index:], names, actions[index:]) if code == known.len
-        actions[index] <- code.i64()
-    true
+# Exact built-in catalog keys match by identity. The pass reads only the
+# pointers of the pinned tuples, so no Python code runs. It returns how many
+# leading labels matched; the caller encodes the rest by lookup, in order.
+def match_text_catalog_actions(labels: view[py::Object], known: view[py::Object], actions: mutable view[i64]) -> i64 can[Abort.Panic]:
+    return -1 if labels.len != actions.len
+    matched: usize =
+        for index, label in labels.enumerate() |first_miss: mutable usize = labels.len, actions| -> first_miss:
+            if catalog_position(label, known) is code:
+                actions[index] <- code.i64()
+            else:
+                first_miss <- index
+                break
+    matched.i64()
 
-def pack_catalog_view(labels: view[py::Object], names: py::Object, actions: mutable view[i64]) -> bool can[Abort.Panic]:
-    requires labels.len == actions.len
-    for index, label in labels.enumerate() |actions|:
-        code: i64 = lookup_judgement_label(names, label)
-        return false if code < 0
-        actions[index] <- code
-    true
+def catalog_position(label: py::Object, known: view[py::Object]) -> usize?:
+    for position, key in known.enumerate():
+        return position if label == key
+    null
 
 @inline(always)
 def lookup_judgement_label(names: py::Object, label: py::Object) -> i64:
@@ -690,7 +686,7 @@ export pymodule episodes:
     fn pack_typed_judgements
     fn stage_typed_judgements
     fn encode_catalog_actions
-    fn encode_text_catalog_actions
+    fn match_text_catalog_actions
     fn stage_indexed_judgements
     fn replay_indexed_inquiry
     fn open_indexed_inquiry

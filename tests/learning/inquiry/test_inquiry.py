@@ -623,7 +623,7 @@ def test_bulk_catalog_encoding_preserves_label_order_and_failure(
     from nca import native
 
     kernel = native.load("episodes")
-    entry = "encode_text_catalog_actions" if text_catalog else "encode_catalog_actions"
+    entry = "match_text_catalog_actions" if text_catalog else "encode_catalog_actions"
     encode = getattr(kernel, entry, None)
     if encode is None:
         pytest.skip("requires the bulk catalog encoder")

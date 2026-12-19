@@ -71,7 +71,6 @@ HOST_BOUNDARIES = {
 for provider in ("replaying", "replaying_narrow", "replay_choice", "appending"):
     HOST_BOUNDARIES["episodes", f"learning.inquiry:{provider}"] = {"pack_judgements": 2 if provider == "appending" else 1}
 HOST_BOUNDARIES["episodes", "learning.inquiry:appending_typed"] = {"stage_typed_judgements": 2}
-HOST_BOUNDARIES["episodes", "learning.inquiry:replaying_fresh_label_windows"] = {"encode_text_catalog_actions": 4}
 HOST_BOUNDARIES["episodes", "learning.acquisition:vector_fit"] = {"pack_affine_examples": 1}
 HOST_BOUNDARIES["episodes", "learning.acquisition:centered_projection"] = {"pack_regression_examples": 1}
 HOST_BOUNDARIES["episodes", "learning.acquisition:polynomial_snapshots"] = {"capture_regression_examples": 1}
@@ -513,7 +512,8 @@ WORKLOADS: tuple[tuple[str, str, str, tuple[str, ...], tuple[str, ...]], ...] = 
     ("inquiry retained windows, prepared labels", "learning.inquiry:replaying_prepared_label_windows", "episodes",
      ("--entry", "replay_retained_inquiry", "--calls-per-batch", "2"), ()),
     ("inquiry retained windows, fresh labels", "learning.inquiry:replaying_fresh_label_windows", "episodes",
-     ("--entry", "replay_retained_inquiry", "--calls-per-batch", "2"), ()),
+     ("--entry", "replay_retained_inquiry", "--calls-per-batch", "2",
+      "--entry", "match_text_catalog_actions", "--calls-per-batch", "4"), ()),
     ("live judging", "learning.inquiry:judging", "episodes", ("--entry", "inquire"), ("WORLD",)),
 )
 
@@ -614,7 +614,7 @@ def main() -> int:
                       "enumerate_structures", "compile_structures")
     episode_entries = ("search_witnesses", "acquire_source_rows", "acquire_packed_series", "acquire_source_series", "acquire_fitted", "acquire_sourced", "run", "run_witness", "run_prepared_witness", "run_prepared_witness_batches", "run_graph", "prepare_graph", "prepare_explicit_graph", "run_prepared_graph", "grow_polynomial_graph", "fit_centered_graph", "grow_polynomial_mapped_graph", "fit_centered_mapped_graph", "replay_graphs", "run_slotted_graph", "run_slotted_programs",
                        "run_sequence_map", "run_computed_map", "run_nested_map", "run_inner_computed_map",
-                       "run_graph_maps", "run_routed", "fit_trust", "least_squares", "centered_regression", "fit_polynomial_projection", "grow_polynomial_projections", "project_polynomial_rows", "read_f64_observations", "fit_affine", "apply_affine", "fit_split", "fit_regions", "version_fit", "version_predict", "version_question", "behaviour_classes", "version_narrow", "project_images", "project_readings", "probe_set_costs", "image_set_costs", "view_replay", "relevance_grow_replay", "relevance_replay", "relevance_replay_choice", "relevance_choices", "relevance_options", "inquire", "score_windows", "stage_indexed_judgements", "relevance_projected_replay",
+                       "run_graph_maps", "run_routed", "fit_trust", "least_squares", "centered_regression", "fit_polynomial_projection", "grow_polynomial_projections", "project_polynomial_rows", "read_f64_observations", "fit_affine", "apply_affine", "fit_split", "fit_regions", "version_fit", "version_predict", "version_question", "behaviour_classes", "version_narrow", "project_images", "project_readings", "probe_set_costs", "image_set_costs", "view_replay", "relevance_grow_replay", "relevance_replay", "relevance_replay_choice", "relevance_choices", "relevance_options", "inquire", "score_windows", "stage_indexed_judgements", "relevance_projected_replay", "match_text_catalog_actions",
                        "replay_indexed_inquiry", "step_retained_inquiry", "replay_retained_inquiry", "search_witnesses_packed", "fit_witnesses_packed",
                        "enumerate_routes_packed", "enumerate_routes")
     branching_entries = ("plan", "stochastic_decide", "stochastic_plan")
