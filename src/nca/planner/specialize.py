@@ -6,7 +6,8 @@ import sys
 from array import array
 from collections import Counter
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from functools import lru_cache
 from itertools import islice
 from types import ModuleType
 
@@ -115,6 +116,19 @@ def supported_instances(modules: Sequence[Module], available: Sequence[TypeId],
     return _free_join(contracts, available) or _scoped_grounding(contracts, available, goals)
 
 
+def _encode_term(constructors: dict[tuple[str, int], int], destination: array[int],
+                 term: Term, names: dict[str, int]) -> None:
+    if isinstance(term, Var):
+        if not isinstance(term.name, str):
+            raise ValueError("scoped variable at the installation boundary")
+        destination.append(names.setdefault(term.name, -1 - len(names)))
+        return
+    key = (term.name, len(term.args))
+    destination.append(constructors.setdefault(key, len(constructors)))
+    for argument in term.args:
+        _encode_term(constructors, destination, argument, names)
+
+
 class _Program:
     def __init__(self) -> None:
         self.constructors: dict[tuple[str, int], int] = {}
@@ -123,15 +137,7 @@ class _Program:
         self.names: list[tuple[str, ...]] = []
 
     def encode(self, destination: array[int], term: Term, names: dict[str, int]) -> None:
-        if isinstance(term, Var):
-            if not isinstance(term.name, str):
-                raise ValueError("scoped variable at the installation boundary")
-            destination.append(names.setdefault(term.name, -1 - len(names)))
-            return
-        key = (term.name, len(term.args))
-        destination.append(self.constructors.setdefault(key, len(self.constructors)))
-        for arg in term.args:
-            self.encode(destination, arg, names)
+        _encode_term(self.constructors, destination, term, names)
 
     def register(self, types: tuple[TypeId, ...], *, forward: bool = False) -> None:
         names: dict[str, int] = {}
@@ -146,6 +152,65 @@ class _Program:
                 self.encode(self.tokens, parse_type(t), names)
         self.names.append(tuple(names))
         self.ends.append(len(self.tokens))
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class _RegisteredRules:
+    """Declaration columns shared by requests with the same ordered patterns."""
+
+    tokens: memoryview
+    ends: memoryview
+    names: tuple[tuple[str, ...], ...]
+    constructors: dict[tuple[str, int], int]
+    catalog: tuple[tuple[str, int], ...]
+    arities: memoryview
+    _known_words: dict[TypeId, array[int]] = field(default_factory=dict)
+
+    def encode_scope_words(self, constructors: dict[tuple[str, int], int],
+                           destination: array[int], names: Iterable[TypeId]) -> None:
+        for name in names:
+            plain = type(name) is str
+            words = self._known_words.get(name) if plain else None
+            if words is not None:
+                destination.extend(words)
+                continue
+            start = len(destination)
+            _encode_term(constructors, destination, parse_type(name), {})
+            # Only retain words that refer to declaration constructors. An
+            # added constructor is numbered independently in each request.
+            if plain and len(constructors) == len(self.catalog) and len(self._known_words) < 256:
+                self._known_words[name] = destination[start:]
+
+    def catalog_for(self, constructors: dict[tuple[str, int], int]) -> tuple[tuple[tuple[str, int], ...], memoryview]:
+        if len(constructors) == len(self.catalog):
+            return self.catalog, self.arities
+        catalog = tuple(constructors)
+        return catalog, memoryview(array("q", (arity for _, arity in catalog))).toreadonly()
+
+
+def _register_rules(patterns: tuple[tuple[TypeId, ...], ...], forward: bool) -> _RegisteredRules:
+    program = _Program()
+    for rule in patterns:
+        program.register(rule, forward=forward)
+    catalog = tuple(program.constructors)
+    arities = array("q", (arity for _, arity in catalog))
+    return _RegisteredRules(memoryview(program.tokens).toreadonly(), memoryview(program.ends).toreadonly(),
+                            tuple(program.names), program.constructors, catalog, memoryview(arities).toreadonly())
+
+
+_cached_rules = lru_cache(maxsize=16)(_register_rules)
+
+
+def _registered_rules(contracts: Sequence[Contract], *, forward: bool = False,
+                      map_body: bool = False) -> _RegisteredRules:
+    # Flatten current declarations before computing the key. Costs, modules and
+    # ground scopes are separate, and request-only constructors never enter the cache.
+    patterns = tuple(_types(contract) for contract in contracts)
+    if map_body:
+        patterns += ((seq_type("?element"), "?element"),)
+    if all(type(word) is str for rule in patterns for word in rule):
+        return _cached_rules(patterns, forward)
+    return _register_rules(patterns, forward)
 
 
 def _decode(constructors: tuple[tuple[str, int], ...], pool: array[int],
@@ -164,7 +229,7 @@ class JoinedGraph:
     """Native graph columns with binding metadata for inspected rules only."""
 
     modules: tuple[Module, ...]
-    names: list[tuple[str, ...]]
+    names: tuple[tuple[str, ...], ...]
     catalog: tuple[tuple[str, int], ...]
     pool: array[int]
     records: array[int]
@@ -213,34 +278,27 @@ def specialize(kernel: ModuleType, modules: Sequence[Module],
     contracts = [m.manifest.contract for m in modules]
     if not _sources and _scoped_grounding(contracts, available, goals):
         return ScopedGrounding()
-    program = _Program()
     seeds = array("q")
     free = any(c.free for c in contracts)
     join = free or (not _sources and _check_sources(contracts, available, goals))
     forward = join and any(c.polymorphic for c in contracts)
+    rules = _registered_rules(contracts, forward=forward, map_body=not join)
+    constructors = rules.constructors.copy()
     targets = dict.fromkeys(available if join else goals)
     targets.update(dict.fromkeys(_sources))
-    for module in modules:
-        contract = module.manifest.contract
-        program.register(_types(contract), forward=forward)
-        if not join and not contract.polymorphic and elem_type(contract.output) is not None:
-            targets[contract.output] = None
     # Mapping a sequence introduces its element as the body goal. Ground
-    # sequence producers above supply the possible source goals.
+    # sequence producers supply the possible source goals.
     if not join:
-        program.register((seq_type("?element"), "?element"))
-    for target in targets:
-        program.encode(seeds, parse_type(target), {})
+        targets.update(dict.fromkeys(c.output for c in contracts if not c.polymorphic and elem_type(c.output) is not None))
+    rules.encode_scope_words(constructors, seeds, targets)
     queries = array("q")
     identifiers = array("q", [0]) * len(goals) if forward else None
     if forward:
-        for goal in goals:
-            program.encode(queries, parse_type(goal), {})
-    catalog = tuple(program.constructors)
-    arities = array("q", (arity for _, arity in catalog))
+        rules.encode_scope_words(constructors, queries, goals)
+    catalog, arities = rules.catalog_for(constructors)
     charges = array("d", (m.manifest.cost for m in modules)) if join else array("d")
     maximum = budget // 16
-    capacity = min(maximum, max(128 if forward else 64, 4 * (len(program.tokens) + len(seeds))))
+    capacity = min(maximum, max(128 if forward else 64, 4 * (len(rules.tokens) + len(seeds))))
     while True:
         pool = array("q", [0]) * capacity
         records = array("q", [0]) * capacity
@@ -252,10 +310,10 @@ def specialize(kernel: ModuleType, modules: Sequence[Module],
                 limits = array("q", [0]) * (capacity // 2)
                 prices = array("d", [0.]) * (capacity // 2)
                 inputs = array("q", [0]) * capacity
-                columns = (arities, program.tokens, program.ends, seeds, charges,
+                columns = (arities, rules.tokens, rules.ends, seeds, charges,
                            pool, records, origins, outputs, limits, inputs, prices)
                 if forward:
-                    head = program.constructors.get(("seq", 1), -1)
+                    head = constructors.get(("seq", 1), -1)
                     used = kernel.forward(fuel, queries, identifiers, *columns, head, not free)
                     if used["source"] >= 0:
                         start = used["source"]
@@ -273,7 +331,7 @@ def specialize(kernel: ModuleType, modules: Sequence[Module],
                 else:
                     used = kernel.install(*columns)
             else:
-                used = kernel.specialize(arities, program.tokens, program.ends, seeds, fuel,
+                used = kernel.specialize(arities, rules.tokens, rules.ends, seeds, fuel,
                                          pool, records)
         except kernel.PlanningError as error:
             if error.code == 5 and scoped_fallback(modules):
@@ -295,7 +353,7 @@ def specialize(kernel: ModuleType, modules: Sequence[Module],
         for column in (origins, outputs, limits, prices):
             del column[used["rules"]:]
         del inputs[used["ports"]:]
-        return JoinedGraph(tuple(modules), program.names, catalog, pool, records, origins,
+        return JoinedGraph(tuple(modules), rules.names, catalog, pool, records, origins,
                            outputs, limits, inputs, prices, used["vertices"], identifiers)
 
     terms: dict[int, TypeId] = {}
@@ -317,7 +375,7 @@ def specialize(kernel: ModuleType, modules: Sequence[Module],
         module = modules[index]
         original = module.manifest.contract
         binding = tuple(sorted((name, _decode(catalog, pool, next(stream), next(stream)))
-                               for name in program.names[index]))
+                               for name in rules.names[index]))
         arguments = tuple(terms[next(stream)] for _ in original.inputs)
         slots = tuple((tuple(terms[next(stream)] for _ in args), terms[next(stream)])
                       for args, _ in original.slots)
@@ -326,31 +384,24 @@ def specialize(kernel: ModuleType, modules: Sequence[Module],
     return [item for group in grouped for item in group]
 
 
-# Words per buffer the largest grounding so far needed. Later groundings start there, so a
-# sustained workload grounds once per request rather than once per doubling.
 def map_witness(kernel: ModuleType, modules: Sequence[Module], available: Sequence[TypeId],
                 goal: TypeId, first: FirstMap, cells: int) -> Plan | None:
     """Search a certified root-source list. Decode only the selected tree."""
-    program = _Program()
-    for module in modules:
-        program.register(_types(module.manifest.contract))
-    program.register((seq_type("?element"), "?element"))
+    rules = _registered_rules([module.manifest.contract for module in modules], map_body=True)
+    constructors = rules.constructors.copy()
     root, target, sources = array("q"), array("q"), array("q")
-    for name in available:
-        program.encode(root, parse_type(name), {})
-    program.encode(target, parse_type(goal), {})
-    for name in first.priority_sources or (first.source,):
-        program.encode(sources, parse_type(name), {})
+    rules.encode_scope_words(constructors, root, available)
+    rules.encode_scope_words(constructors, target, (goal,))
+    rules.encode_scope_words(constructors, sources, first.priority_sources or (first.source,))
     depth = first.depth + int(first.priority_sources is not None)
-    catalog = tuple(program.constructors)
-    arities = array("q", (arity for _, arity in catalog))
+    catalog, arities = rules.catalog_for(constructors)
     limit = DEFAULT_SPECIALIZATION_BYTES // 16
-    capacity = min(limit, max(128, 4 * (len(program.tokens) + len(target) + len(sources))))
+    capacity = min(limit, max(128, 4 * (len(rules.tokens) + len(target) + len(sources))))
     while True:
         pool = array("q", [0]) * capacity
         records = array("q", [0]) * capacity
         try:
-            witness = kernel.map_witness(arities, program.tokens, program.ends, root, target,
+            witness = kernel.map_witness(arities, rules.tokens, rules.ends, root, target,
                                          sources, depth, cells, pool, records)
         except kernel.PlanningError as error:
             if error.code != 4:
@@ -377,7 +428,7 @@ def map_witness(kernel: ModuleType, modules: Sequence[Module], available: Sequen
                 built.append(Given(_decode(catalog, pool, offset + 1, pool[offset])))
         else:
             rule = records[origin]
-            names = program.names[rule]
+            names = rules.names[rule]
             spans = iter(records[origin + 2:origin + 2 + 2 * len(names)])
             binding = tuple(sorted((name, _decode(catalog, pool, next(spans), next(spans)))
                                    for name in names))

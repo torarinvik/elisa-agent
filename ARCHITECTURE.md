@@ -2743,8 +2743,12 @@ depths on a prepared graph and inspects each winning Python tree.
 This path currently exceeds the allowance.
 Measure changing input scopes separately with
 `planning:binding_installation --kernel planning --entry install --calls-per-batch 2`.
-This includes signature packing, native graph construction and one retry per
-installation. It excludes solving and currently exceeds the CPU allowance.
+Repeated installations share the read-only declaration words and reuse
+encoded input types when their constructors belong to the declaration
+catalog. Constructors introduced by one request keep that request's
+numbering. Current prices and each newly grounded graph remain independent.
+The control includes native graph construction and one retry per installation.
+It excludes solving and currently exceeds the CPU allowance.
 Pricing, minimum depth and earliest prefix share one traversal of input
 masks. It verifies that optional vertices are distinct installed givens,
 preserves fixed givens and replaces every optional bit on each row. Static

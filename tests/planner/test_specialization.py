@@ -25,6 +25,21 @@ class Declaration:
         raise AssertionError("planning cannot execute an expert")
 
 
+def test_joined_installation_keeps_request_types_and_prices_independent() -> None:
+    contract = Contract(("left[?item]", "right[?item]"), "goal")
+    original = Declaration(Manifest("original", "1", contract, 2.))
+    replacement = Declaration(Manifest("replacement", "1", contract, 7.))
+    root = ("left[first]", "right[first]")
+    other_root = ("left[second]", "right[second]")
+    first = GroundPlanner((original,), root, goals=("goal",), specialization_fuel=2)
+    second = GroundPlanner((replacement,), other_root, goals=("goal",), specialization_fuel=2)
+
+    assert second.solve([1], fuel=2).result(0, "goal") == _reference_min(
+        (replacement,), other_root, "goal", 1, 2)
+    assert first.solve([1], fuel=2).result(0, "goal") == _reference_min(
+        (original,), root, "goal", 1, 2)
+
+
 def test_instances_match_both_search_oracles() -> None:
     rng = Random(1703)
     templates = [
