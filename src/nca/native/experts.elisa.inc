@@ -101,6 +101,27 @@ module Native:
                     return Loaded{handle: handle, step: step}
             null
 
+        # A step as its library exports it, bound when the library loads: one message
+        # (`nca_step_v1`), ordered ports (`nca_step_v2`) or ports with slot calls (`nca_step_v3`).
+        enum BoundStep:
+            Message(entry: void&)
+            Ports(entry: void&)
+            Slots(entry: void&)
+
+        # The step a route's table names by its contract version, or none where the
+        # library does not export it.
+        def bound_step(path: cstr, version: i32) -> BoundStep? can[Abort.Panic, Memory.Allocate]:
+            if version == 1:
+                if (load(path, "nca_step_v1") can Global{Read,Write}) is message:
+                    return BoundStep.Message(message.step)
+            elif version == 2:
+                if (load(path, "nca_step_v2") can Global{Read,Write}) is ported:
+                    return BoundStep.Ports(ported.step)
+            elif version == 3:
+                if (load(path, "nca_step_v3") can Global{Read,Write}) is slotted:
+                    return BoundStep.Slots(slotted.step)
+            null
+
         # Only the fitted ABI accepts a parameter span. Even an empty span
         # selects that ABI and borrows its backing for this call.
         enum ExpertStep:

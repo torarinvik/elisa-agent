@@ -38,13 +38,8 @@ extend Native:
             Single(entry: void&)
             Resumable(entry: void&)
 
-        enum SearchStep:
-            Message(entry: void&)
-            Ports(entry: void&)
-            Slots(entry: void&)
-
         struct SearchExpert:
-            step: SearchStep
+            step: BoundStep
             witness: WitnessSource?
             slot_witness: Loaded?
             query_witness: RequestLibrary?
@@ -299,12 +294,12 @@ extend Native:
         # bounds end with an unused entry, so no buffer passed is empty.
         def stepped(expert: SearchExpert&, arguments: darray[darray[u8]]&, room: usize) -> darray[u8]? can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             match expert.step:
-                SearchStep.Message(entry):
+                BoundStep.Message(entry):
                     messaged(entry, arguments[0], room) if arguments.count == 1 else null
-                SearchStep.Ports(entry):
+                BoundStep.Ports(entry):
                     can ExpertPorts with PlainPorts(entry):
                         port_answer(arguments, room, true)
-                SearchStep.Slots(_):
+                BoundStep.Slots(_):
                     # Only route evaluation can supply a slot frame.
                     null
 
@@ -441,16 +436,16 @@ extend Native:
                 try library_path(paths[first.usize():path_ends[index].usize()])
             if slots > 0:
                 if (load(path, "nca_step_v3") can Global{Read,Write}) is slotted:
-                    return witnessed(path, slotted.handle, SearchStep.Slots(slotted.step), variables, inputs, slots) can Global{Read,Write}
+                    return witnessed(path, slotted.handle, BoundStep.Slots(slotted.step), variables, inputs, slots) can Global{Read,Write}
                 raise EpisodeError.InvalidContract
             if (load(path, "nca_step_v2") can Global{Read,Write}) is ported:
-                return witnessed(path, ported.handle, SearchStep.Ports(ported.step), variables, inputs, slots) can Global{Read,Write}
+                return witnessed(path, ported.handle, BoundStep.Ports(ported.step), variables, inputs, slots) can Global{Read,Write}
             step: Loaded =
                 messaged: Loaded? = load(path, "nca_step_v1") can Global{Read,Write}
                 get messaged else raise EpisodeError.Unavailable
-            witnessed(path, step.handle, SearchStep.Message(step.step), variables, inputs, slots) can Global{Read,Write}
+            witnessed(path, step.handle, BoundStep.Message(step.step), variables, inputs, slots) can Global{Read,Write}
 
-        def witnessed(path: cstr, handle: void&, step: SearchStep, variables: i64, inputs: i64, slots: i64) -> SearchExpert can[Memory.Allocate, Abort.Panic]:
+        def witnessed(path: cstr, handle: void&, step: BoundStep, variables: i64, inputs: i64, slots: i64) -> SearchExpert can[Memory.Allocate, Abort.Panic]:
             slot_witness: Loaded? = load(path, "nca_slot_witness_v1") can Global{Read,Write}
             query_witness: RequestLibrary? = ForeignRequests::entries(handle, "nca_query_witness_v2")
             SearchExpert{step: step, witness: (witness_source(path) can Global{Read,Write}), slot_witness: slot_witness, query_witness: query_witness, variables: variables, inputs: inputs, slots: slots}

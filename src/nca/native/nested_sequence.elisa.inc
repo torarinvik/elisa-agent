@@ -132,7 +132,7 @@ extend Native:
             if layout.leaves == 0:
                 try emit_empty_sequence(output)
                 return SequenceOutcome{spent: 0, attempts: 0, written: 8}
-            loaded: mutable darray[Loaded?] = [null for _ in calls]
+            loaded: mutable darray[BoundStep?] = [null for _ in calls]
             catch run_inner_branches(computed, checked, calls[0:calls.count], loaded[0:loaded.count], layout, capacity, confidence, payload, scratch, output) can Global{Read,Write}:
                 outcome:
                     raise EpisodeError.ReleaseFailed if not (settled() can Global{Read,Write})
@@ -147,11 +147,11 @@ extend Native:
                 not (confidence >= 0.0 and confidence <= 1.0)
             calls: darray[GraphCall] = try packed_calls(paths, columns)
             cost, applications, ports = try tape_statistics(program[5:program.len], calls[0:calls.count], 1, program[2])
-            loaded: mutable darray[Loaded?] = []
+            loaded: mutable darray[BoundStep?] = []
             try apply_nested(program[0], program[1:program.len], calls[0:calls.count], loaded[0:0], program[2], cost, applications, ports, confidence, payload, scratch, output) can Global{Read,Write}
 
     private:
-        def run_inner_branches(computed: view[i64], checked: CheckedMap, calls: view[GraphCall], loaded: mutable view[Loaded?], layout: PackedSequence::Layout, capacity: i64, confidence: f64, payload: view[u8], scratch: mutable view[u8], output: mutable view[u8]) -> SequenceOutcome error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+        def run_inner_branches(computed: view[i64], checked: CheckedMap, calls: view[GraphCall], loaded: mutable view[BoundStep?], layout: PackedSequence::Layout, capacity: i64, confidence: f64, payload: view[u8], scratch: mutable view[u8], output: mutable view[u8]) -> SequenceOutcome error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             budget: i64 = computed[2]
             sequence: mutable darray[u8] = [0 for _ in 0..<computed[3]]
             PackedSequence::write_word(layout.leaves, output, 0)
@@ -181,7 +181,7 @@ extend Native:
                 try prepare_typed_graph(contracts, givens, episode, target[nested.depth:target.len], nested.witness[0:nested.witness.count])
             (nested.depth, graph)
 
-        def apply_nested(depth: i64, program: view[i64], calls: view[GraphCall], loaded: mutable view[Loaded?], budget: i64, cost: i64, applications: i64, ports: i64, confidence: f64, payload: view[u8], scratch: mutable view[u8], output: mutable view[u8]) -> SequenceOutcome error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+        def apply_nested(depth: i64, program: view[i64], calls: view[GraphCall], loaded: mutable view[BoundStep?], budget: i64, cost: i64, applications: i64, ports: i64, confidence: f64, payload: view[u8], scratch: mutable view[u8], output: mutable view[u8]) -> SequenceOutcome error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             layout: PackedSequence::Layout = try PackedSequence::shape(payload, depth)
             mapped: MappedLeaves = |scratch, loaded|
                 episode: GraphEpisode = GraphEpisode{target: 0, budget: budget, capacity: program[2], intermediate_capacity: program[3], confidence: confidence, tape_cells: 0}

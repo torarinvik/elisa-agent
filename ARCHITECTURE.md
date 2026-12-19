@@ -325,7 +325,11 @@ repeat and need not be increasing. A zero-input expert receives empty
 offset arrays. The previous accepted goal value is supplied only at the
 root within the current batch. Ordered spans and the output storage are
 borrowed for the call. Unary ABI v1 registrations can run beside v2
-registrations. The planner and runner share a local type catalog, and
+registrations. A runner binds each expert's step once, when its library
+loads, as one of three forms: one message, ordered ports, or ports with
+slot calls (`BoundStep` in `src/nca/native/experts.elisa.inc`). Graph,
+mapped-graph and slotted execution and witness search call through that
+bound form. The planner and runner share a local type catalog, and
 input types in a graph observation must be distinct because this witness
 format names givens by type. Graph execution does not assign per-expert
 reward from the final answer. Sequence maps use their own entry points.

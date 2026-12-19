@@ -39,7 +39,7 @@ extend Native:
                         break
             return null if failed
             match expert.step:
-                SearchStep.Slots(entry):
+                BoundStep.Slots(entry):
                     frame: mutable SlotFrame = SlotFrame{experts: [each for each in experts], route: [step for step in route], slots: [child for child in children[expert.inputs.usize():children.count]], room: room}
                     slot_stepped(entry, arguments, &frame)
                 _:

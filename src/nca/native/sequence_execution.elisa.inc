@@ -206,7 +206,7 @@ extend Native:
                 not (confidence >= 0.0 and confidence <= 1.0)
             calls: darray[GraphCall] = try packed_calls(paths, columns)
             cost, applications, ports = try tape_statistics(program[4:program.len], calls[0:calls.count], 1, program[1])
-            loaded: mutable darray[Loaded?] = []
+            loaded: mutable darray[BoundStep?] = []
             try apply_sequence(program, calls[0:calls.count], loaded[0:0], program[1], cost, applications, ports, confidence, payload, scratch, output) can Global{Read,Write}
 
         def prepare_computed_map(experts: darray[PortExpert], givens: darray[PortType], element: PortType, sequence: PortType, source_capacity: i64, episode: GraphEpisode, witness: view[i64]) -> darray[i64] error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
@@ -234,7 +234,7 @@ extend Native:
             raise EpisodeError.ResourceLimit if output.len < 8
             calls: darray[GraphCall] = try packed_calls(paths, columns)
             checked: CheckedMap = try check_computed(program, calls[0:calls.count])
-            loaded: mutable darray[Loaded?] = []
+            loaded: mutable darray[BoundStep?] = []
             try apply_computed(program, checked, calls[0:calls.count], loaded[0:0], program[2], confidence, payload, ends, scratch, sequence, output) can Global{Read,Write}
 
     private:
@@ -266,7 +266,7 @@ extend Native:
                 TapePrice{cost: cost, applications: applications, ports: ports}
             CheckedMap{source_end: source_end, source_price: source_price, body_price: body_price}
 
-        def apply_computed(program: view[i64], checked: CheckedMap, calls: view[GraphCall], loaded: mutable view[Loaded?], budget: i64, confidence: f64, payload: view[u8], ends: view[i64], scratch: mutable view[u8], sequence: mutable view[u8], output: mutable view[u8]) -> SequenceOutcome error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+        def apply_computed(program: view[i64], checked: CheckedMap, calls: view[GraphCall], loaded: mutable view[BoundStep?], budget: i64, confidence: f64, payload: view[u8], ends: view[i64], scratch: mutable view[u8], sequence: mutable view[u8], output: mutable view[u8]) -> SequenceOutcome error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             source, body =
                 source_end: i64 = checked.source_end
                 (program[1:source_end + 1], program[source_end + 1:program.len])
@@ -296,7 +296,7 @@ extend Native:
             bytes: darray[u8]
             lengths: darray[i64]
 
-        def map_leaves(codes: view[i64], calls: view[GraphCall], loaded: mutable view[Loaded?], cost: i64, applications: i64, ports: i64, episode: GraphEpisode, payload: view[u8], ends: view[i64], scratch: mutable view[u8]) -> MappedLeaves error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+        def map_leaves(codes: view[i64], calls: view[GraphCall], loaded: mutable view[BoundStep?], cost: i64, applications: i64, ports: i64, episode: GraphEpisode, payload: view[u8], ends: view[i64], scratch: mutable view[u8]) -> MappedLeaves error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             requires episode.capacity > 0 and ends.len.i64() <= 9223372036854775807 / episode.capacity
             elements: mutable darray[u8] = [0 for _ in 0..<(ends.len.i64() * episode.capacity)]
             lengths: mutable darray[i64] = [0 for _ in ends]
@@ -315,7 +315,7 @@ extend Native:
             for index, word in body.enumerate() |prepared| -> prepared:
                 prepared.push(depth if index == 0 else word)
 
-        def apply_sequence(program: view[i64], calls: view[GraphCall], loaded: mutable view[Loaded?], budget: i64, cost: i64, applications: i64, ports: i64, confidence: f64, payload: view[u8], scratch: mutable view[u8], output: mutable view[u8]) -> SequenceOutcome error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+        def apply_sequence(program: view[i64], calls: view[GraphCall], loaded: mutable view[BoundStep?], budget: i64, cost: i64, applications: i64, ports: i64, confidence: f64, payload: view[u8], scratch: mutable view[u8], output: mutable view[u8]) -> SequenceOutcome error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             outcome, written = |scratch, output, loaded|
                 episode: GraphEpisode = GraphEpisode{target: 0, budget: budget, capacity: program[2], intermediate_capacity: program[3], confidence: confidence, tape_cells: 0}
                 codes: view[i64] = program[4:program.len]

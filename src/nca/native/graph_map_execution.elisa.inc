@@ -50,7 +50,7 @@ extend Native:
                     count += 1 if word < -program[0]
             GraphMapLayout{given_count: program[0], map_capacity: program[4], source_capacity: program[5], code_end: code_end, price: price, map_occurrences: occurrences, stages: stages}
 
-        def composed_observation(program: view[i64], calls: view[GraphCall], layout: GraphMapLayout&, loaded: mutable view[Loaded?], episode: GraphEpisode, payload: view[u8], ends: view[i64], arena: mutable view[u8], map_scratch: mutable view[u8], sequence: mutable view[u8], previous: view[u8], frame: mutable GraphScratch&, output: mutable view[u8], offset: i64) -> Traversal error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+        def composed_observation(program: view[i64], calls: view[GraphCall], layout: GraphMapLayout&, loaded: mutable view[BoundStep?], episode: GraphEpisode, payload: view[u8], ends: view[i64], arena: mutable view[u8], map_scratch: mutable view[u8], sequence: mutable view[u8], previous: view[u8], frame: mutable GraphScratch&, output: mutable view[u8], offset: i64) -> Traversal error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             for index, byte in payload.enumerate() |arena|:
                 arena[index] <- byte
             frame.values.clear()
@@ -69,16 +69,16 @@ extend Native:
                         used += mapped.written
                     continue
                 if loaded[code] == null:
-                    loaded[code] <- load(calls[code].library, "nca_step_v1" if calls[code].abi == 1 else "nca_step_v2") can Global{Read,Write}
+                    loaded[code] <- bound_step(calls[code].library, calls[code].abi) can Global{Read,Write}
                 if loaded[code] is expert:
                     final: bool = position.i64() + 9 == layout.code_end
                     reply: Reply = |frame, arena, output|
                         inputs: i64 = calls[code].ports
                         pop_ports(frame, inputs)
                         if final:
-                            invoke_ports(expert, calls[code].abi, false, arena[0:used], frame.starts[0:inputs], frame.stops[0:inputs], previous, output, offset, episode.capacity)
+                            invoke_ports(expert, false, arena[0:used], frame.starts[0:inputs], frame.stops[0:inputs], previous, output, offset, episode.capacity)
                         else:
-                            invoke_ports(expert, calls[code].abi, true, previous[0:0], frame.starts[0:inputs], frame.stops[0:inputs], previous[0:0], arena, used, episode.intermediate_capacity)
+                            invoke_ports(expert, true, previous[0:0], frame.starts[0:inputs], frame.stops[0:inputs], previous[0:0], arena, used, episode.intermediate_capacity)
                     raise EpisodeError.InvalidResponse if reply.length < 0 or not (reply.confidence >= 0.0 and reply.confidence <= 1.0)
                     spent += calls[code].cost
                     reserved -= calls[code].cost
@@ -94,7 +94,7 @@ extend Native:
                 else:
                     raise EpisodeError.Unavailable
 
-        def execute_composed(program: view[i64], calls: view[GraphCall], layout: GraphMapLayout&, loaded: mutable view[Loaded?], episode: GraphEpisode, payload: view[u8], ends: view[i64], arena: mutable view[u8], map_scratch: mutable view[u8], output: mutable view[u8], lengths: mutable view[i64], choices: mutable view[i64]) -> Outcome error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+        def execute_composed(program: view[i64], calls: view[GraphCall], layout: GraphMapLayout&, loaded: mutable view[BoundStep?], episode: GraphEpisode, payload: view[u8], ends: view[i64], arena: mutable view[u8], map_scratch: mutable view[u8], output: mutable view[u8], lengths: mutable view[i64], choices: mutable view[i64]) -> Outcome error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             frame: mutable GraphScratch = GraphScratch{values: [], starts: [0 for _ in 0..<layout.price.ports], stops: [0 for _ in 0..<layout.price.ports]}
             row_ends: mutable darray[i64] = [0 for _ in 0..<layout.given_count]
             sequence: mutable darray[u8] = [0 for _ in 0..<layout.source_capacity]
@@ -157,7 +157,7 @@ extend Native:
                         raise EpisodeError.ResourceLimit if row_bytes > arena.len.i64() or layout.map_occurrences > (arena.len.i64() - row_bytes) / layout.map_capacity
                         arena.len.i64() - row_bytes - layout.map_occurrences * layout.map_capacity
                     raise EpisodeError.ResourceLimit if layout.price.applications - 1 > remaining / episode.intermediate_capacity
-                loaded: mutable darray[Loaded?] = [null for _ in calls]
+                loaded: mutable darray[BoundStep?] = [null for _ in calls]
                 catch execute_composed(program, calls[0:calls.count], layout, loaded[0:loaded.count], episode, payload, ends, arena, map_scratch, output, lengths, choices) can Global{Read,Write}:
                     result:
                         raise EpisodeError.ReleaseFailed if not (settled() can Global{Read,Write})

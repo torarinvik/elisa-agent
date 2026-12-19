@@ -24,16 +24,23 @@ extend Native:
         # Final inputs borrow a separate arena. The output span never overlaps
         # an input span. Empty tables or byte spans still use valid addresses.
         @inline(always)
-        def invoke_ports(expert: Loaded, abi: i32, local: bool, arena: view[u8], starts: view[i64], stops: view[i64], previous: view[u8], storage: mutable view[u8], offset: i64, capacity: i64) -> Reply can[Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+        def invoke_ports(expert: BoundStep, local: bool, arena: view[u8], starts: view[i64], stops: view[i64], previous: view[u8], storage: mutable view[u8], offset: i64, capacity: i64) -> Reply can[Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             requires offset >= 0 and capacity > 0 and capacity <= storage.len.i64() - offset
-            if abi == 1:
-                message: view[u8] = storage[starts[0]:stops[0]] if local else arena[starts[0]:stops[0]]
-                return Reply{length: -1, confidence: 0.0} if message.len == 0
-                prior: u8& = &previous[0] if previous.len > 0 else &message[0]
-                return unary_step(expert.step, message, prior, previous.len, storage[offset:offset + capacity], 0, capacity.usize())
-            can ExpertPorts with PlainPorts(expert.step):
-                inputs: view[u8] = storage[:offset] if local else arena
-                port_step(inputs, starts, stops, previous, storage[offset:offset + capacity])
+            match expert:
+                BoundStep.Message(entry):
+                    message: view[u8] = storage[starts[0]:stops[0]] if local else arena[starts[0]:stops[0]]
+                    if message.len == 0:
+                        Reply{length: -1, confidence: 0.0}
+                    else:
+                        prior: u8& = &previous[0] if previous.len > 0 else &message[0]
+                        unary_step(entry, message, prior, previous.len, storage[offset:offset + capacity], 0, capacity.usize())
+                BoundStep.Ports(entry):
+                    can ExpertPorts with PlainPorts(entry):
+                        inputs: view[u8] = storage[:offset] if local else arena
+                        port_step(inputs, starts, stops, previous, storage[offset:offset + capacity])
+                BoundStep.Slots(_):
+                    # Only a slotted route supplies slot calls.
+                    Reply{length: -1, confidence: 0.0}
 
         @inline(always)
         def port_step(arena: view[u8], starts: view[i64], stops: view[i64], previous: view[u8], storage: mutable view[u8]) -> Reply can[Abort.Panic, ExpertPorts]:
@@ -66,7 +73,7 @@ extend Native:
                 frame.starts[port] <- value.first
                 frame.stops[port] <- value.limit
 
-        def graph_observation(codes: view[i64], experts: view[GraphCall], loaded: mutable view[Loaded?], episode: GraphEpisode, payload: view[u8], ends: view[i64], previous: view[u8], scratch: mutable view[u8], frame: mutable GraphScratch&, output: mutable view[u8], offset: i64) -> Traversal can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+        def graph_observation(codes: view[i64], experts: view[GraphCall], loaded: mutable view[BoundStep?], episode: GraphEpisode, payload: view[u8], ends: view[i64], previous: view[u8], scratch: mutable view[u8], frame: mutable GraphScratch&, output: mutable view[u8], offset: i64) -> Traversal can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             if codes.len == 1 and codes[0] < 0:
                 length: i64 = |output|
                     data: view[u8] =
@@ -84,16 +91,16 @@ extend Native:
                     frame.values.push(input_span(ends, -1 - code))
                     continue
                 if loaded[code] == null:
-                    loaded[code] <- load(experts[code].library, "nca_step_v1" if experts[code].abi == 1 else "nca_step_v2") can Global{Read,Write}
+                    loaded[code] <- bound_step(experts[code].library, experts[code].abi) can Global{Read,Write}
                 if loaded[code] is expert:
                     final: bool = position + 1 == codes.len
                     reply: Reply = |frame, output, scratch|
                         inputs: i64 = experts[code].ports
                         pop_ports(frame, inputs)
                         if final:
-                            invoke_ports(expert, experts[code].abi, false, scratch[0:used], frame.starts[0:inputs], frame.stops[0:inputs], previous, output, offset, episode.capacity)
+                            invoke_ports(expert, false, scratch[0:used], frame.starts[0:inputs], frame.stops[0:inputs], previous, output, offset, episode.capacity)
                         else:
-                            invoke_ports(expert, experts[code].abi, true, previous[0:0], frame.starts[0:inputs], frame.stops[0:inputs], previous[0:0], scratch, used, episode.intermediate_capacity)
+                            invoke_ports(expert, true, previous[0:0], frame.starts[0:inputs], frame.stops[0:inputs], previous[0:0], scratch, used, episode.intermediate_capacity)
                     if reply.length < 0 or not (reply.confidence >= 0.0 and reply.confidence <= 1.0):
                         failure <- Failure.InvalidResponse
                         break
@@ -136,7 +143,7 @@ extend Native:
                 first <- stop
 
         def execute_graph(experts: view[GraphCall], codes: view[i64], cost: i64, applications: i64, ports: i64, given_count: i64, remember: bool, episode: GraphEpisode, payload: view[u8], ends: view[i64], scratch: mutable view[u8], output: mutable view[u8], lengths: mutable view[i64], choices: mutable view[i64]) -> Outcome error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-            loaded: mutable darray[Loaded?] = [null for _ in experts]
+            loaded: mutable darray[BoundStep?] = [null for _ in experts]
             catch walk_graph(experts, loaded[0:loaded.count], codes, cost, applications, ports, given_count, remember, episode, payload, ends, scratch, output, lengths, choices) can Global{Read,Write}:
                 outcome:
                     raise EpisodeError.ReleaseFailed if not (settled() can Global{Read,Write})
@@ -145,13 +152,13 @@ extend Native:
                     _ = settled() can Global{Read,Write}
                     raise failure
 
-        def execute_graph_stage(experts: view[GraphCall], loaded: mutable view[Loaded?], codes: view[i64], cost: i64, applications: i64, ports: i64, given_count: i64, remember: bool, episode: GraphEpisode, payload: view[u8], ends: view[i64], scratch: mutable view[u8], output: mutable view[u8], lengths: mutable view[i64], choices: mutable view[i64]) -> Outcome error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+        def execute_graph_stage(experts: view[GraphCall], loaded: mutable view[BoundStep?], codes: view[i64], cost: i64, applications: i64, ports: i64, given_count: i64, remember: bool, episode: GraphEpisode, payload: view[u8], ends: view[i64], scratch: mutable view[u8], output: mutable view[u8], lengths: mutable view[i64], choices: mutable view[i64]) -> Outcome error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             if loaded.len == 0:
                 try execute_graph(experts, codes, cost, applications, ports, given_count, remember, episode, payload, ends, scratch, output, lengths, choices) can Global{Read,Write}
             else:
                 try walk_graph(experts, loaded, codes, cost, applications, ports, given_count, remember, episode, payload, ends, scratch, output, lengths, choices) can Global{Read,Write}
 
-        def walk_graph(experts: view[GraphCall], loaded: mutable view[Loaded?], codes: view[i64], cost: i64, applications: i64, ports: i64, given_count: i64, remember: bool, episode: GraphEpisode, payload: view[u8], ends: view[i64], scratch: mutable view[u8], output: mutable view[u8], lengths: mutable view[i64], choices: mutable view[i64]) -> Outcome error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+        def walk_graph(experts: view[GraphCall], loaded: mutable view[BoundStep?], codes: view[i64], cost: i64, applications: i64, ports: i64, given_count: i64, remember: bool, episode: GraphEpisode, payload: view[u8], ends: view[i64], scratch: mutable view[u8], output: mutable view[u8], lengths: mutable view[i64], choices: mutable view[i64]) -> Outcome error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             return Outcome{spent: 0, attempts: 0, accepted: 0} if lengths.len == 0
             if cost >= 0 and applications > 0:
                 payload_bytes: i64 = largest_row(ends, given_count)

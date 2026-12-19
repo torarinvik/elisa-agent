@@ -45,7 +45,7 @@ extend Native:
         # being run, with its checked bodies, its codes and what it has spent.
         struct SlotState:
             calls: darray[SlottedCall]
-            loaded: mutable darray[Loaded?]
+            loaded: mutable darray[BoundStep?]
             episode: GraphEpisode
             bodies: mutable darray[Body]
             codes: mutable darray[i64]
@@ -111,9 +111,9 @@ extend Native:
 
         # ABI 3 is ABI 2 with the expert's slot calls; the spans follow `invoke_ports`.
         @inline(always)
-        def invoke_with_slots(expert: Loaded, local: bool, arena: view[u8], starts: view[i64], stops: view[i64], previous: view[u8], storage: mutable view[u8], offset: i64, capacity: i64, table: SlotCalls&) -> Reply can[Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+        def invoke_with_slots(entry: void&, local: bool, arena: view[u8], starts: view[i64], stops: view[i64], previous: view[u8], storage: mutable view[u8], offset: i64, capacity: i64, table: SlotCalls&) -> Reply can[Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             requires offset >= 0 and capacity > 0 and capacity <= storage.len.i64() - offset
-            can ExpertPorts with SlottedPorts(expert.step, table):
+            can ExpertPorts with SlottedPorts(entry, table):
                 inputs: view[u8] = storage[:offset] if local else arena
                 port_step(inputs, starts, stops, previous, storage[offset:offset + capacity])
 
@@ -121,11 +121,8 @@ extend Native:
             def apply(bytes: u8&, size: usize, first: i64&, last: i64&, count: usize, prior: u8&, prior_length: usize, output: mutable u8&, capacity: usize, confidence: mutable f64&) -> i64:
                 entry.call_as[fn(u8&, usize, i64&, usize, i64&, usize, u8&, usize, mutable u8&, usize, mutable f64&, SlotCalls&) -> i64](bytes, size, first, count, last, count, prior, prior_length, output, capacity, confidence, table) can[Unsafe.PointerCast, Unsafe.PointerArithmetic]
 
-        def entry_point(abi: i32) -> cstr:
-            "nca_step_v1" if abi == 1 else ("nca_step_v2" if abi == 2 else "nca_step_v3")
-
         # Charge before loading, including attempts whose implementation is unavailable.
-        def admitted_call(state: mutable SlotState&, code: i64) -> Loaded? can[Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic, Memory.Allocate]:
+        def admitted_call(state: mutable SlotState&, code: i64) -> BoundStep? can[Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic, Memory.Allocate]:
             call = state.calls[code]
             if call.cost > state.episode.budget - state.spent:
                 state.exhausted <- true
@@ -133,28 +130,28 @@ extend Native:
             state.spent += call.cost
             state.attempts += 1
             if state.loaded[code] == null:
-                state.loaded[code] <- load(call.library, entry_point(call.abi)) can Global{Read,Write}
+                state.loaded[code] <- bound_step(call.library, call.abi) can Global{Read,Write}
             state.failure <- Failure.Unavailable if state.loaded[code] == null
             state.loaded[code]
 
         # The active site is scoped to this synchronous invocation. Restore it
         # before checking the reply, including after a failed or exhausted filling.
         @inline(always)
-        def invoke_site(state: mutable SlotState&, site: Site, expert: Loaded, local: bool, arena: view[u8], starts: view[i64], stops: view[i64], previous: view[u8], storage: mutable view[u8], offset: i64, capacity: i64) -> Reply can[Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+        def invoke_site(state: mutable SlotState&, site: Site, expert: BoundStep, local: bool, arena: view[u8], starts: view[i64], stops: view[i64], previous: view[u8], storage: mutable view[u8], offset: i64, capacity: i64) -> Reply can[Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             requires offset >= 0 and capacity > 0 and capacity <= storage.len.i64() - offset
-            call = state.calls[site.call]
             reply: Reply = |state, storage|
-                if call.abi != 3:
-                    invoke_ports(expert, call.abi, local, arena, starts, stops, previous, storage, offset, capacity)
-                else:
-                    parent = state.site
-                    state.site <- site
-                    table: SlotCalls =
-                        context: mutable void&? = state.cast[mutable void&?] can Unsafe.PointerCast
-                        SlotCalls{context: context, slots: call.slots, call: slot_call}
-                    answer = invoke_with_slots(expert, local, arena, starts, stops, previous, storage, offset, capacity, &table)
-                    state.site <- parent
-                    answer
+                match expert:
+                    BoundStep.Slots(entry):
+                        parent = state.site
+                        state.site <- site
+                        table: SlotCalls =
+                            context: mutable void&? = state.cast[mutable void&?] can Unsafe.PointerCast
+                            SlotCalls{context: context, slots: state.calls[site.call].slots, call: slot_call}
+                        answer = invoke_with_slots(entry, local, arena, starts, stops, previous, storage, offset, capacity, &table)
+                        state.site <- parent
+                        answer
+                    _:
+                        invoke_ports(expert, local, arena, starts, stops, previous, storage, offset, capacity)
             if state.failure == Failure.None and not state.exhausted:
                 state.failure <- Failure.InvalidResponse if reply.length < 0 or not (reply.confidence >= 0.0 and reply.confidence <= 1.0)
             reply
@@ -278,7 +275,7 @@ extend Native:
 
         # A batch's state before its first program: its calls, nothing loaded, its limits.
         def batch_state(calls: darray[SlottedCall], episode: GraphEpisode) -> SlotState can[Memory.Allocate, Abort.Panic]:
-            loaded: darray[Loaded?] = [null for _ in calls]
+            loaded: darray[BoundStep?] = [null for _ in calls]
             SlotState{calls: calls, loaded: loaded, episode: episode, bodies: [], codes: [], site: null, spent: 0, attempts: 0, failure: Failure.None, exhausted: false}
 
         # Runs `program`, checked into `bodies`, on its observations, from a fresh budget, and
