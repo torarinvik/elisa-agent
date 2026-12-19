@@ -23,6 +23,7 @@ from nca.evidence.attestations import _issuer_allowed
 from nca.memory import MemoryBackend, MemoryRecord
 from nca.objects import Attestation, Ref, canonical, object_from
 from nca.planner import Apply, Given, Map, Plan, output_type
+from nca.planner.terms import plan_postorder
 from nca.retention import (
     ReplayGate, ReplayResult, _Baseline, _EvaluationRow, _merge_baselines, _read_baseline, _replay_limits, _score_route,
 )
@@ -87,37 +88,8 @@ class ProtectedRoute:
                 raise ValueError("replay payload type does not match the protected route")
 
 
-def _children(node: Plan) -> tuple[Plan, ...]:
-    if isinstance(node, Given):
-        return ()
-    if isinstance(node, Map):
-        return node.source, node.body
-    return (*node.args, *node.slots)
-
-
-def _postorder(plan: Plan) -> Iterator[Plan]:
-    seen: set[int] = set()
-    active: set[int] = set()
-    stack = [(plan, False)]
-    while stack:
-        node, done = stack.pop()
-        key = id(node)
-        if key in seen:
-            continue
-        if done:
-            active.remove(key)
-            seen.add(key)
-            yield node
-        else:
-            if key in active:
-                raise ValueError("cyclic explicit route")
-            active.add(key)
-            stack.append((node, True))
-            stack.extend((child, False) for child in reversed(_children(node)))
-
-
 def _rewrite(plan: Plan, changes: Mapping[int, Module], memo: dict[int, Plan]) -> Plan:
-    for node in _postorder(plan):
+    for node in plan_postorder(plan):
         if id(node) in memo:
             continue
         result: Plan
@@ -235,6 +207,7 @@ class RouteCatalog:
     _metadata: Mapping[int, tuple[Module, Manifest]]
     _dependencies: Mapping[str, frozenset[int]]
     _by_anchor: Mapping[str, tuple[int, ...]]
+    _graph_nodes: Mapping[str, tuple[Plan, ...]]
     _graph_tapes: dict[str, tuple[int, float | None, PreparedGraph]]
 
     def __init__(
@@ -248,6 +221,7 @@ class RouteCatalog:
         dependents: dict[int, set[str]] = {}
         dependencies: dict[str, frozenset[int]] = {}
         metadata: dict[int, tuple[Module, Manifest]] = {}
+        graph_nodes: dict[str, tuple[Plan, ...]] = {}
 
         def remember(module: Module) -> None:
             key = id(module)
@@ -267,8 +241,10 @@ class RouteCatalog:
                 keys = _previous._dependencies[route.anchor]
                 for key in keys:
                     remember(_previous._metadata[key][0])
+                if route.anchor in _previous._graph_nodes:
+                    graph_nodes[route.anchor] = _previous._graph_nodes[route.anchor]
             else:
-                nodes = tuple(_postorder(route.plan))
+                nodes = tuple(plan_postorder(route.plan))
                 modules = {
                     id(node.module): node.module for node in nodes if isinstance(node, Apply)
                 }
@@ -279,6 +255,8 @@ class RouteCatalog:
                 if infer(tuple(modules.values()), route.available, route.plan) != goal:
                     raise ValueError("protected route is not well typed")
                 keys = frozenset(modules)
+                if type(route.graph_replay) is GraphReplayBinding:
+                    graph_nodes[route.anchor] = nodes
             entries[route.anchor] = route
             dependencies[route.anchor] = keys
             for key in keys:
@@ -306,6 +284,7 @@ class RouteCatalog:
         self._by_anchor = by_anchor
         self._dependencies = MappingProxyType(dependencies)
         self._metadata = MappingProxyType(metadata)
+        self._graph_nodes = MappingProxyType(graph_nodes)
         self._graph_tapes = {} if _previous is None else {
             anchor: tape for anchor, tape in _previous._graph_tapes.items()
             if entries.get(anchor) is _previous.routes[anchor]
@@ -546,6 +525,10 @@ class RouteCatalog:
         route = self.routes[anchor]
         keys = self._dependencies[anchor]
         modules = tuple(module for key, (module, _) in self._metadata.items() if key in keys)
-        graph = binding.compile(route.plan, modules, route.available, budget=budget, cost_budget=cost_budget)
+        if type(binding) is GraphReplayBinding:
+            graph = binding._compile_nodes(self._graph_nodes[anchor], modules, route.available, budget=budget,
+                                           cost_budget=cost_budget)
+        else:
+            graph = binding.compile(route.plan, modules, route.available, budget=budget, cost_budget=cost_budget)
         self._graph_tapes[anchor] = budget, cost_budget, graph
         return graph

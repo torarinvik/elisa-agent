@@ -842,7 +842,11 @@ the `exact_bytes` scorer. The binding resolves trusted ABI implementations
 by exact module version. The catalog encodes the affected current and
 proposed plans directly, preserving argument order and repeated
 applications. `GraphSession.prepare_plan` checks each expanded graph's
-invocation count and price. A supplied cost budget also requires the
+invocation count and price in Elisa. The tape compiler sums child occurrences
+in the checked DAG before expanding the tape, so even a heavily shared
+proposal can be rejected without materializing its execution. In Lean,
+`applicationTape_invocations` relates the abstract tape length to unit-cost
+execution. A supplied cost budget also requires the
 native prices to agree with the modules' declared costs. The supported
 plans use givens and eager effect-free applications with native byte
 implementations. Expert hooks for host-side risk reporting belong to the
@@ -855,7 +859,9 @@ invocation and cost budgets. A successful proposal carries its checked
 tape into the next snapshot. The binding also keeps the most recent graph
 registration for its immutable libraries, exact expert objects and manifests,
 and ordered type tables. Changing proposals with the same registration reuse
-those tables and prepare a freshly checked tape. The retained and current loss
+those tables and prepare a freshly checked tape. The catalog uses its
+child-first plan traversal for both dependency indexing and witness encoding.
+The retained and current loss
 limits apply to each complete route across all of its storage pages.
 
 On indexed memory, a unary `ReplayPayload` projects input and label

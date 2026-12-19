@@ -481,6 +481,9 @@ class GraphSession:
         self._givens = tuple(dict(handle=handle(t), tokens=tuple(self._planner.type_tokens(t))) for t in inputs)
         self._prepare = getattr(kernel, "prepare_graph", None)
         self._prepare_typed = getattr(kernel, "prepare_typed_graph", None)
+        self._prepare_explicit = getattr(kernel, "prepare_explicit_graph", None)
+        self._prepare_explicit_typed = getattr(kernel, "prepare_explicit_typed_graph", None)
+        self._episode_error = kernel.EpisodeError
         self._prepare_graph_maps = getattr(kernel, "prepare_graph_maps", None)
         self._run_graph_maps = getattr(kernel, "run_graph_maps", None)
         self._run_prepared = getattr(kernel, "run_prepared_graph", None)
@@ -545,6 +548,15 @@ class GraphSession:
         occurrence of a shared subtree. ``cost_budget`` bounds native prices per
         case. The prepared graph checks both constraints before it can run.
         """
+        from nca.planner.terms import plan_postorder
+
+        return self._prepare_plan_nodes(tuple(plan_postorder(plan)), steps=steps, capacity=capacity, budget=budget,
+                                        confidence=confidence, scratch=scratch, cost_budget=cost_budget,
+                                        intermediate_capacity=intermediate_capacity, tape_cells=tape_cells)
+
+    def _prepare_plan_nodes(self, nodes: Sequence[Plan], *, steps: int, capacity: int, budget: int,
+                            confidence: float, scratch: bytearray, cost_budget: int | None = None,
+                            intermediate_capacity: int | None = None, tape_cells: int = 1 << 20) -> PreparedGraph:
         from nca.planner.graph_witness import explicit_graph_witness
         from nca.planner.terms import output_type
         from nca.runtime import BudgetExceeded
@@ -555,16 +567,35 @@ class GraphSession:
             raise ValueError("tape_cells must be a nonnegative signed integer")
         if cost_budget is not None and (type(cost_budget) is not int or cost_budget < 0):
             raise ValueError("cost_budget must be a nonnegative integer")
-        witness, price = explicit_graph_witness(self._planner, self._input_types, self._call_columns[2::4],
-                                                plan, budget=budget, tape_cells=tape_cells)
-        if cost_budget is not None and price > cost_budget:
-            raise BudgetExceeded(f"cost budget of {cost_budget} exhausted")
-        batch_budget = price * max(1, steps)
-        if batch_budget >= 1 << 63:
-            raise ValueError("graph batch price exceeds a signed integer")
-        return self._prepare_witness(witness, steps=steps, output_type=output_type(plan), capacity=capacity,
-                                     budget=batch_budget, confidence=confidence, scratch=scratch,
-                                     intermediate_capacity=intermediate_capacity, tape_cells=tape_cells)
+        if steps < 0 or capacity <= 0:
+            raise ValueError("expected nonnegative steps and positive capacity")
+        if self._run_prepared is None:
+            raise RuntimeError("Prepared graph execution requires an updated episodes extension")
+        goal = output_type(nodes[-1])
+        witness = explicit_graph_witness(self._planner, self._input_types, nodes)
+        signed_limit = (1 << 63) - 1
+        price = signed_limit if cost_budget is None else min(signed_limit, cost_budget)
+        intermediate = capacity if intermediate_capacity is None else intermediate_capacity
+        options = dict(target=self._planner.type_handle(goal), budget=price, confidence=confidence,
+                       capacity=capacity, intermediate_capacity=intermediate, tape_cells=tape_cells)
+        limits = min(budget, signed_limit), steps
+        try:
+            if self._contracts is None and self._prepare_explicit is not None:
+                words = self._prepare_explicit(self._experts, self._givens, options, witness, *limits)
+            elif self._contracts is not None and self._prepare_explicit_typed is not None:
+                words = self._prepare_explicit_typed(self._contracts, self._givens, options,
+                                                     self._planner.type_tokens(goal), witness, *limits)
+            else:
+                raise RuntimeError("Explicit graph preparation requires an updated episodes extension")
+        except self._episode_error as error:
+            if error.variant == "InvocationLimit":
+                raise BudgetExceeded(f"budget of {budget} invocations exhausted") from error
+            if error.variant == "PriceLimit" and price < signed_limit:
+                raise BudgetExceeded(f"cost budget of {cost_budget} exhausted") from error
+            if error.variant in {"ResourceLimit", "PriceLimit"}:
+                raise ValueError("explicit graph exceeds its native tape or price limit") from error
+            raise
+        return self._prepared_graph(words, goal, capacity, confidence, scratch, Workspace(steps, capacity))
 
     def _prepare_witness(self, witness: int | array[int] | memoryview, *, steps: int, output_type: TypeId, capacity: int,
                          budget: int, confidence: float, scratch: bytearray, workspace: Workspace | None = None,
@@ -593,10 +624,14 @@ class GraphSession:
             if self._prepare is None:
                 raise RuntimeError("Prepared graph execution requires an updated episodes extension")
             words = self._prepare(self._experts, self._givens, options, witness)
+        return self._prepared_graph(words, output_type, capacity, confidence, scratch, workspace)
+
+    def _prepared_graph(self, words: Sequence[int], goal: TypeId, capacity: int, confidence: float,
+                        scratch: bytearray, workspace: Workspace) -> PreparedGraph:
         program = array("q", words)
         return PreparedGraph(self._run_prepared, memoryview(program).toreadonly(), self._paths,
                              self._call_columns, confidence, capacity, scratch, workspace,
-                             contract=Contract(self._input_types, output_type))
+                             contract=Contract(self._input_types, goal))
 
     def prepare_sequence_map(self, row: int, *, input_element: TypeId, output_element: TypeId,
                              element_capacity: int, budget: int, confidence: float,

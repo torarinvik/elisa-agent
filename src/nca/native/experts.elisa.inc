@@ -19,6 +19,8 @@ error EpisodeError:
     ReleaseFailed
     UnsupportedWitness
     ResourceLimit
+    InvocationLimit
+    PriceLimit
 
 # Keep at most `limit` expert libraries open between calls and report how many remain.
 def keep_libraries(limit: i64) -> i64 error[EpisodeError] can[Abort.Panic, Memory.Allocate]:

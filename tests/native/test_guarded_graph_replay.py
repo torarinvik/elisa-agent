@@ -13,7 +13,7 @@ from nca.effects import effect_scope, expert_scope
 from nca.episodes import GraphSession, Packed, PortExpert
 from nca.evidence import benchmark, evaluation
 from nca.memory import MemoryRecord, record_store
-from nca.planner import Apply, Given
+from nca.planner import Apply, Given, Plan
 from nca.retention.graph import GraphReplayBinding, PreparedGraphReplay, ReplayPayload, exact_bytes
 from nca.retention.native import PayloadSlices
 from nca.retention.routes import ProtectedRoute, ReplayContext, RouteCatalog
@@ -170,6 +170,23 @@ def test_explicit_witness_preserves_polymorphism_and_counts_shared_occurrences(p
     foreign = Apply(joining, (shared, Apply(other, shared.args, binding=shared.binding)))
     with pytest.raises(ValueError, match="exact expert"):
         session.prepare_plan(foreign, budget=3, **options)
+
+
+def test_native_explicit_preparation_bounds_expansion_and_batch_price(port_library: Path) -> None:
+    joining = Version("join", ("input", "input"), "input")
+    leaf = Given("input", 0)
+    plan: Plan = leaf
+    for _ in range(40):
+        plan = Apply(joining, (plan, plan))
+    session = GraphSession([(joining, PortExpert(port_library))], ["input"], ["input"])
+    options = dict(steps=2, capacity=2, confidence=1.0, scratch=bytearray(2), tape_cells=128)
+    with pytest.raises(BudgetExceeded, match="1 invocation"):
+        session.prepare_plan(plan, budget=1, **options)
+    with pytest.raises(ValueError, match="native tape"):
+        session.prepare_plan(plan, budget=1 << 41, **options)
+    with pytest.raises(ValueError, match="price limit"):
+        priced = GraphSession([(joining, PortExpert(port_library, cost=1 << 62))], ["input"], ["input"])
+        priced.prepare_plan(Apply(joining, (leaf, leaf)), budget=1, **options)
 
 
 def test_graph_registration_reuse_checks_new_plans_and_budget(port_library: Path,

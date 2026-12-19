@@ -699,6 +699,8 @@ export pymodule episodes:
     fn run_graph
     fn prepare_graph
     fn prepare_typed_graph
+    fn prepare_explicit_graph = Native::prepare_explicit_graph
+    fn prepare_explicit_typed_graph = Native::prepare_explicit_typed_graph
     fn run_prepared_graph
     fn run_slotted_graph
     fn run_slotted_programs

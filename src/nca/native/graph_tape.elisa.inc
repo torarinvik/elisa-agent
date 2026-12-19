@@ -40,6 +40,10 @@ module GraphTape:
             first: i64
             limit: i64
 
+        struct ExpandedSize:
+            calls: i64
+            words: i64
+
         def tokens_match(left: view[i64], right: view[i64]) -> bool can[Abort.Panic]:
             left.len == right.len and (all p in 0..<left.len where left[p] == right[p])
 
@@ -222,9 +226,26 @@ module GraphTape:
                 for predecessor in 0..<index:
                     other: PortType& = &givens[predecessor]
                     raise EpisodeError.InvalidContract if other.handle == given.handle or tokens_match(other.tokens[0:other.tokens.count], given.tokens[0:given.tokens.count])
-        def emit(witness: view[i64], nodes: darray[Node]&, episode: GraphEpisode) -> Tape error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
+        # Count each child occurrence without expanding a shared subtree.
+        def check_expanded_shape(witness: view[i64], nodes: view[Node], invocations: i64, cells: i64) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
+            for node in nodes |counts: mutable darray[ExpandedSize] = []|:
+                size: ExpandedSize =
+                    own: i64 = 1 if node.opcode >= 0 else 0
+                    raise EpisodeError.InvocationLimit if own > invocations
+                    raise EpisodeError.ResourceLimit if cells == 0
+                    for child in witness[node.first:node.limit] |calls: mutable i64 = own, words: mutable i64 = 1| -> ExpandedSize{calls: calls, words: words}:
+                        shared: ExpandedSize = counts[child]
+                        raise EpisodeError.InvocationLimit if shared.calls > invocations - calls
+                        raise EpisodeError.ResourceLimit if shared.words > cells - words
+                        calls += shared.calls
+                        words += shared.words
+                counts <- counts.push(size)
+
+        def emit(witness: view[i64], nodes: darray[Node]&, episode: GraphEpisode, invocations: i64 = -1) -> Tape error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
             last: i64 = nodes.count.i64() - 1
             try reachable(witness, nodes[0:nodes.count])
+            if invocations >= 0:
+                try check_expanded_shape(witness, nodes[0:nodes.count], invocations, episode.tape_cells)
             cost: i64 = nodes[last].price
             if cost < 0:
                 return Tape{codes: [], cost: -1, applications: 0, ports: 0}
@@ -267,7 +288,7 @@ module GraphTape:
             for index, _ in contracts.ends.enumerate() |widths: mutable darray[i64] = []| -> widths:
                 widths.push(try binding_width(try rule_pattern(contracts, index.i64())))
 
-        def compile(witness: view[i64], givens: darray[PortType]&, experts: darray[PortExpert]&, episode: GraphEpisode) -> Tape error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
+        def compile(witness: view[i64], givens: darray[PortType]&, experts: darray[PortExpert]&, episode: GraphEpisode, invocations: i64 = -1) -> Tape error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
             try check_givens(givens, episode)
             for expert in experts:
                 raise EpisodeError.InvalidContract if:
@@ -278,7 +299,7 @@ module GraphTape:
                 contracts: GraphContracts = GraphContracts{arities: [], patterns: [], ends: [], costs: []}
                 try nodes_of(witness, givens, experts, contracts, false, episode)
             raise EpisodeError.InvalidContract if nodes[nodes.count - 1].type_handle != episode.target
-            try emit(witness, nodes, episode)
+            try emit(witness, nodes, episode, invocations)
 
         def infer_typed(witness: view[i64], givens: darray[PortType]&, contracts: GraphContracts&, target: view[i64], episode: GraphEpisode, sequence: i64) -> darray[Node] error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
             try check_givens(givens, episode)
@@ -303,10 +324,10 @@ module GraphTape:
             else:
                 raise EpisodeError.InvalidContract
 
-        def compile_typed(witness: view[i64], givens: darray[PortType]&, contracts: GraphContracts&, target: view[i64], episode: GraphEpisode) -> Tape error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
+        def compile_typed(witness: view[i64], givens: darray[PortType]&, contracts: GraphContracts&, target: view[i64], episode: GraphEpisode, invocations: i64 = -1) -> Tape error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
             nodes: darray[Node] = try infer_typed(witness, givens, contracts, target, episode, -1)
             return Tape{codes: [], cost: -1, applications: 0, ports: 0} if nodes.count == 0
-            try emit(witness, nodes, episode)
+            try emit(witness, nodes, episode, invocations)
 
         def compose(witness: view[i64], givens: darray[PortType]&, contracts: GraphContracts&, target: view[i64], episode: GraphEpisode, sequence: i64) -> Composition error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
             raise EpisodeError.InvalidContract if sequence < 0 or sequence.usize() >= contracts.arities.count or contracts.arities[sequence] != 1

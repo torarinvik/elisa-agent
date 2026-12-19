@@ -261,6 +261,12 @@ theorem argumentTape_cost (price : Contract Ty → Nat) (length : Nat) :
           argumentTape_cost price length ps tail]
 end
 
+/-- Unit cost counts every expert invocation in an expanded application tape. -/
+theorem applicationTape_invocations {p : Plan Ty} {tape : List (Contract Ty)}
+    (compiled : applicationTape p = some tape) :
+    tape.length = p.cost (fun _ => 1) 0 := by
+  simpa using applicationTape_cost (fun _ => 1) 0 p compiled
+
 /-- A lower-bound certificate for nonempty routes. Labels can be capped
 at the winning price, including on vertices outside the budget. -/
 structure Certificate (lib : List (Contract Ty)) (source target : Ty)

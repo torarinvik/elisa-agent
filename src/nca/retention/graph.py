@@ -14,7 +14,7 @@ from nca.abi import Manifest, Message, Module, TypeId
 from nca.episodes import GraphSession, Packed, PortExpert, PreparedGraph
 from nca.memory import IndexedRecords, MemoryBackend, MemoryRecord
 from nca.objects import Ref
-from nca.planner.terms import Apply, Plan, output_type
+from nca.planner.terms import Apply, Plan, output_type, plan_postorder
 from nca.retention import ReplayResult, _Baseline
 from nca.retention.native import PayloadSlices, _BASELINE_BYTES, _ordered_records
 
@@ -157,9 +157,14 @@ class GraphReplayBinding:
 
     def compile(self, plan: Plan, modules: tuple[Module, ...], available: tuple[TypeId, ...], *,
                 budget: int, cost_budget: float | None) -> PreparedGraph:
+        return self._compile_nodes(tuple(plan_postorder(plan)), modules, available, budget=budget,
+                                   cost_budget=cost_budget)
+
+    def _compile_nodes(self, nodes: tuple[Plan, ...], modules: tuple[Module, ...], available: tuple[TypeId, ...], *,
+                       budget: int, cost_budget: float | None) -> PreparedGraph:
         entries = []
         experts = []
-        kinds = [output_type(plan)]
+        kinds = [output_type(nodes[-1])]
         for module in modules:
             manifest = module.manifest
             if (manifest.effects != frozenset() or getattr(module, "accounts_inside", False)
@@ -175,9 +180,7 @@ class GraphReplayBinding:
             experts.append((id(module), manifest, id(implementation)))
         # Concrete binding terms can introduce type constructors absent from
         # the generic signatures.
-        from nca.retention.routes import _postorder
-
-        for node in _postorder(plan):
+        for node in nodes:
             if isinstance(node, Apply):
                 kinds.extend(kind for _, kind in node.binding)
         kernel = native.load("episodes")
@@ -190,10 +193,10 @@ class GraphReplayBinding:
             session = previous.session
         else:
             session = GraphSession(entries, available, types, allow=frozenset())
-        graph = session.prepare_plan(plan, steps=0, capacity=self.capacity, budget=budget,
-                                     cost_budget=None if cost_budget is None else floor(cost_budget),
-                                     confidence=0.0, scratch=bytearray(),
-                                     intermediate_capacity=self.intermediate_capacity, tape_cells=self.tape_cells)
+        graph = session._prepare_plan_nodes(nodes, steps=0, capacity=self.capacity, budget=budget,
+                                            cost_budget=None if cost_budget is None else floor(cost_budget),
+                                            confidence=0.0, scratch=bytearray(),
+                                            intermediate_capacity=self.intermediate_capacity, tape_cells=self.tape_cells)
         if previous is None or session is not previous.session:
             object.__setattr__(self, "_registration", _GraphRegistration(kernel, available, types, registered, session))
         return graph

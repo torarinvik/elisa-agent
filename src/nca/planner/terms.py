@@ -111,6 +111,31 @@ class Map:
 Plan = Union[Given, Apply, Map]
 
 
+def plan_postorder(plan: Plan) -> Iterator[Plan]:
+    """Visit exact plan objects child-first, rejecting a cycle before checking the plan."""
+    seen: set[int] = set()
+    active: set[int] = set()
+    stack = [(plan, False)]
+    while stack:
+        node, done = stack.pop()
+        key = id(node)
+        if key in seen:
+            continue
+        if done:
+            active.remove(key)
+            seen.add(key)
+            yield node
+            continue
+        if key in active:
+            raise ValueError("cyclic explicit plan")
+        active.add(key)
+        stack.append((node, True))
+        if isinstance(node, Apply):
+            stack.extend((child, False) for child in reversed(node.args + node.slots))
+        elif isinstance(node, Map):
+            stack.extend(((node.body, False), (node.source, False)))
+
+
 def uses(node: Plan, available: Sequence[TypeId]) -> frozenset[int]:
     """The positions of the available inputs ``node`` reads (THEORY §20.8). A
     ``map`` body reads only its element, so a ``map`` uses what its source uses."""
