@@ -250,17 +250,23 @@ def test_native_history_decodes_the_last_member_and_empty_keys(tmp_path: Path,
     (b'{"kind":"refusal","key":5}', TypeError), (b'{"kind":"refusal","key":"a"}', ValueError),
     (b'{"kind":"refusal","key":"gg"}', ValueError), (b"[]", AttributeError),
 ])
-def test_history_errors_preserve_partial_progress(tmp_path: Path, bad: bytes, error: type[Exception]) -> None:
+@pytest.mark.parametrize("batched", [False, True])
+def test_history_errors_preserve_partial_progress(
+    tmp_path: Path, bad: bytes, error: type[Exception], batched: bool,
+) -> None:
     log = history(tmp_path / "history")
     with authority():
         first = log.memory.append(MemoryRecord("record", b'{"kind":"refusal","key":"61"}', "host", 0))
         log.memory.append(MemoryRecord("record", bad, "host", 0))
         log.memory.append(MemoryRecord("record", b'{"kind":"refusal","key":"62"}', "host", 0))
+        def refused() -> bool:
+            return log.refused_many((b"b",))[0] if batched else log.refused(b"b")
+
         with pytest.raises(error):
-            log.refused(b"b")
+            refused()
         assert log._cursor == 2
         assert list(log._index.items()) == [(b"a", first)]
-        assert log.refused(b"b")
+        assert refused()
 
 
 def test_history_legacy_json_encodings_remain_visible(tmp_path: Path) -> None:
@@ -312,7 +318,20 @@ def test_refusal_batch_checks_eviction_and_refreshes_before_reusing_a_key(
             assert log.refused_many((b"a", b"b", b"a")) == (False, True, False)
             assert list(log._index.items()) == [(b"b", second)]
         replacement = log.memory.append(MemoryRecord("record", b'{"kind":"refusal","key":"61"}', "host", 1))
-        assert log.refused_many((b"a", b"missing", b"b")) == (True, False, True)
+        with monkeypatch.context() as patch:
+            patch.setattr(log.memory, "get", lambda *_: pytest.fail("materialized a refreshed record"))
+            assert log.refused_many((b"a", b"missing", b"b")) == (True, False, True)
         assert list(log._index.items()) == [(b"a", replacement), (b"b", second)]
     with pytest.raises(EffectDenied):
         log.refused_many((b"a", b"b"))
+
+
+def test_refusal_batch_keeps_per_key_page_order_when_history_is_behind(tmp_path: Path) -> None:
+    log = history(tmp_path / "history", entries=1)
+    with authority():
+        log.memory.append(MemoryRecord("record", b'{"kind":"refusal","key":"61"}', "host", 0))
+        log.memory.append(MemoryRecord("record", b'{"kind":"refusal","key":"62"}', "host", 1))
+        last = log.memory.append(MemoryRecord("record", b'{"kind":"refusal","key":"63"}', "host", 2))
+        assert log.refused_many((b"b", b"a", b"c")) == (False, False, True)
+        assert list(log._index.items()) == [(b"c", last)]
+        assert log._cursor == 3

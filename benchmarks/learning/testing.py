@@ -311,6 +311,7 @@ def history_replay(*, warm: bool = False, batched: bool = False) -> Checked:
         for index in range(256)
     ]
     expected = [(bytes([i]), records[i].ref) for i in range(0, len(records), 8)]
+    keys = tuple(key for key, _ in expected)
     with expert_scope(frozenset({"write"})):
         channel.append_many(records)
     history: AcquisitionHistory
@@ -320,7 +321,7 @@ def history_replay(*, warm: bool = False, batched: bool = False) -> Checked:
         nonlocal history, refused
         history = AcquisitionHistory(channel, context="scope", type_id="entry", producer="host", entries=len(records))
         with expert_scope(frozenset({"read"})):
-            refused = history.refused(b"missing")
+            refused = not all(history.refused_many(keys)) if batched else history.refused(b"missing")
         if history._compatibility_reads:
             raise RuntimeError("history replay used Python JSON decoding")
         return len(records)
@@ -332,9 +333,11 @@ def history_replay(*, warm: bool = False, batched: bool = False) -> Checked:
     if not warm:
         return run, check
 
-    run()
+    # Construct the warm index through the same initial scan for both timed lookup APIs.
+    history = AcquisitionHistory(channel, context="scope", type_id="entry", producer="host", entries=len(records))
+    with expert_scope(frozenset({"read"})):
+        refused = history.refused(b"missing")
     check()
-    keys = tuple(key for key, _ in expected)
 
     def hits() -> int:
         with expert_scope(frozenset({"read"})):
@@ -358,3 +361,7 @@ def history_hits() -> Checked:
 
 def batched_history_hits() -> Checked:
     return history_replay(warm=True, batched=True)
+
+
+def dirty_history_hits() -> Checked:
+    return history_replay(batched=True)

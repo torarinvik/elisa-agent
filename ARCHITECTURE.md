@@ -4290,8 +4290,10 @@ the resulting reference against the store to account for eviction.
 references under one snapshot. When the cursor is current, Elisa checks
 each retained body and publishes the flags after the whole batch succeeds.
 An empty reference represents a key missing from the cache. When new rows
-are available, the normal per-key refresh and eviction checks resolve the
-requested keys.
+are available, Elisa returns the next verified page. Python folds those
+events into the index and checks the whole request against a current
+snapshot. If another page is pending, the first key uses the index after
+the page just read and each remaining key advances at its own turn.
 
 Point lookup scans the channel's metadata extents in the directory
 linearly. A zero flag byte leaves the CRC seed unchanged, so the

@@ -142,6 +142,20 @@ class IndexedRecords:
                                    cached.encode("ascii"))
         return page["events"], page["retained"]
 
+    def _refresh_history_batch(self, type_id: str, producer: str, references: tuple[Ref, ...], *,
+                               after: int, limit: int) -> tuple[list[_HistoryEvent], bytearray]:
+        """Return new events or ordered retention flags from the same snapshot."""
+        _check_window(after, limit)
+        retained = bytearray(len(references))
+        query = dict(name=self._reader_name(), reference=b"", after=after, limit=limit)
+        try:
+            events: list[_HistoryEvent] = self.store._kernel.refresh_history_batch(
+                self.store._path, query, type_id, producer, references, retained, self.store._budget, self._budget)
+        except self.store._kernel.RootError as error:
+            self.store._raise(error.code)
+            raise
+        return events, retained
+
     def _retained_at_cursor(self, references: tuple[Ref, ...], *, after: int) -> bytearray | None:
         """Return flags for an unchanged cursor in one native snapshot."""
         _check_window(after, 1)

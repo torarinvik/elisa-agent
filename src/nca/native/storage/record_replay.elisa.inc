@@ -30,9 +30,9 @@ extend IndexedPages:
             def on_empty(stream: mutable void&, directory: PageDirectory&, channel: NamedChannel, budget: usize) -> bool error[RootError]:
                 try verified_retention(stream, directory, channel, reference, budget)
 
-        handler static CheckRetained(references: view[sview], retained: mutable view[u8]) for RecordBodies:
+        handler static CheckRetained(references: view[sview], retained: mutable view[u8], payloads: bool) for RecordBodies:
             def include_payload() -> bool:
-                false
+                payloads
 
             def on_empty(stream: mutable void&, directory: PageDirectory&, channel: NamedChannel, budget: usize) -> bool error[RootError]:
                 flags: darray[u8] =
@@ -131,7 +131,7 @@ extend IndexedPages:
         def retained_at_cursor(path: cstr, name: view[u8], after: u64, references: view[sview], retained: mutable view[u8], budget: usize, payload_bytes: usize) -> bool error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             raise RootError.Conflict if references.len != retained.len
             query: RecordQuery = RecordQuery{name: name, reference: name[:0], after: after, limit: 1}
-            can RecordBodies with CheckRetained(references, retained):
+            can RecordBodies with CheckRetained(references, retained, false):
                 can PageProjection[RecordRow] with EncodedRow():
                     _, _, _, unchanged = try read_record_page[RecordRow](path, query, budget, payload_bytes)
                     return unchanged
@@ -176,3 +176,11 @@ extend IndexedPages:
                 can PageProjection[ReplayPayload] with SelectedRow(type_id, source):
                     _, _, rows, retained = try read_record_page[ReplayPayload](path, query, budget, payload_bytes)
                     return (selected_rows(&rows), retained)
+
+        # Read the next verified page, or publish ordered retention flags if no page remains.
+        def refresh_payload_batch(path: cstr, query: RecordQuery, type_id: sview, source: sview, references: view[sview], retained: mutable view[u8], budget: usize, payload_bytes: usize) -> darray[ReplayPayload] error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+            raise RootError.Conflict if query.reference.len != 0 or query.limit == 0 or references.len != retained.len
+            can RecordBodies with CheckRetained(references, retained, true):
+                can PageProjection[ReplayPayload] with SelectedRow(type_id, source):
+                    _, _, rows, _ = try read_record_page[ReplayPayload](path, query, budget, payload_bytes)
+                    return selected_rows(&rows)

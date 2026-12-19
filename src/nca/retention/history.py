@@ -18,6 +18,7 @@ from fractions import Fraction
 
 from nca.abi import Contract, TypeId
 from nca.memory import IndexedRecords, MemoryBackend, MemoryRecord
+from nca.memory.indexed_records import _HistoryEvent
 from nca.objects import Ref, canonical
 from nca.retention.screening import ScreenResult
 
@@ -64,6 +65,17 @@ class AcquisitionHistory:
         if data.get("kind") == "refusal":
             self._index_refusal(bytes.fromhex(data["key"]), reference)
 
+    def _consume_history_events(self, events: Sequence[_HistoryEvent]) -> None:
+        for event in events:
+            self._cursor = event["position"]
+            if event["reference"]:
+                reference = event["reference"].decode("ascii")
+                if event["needs_decode"]:
+                    self._compatibility_reads += 1
+                    self._read_payload(reference, event["value"])
+                else:
+                    self._index_refusal(event["value"], reference)
+
     def _refresh_index(self, key: bytes) -> bool | None:
         """Return a verified answer for an unchanged index, or None to check the updated index."""
         if isinstance(self.memory, IndexedRecords):
@@ -79,15 +91,7 @@ class AcquisitionHistory:
                     else:
                         del self._index[key]
                     return retained
-            for event in events:
-                self._cursor = event["position"]
-                if event["reference"]:
-                    reference = event["reference"].decode("ascii")
-                    if event["needs_decode"]:
-                        self._compatibility_reads += 1
-                        self._read_payload(reference, event["value"])
-                    else:
-                        self._index_refusal(event["value"], reference)
+            self._consume_history_events(events)
             return None
         for position, reference in self.memory.scan(after=self._cursor, limit=self.entries):
             self._cursor = position
@@ -103,6 +107,9 @@ class AcquisitionHistory:
         retained = self._refresh_index(key)
         if retained is not None:
             return retained
+        return self._cached_refusal(key)
+
+    def _cached_refusal(self, key: bytes) -> bool:
         cached = self._index.get(key)
         if cached is None:
             return False
@@ -115,18 +122,27 @@ class AcquisitionHistory:
         return True
 
     def refused_many(self, keys: Sequence[bytes]) -> tuple[bool, ...]:
-        """Verify cached refusals together until the journal cursor can advance."""
+        """Refresh one history page, then verify the requested keys together when current."""
         requested = tuple(keys)
         if requested and isinstance(self.memory, IndexedRecords):
-            references = tuple(self._index.get(key, "") for key in requested)
-            retained = self.memory._retained_at_cursor(references, after=self._cursor)
-            if retained is not None:
-                for key, present in zip(requested, retained, strict=True):
-                    if present:
-                        self._index.move_to_end(key)
-                    else:
-                        self._index.pop(key, None)
-                return tuple(map(bool, retained))
+            events, retained = self.memory._refresh_history_batch(
+                self.type_id, self.producer, tuple(self._index.get(key, "") for key in requested),
+                after=self._cursor, limit=self.entries)
+            if events:
+                self._consume_history_events(events)
+                checked = self.memory._retained_at_cursor(
+                    tuple(self._index.get(key, "") for key in requested), after=self._cursor)
+                if checked is None:
+                    # The first key has already consumed its page. Later keys
+                    # each advance at their own position in the request.
+                    return (self._cached_refusal(requested[0]), *(self.refused(key) for key in requested[1:]))
+                retained = checked
+            for key, present in zip(requested, retained, strict=True):
+                if present:
+                    self._index.move_to_end(key)
+                else:
+                    self._index.pop(key, None)
+            return tuple(map(bool, retained))
         return tuple(self.refused(key) for key in requested)
 
     def reserve(self, key: bytes) -> tuple[int, Ref]:

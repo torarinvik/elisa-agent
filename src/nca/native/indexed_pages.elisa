@@ -141,6 +141,12 @@ def refresh_history(path: cstr, query: RecordQuery, type_id: sview, source: svie
     HistoryRefresh{events: events, retained: retained}
 
 @python_release_gil
+def refresh_history_batch(path: cstr, query: RecordQuery, type_id: sview, source: sview, references: darray[sview], retained: mutable view[u8], budget: usize, payload_bytes: usize) -> darray[HistoryEvent] error[RootError] can[Global.Read, Global.Write, Atomics.Exchange, Atomics.Load, Atomics.Store, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+    rows = try IndexedPages::refresh_payload_batch(path, query, type_id, source, references[:], retained, budget, payload_bytes)
+    return [] if rows.count == 0
+    RecordCodec::history_events(&rows) can Global{Read,Write}
+
+@python_release_gil
 def retained_at_cursor(path: cstr, name: view[u8], after: u64, references: darray[sview], retained: mutable view[u8], budget: usize, payload_bytes: usize) -> bool error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
     try IndexedPages::retained_at_cursor(path, name, after, references[:], retained, budget, payload_bytes)
 
@@ -242,6 +248,7 @@ export pymodule indexed_pages:
     fn replay_payloads
     fn replay_history
     fn refresh_history
+    fn refresh_history_batch
     fn retained_at_cursor
     fn replay_records_into
     fn decode_record
