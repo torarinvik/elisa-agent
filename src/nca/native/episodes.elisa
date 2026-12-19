@@ -14,7 +14,7 @@ include "./retention/sourcing.elisa.inc"
 include "./retention/series.elisa.inc"
 include "./asking/trust.elisa.inc"
 include "./learning/affine.elisa.inc"
-include "./learning/affine_binding.elisa.inc"
+include "./learning/float_rows_binding.elisa.inc"
 include "./learning/polynomial_fit.elisa.inc"
 include "./learning/observations.elisa.inc"
 include "./learning/partitions.elisa.inc"
@@ -646,6 +646,7 @@ export pymodule episodes:
     fn fit_trust
     fn least_squares
     fn centered_regression
+    fn pack_regression_examples = FloatRows::pack_regression
     fn fit_polynomial_projection
     fn grow_polynomial_projections
     fn project_polynomial_rows
@@ -697,7 +698,7 @@ export pymodule episodes:
     fn fit_split
     fn fit_regions
     fn fit_affine
-    fn pack_affine_examples = AffineRows::pack
+    fn pack_affine_examples = FloatRows::pack_affine
     fn apply_affine
     fn run_routed
     fn run_routed_hosted

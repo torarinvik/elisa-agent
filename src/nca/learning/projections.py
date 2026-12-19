@@ -280,12 +280,29 @@ def _regression_direction(values: Sequence[tuple[float, ...]],
                           targets: Sequence[float]) -> tuple[float, ...]:
     """Fit already validated, aligned finite training snapshots."""
     width = len(values[0])
+    packed = _pack_regression_examples(values, targets, width) if width else None
+    if packed is not None:
+        return regression_direction_packed(*packed, width)
     if any(len(value) != width for value in values):
         raise ValueError("inconsistent vector dimensions")
     if not width:
         return ()
     design = array("d", (value for row in values for value in row))
     return regression_direction_packed(design, array("d", targets), width)
+
+
+def _pack_regression_examples(values: Sequence[tuple[float, ...]],
+                              targets: Sequence[float], width: int) -> tuple[array, array] | None:
+    """Fill unpublished columns for exact tuples and finite floats."""
+    if type(values) not in (list, tuple) or type(targets) not in (list, tuple) or len(values) != len(targets):
+        return None
+    pack = getattr(load("episodes"), "pack_regression_examples", None)
+    if pack is None:
+        return None
+    zero = array("d", [0.0])
+    design = zero * (len(values) * width)
+    feedback = zero * len(targets)
+    return (design, feedback) if pack(tuple(values), tuple(targets), width, design, feedback) else None
 
 
 def propose_projections(incumbent: Module, measurement: Module,
@@ -467,11 +484,13 @@ def fit_polynomial_regression_features(measurement: Module,
         # With no terms or no permitted degree, there is no fit to prepare.
         if not dimension or dimension > max_terms:
             return []
-        if any(len(snapshot) != dimension for snapshot in snapshots):
-            raise ValueError("polynomial input dimension differs from training")
-        packed = array("d", (value for snapshot in snapshots for value in snapshot))
+        columns = _pack_regression_examples(snapshots, targets, dimension)
+        if columns is None:
+            if any(len(snapshot) != dimension for snapshot in snapshots):
+                raise ValueError("polynomial input dimension differs from training")
+            columns = array("d", (value for snapshot in snapshots for value in snapshot)), array("d", targets)
         del snapshots
-        return fit_polynomial_regression_packed(measurement, packed, array("d", targets),
+        return fit_polynomial_regression_packed(measurement, *columns,
             dimension=dimension, max_degree=max_degree, max_terms=max_terms, max_error=max_error,
             lifting_cost=lifting_cost, projection_cost=projection_cost)
     dimension = len(_vector(invoke_scoped(measurement, *rows[0])))

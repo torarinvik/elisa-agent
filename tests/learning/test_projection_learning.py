@@ -2,7 +2,7 @@
 
 import random
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -592,6 +592,40 @@ def test_prototype_growth_stops_after_explaining_training_ambiguity() -> None:
         fit(max_centroids=8, max_errors=-1)
     with pytest.raises(ValueError, match="positive"):
         fit(max_centroids=0, max_errors=0)
+
+
+@fitted_natively
+def test_bulk_projection_rows_preserve_scalar_conversion(monkeypatch: pytest.MonkeyPatch) -> None:
+    from nca.learning.projections import _regression_direction
+
+    kernel = native.load("episodes")
+    pack = getattr(kernel, "pack_regression_examples", None)
+    if pack is None:
+        pytest.skip("needs the bulk regression row encoder")
+    admitted: list[bool] = []
+    converted: list[float] = []
+
+    def record(*args: object) -> bool:
+        answer = bool(pack(*args))
+        admitted.append(answer)
+        return answer
+
+    class Feedback:
+        def __float__(self) -> float:
+            converted.append(17.0)
+            return 17.0
+
+    monkeypatch.setattr(kernel, "pack_regression_examples", record)
+    rows = [(1.0, 0.0), (2.0, 1.0), (3.0, 0.0), (5.0, 3.0)]
+    targets = (3.0, 7.0, 7.0, 17.0)
+    expected = _regression_direction(rows, targets)
+    actual = _regression_direction(rows, (*targets[:3], cast(float, Feedback())))
+    assert actual == expected
+    assert expected == pytest.approx((2.0, 2.0))
+    assert admitted == [True, False]
+    assert converted == [17.0]
+    with pytest.raises(ValueError, match="inconsistent vector dimensions"):
+        _regression_direction([rows[0], rows[1][1:]], targets[:2])
 
 
 @fitted_natively
