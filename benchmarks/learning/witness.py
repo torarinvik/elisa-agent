@@ -23,6 +23,18 @@ class _Flip:
 
 
 def composed() -> tuple[Callable[[], int], Callable[[], None]]:
+    return _composed(None)
+
+
+def composed_zero_room() -> tuple[Callable[[], int], Callable[[], None]]:
+    return _composed(0)
+
+
+def fit_zero_room() -> tuple[Callable[[], int], Callable[[], None]]:
+    return _composed(0, fit=True)
+
+
+def _composed(room: int | None, *, fit: bool = False) -> tuple[Callable[[], int], Callable[[], None]]:
     library = Path(os.environ["NCA_BENCH_PORT_EXPERT"])
     search = NativeWitnessLibrary(
         [_Flip("source", "middle"), _Flip("middle", "target")], [library, library],
@@ -37,7 +49,12 @@ def composed() -> tuple[Callable[[], int], Callable[[], None]]:
 
     def run() -> int:
         nonlocal result
-        result = search.search(values, ends, targets, depth=3, expansions=32)
+        if fit:
+            routes, offsets, _ = search.fit(values, ends, targets, max_depth=3,
+                                           max_expansions=32, max_work=64, room=room)
+            result = routes, offsets
+        else:
+            result = search.search(values, ends, targets, depth=3, expansions=32, room=room)
         return count
 
     def check() -> None:

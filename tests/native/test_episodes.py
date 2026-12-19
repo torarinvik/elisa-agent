@@ -9,6 +9,7 @@ from array import array
 from dataclasses import replace
 from pathlib import Path
 from typing import Never, Sequence
+from unittest.mock import patch
 from weakref import ref
 
 import pytest
@@ -1411,7 +1412,21 @@ def test_native_search_retains_routes_across_growth() -> None:
     assert list(routes) == [-64, -1]
     assert list(offsets) == [1, 2, 2]
     assert list(counts) == [128, 64, 64, 64, 0, 2, 1, 1, 1, 0, 128, 64, 64, 64, 0]
-    assert witnesses.search(values, ends, targets, depth=2, expansions=100, room=0) == (routes, offsets)
+    kernel = witnesses.experts.kernel
+    with patch.object(kernel, "search_witnesses_packed", wraps=kernel.search_witnesses_packed) as search:
+        assert witnesses.search(values, ends, targets, depth=2, expansions=100, room=0) == (routes, offsets)
+        search.assert_called_once()
+
+    with pytest.raises(kernel.EpisodeError):
+        witnesses.search(values, ends, array("q", [1 << 62]), depth=2, expansions=100, room=0)
+
+    settings = dict(max_depth=2, max_expansions=100, max_work=512)
+    with patch.object(kernel, "fit_witnesses_packed", wraps=kernel.fit_witnesses_packed) as fit:
+        fitted, fitted_ends, spent = witnesses.fit(values, ends, targets, room=0, **settings)
+        fit.assert_called_once()
+    assert (fitted, fitted_ends) == (routes, offsets)
+    with patch.object(kernel, "fit_witnesses_packed", None):
+        assert witnesses.fit(values, ends, targets, **settings) == (fitted, fitted_ends, spent)
 
     routes, offsets, counts = enumeration.search(
         values, ends, targets, max_size=1, max_work=4, value_room=1, room=0)

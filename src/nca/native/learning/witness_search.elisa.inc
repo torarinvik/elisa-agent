@@ -353,23 +353,62 @@ extend Native:
         # up to `fallback_size`, spending at most `fallback_work` and failing an answer longer than
         # `value_room` bytes; a `fallback_size` of 0 has none.
         def search_witnesses(paths: view[u8], path_ends: view[i64], shapes: view[i64], rule_columns: view[i64], rule_ends: view[i64], patterns: EnumerationTables, fallback_size: i64, fallback_work: i64, value_room: i64, hinted: bool, scope: view[i64], goal: i64, values: view[u8], value_ends: view[i64], target_ends: view[i64], depth: i64, expansions: i64, oracle_path: view[u8], query_limit: i64, routes: mutable view[i64], route_ends: mutable view[i64]) -> i64 error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            found = try witness_routes(paths, path_ends, shapes, rule_columns, rule_ends, patterns, fallback_size, fallback_work, value_room, hinted, scope, goal, values, value_ends, target_ends, depth, expansions, oracle_path, query_limit, route_ends.len) can Global{Read,Write}
+            can WitnessOutput with BoundedWitnesses(routes):
+                written: i64 = (try publish_witness_routes(found, route_ends)).i64()
+                return written if written.usize() <= routes.len else -2 - written
+
+        # Own the output when the caller cannot bound the winning routes. Words in
+        # the returned bytes have the host's native i64 representation.
+        def search_witnesses_packed(paths: view[u8], path_ends: view[i64], shapes: view[i64], rule_columns: view[i64], rule_ends: view[i64], patterns: EnumerationTables, fallback_size: i64, fallback_work: i64, value_room: i64, hinted: bool, scope: view[i64], goal: i64, values: view[u8], value_ends: view[i64], target_ends: view[i64], depth: i64, expansions: i64, oracle_path: view[u8], query_limit: i64, room: usize, route_ends: mutable view[i64]) -> darray[u8] error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            raise EpisodeError.ResourceLimit if room > MaxWitnessWords
+            found = try witness_routes(paths, path_ends, shapes, rule_columns, rule_ends, patterns, fallback_size, fallback_work, value_room, hinted, scope, goal, values, value_ends, target_ends, depth, expansions, oracle_path, query_limit, route_ends.len) can Global{Read,Write}
+            output: mutable darray[u8] = []
+            output <- output.reserve(room * size_of(i64))
+            _ = |output, route_ends|
+                can WitnessOutput with PackedWitnesses(&output):
+                    _ = try publish_witness_routes(found, route_ends) can Unsafe.PointerCast
+            output
+
+    private:
+        const MaxWitnessWords: usize = 0x0FFFFFFFFFFFFFFF.usize()
+
+        effect WitnessOutput:
+            def write(start: usize, route: view[i64]) -> void
+
+        handler static BoundedWitnesses(output: mutable view[i64]) for WitnessOutput:
+            def write(start: usize, route: view[i64]) -> void:
+                for index, word in route.enumerate() |output|:
+                    output[start + index] <- word if start + index < output.len
+
+        handler static PackedWitnesses(output: mutable darray[u8]&) for WitnessOutput:
+            def write(start: usize, route: view[i64]) -> void:
+                return if route.len == 0
+                bytes: view[u8] =
+                    first: u8& = (&route[0]).cast[u8&] can Unsafe.PointerCast
+                    DynArrayView{data: first, len: route.len * size_of(i64)}
+                output.extend(bytes)
+
+        def publish_witness_routes(found: darray[darray[i64]]&, ends: mutable view[i64]) -> usize error[EpisodeError] can[WitnessOutput, Abort.Panic]:
+            requires found.count == ends.len
+            for target, route in found.enumerate() |ends, written: mutable usize = 0| -> written:
+                raise EpisodeError.ResourceLimit if route.count > MaxWitnessWords - written
+                WitnessOutput.write(written, route[:])
+                written <- written + route.count
+                ends[target] <- written.i64()
+
+        def witness_routes(paths: view[u8], path_ends: view[i64], shapes: view[i64], rule_columns: view[i64], rule_ends: view[i64], patterns: EnumerationTables, fallback_size: i64, fallback_work: i64, value_room: i64, hinted: bool, scope: view[i64], goal: i64, values: view[u8], value_ends: view[i64], target_ends: view[i64], depth: i64, expansions: i64, oracle_path: view[u8], query_limit: i64, outputs: usize) -> darray[darray[i64]] error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            ensure result.count == outputs
             raise EpisodeError.InvalidContract if:
-                depth < 1 or expansions < 1 or query_limit < 0 or scope.len == 0 or value_ends.len % (scope.len + 1) != 0 or route_ends.len != target_ends.len or fallback_size < 0 or fallback_work < 1 or value_room < 1
-                not all index in 0..<target_ends.len where target_ends[index] > (target_ends[index - 1] if index > 0 else 0) and target_ends[index].usize() * (scope.len + 1) <= value_ends.len
+                depth < 1 or expansions < 1 or query_limit < 0 or scope.len == 0 or value_ends.len % (scope.len + 1) != 0 or outputs != target_ends.len or fallback_size < 0 or fallback_work < 1 or value_room < 1
+                not all index in 0..<target_ends.len where target_ends[index] > (target_ends[index - 1] if index > 0 else 0) and target_ends[index].usize() <= value_ends.len / (scope.len + 1)
             try check_packed(values, value_ends)
             found: darray[darray[i64]] =
                 library: SearchContext = try asking_library(try search_library(paths, path_ends, shapes, rule_columns, rule_ends, patterns, fallback_size, fallback_work, value_room, hinted), oracle_path, query_limit) can Global{Read,Write}
                 [searched_target(library, scope, values, value_ends, (target_ends[target - 1] if target > 0 else 0).usize(), target_ends[target].usize(), goal, depth, expansions) for target in 0..<target_ends.len]
             raise EpisodeError.ReleaseFailed if not (settled() can Global{Read,Write})
-            # Entries past the room are counted, not written, so a short `routes` learns its need.
-            for target, route in found.enumerate() |routes, route_ends, written: mutable i64 = 0| -> (written if written.usize() <= routes.len else -2 - written):
-                for entry in route |routes, written|:
-                    if written.usize() < routes.len:
-                        routes[written.usize()] <- entry
-                    written <- written + 1
-                route_ends[target] <- written
+            found
 
-    private:
         def value_at(values: view[u8], ends: view[i64], index: usize) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
             [byte for byte in values[(ends[index - 1] if index > 0 else 0).usize():ends[index].usize()]]
 

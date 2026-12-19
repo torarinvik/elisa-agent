@@ -11,6 +11,7 @@ experts, rules and patterns once and searches many targets in one call.
 from array import array
 from collections.abc import Callable, Iterator, Sequence
 from itertools import accumulate, product
+from operator import index
 from pathlib import Path
 from typing import Any
 
@@ -104,6 +105,21 @@ def _searched(call: Callable[[array, array], int], targets: int, room: int | Non
         if written >= 0:
             return routes[:written], route_ends
         room = -2 - written
+
+
+def _witness_output(kernel: Any, operation: str, arguments: tuple[Any, ...], targets: int,
+                    room: int | None, *counters: array) -> tuple[array, array]:
+    room = 16 * targets if room is None else index(room)
+    if room < 0:
+        raise ValueError("room must be non-negative")
+    owned = getattr(kernel, operation + "_packed", None)
+    if owned is None:
+        bounded = getattr(kernel, operation)
+        return _searched(lambda routes, ends: bounded(*arguments, routes, ends, *counters), targets, room)
+    ends = array("q", [0]) * targets
+    routes = array("q")
+    routes.frombytes(owned(*arguments, room, ends, *counters))
+    return routes, ends
 
 
 class NativeEnumeration:
@@ -245,9 +261,9 @@ class NativeWitnessLibrary:
         """
         if type(query_limit) is not int or query_limit < 0:
             raise ValueError("the query limit is a non-negative integer")
-        return _searched(lambda routes, ends: self.experts.kernel.search_witnesses(
-            *self._fixed, values, value_ends, target_ends, depth, expansions,
-            b"" if oracle is None else native.library_path(oracle), query_limit, routes, ends), len(target_ends), room)
+        arguments = (*self._fixed, values, value_ends, target_ends, depth, expansions,
+                     b"" if oracle is None else native.library_path(oracle), query_limit)
+        return _witness_output(self.experts.kernel, "search_witnesses", arguments, len(target_ends), room)
 
     def fit(self, values: bytes, value_ends: array, target_ends: array, *, max_depth: int, max_expansions: int,
             max_work: int, room: int | None = None, oracle: Path | None = None,
@@ -272,9 +288,9 @@ class NativeWitnessLibrary:
             raise ValueError("the query limit is a non-negative integer")
         counters = array("q", [0]) * (2 * len(target_ends))
         fixed = (*self._fixed[:11], *self._fixed[12:])
-        routes, route_ends = _searched(lambda routes, ends: self.experts.kernel.fit_witnesses(
-            *fixed, values, value_ends, target_ends, max_depth, max_expansions, max_work, max(1, self._fixed[11]),
-            b"" if oracle is None else native.library_path(oracle), query_limit, routes, ends, counters), len(target_ends), room)
+        arguments = (*fixed, values, value_ends, target_ends, max_depth, max_expansions, max_work,
+                     max(1, self._fixed[11]), b"" if oracle is None else native.library_path(oracle), query_limit)
+        routes, route_ends = _witness_output(self.experts.kernel, "fit_witnesses", arguments, len(target_ends), room, counters)
         return routes, route_ends, counters
 
     def plan(self, route: Sequence[int]) -> Plan:
