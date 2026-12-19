@@ -884,7 +884,8 @@ class IndexedInquirySession:
         if catalog is not None:
             action_count = len(catalog.actions)
         self._kernel = _episodes()
-        if not hasattr(self._kernel, "open_indexed_inquiry") or not hasattr(self._kernel, "step_retained_inquiry"):
+        if not all(hasattr(self._kernel, entry) for entry in
+                   ("open_indexed_inquiry", "step_retained_inquiry", "close_indexed_inquiry")):
             raise RuntimeError("indexed inquiry sessions require a compiled episodes extension with retained inquiry")
         self._lock = Lock()
         self._probes = index(probes)
@@ -970,9 +971,11 @@ class IndexedInquirySession:
         return IndexedInquiryReplay(view[:held], lengths, votes)
 
     def close(self) -> None:
-        """Release the retained native state."""
+        """Release the retained native state now. Later calls raise RuntimeError."""
         with self._lock:
-            self._handle = None
+            handle, self._handle = self._handle, None
+            if handle is not None:
+                self._kernel.close_indexed_inquiry(handle)
 
     def __enter__(self) -> Self:
         return self

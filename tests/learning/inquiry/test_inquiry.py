@@ -734,6 +734,25 @@ def test_indexed_session_retains_native_state_and_returns_owned_results() -> Non
         learner.step(rows[:0], actions[:0], good[:0], queries[6:], asked[6:])
 
 
+def test_a_closed_native_learner_rejects_every_retained_entry() -> None:
+    from nca.learning.inquiry import IndexedInquirySession
+
+    session = IndexedInquirySession(2, action_count=2, largest=1)
+    kernel, handle = session._kernel, session._handle
+    session.close()
+    session.close()
+    codes, verdicts = np.zeros(0, dtype=np.int64), np.zeros(0, dtype=np.uint8)
+    ends, lengths = np.zeros(1, dtype=np.int64), np.zeros(1, dtype=np.int64)
+    view, votes = np.zeros(2, dtype=np.int64), np.zeros(0, dtype=np.float64)
+    with pytest.raises(kernel.EpisodeError):
+        kernel.close_indexed_inquiry(handle)
+    with pytest.raises(kernel.EpisodeError):
+        kernel.step_retained_inquiry(handle, codes, codes, verdicts, codes, codes, votes, view)
+    with pytest.raises(kernel.EpisodeError):
+        kernel.replay_retained_inquiry(handle, codes, codes, verdicts, ends, codes, codes, ends, view, lengths, votes)
+    assert lengths.tolist() == [-1]
+
+
 def test_packed_verdicts_are_snapshotted_before_label_callbacks() -> None:
     from unittest.mock import patch
 

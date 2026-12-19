@@ -690,6 +690,7 @@ export pymodule episodes:
     fn stage_indexed_judgements
     fn replay_indexed_inquiry
     fn open_indexed_inquiry
+    fn close_indexed_inquiry
     fn step_retained_inquiry
     fn replay_retained_inquiry
     fn project_readings

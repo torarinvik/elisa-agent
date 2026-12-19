@@ -2211,7 +2211,10 @@ Python producers can use `IndexedInquirySession` as a context manager.
 Each `step` submits one batch of judgments and full-width queries in one
 call. Elisa validates the queries before admitting the batch, and the
 returned view and votes are backed by caller-owned arrays. The session
-retains the learner in a private arena and releases it on close.
+retains the learner in a private arena. `close` releases that arena through
+the native `close_indexed_inquiry` call, and every later step, replay or
+close of the same learner is rejected. A session that is never closed is
+released when its capsule is collected.
 
 A producer with stable action labels can open the session with an
 `InquiryActionCatalog`. The catalog's `prepare` method resolves labels into
