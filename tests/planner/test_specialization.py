@@ -292,7 +292,9 @@ def test_packed_scope_boundaries(width: int) -> None:
         assert failure.value.code == 1
 
 
-def test_joined_graph_decodes_only_inspected_bindings(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("required", [frozenset(), frozenset({1, 2})])
+def test_joined_graph_decodes_only_inspected_bindings(
+        monkeypatch: pytest.MonkeyPatch, required: frozenset[int]) -> None:
     from nca.planner import specialize
 
     modules = [
@@ -300,7 +302,6 @@ def test_joined_graph_decodes_only_inspected_bindings(monkeypatch: pytest.Monkey
         Declaration(Manifest("pair", "1", Contract(("x[?b]", "y[?a,?b]"), "goal"))),
     ]
     available = ("x[pair[p,q]]", "x[pair[p,q]]", "y[t,pair[p,q]]")
-    required = frozenset({1, 2})
     with monkeypatch.context() as patch:
         def fail(*args: object) -> str:
             raise AssertionError("price and frontier setup must not unpack bindings")

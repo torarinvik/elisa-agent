@@ -31,11 +31,20 @@ from nca.planner.terms import Apply, Given, Map, Plan
 if TYPE_CHECKING:
     from nca.optimize import Option
 
+
 DEFAULT_EXPANSION_BYTES = 64 * 1024 * 1024
 """Additional packed graph storage for required input positions."""
 
 DEFAULT_FRONTIER_BYTES = 64 * 1024 * 1024
 """Maximum retained decision buffer storage for a Pareto batch."""
+
+
+def _resizable_column(values: array | memoryview) -> array:
+    if isinstance(values, array):
+        return values
+    result = array(values.format)
+    result.frombytes(values.cast("B"))
+    return result
 
 
 def _nonnegative(value: float) -> bool:
@@ -144,11 +153,11 @@ class GroundPlanner:
     _width: int
     _given: bytearray
     _optional: array[int] | None
-    _outputs: array[int]
+    _outputs: array[int] | memoryview
     _splits: array[int]
-    _ends: array[int]
-    _inputs: array[int]
-    _prices: array[float]
+    _ends: array[int] | memoryview
+    _inputs: array[int] | memoryview
+    _prices: array[float] | memoryview
     _fixed: array[float]
     _rates: array[float]
 
@@ -270,16 +279,21 @@ class GroundPlanner:
                 if error.code == 4:
                     raise MemoryError("required positions exceed max_expansion_bytes") from error
                 raise
+            outputs = _resizable_column(self._outputs)
+            ends = _resizable_column(self._ends)
+            inputs = _resizable_column(self._inputs)
+            prices = _resizable_column(self._prices)
             self._given.extend(bytes(extra["vertices"]))
-            for indices in (self._outputs, self._splits, self._ends, self._origins):
+            for indices in (outputs, self._splits, ends, self._origins):
                 indices.extend(array("q", [0]) * extra["rules"])
-            self._prices.extend(array("d", [0.]) * extra["rules"])
-            self._inputs.extend(array("q", [0]) * extra["ports"])
+            prices.extend(array("d", [0.]) * extra["rules"])
+            inputs.extend(array("q", [0]) * extra["ports"])
             for coefficients in (self._fixed, self._rates):
                 coefficients.extend(array("d", [0.]) * extra["ports"])
-            self._offset = kernel.expand(self._type_count, vertices, base, self._given, self._outputs,
-                                         self._splits, self._ends, self._inputs, self._prices,
+            self._offset = kernel.expand(self._type_count, vertices, base, self._given, outputs,
+                                         self._splits, ends, inputs, prices,
                                          self._fixed, self._rates, self._origins)
+            self._outputs, self._ends, self._inputs, self._prices = outputs, ends, inputs, prices
             self._width = len(self._given)
 
         if (self._joined is not None and self._base_rules and self._depth_limit
@@ -337,7 +351,9 @@ class GroundPlanner:
             for c in (m.manifest.contract for m in graph.modules))
         self._outputs = graph.outputs
         self._ends = graph.limits
-        self._splits = array("q", [0]) + self._ends[:-1] if self._ends else array("q")
+        self._splits = array("q", [0]) if self._ends else array("q")
+        if self._ends:
+            self._splits.frombytes(memoryview(self._ends)[:-1].cast("B"))
         self._inputs = graph.inputs
         self._prices = graph.prices
         self._fixed = array("d", [0.]) * len(self._inputs)
@@ -628,7 +644,8 @@ class GroundPlanner:
         return roots
 
     @cached_property
-    def _search_columns(self) -> tuple[bytearray, array[int], array[int], array[int], int]:
+    def _search_columns(self) -> tuple[bytearray, array[int] | memoryview,
+                                       array[int] | memoryview, array[int] | memoryview, int]:
         graph = self._positional
         if graph is None:
             return self._given, self._outputs, self._ends, self._inputs, self._offset

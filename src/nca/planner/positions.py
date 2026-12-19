@@ -21,7 +21,8 @@ class PositionGraph:
     @classmethod
     def install(cls, kernel: ModuleType, width: int, limits: array[int], supplied: array[int],
                 required: frozenset[int], budget: int,
-                outputs: array[int], splits: array[int], ends: array[int], inputs: array[int],
+                outputs: array[int] | memoryview, splits: array[int],
+                ends: array[int] | memoryview, inputs: array[int] | memoryview,
                 generations: array[int], rules: int, patterns: bytes) -> PositionGraph:
         """Retain only populated columns after native graph discovery. Scope s supplies the
         absolute vertices `supplied[limits[s - 1]:limits[s]]`."""

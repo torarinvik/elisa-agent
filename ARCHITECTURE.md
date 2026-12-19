@@ -2749,8 +2749,11 @@ catalog. Constructors introduced by one request keep that request's
 numbering. Current prices and each newly grounded graph remain independent.
 Elisa grows the flat join's typed workspace within the term and record
 budget, then publishes only the initialized graph columns. The Python
-binding transfers them in one packed result. The control includes native
-growth and graph construction and excludes solving.
+binding transfers them in one packed result. Ordinary solves borrow typed
+views of a single writable buffer. When a request requires input-position
+expansion, only the columns that grow are copied into resizable arrays.
+The control includes native growth and graph construction and excludes
+solving.
 Pricing, minimum depth and earliest prefix share one traversal of input
 masks. It verifies that optional vertices are distinct installed givens,
 preserves fixed givens and replaces every optional bit on each row. Static

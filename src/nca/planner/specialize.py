@@ -213,7 +213,7 @@ def _registered_rules(contracts: Sequence[Contract], *, forward: bool = False,
     return _register_rules(patterns, forward)
 
 
-def _decode(constructors: tuple[tuple[str, int], ...], pool: array[int],
+def _decode(constructors: tuple[tuple[str, int], ...], pool: array[int] | memoryview,
             first: int, stop: int) -> TypeId:
     stack: list[str] = []
     for token in reversed(pool[first:stop]):
@@ -231,13 +231,13 @@ class JoinedGraph:
     modules: tuple[Module, ...]
     names: tuple[tuple[str, ...], ...]
     catalog: tuple[tuple[str, int], ...]
-    pool: array[int]
-    records: array[int]
-    origins: array[int]
-    outputs: array[int]
-    limits: array[int]
-    inputs: array[int]
-    prices: array[float]
+    pool: array[int] | memoryview
+    records: array[int] | memoryview
+    origins: array[int] | memoryview
+    outputs: array[int] | memoryview
+    limits: array[int] | memoryview
+    inputs: array[int] | memoryview
+    prices: array[float] | memoryview
     vertices: int
     goal_vertices: array[int] | None
 
@@ -272,26 +272,23 @@ class JoinedGraph:
 def _packed_joined_graph(modules: Sequence[Module], rules: _RegisteredRules,
                          catalog: tuple[tuple[str, int], ...], layout: Mapping[str, int],
                          columns: bytes) -> JoinedGraph:
-    data = memoryview(columns)
-    offset = 0
-
-    def column(kind: str, size: int) -> array:
-        nonlocal offset
-        values = array(kind)
-        end = offset + values.itemsize * size
-        values.frombytes(data[offset:end])
-        offset = end
-        return values
-
-    pool = column("q", layout["terms"])
-    records = column("q", layout["records"])
-    origins = column("q", layout["rules"])
-    outputs = column("q", layout["rules"])
-    limits = column("q", layout["rules"])
-    inputs = column("q", layout["ports"])
-    prices = column("d", layout["rules"])
-    if offset != len(data):
+    words = memoryview(bytearray(columns)).cast("q")
+    term_end = layout["terms"]
+    record_end = term_end + layout["records"]
+    count = layout["rules"]
+    origin_end = record_end + count
+    output_end = origin_end + count
+    limit_end = output_end + count
+    input_end = limit_end + layout["ports"]
+    if input_end + count != len(words):
         raise RuntimeError("invalid packed planner columns")
+    pool = words[:term_end]
+    records = words[term_end:record_end]
+    origins = words[record_end:origin_end]
+    outputs = words[origin_end:output_end]
+    limits = words[output_end:limit_end]
+    inputs = words[limit_end:input_end]
+    prices = words[input_end:].cast("B").cast("d")
     return JoinedGraph(tuple(modules), rules.names, catalog, pool, records, origins,
                        outputs, limits, inputs, prices, layout["vertices"], None)
 
