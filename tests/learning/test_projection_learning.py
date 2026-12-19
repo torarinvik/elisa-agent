@@ -644,7 +644,8 @@ def test_prototype_growth_stops_after_explaining_training_ambiguity() -> None:
 
 
 @fitted_natively
-def test_bulk_projection_rows_preserve_scalar_conversion(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("subclass", [False, True])
+def test_bulk_projection_rows_preserve_scalar_conversion(monkeypatch: pytest.MonkeyPatch, subclass: bool) -> None:
     from nca.learning.projections import _regression_direction
 
     kernel = native.load("episodes")
@@ -664,15 +665,21 @@ def test_bulk_projection_rows_preserve_scalar_conversion(monkeypatch: pytest.Mon
             converted.append(17.0)
             return 17.0
 
+    class DerivedFeedback(float):
+        def __float__(self) -> float:
+            converted.append(99.0)
+            return 99.0
+
     monkeypatch.setattr(kernel, "pack_regression_examples", record)
     rows = [(1.0, 0.0), (2.0, 1.0), (3.0, 0.0), (5.0, 3.0)]
     targets = (3.0, 7.0, 7.0, 17.0)
     expected = _regression_direction(rows, targets)
-    actual = _regression_direction(rows, (*targets[:3], cast(float, Feedback())))
+    custom = DerivedFeedback(17.0) if subclass else cast(float, Feedback())
+    actual = _regression_direction(rows, (*targets[:3], custom))
     assert actual == expected
     assert expected == pytest.approx((2.0, 2.0))
     assert admitted == [True, False]
-    assert converted == [17.0]
+    assert converted == ([] if subclass else [17.0])
     with pytest.raises(ValueError, match="inconsistent vector dimensions"):
         _regression_direction([rows[0], rows[1][1:]], targets[:2])
 

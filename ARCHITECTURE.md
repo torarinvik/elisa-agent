@@ -2712,7 +2712,15 @@ four outputs, as `fit_vector_affine` is called with tuples.
 `pack_affine_examples` checks exact tuple rows and finite, exact floats
 and packs both columns in one call. Custom sequences and tuple subclasses
 use the Python observation rules. The CPU control charges the entire packing
-call to the host because it reads Python objects.
+call to the host because it reads Python objects. Float row packing and
+snapshot capture select a static type inspection handler per batch. They use
+the borrowed `Py_TYPE` accessor when CPython exports it and otherwise use
+`PyObject_Type` with a matching release. The 256-example tuple affine
+control used 9.45–9.93% outside Elisa in ten 64-batch samples.
+`learning.acquisition:centered_projection --kernel episodes --entry
+centered_regression` fits from 4,096 tuples of eight inputs with scalar
+feedback. Ten 64-batch samples used 4.67–4.85% outside Elisa at two
+crossings per fit, including the host packing call.
 `learning.acquisition:packed_fit` fits the same examples
 packed through an `AffineFitting` reused from fit to fit, as a loop proposing
 candidates does: 0.12 ms a batch, 0.51–0.60%. An adapter's manifest, whose
