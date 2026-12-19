@@ -40,6 +40,18 @@ def test_joined_installation_keeps_request_types_and_prices_independent() -> Non
         (original,), root, "goal", 1, 2)
 
 
+def test_grounding_registration_rechecks_mutable_input_patterns() -> None:
+    from nca.planner.specialize import supported_instances
+
+    inputs = ["pair[?source,?result]"]
+    # Unchecked callers can pass a list through the Python API.
+    contract = Contract(inputs, "box[?result]")  # type: ignore[arg-type]
+    modules = (Declaration(Manifest("producer", "1", contract)),)
+    assert supported_instances(modules, ("pair[a,b]",), ("box[b]",))
+    inputs[0] = "left[?source]"
+    assert not supported_instances(modules, ("left[a]",), ("box[b]",))
+
+
 def test_instances_match_both_search_oracles() -> None:
     rng = Random(1703)
     templates = [

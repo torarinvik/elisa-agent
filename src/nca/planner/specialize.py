@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import operator
 import sys
 from array import array
 from collections import Counter
@@ -58,62 +59,88 @@ class FirstMap:
     priority_sources: tuple[TypeId, ...] | None
 
 
-def _check_sources(contracts: Sequence[Contract], available: Sequence[TypeId],
-                   goals: Sequence[TypeId]) -> bool:
-    """Can output-directed expansion miss a polymorphic map source?"""
-    return (any(c.polymorphic and (isinstance(parse_type(c.output), Var)
-                                   or elem_type(c.output) is not None) for c in contracts)
-            and any(_contains_sequence(parse_type(t))
-                    for t in (*available, *goals, *(t for c in contracts for t in _types(c)))))
+@dataclass(frozen=True, slots=True, eq=False)
+class _GroundingLibrary:
+    contracts: tuple[Contract, ...]
+    patterns: tuple[tuple[TypeId, ...], ...]
+    free: bool
+    polymorphic: bool
+    slots: bool
+    input_determined: bool
+    sequence_output: bool
+    polymorphic_source: bool
+    sequence_pattern: bool
+
+    def may_need_sources(self, available: Sequence[TypeId], goals: Sequence[TypeId]) -> bool:
+        """Can output-directed expansion miss a polymorphic map source?"""
+        return self.polymorphic_source and (
+            self.sequence_pattern or any(_contains_sequence(parse_type(t)) for t in (*available, *goals)))
+
+    def flat_join(self, available: Sequence[TypeId]) -> bool:
+        return (not self.polymorphic and not self.sequence_output
+                and all(elem_type(t) is None for t in available))
+
+    def scoped(self, available: Sequence[TypeId], goals: Sequence[TypeId]) -> bool:
+        """The input-determined library needs forward grounding in each scope."""
+        if not self.input_determined:
+            return False
+        if self.slots:
+            return self.free or self.may_need_sources(available, goals)
+        return self.free and not self.polymorphic and not self.flat_join(available)
 
 
-def _input_determined(contracts: Sequence[Contract]) -> bool:
-    """Every type variable of every contract, its slots' included, occurs in its inputs, so
-    deriving forward from a scope's givens grounds it (THEORY §2.19)."""
-    return all(c.variables <= frozenset().union(*(variables_of(t) for t in c.inputs))
-               for c in contracts)
+_recent_grounding_library: _GroundingLibrary | None = None
 
 
-def _free_join(contracts: Sequence[Contract], available: Sequence[TypeId]) -> bool:
-    """Free contracts with ground outputs and no sequence to map over: one joined scope."""
-    return (not any(c.polymorphic for c in contracts)
-            and not any(elem_type(c.output) is not None for c in contracts)
-            and all(elem_type(t) is None for t in available))
-
-
-def _scoped_grounding(contracts: Sequence[Contract], available: Sequence[TypeId],
-                      goals: Sequence[TypeId]) -> bool:
-    """Input-determined contracts that output-directed specialization and the joined scope
-    cannot ground, because a contract with slots is free or a map needs sources, or because
-    free contracts meet sequences. Grounded forward scope by scope in Elisa, map bodies'
-    scopes included."""
-    if not _input_determined(contracts):
-        return False
-    free = any(c.free for c in contracts)
-    if any(c.slots for c in contracts):
-        return free or _check_sources(contracts, available, goals)
-    return (free and not any(c.polymorphic for c in contracts)
-            and not _free_join(contracts, available))
+def _grounding_library(contracts: tuple[Contract, ...]) -> _GroundingLibrary:
+    global _recent_grounding_library
+    recent = _recent_grounding_library
+    if (recent is not None and len(contracts) == len(recent.contracts)
+            and all(map(operator.is_, contracts, recent.contracts))):
+        return recent
+    patterns = tuple(_types(contract) for contract in contracts)
+    polymorphic_source = any(c.polymorphic and (
+        isinstance(parse_type(c.output), Var) or elem_type(c.output) is not None) for c in contracts)
+    library = _GroundingLibrary(
+        contracts, patterns,
+        free=any(c.free for c in contracts),
+        polymorphic=any(c.polymorphic for c in contracts),
+        slots=any(c.slots for c in contracts),
+        # Every variable in the output or slots must originate in an input.
+        input_determined=all(c.variables <= frozenset().union(*(variables_of(t) for t in c.inputs))
+                             for c in contracts),
+        sequence_output=any(elem_type(c.output) is not None for c in contracts),
+        polymorphic_source=polymorphic_source,
+        sequence_pattern=polymorphic_source and any(
+            _contains_sequence(parse_type(t)) for rule in patterns for t in rule),
+    )
+    if (all(type(c) is Contract and type(c.inputs) is tuple and type(c.slots) is tuple
+            and all(type(slot) is tuple and type(slot[0]) is tuple for slot in c.slots)
+            for c in contracts)
+            and all(type(t) is str for rule in patterns for t in rule)):
+        _recent_grounding_library = library
+    return library
 
 
 def scoped_fallback(modules: Sequence[Module]) -> bool:
     """Can forward grounding replace a map-source probe that stopped short of the depth?"""
-    return _input_determined([m.manifest.contract for m in modules])
+    return _grounding_library(tuple(m.manifest.contract for m in modules)).input_determined
 
 
 def supported_instances(modules: Sequence[Module], available: Sequence[TypeId],
                         goals: Sequence[TypeId]) -> bool:
     """Check installation prerequisites. Forward closure checks reachable map sources."""
-    contracts = [m.manifest.contract for m in modules]
-    if not any(c.free for c in contracts) and not _check_sources(contracts, available, goals):
+    library = _grounding_library(tuple(m.manifest.contract for m in modules))
+    if not library.free and not library.may_need_sources(available, goals):
         return True
     if not all(canonical_type(t) == t for t in (*available, *goals)):
         return False
-    if any(c.slots for c in contracts):
-        return _scoped_grounding(contracts, available, goals)
-    if any(c.polymorphic for c in contracts):
-        return _input_determined(contracts)
-    return _free_join(contracts, available) or _scoped_grounding(contracts, available, goals)
+    # The early return excludes the case with neither free variables nor
+    # map sources. Scoped and polymorphic libraries need input determination.
+    if library.slots or library.polymorphic:
+        return library.input_determined
+    # An input-determined library can choose flat or scoped grounding later.
+    return library.input_determined or library.flat_join(available)
 
 
 def _encode_term(constructors: dict[tuple[str, int], int], destination: array[int],
@@ -206,6 +233,11 @@ def _registered_rules(contracts: Sequence[Contract], *, forward: bool = False,
     # Flatten current declarations before computing the key. Costs, modules and
     # ground scopes are separate, and request-only constructors never enter the cache.
     patterns = tuple(_types(contract) for contract in contracts)
+    return _rules_for_patterns(patterns, forward=forward, map_body=map_body)
+
+
+def _rules_for_patterns(patterns: tuple[tuple[TypeId, ...], ...], *,
+                        forward: bool, map_body: bool) -> _RegisteredRules:
     if map_body:
         patterns += ((seq_type("?element"), "?element"),)
     if all(type(word) is str for rule in patterns for word in rule):
@@ -299,14 +331,15 @@ def specialize(kernel: ModuleType, modules: Sequence[Module],
     """Enumerate ground instances in Elisa, then unpack in registration order."""
     if not goals or fuel < 0 or not 0 <= budget <= sys.maxsize:
         raise ValueError("specialization requires goals, nonnegative fuel and a valid budget")
-    contracts = [m.manifest.contract for m in modules]
-    if not _sources and _scoped_grounding(contracts, available, goals):
+    contracts = tuple(m.manifest.contract for m in modules)
+    library = _grounding_library(contracts)
+    if not _sources and library.scoped(available, goals):
         return ScopedGrounding()
     seeds = array("q")
-    free = any(c.free for c in contracts)
-    join = free or (not _sources and _check_sources(contracts, available, goals))
-    forward = join and any(c.polymorphic for c in contracts)
-    rules = _registered_rules(contracts, forward=forward, map_body=not join)
+    free = library.free
+    join = free or (not _sources and library.may_need_sources(available, goals))
+    forward = join and library.polymorphic
+    rules = _rules_for_patterns(library.patterns, forward=forward, map_body=not join)
     constructors = rules.constructors.copy()
     targets = dict.fromkeys(available if join else goals)
     targets.update(dict.fromkeys(_sources))
@@ -367,7 +400,7 @@ def specialize(kernel: ModuleType, modules: Sequence[Module],
                 used = kernel.specialize(arities, rules.tokens, rules.ends, seeds, fuel,
                                          pool, records)
         except kernel.PlanningError as error:
-            if error.code == 5 and scoped_fallback(modules):
+            if error.code == 5 and library.input_determined:
                 return ScopedGrounding()
             if error.code == 5:
                 raise UnsupportedContract("reachable map source needs scopes beyond output-determined "

@@ -2743,10 +2743,13 @@ depths on a prepared graph and inspects each winning Python tree.
 This path currently exceeds the allowance.
 Measure changing input scopes separately with
 `planning:binding_installation --kernel planning --entry install_joined`.
-Repeated installations share the read-only declaration words and reuse
-encoded input types when their constructors belong to the declaration
-catalog. Constructors introduced by one request keep that request's
-numbering. Current prices and each newly grounded graph remain independent.
+Repeated installations of the same immutable contracts reuse the
+declaration checks for grounding. Input types and goals still determine
+whether the request needs separate scopes. Installations share the read-only
+declaration words and reuse encoded input types when their constructors
+belong to the declaration catalog. Constructors introduced by one request
+keep that request's numbering. Current prices and each newly grounded graph
+remain independent.
 Elisa grows the flat join's typed workspace within the term and record
 budget, then publishes only the initialized graph columns. The Python
 binding transfers them in one packed result. Ordinary solves borrow typed
