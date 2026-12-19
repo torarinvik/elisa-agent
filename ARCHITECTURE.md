@@ -2197,6 +2197,14 @@ call. Elisa validates the queries before admitting the batch, and the
 returned view and votes are backed by caller-owned arrays. The session
 retains the learner in a private arena and releases it on close.
 
+A producer with stable action labels can open the session with an
+`InquiryActionCatalog`. The catalog's `prepare` method resolves labels into
+a read-only action column that both `step` and `replay` can reuse. A prepared
+column belongs to the catalog that encoded it, so a session rejects a
+column from another catalog before admitting any judgments. Fresh Python
+labels still require Python lookups when preparing a new column. Producers
+that already generate integer IDs can pass their int64 columns directly.
+
 When several batches are ready, `IndexedInquirySession.replay` submits a
 window with paired cumulative ends. Elisa checks the entire window and stages
 its rows once. It admits each batch and scores its queries over the resulting

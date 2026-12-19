@@ -491,6 +491,10 @@ WORKLOADS: tuple[tuple[str, str, str, tuple[str, ...], tuple[str, ...]], ...] = 
      ("--entry", "replay_retained_inquiry", "--calls-per-batch", "4"), ()),
     ("inquiry retained windows, 32 batches per call", "learning.inquiry:replaying_retained_indexed_windows_of_32", "episodes",
      ("--entry", "replay_retained_inquiry", "--calls-per-batch", "2"), ()),
+    ("inquiry retained windows, prepared labels", "learning.inquiry:replaying_prepared_label_windows", "episodes",
+     ("--entry", "replay_retained_inquiry", "--calls-per-batch", "2"), ()),
+    ("inquiry retained windows, fresh labels", "learning.inquiry:replaying_fresh_label_windows", "episodes",
+     ("--entry", "replay_retained_inquiry", "--calls-per-batch", "2"), ()),
     ("live judging", "learning.inquiry:judging", "episodes", ("--entry", "inquire"), ("WORLD",)),
 )
 

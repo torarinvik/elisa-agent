@@ -221,9 +221,20 @@ def replaying_retained_indexed_windows_of_32() -> tuple[Callable[[], int], Calla
     return _appending(typed=True, scheduled_batches=64, window_batches=32)
 
 
+def replaying_prepared_label_windows() -> tuple[Callable[[], int], Callable[[], None]]:
+    """Reuse prepared judgment and query labels across runs."""
+    return _appending(typed=True, scheduled_batches=64, window_batches=32, catalogued=True)
+
+
+def replaying_fresh_label_windows() -> tuple[Callable[[], int], Callable[[], None]]:
+    """Include action label encoding for every incoming window."""
+    return _appending(typed=True, scheduled_batches=64, window_batches=32, catalogued=True, fresh_labels=True)
+
+
 def _appending(*, typed: bool, indexed: bool = False, indexed_votes: bool = False,
                scheduled_batches: int = 0, retained_session: bool = False,
-               window_batches: int = 0) -> tuple[Callable[[], int], Callable[[], None]]:
+               window_batches: int = 0, catalogued: bool = False,
+               fresh_labels: bool = False) -> tuple[Callable[[], int], Callable[[], None]]:
     import numpy as np
 
     from nca.learning.inquiry import (
@@ -293,6 +304,33 @@ def _appending(*, typed: bool, indexed: bool = False, indexed_votes: bool = Fals
                                                       full_queries[observations], requested[observations], query_cuts))
                 return len(rows)
 
+            if catalogued:
+                # Both controls use the same rows, verdicts, labels and query ordering.
+                labels = tuple(f"action-{action}" for action in range(4))
+                label_catalog = InquiryActionCatalog(labels)
+                incoming = tuple(labels[action] for action in actions)
+                questions = tuple(labels[action] for action in requested)
+                columns = [(incoming[judgments], questions[observations])
+                           for judgments, observations, _, _ in boundaries]
+                prepared = [] if fresh_labels else [
+                    (label_catalog.prepare(judged), label_catalog.prepare(asked)) for judged, asked in columns
+                ]
+
+                def run_catalogued_windows() -> int:
+                    windows.clear()
+                    with IndexedInquirySession(rows.shape[1], catalog=label_catalog,
+                                               largest=1, price=.1, limit=1) as learner:
+                        for position, (judgments, observations, judgment_cuts, query_cuts) in enumerate(boundaries):
+                            if fresh_labels:
+                                judgment_labels, query_labels = columns[position]
+                                judged = label_catalog.prepare(judgment_labels)
+                                asked = label_catalog.prepare(query_labels)
+                            else:
+                                judged, asked = prepared[position]
+                            windows.append(learner.replay(rows[judgments], judged, flags[judgments], judgment_cuts,
+                                                          full_queries[observations], asked, query_cuts))
+                    return len(rows)
+
         def run_schedule() -> int:
             nonlocal schedule
             schedule = replay_indexed_inquiry(rows, ids, flags, judgment_ends, full_queries, requested, query_ends,
@@ -336,7 +374,7 @@ def _appending(*, typed: bool, indexed: bool = False, indexed_votes: bool = Fals
     if retained_session:
         return run_retained, check
     if window_batches:
-        return run_windows, check
+        return (run_catalogued_windows if catalogued else run_windows), check
     return (run_schedule if scheduled_batches else run), check
 
 

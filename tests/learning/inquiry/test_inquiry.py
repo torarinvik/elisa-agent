@@ -581,6 +581,41 @@ def test_native_indexed_schedule_matches_incremental_inquiry(largest: int, keep:
         np.testing.assert_array_equal(after.votes, replayed.votes[8:])
 
 
+def test_retained_inquiry_accepts_prepared_columns_with_the_same_catalog() -> None:
+    labels = ("first", ("second", 1))
+    catalog = InquiryActionCatalog(labels)
+    other = InquiryActionCatalog(labels[::-1])
+    source = [labels[1], labels[0]]
+    judged = catalog.prepare(source)
+    asked = catalog.prepare(labels)
+    source.reverse()
+    with pytest.raises(KeyError):
+        catalog.prepare(("unknown",))
+    with pytest.raises(ValueError, match="an action count or an action catalog"):
+        IndexedInquirySession(2, action_count=2, catalog=catalog, largest=1)
+
+    rows = np.array([[1, 0], [0, 1]], dtype=np.int64)
+    good = np.array([True, False])
+    settings = dict(largest=1, price=.1, limit=1)
+    with (IndexedInquirySession(2, catalog=catalog, **settings) as learner,
+          IndexedInquirySession(2, action_count=2, **settings) as control):
+        with pytest.raises(ValueError, match="the session's catalog"):
+            learner.step(rows, judged, good, rows, other.prepare(labels))
+        result = learner.step(rows, judged, good, rows, asked)
+        expected = control.step(rows, np.array([1, 0]), good, rows, np.array([0, 1]))
+        np.testing.assert_array_equal(result.view, expected.view)
+        np.testing.assert_array_equal(result.votes, expected.votes)
+
+        ends = np.array([0, 2])
+        with pytest.raises(ValueError, match="the session's catalog"):
+            learner.replay(rows, other.prepare(source), good, ends, rows, asked, ends)
+        replayed = learner.replay(rows, judged, good, ends, rows, asked, ends)
+        expected_replay = control.replay(rows, np.array([1, 0]), good, ends, rows, np.array([0, 1]), ends)
+        np.testing.assert_array_equal(replayed.view, expected_replay.view)
+        np.testing.assert_array_equal(replayed.lengths, expected_replay.lengths)
+        np.testing.assert_array_equal(replayed.votes, expected_replay.votes)
+
+
 def test_retained_schedule_reports_and_preserves_only_the_completed_prefix() -> None:
     rows = np.array([[0, 7], [1, 7], [2, np.iinfo(np.int64).max], [1, 7]], dtype=np.int64)
     actions = np.zeros(4, dtype=np.int64)

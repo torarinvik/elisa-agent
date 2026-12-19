@@ -98,7 +98,7 @@ class InquiryActionCatalog:
 
     def __init__(self, actions: Sequence[Hashable]) -> None:
         labels = tuple(actions)
-        indices = _ActionCodes((label, index) for index, label in enumerate(labels))
+        indices = {label: position for position, label in enumerate(labels)}
         if len(indices) != len(labels):
             raise ValueError("indexed inquiry action labels must be distinct")
         self._labels, self._indices = labels, indices
@@ -106,6 +106,19 @@ class InquiryActionCatalog:
     @property
     def actions(self) -> tuple[Hashable, ...]:
         return self._labels
+
+    def prepare(self, actions: Sequence[Hashable]) -> "PreparedInquiryActions":
+        """Encode a reusable action column, raising KeyError for an unknown label."""
+        codes = np.fromiter(map(self._indices.__getitem__, actions), dtype=np.int64)
+        return PreparedInquiryActions(self, np.frombuffer(codes.tobytes(), dtype=np.int64))
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class PreparedInquiryActions:
+    """A read-only column made by an InquiryActionCatalog for repeated use."""
+
+    _catalog: InquiryActionCatalog
+    _codes: np.ndarray
 
 
 @dataclass(slots=True)
@@ -821,12 +834,18 @@ class IndexedInquiryScheduleError(ValueError):
 
 
 class IndexedInquirySession:
-    """An online numeric inquiry whose history and counts are owned by Elisa."""
+    """An online inquiry whose history and counts are owned by Elisa."""
 
-    __slots__ = ("_kernel", "_handle", "_probes", "_lock")
+    __slots__ = ("_kernel", "_handle", "_probes", "_lock", "_catalog")
 
-    def __init__(self, probes: int, *, action_count: int, largest: int, keep: float = 0.,
+    def __init__(self, probes: int, *, largest: int, action_count: int | None = None,
+                 catalog: InquiryActionCatalog | None = None, keep: float = 0.,
                  odds: bool = False, price: float = 1., limit: int | None = None) -> None:
+        if (action_count is None) == (catalog is None):
+            raise ValueError("supply an action count or an action catalog")
+        self._catalog = catalog
+        if catalog is not None:
+            action_count = len(catalog.actions)
         self._kernel = _episodes()
         if not hasattr(self._kernel, "open_indexed_inquiry") or not hasattr(self._kernel, "step_retained_inquiry"):
             raise RuntimeError("indexed inquiry sessions require a compiled episodes extension with retained inquiry")
@@ -842,29 +861,39 @@ class IndexedInquirySession:
             raise ValueError("invalid indexed inquiry configuration") from error
         self._handle = result[0]
 
-    def step(self, rows: np.ndarray, actions: np.ndarray, good: np.ndarray,
-             queries: np.ndarray, asked: np.ndarray) -> IndexedInquiryRound:
+    def _action_codes(self, actions: np.ndarray | PreparedInquiryActions) -> np.ndarray:
+        if isinstance(actions, PreparedInquiryActions):
+            if actions._catalog is not self._catalog:
+                raise ValueError("prepared actions must use the session's catalog")
+            return actions._codes
+        return actions
+
+    def step(self, rows: np.ndarray, actions: np.ndarray | PreparedInquiryActions, good: np.ndarray,
+             queries: np.ndarray, asked: np.ndarray | PreparedInquiryActions) -> IndexedInquiryRound:
         """Admit a batch, then answer full-width queries over the resulting view."""
-        rows, actions, good, queries, asked = _indexed_columns(rows, actions, good, queries, asked)
+        rows, action_codes, good, queries, query_codes = _indexed_columns(
+            rows, self._action_codes(actions), good, queries, self._action_codes(asked),
+        )
         if rows.shape[1] != self._probes:
             raise ValueError("inquiry readings must use the session's probe width")
         view = np.empty(self._probes, dtype=np.int64)
-        votes = np.empty((len(asked), 2), dtype=np.float64)
+        votes = np.empty((len(query_codes), 2), dtype=np.float64)
         with self._lock:
             if self._handle is None:
                 raise RuntimeError("indexed inquiry session is closed")
             try:
                 held = self._kernel.step_retained_inquiry(
-                    self._handle, rows.ravel(), np.ascontiguousarray(actions),
+                    self._handle, rows.ravel(), np.ascontiguousarray(action_codes),
                     np.ascontiguousarray(good).view(np.uint8), queries.ravel(),
-                    np.ascontiguousarray(asked), votes.ravel(), view,
+                    np.ascontiguousarray(query_codes), votes.ravel(), view,
                 )
             except self._kernel.EpisodeError as error:
                 raise ValueError("invalid indexed inquiry round") from error
         return IndexedInquiryRound(view[:held], votes)
 
-    def replay(self, rows: np.ndarray, actions: np.ndarray, good: np.ndarray, ends: np.ndarray,
-               queries: np.ndarray, asked: np.ndarray, query_ends: np.ndarray) -> IndexedInquiryReplay:
+    def replay(self, rows: np.ndarray, actions: np.ndarray | PreparedInquiryActions, good: np.ndarray,
+               ends: np.ndarray, queries: np.ndarray, asked: np.ndarray | PreparedInquiryActions,
+               query_ends: np.ndarray) -> IndexedInquiryReplay:
         """Admit and answer several ready batches without resetting the learner.
 
         Each pair of cumulative ends delimits one batch of judgments and
@@ -872,13 +901,15 @@ class IndexedInquirySession:
         each batch. A malformed schedule admits nothing. A recoverable solver
         failure exposes the admitted prefix in `IndexedInquiryScheduleError.completed`.
         """
-        rows, actions, good, queries, asked = _indexed_columns(rows, actions, good, queries, asked)
+        rows, action_codes, good, queries, query_codes = _indexed_columns(
+            rows, self._action_codes(actions), good, queries, self._action_codes(asked),
+        )
         ends, query_ends = _indexed_ends(ends, query_ends)
         if rows.shape[1] != self._probes:
             raise ValueError("inquiry readings must use the session's probe width")
         view = np.empty(self._probes, dtype=np.int64)
         lengths = np.empty(len(ends), dtype=np.int64)
-        votes = np.empty((len(asked), 2), dtype=np.float64)
+        votes = np.empty((len(query_codes), 2), dtype=np.float64)
         with self._lock:
             if self._handle is None:
                 raise RuntimeError("indexed inquiry session is closed")
@@ -887,9 +918,9 @@ class IndexedInquirySession:
                 raise RuntimeError("indexed inquiry schedules require a compiled episodes extension with retained replay")
             try:
                 held = kernel.replay_retained_inquiry(
-                    self._handle, rows.ravel(), np.ascontiguousarray(actions),
+                    self._handle, rows.ravel(), np.ascontiguousarray(action_codes),
                     np.ascontiguousarray(good).view(np.uint8), np.ascontiguousarray(ends),
-                    queries.ravel(), np.ascontiguousarray(asked), np.ascontiguousarray(query_ends),
+                    queries.ravel(), np.ascontiguousarray(query_codes), np.ascontiguousarray(query_ends),
                     view, lengths, votes.ravel(),
                 )
             except kernel.EpisodeError as error:
