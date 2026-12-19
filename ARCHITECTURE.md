@@ -2171,9 +2171,12 @@ action IDs, the replay binding consumes the columns directly.
 
 `InquiryActionCatalog.prepare` resolves a tuple of labels in one binding
 call and publishes an immutable action column only after every lookup
-succeeds. Label hashing and equality retain Python's order and exception
-behavior. The fresh-label CPU control charges the encoder to the host,
-including its native loop, because lookups can invoke Python callbacks.
+succeeds. For catalogs of up to eight exact strings, Elisa borrows the tuple
+and compares object identities. At the first miss it uses dictionary
+lookups for the rest of the batch, preserving Python's hashing, equality
+and exception order. Larger and mixed catalogs use general lookup for the
+whole batch. The fresh-label CPU control charges the entire encoder to the
+host because dictionary lookups can invoke Python callbacks.
 
 For a complete schedule of plain coded judgments and queries,
 `replay_indexed_inquiry` submits numeric columns and paired cumulative

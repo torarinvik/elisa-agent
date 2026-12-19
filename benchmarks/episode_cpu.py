@@ -71,7 +71,7 @@ HOST_BOUNDARIES = {
 for provider in ("replaying", "replaying_narrow", "replay_choice", "appending"):
     HOST_BOUNDARIES["episodes", f"learning.inquiry:{provider}"] = {"pack_judgements": 2 if provider == "appending" else 1}
 HOST_BOUNDARIES["episodes", "learning.inquiry:appending_typed"] = {"stage_typed_judgements": 2}
-HOST_BOUNDARIES["episodes", "learning.inquiry:replaying_fresh_label_windows"] = {"encode_catalog_actions": 4}
+HOST_BOUNDARIES["episodes", "learning.inquiry:replaying_fresh_label_windows"] = {"encode_text_catalog_actions": 4}
 HOST_BOUNDARIES["episodes", "learning.acquisition:vector_fit"] = {"pack_affine_examples": 1}
 HOST_BOUNDARIES["episodes", "learning.acquisition:centered_projection"] = {"pack_regression_examples": 1}
 HOST_BOUNDARIES["episodes", "learning.acquisition:polynomial_snapshots"] = {"capture_regression_examples": 1}

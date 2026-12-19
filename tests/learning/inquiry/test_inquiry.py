@@ -616,11 +616,15 @@ def test_retained_inquiry_accepts_prepared_columns_with_the_same_catalog() -> No
         np.testing.assert_array_equal(replayed.votes, expected_replay.votes)
 
 
-def test_bulk_catalog_encoding_preserves_label_order_and_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("text_catalog", [False, True])
+def test_bulk_catalog_encoding_preserves_label_order_and_failure(
+    monkeypatch: pytest.MonkeyPatch, text_catalog: bool,
+) -> None:
     from nca import native
 
     kernel = native.load("episodes")
-    encode = getattr(kernel, "encode_catalog_actions", None)
+    entry = "encode_text_catalog_actions" if text_catalog else "encode_catalog_actions"
+    encode = getattr(kernel, entry, None)
     if encode is None:
         pytest.skip("requires the bulk catalog encoder")
     calls = []
@@ -637,23 +641,30 @@ def test_bulk_catalog_encoding_preserves_label_order_and_failure(monkeypatch: py
         def __eq__(self, other: object) -> bool:
             return isinstance(other, str) and self.text == other
 
-    def record(labels: tuple[Label, ...], indices: dict[str, int], codes: np.ndarray) -> bool:
+    def record(labels: tuple[object, ...], *arguments: object) -> bool:
         calls.append(len(labels))
-        return encode(labels, indices, codes)
+        return encode(labels, *arguments)
 
-    monkeypatch.setattr(kernel, "encode_catalog_actions", record)
-    catalog = InquiryActionCatalog(("first", "second"))
+    monkeypatch.setattr(kernel, entry, record)
+    catalog = InquiryActionCatalog(("first", "second") if text_catalog else ("first", "second", 3))
     first, second, missing = map(Label, ("first", "second", "missing"))
+    known = catalog.actions[0]
     with pytest.raises(KeyError) as caught:
-        catalog.prepare((second, missing, first))
+        catalog.prepare((known, second, missing, first))
     assert caught.value.args[0] is missing
     assert lookups == ["second", "missing"]
     lookups.clear()
-    prepared = catalog.prepare((second, first, second))
-    assert calls == [3, 3]
+    prepared = catalog.prepare((known, second, first, second))
+    assert calls == [4, 4]
     assert lookups == ["second", "first", "second"]
-    np.testing.assert_array_equal(prepared._codes, [1, 0, 1])
+    np.testing.assert_array_equal(prepared._codes, [0, 1, 0, 1])
     assert not prepared._codes.flags.writeable
+
+    lookups.clear()
+    equal = "".join(("sec", "ond"))
+    assert equal == catalog.actions[1] and equal is not catalog.actions[1]
+    np.testing.assert_array_equal(catalog.prepare((known, equal, known))._codes, [0, 1, 0])
+    assert not lookups
 
 
 def test_retained_schedule_reports_and_preserves_only_the_completed_prefix() -> None:

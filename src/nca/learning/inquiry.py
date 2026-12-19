@@ -103,18 +103,28 @@ class InquiryActionCatalog:
             raise ValueError("indexed inquiry action labels must be distinct")
         self._labels, self._indices = labels, indices
 
+    @cached_property
+    def _text_labels(self) -> tuple[Hashable, ...] | None:
+        labels = self._labels
+        return labels if 0 < len(labels) <= 8 and all(type(label) is str for label in labels) else None
+
     @property
     def actions(self) -> tuple[Hashable, ...]:
         return self._labels
 
     def prepare(self, actions: Sequence[Hashable]) -> "PreparedInquiryActions":
         """Encode a reusable action column, raising KeyError for an unknown label."""
-        encode = getattr(native.load("episodes"), "encode_catalog_actions", None) if type(actions) is tuple and actions else None
-        if encode is None:
+        kernel = native.load("episodes") if type(actions) is tuple and actions else None
+        encode = getattr(kernel, "encode_catalog_actions", None)
+        text_labels = self._text_labels
+        encode_text = getattr(kernel, "encode_text_catalog_actions", None) if text_labels is not None else None
+        if encode is None and encode_text is None:
             codes = np.fromiter(map(self._indices.__getitem__, actions), dtype=np.int64)
         else:
             codes = np.empty(len(actions), dtype=np.int64)
-            if not encode(actions, self._indices, codes):
+            accepted = (encode_text(actions, text_labels, self._indices, codes) if encode_text is not None
+                        else encode(actions, self._indices, codes))
+            if not accepted:
                 raise ValueError("invalid inquiry action column")
         return PreparedInquiryActions(self, np.frombuffer(codes.tobytes(), dtype=np.int64))
 
