@@ -662,6 +662,7 @@ def fit_regions(values: view[f64], labels: view[i64], classes: i64, purity: bool
     Partitions::refine(values, labels, classes.usize(), purity, starts, commonest)
 
 export pymodule episodes:
+    class RetainedInquiry = RetainedInquiry
     fn keep_libraries
     fn discover_libraries
     fn describe_library

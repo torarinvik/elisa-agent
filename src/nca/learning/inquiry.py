@@ -889,15 +889,13 @@ class IndexedInquirySession:
             raise RuntimeError("indexed inquiry sessions require a compiled episodes extension with retained inquiry")
         self._lock = Lock()
         self._probes = index(probes)
-        result: list[object] = []
         try:
-            self._kernel.open_indexed_inquiry(
+            self._handle = self._kernel.open_indexed_inquiry(
                 self._probes, action_count, largest, float(keep), bool(odds), float(price),
-                -1 if limit is None else limit, result,
+                -1 if limit is None else limit,
             )
         except self._kernel.EpisodeError as error:
             raise ValueError("invalid indexed inquiry configuration") from error
-        self._handle = result[0]
 
     def _action_codes(self, actions: np.ndarray | PreparedInquiryActions) -> np.ndarray:
         if isinstance(actions, PreparedInquiryActions):

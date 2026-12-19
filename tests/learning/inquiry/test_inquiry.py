@@ -744,13 +744,16 @@ def test_a_closed_native_learner_rejects_every_retained_entry() -> None:
     codes, verdicts = np.zeros(0, dtype=np.int64), np.zeros(0, dtype=np.uint8)
     ends, lengths = np.zeros(1, dtype=np.int64), np.zeros(1, dtype=np.int64)
     view, votes = np.zeros(2, dtype=np.int64), np.zeros(0, dtype=np.float64)
-    with pytest.raises(kernel.EpisodeError):
+    # Closing moved the learner out of its object, so no native entry is reached.
+    with pytest.raises(ValueError, match="no longer holds its value"):
         kernel.close_indexed_inquiry(handle)
-    with pytest.raises(kernel.EpisodeError):
+    with pytest.raises(ValueError, match="no longer holds its value"):
         kernel.step_retained_inquiry(handle, codes, codes, verdicts, codes, codes, votes, view)
-    with pytest.raises(kernel.EpisodeError):
+    with pytest.raises(ValueError, match="no longer holds its value"):
         kernel.replay_retained_inquiry(handle, codes, codes, verdicts, ends, codes, codes, ends, view, lengths, votes)
-    assert lengths.tolist() == [-1]
+    assert lengths.tolist() == [0]
+    with pytest.raises(TypeError, match="cannot create"):
+        kernel.RetainedInquiry()
 
 
 def test_packed_verdicts_are_snapshotted_before_label_callbacks() -> None:
