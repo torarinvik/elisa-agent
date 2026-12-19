@@ -42,27 +42,36 @@ Ref = str
 
 Json = Union[None, bool, int, float, str, list["Json"], dict[str, "Json"]]
 
+_CANONICAL_ENCODER = json.JSONEncoder(sort_keys=True, separators=(",", ":"),
+                                     ensure_ascii=False, allow_nan=False)
+
 
 def canonical(value: Any) -> bytes:
     """The canonical encoding: JSON with sorted keys and no insignificant
     whitespace. Tuples encode as lists; non-finite floats are rejected."""
-    def check(item: Any) -> None:
-        if isinstance(item, float) and not math.isfinite(item):
-            raise ValueError("canonical encoding needs finite numbers")
-        if isinstance(item, Mapping):
-            if any(not isinstance(key, str) for key in item):
-                raise ValueError("canonical encoding needs string keys")
-            for v in item.values():
-                check(v)
-        elif isinstance(item, (list, tuple)):
-            for v in item:
-                check(v)
-        elif not isinstance(item, (str, int, float, bool)) and item is not None:
-            raise TypeError(f"cannot encode {type(item).__name__}")
+    _check_canonical(value)
+    return _CANONICAL_ENCODER.encode(value).encode()
 
-    check(value)
-    return json.dumps(value, sort_keys=True, separators=(",", ":"),
-                      ensure_ascii=False, allow_nan=False).encode()
+
+def _check_canonical(item: Any) -> None:
+    kind = type(item)
+    if kind is str or kind is int or kind is bool or item is None:
+        return
+    if isinstance(item, float):
+        if not math.isfinite(item):
+            raise ValueError("canonical encoding needs finite numbers")
+        if kind is float:
+            return
+    if kind is dict or isinstance(item, Mapping):
+        if any(not isinstance(key, str) for key in item):
+            raise ValueError("canonical encoding needs string keys")
+        for child in item.values():
+            _check_canonical(child)
+    elif isinstance(item, (list, tuple)):
+        for child in item:
+            _check_canonical(child)
+    elif not isinstance(item, (str, int, float, bool)):
+        raise TypeError(f"cannot encode {kind.__name__}")
 
 
 def digest(value: Any) -> Ref:
