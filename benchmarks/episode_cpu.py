@@ -11,6 +11,11 @@ A provider may instead return its run and a check apart. The check compares
 the latest batch's results with a reference; that is verification, not part of
 the workload. The gate then checks one batch before and one after each timed
 sample, outside the timed batches, and reports the check's CPU separately.
+
+Samples measure the sustained state. Before the first sample the gate runs
+WARMUP_BATCHES untimed batches, so interpreter specialization and the
+session's first-use caches do not fall in it; the memory growth it reports
+includes those batches. A provider with finite inputs must supply them too.
 """
 
 from __future__ import annotations
@@ -33,6 +38,10 @@ from pathlib import Path
 from typing import Any
 
 from nca import native
+
+# Python's adaptive interpreter and first-use caches settle within about a
+# hundred calls of a workload; the guarded graph catalog was the slowest.
+WARMUP_BATCHES = 128
 
 # Count only the actual Elisa call as native. Argument conversion, result
 # construction, instrumentation and Python libraries all consume the allowance.
@@ -740,6 +749,8 @@ def main() -> int:
         prepared = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
         checked(run, check)
         first_peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+        for _ in range(WARMUP_BATCHES):
+            run()
         samples = [measure(run, check, clock, args.batches, entries, calls, profile_indices=profile_indices)
                    for _ in range(args.samples)]
         unit = 1 if sys.platform == "darwin" else 1024

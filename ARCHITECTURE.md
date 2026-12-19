@@ -2000,7 +2000,9 @@ table row each. The default strict ceiling is 1% outside Elisa. Use
 `python benchmarks/episode_cpu.py --workloads --cpu-budget 5 [NAME ...]`
 for the 5% migration milestone. The same option applies to individual
 providers. Both modes report the two ceilings from the same unrounded
-samples. Every sample must meet the selected ceiling. Process failures,
+samples. Every sample must meet the selected ceiling. The samples follow
+128 untimed warmup batches, so they measure the sustained state rather than
+interpreter specialization and first-use caches. Process failures,
 missing native entries and requested memory limits still gate the run.
 
 Some controls are kept beside the recurring form of their operation, and

@@ -17,7 +17,8 @@ from nca.memory.store import Store
 CHANNELS = ("events", "notes", "observations")
 WINDOW = 65
 BATCH = 256
-BATCHES = 192
+# Enough fresh batches for the CPU gate's warmup, checks and default samples.
+BATCHES = 320
 CAPACITY = len(CHANNELS) * WINDOW * 130
 
 
