@@ -27,7 +27,9 @@ from nca.planner.terms import plan_postorder
 from nca.retention import (
     ReplayGate, ReplayResult, _Baseline, _EvaluationRow, _merge_baselines, _read_baseline, _replay_limits, _score_route,
 )
-from nca.retention.graph import GraphReplayBinding, ReplayPayload, admit_indexed_candidate, exact_bytes, score_graph_route
+from nca.retention.graph import (
+    GraphReplayBinding, ReplayPayload, _AdmittedGraph, _IndexedEvidence, admit_indexed_candidate, exact_bytes, score_graph_route,
+)
 from nca.retention.sampled import SampledDecision, SampledGate
 from nca.router import infer
 from nca.runtime import Resolver, RiskLedger, execute
@@ -137,6 +139,7 @@ class _RetainedEvidence:
 
     encoded: tuple[bytes, ...]
     _checked: dict[int, tuple[str, _EvaluationRow]] = field(default_factory=dict, init=False, repr=False, compare=False)
+    _indexed: dict[tuple[int, ...], _IndexedEvidence] = field(default_factory=dict, init=False, repr=False, compare=False)
 
     def read(self, index: int) -> Attestation:
         attestation = object_from(json.loads(self.encoded[index]))
@@ -144,21 +147,23 @@ class _RetainedEvidence:
             raise ValueError("expected a retained evaluation")
         return attestation
 
+    def _verify_issuer(self, index: int, issuers: Issuers, cached: tuple[str, _EvaluationRow] | None) -> None:
+        if isinstance(issuers, Trust):
+            # Verification still consults current keys and scheme registrations.
+            allowed = trusted(self.read(index), issuers)
+        else:
+            issuer = cached[0] if cached is not None else self.read(index).issuer
+            allowed = _issuer_allowed(issuer, issuers)
+        if not allowed:
+            raise ValueError("replay requires trusted evaluation attestations")
+
     def baselines(self, positions: Sequence[int], issuers: Issuers, max_cases: int) -> dict[str, _Baseline]:
         staged: dict[int, tuple[str, _EvaluationRow]] = {}
 
         def checked() -> Iterator[_EvaluationRow]:
             for index in positions:
                 cached = self._checked.get(index)
-                if isinstance(issuers, Trust):
-                    # A verifier receives a fresh attestation, and current trust
-                    # keys and scheme registrations are consulted every time.
-                    if not trusted(self.read(index), issuers):
-                        raise ValueError("replay requires trusted evaluation attestations")
-                else:
-                    issuer = cached[0] if cached is not None else self.read(index).issuer
-                    if not _issuer_allowed(issuer, issuers):
-                        raise ValueError("replay requires trusted evaluation attestations")
+                self._verify_issuer(index, issuers, cached)
                 if cached is None:
                     attestation = self.read(index)
                     cached = attestation.issuer, _read_baseline(attestation)
@@ -168,6 +173,18 @@ class _RetainedEvidence:
         merged = _merge_baselines(checked(), max_cases=max_cases, columns=True)
         self._checked.update(staged)
         return merged
+
+    def indexed_baseline(self, anchor: str, positions: tuple[int, ...], issuers: Issuers, max_cases: int) -> _IndexedEvidence:
+        cached = self._indexed.get(positions)
+        if cached is None:
+            cached = _IndexedEvidence.from_baseline(self.baselines(positions, issuers, max_cases)[anchor])
+            self._indexed[positions] = cached
+        else:
+            for index in positions:
+                self._verify_issuer(index, issuers, self._checked[index])
+            if len(cached.references) > max_cases:
+                raise ValueError("retained replay exceeds case budget")
+        return cached
 
     @cached_property
     def records(self) -> tuple[tuple[str, tuple[Ref, ...]], ...]:
@@ -204,10 +221,10 @@ class RouteCatalog:
     """
 
     _retained: _RetainedEvidence
-    _metadata: Mapping[int, tuple[Module, Manifest]]
-    _dependencies: Mapping[str, frozenset[int]]
+    _metadata: MappingProxyType[int, tuple[Module, Manifest]]
+    _dependencies: MappingProxyType[str, frozenset[int]]
     _by_anchor: Mapping[str, tuple[int, ...]]
-    _graph_nodes: Mapping[str, tuple[Plan, ...]]
+    _graph_nodes: MappingProxyType[str, tuple[Plan, ...]]
     _graph_tapes: dict[str, tuple[int, float | None, PreparedGraph]]
 
     def __init__(
@@ -435,6 +452,23 @@ class RouteCatalog:
                    else self._by_anchor.keys() & proposed.keys())
         if covered != set(proposed):
             raise ValueError("an affected route has no retained evaluation")
+        if sampler is None and len(anchors) == 1 and isinstance(memory, IndexedRecords):
+            anchor = anchors[0]
+            route = proposed[anchor]
+            binding = route.graph_replay
+            if type(binding) is GraphReplayBinding and type(route.decode) is ReplayPayload:
+                _replay_limits(max_cases, max_losses)
+                evidence = self._retained.indexed_baseline(anchor, self._by_anchor[anchor], issuers, max_cases)
+                nodes = tuple(plan_postorder(route.plan))
+                modules = {id(node.module): node.module for node in nodes if isinstance(node, Apply)}
+                current_tape = self._compile_replay(anchor, binding, budget, cost_budget)
+                retained, incumbent, admitted = admit_indexed_candidate(
+                    memory, route, evidence, current_tape, nodes, tuple(modules.values()),
+                    binding, budget, cost_budget, max_losses)
+                catalog = self
+                if admitted is not None:
+                    catalog = self._publish_indexed_route(route, nodes, modules, admitted, budget, cost_budget)
+                return GuardedUpdate(self, catalog, anchors, ReplayGate((retained,)), ReplayGate((incumbent,)))
         candidate_catalog = (
             RouteCatalog(
                 tuple(proposed.get(anchor, route) for anchor, route in self.routes.items()),
@@ -444,22 +478,6 @@ class RouteCatalog:
             if anchors
             else self
         )
-        if sampler is None and len(anchors) == 1 and isinstance(memory, IndexedRecords):
-            anchor = anchors[0]
-            route = self.routes[anchor]
-            binding = route.graph_replay
-            if type(binding) is GraphReplayBinding and type(route.decode) is ReplayPayload:
-                _replay_limits(max_cases, max_losses)
-                evidence = self._retained.baselines(self._by_anchor[anchor], issuers, max_cases)[anchor]
-                current_tape = self._compile_replay(anchor, binding, budget, cost_budget)
-                retained, incumbent, tape = admit_indexed_candidate(
-                    memory, route, evidence, current_tape, candidate_catalog._graph_nodes[anchor],
-                    candidate_catalog._replay_modules(anchor), binding, budget, cost_budget, max_losses)
-                catalog = self
-                if tape is not None:
-                    candidate_catalog._graph_tapes[anchor] = budget, cost_budget, tape
-                    catalog = candidate_catalog
-                return GuardedUpdate(self, catalog, anchors, ReplayGate((retained,)), ReplayGate((incumbent,)))
         baseline: dict[str, list[bool]] = {anchor: [] for anchor in anchors}
 
         def run(anchor: str, plan: Plan, record: MemoryRecord) -> bool:
@@ -532,6 +550,43 @@ class RouteCatalog:
         retained, current = ReplayGate(tuple(retained_results)), ReplayGate(tuple(current_results))
         catalog = candidate_catalog if retained.accepted and current.accepted else self
         return GuardedUpdate(self, catalog, anchors, retained, current)
+
+    def _publish_indexed_route(self, route: ProtectedRoute, nodes: tuple[Plan, ...], modules: dict[int, Module],
+                               admitted: _AdmittedGraph, budget: int, cost_budget: float | None) -> RouteCatalog:
+        """Install the exact checked plan and update only its dependency entries."""
+        # Indexed reads can release the GIL. Check the declarations whose tapes ran
+        # before making the new snapshot visible to the caller.
+        self.validate_versions()
+        anchor = route.anchor
+        old_keys, new_keys = self._dependencies[anchor], frozenset(modules)
+        metadata, dependents = self._metadata.copy(), self._dependents.copy()
+        for key in old_keys - new_keys:
+            remaining = dependents[key] - {anchor}
+            if remaining:
+                dependents[key] = remaining
+            else:
+                del dependents[key]
+                del metadata[key]
+        for (key, module), declared in zip(modules.items(), admitted.manifests, strict=True):
+            known = self._metadata.get(key)
+            if module.manifest != declared or (known is not None and known[1] != declared):
+                raise ValueError("proposed expert manifest changed during replay")
+            if key not in old_keys:
+                dependents[key] = dependents.get(key, frozenset()) | {anchor}
+                metadata[key] = module, declared
+
+        routes, dependencies, graph_nodes = self._routes.copy(), self._dependencies.copy(), self._graph_nodes.copy()
+        routes[anchor], dependencies[anchor], graph_nodes[anchor] = route, new_keys, nodes
+        snapshot = object.__new__(RouteCatalog)
+        snapshot._routes = MappingProxyType(routes)
+        snapshot._dependents = dependents
+        snapshot._dependencies = MappingProxyType(dependencies)
+        snapshot._metadata = MappingProxyType(metadata)
+        snapshot._graph_nodes = MappingProxyType(graph_nodes)
+        snapshot._retained = self._retained
+        snapshot._by_anchor = self._by_anchor
+        snapshot._graph_tapes = self._graph_tapes | {anchor: (budget, cost_budget, admitted.tape)}
+        return snapshot
 
     def _compile_replay(self, anchor: str, binding: GraphReplayBinding,
                         budget: int, cost_budget: float | None) -> PreparedGraph:

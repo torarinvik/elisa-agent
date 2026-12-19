@@ -38,6 +38,21 @@ class _IndexedReplayResult(TypedDict):
     program: NotRequired[list[int]]
 
 
+class _AdmittedGraph(NamedTuple):
+    tape: PreparedGraph
+    manifests: tuple[Manifest, ...]
+
+
+class _IndexedEvidence(NamedTuple):
+    references: tuple[Ref, ...]
+    bits: bytes
+
+    @classmethod
+    def from_baseline(cls, baseline: _Baseline) -> _IndexedEvidence:
+        references, bits = (tuple(baseline), "".join(baseline.values())) if isinstance(baseline, dict) else baseline
+        return cls(references, bits.encode("ascii").translate(_BASELINE_BYTES))
+
+
 def _program(graph: PreparedGraph) -> dict[str, object]:
     if graph._map_scratch is not None:
         raise ValueError("graph replay needs a prepared graph without map stages")
@@ -266,6 +281,8 @@ def _call_indexed_graph(memory: IndexedRecords, codec: ReplayPayload, references
             if error.variant == "Preparation":
                 assert budget is not None
                 _raise_graph_limit(variant, budget, cost_budget)
+                if variant == "InvalidContract":
+                    raise ValueError("protected route is not well typed") from error
                 function = "prepare_explicit_typed_graph" if candidate["target"] else "prepare_explicit_graph"
             failure = error_class(f"Elisa function '{function}' failed with EpisodeError.{variant} (error code {code})")
             vars(failure).update(code=code, variant=variant, function=function, payload=None,
@@ -317,30 +334,33 @@ def score_graph_route(memory: MemoryBackend, route: ProtectedRoute, baseline: _B
     return _graph_results(route.anchor, references, verdict, outcomes, max_losses)
 
 
-def admit_indexed_candidate(memory: IndexedRecords, route: ProtectedRoute, baseline: _Baseline,
+def admit_indexed_candidate(memory: IndexedRecords, route: ProtectedRoute, evidence: _IndexedEvidence,
                             current: PreparedGraph, nodes: tuple[Plan, ...], modules: tuple[Module, ...],
                             binding: GraphReplayBinding, budget: int, cost_budget: float | None,
-                            max_losses: int) -> tuple[ReplayResult, ReplayResult, PreparedGraph | None]:
-    """Check a fresh indexed proposal and keep its tape only after both guards pass."""
+                            max_losses: int) -> tuple[ReplayResult, ReplayResult, _AdmittedGraph | None]:
+    """Return the checked tape and the manifests used to prepare it on acceptance."""
     assert type(route.decode) is ReplayPayload
-    references, outcomes_text = (tuple(baseline), "".join(baseline.values())) if isinstance(baseline, dict) else baseline
     registration = binding._registration_for(nodes, modules, route.available, cost_budget)
     session = registration.session
     price = None if cost_budget is None else floor(cost_budget)
     proposal = session._explicit_plan(nodes, capacity=binding.capacity, budget=budget, confidence=0.0,
                                       cost_budget=price, intermediate_capacity=binding.intermediate_capacity,
                                       tape_cells=binding.tape_cells)
-    bits = outcomes_text.encode("ascii").translate(_BASELINE_BYTES)
-    row = _call_indexed_graph(memory, route.decode, references, bits, _program(current),
-                              session._indexed_proposal(proposal), max_losses, binding, budget=budget, cost_budget=price)
+    contract = current.contract
+    if contract is None or contract.inputs != route.available or contract.output != proposal.goal:
+        raise ValueError("graph replay requires matching typed graph contracts")
+    row = _call_indexed_graph(memory, route.decode, evidence.references, evidence.bits, _program(current),
+                              session._indexed_proposal(proposal), max_losses, binding, budget=budget,
+                              cost_budget=price)
     verdict = GraphReplayVerdict(**row["verdict"])
-    retained, incumbent = _graph_results(route.anchor, references, verdict, row["outcomes"], max_losses)
+    retained, incumbent = _graph_results(route.anchor, evidence.references, verdict, row["outcomes"], max_losses)
     object.__setattr__(binding, "_registration", registration)
-    graph = None
+    admitted = None
     if retained.accepted and incumbent.accepted:
-        graph = session._prepared_graph(row["program"], proposal.goal, binding.capacity, 0.0, bytearray(),
-                                        Workspace(0, binding.capacity))
-    return retained, incumbent, graph
+        tape = session._prepared_graph(row["program"], proposal.goal, binding.capacity, 0.0, bytearray(),
+                                       Workspace(0, binding.capacity))
+        admitted = _AdmittedGraph(tape, tuple(manifest for _, manifest, _ in registration.experts))
+    return retained, incumbent, admitted
 
 
 def _graph_results(anchor: str, references: tuple[Ref, ...], verdict: GraphReplayVerdict,

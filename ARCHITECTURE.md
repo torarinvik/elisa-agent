@@ -885,8 +885,12 @@ uses the process-wide library table. `IndexedPages::admit_indexed_graph`
 also compiles a proposal and returns its tape on acceptance. For an exact update affecting one
 indexed route, the catalog sends a fresh witness and the incumbent tape in
 one call. Elisa checks and prepares the proposal before reading any cases,
-then returns its tape only when both replay comparisons accept it. Updates
-across several routes still prepare every affected tape before any replay.
+then returns its tape only when both replay comparisons accept it. The catalog
+uses that native type check to publish the accepted plan, updates its reverse
+dependencies, and compares the checked manifests with the live experts after
+the read. The catalog reuses each validated baseline's ordered references and
+byte outcome bits. Every attempt checks issuer policy and its case limit.
+Updates across several routes still prepare every affected tape before any replay.
 A static projection handler releases the GIL
 during storage reads and reacquires it before graph execution and resident
 library access. The binding checks read access before handing off and again

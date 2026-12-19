@@ -2,6 +2,7 @@
 
 import os
 from array import array
+from dataclasses import replace
 from pathlib import Path
 from typing import Never
 
@@ -14,6 +15,7 @@ from nca.episodes import GraphSession, Packed, PortExpert
 from nca.evidence import benchmark, evaluation
 from nca.memory import MemoryRecord, record_store
 from nca.planner import Apply, Given, Plan
+from nca.retention import routes as route_module
 from nca.retention.graph import GraphReplayBinding, PreparedGraphReplay, ReplayPayload, exact_bytes
 from nca.retention.native import PayloadSlices
 from nca.retention.routes import ProtectedRoute, ReplayContext, RouteCatalog
@@ -149,6 +151,84 @@ def test_multi_route_admission_checks_all_proposals_before_replaying(tmp_path: P
                                       max_cases=2, budget=1)
             assert accepted.accepted and accepted.affected == anchors
             assert all(result.outcomes == (True,) for result in accepted.current.routes)
+    finally:
+        store.close()
+
+
+def test_single_indexed_update_uses_native_types_and_updates_dependencies(
+        tmp_path: Path, port_library: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    old = Version("flip", ("input",), "output")
+    new = Version("flip", ("input",), "output", "2")
+    wrong = Version("wrong", ("different",), "output")
+    port = PortExpert(port_library)
+    binding = GraphReplayBinding({expert.manifest.ref: port for expert in (old, new, wrong)},
+                                 capacity=1, scratch_bytes=1)
+    codec = ReplayPayload("input", PayloadSlices(slice(0, 1), slice(1, 2)))
+    inputs = (Given("input", 0),)
+    anchors = ("root#first", "root#second")
+    routes = tuple(ProtectedRoute(anchor, ("input",), Apply(old, inputs), codec, exact_bytes, graph_replay=binding)
+                   for anchor in anchors)
+    store = record_store(tmp_path / "records.bin", capacity_bytes=4096, read_effect="read", write_effect="write")
+    try:
+        with effect_scope(frozenset({"read", "write"})), expert_scope(frozenset({"read", "write"})):
+            record = store.append(MemoryRecord("case", b"A@", "source", 0))
+            claims = tuple(evaluation(anchor, benchmark((record,)), (True,), "lab", records=(record,))
+                           for anchor in anchors)
+            catalog = RouteCatalog(routes, claims)
+
+            def unexpected_host_inference(*args: object) -> Never:
+                raise AssertionError("native indexed publication repeated the host type check")
+
+            monkeypatch.setattr(route_module, "infer", unexpected_host_inference)
+            with pytest.raises(ValueError, match="protected route is not well typed"):
+                catalog.replan({anchors[0]: Apply(wrong, inputs)}, store, {"lab"}, max_cases=1, budget=1)
+            proposal = {anchors[0]: Apply(new, inputs)}
+            with pytest.raises(ValueError, match="trusted evaluation"):
+                catalog.replan(proposal, store, {"other-lab"}, max_cases=1, budget=1)
+            with pytest.raises(ValueError, match="exceeds case budget"):
+                catalog.replan(proposal, store, {"lab"}, max_cases=0, budget=1)
+            admitted = catalog.replan(proposal, store, {"lab"}, max_cases=1, budget=1)
+            assert admitted.accepted and admitted.catalog.routes[anchors[1]] is routes[1]
+            assert admitted.catalog.dependents(old) == {anchors[1]}
+            assert admitted.catalog.dependents(new) == {anchors[0]}
+            assert catalog.dependents(old) == set(anchors) and not catalog.dependents(new)
+            both = admitted.catalog.replan({anchors[1]: Apply(new, inputs)}, store, {"lab"}, max_cases=1, budget=1)
+            assert both.accepted and both.catalog.dependents(new) == set(anchors)
+            assert not both.catalog.dependents(old)
+            old.manifest = replace(old.manifest, cost=2)
+            both.catalog.validate_versions()
+    finally:
+        store.close()
+
+
+def test_indexed_publication_rejects_manifest_drift_during_native_replay(
+        tmp_path: Path, port_library: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    old = Version("flip", ("input",), "output")
+    new = Version("flip", ("input",), "output", "2")
+    port = PortExpert(port_library)
+    binding = GraphReplayBinding({expert.manifest.ref: port for expert in (old, new)}, capacity=1, scratch_bytes=1)
+    codec = ReplayPayload("input", PayloadSlices(slice(0, 1), slice(1, 2)))
+    route = ProtectedRoute("root", ("input",), Apply(old, (Given("input", 0),)), codec, exact_bytes, graph_replay=binding)
+    store = record_store(tmp_path / "records.bin", capacity_bytes=4096, read_effect="read", write_effect="write")
+    try:
+        with effect_scope(frozenset({"read", "write"})), expert_scope(frozenset({"read", "write"})):
+            record = store.append(MemoryRecord("case", b"A@", "source", 0))
+            claim = evaluation("root", benchmark((record,)), (True,), "lab", records=(record,))
+            catalog = RouteCatalog((route,), (claim,))
+            router = Router(catalog)
+            admit = store.store._kernel.admit_indexed_graph
+            context = ReplayContext(store, {"lab"}, max_cases=1, budget=1)
+
+            def drift(*args: object) -> dict[str, object]:
+                result = admit(*args)
+                assert result["verdict"]["accepted"]
+                new.manifest = replace(new.manifest, cost=2)
+                return result
+
+            monkeypatch.setattr(store.store._kernel, "admit_indexed_graph", drift)
+            with pytest.raises(ValueError, match="proposed expert manifest changed during replay"):
+                router.replace_experts(((old, new),), context)
+            assert router.catalog is catalog and catalog.routes["root"] is route
     finally:
         store.close()
 
