@@ -335,6 +335,33 @@ def test_native_graph_rejects_short_columns_and_invalid_charges() -> None:
         assert failure.value.code == code
 
 
+def test_native_join_retry_preserves_columns_at_workspace_limit() -> None:
+    kernel = native.load("planning")
+    assert kernel is not None
+    arities = [0] * 8 + [1, 1, 0]
+    program = [10, 8, -1, 9, -2]
+    available = [word for head in (8, 9) for leaf in range(8) for word in (head, leaf)]
+    # 64 bindings use eight record words each and exceed the initial estimate.
+    capacity = 512
+    kinds = "qqqqqqd"
+    buffers = [array(kind, [0]) * count for kind, count in zip(
+        kinds, [capacity, capacity, capacity // 2, capacity // 2, capacity // 2,
+                capacity, capacity // 2], strict=True)]
+    layout = kernel.install(arities, program, [5], available, [1.], *buffers)
+    packed = kernel.install_joined(arities, program, [5], available, [1.], 16 * capacity)
+    counts = [layout["terms"], layout["records"], layout["rules"], layout["rules"],
+              layout["rules"], layout["ports"], layout["rules"]]
+    assert packed["layout"] == layout
+    assert packed["columns"] == b"".join(column[:count].tobytes()
+                                        for column, count in zip(buffers, counts, strict=True))
+    with pytest.raises(kernel.PlanningError) as failure:
+        kernel.install_joined(arities, program, [5], available, [1.], 16 * capacity - 1)
+    assert failure.value.code == 4
+    with pytest.raises(kernel.PlanningError) as failure:
+        kernel.install_joined(arities, program, [5], available, [float("nan")], 16 * capacity)
+    assert failure.value.code == 3
+
+
 def test_early_input_tests_preserve_binding_order_and_original_ports() -> None:
     from nca.planner.specialize import JoinedGraph, specialize
 

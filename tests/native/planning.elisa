@@ -1,6 +1,7 @@
 include "../../src/nca/native/pareto.elisa.inc"
 include "../../src/nca/native/planning_parts/word_table.elisa.inc"
 include "../../src/nca/native/specialize.elisa.inc"
+include "../../src/nca/native/planning_parts/joined_install.elisa.inc"
 include "../../src/nca/native/witness.elisa.inc"
 include "../../src/nca/native/shallow.elisa.inc"
 include "../../src/nca/native/map_witness.elisa.inc"
@@ -386,6 +387,18 @@ def joined() -> i32 can[Memory.Allocate, Abort.Panic]:
                 0
         error failure:
             16
+
+def joined_with_owned_columns() -> i32 can[Memory.Allocate, Abort.Panic]:
+    arities: i64[5] = [0, 0, 1, 1, 0]
+    program: i64[5] = [4, 2, -1, 3, -1]
+    ends: i64[1] = [5]
+    available: i64[6] = [2, 0, 2, 1, 3, 1]
+    charges: f64[1] = [2.0]
+    catch JoinedInstallation::install(arities[:], program[:], ends[:], available[:], charges[:], 256):
+        installed:
+            0 if installed.layout.rules == 1 and installed.columns.inputs[0] == 1 and installed.columns.inputs[1] == 2 and installed.columns.prices[0] == 2.0 else 87
+        error failure:
+            88
 
 # A repeated variable matches the two equal subtrees of the first goal.
 # Its substituted input then matches the second production.
@@ -801,6 +814,7 @@ def main() -> i32 can[Assignments::Destination, Planning::SearchOutput, ScopeInp
         .and_then(tradeoffs)
         .and_then(specialization)
         .and_then(joined)
+        .and_then(joined_with_owned_columns)
         .and_then(ordered_search)
         .and_then(batch_search)
         .and_then(bucket_order)

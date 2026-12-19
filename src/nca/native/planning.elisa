@@ -1,6 +1,7 @@
 include "./pareto.elisa.inc"
 include "./planning_parts/word_table.elisa.inc"
 include "./specialize.elisa.inc"
+include "./planning_parts/joined_install.elisa.inc"
 include "./planning_parts/grounding.elisa.inc"
 include "./planning_parts/scoped_install.elisa.inc"
 include "./planning_parts/scoped_batch.elisa.inc"
@@ -545,6 +546,7 @@ export pymodule planning:
     fn scoped
     fn scoped_packed
     fn install
+    fn install_joined
     fn precedence
     fn ordered_solve
     fn ordered_pareto

@@ -5,7 +5,7 @@ from __future__ import annotations
 import sys
 from array import array
 from collections import Counter
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import lru_cache
 from itertools import islice
@@ -269,6 +269,33 @@ class JoinedGraph:
                             for name in names))
 
 
+def _packed_joined_graph(modules: Sequence[Module], rules: _RegisteredRules,
+                         catalog: tuple[tuple[str, int], ...], layout: Mapping[str, int],
+                         columns: bytes) -> JoinedGraph:
+    data = memoryview(columns)
+    offset = 0
+
+    def column(kind: str, size: int) -> array:
+        nonlocal offset
+        values = array(kind)
+        end = offset + values.itemsize * size
+        values.frombytes(data[offset:end])
+        offset = end
+        return values
+
+    pool = column("q", layout["terms"])
+    records = column("q", layout["records"])
+    origins = column("q", layout["rules"])
+    outputs = column("q", layout["rules"])
+    limits = column("q", layout["rules"])
+    inputs = column("q", layout["ports"])
+    prices = column("d", layout["rules"])
+    if offset != len(data):
+        raise RuntimeError("invalid packed planner columns")
+    return JoinedGraph(tuple(modules), rules.names, catalog, pool, records, origins,
+                       outputs, limits, inputs, prices, layout["vertices"], None)
+
+
 def specialize(kernel: ModuleType, modules: Sequence[Module],
                available: Sequence[TypeId], goals: Sequence[TypeId],
                fuel: int, budget: int, *, _sources: Sequence[TypeId] = ()) -> list[Instance] | JoinedGraph | FirstMap | ScopedGrounding:
@@ -297,6 +324,15 @@ def specialize(kernel: ModuleType, modules: Sequence[Module],
         rules.encode_scope_words(constructors, queries, goals)
     catalog, arities = rules.catalog_for(constructors)
     charges = array("d", (m.manifest.cost for m in modules)) if join else array("d")
+    if join and not forward and hasattr(kernel, "install_joined"):
+        try:
+            packed = kernel.install_joined(arities, rules.tokens, rules.ends, seeds, charges, budget)
+        except kernel.PlanningError as error:
+            if error.code == 4:
+                raise MemoryError("instances exceed max_specialization_bytes") from error
+            raise
+        return _packed_joined_graph(modules, rules, catalog, packed["layout"], packed["columns"])
+
     maximum = budget // 16
     capacity = min(maximum, max(128 if forward else 64, 4 * (len(rules.tokens) + len(seeds))))
     while True:
