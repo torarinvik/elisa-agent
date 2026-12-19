@@ -142,6 +142,19 @@ class IndexedRecords:
                                    cached.encode("ascii"))
         return page["events"], page["retained"]
 
+    def _retained_at_cursor(self, references: tuple[Ref, ...], *, after: int) -> bytearray | None:
+        """Return flags for an unchanged cursor in one native snapshot."""
+        _check_window(after, 1)
+        retained = bytearray(len(references))
+        try:
+            if self.store._kernel.retained_at_cursor(self.store._path, self._reader_name(), after,
+                                                      references, retained, self.store._budget, self._budget):
+                return retained
+        except self.store._kernel.RootError as error:
+            self.store._raise(error.code)
+            raise
+        return None
+
     def _replay_payloads(self, type_id: str, producer: str, *, after: int,
                          limit: int) -> Iterator[tuple[int, Ref | None, bytes]]:
         """Read a verified page. A final skipped row advances the cursor without a payload."""

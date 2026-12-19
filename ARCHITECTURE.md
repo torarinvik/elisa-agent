@@ -4286,6 +4286,12 @@ record format in the same directory snapshot. Absence invalidates the cache
 entry. A damaged record or exceeded byte limit still raises an error. When
 new rows advance the cursor, Python updates the index first and rechecks
 the resulting reference against the store to account for eviction.
+`AcquisitionHistory.refused_many` can check an ordered batch of cached
+references under one snapshot. When the cursor is current, Elisa checks
+each retained body and publishes the flags after the whole batch succeeds.
+An empty reference represents a key missing from the cache. When new rows
+are available, the normal per-key refresh and eviction checks resolve the
+requested keys.
 
 Point lookup scans the channel's metadata extents in the directory
 linearly. A zero flag byte leaves the CRC seed unchanged, so the

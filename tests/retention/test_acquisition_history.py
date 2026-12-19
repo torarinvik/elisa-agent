@@ -8,6 +8,7 @@ from functools import partial
 import pytest
 
 from nca.abi import Contract, Module
+from nca.effects import EffectDenied
 from nca.memory import MemoryFull, MemoryRecord
 from nca.learning.affine import fit_affine
 from nca.retention.acquisition import CertifiedAcquirer
@@ -293,3 +294,25 @@ def test_new_refusal_replaces_evicted_hit_before_the_index_is_checked(tmp_path: 
         second = log.memory.append(MemoryRecord("record", b'{"kind":"refusal","key":"61"}', "host", 1))
         assert log.refused(b"a")
         assert log._index[b"a"] == second
+
+
+def test_refusal_batch_checks_eviction_and_refreshes_before_reusing_a_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    log = history(tmp_path / "history")
+    with authority():
+        first = log.memory.append(MemoryRecord("record", b'{"kind":"refusal","key":"61"}', "host", 0))
+        second = log.memory.append(MemoryRecord("record", b'{"kind":"refusal","key":"62"}', "host", 0))
+        assert log.refused_many((b"a", b"b")) == (True, True)
+        with monkeypatch.context() as patch:
+            patch.setattr(log.memory, "get", lambda *_: pytest.fail("materialized a cached record"))
+            assert log.refused_many((b"b", b"b", b"missing", b"a")) == (True, True, False, True)
+            assert list(log._index) == [b"b", b"a"]
+            log.memory.remove(first)
+            assert log.refused_many((b"a", b"b", b"a")) == (False, True, False)
+            assert list(log._index.items()) == [(b"b", second)]
+        replacement = log.memory.append(MemoryRecord("record", b'{"kind":"refusal","key":"61"}', "host", 1))
+        assert log.refused_many((b"a", b"missing", b"b")) == (True, False, True)
+        assert list(log._index.items()) == [(b"a", replacement), (b"b", second)]
+    with pytest.raises(EffectDenied):
+        log.refused_many((b"a", b"b"))

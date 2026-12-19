@@ -28,15 +28,31 @@ extend IndexedPages:
                 true
 
             def on_empty(stream: mutable void&, directory: PageDirectory&, channel: NamedChannel, budget: usize) -> bool error[RootError]:
-                return false if channel.entries == 0
-                raise RootError.Corrupt if channel.number == 0
-                _ = |stream|
-                    body: darray[u8] = |stream|
-                        position = try reference_position(stream, directory, channel, reference)
-                        return false if position == 0
-                        try verified_body(stream, try record_extent(directory, channel, position), reference, budget)
-                    try RecordCodec::validate(body[:])
+                try verified_retention(stream, directory, channel, reference, budget)
+
+        handler static CheckRetained(references: view[sview], retained: mutable view[u8]) for RecordBodies:
+            def include_payload() -> bool:
+                false
+
+            def on_empty(stream: mutable void&, directory: PageDirectory&, channel: NamedChannel, budget: usize) -> bool error[RootError]:
+                flags: darray[u8] =
+                    for index, reference in references.enumerate() |stream, flags: mutable darray[u8] = [0 for _ in references]| -> flags:
+                        present: bool = try verified_retention(stream, directory, channel, reference, budget)
+                        flags[index] <- 1 if present else 0
+                for index, flag in flags.enumerate() |retained|:
+                    retained[index] <- flag
                 true
+
+        def verified_retention(stream: mutable void&, directory: PageDirectory&, channel: NamedChannel, reference: view[u8], budget: usize) -> bool error[RootError] can[Blocking.IO, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            return false if reference.len == 0 or channel.entries == 0
+            raise RootError.Corrupt if channel.number == 0
+            _ = |stream|
+                body: darray[u8] = |stream|
+                    position = try reference_position(stream, directory, channel, reference)
+                    return false if position == 0
+                    try verified_body(stream, try record_extent(directory, channel, position), reference, budget)
+                try RecordCodec::validate(body[:])
+            true
 
         effect PageProjection[Row]:
             def project(position: u64, reference: view[u8], encoded: darray[u8]) -> Row error[RootError]
@@ -111,6 +127,15 @@ extend IndexedPages:
                 return try replay_page[RecordRow](path, query, budget, payload_bytes)
 
     public:
+        # Write ordered retention flags only if this snapshot has no rows after the cursor.
+        def retained_at_cursor(path: cstr, name: view[u8], after: u64, references: view[sview], retained: mutable view[u8], budget: usize, payload_bytes: usize) -> bool error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+            raise RootError.Conflict if references.len != retained.len
+            query: RecordQuery = RecordQuery{name: name, reference: name[:0], after: after, limit: 1}
+            can RecordBodies with CheckRetained(references, retained):
+                can PageProjection[RecordRow] with EncodedRow():
+                    _, _, _, unchanged = try read_record_page[RecordRow](path, query, budget, payload_bytes)
+                    return unchanged
+
         def read_records(path: cstr, query: RecordQuery, budget: usize, payload_bytes: usize) -> RecordResult error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             can RecordBodies with MetadataOnly():
                 can PageProjection[RecordRow] with EncodedRow():

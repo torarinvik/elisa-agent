@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import uuid
 from collections import OrderedDict
+from collections.abc import Sequence
 from dataclasses import asdict
 from fractions import Fraction
 
@@ -112,6 +113,21 @@ class AcquisitionHistory:
             return False
         self._index.move_to_end(key)
         return True
+
+    def refused_many(self, keys: Sequence[bytes]) -> tuple[bool, ...]:
+        """Verify cached refusals together until the journal cursor can advance."""
+        requested = tuple(keys)
+        if requested and isinstance(self.memory, IndexedRecords):
+            references = tuple(self._index.get(key, "") for key in requested)
+            retained = self.memory._retained_at_cursor(references, after=self._cursor)
+            if retained is not None:
+                for key, present in zip(requested, retained, strict=True):
+                    if present:
+                        self._index.move_to_end(key)
+                    else:
+                        self._index.pop(key, None)
+                return tuple(map(bool, retained))
+        return tuple(self.refused(key) for key in requested)
 
     def reserve(self, key: bytes) -> tuple[int, Ref]:
         """Commit before sampling: a crash consumes, rather than reuses, a level."""

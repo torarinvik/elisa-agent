@@ -292,7 +292,7 @@ def _series(stream: FreshCases | CaseSource, errors: int, parameters: bytes) -> 
     return run, check
 
 
-def history_replay(*, warm: bool = False) -> Checked:
+def history_replay(*, warm: bool = False, batched: bool = False) -> Checked:
     """Measure cold index reconstruction or a pass through all previously indexed keys."""
     from tempfile import TemporaryDirectory
 
@@ -334,12 +334,17 @@ def history_replay(*, warm: bool = False) -> Checked:
 
     run()
     check()
+    keys = tuple(key for key, _ in expected)
 
     def hits() -> int:
         with expert_scope(frozenset({"read"})):
-            for key, _ in expected:
-                if not history.refused(key):
+            if batched:
+                if not all(history.refused_many(keys)):
                     raise RuntimeError("retained refusal missing")
+            else:
+                for key in keys:
+                    if not history.refused(key):
+                        raise RuntimeError("retained refusal missing")
         if history._compatibility_reads:
             raise RuntimeError("history hit used Python JSON decoding")
         return len(expected)
@@ -349,3 +354,7 @@ def history_replay(*, warm: bool = False) -> Checked:
 
 def history_hits() -> Checked:
     return history_replay(warm=True)
+
+
+def batched_history_hits() -> Checked:
+    return history_replay(warm=True, batched=True)
