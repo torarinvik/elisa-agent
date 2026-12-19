@@ -42,20 +42,19 @@ extend RecordCodec:
                 [pair(text[i * 2].u8(), text[i * 2 + 1].u8()) for i in 0..<(text.len / 2)]
             HistoryEvent{position: row.position, reference: row.reference, value: decoded, needs_decode: false}
 
-        def history_event[@r](arena: mutable Arena& @r, row: ReplayPayload&) -> HistoryEvent can[Global.Read, Global.Write, Atomics.Exchange, Atomics.Load, Atomics.Store, Unsafe.PointerCast, Memory.Allocate, Abort.Panic]:
+        def history_event[@r](row: ReplayPayload&) -> HistoryEvent can[Global.Read, Global.Write, Atomics.Exchange, Atomics.Load, Atomics.Store, Unsafe.PointerCast, Memory.Allocate, Abort.Panic]:
             return skipped_event(row.position) if not row.matched
             # History writers use hex keys and ASCII tags. Preserve other encodings.
             return original_event(row) if any byte in row.payload where byte >= 128
-            document: JsonParseResult[r] = json_parse_checked(arena, row.payload.as_sview()) can Global{Read,Write}
+            document: JsonParseResult[r] = json_parse_checked[r](row.payload.as_sview()) can Global{Read,Write}
             return original_event(row) if document.code != JsonErrorCode.OK
             refusal_event(json_handle_from_result(document), row)
 
     public:
-        def history_events(rows: darray[ReplayPayload]&) -> darray[HistoryEvent] can[Global.Read, Global.Write, Atomics.Exchange, Atomics.Load, Atomics.Store, Unsafe.PointerCast, Memory.Allocate, Memory.Release, Abort.Panic]:
-            scratch: mutable Arena = zeroed
-            defer block:
-                _ = arena_free(&scratch) can Global{Read,Write}
-            for index, row in rows.enumerate() |scratch, events: mutable darray[HistoryEvent] = []| -> events:
-                event: HistoryEvent = history_event(&scratch, &row) can Global{Read,Write}
-                arena_reset(&scratch) can Global{Read,Write}
+        def history_events(rows: darray[ReplayPayload]&) -> darray[HistoryEvent] can[Global.Read, Global.Write, Atomics.Exchange, Atomics.Load, Atomics.Store, Unsafe.PointerCast, Memory.Allocate, Abort.Panic]:
+            for index, row in rows.enumerate() |events: mutable darray[HistoryEvent] = []| -> events:
+                # Only the parsed document lives in `scratch`; the event is built in its own region.
+                event: mutable HistoryEvent = skipped_event(row.position)
+                region scratch(4096):
+                    event <- history_event[scratch](&row) can Global{Read,Write}
                 events <- events.push(event) if event.reference.count != 0 or index + 1 == rows.count
