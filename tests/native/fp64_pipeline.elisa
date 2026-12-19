@@ -4,39 +4,28 @@ include "../../src/nca/native/graph_execution.elisa.inc"
 include "../../src/nca/native/learning/observations.elisa.inc"
 include "../../src/nca/native/learning/polynomial_fit.elisa.inc"
 
-def observations() -> f64[8]? can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+def main() -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+    program: i64[6] = [1, 4, 24, 16, -1, 0]
+    # "./fp64_rows.so" followed by its C string terminator.
+    paths: u8[15] = [46, 47, 102, 112, 54, 52, 95, 114, 111, 119, 115, 46, 115, 111, 0]
+    columns: i64[4] = [15, 1, 1, 2]
+    payload: u8[64] =
+        # Rows (0, 0), (1, 0), (0, 1), and (1, 1) as little-endian FP64.
+        for index in [22, 46, 54, 62] |bytes: mutable u8[64] = []| -> bytes:
+            bytes[index] <- 240
+            bytes[index + 1] <- 63
+    ends: i64[4] = [16, 32, 48, 64]
+    scratch: mutable u8[16] = []
     reply: mutable u8[96] = []
     lengths: mutable i64[4] = []
-    _ = |reply, lengths|
-        complete: bool = |reply, lengths|
-            program: i64[6] = [1, 4, 24, 16, -1, 0]
-            # "./fp64_rows.so" followed by its C string terminator.
-            paths: u8[15] = [46, 47, 102, 112, 54, 52, 95, 114, 111, 119, 115, 46, 115, 111, 0]
-            columns: i64[4] = [15, 1, 1, 2]
-            payload: mutable u8[64] = []
-            _ = |payload|
-                # Rows (0, 0), (1, 0), (0, 1), and (1, 1) as little-endian FP64.
-                for index in [22, 46, 54, 62] |payload|:
-                    payload[index] <- 240
-                    payload[index + 1] <- 63
-            ends: i64[4] = [16, 32, 48, 64]
-            scratch: mutable u8[16] = []
-            choices: mutable i64[4] = []
-            counters: mutable i64[3] = []
-            catch (Native::run_prepared_graph(program[:], paths[:], columns[:], 1.0, payload[:], ends[:], scratch[:], reply[:], lengths[:], choices[:], counters[:]) can Global{Read,Write}):
-                _: counters[2] == 4
-                error _: false
-        return null if not complete
+    choices: mutable i64[4] = []
+    counters: mutable i64[3] = []
+    phase: mutable i64[1] = []
     values: mutable f64[8] = []
-    catch (read_f64_observations(reply[:], lengths[:], 24, 2, values[:]) can Abort.Panic):
-        _: values
-        error _: null
-
-def main() -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-    values: f64[8] = get (observations() can Global{Read,Write}) else return 1
     targets: f64[4] = [1.0, 4.0, 3.0, 6.0]
-    catch grow_polynomial_projections(values[:], 2, targets[:], 4, 20, 2.220446049250313e-16, 1e-12):
+    catch (grow_polynomial_graph(program[:], paths[:], columns[:], 1.0, payload[:], ends[:], scratch[:], reply[:], lengths[:], choices[:], counters[:], phase[:], 24, 2, values[:], targets[:], 4, 20, 2.220446049250313e-16, 1e-12) can Global{Read,Write}):
         growth:
+            return 1 if phase[0] != 2 or counters[2] != 4
             if growth.degrees.len != 1 or growth.degrees[0] != 1 or growth.directions.len != 2:
                 3
             else:

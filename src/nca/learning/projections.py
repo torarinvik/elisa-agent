@@ -7,7 +7,7 @@ from collections.abc import Callable, Hashable, Mapping, Sequence
 from dataclasses import replace
 from heapq import heappop, heappush
 from itertools import combinations
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from nca.abi import Module
 from nca.effects import invoke_scoped
@@ -21,6 +21,9 @@ from nca.learning.observations import GraphFloatRows
 from nca.learning.polynomial import PolynomialEncoder as PolynomialEncoder
 from nca.objects import Constructor, canonical
 from nca.learning.vector import _vector
+
+if TYPE_CHECKING:
+    from nca.native.episodes import PolynomialGrowth
 
 
 _PROTOTYPE_NATIVE = load("prototypes")
@@ -398,7 +401,9 @@ class PolynomialRegressionFitting:
         if type(dimension) is not int or dimension < 0:
             raise ValueError("polynomial regression needs a nonnegative input dimension")
         self._measurement, self._dimension = measurement, dimension
-        self._max_degree, self._max_terms, self._max_error = max_degree, max_terms, max_error
+        self._max_terms, self._max_error = max_terms, max_error
+        limit = (1 << 63) - 1
+        self._native_budgets = min(max_degree, limit), min(max_terms, limit)
         self._lifting_cost, self._projection_cost = lifting_cost, projection_cost
         self._bases: dict[int, PolynomialEncoder] = {}
 
@@ -408,6 +413,11 @@ class PolynomialRegressionFitting:
         if (source.contract != self._measurement.manifest.contract or source.width != self._dimension
                 or source.steps != len(feedback) or len(feedback) < 2):
             raise ValueError("native graph, measurement and feedback must have matching contracts and rows")
+        if (type(self) is PolynomialRegressionFitting and type(source) is GraphFloatRows
+                and self._dimension <= self._max_terms):
+            grown = source._grow_polynomial(inputs, feedback, *self._native_budgets, _PRECISION, self._max_error)
+            if grown is not None:
+                return self._proposals(grown)
         return self.fit(source.observe(inputs), feedback)
 
     def fit(self, observations: array | memoryview, feedback: array | memoryview) -> list[Proposal]:
@@ -419,12 +429,14 @@ class PolynomialRegressionFitting:
         module = load("episodes")
         if module is None or not hasattr(module, "grow_polynomial_projections"):
             raise RuntimeError("packed polynomial growth requires the compiled episodes kernel")
-        limit = (1 << 63) - 1
         try:
             grown = module.grow_polynomial_projections(observations, self._dimension, feedback,
-                min(self._max_degree, limit), min(self._max_terms, limit), _PRECISION, self._max_error)
+                *self._native_budgets, _PRECISION, self._max_error)
         except module.EpisodeError as error:
             raise ValueError("polynomial fit requires aligned finite data and a settled, finite solution") from error
+        return self._proposals(grown)
+
+    def _proposals(self, grown: "PolynomialGrowth") -> list[Proposal]:
         proposals = []
         begin = 0
         for degree, end in zip(grown["degrees"], grown["ends"], strict=True):

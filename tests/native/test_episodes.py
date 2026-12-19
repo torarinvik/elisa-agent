@@ -1571,6 +1571,8 @@ def test_polynomial_fitting_observes_a_prepared_graph(fp64_rows_library: Path) -
     actual = fitting.fit_graph(source, inputs, feedback)
     assert len(actual) == len(expected) == 2
     assert [entry.constructors for entry in actual] == [entry.constructors for entry in expected]
+    assert [entry.constructors for entry in fitting.fit_graph(source, inputs, memoryview(feedback))] == [
+        entry.constructors for entry in expected]
     assert graph.result()[:3] == (steps, steps, steps)
     with pytest.raises(ValueError, match="complete finite"):
         fitting.fit_graph(GraphFloatRows(prepare(steps - 1), width=2), inputs, feedback)
@@ -1585,7 +1587,19 @@ def test_polynomial_fitting_observes_a_prepared_graph(fp64_rows_library: Path) -
     data[:16] = layout.pack(float("nan"), 0.0)
     with pytest.raises(ValueError, match="complete finite"):
         fitting.fit_graph(source, inputs, feedback)
+    assert graph.result()[:3] == (steps, steps, steps)
     data[:16] = layout.pack(*points[0])
+    invalid_feedback = array("d", feedback)
+    invalid_feedback[-1] = float("nan")
+    with pytest.raises(ValueError, match="polynomial fit requires aligned finite data"):
+        fitting.fit_graph(source, inputs, invalid_feedback)
+    assert graph.result()[:3] == (steps, steps, steps)
+    episodes = native.load("episodes")
+    assert episodes is not None
+    with pytest.raises(episodes.EpisodeError):
+        fitting.fit_graph(source, Packed(data, array("q", [16])), feedback)
+    with pytest.raises(RuntimeError, match="execute the prepared graph"):
+        graph.result()
     assert [entry.constructors for entry in fitting.fit_graph(source, inputs, feedback)] == [
         entry.constructors for entry in expected]
 

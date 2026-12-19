@@ -67,6 +67,7 @@ class Manifest:
 
 
 _Provider = TypeVar("_Provider", bound=Callable[..., object])
+_GraphResult = TypeVar("_GraphResult")
 
 
 def provides(*manifests: Manifest) -> Callable[[_Provider], _Provider]:
@@ -910,6 +911,19 @@ class PreparedGraph:
                           scratch, mapping, workspace._storage, workspace._lengths, workspace._choices,
                           self._counters)
         self._ready = True
+
+    def _execute_through(self, observations: Packed, execute: Callable[..., _GraphResult],
+                         phase: array, *arguments: object) -> _GraphResult:
+        """Run an ordinary tape through a native consumer and preserve its graph result."""
+        self._ready = False
+        phase[0] = 0
+        workspace = self._workspace
+        try:
+            return execute(self._program, self._paths, self._columns, self._confidence,
+                           observations.data, observations.ends, self._scratch, workspace._storage,
+                           workspace._lengths, workspace._choices, self._counters, phase, *arguments)
+        finally:
+            self._ready = phase[0] >= 1
 
     def result(self) -> Result:
         """Inspect a successful execution without copying the output storage."""

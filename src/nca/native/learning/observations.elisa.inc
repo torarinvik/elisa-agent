@@ -17,3 +17,13 @@ def read_f64_observations(storage: view[u8], lengths: view[i64], stride: i64, wi
                 Binary64::little_endian(field) can Abort.Panic
             raise EpisodeError.InvalidObservation if value - value != 0.0
             output[row * width.usize() + column.usize()] <- value
+
+# Publish completed stages so callers can still inspect an executed graph when fitting fails.
+def grow_polynomial_graph(program: view[i64], paths: view[u8], columns: view[i64], confidence: f64, payload: view[u8], ends: view[i64], scratch: mutable view[u8], storage: mutable view[u8], lengths: mutable view[i64], choices: mutable view[i64], counters: mutable view[i64], phase: mutable view[i64], stride: i64, width: i64, rows: mutable view[f64], targets: view[f64], max_degree: i64, max_terms: i64, precision: f64, tolerance: f64) -> PolynomialGrowth error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+    raise EpisodeError.InvalidContract if phase.len != 1
+    phase[0] <- 0
+    try Native::run_prepared_graph(program, paths, columns, confidence, payload, ends, scratch, storage, lengths, choices, counters) can Global{Read,Write}
+    phase[0] <- 1
+    try read_f64_observations(storage, lengths, stride, width, rows) can Abort.Panic
+    phase[0] <- 2
+    try grow_polynomial_projections(rows, width, targets, max_degree, max_terms, precision, tolerance) can[Memory.Allocate, Abort.Panic]
