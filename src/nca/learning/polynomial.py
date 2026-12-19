@@ -3,6 +3,7 @@
 import math
 from array import array
 from dataclasses import replace
+from functools import cached_property
 from itertools import combinations_with_replacement
 from typing import Any
 
@@ -35,12 +36,6 @@ class PolynomialEncoder:
         if math.comb(dimension + degree, degree) - 1 > max_terms:
             raise ValueError("polynomial term budget exceeded")
         self.measurement, self.dimension, self.degree = measurement, dimension, degree
-        self.terms = tuple(term for power in (range(1, degree + 1) if dimension else ())
-                           for term in combinations_with_replacement(range(dimension), power))
-        self._offsets, self._indices = array("q", [0]), array("q")
-        for term in self.terms:
-            self._indices.extend(term)
-            self._offsets.append(len(self._indices))
         self.constructor = Constructor("polynomial-lift", "1", 0,
             canonical({"source": measurement.manifest.contract.output,
                        "dimension": dimension, "degree": degree,
@@ -50,6 +45,20 @@ class PolynomialEncoder:
             module_id=f"{measurement.manifest.module_id}/polynomial/{output}",
             contract=replace(measurement.manifest.contract, output=output),
             cost=measurement.manifest.cost + cost)
+
+    @cached_property
+    def terms(self) -> tuple[tuple[int, ...], ...]:
+        powers = range(1, self.degree + 1) if self.dimension else ()
+        return tuple(term for power in powers
+                     for term in combinations_with_replacement(range(self.dimension), power))
+
+    @cached_property
+    def _packed_basis(self) -> tuple[array, array]:
+        offsets, indices = array("q", [0]), array("q")
+        for term in self.terms:
+            indices.extend(term)
+            offsets.append(len(indices))
+        return offsets, indices
 
     def invoke(self, *inputs: Any) -> tuple[float, ...]:
         return self.encode(invoke_scoped(self.measurement, *inputs))
@@ -62,7 +71,8 @@ class PolynomialEncoder:
         if _NATIVE is None:
             result = _polynomial_reference(value, self.terms)
         else:
-            result = tuple(_NATIVE.monomials(array("d", value), self._offsets, self._indices))
+            offsets, indices = self._packed_basis
+            result = tuple(_NATIVE.monomials(array("d", value), offsets, indices))
             if len(result) != len(self.terms):
                 raise RuntimeError("native polynomial evaluator returned an invalid term count")
         return _vector(result)
@@ -76,11 +86,12 @@ class PolynomialEncoder:
         module = load("episodes")
         if module is None or not hasattr(module, "fit_polynomial_projection"):
             raise RuntimeError("packed polynomial fit requires the compiled episodes kernel")
+        offsets, indices = self._packed_basis
         weights = array("d", bytes(8 * len(self.terms)))
         cutoff = _PRECISION * max(len(feedback), len(weights))
         try:
             within = module.fit_polynomial_projection(observations, self.dimension, feedback,
-                self._offsets, self._indices, cutoff, max_error, weights)
+                offsets, indices, cutoff, max_error, weights)
         except module.EpisodeError as error:
             raise ValueError("polynomial fit requires aligned finite data and a settled, finite solution") from error
         return tuple(weights), within

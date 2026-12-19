@@ -15,7 +15,7 @@ from nca.episodes import Packed
 from nca.learning.discovery import Proposal
 from nca.native import load
 from nca.learning.numeric import (
-    _observation, _partition_from_ordered, propose_partition, regression_direction_packed,
+    _PRECISION, _observation, _partition_from_ordered, propose_partition, regression_direction_packed,
 )
 from nca.learning.observations import GraphFloatRows
 from nca.learning.polynomial import PolynomialEncoder as PolynomialEncoder
@@ -377,24 +377,29 @@ class PolynomialRegressionFitting:
         """Fit from row-major FP64 snapshots and one target per row."""
         if len(feedback) < 2 or len(observations) != len(feedback) * self._dimension:
             raise ValueError("polynomial regression needs rectangular, aligned observations")
-        if not self._dimension:
+        if not self._dimension or self._dimension > self._max_terms:
             return []
+        module = load("episodes")
+        if module is None or not hasattr(module, "grow_polynomial_projections"):
+            raise RuntimeError("packed polynomial growth requires the compiled episodes kernel")
+        limit = (1 << 63) - 1
+        try:
+            grown = module.grow_polynomial_projections(observations, self._dimension, feedback,
+                min(self._max_degree, limit), min(self._max_terms, limit), _PRECISION, self._max_error)
+        except module.EpisodeError as error:
+            raise ValueError("polynomial fit requires aligned finite data and a settled, finite solution") from error
         proposals = []
-        for degree in range(1, self._max_degree + 1):
+        begin = 0
+        for degree, end in zip(grown["degrees"], grown["ends"], strict=True):
             lift = self._bases.get(degree)
             if lift is None:
-                if math.comb(self._dimension + degree, degree) - 1 > self._max_terms:
-                    break
                 lift = PolynomialEncoder(self._measurement, self._dimension, degree,
                     max_terms=self._max_terms, cost=self._lifting_cost)
                 self._bases[degree] = lift
-            direction, stop = lift.fit_packed(observations, feedback, self._max_error)
-            if not any(direction):
-                continue
+            direction = tuple(grown["directions"][begin:end])
+            begin = end
             projection = ProjectionEncoder(lift, direction, self._projection_cost)
             proposals.append(Proposal(projection, (lift.constructor, projection.constructor)))
-            if stop:
-                break
         return proposals
 
 

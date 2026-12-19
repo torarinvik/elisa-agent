@@ -669,3 +669,30 @@ def test_retained_polynomial_fit_reuses_bases_with_changed_feedback() -> None:
     with pytest.raises(ValueError, match="rectangular"):
         fit.fit(observations[1:], changed)
     assert len(fit.fit(observations, changed)) == 2
+
+
+@fitted_natively
+def test_native_polynomial_growth_matches_each_complete_reference_basis() -> None:
+    from array import array
+    from itertools import chain, product
+
+    from nca.learning.projections import PolynomialEncoder, fit_polynomial_regression_packed
+
+    source = Measurement()
+    rows = list(product((-1.0, 0.0, 0.5, 1.0), repeat=3))
+    observations = array("d", chain.from_iterable(rows))
+    feedback = array("d", (2.0 + x - x * y + x * y * z for x, y, z in rows))
+    settings = dict(dimension=3, max_degree=1 << 70, max_error=1e-11,
+                    lifting_cost=1, projection_cost=1)
+    expected = []
+    for degree in range(1, 4):
+        lift = PolynomialEncoder(source, 3, degree, max_terms=19, cost=1)
+        direction, stop = lift.fit_packed(observations, feedback, 1e-11)
+        expected.append(direction)
+        assert stop == (degree == 3)
+    for budget, count in ((2, 0), (18, 2), (19, 3)):
+        actual = fit_polynomial_regression_packed(source, observations, feedback, max_terms=budget, **settings)
+        assert [proposal.expert.direction for proposal in actual] == expected[:count]
+        assert [proposal.expert.measurement.degree for proposal in actual] == list(range(1, count + 1))
+    constant = array("d", [2.0] * len(rows))
+    assert fit_polynomial_regression_packed(source, observations, constant, max_terms=19, **settings) == []
