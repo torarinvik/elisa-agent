@@ -5,11 +5,12 @@ from array import array
 from collections import Counter
 from collections.abc import Callable, Hashable, Mapping, Sequence
 from dataclasses import replace
+from functools import cached_property
 from heapq import heappop, heappush
 from itertools import combinations
 from typing import TYPE_CHECKING, Any
 
-from nca.abi import Module
+from nca.abi import Manifest, Module
 from nca.effects import invoke_scoped
 from nca.episodes import Packed
 from nca.learning.discovery import Proposal
@@ -36,14 +37,20 @@ class ProjectionEncoder:
         self.measurement, self.direction = measurement, _vector(direction)
         if not math.isfinite(cost) or cost < 0:
             raise ValueError("projection cost must be finite and nonnegative")
-        self.constructor = Constructor("learned-vector-projection", "1", 0,
-            canonical({"source": measurement.manifest.contract.output,
-                       "direction": direction, "meaning": "dot product with direction"}).decode())
-        output = self.constructor.type()
-        self.manifest = replace(measurement.manifest,
-            module_id=f"{measurement.manifest.module_id}/projection/{output}",
-            contract=replace(measurement.manifest.contract, output=output),
-            cost=measurement.manifest.cost + cost)
+        # A fit may be discarded unpublished, so its identity is built on first use.
+        self._identity, self._cost = tuple(direction), cost
+
+    @cached_property
+    def constructor(self) -> Constructor:
+        return Constructor("learned-vector-projection", "1", 0,
+            canonical({"source": self.measurement.manifest.contract.output,
+                       "direction": self._identity, "meaning": "dot product with direction"}).decode())
+
+    @cached_property
+    def manifest(self) -> Manifest:
+        source, output = self.measurement.manifest, self.constructor.type()
+        return replace(source, module_id=f"{source.module_id}/projection/{output}",
+                       contract=replace(source.contract, output=output), cost=source.cost + self._cost)
 
     def invoke(self, *inputs: Any) -> float:
         value = _vector(invoke_scoped(self.measurement, *inputs))
