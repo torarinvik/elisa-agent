@@ -257,6 +257,15 @@ class SwapMeasurement:
         return right, left
 
 
+class MappedSwapMeasurement(SwapMeasurement):
+    manifest = Manifest(module_id="hypothetical-mapped-swap", version="1",
+                        contract=Contract(("seq[input-field]",), "observation"), effects=frozenset(), cost=3)
+
+    def invoke(self, row: tuple[float, float]) -> tuple[float, float]:
+        left, right = row
+        return -right, -left
+
+
 def _prepare_swap_graph(payload: bytes, row_size: int) -> tuple[SwapMeasurement, PreparedGraph, Packed]:
     import os
     from pathlib import Path
@@ -274,17 +283,52 @@ def _prepare_swap_graph(payload: bytes, row_size: int) -> tuple[SwapMeasurement,
     return measurement, graph, inputs
 
 
-def _graph_projection(native_decode: bool) -> Checked:
+def _prepare_mapped_swap_graph(payload: bytes, row_size: int) -> tuple[SwapMeasurement, PreparedGraph, Packed]:
+    import os
+    from pathlib import Path
+
+    from planning import Declaration
+
+    from nca.episodes import GraphSession, PortExpert
+
+    source, target = "seq[input-field]", "observation"
+    library = PortExpert(Path(os.environ["NCA_BENCH_FP64_MAP_ROWS"]))
+    negate = Manifest(module_id="negate-field", version="1",
+                      contract=Contract(("input-field",), "negative-field"), effects=frozenset(), cost=1)
+    swap = Manifest(module_id="swap-fields", version="1",
+                    contract=Contract(("seq[negative-field]",), target), effects=frozenset(), cost=1)
+    session = GraphSession([(Declaration(negate), library), (Declaration(swap), library)],
+                           [source], [target], allow=frozenset())
+    handle = session.planner.type_handle
+    session.planner.run(array("q", [handle(source)]), array("q", [1, handle(target), 4]))
+    graph = session.prepare_graph_maps(0, steps=APPLIED, output_type=target, capacity=24,
+        budget=3 * APPLIED, confidence=1., scratch=bytearray(row_size * 2), map_scratch=bytearray(16),
+        map_capacity=row_size, source_capacity=row_size, leaf_capacity=8)
+    inputs = Packed(payload, array("q", range(row_size, len(payload) + 1, row_size)))
+    return MappedSwapMeasurement(), graph, inputs
+
+
+def _prepare_projection_graph(rows: list[tuple[tuple[float, ...]]],
+                              mapped: bool) -> tuple[SwapMeasurement, PreparedGraph, Packed]:
+    from struct import Struct
+
+    if mapped:
+        frame = Struct("<QQdQd")
+        payload = b"".join(frame.pack(2, 8, -right, 8, -left) for (left, right), in rows)
+        return _prepare_mapped_swap_graph(payload, frame.size)
+    layout = Struct("<dd")
+    payload = b"".join(layout.pack(right, left) for (left, right), in rows)
+    return _prepare_swap_graph(payload, layout.size)
+
+
+def _graph_projection(native_decode: bool, mapped: bool = False) -> Checked:
     from struct import Struct
 
     from nca.learning.observations import GraphFloatRows
 
     rows, feedback = _polynomial_examples()
     targets = array("d", feedback)
-    layout = Struct("<dd")
-    # The same generating polynomial sees the source after its native swap.
-    payload = b"".join(layout.pack(right, left) for (left, right), in rows)
-    measurement, graph, inputs = _prepare_swap_graph(payload, layout.size)
+    measurement, graph, inputs = _prepare_projection_graph(rows, mapped)
     fitting = PolynomialRegressionFitting(measurement, dimension=2, max_degree=5, max_terms=100,
         max_error=1e-9, lifting_cost=0, projection_cost=0)
     if native_decode:
@@ -293,6 +337,8 @@ def _graph_projection(native_decode: bool) -> Checked:
         def fit() -> list[Proposal]:
             return fitting.fit_graph(source, inputs, targets)
     else:
+        layout = Struct("<dd")
+
         def fit() -> list[Proposal]:
             result = graph.run(inputs)
 
@@ -317,16 +363,16 @@ def polynomial_graph_reference() -> Checked:
     return _graph_projection(native_decode=False)
 
 
-def centered_graph() -> Checked:
-    """Fit linear slopes from a prepared graph and FP64 supervision."""
-    from struct import Struct
+def polynomial_mapped_graph() -> Checked:
+    """Fit a polynomial from native mapped measurements."""
+    return _graph_projection(native_decode=True, mapped=True)
 
+
+def _centered_graph(mapped: bool) -> Checked:
     from nca.learning.observations import GraphFloatRows
 
     rows, _ = _polynomial_examples()
-    layout = Struct("<dd")
-    payload = b"".join(layout.pack(right, left) for (left, right), in rows)
-    measurement, graph, inputs = _prepare_swap_graph(payload, layout.size)
+    measurement, graph, inputs = _prepare_projection_graph(rows, mapped)
     source = GraphFloatRows(graph, width=2)
     feedback = array("d", (3.0 * left - 2.0 * right + 0.75 for (left, right), in rows))
     latest: ProjectionEncoder | None = None
@@ -341,3 +387,13 @@ def centered_graph() -> Checked:
             raise RuntimeError("the fitted graph projection differs from the generating slopes")
 
     return run, check
+
+
+def centered_graph() -> Checked:
+    """Fit linear slopes from a prepared graph and FP64 supervision."""
+    return _centered_graph(False)
+
+
+def centered_mapped_graph() -> Checked:
+    """Fit linear slopes from native mapped measurements."""
+    return _centered_graph(True)

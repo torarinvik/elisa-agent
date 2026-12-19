@@ -914,11 +914,16 @@ class PreparedGraph:
 
     def _execute_through(self, observations: Packed, execute: Callable[..., _GraphResult],
                          phase: array, *arguments: object) -> _GraphResult:
-        """Run an ordinary tape through a native consumer and preserve its graph result."""
+        """Run the prepared tape through a native consumer and preserve its graph result."""
         self._ready = False
         phase[0] = 0
         workspace = self._workspace
         try:
+            if self._map_scratch is not None:
+                return execute(self._program, self._paths, self._columns, self._confidence,
+                               observations.data, observations.ends, self._scratch, self._map_scratch,
+                               workspace._storage, workspace._lengths, workspace._choices, self._counters,
+                               phase, *arguments)
             return execute(self._program, self._paths, self._columns, self._confidence,
                            observations.data, observations.ends, self._scratch, workspace._storage,
                            workspace._lengths, workspace._choices, self._counters, phase, *arguments)

@@ -37,10 +37,14 @@ class GraphFloatRows:
         self._rows = array("d", bytes(8 * graph.steps * width))
         self._view = memoryview(self._rows).toreadonly()
         self._phase = array("q", [0])
-        ordinary = (type(graph) is PreparedGraph and graph._map_scratch is None
-                    and graph._execute is getattr(module, "run_prepared_graph", None))
-        self._grow = getattr(module, "grow_polynomial_graph", None) if ordinary else None
-        self._centered = getattr(module, "fit_centered_graph", None) if ordinary else None
+        self._grow = self._centered = None
+        if type(graph) is PreparedGraph:
+            if graph._map_scratch is None and graph._execute is getattr(module, "run_prepared_graph", None):
+                self._grow = getattr(module, "grow_polynomial_graph", None)
+                self._centered = getattr(module, "fit_centered_graph", None)
+            elif graph._map_scratch is not None and graph._execute is getattr(module, "run_graph_maps", None):
+                self._grow = getattr(module, "grow_polynomial_mapped_graph", None)
+                self._centered = getattr(module, "fit_centered_mapped_graph", None)
 
     def observe(self, inputs: Packed) -> memoryview:
         """Borrow the complete decoded batch until the next observation."""

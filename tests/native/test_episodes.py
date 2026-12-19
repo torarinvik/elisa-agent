@@ -1539,6 +1539,86 @@ def fp64_rows_library(tmp_path_factory: pytest.TempPathFactory) -> Path:
     return target
 
 
+@pytest.fixture(scope="module")
+def fp64_map_rows_library(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    directory = tmp_path_factory.mktemp("mapped-float-rows")
+    target = directory / "fp64_map_rows.so"
+    obj = compile_object("fp64_map_rows", directory)
+    subprocess.run(["cc", "-dynamiclib" if sys.platform == "darwin" else "-shared",
+                    obj, "-o", target], check=True, timeout=10)
+    return target
+
+
+@pytest.mark.skipif(os.getenv("NCA_NATIVE") == "0", reason="native execution disabled")
+def test_fitting_observes_a_prepared_mapped_graph(
+        fp64_map_rows_library: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from struct import pack
+
+    from nca.learning.numeric import regression_direction_packed
+    from nca.learning.observations import GraphFloatRows
+    from nca.learning.projections import PolynomialRegressionFitting, fit_graph_regression_projection
+
+    input_type, output_type = "seq[input-field]", "mapped-observation"
+    measurement = Declaration("mapped-measurement", input_type, output_type)
+    library = PortExpert(fp64_map_rows_library)
+    session = GraphSession([
+        (Declaration("negate-field", "input-field", "negative-field"), library),
+        (Declaration("swap-fields", "seq[negative-field]", output_type), library),
+    ], [input_type], [output_type])
+    handle = session.planner.type_handle
+    session.planner.run(array("q", [handle(input_type)]), array("q", [1, handle(output_type), 4]))
+    points = [(x, y) for x in (-1.0, 0.0, 1.0) for y in (-1.0, 0.0, 1.0)]
+    steps = len(points)
+    payload = b"".join(framed_sequence(pack("<d", x), pack("<d", y)) for x, y in points)
+    inputs = Packed(payload, array("q", range(40, len(payload) + 1, 40)))
+
+    def prepare(budget: int, scratch: int = 80) -> PreparedGraph:
+        return session.prepare_graph_maps(0, steps=steps, output_type=output_type, capacity=24,
+            budget=budget, confidence=1.0, scratch=bytearray(scratch), map_scratch=bytearray(16),
+            map_capacity=40, source_capacity=40, leaf_capacity=8)
+
+    graph = prepare(3 * steps)
+    source = GraphFloatRows(graph, width=2)
+    rows = source.observe(inputs)
+    assert tuple(rows) == tuple(value for x, y in points for value in (-y, -x))
+    linear = array("d", (2.0 * x - 3.0 * y + 1.0 for x, y in points))
+    polynomial = array("d", (x * y - 2.0 * y + 3.0 for x, y in points))
+    expected_centered = regression_direction_packed(rows, linear, 2)
+    fitting = PolynomialRegressionFitting(measurement, dimension=2, max_degree=4, max_terms=30,
+        max_error=1e-9, lifting_cost=0, projection_cost=0)
+    expected_polynomial = fitting.fit(rows, polynomial)
+
+    def reject_separate_observations(self: GraphFloatRows, packed: Packed) -> Never:
+        raise AssertionError("mapped graph fit ran observation and fitting separately")
+
+    monkeypatch.setattr(GraphFloatRows, "observe", reject_separate_observations)
+    fitted = fit_graph_regression_projection(measurement, source, inputs, linear, projection_cost=0)
+    assert fitted is not None and fitted.direction == expected_centered == pytest.approx((3.0, -2.0))
+    assert graph.result()[:3] == (3 * steps, 3 * steps, steps)
+    candidates = fitting.fit_graph(source, inputs, polynomial)
+    assert len(candidates) == len(expected_polynomial) == 2
+    assert [entry.constructors for entry in candidates] == [entry.constructors for entry in expected_polynomial]
+    assert graph.result()[:3] == (3 * steps, 3 * steps, steps)
+
+    limited = prepare(3 * (steps - 1))
+    with pytest.raises(ValueError, match="one complete finite FP64 row"):
+        fitting.fit_graph(GraphFloatRows(limited, width=2), inputs, polynomial)
+    assert limited.result().accepted == steps - 1
+    invalid = prepare(3 * steps, scratch=79)
+    kernel = native.load("episodes")
+    assert kernel is not None
+    with pytest.raises(kernel.EpisodeError) as rejected:
+        fit_graph_regression_projection(measurement, GraphFloatRows(invalid, width=2), inputs,
+                                        linear, projection_cost=0)
+    assert rejected.value.code == 7
+    with pytest.raises(RuntimeError, match="execute the prepared graph"):
+        invalid.result()
+    linear[-1] = float("nan")
+    with pytest.raises(ValueError, match="regression fit requires finite observations"):
+        fit_graph_regression_projection(measurement, source, inputs, linear, projection_cost=0)
+    assert graph.result().accepted == steps
+
+
 @pytest.mark.skipif(os.getenv("NCA_NATIVE") == "0", reason="native execution disabled")
 def test_fitting_observes_a_prepared_graph(fp64_rows_library: Path) -> None:
     from struct import Struct

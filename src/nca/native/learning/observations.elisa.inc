@@ -18,22 +18,75 @@ def read_f64_observations(storage: view[u8], lengths: view[i64], stride: i64, wi
             raise EpisodeError.InvalidObservation if value - value != 0.0
             output[row * width.usize() + column.usize()] <- value
 
-# Publish completed stages so callers can still inspect an executed graph when fitting fails.
-def run_f64_observations(program: view[i64], paths: view[u8], columns: view[i64], confidence: f64, payload: view[u8], ends: view[i64], scratch: mutable view[u8], storage: mutable view[u8], lengths: mutable view[i64], choices: mutable view[i64], counters: mutable view[i64], phase: mutable view[i64], stride: i64, width: i64, rows: mutable view[f64]) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-    raise EpisodeError.InvalidContract if phase.len != 1
-    phase[0] <- 0
-    region graph_scratch:
-        try Native::run_prepared_graph(program, paths, columns, confidence, payload, ends, scratch, storage, lengths, choices, counters) can Global{Read,Write}
-    phase[0] <- 1
-    try read_f64_observations(storage, lengths, stride, width, rows) can Abort.Panic
-    phase[0] <- 2
+module GraphObservations:
+    public:
+        struct ObservationGraphTape:
+            program: view[i64]
+            paths: view[u8]
+            columns: view[i64]
+            confidence: f64
+            payload: view[u8]
+            ends: view[i64]
+
+        struct ObservationGraphBuffers:
+            scratch: mutable view[u8]
+            storage: mutable view[u8]
+            lengths: mutable view[i64]
+            choices: mutable view[i64]
+            counters: mutable view[i64]
+
+        effect Execution:
+            def run(tape: ObservationGraphTape, buffers: ObservationGraphBuffers) -> void error[EpisodeError]
+
+        handler static Prepared() for Execution:
+            def run(tape: ObservationGraphTape, buffers: ObservationGraphBuffers) -> void error[EpisodeError]:
+                try Native::run_prepared_graph(tape.program, tape.paths, tape.columns, tape.confidence, tape.payload, tape.ends, buffers.scratch, buffers.storage, buffers.lengths, buffers.choices, buffers.counters) can Global{Read,Write}
+
+        handler static Mapped(map_scratch: mutable view[u8]) for Execution:
+            def run(tape: ObservationGraphTape, buffers: ObservationGraphBuffers) -> void error[EpisodeError]:
+                try Native::run_graph_maps(tape.program, tape.paths, tape.columns, tape.confidence, tape.payload, tape.ends, buffers.scratch, map_scratch, buffers.storage, buffers.lengths, buffers.choices, buffers.counters) can Global{Read,Write}
+
+        def centered(tape: ObservationGraphTape, buffers: ObservationGraphBuffers, phase: mutable view[i64], stride: i64, width: i64, rows: mutable view[f64], targets: view[f64], cutoff: f64) -> darray[f64] error[EpisodeError] can[Execution, Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            try observations(tape, buffers, phase, stride, width, rows) can Global{Read,Write}
+            direction: mutable darray[f64] = [0.0 for _ in 0..<width.usize()]
+            _ = try centered_regression(rows, targets, width, cutoff, direction[:]) can[Memory.Allocate, Abort.Panic]
+            direction
+
+        def polynomial(tape: ObservationGraphTape, buffers: ObservationGraphBuffers, phase: mutable view[i64], stride: i64, width: i64, rows: mutable view[f64], targets: view[f64], max_degree: i64, max_terms: i64, precision: f64, tolerance: f64) -> PolynomialGrowth error[EpisodeError] can[Execution, Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            try observations(tape, buffers, phase, stride, width, rows) can Global{Read,Write}
+            try grow_polynomial_projections(rows, width, targets, max_degree, max_terms, precision, tolerance) can[Memory.Allocate, Abort.Panic]
+
+    private:
+        # A successful graph stays inspectable even if decoding or fitting fails.
+        def observations(tape: ObservationGraphTape, buffers: ObservationGraphBuffers, phase: mutable view[i64], stride: i64, width: i64, rows: mutable view[f64]) -> void error[EpisodeError] can[Execution, Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            raise EpisodeError.InvalidContract if phase.len != 1
+            phase[0] <- 0
+            region graph_scratch:
+                try Execution.run(tape, buffers) can Global{Read,Write}
+            phase[0] <- 1
+            try read_f64_observations(buffers.storage, buffers.lengths, stride, width, rows) can Abort.Panic
+            phase[0] <- 2
 
 def fit_centered_graph(program: view[i64], paths: view[u8], columns: view[i64], confidence: f64, payload: view[u8], ends: view[i64], scratch: mutable view[u8], storage: mutable view[u8], lengths: mutable view[i64], choices: mutable view[i64], counters: mutable view[i64], phase: mutable view[i64], stride: i64, width: i64, rows: mutable view[f64], targets: view[f64], cutoff: f64) -> darray[f64] error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-    try run_f64_observations(program, paths, columns, confidence, payload, ends, scratch, storage, lengths, choices, counters, phase, stride, width, rows) can Global{Read,Write}
-    direction: mutable darray[f64] = [0.0 for _ in 0..<width.usize()]
-    _ = try centered_regression(rows, targets, width, cutoff, direction[:]) can[Memory.Allocate, Abort.Panic]
-    direction
+    tape = GraphObservations::ObservationGraphTape{program: program, paths: paths, columns: columns, confidence: confidence, payload: payload, ends: ends}
+    buffers = GraphObservations::ObservationGraphBuffers{scratch: scratch, storage: storage, lengths: lengths, choices: choices, counters: counters}
+    can GraphObservations::Execution with GraphObservations::Prepared():
+        return try GraphObservations::centered(tape, buffers, phase, stride, width, rows, targets, cutoff) can Global{Read,Write}
+
+def fit_centered_mapped_graph(program: view[i64], paths: view[u8], columns: view[i64], confidence: f64, payload: view[u8], ends: view[i64], scratch: mutable view[u8], map_scratch: mutable view[u8], storage: mutable view[u8], lengths: mutable view[i64], choices: mutable view[i64], counters: mutable view[i64], phase: mutable view[i64], stride: i64, width: i64, rows: mutable view[f64], targets: view[f64], cutoff: f64) -> darray[f64] error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+    tape = GraphObservations::ObservationGraphTape{program: program, paths: paths, columns: columns, confidence: confidence, payload: payload, ends: ends}
+    buffers = GraphObservations::ObservationGraphBuffers{scratch: scratch, storage: storage, lengths: lengths, choices: choices, counters: counters}
+    can GraphObservations::Execution with GraphObservations::Mapped(map_scratch):
+        return try GraphObservations::centered(tape, buffers, phase, stride, width, rows, targets, cutoff) can Global{Read,Write}
 
 def grow_polynomial_graph(program: view[i64], paths: view[u8], columns: view[i64], confidence: f64, payload: view[u8], ends: view[i64], scratch: mutable view[u8], storage: mutable view[u8], lengths: mutable view[i64], choices: mutable view[i64], counters: mutable view[i64], phase: mutable view[i64], stride: i64, width: i64, rows: mutable view[f64], targets: view[f64], max_degree: i64, max_terms: i64, precision: f64, tolerance: f64) -> PolynomialGrowth error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-    try run_f64_observations(program, paths, columns, confidence, payload, ends, scratch, storage, lengths, choices, counters, phase, stride, width, rows) can Global{Read,Write}
-    try grow_polynomial_projections(rows, width, targets, max_degree, max_terms, precision, tolerance) can[Memory.Allocate, Abort.Panic]
+    tape = GraphObservations::ObservationGraphTape{program: program, paths: paths, columns: columns, confidence: confidence, payload: payload, ends: ends}
+    buffers = GraphObservations::ObservationGraphBuffers{scratch: scratch, storage: storage, lengths: lengths, choices: choices, counters: counters}
+    can GraphObservations::Execution with GraphObservations::Prepared():
+        return try GraphObservations::polynomial(tape, buffers, phase, stride, width, rows, targets, max_degree, max_terms, precision, tolerance) can Global{Read,Write}
+
+def grow_polynomial_mapped_graph(program: view[i64], paths: view[u8], columns: view[i64], confidence: f64, payload: view[u8], ends: view[i64], scratch: mutable view[u8], map_scratch: mutable view[u8], storage: mutable view[u8], lengths: mutable view[i64], choices: mutable view[i64], counters: mutable view[i64], phase: mutable view[i64], stride: i64, width: i64, rows: mutable view[f64], targets: view[f64], max_degree: i64, max_terms: i64, precision: f64, tolerance: f64) -> PolynomialGrowth error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+    tape = GraphObservations::ObservationGraphTape{program: program, paths: paths, columns: columns, confidence: confidence, payload: payload, ends: ends}
+    buffers = GraphObservations::ObservationGraphBuffers{scratch: scratch, storage: storage, lengths: lengths, choices: choices, counters: counters}
+    can GraphObservations::Execution with GraphObservations::Mapped(map_scratch):
+        return try GraphObservations::polynomial(tape, buffers, phase, stride, width, rows, targets, max_degree, max_terms, precision, tolerance) can Global{Read,Write}

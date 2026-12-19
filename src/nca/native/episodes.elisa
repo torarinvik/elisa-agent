@@ -647,11 +647,13 @@ export pymodule episodes:
     fn least_squares
     fn centered_regression
     fn fit_centered_graph
+    fn fit_centered_mapped_graph
     fn pack_regression_examples = FloatRows::pack_regression
     fn capture_regression_examples = FloatRows::capture_regression
     fn fit_polynomial_projection
     fn grow_polynomial_projections
     fn grow_polynomial_graph
+    fn grow_polynomial_mapped_graph
     fn project_polynomial_rows
     fn read_f64_observations
     fn probe_set_cost

@@ -1,0 +1,30 @@
+# These test ports negate one FP64 field or swap the two fields of a framed sequence.
+def observe(storage: view[u8], starts: view[i64], stops: view[i64], previous: view[u8], output: mutable view[u8], confidence: mutable f64&) -> i64 can[Abort.Panic]:
+    return -1 if starts.len != 1 or stops.len != 1
+    data: view[u8] =
+        first: i64 = starts[0]
+        stop: i64 = stops[0]
+        return -1 if first < 0 or first > stop or stop.usize() > storage.len
+        storage[first:stop]
+    confidence[0] <- 1.0
+    match data.len:
+        8:
+            return -1 if output.len < 8
+            for index, byte in data.enumerate() |output|:
+                output[index] <- byte ^ 128 if index == 7 else byte
+            8
+        40:
+            return -1 if output.len < 16
+            _ =
+                headers: u8[3] = [2, 8, 8]
+                for position, expected in headers[:].enumerate():
+                    start: usize = 0 if position == 0 else 8 + (position - 1) * 16
+                    return 0 if data[start] != expected or any byte in data[start + 1:start + 8] where byte != 0
+            for index, byte in data[32:40].enumerate() |output|:
+                output[index] <- byte
+            for index, byte in data[16:24].enumerate() |output| -> 16:
+                output[8 + index] <- byte
+        _:
+            0
+
+export fn nca_step_v2(storage: view[u8], starts: view[i64], stops: view[i64], previous: view[u8], output: mutable view[u8], confidence: mutable f64&) -> i64 = observe
