@@ -57,6 +57,25 @@ module PolynomialFit:
             return false if all weight in direction where weight == 0.0
             within_tolerance(lifted[:], targets, direction, tolerance) can[Memory.Allocate, Abort.Panic]
 
+        def project(inputs: view[f64], width: usize, offsets: view[i64], indices: view[i64], direction: view[f64], output: mutable view[f64]) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
+            raise EpisodeError.InvalidContract if:
+                (inputs.len != 0 if width == 0 else inputs.len % width != 0 or inputs.len / width != output.len)
+                offsets.len == 0 or offsets.len - 1 != direction.len
+                not (Monomials::valid(offsets, indices, width) can Abort.Panic)
+            raise EpisodeError.InvalidObservation if:
+                any value in inputs where value - value != 0.0
+                any weight in direction where weight - weight != 0.0
+            # Stage the scores so an invalid row cannot expose a partially projected batch.
+            scores: darray[f64] =
+                for row in 0..<output.len |scores: mutable darray[f64] = [0.0 for _ in output], lifted: mutable darray[f64] = [0.0 for _ in direction], partials: mutable darray[f64] = [0.0 for _ in direction]| -> scores:
+                    _ = |lifted|
+                        values: view[f64] = inputs[row * width:(row + 1) * width]
+                        for term in 0..<direction.len |lifted|:
+                            lifted[term] <- Monomials::product(values, indices, offsets[term].usize(), offsets[term + 1].usize()) can Abort.Panic
+                    scores[row] <- get (Centering::dot(lifted[:], direction, partials[:]) can Abort.Panic) else raise EpisodeError.InvalidObservation
+            for row, score in scores.enumerate() |output|:
+                output[row] <- score
+
     private:
         enum DegreeFit:
             Exhausted
@@ -110,3 +129,7 @@ def fit_polynomial_projection(inputs: view[f64], width: i64, targets: view[f64],
 def grow_polynomial_projections(inputs: view[f64], width: i64, targets: view[f64], max_degree: i64, max_terms: i64, precision: f64, tolerance: f64) -> PolynomialGrowth error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
     raise EpisodeError.InvalidContract if width < 1 or max_degree < 1 or max_terms < 1
     try (PolynomialFit::grow(inputs, width.usize(), targets, max_degree.usize(), max_terms.usize(), precision, tolerance) can[Memory.Allocate, Abort.Panic])
+
+def project_polynomial_rows(inputs: view[f64], width: i64, offsets: view[i64], indices: view[i64], direction: view[f64], output: mutable view[f64]) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
+    raise EpisodeError.InvalidContract if width < 0
+    try (PolynomialFit::project(inputs, width.usize(), offsets, indices, direction, output) can[Memory.Allocate, Abort.Panic])

@@ -696,3 +696,35 @@ def test_native_polynomial_growth_matches_each_complete_reference_basis() -> Non
         assert [proposal.expert.measurement.degree for proposal in actual] == list(range(1, count + 1))
     constant = array("d", [2.0] * len(rows))
     assert fit_polynomial_regression_packed(source, observations, constant, max_terms=19, **settings) == []
+
+
+@fitted_natively
+def test_packed_polynomial_prediction_matches_scalar_and_stages_output() -> None:
+    from array import array
+    from itertools import chain
+
+    from nca.learning.projections import PolynomialEncoder
+
+    lift = PolynomialEncoder(Measurement(), 2, 2, max_terms=5, cost=0)
+    model = ProjectionEncoder(lift, (0.25, -0.5, 1.0, -2.0, 0.75), 0)
+    rows = [(1.5, -0.25), (-0.0, 0.0), (5e-324, -1e-300), (2.0, 3.0)]
+    source = array("d", chain.from_iterable(rows))
+    expected = array("d", (model.invoke(row) for row in rows))
+    output = array("d", [10.0] * len(rows))
+
+    model.project_polynomial_packed(memoryview(source).toreadonly(), output)
+    assert output.tobytes() == expected.tobytes()
+    original = source.tobytes()
+    with pytest.raises(ValueError, match="shares memory"):
+        model.project_polynomial_packed(source, memoryview(source)[2:6])
+    assert source.tobytes() == original
+
+    for invalid in (array("d", [1.0]), array("d", [1.0, 2.0, 1e308, 0.0])):
+        unchanged = array("d", [10.0, 20.0])
+        with pytest.raises(ValueError, match="aligned rows and finite"):
+            model.project_polynomial_packed(invalid, unchanged)
+        assert unchanged == array("d", [10.0, 20.0])
+
+    zero = ProjectionEncoder(PolynomialEncoder(Measurement(), 0, 2, max_terms=5, cost=0), (), 0)
+    zero.project_polynomial_packed(array("d"), output)
+    assert output == array("d", [0.0] * len(rows))

@@ -616,6 +616,7 @@ export pymodule episodes:
     fn centered_regression
     fn fit_polynomial_projection
     fn grow_polynomial_projections
+    fn project_polynomial_rows
     fn read_f64_observations
     fn probe_set_cost
     fn probe_set_costs

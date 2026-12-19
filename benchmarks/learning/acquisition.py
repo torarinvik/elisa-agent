@@ -223,6 +223,29 @@ def polynomial_retained_fit() -> Checked:
     return _polynomial_growth(fit)
 
 
+def polynomial_prediction() -> Checked:
+    """Apply a fitted polynomial projection to 4,096 source rows in one call."""
+    rows, feedback = _polynomial_examples()
+    inputs = array("d", chain.from_iterable(row for row, in rows))
+    fitting = PolynomialRegressionFitting(Measurement(), dimension=2, max_degree=5, max_terms=100,
+        max_error=1e-9, lifting_cost=0, projection_cost=0)
+    model = fitting.fit(inputs, array("d", feedback))[-1].expert
+    if not isinstance(model, ProjectionEncoder):
+        raise RuntimeError("expected a polynomial projection")
+    expected = array("d", (model.invoke(*row) for row in rows)).tobytes()
+    output = array("d", [0.0]) * APPLIED
+
+    def run() -> int:
+        model.project_polynomial_packed(inputs, output)
+        return APPLIED
+
+    def check() -> None:
+        if output.tobytes() != expected:
+            raise RuntimeError("packed polynomial scores differ from scalar predictions")
+
+    return run, check
+
+
 class SwapMeasurement:
     manifest = Manifest(module_id="hypothetical-swap", version="1",
                         contract=Contract(("source",), "observation"), effects=frozenset(), cost=1)

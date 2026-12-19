@@ -55,6 +55,26 @@ class ProjectionEncoder:
             raise ValueError("projection exceeds finite range")
         return result
 
+    def project_polynomial_packed(self, observations: array | memoryview,
+                                  output: array | memoryview) -> None:
+        """Project packed FP64 rows from the source measurement before the lift.
+
+        Pass disjoint input and output buffers. The native operation writes one
+        score per row to the writable output buffer after the whole batch succeeds.
+        """
+        lift = self.measurement
+        if not isinstance(lift, PolynomialEncoder):
+            raise ValueError("packed polynomial projection requires a polynomial measurement")
+        module = load("episodes")
+        if module is None or not hasattr(module, "project_polynomial_rows"):
+            raise RuntimeError("packed polynomial projection requires the compiled episodes kernel")
+        offsets, indices = lift._packed_basis
+        try:
+            module.project_polynomial_rows(observations, lift.dimension, offsets, indices,
+                                           array("d", self.direction), output)
+        except module.EpisodeError as error:
+            raise ValueError("polynomial projection needs aligned rows and finite products and scores") from error
+
 
 def _fit_projections(measurement: Module, rows: Sequence[tuple[Any, ...]],
                      labels: Sequence[Hashable], limit: int, cost: float,
