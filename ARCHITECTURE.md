@@ -3539,6 +3539,12 @@ For decoder calibration, Agent maps labels to decision groups, chooses
 candidate temperatures and handles invalid evidence. Learn evaluates
 the grouped negative log-likelihood for those candidates. The stable
 entry point retries only overflowing means with scaled contributions.
+For prediction, Agent defines the decision groups and column order and
+interprets the resulting risk. Learn computes grouped probabilities and
+log probabilities with reusable row storage. Contiguous detached CPU
+FP32 and FP64 batches pass their original storage to Learn through the
+decoder. Other detached CPU layouts may require host packing. Autograd
+and accelerator tensor paths remain separate from this native CPU gate.
 The dependency runs from Agent to Learn.
 
 Set `--learn` or `ELISA_LEARN_SOURCES` to the `src` folder of a Learn checkout

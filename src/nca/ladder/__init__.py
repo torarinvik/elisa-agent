@@ -401,21 +401,29 @@ def _binary64_logits(log: torch.Tensor) -> torch.Tensor:
 
 def _grouped_batch(log: torch.Tensor, key: DecisionKey, temperature: float, *, logarithmic: bool) -> torch.Tensor:
     union, positions = _layout(key)
-    selected = (_selected_logits(log[..., union].cpu(), None)
-                if logarithmic and log.device.type == "mps" else _selected_logits(log, union))
     output_dtype = torch.float64 if logarithmic else (
         log.dtype if log.is_floating_point() else torch.get_default_dtype())
     shape = (*log.shape[:-1], len(positions))
     native = getattr(_NATIVE, "calibrated_group_rows_into", None)
-    if (native is not None and selected.device.type == "cpu" and not selected.requires_grad
-            and selected.numel() <= (16384 if logarithmic else 8192)):
-        values = selected.double().contiguous().numpy()
+    entry = "calibrated_columns_f32_into" if log.dtype == torch.float32 else "calibrated_columns_into"
+    gather = getattr(_NATIVE, entry, None)
+    if native is not None and log.device.type == "cpu" and not log.requires_grad:
         output = np.empty(math.prod(shape), dtype=np.float64)
-        status = native(values.reshape(-1), _group_ids(key), output,
-                        len(positions), temperature, logarithmic)
+        groups = _group_ids(key)
+        if gather is not None and log.dtype in (torch.float32, torch.float64) and log.is_contiguous():
+            if max(union) >= log.shape[-1]:
+                raise IndexError("decision column outside the score matrix")
+            values = log.numpy()
+            status = gather(values.reshape(-1), log.shape[-1], _native_indices(key), groups, output,
+                            len(positions), temperature, logarithmic)
+        else:
+            values = _selected_logits(log, union).double().contiguous().numpy()
+            status = native(values.reshape(-1), groups, output, len(positions), temperature, logarithmic)
         if status != 0:
             raise ValueError("calibrated decision requires finite log weights with positive mass")
         return torch.from_numpy(output.reshape(shape)).to(output_dtype)
+    selected = (_selected_logits(log[..., union].cpu(), None)
+                if logarithmic and log.device.type == "mps" else _selected_logits(log, union))
     if logarithmic:
         scores = _temperature_scores(_binary64_logits(selected), temperature)
         normalizer = torch.logsumexp(scores, dim=-1)

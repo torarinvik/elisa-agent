@@ -132,81 +132,31 @@ def weighted_decision_risk(weights: view[f64], groups: view[i64], entries: i64, 
 
 # Batched grouped probabilities or log probabilities in caller-owned storage.
 def calibrated_group_rows_into(logits: view[f64], groups: view[i64], output: mutable view[f64], entries: i64, temperature: f64, logarithmic: bool) -> i64 can[Memory.Allocate, Abort.Panic]:
-    width: i64 = groups.len.i64()
-    return -1 if width <= 0 or entries <= 0 or logits.len.i64() % width != 0 or output.len.i64() % entries != 0
-    return -1 if logits.len.i64() / width != output.len.i64() / entries
-    return -1 if temperature <= 0.0 or temperature != temperature or temperature == -log(0.0)
-    for j in 0..<width:
-        return -1 if groups[j] < 0 or groups[j] >= entries
-    maxima: darray[f64] = [log(0.0) for _ in 0..<entries]
-    totals: darray[f64] = [0.0 for _ in 0..<entries]
-    state: darray[f64] = [log(0.0)]
-    for row in 0..<(logits.len.i64() / width):
-        base: i64 = row * width
-        out: i64 = row * entries
-        for g in 0..<entries:
-            maxima[g] <- log(0.0)
-            totals[g] <- 0.0
-            output[out + g] <- 0.0
-        state[0] <- log(0.0)
-        for j in 0..<width:
-            value: f64 = logits[base + j]
-            return -1 if value != value or value == -log(0.0)
-            group: i64 = groups[j]
-            maxima[group] <- value if value > maxima[group] else maxima[group]
-            state[0] <- value if value > state[0] else state[0]
-        largest: f64 = state[0]
-        return -1 if largest == log(0.0)
-        total: f64 =
-            for j in 0..<width |total: f64 = 0.0| -> total:
-                total += exp(Temperature::difference(logits[base + j], largest, temperature))
-        for j in 0..<width:
-            group: i64 = groups[j]
-            value: f64 = logits[base + j]
-            if logarithmic:
-                totals[group] <- totals[group] + exp(Temperature::difference(value, maxima[group], temperature)) if maxima[group] != log(0.0) else totals[group]
-            else:
-                output[out + group] <- output[out + group] + exp(Temperature::difference(value, largest, temperature)) / total
-        if logarithmic:
-            normalizer: f64 = log(total)
-            for g in 0..<entries:
-                output[out + g] <- Temperature::difference(maxima[g], largest, temperature) + log(totals[g]) - normalizer if maxima[g] != log(0.0) else log(0.0)
-    return 0
+    catch (Temperature::grouped_into(logits, groups, output, entries, temperature, logarithmic) can[Memory.Allocate, Abort.Panic]):
+        _: 0
+        error _: -1
 
-# Stable temperature-scaled softmax, summed into caller-declared groups.
+def calibrated_columns_into(logits: view[f64], width: usize, columns: view[i64], groups: view[i64], output: mutable view[f64], entries: i64, temperature: f64, logarithmic: bool) -> i64 can[Memory.Allocate, Abort.Panic]:
+    catch (Temperature::selected_into(logits, width, columns, groups, output, entries, temperature, logarithmic) can[Memory.Allocate, Abort.Panic]):
+        _: 0
+        error _: -1
+
+def calibrated_columns_f32_into(logits: view[f32], width: usize, columns: view[i64], groups: view[i64], output: mutable view[f64], entries: i64, temperature: f64, logarithmic: bool) -> i64 can[Memory.Allocate, Abort.Panic]:
+    catch (Temperature::selected_into(logits, width, columns, groups, output, entries, temperature, logarithmic) can[Memory.Allocate, Abort.Panic]):
+        _: 0
+        error _: -1
+
+def grouped_row(logits: view[f64], groups: view[i64], entries: i64, temperature: f64, logarithmic: bool) -> darray[f64] can[Memory.Allocate, Abort.Panic]:
+    return [] if logits.len == 0 or groups.len != logits.len or entries <= 0
+    result: mutable darray[f64] = [0.0 for _ in 0..<entries]
+    return [] if (calibrated_group_rows_into(logits, groups, result[:], entries, temperature, logarithmic) can[Memory.Allocate, Abort.Panic]) != 0
+    result
+
 def calibrated_groups(logits: view[f64], groups: view[i64], entries: i64, temperature: f64) -> darray[f64] can[Memory.Allocate, Abort.Panic]:
-    return [] if logits.len.i64() == 0 or groups.len.i64() != logits.len.i64() or entries <= 0 or temperature <= 0.0 or temperature != temperature or temperature == -log(0.0)
-    largest: f64 =
-        for k in 0..<logits.len.i64() |largest: f64 = log(0.0)| -> largest:
-            return [] if logits[k] != logits[k] or logits[k] == -log(0.0) or groups[k] < 0 or groups[k] >= entries
-            largest <- logits[k] if logits[k] > largest else largest
-    return [] if largest == log(0.0)
-    weights: darray[f64] = [exp(Temperature::difference(logits[k], largest, temperature)) for k in 0..<logits.len.i64()]
-    total: f64 =
-        for k in 0..<weights.count |total: f64 = 0.0| -> total:
-            total += weights[k]
-    return
-        for k in 0..<weights.count |result: darray[f64] = [0.0 for _ in 0..<entries]| -> result:
-            result[groups[k]] <- result[groups[k]] + weights[k] / total
+    grouped_row(logits, groups, entries, temperature, false) can[Memory.Allocate, Abort.Panic]
 
-# Group probabilities in log space, preserving finite underflowed masses.
 def calibrated_log_groups(logits: view[f64], groups: view[i64], entries: i64, temperature: f64) -> darray[f64] can[Memory.Allocate, Abort.Panic]:
-    return [] if logits.len.i64() == 0 or groups.len.i64() != logits.len.i64() or entries <= 0 or temperature <= 0.0 or temperature != temperature or temperature == -log(0.0)
-    maxima: darray[f64] = [log(0.0) for _ in 0..<entries]
-    state: darray[f64] = [log(0.0), 0.0]
-    for k in 0..<logits.len.i64():
-        group: i64 = groups[k]
-        return [] if group < 0 or group >= entries or logits[k] != logits[k] or logits[k] == -log(0.0)
-        maxima[group] <- logits[k] if logits[k] > maxima[group] else maxima[group]
-        state[0] <- logits[k] if logits[k] > state[0] else state[0]
-    largest: f64 = state[0]
-    return [] if largest == log(0.0)
-    totals: darray[f64] = [0.0 for _ in 0..<entries]
-    for k in 0..<logits.len.i64():
-        group: i64 = groups[k]
-        totals[group] <- totals[group] + exp(Temperature::difference(logits[k], maxima[group], temperature)) if maxima[group] != log(0.0) else totals[group]
-        state[1] <- state[1] + exp(Temperature::difference(logits[k], largest, temperature))
-    return [Temperature::difference(maxima[g], largest, temperature) + log(totals[g]) - log(state[1]) if maxima[g] != log(0.0) else log(0.0) for g in 0..<entries]
+    grouped_row(logits, groups, entries, temperature, true) can[Memory.Allocate, Abort.Panic]
 
 def risk_at_offset(logits: view[f64], groups: view[i64], base: i64, width: i64, chosen: i64, temperature: f64, largest: f64) -> f64 can[Memory.Allocate, Abort.Panic]:
     total, outside =

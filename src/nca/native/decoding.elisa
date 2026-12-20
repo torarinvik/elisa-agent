@@ -30,6 +30,8 @@ export pymodule decoding:
     fn posterior_rows_valid
     fn calibrated_risk_rows_into
     fn calibrated_integer_risk_rows_into
+    fn calibrated_columns_into
+    fn calibrated_columns_f32_into
     fn calibrated_group_rows_into
     fn scaled_logit_rows_into
     fn shifted_integer_logits_into

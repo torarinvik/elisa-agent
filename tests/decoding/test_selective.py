@@ -686,25 +686,44 @@ def test_batched_grouped_distributions_preserve_gradients() -> None:
 
 
 @pytest.mark.parametrize("logarithmic,large_rows", [(False, 1025), (True, 2049)])
-def test_batched_grouped_cpu_routes_large_inputs_to_tensor(
-        logarithmic: bool, large_rows: int, monkeypatch: pytest.MonkeyPatch) -> None:
-    from types import SimpleNamespace
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+def test_batched_grouped_cpu_keeps_large_inputs_native(
+        dtype: torch.dtype, logarithmic: bool, large_rows: int, monkeypatch: pytest.MonkeyPatch) -> None:
     from nca import ladder as ladder_module
 
-    kernel = getattr(ladder_module._NATIVE, "calibrated_group_rows_into", None)
+    entry = "calibrated_columns_f32_into" if dtype == torch.float32 else "calibrated_columns_into"
+    kernel = getattr(ladder_module._NATIVE, entry, None)
     if kernel is None:
-        pytest.skip("native grouped row kernel is not built")
+        pytest.skip("native grouped column kernel is not built")
     calls = []
+
     def measured(*args: Any) -> int:
-        calls.append(True)
+        calls.append(args[0].size)
         return kernel(*args)
-    monkeypatch.setattr(ladder_module, "_NATIVE", SimpleNamespace(calibrated_group_rows_into=measured))
+
+    monkeypatch.setattr(ladder_module._NATIVE, entry, measured)
     decision = ((0, 2, 4, 6), (1, 3, 5, 7))
     rung = Rung(None)
     method = rung.log_distribution if logarithmic else rung.distribution
-    assert method(torch.zeros((2, 8), dtype=torch.float64), decision).shape == (2, 2)
-    assert method(torch.zeros((large_rows, 8), dtype=torch.float64), decision).shape == (large_rows, 2)
-    assert calls == [True]
+    for rows in (2, large_rows):
+        scores = torch.arange(rows * 8, dtype=dtype).reshape(rows, 8)
+        expected = scores.double().softmax(dim=1).reshape(rows, 4, 2).sum(dim=1)
+        torch.testing.assert_close(method(scores, decision), expected.log() if logarithmic else expected.to(dtype))
+    assert calls == [16, large_rows * 8]
+
+
+def test_native_column_selection_rejects_invalid_layout_before_writing() -> None:
+    from nca import ladder as ladder_module
+
+    kernel = getattr(ladder_module._NATIVE, "calibrated_columns_into", None)
+    if kernel is None:
+        pytest.skip("native column selection is not built")
+    logits = np.arange(8, dtype=np.float64)
+    groups = np.array([1, 0], dtype=np.int64)
+    output = np.full(4, -5.0)
+    for width, columns in ((0, [0, 1]), (4, [-1, 0]), (4, [4, 0]), (4, [1]), (3, [0, 2])):
+        assert kernel(logits, width, np.asarray(columns, dtype=np.int64), groups, output, 2, 1.0, False) == -1
+        assert np.all(output == -5.0)
 
 
 def test_native_grouped_row_kernel_validates_shapes_and_groups() -> None:
