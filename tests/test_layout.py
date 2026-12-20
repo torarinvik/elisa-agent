@@ -35,9 +35,14 @@ def test_core_and_its_tests_import_only_declared_dependencies() -> None:
     requirements = [*project.get("dependencies", []),
                     *(r for group in project.get("optional-dependencies", {}).values() for r in group),
                     *(r for group in config.get("dependency-groups", {}).values() for r in group)]
-    declared = {re.split(r"[<>=!~\[; ]", r, maxsplit=1)[0].lower().replace("-", "_")
-                for r in requirements}
-    assert "elisa_learn" not in declared, "Agent consumes Learn through native sources"
+
+    def distribution(requirement: str) -> str:
+        name = re.split(r"[<>=!~\[;@\s]", requirement.strip(), maxsplit=1)[0]
+        return re.sub(r"[-_.]+", "_", name.lower())
+
+    declared = {distribution(r) for r in requirements if isinstance(r, str)}
+    build = {distribution(r) for r in config.get("build-system", {}).get("requires", [])}
+    assert "elisa_learn" not in declared | build, "Agent consumes Learn through native sources"
     owners = metadata.packages_distributions()
     allowed = set(sys.stdlib_module_names) | {"nca"} | declared
     test_modules = {p.stem for p in (ROOT / "tests").rglob("*.py")}
@@ -77,7 +82,7 @@ def test_import_scanner_checks_nested_and_dynamic_imports(tmp_path: Path) -> Non
 
 
 def test_native_dependencies_stay_within_core_and_declared_learn_interfaces() -> None:
-    from nca.native import LEARN_INTERFACES
+    from nca.native import ABI, LEARN_INTERFACES
 
     external = set()
     for path in PACKAGE.rglob("*.elisa*"):
@@ -89,5 +94,9 @@ def test_native_dependencies_stay_within_core_and_declared_learn_interfaces() ->
                     target = (path.parent / name).resolve()
                     assert target.is_relative_to(PACKAGE) and target.is_file(), (path, name)
                 else:
+                    assert name in LEARN_INTERFACES, (path, name)
+                    # Both search locations precede the public Learn source directory.
+                    for folder in (path.parent, ABI):
+                        assert not (folder / name).exists(), (path, "shadows Learn", folder / name)
                     external.add(name)
     assert external == set(LEARN_INTERFACES)
