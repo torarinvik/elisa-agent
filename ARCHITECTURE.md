@@ -1993,8 +1993,12 @@ likelihood is one when all mechanisms are replaced.
 
 `batch.learn(observations)` takes labeled rows and intervention sets,
 assimilates them in order, and returns the updated posterior.
-Python validates and converts each labeled row on every call. For
-sustained learning, supply encoded buffers directly from the producer.
+Python validates and converts each labeled row on every call. For replay,
+take a snapshot with `rows = batch.encode(observations)` and reuse it
+with `batch.learn_encoded(rows)`. Encoding leaves the learner unchanged.
+Edits to the original observations require a new snapshot. Buffers carry
+no schema, so the variable and domain orders must match. For sustained
+learning from fresh data, supply encoded buffers directly from the producer.
 `batch.apply_encoded(rows)` consumes an integer buffer in declared
 variable order, using domain indices and `-1 - value_code` for fixed
 variables. It updates the sufficient statistics and log weights in

@@ -243,6 +243,31 @@ def test_installed_mechanisms_with_unequal_radices_match_the_callback_reference(
         assert found == pytest.approx(model.would_have("result", seen=query.evidence, settings=query.hypothetical))
 
 
+@pytest.mark.parametrize("generated", [False, True])
+def test_structure_encoding_snapshots_labels_in_declared_order(generated: bool) -> None:
+    if native.load("causal") is None:
+        pytest.skip("requires the native causal extension")
+    domains = {"x": ("high", "low"), "y": ("red", "blue", "green")}
+    model = Structures(domains, structures(tuple(domains), 1))
+    learner = StructureBatch.generate(domains, 1) if generated else model.prepare()
+    before = learner.weights()
+    row = {"y": "green", "x": "high"}
+    observations = [(row, ("x", "x")), ({"x": "low", "y": "blue"}, ("y",))]
+    packed = learner.encode((values, iter(settings)) for values, settings in observations)
+    assert packed == array("q", [-1, 2, 1, -2])
+    for invalid in [({"x": "low", "z": "red"}, ()), (row, ("z",)), ({"x": "red", "y": "red"}, ())]:
+        with pytest.raises(ValueError):
+            learner.learn([observations[0], invalid])
+    assert learner.weights() == before
+    row["x"] = "low"
+    assert learner.encode(observations)[0] == -2
+    assert packed[0] == -1
+    for _ in range(2):
+        model.seen({"x": "high", "y": "green"}, ("x",))
+        model.seen({"x": "low", "y": "blue"}, ("y",))
+        assert learner.learn_encoded(packed) == pytest.approx(model.weights())
+
+
 def test_native_structure_learning_keeps_shared_counts_across_batches() -> None:
     if native.load("causal") is None:
         pytest.skip("requires the native causal extension")

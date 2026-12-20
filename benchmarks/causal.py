@@ -143,10 +143,8 @@ def generated_posterior() -> Callable[[], int]:
 
 def _encoded_learning(*, posterior: bool, generated: bool = False) -> Callable[[], int]:
     reference, schedules = _learning_fixture()
-    encoded = [array("q", (-1 - int(row[name] == 1) if name in settings else int(row[name] == 1)
-                           for row, settings in observations for name in reference.domains))
-               for observations in schedules]
     learner = StructureBatch.generate(reference.domains, 1) if generated else reference.prepare()
+    encoded = [learner.encode(observations) for observations in schedules]
     for records, observations in zip(encoded, schedules, strict=True):
         if posterior:
             weights = learner.learn_encoded(records)

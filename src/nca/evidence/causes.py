@@ -401,8 +401,8 @@ class StructureBatch:
         self._names = tuple(domains)
         self._generated: object | None = None
         self._columns = {variable: index for index, variable in enumerate(self._names)}
-        self._codes = {variable: {value: index for index, value in enumerate(domain)}
-                       for variable, domain in domains.items()}
+        self._codes = {variable: {value: index for index, value in enumerate(domains[variable])}
+                       for variable in self._names}
         if any(not codes or len(codes) != len(domains[variable]) for variable, codes in self._codes.items()):
             raise ValueError("domains must contain distinct values and be nonempty")
         self._sizes = array("q", (len(self._codes[variable]) for variable in self._names))
@@ -459,20 +459,36 @@ class StructureBatch:
                 self._counts[base + codes[value]] = count
             self._counts[base + len(codes)] = counts.total()
 
+    def encode(self, observations: Iterable[tuple[Row, Iterable[Variable]]]) -> array[int]:
+        """Snapshot labeled rows for repeated learning without updating any counts.
+
+        Reuse the returned buffer only with the same variable and domain order.
+        Intervened values use -1 minus their domain index.
+        """
+        rows = array("q")
+        variables = self._codes.keys()
+        domains = self._codes.items()
+        for row, interventions in observations:
+            if row.keys() != variables:
+                raise ValueError("require a complete row of domain values and known interventions")
+            start = len(rows)
+            for variable, domain in domains:
+                code = domain.get(row[variable])
+                if code is None:
+                    raise ValueError("value outside the declared domain")
+                rows.append(code)
+            for variable in interventions:
+                column = self._columns.get(variable)
+                if column is None:
+                    raise ValueError("require a complete row of domain values and known interventions")
+                index = start + column
+                if rows[index] >= 0:
+                    rows[index] = -1 - rows[index]
+        return rows
+
     def learn(self, observations: Iterable[tuple[Row, Iterable[Variable]]]) -> list[float]:
         """Assimilate complete rows in order and return the updated posterior."""
-        rows = array("q")
-        for row, interventions in observations:
-            fixed = set(interventions)
-            if row.keys() != self._codes.keys() or not fixed <= row.keys():
-                raise ValueError("require a complete row of domain values and known interventions")
-            for variable in self._names:
-                domain, value = self._codes[variable], row[variable]
-                if value not in domain:
-                    raise ValueError("value outside the declared domain")
-                code = domain[value]
-                rows.append(-1 - code if variable in fixed else code)
-        return self.learn_encoded(rows)
+        return self.learn_encoded(self.encode(observations))
 
     def learn_encoded(self, rows: Sequence[int]) -> list[float]:
         """Apply the same integer rows as apply_encoded and return the updated posterior."""
