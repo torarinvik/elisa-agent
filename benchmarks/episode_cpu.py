@@ -635,14 +635,14 @@ DEFAULT_SAMPLES = 5
 
 
 def cpu_status(samples: list[dict[str, int | float]], budget: int) -> dict[str, int | bool]:
-    """Apply both ceilings independently to every unrounded sample."""
-    if budget not in (1, 5) or not samples:
-        raise ValueError("expected CPU samples and a 1% or 5% budget")
+    """Apply all three ceilings independently to every unrounded sample."""
+    if budget not in (1, 5, 10) or not samples:
+        raise ValueError("expected CPU samples and a 1%, 5% or 10% budget")
     peak = max(sample["outside_percent"] for sample in samples)
     if not all(0 <= sample["outside_percent"] <= 100 for sample in samples):
         raise ValueError("invalid outside-Elisa CPU percentage")
     return dict(cpu_budget_percent=budget, within_budget=peak <= budget,
-                within_milestone=peak <= 5, within_stretch=peak <= 1)
+                within_10_percent=peak <= 10, within_milestone=peak <= 5, within_stretch=peak <= 1)
 
 
 def workloads(selected: list[str], budget: int = 1, reports: Path | None = None) -> int:
@@ -656,13 +656,13 @@ def _measure(entry: tuple[str, str, str, tuple[str, ...], tuple[str, ...]], budg
     name, provider, kernel, arguments, libraries = entry
     missing = [f"NCA_BENCH_{library}" for library in libraries if f"NCA_BENCH_{library}" not in os.environ]
     if missing:
-        return f"| {name} | `{provider}` | not run: set {', '.join(missing)} | | | |", False
+        return f"| {name} | `{provider}` | not run: set {', '.join(missing)} | | | | |", False
     try:
         done = subprocess.run([sys.executable, __file__, provider, "--kernel", kernel,
                                "--cpu-budget", str(budget), *arguments],
                               env=environment, capture_output=True, text=True, timeout=280)
     except subprocess.TimeoutExpired:
-        return f"| {name} | `{provider}` | timed out | | | |", False
+        return f"| {name} | `{provider}` | timed out | | | | |", False
     if reports is not None:
         # Preserve failed controls as well as passing samples.
         path = reports / (provider.replace(":", "-") + ".json")
@@ -683,8 +683,9 @@ def _measure(entry: tuple[str, str, str, tuple[str, ...], tuple[str, ...]], budg
             raise ValueError(f"exit {done.returncode} after CPU report")
     except (KeyError, TypeError, ValueError) as error:
         reason = (done.stderr.strip().splitlines() or [f"invalid CPU report ({error})"])[-1]
-        return f"| {name} | `{provider}` | failed: {reason[:100]} | | | |", False
+        return f"| {name} | `{provider}` | failed: {reason[:100]} | | | | |", False
     return (f"| {name} | `{provider}` | {min(shares):.2f}–{max(shares):.2f}% | {batch:.3f} ms | "
+            f"{'yes' if status['within_10_percent'] else 'no'} | "
             f"{'yes' if status['within_milestone'] else 'no'} | {'yes' if status['within_stretch'] else 'no'} |"), compliant
 
 
@@ -705,7 +706,7 @@ def _workloads(selected: list[str], budget: int, reports: Path | None, shared: s
     environment = dict(os.environ, _NCA_CPU_SUITE_BUILD=shared, PYTHONPATH=os.pathsep.join(
         (str(Path(__file__).parent), os.environ.get("PYTHONPATH", ""))))
     print(f"CPU budget {budget}% per sample")
-    print("| Workload | Control | Outside Elisa | A batch | 5% | 1% | Pass |\n| --- | --- | --- | --- | --- | --- | --- |")
+    print("| Workload | Control | Outside Elisa | A batch | 10% | 5% | 1% | Pass |\n| --- | --- | --- | --- | --- | --- | --- | --- |")
     entries = {entry[1]: entry for entry in WORKLOADS}
     measured: dict[str, tuple[str, bool]] = {}
 
@@ -733,8 +734,8 @@ def _workloads(selected: list[str], budget: int, reports: Path | None, shared: s
 
 def main() -> int:
     common = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
-    common.add_argument("--cpu-budget", type=int, choices=(1, 5), default=1,
-                        help="maximum outside-Elisa CPU percent per sample (strict 1, milestone 5)")
+    common.add_argument("--cpu-budget", type=int, choices=(1, 5, 10), default=1,
+                        help="maximum outside-Elisa CPU percent per sample (strict 1, intermediate 5, milestone 10)")
     common.add_argument("--reports", type=Path, help="new directory for raw workload reports")
     options, remaining = common.parse_known_args()
     if remaining[:1] == ["--workloads"]:

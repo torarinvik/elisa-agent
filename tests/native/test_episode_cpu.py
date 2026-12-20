@@ -170,14 +170,16 @@ def test_another_form_passes_only_while_its_native_control_complies(
 
 
 @pytest.mark.parametrize(("peak", "milestone", "stretch"), [
+    (9.999999, False, False), (10.0, False, False), (10.000001, False, False),
     (1.0, True, True), (1.000001, True, False), (5.0, True, False), (5.000001, False, False),
 ])
 def test_cpu_ceilings_apply_to_each_unrounded_sample(peak: float, milestone: bool, stretch: bool) -> None:
     script = Path(__file__).resolve().parents[2] / "benchmarks" / "episode_cpu.py"
     status = runpy.run_path(str(script))["cpu_status"]
     samples = [{"outside_percent": 0.1}, {"outside_percent": peak}, {"outside_percent": 0.2}]
-    for budget, expected in ((1, stretch), (5, milestone)):
+    for budget, expected in ((1, stretch), (5, milestone), (10, peak <= 10)):
         assert status(samples, budget) == dict(cpu_budget_percent=budget, within_budget=expected,
+                                               within_10_percent=peak <= 10,
                                                within_milestone=milestone, within_stretch=stretch)
 
 
@@ -191,6 +193,7 @@ def test_cpu_budget_rejects_missing_or_invalid_measurements() -> None:
 
 
 @pytest.mark.parametrize(("options", "budget", "growth_ok", "expected"), [
+    (["--cpu-budget", "10"], 10, True, 0),
     ([], 1, True, 1), (["--cpu-budget", "5"], 5, True, 0), (["--cpu-budget", "5"], 5, False, 1),
 ])
 def test_workload_budget_reaches_child_and_preserves_growth_check(
@@ -202,7 +205,7 @@ def test_workload_budget_reaches_child_and_preserves_growth_check(
 
     def run(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
         assert command[command.index("--cpu-budget") + 1] == str(budget)
-        report = dict(cpu_budget_percent=budget, within_budget=budget == 5, within_growth_budget=growth_ok,
+        report = dict(cpu_budget_percent=budget, within_budget=budget >= 5, within_growth_budget=growth_ok,
                       samples=[dict(outside_percent=2.0, mean_batch_ms=0.5)] * 5)
         return subprocess.CompletedProcess(command, expected, json.dumps(report), "")
 

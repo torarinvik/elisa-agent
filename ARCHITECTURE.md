@@ -1997,9 +1997,9 @@ loaded extension matches the instrumented build before calling `measure`.
 `python benchmarks/episode_cpu.py --workloads [NAME ...]` runs the
 representative control of each workload in its own process and prints one
 table row each. The default strict ceiling is 1% outside Elisa. Use
-`python benchmarks/episode_cpu.py --workloads --cpu-budget 5 [NAME ...]`
-for the 5% migration milestone. The same option applies to individual
-providers. Both modes report the two ceilings from the same unrounded
+`python benchmarks/episode_cpu.py --workloads --cpu-budget 10 [NAME ...]`
+for the 10% migration milestone. Use `--cpu-budget 5` for the intermediate target. The same option applies to individual
+providers. All modes report the three ceilings from the same unrounded
 samples. Every sample must meet the selected ceiling. The samples follow
 128 untimed warmup batches, so they measure the sustained state rather than
 interpreter specialization and first-use caches. Process failures,
