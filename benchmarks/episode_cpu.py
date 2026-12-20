@@ -315,6 +315,8 @@ FORMS: dict[str, tuple[str, str]] = {
     "planning:stream_eight": ("single step", "planning:stream_subsets"),
     "planning:all_subsets": ("conversion", "planning:bound_subsets"),
     "adaptive:visits": ("conversion", "adaptive:encoded_visits"),
+    "learning.acquisition:centered_projection": ("conversion", "learning.acquisition:packed_projection"),
+    "page_journal:record_turnover_scalar": ("single step", "page_journal:record_turnover"),
     "causal:queries": ("conversion", "causal:encoded_queries"),
     "causal:learning": ("conversion", "causal:encoded_learning"),
     "causal:graph_search": ("setup", "causal:encoded_learning"),

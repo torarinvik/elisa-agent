@@ -2749,8 +2749,10 @@ the borrowed `Py_TYPE` accessor when CPython exports it and otherwise use
 control used 9.45–9.93% outside Elisa in ten 64-batch samples.
 `learning.acquisition:centered_projection --kernel episodes --entry
 centered_regression` fits from 4,096 tuples of eight inputs with scalar
-feedback. Ten 64-batch samples used 4.67–4.85% outside Elisa at two
-crossings per fit, including the host packing call.
+feedback. Ten 64-batch samples used 4.61–5.83% outside Elisa at two
+crossings per fit, including the host packing call. It hands Python rows to
+every fit, so the budget binds `learning.acquisition:packed_projection`, the
+same fit from packed observations (0.06–0.07%), in its place.
 `learning.acquisition:packed_fit` fits the same examples
 packed through an `AffineFitting` reused from fit to fit, as a loop proposing
 candidates does: 0.12 ms a batch, 0.51–0.60%. An adapter's manifest, whose
@@ -3160,7 +3162,9 @@ covers either handler.
 context selection, contingent search and deep audits in each call.
 `adaptive:encoded_visits --kernel adaptive` uses context codes and
 belief vectors. Both check every selected depth, action and value
-against the independently composed Python reference.
+against the independently composed Python reference, outside the timed run.
+The labeled control used 2.05–2.10% outside Elisa and the encoded one
+0.11%, which the budget binds in the labeled control's place.
 
 `adaptive:simulations --kernel adaptive --entry simulate` and
 `adaptive:encoded_simulations --kernel adaptive --entry simulate`
@@ -4492,6 +4496,8 @@ payloads. Each timed batch includes request packing and checks every charge,
 position and reference. Between samples the control replays the full window
 and verifies the logical capacity. The equivalent scalar comparison uses
 `python benchmarks/episode_cpu.py page_journal:record_turnover_scalar --kernel indexed_pages --entry remove_record --entry append_record --calls-per-batch 16`.
+It crosses twice per replacement (2.40–2.71% outside Elisa, against
+0.63–0.82% batched), so the budget binds the batched control in its place.
 This control covers ordered replacements only. Individual reads, replay,
 policy selection and other payload distributions require separate evidence.
 
