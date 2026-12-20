@@ -15,7 +15,7 @@ extend IndexedPages:
     private:
         def retention_plan(stream: mutable void&, directory: PageDirectory&, channel: NamedChannel, policy: Retention, budget: usize, removed: mutable view[bool], pending: view[u8]) -> RetentionPlan error[RootError] can[Blocking.IO, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             requires removed.len == directory.entries.count
-            if channel.kind != 1 or (policy.before <= 0 and not policy.change_pin):
+            if channel.kind != ChannelKind.Pages or (policy.before <= 0 and not policy.change_pin):
                 return RetentionPlan{count: 0, released: 0, replacement: []}
             start, middle =
                 metadata: u64 = 2 * channel.number

@@ -4247,8 +4247,9 @@ Input batches are still decoded when the runner reaches them.
 The import layout uses little-endian unsigned 64-bit words. Page (0,0)
 holds `NCAIMP01`, capacity, charge, clock, channel count and a SHA-256
 snapshot fingerprint. Catalog page (0,n) for each one-based channel in
-name order contains a kind byte (unclaimed 0, pages 1, records 2), cursor,
-charge, count and UTF-8 name. Channel 2n−1 holds unmodified data at the
+name order contains a kind byte (`ChannelKind`: unclaimed 0, pages 1,
+records 2; any other byte is refused as corrupt), cursor, charge, count and
+UTF-8 name. Channel 2n−1 holds unmodified data at the
 original nonnegative addresses. Channel 2n holds a flag byte (pin bit 0,
 key present bit 1) followed by key or record reference bytes. Record
 payloads retain ancestry. The fingerprint identifies the import source.

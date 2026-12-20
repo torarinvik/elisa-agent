@@ -3,7 +3,7 @@ include "../residency.elisa.inc"
 extend IndexedPages:
     private:
         def visible_extent(stream: mutable void&, directory: PageDirectory&, channel: NamedChannel, address: i64, retention: i64, budget: usize) -> PageExtent? error[RootError] can[Blocking.IO, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
-            return null if address < 0 or channel.kind != 1
+            return null if address < 0 or channel.kind != ChannelKind.Pages
             item: PageExtent = get latest(directory, channel.number * 2 - 1, address.u64()) else return null
             return null if item.address != address.u64()
             if address > directory.clock.i64() or (retention > 0 and address <= directory.clock.i64() - retention):

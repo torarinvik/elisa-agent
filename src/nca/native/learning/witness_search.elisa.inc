@@ -19,17 +19,21 @@ inputs; the enumeration writes its routes the same way.
 """
 extend Native:
     private:
-        # Where a rule is tried: without inputs, applied to inputs, or decomposed by a witness.
-        const ConstantPhase: i64 = 0
-        const AppliedPhase: i64 = 1
-        const DecomposedPhase: i64 = 2
+        # Where a rule is tried; a rule record names its phase by these values.
+        const enum RulePhase of i64:
+            # Without inputs.
+            Constant = 0
+            # Applied to inputs.
+            Applied = 1
+            # Decomposed by a witness.
+            Decomposed = 2
 
         # A ground rule: its expert, output type and phase, the route entries naming it (the
         # expert and its binding) and its input types.
         struct SearchRule:
             expert: i64
             output: i64
-            phase: i64
+            phase: RulePhase
             head: darray[i64]
             inputs: darray[i64]
             slots: darray[SlotSignature]
@@ -141,11 +145,11 @@ extend Native:
                 return Solved{state: entering.state, route: [-1 - given], stopped: false}
             decomposed: mutable Solved =
                 applied: Solved =
-                    constant: Solved = phase(context, entering, goal, fuel, ConstantPhase)
+                    constant: Solved = phase(context, entering, goal, fuel, RulePhase.Constant)
                     return constant if constant.route.count > 0 or constant.stopped
-                    phase(context, constant, goal, fuel, AppliedPhase)
+                    phase(context, constant, goal, fuel, RulePhase.Applied)
                 return applied if applied.route.count > 0 or applied.stopped
-                phase(context, applied, goal, fuel, DecomposedPhase)
+                phase(context, applied, goal, fuel, RulePhase.Decomposed)
             return decomposed if decomposed.route.count > 0 or decomposed.stopped or context.fallback_size == 0
             decomposed <- fallen_back(context, decomposed, goal)
             decomposed
@@ -175,7 +179,7 @@ extend Native:
 
         # Every rule of `kind` producing the goal's type, in order, until one gives a route or the
         # expansions run out.
-        def phase(context: SearchContext&, entering: Solved, goal: Goal, fuel: i64, kind: i64) -> Solved can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+        def phase(context: SearchContext&, entering: Solved, goal: Goal, fuel: i64, kind: RulePhase) -> Solved can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             for index, rule in context.rules.enumerate() |solved: mutable Solved = Solved{state: entering.state, route: [], stopped: false}| -> solved:
                 continue if rule.phase != kind or rule.output != goal.output
                 solved <- spent(solved)
@@ -184,8 +188,8 @@ extend Native:
                 break if solved.route.count > 0 or solved.stopped
 
         def tried(context: SearchContext&, solved: Solved, index: i64, rule: SearchRule&, goal: Goal&, fuel: i64) -> Solved can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-            return Solved{state: solved.state, route: ([entry for entry in rule.head] if reproduces(context, rule, unargued(goal), goal) else []), stopped: false} if rule.phase == ConstantPhase
-            return applications(context, solved, index, rule, goal) if rule.phase == AppliedPhase
+            return Solved{state: solved.state, route: ([entry for entry in rule.head] if reproduces(context, rule, unargued(goal), goal) else []), stopped: false} if rule.phase == RulePhase.Constant
+            return applications(context, solved, index, rule, goal) if rule.phase == RulePhase.Applied
             split(context, spent(solved), index, rule, goal, fuel)
 
         def unargued(goal: Goal&) -> darray[darray[darray[u8]]] can[Memory.Allocate]:
@@ -463,10 +467,11 @@ extend Native:
                 first: i64 = ends[index - 1] if index > 0 else 0
                 raise EpisodeError.InvalidContract if ends[index] < first + 6 or ends[index].usize() > columns.len
                 columns[first.usize():ends[index].usize()]
-            raise EpisodeError.InvalidContract if record[0] < 0 or record[0].usize() >= experts.count or record[2] < ConstantPhase or record[2] > DecomposedPhase or record[3] != experts[record[0]].variables or 5 + record[3].usize() > record.len
+            rule_phase: RulePhase = get RulePhase.from_value(record[2]) else raise EpisodeError.InvalidContract
+            raise EpisodeError.InvalidContract if record[0] < 0 or record[0].usize() >= experts.count or record[3] != experts[record[0]].variables or 5 + record[3].usize() > record.len
             inputs_at: usize = 4 + record[3].usize()
             raise EpisodeError.InvalidContract if record[inputs_at] != experts[record[0]].inputs or inputs_at + 2 + record[inputs_at].usize() > record.len
             signatures, end = try slot_signatures(record, inputs_at + 1 + record[inputs_at].usize())
             raise EpisodeError.InvalidContract if end != record.len or signatures.count.i64() != experts[record[0]].slots
-            raise EpisodeError.Unavailable if record[2] == DecomposedPhase and (experts[record[0]].witness == null if signatures.count == 0 else ((experts[record[0]].slot_witness == null and experts[record[0]].query_witness == null) or signatures.count != 1))
-            SearchRule{expert: record[0], output: record[1], phase: record[2], head: [(record[0] if entry == 0 else record[3 + entry]) for entry in 0..<(record[3].usize() + 1)], inputs: [kind for kind in record[(inputs_at + 1):(inputs_at + 1 + record[inputs_at].usize())]], slots: signatures}
+            raise EpisodeError.Unavailable if rule_phase == RulePhase.Decomposed and (experts[record[0]].witness == null if signatures.count == 0 else ((experts[record[0]].slot_witness == null and experts[record[0]].query_witness == null) or signatures.count != 1))
+            SearchRule{expert: record[0], output: record[1], phase: rule_phase, head: [(record[0] if entry == 0 else record[3 + entry]) for entry in 0..<(record[3].usize() + 1)], inputs: [kind for kind in record[(inputs_at + 1):(inputs_at + 1 + record[inputs_at].usize())]], slots: signatures}

@@ -1474,6 +1474,23 @@ def test_native_search_rejects_slot_only_library_without_a_slot_contract(tmp_pat
     assert getattr(unavailable.value, "code") == 3
 
 
+def test_native_witness_search_refuses_a_rule_phase_no_phase_has(library: Path) -> None:
+    declaration = Declaration("sample.unary", "source", "result")
+    declaration.manifest = replace(declaration.manifest, effects=frozenset())
+    witnesses = NativeWitnessLibrary([declaration], [library], declaration.manifest.contract,
+                                     types=("source", "result"))
+    arguments = dict(depth=2, expansions=200, room=2)
+    route, _ = witnesses.search(b"aba", array("q", [2, 3]), array("q", [1]), **arguments)
+    assert list(route) == [0, -1]
+    # The first rule record names its phase third; 3 is no phase.
+    columns = witnesses._fixed[len(witnesses.experts.paths) + 1]
+    assert len(columns) > 2 and columns[2] in (0, 1, 2)
+    columns[2] = 3
+    with pytest.raises(RuntimeError) as refused:
+        witnesses.search(b"aba", array("q", [2, 3]), array("q", [1]), **arguments)
+    assert getattr(refused.value, "code") == 1
+
+
 @pytest.mark.parametrize("room", [1, 2])
 def test_native_search_unary_response_bounds(library: Path, room: int) -> None:
     declaration = Declaration("sample.unary", "source", "result")

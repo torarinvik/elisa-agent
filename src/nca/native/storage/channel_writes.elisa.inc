@@ -86,7 +86,7 @@ extend IndexedPages:
                         raise RootError.Conflict if same_bytes(prior.name, batch.name)
                     plan: RetentionPlan = |stream, channels, removed|
                         channel: NamedChannel = try named_channel(stream, &directory, catalog.channels, batch.name, budget, pending)
-                        raise RootError.Conflict if channel.kind == 2
+                        raise RootError.Conflict if channel.kind == ChannelKind.Records
                         raise RootError.Corrupt if channel.used > catalog.used
                         channels.push(channel)
                         policy: Retention = Retention{before: batch.before, change_pin: batch.change_pin, address: batch.address, pinned: batch.pinned}
@@ -134,7 +134,7 @@ extend IndexedPages:
                         charge <- charge + row.bytes.len.u64()
                         raise RootError.Capacity if row.key.len.u64() > room - charge
                         charge <- charge + row.key.len.u64()
-            ChannelEdit{source: index, first: first, replacement: plan.replacement, channel: NamedChannel{number: number, kind: 1, position: position, used: previous.used - plan.released + charge, entries: previous.entries - plan.count.u64() + (batch.writes.count - first).u64()}}
+            ChannelEdit{source: index, first: first, replacement: plan.replacement, channel: NamedChannel{number: number, kind: ChannelKind.Pages, position: position, used: previous.used - plan.released + charge, entries: previous.entries - plan.count.u64() + (batch.writes.count - first).u64()}}
 
         def publish_frame(path: cstr, state: ChannelFrame&, transaction: u64, clock: u64, rows: view[u64], data: view[u8], budget: usize) -> PageDirectory error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             entries: darray[PageExtent] = try frame_entries(state, state.directory.end_offset, rows, data, budget)
@@ -156,7 +156,7 @@ extend IndexedPages:
         def packed_frame(frame: ChannelFrame&, batches: darray[ChannelBatch]&, clock: u64) -> PackedFrame can[Abort.Panic, Memory.Allocate]:
             headers, catalog =
                 for edit in frame.edits |rows: mutable darray[u64] = [0, 0, 72, 0], data: mutable darray[u8] = channel_header([], frame.catalog, clock)| -> (rows, data):
-                    data <- data.push(edit.channel.kind)
+                    data <- data.push(edit.channel.kind.u8())
                     data <- StoreRoots::append_word(data, edit.channel.position).append_word(edit.channel.used).append_word(edit.channel.entries)
                     for byte in batches[edit.source].name |data|:
                         data.push(byte)

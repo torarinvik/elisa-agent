@@ -65,7 +65,7 @@ extend Native:
                 fresh, columns =
                     cached: i64 = (found if found >= 0 or entry.kind != kind or not same_scope(entry, goal) else index.i64() for index, entry in solved.state.shared.hints.enumerate() with found: i64 = -1)
                     (false, [[[byte for byte in value] for value in column] for column in solved.state.shared.hints[cached].columns]) if cached >= 0 else (true, hint_columns(context, goal, kind))
-                solved.state.shared.work <- solved.state.shared.work + (goal.answers.count.i64() * ((count + 1 for kind_at in goal.scope if kind_at == kind with count: i64 = 0) + (count + 1 for rule in context.rules if rule.phase == ConstantPhase and rule.output == kind with count: i64 = 0)) if fresh else 0)
+                solved.state.shared.work <- solved.state.shared.work + (goal.answers.count.i64() * ((count + 1 for kind_at in goal.scope if kind_at == kind with count: i64 = 0) + (count + 1 for rule in context.rules if rule.phase == RulePhase.Constant and rule.output == kind with count: i64 = 0)) if fresh else 0)
                 if solved.state.shared.work > solved.state.shared.limit:
                     solved.state.shared.work <- solved.state.shared.limit
                     complete <- false

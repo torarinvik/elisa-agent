@@ -46,10 +46,10 @@ extend IndexedPages:
         def record_channel(stream: mutable void&, directory: PageDirectory&, catalog: ChannelCatalog, name: view[u8], budget: usize) -> NamedChannel error[RootError] can[Blocking.IO, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             channel: NamedChannel = |stream|
                 try named_channel(stream, directory, catalog.channels, name, budget, name[0:0])
-            raise RootError.Conflict if channel.kind == 1
+            raise RootError.Conflict if channel.kind == ChannelKind.Pages
             raise RootError.Corrupt if:
                 channel.used > catalog.used or channel.position > 0x7fffffffffffffff
-                channel.kind == 0 and channel.entries != 0
+                channel.kind == ChannelKind.Unclaimed and channel.entries != 0
             channel
 
         def record_metadata(stream: mutable void&, item: PageExtent) -> u8[72] error[RootError] can[Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
@@ -323,14 +323,14 @@ extend IndexedPages:
                         raise RootError.Conflict if charge > old.used or old.entries == 0
                         mask: darray[bool] = [item.address == change.remove and (item.channel == number * 2 or item.channel == number * 2 - 1) for item in directory.entries]
                         raise RootError.Conflict if (n + 1 for drop in mask if drop with n: usize = 0) != 2
-                        (mask, NamedChannel{number: number, kind: 2, position: old.position, used: old.used - charge, entries: old.entries - 1}, catalog.used - charge)
+                        (mask, NamedChannel{number: number, kind: ChannelKind.Records, position: old.position, used: old.used - charge, entries: old.entries - 1}, catalog.used - charge)
                     else:
                         raise RootError.Capacity if charge > catalog.capacity - catalog.used
                         raise RootError.Exhausted if change.reference.len != 0 and old.position == 0x7fffffffffffffff
                         added: u64 = 0 if change.reference.len == 0 else 1
                         empty: darray[bool] = []
-                        (empty, NamedChannel{number: number, kind: 2, position: old.position + added, used: old.used + charge, entries: old.entries + added}, catalog.used + charge)
-                edits: darray[ChannelEdit] = [] if change.reference.len == 0 and old.kind == 2 else [ChannelEdit{source: 0, channel: channel, first: 0, replacement: []}]
+                        (empty, NamedChannel{number: number, kind: ChannelKind.Records, position: old.position + added, used: old.used + charge, entries: old.entries + added}, catalog.used + charge)
+                edits: darray[ChannelEdit] = [] if change.reference.len == 0 and old.kind == ChannelKind.Records else [ChannelEdit{source: 0, channel: channel, first: 0, replacement: []}]
                 (removed, edits, ChannelCatalog{capacity: catalog.capacity, used: used, channels: total, fingerprint: catalog.fingerprint})
             (ChannelFrame{directory: directory, catalog: updated, edits: edits, removed: removed, deleted: 2 if change.remove != 0 else 0}, 0.u64())
 

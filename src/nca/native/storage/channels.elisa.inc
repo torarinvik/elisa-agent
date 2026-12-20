@@ -25,9 +25,18 @@ struct ChannelCatalog:
     channels: usize
     fingerprint: u64[4]
 
+# What a named channel holds. The catalog stores the kind as its first byte.
+const enum ChannelKind of u8:
+    # Claimed by no write yet.
+    Unclaimed = 0
+    # Pages addressed by position.
+    Pages = 1
+    # Records addressed by key.
+    Records = 2
+
 struct NamedChannel:
     number: u64
-    kind: u8
+    kind: ChannelKind
     position: u64
     used: u64
     entries: u64
@@ -45,7 +54,7 @@ extend IndexedPages:
             catalog: ChannelCatalog = try channel_catalog(stream, &directory)
             rows: darray[ChannelRow] = |stream|
                 channel: NamedChannel = try named_channel(stream, &directory, catalog.channels, query.name, budget, query.name[0:0])
-                if channel.kind != 1 or query.first > query.last:
+                if channel.kind != ChannelKind.Pages or query.first > query.last:
                     []
                 else:
                     raise RootError.Corrupt if channel.number == 0 or channel.number > 0x7fffffffffffffff
@@ -93,7 +102,7 @@ extend IndexedPages:
 
         def named_channel(stream: mutable void&, directory: PageDirectory&, channels: usize, name: view[u8], budget: usize, pending: view[u8]) -> NamedChannel error[RootError] can[Blocking.IO, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             raise RootError.Corrupt if channels >= directory.entries.count
-            for index, item in directory.entries[1:channels + 1].enumerate() |stream, found: mutable NamedChannel = NamedChannel{number: 0, kind: 0, position: 0, used: 0, entries: 0}| -> found:
+            for index, item in directory.entries[1:channels + 1].enumerate() |stream, found: mutable NamedChannel = NamedChannel{number: 0, kind: ChannelKind.Unclaimed, position: 0, used: 0, entries: 0}| -> found:
                 raise RootError.Corrupt if item.address != index.u64() + 1 or item.length < 25
                 if item.length - 25 == name.len.u64():
                     raise RootError.Exhausted if item.length > budget.u64()
@@ -102,7 +111,7 @@ extend IndexedPages:
                     catalog: view[u8] = bytes[0:bytes.count]
                     raise RootError.Corrupt if:
                         catalog.len < 25
-                        catalog[0] > 2
+                        ChannelKind.from_value(catalog[0]) == null
                     if same_bytes(catalog[25:catalog.len], name):
                         raise RootError.Corrupt if:
                             found.number != 0
@@ -112,7 +121,8 @@ extend IndexedPages:
 
         def validated_channel(directory: PageDirectory&, number: u64, catalog: view[u8]) -> NamedChannel error[RootError] can[Abort.Panic]:
             requires catalog.len >= 25 and number > 0 and number <= 0x7fffffffffffffff
-            channel: NamedChannel = NamedChannel{number: number, kind: catalog[0], position: StoreRoots::read_word(catalog, 1), used: StoreRoots::read_word(catalog, 9), entries: StoreRoots::read_word(catalog, 17)}
+            kind: ChannelKind = get ChannelKind.from_value(catalog[0]) else raise RootError.Corrupt
+            channel: NamedChannel = NamedChannel{number: number, kind: kind, position: StoreRoots::read_word(catalog, 1), used: StoreRoots::read_word(catalog, 9), entries: StoreRoots::read_word(catalog, 17)}
             remaining: u64 =
                 start, middle =
                     metadata: u64 = 2 * number

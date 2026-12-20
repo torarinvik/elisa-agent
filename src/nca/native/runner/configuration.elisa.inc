@@ -83,7 +83,7 @@ module Configurations:
             try Unpacking::ended(bytes, terms.next)
             named: darray[Native::SignalKind] =
                 for number in kinds.value |named: mutable darray[Native::SignalKind] = []| -> named:
-                    named.push(get signal_kind(number) else raise RunnerError.Configuration)
+                    named.push(get Native::SignalKind.from_value(number) else raise RunnerError.Configuration)
             configuration: RunnerConfiguration = RunnerConfiguration{folder: folder.value, describer: describer.value, width: width.value, sharpness: sharpness.value, kinds: named, lasting: lasting.value, experts: experts.value, explorings: explorings.value, terms: terms.value}
             try checked(configuration)
             configuration
@@ -102,13 +102,6 @@ module Configurations:
             (count + (1 if kind == Native::SignalKind.Given else 0) for kind in configuration.kinds with count: usize = 0)
 
     private:
-        # The signal kind a configuration's number names, or none for a number no kind has.
-        def signal_kind(number: i64) -> Native::SignalKind?:
-            return Native::SignalKind.Given if number == Native::SignalKind.Given.i64()
-            return Native::SignalKind.Seldom if number == Native::SignalKind.Seldom.i64()
-            return Native::SignalKind.Stale if number == Native::SignalKind.Stale.i64()
-            null
-
         def experts_from(bytes: view[u8], at: usize) -> Unpacking::Read[darray[ConfiguredExpert]] error[RunnerError] can[Abort.Panic, Memory.Allocate]:
             count: Unpacking::Read[usize] = try Unpacking::count_from(bytes, at)
             raise RunnerError.Malformed if count.value > bytes.len

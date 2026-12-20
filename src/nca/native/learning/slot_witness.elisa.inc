@@ -117,7 +117,7 @@ extend Native:
         # then each constant rule's value, in rule order, where its step answers.
         def hint_columns(context: SearchContext&, goal: Goal&, kind: i64) -> darray[darray[darray[u8]]] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             for rule in context.rules |columns: mutable darray[darray[darray[u8]]] = [[goal.inputs[example][position] for example in 0..<goal.answers.count] for position in 0..<goal.scope.count if goal.scope[position] == kind]| -> columns:
-                continue if rule.phase != ConstantPhase or rule.output != kind
+                continue if rule.phase != RulePhase.Constant or rule.output != kind
                 if stepped(context.experts[rule.expert], no_arguments(), context.fallback.value_room.usize()) is value:
                     columns.push([value for _ in 0..<goal.answers.count])
 
