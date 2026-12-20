@@ -253,6 +253,25 @@ def test_short_interior_directory_run(tmp_path: Path, program: Path) -> None:
 
 
 @pytest.mark.parametrize("variable", ["ELISACORE_BIN", "ELISA_STAGE1"])
+def test_snapshot_cannot_override_its_store_and_generation(tmp_path: Path, variable: str) -> None:
+    compiler = os.getenv(variable)
+    if not compiler:
+        pytest.skip(f"set {variable} for checkpoint identity checks")
+    recovery = Path(__file__).parents[2] / "src/nca/native/storage/recovery.elisa.inc"
+    source = tmp_path / "mixed.elisa"
+    source.write_text(f"""include "std:elisacore_runtime.elisa"
+include "{recovery}"
+def mixed(root: StoreRoot) -> CheckpointVersion:
+    CheckpointVersion.Snapshot(1, 2, root)
+""")
+    obj = source.with_suffix(".o")
+    result = subprocess.run([compiler, "-emit", "obj", "-o", obj, source], capture_output=True,
+                            text=True, timeout=25)
+    assert result.returncode != 0 and not obj.exists()
+    assert 'enum constructor "CheckpointVersion.Snapshot" expects 1' in result.stderr
+
+
+@pytest.mark.parametrize("variable", ["ELISACORE_BIN", "ELISA_STAGE1"])
 @pytest.mark.parametrize("owner", ["named", "fresh", "compacted"])
 def test_rejects_foreign_branch_tip(tmp_path: Path, variable: str, owner: str) -> None:
     compiler = os.getenv(variable)

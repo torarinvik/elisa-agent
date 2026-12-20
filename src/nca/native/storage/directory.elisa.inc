@@ -91,7 +91,7 @@ extend IndexedPages:
             try DirectoryBlocks::predecessor(path, snapshot.blocks[index], snapshot.root.offset, channel, bound)
 
         def advance(path: cstr, snapshot: PageSnapshot&, transaction: u64, clock: u64, changes: darray[PageChange]&, budget: usize) -> PageSnapshot error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
-            try apply_changes(path, CheckpointVersion{store: snapshot.root.store, generation: snapshot.root.generation, expected: snapshot.root}, transaction, clock, changes, budget)
+            try apply_changes(path, CheckpointVersion.Snapshot(snapshot.root), transaction, clock, changes, budget)
 
         # Own the bytes and cumulative ends together. Every publication still
         # validates the supplied version against the live checkpoint.
@@ -251,7 +251,7 @@ extend IndexedPages:
             try write_encoded(path, request, clock, directory.end_offset, directory.entries, directory.blocks, rows, payload, budget)
 
         def advance_encoded(path: cstr, snapshot: PageSnapshot&, transaction: u64, clock: u64, rows: view[u64], payload: view[u8], budget: usize) -> PageSnapshot error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
-            try apply_encoded(path, CheckpointVersion{store: snapshot.root.store, generation: snapshot.root.generation, expected: snapshot.root}, transaction, clock, rows, payload, budget)
+            try apply_encoded(path, CheckpointVersion.Snapshot(snapshot.root), transaction, clock, rows, payload, budget)
 
         def apply_encoded(path: cstr, version: CheckpointVersion, transaction: u64, clock: u64, rows: view[u64], payload: view[u8], budget: usize) -> PageSnapshot error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             count: usize = try checked_rows(rows, payload, budget)

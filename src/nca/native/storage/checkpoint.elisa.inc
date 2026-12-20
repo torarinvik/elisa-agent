@@ -38,20 +38,20 @@ module IndexedPages:
 
         def commit(path: cstr, version: CheckpointVersion, transaction: u64, clock: u64, count: usize, payload: view[u8], budget: usize) -> PageSnapshot error[RootError] can[PageWrites, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             try validate_page_order(count, budget)
-            start, draft =
+            request, start, draft =
                 stream: mutable heap void& = get fopen(path.cast[u8&], "rb") else raise RootError.Storage
                 defer block:
                     _ = fclose(stream)
                 header: DirectoryHeader = try opened_header(stream, budget, version, transaction, payload.len.u64())
-                raise RootError.Conflict if clock < header.clock or header.root.store != version.store or header.root.generation != version.generation
+                raise RootError.Conflict if clock < header.clock
                 raise RootError.Exhausted if payload.len.u64() > 0x7fffffffffffffff - header.end_offset
                 draft: CheckpointDraft = |stream|
                     layout: CheckpointLayout = CheckpointLayout{start: header.end_offset, location: header.end_offset + payload.len.u64(), capacity: header.entry_limit}
                     try encoded(stream, header, clock, count, layout)
-                (header.end_offset, draft)
-            root: StoreRoot =
-                request: Publication = Publication{store: version.store, previous: version.generation, transaction: transaction}
-                try StorePublication::commit_extents(path, request, start, payload, draft.record[0:draft.record.count])
+                # Publish against the predecessor matched under the shared lock.
+                publication = Publication{store: header.root.store, previous: header.root.generation, transaction: transaction}
+                (publication, header.end_offset, draft)
+            root = try StorePublication::commit_extents(path, request, start, payload, draft.record[0:draft.record.count])
             PageSnapshot{root: root, clock: clock, total: draft.total, firsts: draft.firsts, blocks: draft.blocks}
 
         # Stage new extents consecutively. Source blocks precede the new

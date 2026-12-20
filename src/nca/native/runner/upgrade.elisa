@@ -61,7 +61,7 @@ extend BatchStorage:
         def write_verified(staging: cstr, receipt: PageReceipt, state: view[u8]) -> void error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             _ =
                 changes: darray[PageChange] = [PageChange{channel: BatchChannel.LearnedState.u64(), address: receipt.clock, bytes: state}]
-                try IndexedPages::apply_changes(staging, CheckpointVersion{store: receipt.store, generation: receipt.generation}, receipt.transaction + 1, receipt.clock, &changes, DirectoryBudget)
+                try IndexedPages::apply_changes(staging, CheckpointVersion.Generation(receipt.store, receipt.generation), receipt.transaction + 1, receipt.clock, &changes, DirectoryBudget)
             bytes: darray[u8] =
                 item: PageExtent =
                     snapshot: PageSnapshot = try IndexedPages::snapshot(staging, DirectoryBudget)

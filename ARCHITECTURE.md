@@ -4159,8 +4159,13 @@ payload offset. This excludes any later uncommitted tail. Under the
 exclusive lock the publisher compares both payload and manifest bytes
 and synchronizes the matching root without appending another generation.
 A different transaction or a later generation conflicts. A missing or
-damaged predecessor cannot establish success. Generation-only requests
-verify the predecessor manifest from disk, including after reopening.
+damaged predecessor cannot establish success. Native writers use
+`CheckpointVersion.Generation(store, generation)` to verify the predecessor
+manifest from disk, including after reopening. With a retained snapshot,
+`CheckpointVersion.Snapshot(root)` derives both identifiers from that root.
+The writer compares the complete descriptor under the shared lock and
+publishes against the matched predecessor. A retry still checks the
+predecessor manifest on disk.
 This protocol assumes a stable store identity and a single generation
 history. It does not resolve older transactions after another commit.
 
