@@ -1,9 +1,4 @@
-# Ordered monomial products over caller-supplied coordinate-index terms.
-include "./learning/monomials.elisa.inc"
-
-def monomials(values: view[f64], offsets: view[i64], indices: view[i64]) -> darray[f64] can[Memory.Allocate, Abort.Panic]:
-    return [] if not Monomials::valid(offsets, indices, values.len)
-    [Monomials::product(values, indices, offsets[term].usize(), offsets[term + 1].usize()) for term in 0..<offsets.len - 1]
+include "estimation/polynomial.elisa"
 
 export pymodule polynomial:
-    fn monomials
+    fn monomials = Polynomial::monomials
