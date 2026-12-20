@@ -3530,7 +3530,10 @@ projects a supplied polynomial basis. Agent controls the degree search, term
 budget and candidate retention. Agent selects the replay prefix and Learn
 shuffles it. In inverse planning, Agent computes action values and chooses
 when to reuse a normalizer. Learn computes the scaled softmax weights and
-log normalizers from those values. The dependency runs from Agent to Learn.
+log normalizers from those values. Agent reads interleaved action scores
+and derivatives without repacking. Learn converts supported log scores
+to weights in place. Agent maps them back to the original goal order,
+keeping unsupported goals at zero. The dependency runs from Agent to Learn.
 
 Set `--learn` or `ELISA_LEARN_SOURCES` to the `src` folder of a Learn checkout
 or source distribution. The native builder checks the direct source interfaces

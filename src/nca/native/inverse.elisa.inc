@@ -95,7 +95,7 @@ module Inverse:
                             maximum <- scores[action * stride] if action == 0 or scores[action * stride] > maximum
                     scale: f64 = |policy|
                         for action in 0..<actions |policy, total: mutable f64 = 0.0| -> total:
-                            policy[action] <- exp(scores[action * stride] - top)
+                            policy[action] <- Softmax::weight(scores[action * stride], top, 1.0)
                             total += policy[action]
                     raise PlanningError.InvalidCost if not (scale >= 1.0 and Stochastic::finite(top))
                     normalizer: f64 = log(scale)
@@ -389,12 +389,7 @@ module Inverse:
                     raise PlanningError.InvalidCost if not Stochastic::finite(best)
                     shift <- best
             scale: f64 = |posterior|
-                best: f64 =
-                    for weight in posterior |best: mutable f64 = log(0.0)| -> best:
-                        best <- weight if weight > best
-                for goal in 0..<posterior.count.i64() |posterior, sum: mutable f64 = 0.0| -> sum:
-                    posterior[goal] <- exp(posterior[goal] - best)
-                    sum += posterior[goal]
+                get (Softmax::weights_in_place(posterior[:]) can Abort.Panic) else raise PlanningError.InvalidCost
             for column, goal in supported.enumerate() |result: mutable darray[f64] = [0.0 for _ in priors]| -> result:
                 result[goal] <- posterior[column] / scale
 
