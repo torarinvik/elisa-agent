@@ -904,7 +904,7 @@ library access. The binding checks read access before handing off and again
 before the catalog consumes the result. Storage and execution failures
 keep their existing Python exception categories.
 
-Use `benchmarks/episode_cpu.py --cpu-budget 5 --workloads "replay, composed graphs"`
+Use `benchmarks/episode_cpu.py --cpu-budget 10 --workloads "replay, composed graphs"`
 with `NCA_BENCH_PORTS` set to the compiled `tests/native/ports.elisa` library
 to compare native replay with batched native graphs scored in Python.
 
@@ -2055,7 +2055,7 @@ from the extension into Python does not increment that counter.
 
 For a single provider with host-charged entries, add `--profile-host`
 to time each entry separately. For example, run
-`python benchmarks/episode_cpu.py planning:changing_watching --kernel planning --entry infer_goals_into --profile-host --cpu-budget 5`.
+`python benchmarks/episode_cpu.py planning:changing_watching --kernel planning --entry infer_goals_into --profile-host --cpu-budget 10`.
 Each sample reports `host_ns_encode_observations` in calling-thread CPU
 nanoseconds across all timed batches. These intervals include callbacks
 inside the entry and exclude wrapper conversion. They remain charged to
@@ -2669,7 +2669,7 @@ crossing needs some 35 µs of native work before any Python runs.
 control with sixteen times the work per crossing, 4,096 observations, items
 or leaves, as a sustained caller of the same operation would batch them.
 Run all witness, graph and sequence controls with
-`python benchmarks/episode_cpu.py --cpu-budget 5 --workloads execution.streams:`.
+`python benchmarks/episode_cpu.py --cpu-budget 10 --workloads execution.streams:`.
 Set `NCA_BENCH_EXPERT`, `NCA_BENCH_PORT_EXPERT` and `NCA_BENCH_SEQUENCE_SOURCE`
 to the libraries built from `expert.elisa`, `ports.elisa` and
 `sequence_source.elisa` under `tests/native/`, respectively.
@@ -2912,11 +2912,11 @@ library. Missing keys raise `KeyError`. Use `-1` for an unknown bound.
 The planner caches the column references and reads fresh values on every
 call. Applications with packed bounds can supply their arrays directly.
 
-Run `python benchmarks/episode_cpu.py --cpu-budget 5 --workloads 'changing risk'`
+Run `python benchmarks/episode_cpu.py --cpu-budget 10 --workloads 'changing risk'`
 to compare both paths against independent frontier prices. The mapped
 control charges all of `pack_risk_rates` to the host, including the Elisa
 table traversal, Python mapping lookups and numeric conversion.
-Run `python benchmarks/episode_cpu.py --workloads 'route risk' --cpu-budget 5`
+Run `python benchmarks/episode_cpu.py --workloads 'route risk' --cpu-budget 10`
 to check route charging and composite search separately. The charge control
 compares all 4,096 finite, exactly representable doubles against a fixed
 Python reference each batch. A bytearray compares the output buffer in
@@ -4546,7 +4546,7 @@ edits, including a removal whose following append fails. Concurrent readers
 can observe intermediate states. The caller must apply its protection and
 eviction policy before requesting removals.
 
-Run `python benchmarks/episode_cpu.py --cpu-budget 5 --workloads 'indexed record mixed'`
+Run `python benchmarks/episode_cpu.py --cpu-budget 10 --workloads 'indexed record mixed'`
 to measure complete record decoding, payload pages and shared full-payload
 columns separately. Each batch reads one 8192-byte payload followed by
 four passes over 64 distinct 64-byte payloads. The encoded size of the
