@@ -469,6 +469,20 @@ class PolynomialRegressionFitting:
         self._lifting_cost, self._projection_cost = lifting_cost, projection_cost
         self._bases: dict[int, PolynomialEncoder] = {}
 
+    def fit_graph_rows(self, source: GraphFloatRows, rows: Sequence[tuple[Any, ...]],
+                       feedback: Sequence[float], *, input_width: int) -> list[Proposal]:
+        """Use a caller-declared deterministic graph equivalent of the retained measurement.
+
+        Each argument row contains one tuple of input_width floats. The graph
+        consumes those floats in little-endian order without a length prefix.
+        """
+        check_snapshot(self._measurement, source.contract)
+        inputs, targets = source.pack_unary(rows, feedback, input_width=input_width)
+        check_snapshot(self._measurement, source.contract)
+        proposals = self.fit_graph(source, inputs, targets)
+        check_snapshot(self._measurement, source.contract)
+        return proposals
+
     def fit_graph(self, source: GraphFloatRows, inputs: Packed,
                   feedback: array | memoryview) -> list[Proposal]:
         """Fit the graph's observations using the measurement it implements."""

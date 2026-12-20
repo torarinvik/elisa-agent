@@ -113,6 +113,8 @@ def child_report(command: list[str], share: float, growth: bool | None = None) -
     default = {"causal": "infer", "adaptive": "run"}.get(kernel, "replay")
     entries = [command[i + 1] for i, arg in enumerate(command) if arg == "--entry"] or [default]
     hosts = {
+        "learning.acquisition:polynomial_graph_rows": ["pack_unary_examples"],
+        "learning.acquisition:polynomial_graph_callbacks": ["pack_feedback", "capture_regression_examples"],
         "learning.acquisition:polynomial_snapshots": ["pack_feedback", "capture_regression_examples"],
         "learning.acquisition:prototype_fit": ["pack_matrix"],
         "learning.acquisition:centroid_fit": ["pack_matrix"],
@@ -253,6 +255,7 @@ def test_every_other_form_names_a_native_control() -> None:
     assert set(conversions) == {
         "learning.acquisition:prototype_fit", "learning.acquisition:centroid_fit",
         "learning.acquisition:scalar_fit",
+        "learning.acquisition:polynomial_graph_rows", "learning.acquisition:polynomial_graph_callbacks",
         "learning.acquisition:polynomial_snapshots", "learning.acquisition:centered_projection",
         "residency:fresh", "residency:labeled", "page_journal:mixed_records",
         "planning:fresh_watching", "planning:changing_watching", "planning:all_subsets",
@@ -301,6 +304,7 @@ def test_conversion_and_packed_controls_must_each_comply(
         capsys: pytest.CaptureFixture[str]) -> None:
     script = Path(__file__).resolve().parents[2] / "benchmarks" / "episode_cpu.py"
     module = runpy.run_path(str(script))
+    monkeypatch.setenv("NCA_BENCH_FP64_ROWS", "unused")
     for conversion, packed in module["CONVERSIONS"].items():
         shares = {conversion: conversion_share, packed: packed_share}
         calls: list[str] = []

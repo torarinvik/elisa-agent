@@ -674,6 +674,7 @@ export pymodule episodes:
     fn fit_centered_graph
     fn fit_centered_mapped_graph
     fn pack_regression_examples = FloatRows::pack_regression
+    fn pack_unary_examples = FloatRows::pack_unary
     fn pack_feedback = PythonRows::column
     fn capture_regression_examples = FloatRows::capture_regression
     fn fit_polynomial_projection

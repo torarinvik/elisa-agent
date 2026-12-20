@@ -468,16 +468,19 @@ class GraphSession:
         types = [*inputs, *outputs]
         modules: list[Module] = []
         polymorphic = False
+        self._all_pure = True
         with effect_scope(allow):
             for module, implementation in entries:
-                contract = module.manifest.contract
+                manifest = module.manifest
+                contract = manifest.contract
                 if contract.slots:
                     raise ValueError("graph execution requires expert contracts without slots")
                 if implementation.abi != 2 and (implementation.abi != 1 or len(contract.inputs) != 1):
                     raise ValueError("native graphs require ABI v2 or a unary ABI v1 expert")
                 if type(implementation.cost) is not int or not 0 < implementation.cost < 2**63:
                     raise ValueError("native costs must be positive signed 64-bit integers")
-                check_effects(module.manifest.effects)
+                check_effects(manifest.effects)
+                self._all_pure &= manifest.effects == frozenset()
                 polymorphic |= bool(contract.variables)
                 if not contract.variables:
                     types.extend((*contract.inputs, contract.output))
@@ -662,7 +665,8 @@ class GraphSession:
                         scratch: bytearray, workspace: Workspace) -> PreparedGraph:
         program = memoryview(words).cast("q") if type(words) is bytes else memoryview(array("q", words)).toreadonly()
         return PreparedGraph(self._run_prepared, program, self._paths, self._call_columns,
-                             confidence, capacity, scratch, workspace, contract=Contract(self._input_types, goal))
+                             confidence, capacity, scratch, workspace, all_pure=self._all_pure,
+                             contract=Contract(self._input_types, goal))
 
     def prepare_sequence_map(self, row: int, *, input_element: TypeId, output_element: TypeId,
                              element_capacity: int, budget: int, confidence: float,
@@ -794,7 +798,7 @@ class GraphSession:
             episode, map_capacity, source_capacity, leaf_capacity, self._planner.witness(row)))
         return PreparedGraph(self._run_graph_maps, memoryview(program).toreadonly(), self._paths,
                              self._call_columns, confidence, capacity, scratch, workspace,
-                             map_scratch=map_scratch,
+                             map_scratch=map_scratch, all_pure=self._all_pure,
                              contract=Contract(self._input_types, output_type))
 
     def prepare_inner_computed_map(self, row: int, *, input_element: TypeId, output_element: TypeId,
@@ -864,7 +868,8 @@ class PreparedGraph:
     def __init__(self, execute: Callable[..., None], program: memoryview, paths: bytes,
                  columns: memoryview, confidence: float, capacity: int, scratch: bytearray,
                  workspace: Workspace, *, map_scratch: bytearray | None = None,
-                 contract: Contract | None = None) -> None:
+                 contract: Contract | None = None, all_pure: bool = False) -> None:
+        self._all_pure = all_pure
         self._contract = contract
         self._execute = execute
         self._program = program

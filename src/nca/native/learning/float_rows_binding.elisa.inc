@@ -33,6 +33,29 @@ module FloatRows:
         def pack_regression(rows: py::Object, targets: py::Object, width: usize, design: mutable view[f64], feedback: mutable view[f64]) -> bool can[Abort.Panic]:
             PythonRows::matrix(rows, feedback.len, width, design) and PythonRows::column(targets, feedback)
 
+        # One tuple argument per graph step. The outer tuple keeps every
+        # borrowed argument alive until both private columns are complete.
+        def pack_unary(rows: py::Object, targets: py::Object, width: usize, design: mutable view[f64], ends: mutable view[i64], feedback: mutable view[f64]) -> bool can[Abort.Panic]:
+            return false if:
+                width == 0 or design.len % width != 0 or design.len / width != ends.len
+                feedback.len != ends.len or not PythonRows::column(targets, feedback)
+            tuple_type: py::Object = get take_type(PyTuple_New(0)) else return false
+            defer block:
+                Py_DecRef(tuple_type)
+            can TypeInspection with OwnedType():
+                return false if not TypeInspection.exact(rows, tuple_type) or PyTuple_Size(rows) != ends.len.isize()
+                for index in 0..<ends.len |design, ends|:
+                    stop: usize = (index + 1) * width
+                    _ =
+                        vector: py::Object =
+                            arguments: py::Object = get PyTuple_GetItem(rows, index.isize()) else return false
+                            return false if not TypeInspection.exact(arguments, tuple_type) or PyTuple_Size(arguments) != 1
+                            get PyTuple_GetItem(arguments, 0) else return false
+                        return false if not TypeInspection.exact(vector, tuple_type)
+                        return false if not PythonRows::column(vector, design[stop - width:stop])
+                    ends[index] <- stop.i64() * 8
+            true
+
         # Each observed row is owned until its validation and copy finish.
         # The caller publishes the design only on success.
         def capture_regression(iterator: py::Object, normalize: py::Object, width: usize, design: mutable view[f64]) -> i64 can[Abort.Panic]:

@@ -1651,11 +1651,15 @@ def test_fitting_observes_a_prepared_mapped_graph(
 def test_fitting_observes_a_prepared_graph(fp64_rows_library: Path) -> None:
     from struct import Struct
 
+    from nca.effects import EffectDenied
+
     from nca.learning.observations import GraphFloatRows
     from nca.learning.projections import PolynomialRegressionFitting, fit_graph_regression_projection
 
     measurement = Declaration("column-swap", "source", "observation")
-    session = GraphSession([(measurement, PortExpert(fp64_rows_library))], ["source"], ["observation"])
+    measurement.manifest = replace(measurement.manifest, effects=frozenset())
+    session = GraphSession([(measurement, PortExpert(fp64_rows_library))], ["source"], ["observation"],
+                           allow=frozenset())
     handle = session.planner.type_handle
     session.planner.run(array("q", [handle("source")]), array("q", [1, handle("observation"), 3]))
     points = [(x, y) for x in (-1.0, 0.0, 1.0) for y in (-1.0, 0.0, 1.0)]
@@ -1687,6 +1691,27 @@ def test_fitting_observes_a_prepared_graph(fp64_rows_library: Path) -> None:
         fit_graph_regression_projection(measurement, source, inputs, linear[:-1], projection_cost=0)
     expected = fitting.fit(array("d", (value for x, y in points for value in (y, x))), feedback)
     actual = fitting.fit_graph(source, inputs, feedback)
+    rows = [(point,) for point in points]
+    targets = list(feedback)
+    measurement.manifest = replace(measurement.manifest, effects=None)
+    with pytest.raises(EffectDenied):
+        fitting.fit_graph_rows(source, rows, targets, input_width=2)
+    measurement.manifest = replace(measurement.manifest, effects=frozenset())
+    with patch.object(graph, "_all_pure", False), pytest.raises(EffectDenied, match="registered expert"):
+        fitting.fit_graph_rows(source, rows, targets, input_width=2)
+    encoded, copied = source.pack_unary(rows, targets, input_width=2)
+    assert encoded.data == data and encoded.ends == inputs.ends and copied == feedback
+    from_rows = fitting.fit_graph_rows(source, rows, targets, input_width=2)
+    assert [entry.constructors for entry in from_rows] == [entry.constructors for entry in expected]
+    for invalid in [(), (points[0], points[0]), ((0.0,),), ((0.0, float("nan")),), ((1, 2),), ([1.0, 2.0],)]:
+        with pytest.raises(ValueError, match="finite floats"):
+            fitting.fit_graph_rows(source, [*rows[:-1], invalid], targets, input_width=2)
+    with pytest.raises(ValueError, match="finite float feedback"):
+        fitting.fit_graph_rows(source, rows, [*targets[:-1], float("inf")], input_width=2)
+    with pytest.raises(ValueError, match="aligned"):
+        fitting.fit_graph_rows(source, rows[:-1], targets, input_width=2)
+    with pytest.raises(ValueError, match="aligned"):
+        fitting.fit_graph_rows(source, rows, targets, input_width=0)
     assert len(actual) == len(expected) == 2
     assert [entry.constructors for entry in actual] == [entry.constructors for entry in expected]
     assert [entry.constructors for entry in fitting.fit_graph(source, inputs, memoryview(feedback))] == [

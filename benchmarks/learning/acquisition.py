@@ -344,13 +344,12 @@ class MappedSwapMeasurement(SwapMeasurement):
         return -right, -left
 
 
-def _prepare_swap_graph(payload: bytes, row_size: int) -> tuple[SwapMeasurement, PreparedGraph, Packed]:
+def _swap_graph(row_size: int) -> tuple[SwapMeasurement, PreparedGraph]:
     import os
     from pathlib import Path
 
     from nca.episodes import GraphSession, PortExpert
 
-    inputs = Packed(payload, array("q", range(row_size, len(payload) + 1, row_size)))
     measurement = SwapMeasurement()
     library = PortExpert(Path(os.environ["NCA_BENCH_FP64_ROWS"]))
     session = GraphSession([(measurement, library)], ["source"], ["observation"], allow=frozenset())
@@ -358,7 +357,7 @@ def _prepare_swap_graph(payload: bytes, row_size: int) -> tuple[SwapMeasurement,
     session.planner.run(array("q", [handle("source")]), array("q", [1, handle("observation"), 3]))
     graph = session.prepare(0, steps=APPLIED, output_type="observation", capacity=24, budget=APPLIED,
                             confidence=1., scratch=bytearray(row_size))
-    return measurement, graph, inputs
+    return measurement, graph
 
 
 def _prepare_mapped_swap_graph(payload: bytes, row_size: int) -> tuple[SwapMeasurement, PreparedGraph, Packed]:
@@ -396,7 +395,8 @@ def _prepare_projection_graph(rows: list[tuple[tuple[float, ...]]],
         return _prepare_mapped_swap_graph(payload, frame.size)
     layout = Struct("<dd")
     payload = b"".join(layout.pack(right, left) for (left, right), in rows)
-    return _prepare_swap_graph(payload, layout.size)
+    measurement, graph = _swap_graph(layout.size)
+    return measurement, graph, Packed(payload, array("q", range(layout.size, len(payload) + 1, layout.size)))
 
 
 def _graph_projection(native_decode: bool, mapped: bool = False) -> Checked:
@@ -429,6 +429,31 @@ def _graph_projection(native_decode: bool, mapped: bool = False) -> Checked:
             return fitting.fit(array("d", values()), targets)
 
     return _polynomial_growth(fit)
+
+
+def _swap_examples() -> tuple[list[tuple[tuple[float, ...]]], list[float]]:
+    rows, feedback = _polynomial_examples()
+    return [((right, left),) for (left, right), in rows], feedback
+
+
+def polynomial_graph_rows() -> Checked:
+    """Include ordinary argument rows, feedback conversion and graph execution on every fit."""
+    from nca.learning.observations import GraphFloatRows
+
+    rows, feedback = _swap_examples()
+    measurement, graph = _swap_graph(16)
+    source = GraphFloatRows(graph, width=2)
+    fitting = PolynomialRegressionFitting(measurement, dimension=2, max_degree=5, max_terms=100,
+        max_error=1e-9, lifting_cost=0, projection_cost=0)
+    return _polynomial_growth(lambda: fitting.fit_graph_rows(source, rows, feedback, input_width=2))
+
+
+def polynomial_graph_callbacks() -> Checked:
+    """Observe the same arguments through individual Python calls."""
+    rows, feedback = _swap_examples()
+    measurement = SwapMeasurement()
+    return _polynomial_growth(lambda: fit_polynomial_regression_features(measurement, rows, feedback,
+        max_degree=5, max_terms=100, max_error=1e-9, lifting_cost=0, projection_cost=0, reuse_observations=True))
 
 
 def polynomial_graph() -> Checked:

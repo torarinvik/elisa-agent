@@ -86,6 +86,10 @@ for provider in ("prototype_fit", "centroid_fit"):
 HOST_BOUNDARIES["episodes", "learning.acquisition:scalar_fit"] = {"pack_scalar_examples": 1}
 HOST_BOUNDARIES["episodes", "learning.acquisition:vector_fit"] = {"pack_affine_examples": 1}
 HOST_BOUNDARIES["episodes", "learning.acquisition:centered_projection"] = {"pack_regression_examples": 1}
+HOST_BOUNDARIES["episodes", "learning.acquisition:polynomial_graph_rows"] = {"pack_unary_examples": 1}
+HOST_BOUNDARIES["episodes", "learning.acquisition:polynomial_graph_callbacks"] = {
+    "pack_feedback": 1, "capture_regression_examples": 1,
+}
 HOST_BOUNDARIES["episodes", "learning.acquisition:polynomial_snapshots"] = {
     "pack_feedback": 1, "capture_regression_examples": 1,
 }
@@ -308,6 +312,8 @@ CONVERSIONS = {
     "learning.acquisition:centroid_fit": "learning.acquisition:centroid_packed",
     "learning.acquisition:scalar_fit": "learning.acquisition:scalar_packed",
     "learning.acquisition:polynomial_snapshots": "learning.acquisition:polynomial_packed",
+    "learning.acquisition:polynomial_graph_rows": "learning.acquisition:polynomial_graph",
+    "learning.acquisition:polynomial_graph_callbacks": "learning.acquisition:polynomial_graph",
     "residency:fresh": "residency:points",
     "residency:labeled": "residency:encoded",
     "page_journal:mixed_records": "page_journal:mixed_payloads",
@@ -521,6 +527,10 @@ WORKLOADS: tuple[tuple[str, str, str, tuple[str, ...], tuple[str, ...]], ...] = 
      ("--entry", "grow_polynomial_projections"), ()),
     ("polynomial prediction", "learning.acquisition:polynomial_prediction", "episodes",
      ("--entry", "project_polynomial_rows"), ()),
+    ("polynomial regression from graph argument rows", "learning.acquisition:polynomial_graph_rows", "episodes",
+     ("--entry", "grow_polynomial_graph"), ("FP64_ROWS",)),
+    ("polynomial regression from callbacks", "learning.acquisition:polynomial_graph_callbacks", "episodes",
+     ("--entry", "grow_polynomial_projections"), ()),
     ("polynomial regression from a graph", "learning.acquisition:polynomial_graph", "episodes",
      ("--entry", "grow_polynomial_graph"), ("FP64_ROWS",)),
     ("centered regression from a graph", "learning.acquisition:centered_graph", "episodes",

@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import sys
 from array import array
-from collections.abc import Callable
-from typing import TYPE_CHECKING, TypeVar
+from collections.abc import Callable, Sequence
+from typing import TYPE_CHECKING, Any, TypeVar
 
+from nca.effects import EffectDenied
 from nca.episodes import Packed, PreparedGraph
 from nca.native import load
 
@@ -45,6 +47,27 @@ class GraphFloatRows:
             elif graph._map_scratch is not None and graph._execute is getattr(module, "run_graph_maps", None):
                 self._grow = getattr(module, "grow_polynomial_mapped_graph", None)
                 self._centered = getattr(module, "fit_centered_mapped_graph", None)
+
+    def pack_unary(self, rows: Sequence[tuple[Any, ...]], feedback: Sequence[float], *,
+                   input_width: int) -> tuple[Packed, array]:
+        """Encode unary tuple arguments as little-endian FP64, with native FP64 feedback."""
+        if not self._graph._all_pure:
+            raise EffectDenied("graph snapshot reuse requires empty effects for every registered expert")
+        if (len(self.contract.inputs) != 1 or self.contract.slots or type(input_width) is not int
+                or input_width <= 0 or type(rows) not in (tuple, list) or type(feedback) not in (tuple, list)
+                or len(rows) != self.steps or len(feedback) != self.steps):
+            raise ValueError("expected aligned lists or tuples for a unary FP64 graph")
+        pack = getattr(self._module, "pack_unary_examples", None)
+        if pack is None:
+            raise RuntimeError("native graph row packing requires the episodes extension with pack_unary_examples")
+        data = array("d", [0.0]) * (self.steps * input_width)
+        ends = array("q", [0]) * self.steps
+        targets = array("d", [0.0]) * self.steps
+        if not pack(tuple(rows), feedback, input_width, data, ends, targets):
+            raise ValueError("expected one fixed-width tuple of finite floats per row and finite float feedback")
+        if sys.byteorder != "little":
+            data.byteswap()
+        return Packed(memoryview(data).cast("B"), ends), targets
 
     def observe(self, inputs: Packed) -> memoryview:
         """Borrow the complete decoded batch until the next observation."""

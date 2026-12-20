@@ -2874,6 +2874,23 @@ one, even with unrestricted host grants. A change aborts the fit.
 and `capture_regression_examples` to the host. It includes every Python
 measurement, unlike the separate packed-observation control.
 
+For a deterministic unary measurement with an equivalent prepared graph,
+`PolynomialRegressionFitting.fit_graph_rows` accepts a list or tuple of
+argument tuples and a list or tuple of finite float targets. Each argument
+tuple contains one fixed-width tuple of built-in floats. The caller declares
+the input width and the graph consumes little-endian FP64 rows. Input and
+output widths are independent. Agent checks the retained measurement's
+contract and empty effects before packing, before execution and after fitting.
+Every expert registered in the graph session must have declared empty effects,
+including unused entries. These declarations do not prove determinism or
+equivalence. The caller must establish both. The fitted models retain the
+measurement for inference.
+
+The `polynomial_graph_rows` control charges `pack_unary_examples` in full
+to the host and requires one fused graph and fitting call. The matched
+`polynomial_graph_callbacks` control runs the Python measurement on each
+row. Both are gated alongside the prepacked `polynomial_graph` control.
+
 `learning.acquisition:centered_projection --kernel episodes --entry
 centered_regression` fits from 4,096 tuples of eight inputs with scalar
 feedback. `learning.acquisition:packed_projection` independently checks
