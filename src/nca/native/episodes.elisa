@@ -668,6 +668,8 @@ export pymodule episodes:
     fn describe_library
     fn fit_trust
     fn least_squares
+    fn pack_scalar_examples = FloatRows::pack_scalar
+    fn scalar_regression
     fn centered_regression
     fn fit_centered_graph
     fn fit_centered_mapped_graph

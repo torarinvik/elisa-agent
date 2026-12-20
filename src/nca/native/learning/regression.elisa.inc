@@ -10,3 +10,11 @@ def centered_regression(inputs: view[f64], targets: view[f64], width: i64, cutof
         CenteredFitError.Shape: raise EpisodeError.InvalidContract
         CenteredFitError.Numeric: raise EpisodeError.InvalidObservation
         CenteredFitError.Unsettled: raise EpisodeError.ResourceLimit
+
+def scalar_regression(inputs: view[f64], targets: view[f64], partials: mutable view[f64], coefficients: mutable view[f64]) -> void error[EpisodeError] can[Abort.Panic]:
+    catch (LeastSquares::fit_scalar(inputs, targets, partials, coefficients) can Abort.Panic):
+        _:
+            return
+        CenteredFitError.Shape: raise EpisodeError.InvalidContract
+        CenteredFitError.Numeric: raise EpisodeError.InvalidObservation
+        CenteredFitError.Unsettled: raise EpisodeError.ResourceLimit

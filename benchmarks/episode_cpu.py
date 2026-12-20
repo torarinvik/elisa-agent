@@ -81,6 +81,7 @@ HOST_BOUNDARIES = {
 for provider in ("replaying", "replaying_narrow", "replay_choice", "appending"):
     HOST_BOUNDARIES["episodes", f"learning.inquiry:{provider}"] = {"pack_judgements": 2 if provider == "appending" else 1}
 HOST_BOUNDARIES["episodes", "learning.inquiry:appending_typed"] = {"stage_typed_judgements": 2}
+HOST_BOUNDARIES["episodes", "learning.acquisition:scalar_fit"] = {"pack_scalar_examples": 1}
 HOST_BOUNDARIES["episodes", "learning.acquisition:vector_fit"] = {"pack_affine_examples": 1}
 HOST_BOUNDARIES["episodes", "learning.acquisition:centered_projection"] = {"pack_regression_examples": 1}
 HOST_BOUNDARIES["episodes", "learning.acquisition:polynomial_snapshots"] = {"capture_regression_examples": 1}
@@ -299,6 +300,7 @@ INDEXED_INQUIRY_ENTRIES = (
 # Both sides of each comparison are sustained workloads. Selecting the
 # object-based API also measures its packed counterpart, each with its own gate.
 CONVERSIONS = {
+    "learning.acquisition:scalar_fit": "learning.acquisition:scalar_packed",
     "learning.acquisition:polynomial_snapshots": "learning.acquisition:polynomial_packed",
     "residency:fresh": "residency:points",
     "residency:labeled": "residency:encoded",
@@ -493,6 +495,8 @@ WORKLOADS: tuple[tuple[str, str, str, tuple[str, ...], tuple[str, ...]], ...] = 
     ("prefetch selection", "residency:prefetch", "residency", ("--entry", "prefetch"), ()),
     ("read associations", "residency:groups", "residency", ("--entry", "read_groups"), ()),
     ("training, trust", "learning.trust:fitting", "episodes", ("--entry", "fit_trust"), ()),
+    ("scalar regression, tuples", "learning.acquisition:scalar_fit", "episodes", ("--entry", "scalar_regression"), ()),
+    ("scalar regression, packed", "learning.acquisition:scalar_packed", "episodes", ("--entry", "scalar_regression"), ()),
     ("training, interfaces from tuples", "learning.acquisition:vector_fit", "episodes", ("--entry", "fit_affine"), ()),
     ("training, interfaces", "learning.acquisition:packed_fit", "episodes", ("--entry", "fit_affine"), ()),
     ("regression projection, Python rows", "learning.acquisition:centered_projection", "episodes",
@@ -805,7 +809,7 @@ def _plan(common: argparse.ArgumentParser, argv: list[str]) -> _Plan:
                       "enumerate_structures", "compile_structures", "generate_learner", "candidate_count", "update_learner")
     episode_entries = ("search_witnesses", "acquire_source_rows", "acquire_packed_series", "acquire_source_series", "acquire_fitted", "acquire_sourced", "run", "run_witness", "run_prepared_witness", "run_prepared_witness_batches", "run_graph", "prepare_graph", "prepare_explicit_graph", "run_prepared_graph", "grow_polynomial_graph", "fit_centered_graph", "grow_polynomial_mapped_graph", "fit_centered_mapped_graph", "replay_graphs", "run_slotted_graph", "run_slotted_programs",
                        "run_sequence_map", "run_computed_map", "run_nested_map", "run_inner_computed_map",
-                       "run_graph_maps", "run_routed", "fit_trust", "least_squares", "centered_regression", "fit_polynomial_projection", "grow_polynomial_projections", "project_polynomial_rows", "read_f64_observations", "fit_affine", "apply_affine", "fit_split", "fit_regions", "version_fit", "version_predict", "version_question", "behaviour_classes", "version_narrow", "project_images", "project_readings", "probe_set_costs", "image_set_costs", "view_replay", "relevance_grow_replay", "relevance_replay", "relevance_replay_choice", "relevance_choices", "relevance_options", "inquire", "score_windows", "stage_indexed_judgements", "relevance_projected_replay", "match_text_catalog_actions",
+                       "run_graph_maps", "run_routed", "fit_trust", "least_squares", "scalar_regression", "centered_regression", "fit_polynomial_projection", "grow_polynomial_projections", "project_polynomial_rows", "read_f64_observations", "fit_affine", "apply_affine", "fit_split", "fit_regions", "version_fit", "version_predict", "version_question", "behaviour_classes", "version_narrow", "project_images", "project_readings", "probe_set_costs", "image_set_costs", "view_replay", "relevance_grow_replay", "relevance_replay", "relevance_replay_choice", "relevance_choices", "relevance_options", "inquire", "score_windows", "stage_indexed_judgements", "relevance_projected_replay", "match_text_catalog_actions",
                        "replay_indexed_inquiry", "step_retained_inquiry", "replay_retained_inquiry", "close_indexed_inquiry", "search_witnesses_packed", "fit_witnesses_packed",
                        "enumerate_routes_packed", "enumerate_routes")
     branching_entries = ("stochastic_retain", "retained_decision", "actions_after", "plan", "stochastic_decide", "stochastic_plan")

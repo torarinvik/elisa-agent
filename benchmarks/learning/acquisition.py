@@ -2,7 +2,9 @@
 
 Run with ``benchmarks/episode_cpu.py learning.acquisition:<name> --kernel
 episodes --entry <entry>`` and ``PYTHONPATH`` naming the ``benchmarks``
-folder. Each fit maps 256 examples of eight inputs to four outputs.
+folder. Scalar controls ``scalar_fit`` and ``scalar_packed`` use
+``scalar_regression`` on 4,096 pairs, including adapter construction.
+Each vector fit maps 256 examples of eight inputs to four outputs.
 
 ``vector_fit`` (entry ``fit_affine``) fits from tuples, as
 ``fit_vector_affine`` is called, including validation and packing of each row.
@@ -27,6 +29,7 @@ from itertools import chain
 
 from nca.abi import Contract, Manifest
 from nca.episodes import Packed, PreparedGraph
+from nca.learning.affine import fit_affine
 from nca.learning.discovery import Proposal
 from nca.learning.numeric import regression_direction_packed
 from nca.learning.projections import (
@@ -59,6 +62,33 @@ def _close(found: array | tuple[float, ...], wanted: list[tuple[float, ...]]) ->
 
 
 CONTRACT = Contract(("hypothetical-input",), "hypothetical-output")
+
+
+def _scalar_fit(packed: bool) -> Checked:
+    values = tuple(float(index % 79) for index in range(4096))
+    targets = tuple(2.0 * value + 1.0 for value in values)
+    inputs = array("d", values) if packed else values
+    outputs = array("d", targets) if packed else targets
+    latest = fit_affine(CONTRACT, inputs, outputs, cost=1.0)
+
+    def run() -> int:
+        nonlocal latest
+        latest = fit_affine(CONTRACT, inputs, outputs, cost=1.0)
+        return len(values)
+
+    def check() -> None:
+        if latest.slope != 2.0 or latest.offset != 1.0:
+            raise RuntimeError("scalar regression differs from the generating map")
+
+    return run, check
+
+
+def scalar_fit() -> Checked:
+    return _scalar_fit(False)
+
+
+def scalar_packed() -> Checked:
+    return _scalar_fit(True)
 
 
 def vector_fit() -> Checked:
@@ -159,7 +189,7 @@ class Measurement:
 
 def _polynomial_examples() -> tuple[list[tuple[tuple[float, ...]]], list[float]]:
     rng = random.Random(3646)
-    rows = [((rng.uniform(-1, 1), rng.uniform(-1, 1)),) for _ in range(APPLIED)]
+    rows: list[tuple[tuple[float, ...]]] = [((rng.uniform(-1, 1), rng.uniform(-1, 1)),) for _ in range(APPLIED)]
     return rows, [1.7 * x * y - 0.4 * x * x + 0.2 for (x, y), in rows]
 
 

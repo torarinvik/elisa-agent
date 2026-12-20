@@ -2808,6 +2808,16 @@ writes, and `Trust.weights` is made from it when first read after a fit. Five
 used 0.18–0.20% at 0.60 ms a batch. Both met the growth allowance. The asker
 still packs each name in Python as it keeps it.
 
+`learning.acquisition:scalar_fit` and `learning.acquisition:scalar_packed`
+fit the same 4,096 scalar pairs through `episodes.scalar_regression`.
+Both construct an adapter and its identity on each fit. The tuple path
+also charges `pack_scalar_examples` to the host for checking and copying
+exact Python floats. FP64 arrays pass directly to the solver. Learn owns
+the centered statistics, constant-input rule and numeric checks. Agent
+owns the interface contract, declared cost and persisted identity.
+With native kernels disabled, `fit_affine` uses a Python reference for
+verification. This path cannot satisfy the native CPU gate.
+
 `learning.acquisition:vector_fit --kernel episodes --entry fit_affine`
 acquires a vector interface (§36.19) from 256 examples of eight inputs and
 four outputs, as `fit_vector_affine` is called with tuples.

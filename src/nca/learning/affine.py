@@ -1,9 +1,11 @@
 """Scalar least-squares interface fitting with explicit numeric limits (§36.18)."""
 
 import math
+from array import array
 from collections.abc import Sequence
 from typing import Any
 
+from nca import native
 from nca.abi import Contract, Manifest
 from nca.learning.numeric import _observation
 from nca.objects import Primitive, contract_data, contract_from, digest
@@ -35,6 +37,33 @@ def fit_affine(contract: Contract, keys: Sequence[Any], labels: Sequence[Any], *
     """
     if not keys or len(keys) != len(labels):
         raise ValueError("affine fitting needs aligned nonempty observations")
+    module = native.load("episodes")
+    if module is None:
+        return _reference_fit(contract, keys, labels, cost)
+    if type(keys) is tuple and type(labels) is tuple:
+        inputs = array("d", [0.0]) * len(keys)
+        targets = array("d", [0.0]) * len(keys)
+        if not module.pack_scalar_examples(keys, labels, inputs, targets):
+            raise ValueError("numeric observations must be finite floats")
+    else:
+        inputs = _column(keys)
+        targets = _column(labels)
+    coefficients = array("d", [0.0, 0.0])
+    try:
+        module.scalar_regression(inputs, targets, array("d", [0.0]) * len(inputs), coefficients)
+    except module.EpisodeError as error:
+        raise ValueError("unrepresentable centered variance or covariance, or nonfinite floats") from error
+    return AffineAdapter(contract, coefficients[0], coefficients[1], cost)
+
+
+def _column(values: Sequence[Any]) -> array:
+    if type(values) is array and values.typecode == "d":
+        return values
+    return array("d", map(_observation, values))
+
+
+def _reference_fit(contract: Contract, keys: Sequence[Any], labels: Sequence[Any], cost: float) -> AffineAdapter:
+    """Independent scalar reference for runs without native kernels."""
     xs, ys = tuple(map(_observation, keys)), tuple(map(_observation, labels))
     try:
         n = len(xs)

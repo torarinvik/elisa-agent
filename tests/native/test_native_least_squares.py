@@ -1,6 +1,7 @@
 """Least squares of least norm through Elisa Learn agree with NumPy's lstsq they replaced."""
 
 import math
+import random
 from array import array
 from itertools import chain
 
@@ -9,6 +10,7 @@ import pytest
 
 from nca import native
 from nca.abi import Contract
+from nca.learning.affine import _reference_fit, fit_affine
 from nca.learning.numeric import least_squares, regression_direction_packed
 from nca.learning.vector import fit_vector_affine
 
@@ -46,6 +48,7 @@ def test_vector_fit_takes_the_least_norm_map() -> None:
 
 def test_the_kernel_refuses_shapes_that_do_not_fit() -> None:
     episodes = native.load("episodes")
+    assert episodes is not None
 
     def solve(design: int, columns: int, targets: int, solution: int, work: int, cutoff: float = 0.0) -> int:
         return episodes.least_squares(array("d", [1.0] * design), array("d", [1.0] * targets), columns, cutoff,
@@ -64,6 +67,7 @@ def test_the_kernel_refuses_shapes_that_do_not_fit() -> None:
 
 def test_affine_maps_refuse_shapes_that_do_not_fit() -> None:
     episodes = native.load("episodes")
+    assert episodes is not None
 
     def fit(count: int, width: int, inputs: int, outputs: int, weights: int, design: int, work: int) -> int:
         return episodes.fit_affine(array("d", [1.0] * inputs), array("d", [1.0] * outputs), count, width, 0.0,
@@ -106,6 +110,7 @@ def test_centered_regression_matches_the_reference(
 
 def test_centered_regression_checks_bad_inputs_at_the_native_boundary() -> None:
     episodes = native.load("episodes")
+    assert episodes is not None
     design = array("d", [1.0, 2.0, 3.0])
     direction = array("d", [0.0])
     for width, cutoff, targets, code in (
@@ -122,3 +127,50 @@ def test_centered_regression_checks_bad_inputs_at_the_native_boundary() -> None:
     assert direction == array("d", [0.0])
     assert episodes.centered_regression(design, array("d", [0.0, 2.0, 4.0]), 1, 0.0, direction) == 1
     assert direction == array("d", [2.0])
+
+
+def test_scalar_regression_preserves_coefficient_identity() -> None:
+    contract = Contract(("input",), "output")
+    rng = random.Random(4)
+    # Includes cases where multiplication and power round differently.
+    for _ in range(1000):
+        inputs = tuple(rng.random() for _ in range(24))
+        targets = tuple(rng.random() for _ in inputs)
+        expected = _reference_fit(contract, inputs, targets, 1)
+        for column in (inputs, array("d", inputs)):
+            actual = fit_affine(contract, column, targets, cost=1)
+            assert actual.manifest == expected.manifest
+            assert (actual.slope, actual.offset) == (expected.slope, expected.offset)
+
+
+def test_scalar_regression_rejects_invalid_inputs_before_publication() -> None:
+    episodes = native.load("episodes")
+    assert episodes is not None
+    coefficients = array("d", [12, 34])
+    scratch = array("d", [0, 0])
+    invalid: list[tuple[list[float], list[float]]] = [
+        ([], []), ([1], []), ([1, 2, 3], [1, 2, 3]), ([math.inf], [1]), ([1], [math.nan]),
+        ([1e-300, 2e-300], [1, 2]), ([-1e308, 1e308], [0, 1]), ([0, 1e-150], [0, 1e200]),
+    ]
+    for inputs, targets in invalid:
+        with pytest.raises(episodes.EpisodeError):
+            episodes.scalar_regression(array("d", inputs), array("d", targets), scratch, coefficients)
+        assert list(coefficients) == [12, 34]
+
+
+def test_scalar_packing_requires_exact_finite_floats_and_aligned_buffers() -> None:
+    episodes = native.load("episodes")
+    assert episodes is not None
+
+    class Derived(float):
+        pass
+
+    contract = Contract(("input",), "output")
+    for bad in (1, True, Derived(1), math.nan, math.inf):
+        with pytest.raises(ValueError, match="finite floats"):
+            fit_affine(contract, (bad,), (2.0,), cost=1)
+        with pytest.raises(ValueError, match="finite floats"):
+            fit_affine(contract, (2.0,), (bad,), cost=1)
+    for left, right in [(1, 2), (2, 1), (2, 3), (3, 2)]:
+        assert not episodes.pack_scalar_examples(
+            (1.0, 2.0), (3.0, 4.0), array("d", [0.0]) * left, array("d", [0.0]) * right)
