@@ -151,13 +151,18 @@ def _joins() -> list[Module]:
     return modules
 
 
+def _paired_scopes() -> list[tuple[str, ...]]:
+    """Eight scopes of the joins' inputs, each without one of the eight pairs."""
+    return [tuple(f"{name}[t{i}]" for name in ("x", "y") for i in range(8) if i != skip)
+            for skip in range(8)]
+
+
 def binding_installation() -> Callable[[], int]:
     """Measure installation when the available scope changes between requests."""
     from itertools import cycle
 
     modules = _joins()
-    scopes = [tuple(f"{name}[t{i}]" for name in ("x", "y") for i in range(8) if i != skip)
-              for skip in range(8)]
+    scopes = _paired_scopes()
     requests = cycle(scopes)
 
     def install(available: tuple[str, ...]) -> GroundPlanner:
@@ -173,6 +178,33 @@ def binding_installation() -> Callable[[], int]:
         return 1
 
     return run
+
+
+def batched_installation() -> tuple[Callable[[], int], Callable[[], None]]:
+    """Plan the installation control's scopes 64 at a time, each grounded as its own installation."""
+    from nca import native
+    from nca.planner.scoped_batch import scoped_shallow
+
+    modules = _joins()
+    requests = [(scope, "goal") for scope in _paired_scopes() * 8]
+    kernel = native.load("planning")
+    if kernel is None:
+        raise RuntimeError("the native planning kernel is not available")
+    expected = [GroundPlanner(modules, scope, goals=(goal,), specialization_fuel=3).shallow(goal, fuel=3)
+                for scope, goal in requests]
+    latest: list[Any] = []
+
+    def run() -> int:
+        # Packing the scopes is timed. The plans stay packed for a native consumer;
+        # the check decodes them outside the timed batches.
+        latest[:] = [scoped_shallow(kernel, modules, requests, fuel=3, specialization_fuel=3)]
+        return len(requests)
+
+    def check() -> None:
+        if list(latest[0]) != expected:
+            raise RuntimeError("batched installation disagrees with installing each scope")
+
+    return run, check
 
 
 def changing_inputs() -> Callable[[], int]:
@@ -1131,6 +1163,47 @@ def _computed_sequence_execution(*, polymorphic: bool, nested: bool = False, sca
         if (result.spent != price or result.attempts != price
                 or result.written != len(expected) or result.storage != expected):
             raise RuntimeError("unexpected result from the planned computed map")
+
+    return run, check
+
+
+def batched_arguments() -> tuple[Callable[[], int], Callable[[], None]]:
+    """Positional witnesses for every satisfiable requirement in eight independent type families, in one crossing."""
+    from nca.index import ProducerIndex
+    from nca.planner import _shallow
+    from nca.planner.witnesses import WitnessBatch
+
+    graphs, routes = [], []
+    for family in range(8):
+        a, b, c = f"a{family}", f"b{family}", f"c{family}"
+        modules = [Declaration(Manifest(f"combine{family}", "1", Contract((a, a, b), c)))]
+        index = ProducerIndex(modules)
+        available = (a,) * 4 + (b,) * 4
+        for mask in range(1 << len(available)):
+            required = frozenset(i for i in range(len(available)) if mask >> i & 1)
+            expected = _shallow(index, 1, available, c, 4, required)
+            if expected is None:
+                continue
+            graph = GroundPlanner(modules, available, required=required)
+            if graph.shallow(c, fuel=4) != expected:
+                raise RuntimeError("unexpected position order")
+            graphs.append((graph, c))
+            routes.append(expected)
+    batch = WitnessBatch([graph for graph, _ in graphs])
+    queries = batch.pack((i, goal, 4, stable) for i, (_, goal) in enumerate(graphs) for stable in (False, True))
+    batch.refresh(queries)
+    for position, route in enumerate(routes):
+        if batch.result(2 * position) != (None, 2, route) or batch.result(2 * position + 1) != (1, 2, route):
+            raise RuntimeError("incorrect packed witness")
+    reference = batch.snapshot()
+
+    def run() -> int:
+        batch.refresh(queries)
+        return 2 * len(graphs)
+
+    def check() -> None:
+        if batch.snapshot() != reference:
+            raise RuntimeError("packed witnesses changed")
 
     return run, check
 

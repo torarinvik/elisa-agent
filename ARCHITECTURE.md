@@ -2358,7 +2358,11 @@ to include constructing and checking both public witnesses for every
 subset of three input positions.
 Use `planning:packed_arguments --kernel planning --entry witnesses --batches 256`
 for the same sixteen searches with packed output comparison. Both
-small workloads exceed the allowance. For 64 searches across a cyclic
+small workloads exceed the allowance. Their sustained form,
+`planning:batched_arguments --kernel planning --entry witnesses`, checks both
+witnesses for every satisfiable requirement over eight independent type
+families of eight inputs, 320 searches a crossing (0.03% outside Elisa on
+20 December 2026). For 64 searches across a cyclic
 library, use `planning:route_catalog --kernel planning --entry witnesses`
 to include packing each batch, or `planning:installed_catalog` with
 the same flags to reuse requests and set depth at dispatch. Both
@@ -2763,7 +2767,8 @@ in process peak RSS from the first warm batch through the timed samples,
 before tracing Python allocations. Earlier peaks can mask small leaks.
 `planning:competing --kernel planning --entry ordered_solve --entry extract` alternates
 depths on a prepared graph and inspects each winning Python tree.
-This path currently exceeds the allowance.
+As one request a crossing it exceeds the allowance (78% on 20 December
+2026); `planning:competing_catalog` is its sustained form.
 Measure changing input scopes separately with
 `planning:binding_installation --kernel planning --entry install_joined`.
 Repeated installations of the same immutable contracts reuse the
@@ -2781,7 +2786,13 @@ binding transfers them in one packed result. Ordinary solves borrow typed
 views of a single writable buffer. When a request requires input-position
 expansion, only the columns that grow are copied into resizable arrays.
 The control includes native growth and graph construction and excludes
-solving.
+solving. One installation a crossing spends about half its CPU outside
+Elisa (51% on 20 December 2026). Its sustained form,
+`planning:batched_installation --kernel planning --entry scoped_shallow`,
+grounds the same eight scopes 64 at a time, each with the budgets of its
+own installation, times packing the scopes and keeps the plans packed for
+a native consumer: 2.7%. Its check decodes every plan and compares it with
+a planner installed for that scope.
 Pricing, minimum depth and earliest prefix share one traversal of input
 masks. It verifies that optional vertices are distinct installed givens,
 preserves fixed givens and replaces every optional bit on each row. Static
@@ -2799,7 +2810,9 @@ second matrix of expanded masks. A rejected batch has no valid results.
 Use `planning:changing_inputs` and `planning:all_subsets` with
 `--kernel planning --entry scoped` to measure pricing on prepared masks.
 These include result allocation and comparison. They exclude installation
-and mask creation and also currently exceed the allowance.
+and mask creation. Eight rows a crossing spend 25–27% outside Elisa and
+256 rows 5.3–5.7%; `planning:bound_subsets` binds the 256 rows once and
+spends 0.6–0.7% (20 December 2026).
 
 For fixed-size frames, `refresh = planner.bind_scoped_prices(masks,
 lengths, goal, fuel=3)` binds the graph, goal and buffers once. Update
@@ -2876,8 +2889,9 @@ place, keeping the full check in host CPU time without boxing each charge.
 The composite control counts both `route_bounds` and `risk_prices` so it
 includes production of the rate rows and their consumption in search.
 Use `planning:single --kernel planning --entry register_ground --entry minimum`
-to include repeated registration and Python tree construction. This path
-currently exceeds the CPU budget. Ground templates defer repeated-argument
+to include repeated registration and Python tree construction. As one
+request a crossing it spends about half its CPU outside Elisa;
+`planning:batched` is its sustained form. Ground templates defer repeated-argument
 detection until the first position-sensitive query. Elisa checks ordinary
 arguments against types supplied by any scope, resetting marks between rules.
 Scoped installation shares this check while its supply bitmap is available.
