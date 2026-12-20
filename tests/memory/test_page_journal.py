@@ -117,6 +117,33 @@ def test_labeled_columns_reject_invalid_spans_and_duplicate_expiry(
         assert snapshot(path) == initial
 
 
+def test_journal_error_translation_covers_native_variants(journal_path: tuple[Path, Store]) -> None:
+    journal = PageJournal(journal_path[0])
+    expected = {
+        "Database": sqlite3.OperationalError, "IncompatibleStore": ValueError,
+        "InvalidFrame": ValueError, "Rewind": ValueError, "Capacity": MemoryFull,
+        "ChannelKind": ValueError, "InconsistentCharge": ValueError,
+        "OutputCapacity": BufferError, "ClockChanged": ValueError,
+    }
+    assert set(journal._kernel.PageJournalError.variants) == set(expected)
+    for variant, exception in expected.items():
+        with pytest.raises(exception) as failure:
+            journal._raise(variant, sqlite3.SQLITE_BUSY if variant == "Database" else None)
+        assert type(failure.value) is exception
+
+
+def test_inconsistent_expiry_charge_rolls_back_batch(journal_path: tuple[Path, Store]) -> None:
+    path, store = journal_path
+    store.write([("pages", 1, b"first", None)], 1)
+    with store._db:
+        store._db.execute("UPDATE store_meta SET used=0")
+    before = snapshot(path)
+    with pytest.raises(ValueError, match="byte accounting"):
+        PageJournal(path).write([PageFrame(2, [("new", 2, b"x", None)]),
+                                 PageFrame(3, expire={"pages": 2})])
+    assert snapshot(path) == before
+
+
 def test_late_failure_rolls_back_earlier_inserts_and_expiry(journal_path: tuple[Path, Store]) -> None:
     path, store = journal_path
     store.write([("pages", 1, b"first", None)], 1)

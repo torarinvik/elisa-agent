@@ -11,7 +11,7 @@ from threading import Barrier
 import pytest
 
 from nca import native
-from nca.memory import ChannelBatch, ChannelStep, IndexedStore, MemoryFull, PageChange, PageLookup, PageReceipt, StoreConflict
+from nca.memory import ChannelBatch, ChannelStep, IndexedStore, MemoryFull, PageChange, PageLookup, PageReceipt, StoreConflict, UncertainCommit
 from storage_format import checksum, descriptor
 
 
@@ -20,6 +20,20 @@ def store(tmp_path: Path) -> IndexedStore:
     if native.load("indexed_pages") is None:
         pytest.skip("build indexed_pages to exercise native storage")
     return IndexedStore(tmp_path / "store", directory_bytes=136)
+
+
+def test_store_error_translation_covers_native_variants(store: IndexedStore) -> None:
+    expected = {
+        "Corrupt": ValueError, "Unsupported": ValueError, "Conflict": StoreConflict,
+        "Storage": OSError, "Uncertain": UncertainCommit, "Exhausted": BufferError,
+        "Capacity": MemoryFull, "RetainedParent": ValueError, "MissingParent": ValueError,
+        "DigestMismatch": ValueError, "SupersessionType": ValueError,
+    }
+    assert set(store._kernel.RootError.variants) == set(expected)
+    for variant, exception in expected.items():
+        with pytest.raises(exception) as failure:
+            store._raise(variant)
+        assert type(failure.value) is exception
 
 
 def test_atomic_changes_and_exact_reads(store: IndexedStore) -> None:

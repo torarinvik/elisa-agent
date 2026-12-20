@@ -87,7 +87,7 @@ class PageJournal:
             clock: int = self._kernel.write_labeled(self._path, list(names), spans, labels, cutoffs, pages,
                                                     b"".join(payload))
         except self._kernel.PageJournalError as error:
-            self._raise(error.code, error.payload)
+            self._raise(error.variant, error.payload)
             raise
         return clock
 
@@ -101,7 +101,7 @@ class PageJournal:
         try:
             clock: int = self._kernel.advance_encoded(self._path, start, names, limits, sizes, payload)
         except self._kernel.PageJournalError as error:
-            self._raise(error.code, error.payload)
+            self._raise(error.variant, error.payload)
             raise
         return clock
 
@@ -117,7 +117,7 @@ class PageJournal:
         try:
             clock: int = self._kernel.write_encoded(self._path, names, frames, groups, pages, payload)
         except self._kernel.PageJournalError as error:
-            self._raise(error.code, error.payload)
+            self._raise(error.variant, error.payload)
             raise
         return clock
 
@@ -135,7 +135,7 @@ class PageJournal:
         try:
             result: PageReadResult = self._kernel.read_into(self._path, names, ranges, rows, payload)
         except self._kernel.PageJournalError as error:
-            self._raise(error.code, error.payload)
+            self._raise(error.variant, error.payload)
             raise
         return result
 
@@ -157,7 +157,7 @@ class PageJournal:
                 {"bytes": resident_bytes, "entries": resident_entries},
             )
         except self._kernel.PageJournalError as error:
-            self._raise(error.code, error.payload)
+            self._raise(error.variant, error.payload)
             raise
         return result
 
@@ -171,14 +171,13 @@ class PageJournal:
                 {"bytes": resident_bytes, "entries": resident_entries},
             )
         except self._kernel.PageJournalError as error:
-            self._raise(error.code, error.payload)
+            self._raise(error.variant, error.payload)
             raise
         return result
 
     @staticmethod
-    def _raise(code: int, sqlite_code: int | None) -> None:
-        # Match the order of PageJournalError in the Elisa definition.
-        if code == 1:
+    def _raise(variant: str, sqlite_code: int | None) -> None:
+        if variant == "Database":
             if sqlite_code is None:
                 raise RuntimeError("the native journal did not report a SQLite error code")
             import sqlite3
@@ -186,17 +185,19 @@ class PageJournal:
             if sqlite_code & 255 == sqlite3.SQLITE_CONSTRAINT:
                 raise sqlite3.IntegrityError(f"page journal constraint violation ({sqlite_code})")
             raise sqlite3.OperationalError(f"page journal SQLite error ({sqlite_code})")
-        if code == 2:
+        if variant == "IncompatibleStore":
             raise ValueError("page journal requires a version 4 store with valid accounting")
-        if code == 3:
+        if variant == "InvalidFrame":
             raise ValueError("invalid page journal input")
-        if code == 4:
+        if variant == "Rewind":
             raise ValueError("cannot rewind the store clock")
-        if code == 5:
+        if variant == "Capacity":
             raise MemoryFull("the store's logical-byte capacity is exhausted")
-        if code == 6:
+        if variant == "ChannelKind":
             raise ValueError("channel already bound to another kind of data")
-        if code == 9:
+        if variant == "InconsistentCharge":
+            raise ValueError("inconsistent page journal byte accounting")
+        if variant == "ClockChanged":
             raise ValueError("store clock changed before the batch could start")
-        if code == 8:
+        if variant == "OutputCapacity":
             raise BufferError("page journal read outputs are too small")

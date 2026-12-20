@@ -76,7 +76,7 @@ class IndexedRecords:
             result: _Snapshot = self.store._kernel.read_records(
                 self.store._path, query, self.store._budget, self._budget)
         except self.store._kernel.RootError as error:
-            self.store._raise(error.code)
+            self.store._raise(error.variant)
             raise
         return result
 
@@ -86,9 +86,9 @@ class IndexedRecords:
             self.store._kernel.change_record(self.store._path, receipt, transaction_id(receipt),
                                              change, self.store._budget, self._budget)
         except self.store._kernel.RootError as error:
-            if error.code == 3 and self.store.inspect() != receipt:
+            if error.variant == "Conflict" and self.store.inspect() != receipt:
                 return False
-            self.store._raise(error.code)
+            self.store._raise(error.variant)
             raise
         return True
 
@@ -114,7 +114,7 @@ class IndexedRecords:
         try:
             rows = self.store._kernel.replay_records(self.store._path, query, self.store._budget, self._budget)
         except self.store._kernel.RootError as error:
-            self.store._raise(error.code)
+            self.store._raise(error.variant)
             raise
         metadata = codec.PageMetadata()
         return tuple((row["position"], row["reference"].decode("ascii"), codec.record(row["value"], metadata))
@@ -129,7 +129,7 @@ class IndexedRecords:
             return project(
                 self.store._path, query, type_id, producer, *extra, self.store._budget, self._budget)
         except self.store._kernel.RootError as error:
-            self.store._raise(error.code)
+            self.store._raise(error.variant)
             raise
 
     def _history_events(self, type_id: str, producer: str, *, after: int, limit: int) -> list[_HistoryEvent]:
@@ -152,7 +152,7 @@ class IndexedRecords:
             events: list[_HistoryEvent] = self.store._kernel.refresh_history_batch(
                 self.store._path, query, type_id, producer, references, retained, self.store._budget, self._budget)
         except self.store._kernel.RootError as error:
-            self.store._raise(error.code)
+            self.store._raise(error.variant)
             raise
         return events, retained
 
@@ -165,7 +165,7 @@ class IndexedRecords:
                                                       references, retained, self.store._budget, self._budget):
                 return retained
         except self.store._kernel.RootError as error:
-            self.store._raise(error.code)
+            self.store._raise(error.variant)
             raise
         return None
 
@@ -255,7 +255,7 @@ class IndexedRecords:
                 page = kernel.lookup_columns(self.store._path, self._reader_name(), requested,
                                              first, second, left_ends, right_ends, self.store._budget, self._budget)
             except kernel.RootError as error:
-                self.store._raise(error.code)
+                self.store._raise(error.variant)
                 raise
             if page["empty"]:
                 yield None
@@ -305,7 +305,7 @@ class IndexedRecords:
                 page = lookup(
                     self.store._path, self._reader_name(), requested, self.store._budget, self._budget)
             except self.store._kernel.RootError as error:
-                self.store._raise(error.code)
+                self.store._raise(error.variant)
                 raise
             window = len(page["values"])
             if window:
@@ -340,7 +340,7 @@ class IndexedRecords:
         try:
             value = self.store._kernel.decode_record(row["encoded"])
         except self.store._kernel.RootError as error:
-            self.store._raise(error.code)
+            self.store._raise(error.variant)
             raise
         return codec.record(value, codec.PageMetadata())
 
@@ -354,7 +354,7 @@ class IndexedRecords:
             result = self.store._kernel.append_record(
                 self.store._path, self._writer_name(), randbits(64) or 1, value, self.store._budget, self._budget)
         except self.store._kernel.RootError as error:
-            self.store._raise(error.code)
+            self.store._raise(error.variant)
             raise
         return result["position"], result["reference"].decode("ascii")
 
@@ -377,7 +377,7 @@ class IndexedRecords:
                 self.store._path, self._writer_name(), randbits(63) or 1, values,
                 self.store._budget, self._budget)
         except self.store._kernel.RootError as error:
-            self.store._raise(error.code)
+            self.store._raise(error.variant)
             raise
         return tuple(zip(results["positions"], map(bytes.decode, results["references"]), strict=True))
 
@@ -386,7 +386,7 @@ class IndexedRecords:
         try:
             batch = self.store._kernel.bind_records([codec.value(item) for item in records], self._budget)
         except self.store._kernel.RootError as error:
-            self.store._raise(error.code)
+            self.store._raise(error.variant)
             raise
         ends = array("Q", batch["ends"])
         keys: bytes = batch["references"]
@@ -400,7 +400,7 @@ class IndexedRecords:
                     self.store._path, self._writer_name(), randbits(63) or 1, ends, keys, payload,
                     self.store._budget, self._budget)
             except self.store._kernel.RootError as error:
-                self.store._raise(error.code)
+                self.store._raise(error.variant)
                 raise
             return tuple(zip(positions, references, strict=True))
 
@@ -421,7 +421,7 @@ class IndexedRecords:
                 self.store._path, self._writer_name(), randbits(63) or 1, packed,
                 self.store._budget, self._budget)
         except self.store._kernel.RootError as error:
-            self.store._raise(error.code)
+            self.store._raise(error.variant)
             raise
         if len(results) < len(packed):
             raise KeyError(packed[len(results)]["previous"].decode())
@@ -485,7 +485,7 @@ class IndexedRecords:
                     all_removed = False
             except self.store._kernel.RootError as error:
                 removed.extend(ref for ref, charge in zip(window, charges, strict=True) if charge)
-                self.store._raise(error.code)
+                self.store._raise(error.variant)
                 raise
             if all_removed:
                 removed.extend(window[:processed])
@@ -509,7 +509,7 @@ class IndexedRecords:
                 self.store._path, self._writer_name(), key, randbits(64) or 1,
                 self.store._budget, self._budget)
         except self.store._kernel.RootError as error:
-            self.store._raise(error.code)
+            self.store._raise(error.variant)
             raise
         if not released:
             raise KeyError(reference)

@@ -132,7 +132,7 @@ class IndexedStore:
             result: PageReceipt = self._kernel.create(
                 self._path, identity, transaction, clock, changes, self._budget)
         except self._kernel.RootError as error:
-            self._raise(error.code)
+            self._raise(error.variant)
             raise
         return result
 
@@ -143,7 +143,7 @@ class IndexedStore:
             result: PageReceipt = self._kernel.create_encoded(
                 self._path, identity, transaction, clock, rows, payload, self._budget)
         except self._kernel.RootError as error:
-            self._raise(error.code)
+            self._raise(error.variant)
             raise
         return result
 
@@ -152,7 +152,7 @@ class IndexedStore:
         try:
             result: PageReceipt = self._kernel.inspect(self._path, self._budget)
         except self._kernel.RootError as error:
-            self._raise(error.code)
+            self._raise(error.variant)
             raise
         return result
 
@@ -164,7 +164,7 @@ class IndexedStore:
             result: PageReceipt = self._kernel.create_channels(
                 self._path, identity, transaction, capacity_bytes, self._budget)
         except self._kernel.RootError as error:
-            self._raise(error.code)
+            self._raise(error.variant)
             raise
         return result
 
@@ -185,7 +185,7 @@ class IndexedStore:
             result: PageReceipt = self._kernel.write_frames(
                 self._path, previous, transaction, steps, self._budget, staging_bytes)
         except self._kernel.RootError as error:
-            self._raise(error.code)
+            self._raise(error.variant)
             raise
         return result
 
@@ -205,7 +205,7 @@ class IndexedStore:
                 self._path, previous, transaction, names, frames, groups, pages, payload,
                 self._budget, staging_bytes)
         except self._kernel.RootError as error:
-            self._raise(error.code)
+            self._raise(error.variant)
             raise
         return result
 
@@ -226,7 +226,7 @@ class IndexedStore:
                 self._path, previous, transaction, names, limits, sizes, payload,
                 self._budget, staging_bytes, _shared)
         except self._kernel.RootError as error:
-            self._raise(error.code)
+            self._raise(error.variant)
             raise
         return result
 
@@ -241,7 +241,7 @@ class IndexedStore:
             result: PageReceipt = self._kernel.write_frame(
                 self._path, previous, transaction, clock, batches, self._budget)
         except self._kernel.RootError as error:
-            self._raise(error.code)
+            self._raise(error.variant)
             raise
         return result
 
@@ -274,7 +274,7 @@ class IndexedStore:
             result: PageReceipt = self._kernel.write_channel(
                 self._path, previous, transaction, clock, name.encode(), writes, self._budget, policy)
         except self._kernel.RootError as error:
-            self._raise(error.code)
+            self._raise(error.variant)
             raise
         return result
 
@@ -296,7 +296,7 @@ class IndexedStore:
         try:
             result: ChannelRead = self._kernel.read_channel(self._path, query, self._budget, payload_bytes)
         except self._kernel.RootError as error:
-            self._raise(error.code)
+            self._raise(error.variant)
             raise
         return result
 
@@ -310,7 +310,7 @@ class IndexedStore:
         try:
             result: ChannelRead = self._kernel.read_selection(self._path, name.encode(), points, self._budget, 64 << 20)
         except self._kernel.RootError as error:
-            self._raise(error.code)
+            self._raise(error.variant)
             raise
         if expected is not None and result["receipt"] != expected:
             raise StoreConflict("working memory snapshot changed")
@@ -335,7 +335,7 @@ class IndexedStore:
             result: PageReceipt = self._kernel.compact_to(
                 self._path, target, expected, self._budget, output_bytes)
         except self._kernel.RootError as error:
-            self._raise(error.code)
+            self._raise(error.variant)
             raise
         return result
 
@@ -353,7 +353,7 @@ class IndexedStore:
                 self._path, previous["store"], previous["generation"], transaction,
                 previous["clock"] if clock is None else clock, changes, self._budget)
         except self._kernel.RootError as error:
-            self._raise(error.code)
+            self._raise(error.variant)
             raise
         return result
 
@@ -367,7 +367,7 @@ class IndexedStore:
         try:
             frame = self._kernel.bind_pages(changes, self._budget)
         except self._kernel.RootError as error:
-            self._raise(error.code)
+            self._raise(error.variant)
             raise
         rows = array("Q", frame["rows"])
         payload: bytes = frame["data"]
@@ -392,7 +392,7 @@ class IndexedStore:
                 self._path, previous["store"], previous["generation"], transaction,
                 previous["clock"] if clock is None else clock, rows, payload, self._budget)
         except self._kernel.RootError as error:
-            self._raise(error.code)
+            self._raise(error.variant)
             raise
         return result
 
@@ -411,7 +411,7 @@ class IndexedStore:
                 self._path, expected, channels, names, points, rows, payload,
                 {"bytes": resident_bytes, "entries": resident_entries}, self._budget, _shared)
         except self._kernel.RootError as error:
-            self._raise(error.code)
+            self._raise(error.variant)
             raise
         return result
 
@@ -432,7 +432,7 @@ class IndexedStore:
                 self._path, expected, channels, names, points, rows, payload,
                 {"bytes": resident_bytes, "entries": resident_entries}, self._budget, policy.budgets, misses, _shared)
         except self._kernel.RootError as error:
-            self._raise(error.code)
+            self._raise(error.variant)
             raise
         return result, policy.report(result["rows"], misses)
 
@@ -446,7 +446,7 @@ class IndexedStore:
         try:
             result: PageReceipt = self._kernel.read_into(self._path, points, ends, output, self._budget)
         except self._kernel.RootError as error:
-            self._raise(error.code)
+            self._raise(error.variant)
             raise
         return result
 
@@ -456,32 +456,31 @@ class IndexedStore:
         try:
             result: PageReceipt = self._kernel.read_encoded_into(self._path, pairs, ends, output, self._budget)
         except self._kernel.RootError as error:
-            self._raise(error.code)
+            self._raise(error.variant)
             raise
         return result
 
     @staticmethod
-    def _raise(code: int) -> None:
-        # One-based RootError tags in native/storage/roots.elisa.inc.
-        if code == 1:
+    def _raise(variant: str) -> None:
+        if variant == "Corrupt":
             raise ValueError("damaged native store or page")
-        if code == 2:
+        if variant == "Unsupported":
             raise ValueError("unsupported native store format")
-        if code == 3:
+        if variant == "Conflict":
             raise StoreConflict("conflicting snapshot, clock, transaction or page order")
-        if code == 4:
+        if variant == "Storage":
             raise OSError("native store I/O failed")
-        if code == 5:
+        if variant == "Uncertain":
             raise UncertainCommit("publication outcome uncertain, inspect the store before retrying")
-        if code == 6:
+        if variant == "Exhausted":
             raise BufferError("native storage budget, output buffer or address space exhausted")
-        if code == 7:
+        if variant == "Capacity":
             raise MemoryFull("the store's logical-byte capacity is exhausted")
-        if code == 8:
+        if variant == "RetainedParent":
             raise ValueError("memory record is a parent of a retained record")
-        if code == 9:
+        if variant == "MissingParent":
             raise ValueError("memory parent does not exist")
-        if code == 10:
+        if variant == "DigestMismatch":
             raise ValueError("memory record digest mismatch or identity collision")
-        if code == 11:
+        if variant == "SupersessionType":
             raise ValueError("superseded record has a different type")
