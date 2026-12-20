@@ -7,10 +7,10 @@ from typing import Any
 import pytest
 
 from nca.abi import Contract, Manifest
-from nca.learning.affine import affine_object, fit_affine
+from nca.learning.affine import AffineAdapter, affine_object, fit_affine
 from nca.learning.discovery import Proposal, discover
 from nca.learning.interfaces import propose_adapter
-from nca.objects import Store
+from nca.objects import Store, contract_data, digest
 from nca.packages import install
 
 
@@ -89,3 +89,14 @@ def test_fitter_cannot_change_the_requested_adapter_contract() -> None:
     with pytest.raises(ValueError, match="requested interface contract"):
         propose_adapter(Baseline(), Source(), Teacher(), Consumer(), [(0.0,), (1.0,)],
                          decoder_cost=1, fit=wrong)
+
+
+@pytest.mark.parametrize("cost", [0, 1, 1.0, -0.0, 1e-300, 1e308])
+def test_affine_identity_matches_canonical_object(cost: float) -> None:
+    for contract in (Contract(("input",), "output"), Contract(("other",), "output"),
+                     Contract(("input",), "other"), Contract(("input",), "output")):
+        for slope, offset in ((0.0, -0.0), (-0.0, 0.0), (5e-324, 1e308), (1e-5, -1e16), (1.1, 2.2)):
+            model = AffineAdapter(contract, slope, offset, cost)
+            expected = digest({"contract": contract_data(contract), "slope": slope,
+                               "offset": offset, "cost": cost})
+            assert model.manifest.module_id == f"learned-affine/{expected}"

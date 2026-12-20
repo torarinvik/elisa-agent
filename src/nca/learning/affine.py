@@ -1,8 +1,10 @@
 """Scalar least-squares interface fitting with explicit numeric limits (§36.18)."""
 
+import hashlib
 import math
 from array import array
 from collections.abc import Sequence
+from functools import lru_cache
 from typing import Any
 
 import numpy as np
@@ -10,7 +12,25 @@ import numpy as np
 from nca import native
 from nca.abi import Contract, Manifest
 from nca.learning.numeric import _observation
-from nca.objects import Primitive, contract_data, contract_from, digest
+from nca.objects import Primitive, canonical, contract_data, contract_from, digest
+
+
+@lru_cache(maxsize=128)
+def _identity_prefix(contract: Contract) -> bytes:
+    """Reuse only the canonical contract bytes across fits of the same interface."""
+    return b'{"contract":' + canonical(contract_data(contract)) + b',"cost":'
+
+
+def _identity(contract: Contract, slope: float, offset: float, cost: float) -> str:
+    # Only cache immutable, structurally comparable contracts. For exact finite
+    # floats JSON uses repr, including the sign of zero and the exponent.
+    if (type(contract) is Contract and type(contract.inputs) is tuple
+            and type(contract.inputs[0]) is str and type(contract.output) is str
+            and type(contract.slots) is tuple and type(contract.relevant) is tuple
+            and not contract.relevant and type(cost) is float):
+        suffix = f'{cost!r},"offset":{offset!r},"slope":{slope!r}}}'.encode("ascii")
+        return "sha256:" + hashlib.sha256(_identity_prefix(contract) + suffix).hexdigest()
+    return digest({"contract": contract_data(contract), "slope": slope, "offset": offset, "cost": cost})
 
 
 class AffineAdapter:
@@ -20,8 +40,8 @@ class AffineAdapter:
         self.slope, self.offset = _observation(slope), _observation(offset)
         if not math.isfinite(cost) or cost < 0:
             raise ValueError("adapter cost must be finite and nonnegative")
-        data = {"contract": contract_data(contract), "slope": slope, "offset": offset, "cost": cost}
-        self.manifest = Manifest(f"learned-affine/{digest(data)}", "1", contract,
+        identity = _identity(contract, slope, offset, cost)
+        self.manifest = Manifest(f"learned-affine/{identity}", "1", contract,
                                  cost=cost, effects=frozenset())
 
     def invoke(self, value: float) -> float:
