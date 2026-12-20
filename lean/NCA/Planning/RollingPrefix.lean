@@ -76,4 +76,60 @@ theorem suffix_correct {α : Type} (step : α → α) (state observed : α)
       simp only [rollout, List.take_succ_cons]
       rw [ih (n := n) (by omega)]
 
+/-- The payload may contain spare capacity after the declared forecast. -/
+def resume {α : Type} (saved : Option Saved) (observed : Snapshot)
+    (storage : List α) (limit : Nat) : List α :=
+  match saved with
+  | none => []
+  | some prior =>
+    if prior.count ≤ storage.length then
+      (storage.drop 1).take (schedule saved observed limit 0).retained
+    else []
+
+theorem resume_sound {α : Type} (saved : Option Saved) (o : Snapshot)
+    (storage : List α) (limit : Nat) (used : resume saved o storage limit ≠ []) :
+    ∃ prior, saved = some prior ∧ prior.snapshot = o ∧ o.stream ≠ 0 ∧ o.revision ≠ 0 ∧
+      prior.count ≤ storage.length ∧
+      (schedule saved o limit 0).retained + 1 ≤ prior.count ∧
+      (resume saved o storage limit).length ≤ limit := by
+  cases saved with
+  | none => simp [resume] at used
+  | some prior =>
+    have fits : prior.count ≤ storage.length := by
+      apply Classical.byContradiction
+      intro bad
+      simp [resume, bad] at used
+    have positive : 0 < (schedule (some prior) o limit 0).retained := by
+      apply Classical.byContradiction
+      intro bad
+      have zero : (schedule (some prior) o limit 0).retained = 0 := by omega
+      simp [resume, fits, zero] at used
+    obtain ⟨p, eq, same, stream, revision, bound⟩ :=
+      reuse_requires_match _ _ _ _ positive
+    cases eq
+    refine ⟨_, rfl, same, stream, revision, fits, bound, ?_⟩
+    have h := bounded (some prior) o limit 0
+    simp only [resume, if_pos fits, List.length_take]
+    omega
+
+theorem resume_correct {α : Type} (step : α → α) (state observed : α)
+    (matched : step state = observed) (o : Snapshot)
+    (valid : o.stream ≠ 0 ∧ o.revision ≠ 0) (n limit : Nat) (spare : List α) :
+    resume (some ⟨o, n+1⟩) o (rollout step state (n+1) ++ spare) limit =
+      rollout step observed (min limit n) := by
+  have len (s : α) (k : Nat) : (rollout step s k).length = k := by
+    induction k generalizing s with
+    | zero => rfl
+    | succ k ih => simp [rollout, ih]
+  rw [← suffix_correct step state observed matched n (min limit n) (Nat.min_le_right _ _)]
+  have fits : n + 1 ≤ (rollout step state (n+1) ++ spare).length := by
+    simp [len]
+  rw [resume, if_pos fits]
+  simp only [schedule, if_pos valid,
+    true_and, Nat.add_sub_cancel, rollout, List.cons_append,
+    List.drop_succ_cons, List.drop_zero]
+  apply List.take_append_of_le_length
+  rw [len]
+  exact Nat.min_le_right limit n
+
 end NCA.RollingPrefix

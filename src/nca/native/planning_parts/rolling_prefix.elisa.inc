@@ -29,6 +29,14 @@ module RollingPrefix:
             available = limit - retained
             Work{retained: retained, extend_by: budget if budget < available else available}
 
+        # Storage starts with the consumed prediction and may have spare
+        # capacity. Reject truncated replies even if the requested suffix fits.
+        def resume[T](saved: Saved?, observed: Snapshot, storage: view[T], limit: usize) -> view[T] can[Abort.Panic]:
+            if saved is previous:
+                return storage[:0] if previous.count > storage.len
+            retained = schedule(saved, observed, limit, 0).retained
+            storage[:0] if retained == 0 else storage[1:1 + retained]
+
     private:
         def reusable(previous: Saved, observed: Snapshot) -> usize:
             return 0 if:

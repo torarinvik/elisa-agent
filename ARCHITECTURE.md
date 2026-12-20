@@ -3218,10 +3218,17 @@ publication revision, route, dependency identity and sequence permit
 dropping the consumed first prediction and retaining a bounded suffix.
 Zero stream or revision disables reuse. Passing `null` cancels prior work.
 The extension count is capped by both remaining space and the step budget.
+Use `RollingPrefix::resume` to borrow the retained predictions directly
+from a typed view that starts with the consumed prediction. It returns
+an empty view on cancellation, mismatch or a count larger than the supplied
+storage, even when a shorter requested slice would fit. It excludes any
+spare elements beyond the declared count.
 
 `NCA.Planning.RollingPrefix` proves these bounds, matching as a necessary
 condition for reuse, and suffix equivalence for a deterministic transition
-when the observed state equals the first prediction. The caller must
+when the observed state equals the first prediction. For the payload model,
+`resume_sound` bounds nonempty reuse by capacity and limit. `resume_correct`
+shows that spare storage cannot affect the retained predictions. The caller must
 identify all relevant state, avoid reusing version identities, keep the
 payload immutable and provide its true count. The proof does not verify
 those obligations, the native code, or a wall-clock deadline.
