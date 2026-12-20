@@ -33,11 +33,70 @@ def workspace_checks() -> i32 can[Abort.Panic]:
             0 if fabs(result + log(0.625)) < 1e-15 and fabs(exp(weights[1]) - 0.6) < 1e-15 else 6
         error _: 7
 
+def mixture() -> i32 error[ForecastError] can[Abort.Panic]:
+    _ =
+        weights: mutable f64[2] = [log(0.5), log(0.5)]
+        scratch: mutable f64[2] = []
+        _ = |weights, scratch|
+            loss = |weights, scratch|
+                first: f64[2] = [-log(0.75), -log(0.25)]
+                try Forecasting::mix_losses(first[:], weights[:], scratch[:]) can Abort.Panic
+            return 10 if fabs(loss + log(0.5)) > 1e-14 or fabs(exp(weights[0]) - 0.75) > 1e-14
+        _ = |weights, scratch|
+            loss = |weights, scratch|
+                same: f64[2] = [1e300, 1e300]
+                try Forecasting::mix_losses(same[:], weights[:], scratch[:]) can Abort.Panic
+            return 11 if loss != 1e300 or fabs(exp(weights[0]) - 0.75) > 1e-14
+        _ = |weights, scratch|
+            invalid: f64[3] = [-1.0, 1.0 / 0.0, 0.0 / 0.0]
+            for value in invalid |weights, scratch|:
+                refused = |weights, scratch|
+                    bad: f64[2] = [0.0, value]
+                    catch Forecasting::mix_losses(bad[:], weights[:], scratch[:]) can Abort.Panic:
+                        _: false
+                        error failure: failure == ForecastError.InvalidEpisode
+                return 12 if not refused or fabs(exp(weights[0]) - 0.75) > 1e-14
+        _ = |weights, scratch|
+            loss = |weights, scratch|
+                second: f64[2] = [-log(0.25), -log(0.75)]
+                try Forecasting::mix_losses(second[:], weights[:], scratch[:]) can Abort.Panic
+            return 13 if fabs(loss + log(0.375)) > 1e-14 or fabs(exp(weights[1]) - 0.5) > 1e-14
+    _ =
+        weights: mutable f64[2] = [0.0, -1e308]
+        rejected = |weights|
+            scratch: mutable f64[2] = []
+            huge: f64[2] = [0.0, 1e308]
+            catch Forecasting::mix_losses(huge[:], weights[:], scratch[:]) can Abort.Panic:
+                _: false
+                error failure: failure == ForecastError.InvalidEpisode
+        return 16 if not rejected or weights[0] != 0.0 or weights[1] != -1e308
+    _ =
+        invalid: mutable f64[2] = [0.0, 0.0]
+        rejected = |invalid|
+            scratch: mutable f64[2] = []
+            neutral: f64[2] = []
+            catch Forecasting::mix_losses(neutral[:], invalid[:], scratch[:]) can Abort.Panic:
+                _: false
+                error failure: failure == ForecastError.InvalidModel
+        return 17 if not rejected or invalid[0] != 0.0 or invalid[1] != 0.0
+    inactive: mutable f64[2] = [log(0.0), 0.0]
+    cost = |inactive|
+        scratch: mutable f64[2] = []
+        losses: f64[2] = [0.0, 1200.0]
+        try Forecasting::mix_losses(losses[:], inactive[:], scratch[:]) can Abort.Panic
+    0 if cost == 1200.0 and inactive[0] == log(0.0) and inactive[1] == 0.0 else 14
+
 # Two observed outcomes with a missing outcome between them. The joint
 # predictive chance is 0.2 * 0.5^2 + 0.8 * 0.75^2 = 0.5.
 def main() -> i32 can[Memory.Allocate, Abort.Panic]:
     _ =
         status = workspace_checks() can Abort.Panic
+        return status if status != 0
+    _ =
+        status =
+            catch mixture() can Abort.Panic:
+                result: result
+                error _: 15
         return status if status != 0
     probabilities: f64[2] = [0.75, 0.25]
     rows: i64[6] = [0, 0, 0, -1, 0, 0]

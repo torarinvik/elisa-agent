@@ -15,6 +15,29 @@ theorem forecast_episode_surprise {T : Type*} (steps : Finset T) (chance : T →
     ∑ t ∈ steps, -Real.log (chance t) = -Real.log (∏ t ∈ steps, chance t) := by
   rw [Real.log_prod (fun t ht => (positive t ht).ne'), Finset.sum_neg_distrib]
 
+/-- Successive predictive probabilities are ratios of joint mixture
+masses. The posterior must be carried forward for this premise to hold. -/
+theorem forecast_mixture_surprise (mass : ℕ → ℝ) (initial : mass 0 = 1)
+    (positive : ∀ i, 0 < mass i) (n : ℕ) :
+    ∑ i ∈ range n, -Real.log (mass (i + 1) / mass i) = -Real.log (mass n) := by
+  induction n with
+  | zero => simp [initial]
+  | succ n ih =>
+    rw [sum_range_succ, ih, Real.log_div (positive _).ne' (positive _).ne']
+    ring
+
+/-- A component with positive prior keeps a joint-likelihood floor.
+The other components may contribute no mass at all. -/
+theorem forecast_mixture_retention (mass : ℕ → ℝ) (initial : mass 0 = 1)
+    (positive : ∀ i, 0 < mass i) (n : ℕ) {prior baseline : ℝ}
+    (hp : 0 < prior) (hb : 0 < baseline) (floorMass : prior * baseline ≤ mass n) :
+    ∑ i ∈ range n, -Real.log (mass (i + 1) / mass i) ≤
+      -Real.log baseline - Real.log prior := by
+  rw [forecast_mixture_surprise mass initial positive]
+  have bound := Real.log_le_log (mul_pos hp hb) floorMass
+  rw [Real.log_mul hp.ne' hb.ne'] at bound
+  linarith
+
 /-- A linear terminal value on an unnormalized branch equals its
 conditional terminal value multiplied by the branch's probability. -/
 theorem linear_branch_mass {S : Type*} (states : Finset S) (mass value : S → ℝ)

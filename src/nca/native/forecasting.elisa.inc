@@ -30,6 +30,9 @@ module Forecasting:
             weights[0] += broad
             for model in 1..<weights.len.i64() |weights|:
                 weights[model] += scores[base + (model - 1) * outcomes + seen]
+            try normalize(weights) can Abort.Panic
+
+        def normalize(weights: mutable view[f64]) -> f64 error[ForecastError] can[Abort.Panic]:
             peak: f64 = top(weights)
             raise ForecastError.ImpossibleObservation if not finite(peak)
             assert(weights.len > 0)
@@ -38,7 +41,40 @@ module Forecasting:
                 weights[model] <- (weights[model] - peak) - normalizer
             -peak - normalizer
 
+        def checked_mass(weights: view[f64]) -> f64 error[ForecastError]:
+            total =
+                for weight in weights |mass: mutable f64 = 0.0| -> mass:
+                    raise ForecastError.InvalidModel if not (weight <= 0.0)
+                    mass += exp(weight)
+            raise ForecastError.InvalidModel if total < 0.999999999 or total > 1.000000001
+            total
+
     public:
+        # All components score the same observed event. Carry the resulting
+        # log weights into the next call, without switching or resetting.
+        def mix_losses(losses: view[f64], weights: mutable view[f64], work: mutable view[f64]) -> f64 error[ForecastError] can[Abort.Panic]:
+            raise ForecastError.InvalidModel if:
+                weights.len == 0 or weights.len != losses.len or work.len != weights.len
+            surprise = |work|
+                # Center before subtracting. A large common loss must not
+                # erase the relative evidence in the existing posterior.
+                least =
+                    for index, loss in losses.enumerate() |best: mutable f64 = 1.7976931348623157e308| -> best:
+                        raise ForecastError.InvalidEpisode if not (loss >= 0.0 and finite(loss))
+                        best <- loss if finite(weights[index]) and loss < best
+                for index, weight in weights.enumerate() |work|:
+                    work[index] <- weight - (losses[index] - least) if finite(weight) else weight
+                excess = |work|
+                    mass = try checked_mass(weights)
+                    (try normalize(work) can Abort.Panic) + log(mass)
+                least + (excess if excess > 0.0 else 0.0)
+            raise ForecastError.InvalidEpisode if not finite(surprise)
+            for index, weight in work.enumerate():
+                raise ForecastError.InvalidEpisode if finite(weights[index]) and not finite(weight)
+            for index, weight in work.enumerate() |weights|:
+                weights[index] <- weight
+            surprise
+
         def seal(probabilities: view[f64], least: f64) -> darray[f64] error[ForecastError] can[Memory.Allocate, Abort.Panic]:
             raise ForecastError.InvalidModel if:
                 not (least > 0.0 and least <= 1.0)
@@ -71,16 +107,7 @@ module Forecasting:
                 raise ForecastError.InvalidModel if:
                     models > scores.len.i64() / actions / outcomes or scores.len.i64() != models * outcomes * actions
                     any score in scores where not (score <= 0.0 and finite(score))
-                    any weight in weights where not (weight <= 0.0 and (finite(weight) or weight == log(0.0)))
-                    not (any weight in weights where finite(weight))
-                _ =
-                    total: f64 =
-                        for weight in weights |mass: mutable f64 = 0.0| -> mass:
-                            mass += exp(weight)
-                    if total < 0.999999999 or total > 1.000000001:
-                        raise ForecastError.InvalidModel
-                    else:
-                        total
+                _ = try checked_mass(weights)
                 raise ForecastError.InvalidEpisode if rows.len.i64() % 2 != 0
                 for step in 0..<(rows.len.i64() / 2):
                     raise ForecastError.InvalidEpisode if rows[2 * step] < 0 or rows[2 * step] >= actions or rows[2 * step + 1] < -1 or rows[2 * step + 1] >= outcomes

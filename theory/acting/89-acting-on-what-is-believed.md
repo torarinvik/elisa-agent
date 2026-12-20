@@ -84,6 +84,21 @@ open explanation grows when none of them foretells well, and that is the time to
 model. A model judged after it was fitted to what it is judged on looks better than it is, and the more so the
 more freely it was fitted.
 
+**Sequence loss of a mixture.** Let each predictor assign conditional
+probabilities to the same outcomes before they are seen. Give predictor
+`j` prior mass `w_j`, with nonnegative masses summing to one. Let `P_j(t)`
+be its joint probability of the first `t` outcomes and
+`M(t) = Σ_j w_j P_j(t)`. Start with `M(0) = 1` and suppose all prefix
+masses are positive. Updating each posterior weight in proportion to the
+probability assigned to the observed outcome makes the next predictive
+probability `M(t+1) / M(t)`. The negative log scores telescope to
+`−log M(n)`. Since `M(n) ≥ w_j P_j(n)`, the mixture loses at most
+`−log w_j` more than any component with positive prior and joint mass.
+An equal two-component prior therefore costs at most `log 2` nats per
+sequence. Resetting the prior starts a new bound. Switching between
+components or measuring the rewards of actions chosen by the mixture
+requires a separate argument.
+
 ## 89.4 Goals within goals
 
 A search that looks at most `B` ways from each state finds a way of length `n` after at most `B^n` states. A

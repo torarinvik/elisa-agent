@@ -1887,6 +1887,19 @@ seals and scores a complete episode without CPython.
 `forecast_episode_surprise` proves the real-valued identity underlying
 the aggregate score. Numeric equivalence is tested separately.
 
+`Forecasting::mix_losses` combines finite nonnegative log losses for one
+common observation. Supply normalized log weights, one per predictor,
+and a separate scratch view of equal length. The call returns the mixture
+loss and updates the weights in place. Zero prior mass stays zero. Common
+loss is removed before normalization to preserve relative weights even
+for large values. A rejected update may alter scratch but leaves weights
+unchanged. Carry the posterior to the next observation without switching.
+In `Planning/Acting.lean`, `forecast_mixture_surprise` and
+`forecast_mixture_retention` prove the real-valued telescoping identity
+and loss bound assuming positive prefix masses and the component floor.
+The caller supplies aligned predictions. The proof does not cover FP64
+rounding, score calibration or rewards from a changed control policy.
+
 ## Goal inference and stochastic inverse planning
 
 [Watching](src/nca/planner/wanting.py) offers an installed batch interface
