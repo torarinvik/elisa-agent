@@ -2030,6 +2030,10 @@ not meet the ceiling.
 Add `--reports PATH` to a workload run to save the command, exit status,
 standard output (including the unrounded JSON samples) and standard error
 of each completed child. Choose a new directory outside the checkout.
+On timeout the report records a null exit status, the deadline, captured
+output and `partial_samples`. Each sample is saved after its checks and
+outside the timed batches. Even a full sample set cannot pass if the child
+times out before completing its memory checks and cleanup.
 The suite compiles each kernel once in a temporary directory. Each child
 instruments its own wrapper, links its own extension and verifies the loaded
 path. Before accepting a row, the parent checks the provider, kernel,

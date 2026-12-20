@@ -426,6 +426,30 @@ def test_suite_keeps_raw_samples_even_for_failed_controls(
         workloads(["planning:installed_inverse"], 5, reports)
 
 
+@pytest.mark.parametrize("completed", [0, 2, 5])
+def test_timeout_keeps_completed_samples_without_passing(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, completed: int) -> None:
+    script = Path(__file__).resolve().parents[2] / "benchmarks" / "episode_cpu.py"
+    workloads = runpy.run_path(str(script))["workloads"]
+    reports = tmp_path / "reports"
+    samples = [{"outside_percent": 0.125}] * completed
+
+    def timeout(command: list[str], *, env: dict[str, str], timeout: int, **_: object) -> None:
+        progress = Path(env["_NCA_CPU_PROGRESS"])
+        if completed:
+            progress.write_text(json.dumps(samples))
+        progress.with_suffix(".tmp").write_text("[{")
+        raise subprocess.TimeoutExpired(command, timeout, output=b"started", stderr=b"partial\xe2")
+
+    monkeypatch.setattr(subprocess, "run", timeout)
+    assert workloads(["planning:installed_inverse"], 10, reports) == 1
+    saved = json.loads((reports / "planning-installed_inverse.json").read_text())
+    assert saved["command"][2] == "planning:installed_inverse"
+    assert saved["returncode"] is None and saved["timeout_seconds"] == 280
+    assert saved["partial_samples"] == samples
+    assert saved["stdout"] == "started" and saved["stderr"] == "partial\ufffd"
+
+
 def test_suite_reuses_emission_with_independent_entry_instrumentation(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     script = Path(__file__).resolve().parents[2] / "benchmarks" / "episode_cpu.py"

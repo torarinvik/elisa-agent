@@ -664,15 +664,25 @@ def _measure(entry: tuple[str, str, str, tuple[str, ...], tuple[str, ...]], budg
     missing = [f"NCA_BENCH_{library}" for library in libraries if f"NCA_BENCH_{library}" not in os.environ]
     if missing:
         return f"| {name} | `{provider}` | not run: set {', '.join(missing)} | | | | |", None
+    command = [sys.executable, __file__, provider, "--kernel", kernel, "--cpu-budget", str(budget), *arguments]
+    path = reports / (provider.replace(":", "-") + ".json") if reports is not None else None
+    if path is not None:
+        progress = Path(environment["_NCA_CPU_SUITE_BUILD"]) / path.name
+        environment = dict(environment, _NCA_CPU_PROGRESS=str(progress))
     try:
-        done = subprocess.run([sys.executable, __file__, provider, "--kernel", kernel,
-                               "--cpu-budget", str(budget), *arguments],
-                              env=environment, capture_output=True, text=True, timeout=280)
-    except subprocess.TimeoutExpired:
+        done = subprocess.run(command, env=environment, capture_output=True, text=True, timeout=280)
+    except subprocess.TimeoutExpired as error:
+        if path is not None:
+            def output(data: bytes | str | None) -> str:
+                return data.decode(errors="replace") if isinstance(data, bytes) else data or ""
+
+            partial = json.loads(progress.read_text()) if progress.exists() else []
+            path.write_text(json.dumps(dict(command=command, returncode=None, timeout_seconds=error.timeout,
+                                            partial_samples=partial,
+                                            stdout=output(error.stdout), stderr=output(error.stderr)), indent=2))
         return f"| {name} | `{provider}` | timed out | | | | |", None
-    if reports is not None:
+    if path is not None:
         # Preserve failed controls as well as passing samples.
-        path = reports / (provider.replace(":", "-") + ".json")
         path.write_text(json.dumps(dict(command=done.args, returncode=done.returncode,
                                         stdout=done.stdout, stderr=done.stderr), indent=2))
     start = done.stdout.find("{")
@@ -887,8 +897,15 @@ def main() -> int:
         first_peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
         for _ in range(WARMUP_BATCHES):
             run()
-        samples = [measure(run, check, clock, args.batches, entries, calls, profile_indices=profile_indices)
-                   for _ in range(args.samples)]
+        progress = os.environ.get("_NCA_CPU_PROGRESS")
+        samples = []
+        for _ in range(args.samples):
+            samples.append(measure(run, check, clock, args.batches, entries, calls, profile_indices=profile_indices))
+            if progress:
+                # A timeout may interrupt the next write. Keep the previous complete samples.
+                pending = Path(progress).with_suffix(".tmp")
+                pending.write_text(json.dumps(samples))
+                pending.replace(progress)
         unit = 1 if sys.platform == "darwin" else 1024
         growth = (resource.getrusage(resource.RUSAGE_SELF).ru_maxrss - first_peak) * unit
         growth_ok = None if args.max_growth_bytes is None else growth <= args.max_growth_bytes
