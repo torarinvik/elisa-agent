@@ -218,6 +218,10 @@ extend Native:
             search.turns <- search.turns.push(branch)
             rise(search.queue[0:search.queue.count], search.queue.count - 1)
 
+        @inline(always)
+        def valid_reply(reply: Reply) -> bool:
+            reply.length >= 0 and reply.confidence >= 0.0 and reply.confidence <= 1.0
+
         # Describe a situation, rank the experts of the branch's group that fit it, likeliest for their
         # cost first, let an exploring group put one of them first, and let the first `offered` of them
         # wait as a new branch.
@@ -225,7 +229,9 @@ extend Native:
             requires situation.len > 0
             # A description must fill its width with finite numbers.
             described: bool =
-                filled: bool = invoke(describer, situation[0:0], situation, search.description[0:search.description.count], 0, search.description.count, 0, 0).length == search.description.count.i64()
+                filled: bool =
+                    reply: Reply = invoke(describer, situation[0:0], situation, search.description[0:search.description.count], 0, search.description.count, 0, 0)
+                    valid_reply(reply) and reply.length == search.description.count.i64()
                 for place in 0..<search.values.count |search, described: mutable bool = filled| -> described:
                     search.values[place] <- Binary64::little_endian(search.description[8 * place:8 * place + 8])
                     described <- described and finite(search.values[place])
@@ -415,7 +421,7 @@ extend Native:
                         else:
                             reply_of(&asking, expert, index, situation[0:0], situation, output, offset, routing.capacity.usize(), previous, previous_length)
                     if answer is reply:
-                        if reply.length < 0 or not (reply.confidence >= 0.0 and reply.confidence <= 1.0):
+                        if not valid_reply(reply):
                             search.progress.failure <- Failure.InvalidResponse
                             break
                         search.progress.cost <- cost + expert.cost

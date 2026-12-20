@@ -27,7 +27,7 @@ WIDTH = 3
 def libraries(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Path]:
     directory = tmp_path_factory.mktemp("choosing")
     built = {}
-    for source in ("expert", "hesitant", "router", "describer"):
+    for source in ("expert", "hesitant", "router", "describer", "description_confidence"):
         target = directory / (source + ".so")
         subprocess.run(["cc", "-dynamiclib" if sys.platform == "darwin" else "-shared",
                         compile_object(source, directory), "-o", target], check=True, timeout=10)
@@ -258,6 +258,23 @@ def test_budgets_and_offers_stop_the_asking(libraries: dict[str, Path]) -> None:
     offered = native.run(packed(unsure), input_type="source", output_type="sink", budget=20, confidence=0.5,
                          workspace=Workspace(2, WIDTH), offered=1)
     assert list(offered.choices) == [0, 0] and offered.spent == 2
+
+
+@pytest.mark.parametrize("invalid", [2, 3, 4])
+def test_malformed_description_confidence_rolls_back_batch(libraries: dict[str, Path], invalid: int) -> None:
+    native = NativeChooser(libraries["description_confidence"], width=WIDTH)
+    native.install(Expert(libraries["expert"], "source", "sink"))
+
+    def run(last: int) -> None:
+        native.run(packed([bytes([0]), bytes([last])]), input_type="source", output_type="sink",
+                   budget=5, confidence=0.5, workspace=Workspace(2, WIDTH), feedback=array("d", [1.0, 1.0]))
+
+    run(1)
+    assert native.evidence(0) == (2, 2.0)
+    with pytest.raises(RuntimeError) as error:
+        run(invalid)
+    assert error.value.code == 4
+    assert native.evidence(0) == (2, 2.0)
 
 
 def test_invalid_descriptions_and_contracts_publish_nothing(libraries: dict[str, Path]) -> None:

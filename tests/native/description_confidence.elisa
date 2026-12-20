@@ -1,0 +1,15 @@
+# Return finite, full-width descriptions even when the confidence is malformed.
+def describe(input: view[u8], previous: view[u8], output: mutable view[u8], chance: mutable f64&) -> i64 can[Abort.Panic]:
+    return -1 if input.len == 0
+    chance <-
+        match input[0]:
+            0: 0.0
+            1: 1.0
+            2: -0.1
+            3: 1.1
+            _: 0.0 / 0.0
+    for place in 0..<output.len |output|:
+        output[place] <- 0
+    output.len.i64()
+
+export fn nca_step_v1(input: view[u8], previous: view[u8], output: mutable view[u8], chance: mutable f64&) -> i64 = describe

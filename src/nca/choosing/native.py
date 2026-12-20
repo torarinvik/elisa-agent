@@ -61,7 +61,8 @@ class NativeChooser:
     """Ask native experts in Elisa, the likeliest for its cost first, a batch of observations at a time.
 
     ``describer`` is a native library whose ``nca_step_v1`` writes the description of a situation as ``width``
-    little-endian doubles. Experts belong to numbered groups; each observation starts in group 0. Of a group's
+    finite little-endian doubles. Its confidence must be in [0, 1] even though it does not influence ranking.
+    Experts belong to numbered groups; each observation starts in group 0. Of a group's
     experts that fit the situation, by its type and, for one that answers, the type asked for, at most ``offered``
     are offered in the order their keys give for their cost (§83.1). A router leads to the experts of another group
     in the situation it writes, of its output type, and they wait among the others at its own chance (§84.2). The
