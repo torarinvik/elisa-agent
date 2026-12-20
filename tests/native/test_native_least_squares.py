@@ -66,6 +66,15 @@ def test_the_kernel_refuses_shapes_that_do_not_fit() -> None:
         least_squares([(1.0, 2.0), (1.0,)], [(1.0,), (2.0,)])
 
 
+def test_row_boundaries_survive_packing_checks() -> None:
+    # The flat counts match even when one row consumes the next row's value.
+    regular = [(1.0,), (2.0,), (3.0,)]
+    ragged = [(1.0,), (2.0, 3.0), ()]
+    for design, targets in ((ragged, regular), (regular, ragged), ([(), (1.0,)], regular[:2]), ([()], [])):
+        with pytest.raises(ValueError, match="rectangular"):
+            least_squares(design, targets)
+
+
 def test_affine_maps_refuse_shapes_that_do_not_fit() -> None:
     episodes = native.load("episodes")
     assert episodes is not None

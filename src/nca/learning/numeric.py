@@ -41,12 +41,13 @@ def least_squares(design: Sequence[Sequence[float]], targets: Sequence[Sequence[
     """
     rows, columns = len(design), len(design[0]) if design else 0
     outputs = len(targets[0]) if targets else 0
+    if (len(targets) != rows or any(len(row) != columns for row in design)
+            or any(len(row) != outputs for row in targets)):
+        raise ValueError("least squares needs a rectangular design and one target row for each of its rows")
     if not columns:
         return []
     packed = array("d", (value for row in design for value in row))
     wanted = array("d", (value for row in targets for value in row))
-    if len(packed) != rows * columns or len(targets) != rows or len(wanted) != rows * outputs:
-        raise ValueError("least squares needs a rectangular design and one target row for each of its rows")
     module = native.load("episodes")
     if module is None or not hasattr(module, "least_squares"):
         raise RuntimeError("least squares requires a compiled episodes extension with least_squares")
