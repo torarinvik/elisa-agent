@@ -3250,6 +3250,17 @@ two distinct pending tickets commutes. These are model results assuming
 nonwrapping counters, serialized writes and immutable references. They
 do not verify the native implementation, expiry policy or host scheduling.
 
+For a versioned policy, include `native/learning/policy_feedback.elisa.inc`.
+`PolicyFeedback::record` takes the expected stream and decision sequence,
+the policy lineage and the reply sequence used at decision time. It
+resolves that reply in the supplied history before recording the action.
+An unexpected ticket or unavailable publication leaves the window unchanged.
+The decision stores the resolved revision and bundle, so settlement works
+even after the publication ring has overwritten that reply. The owner
+must supply the correct history for the stream and the actual reply ID.
+The Lean results `record_preserves` and `publication_attribution` assume a
+live publication in an accurate history and space in the decision window.
+
 The owner chooses a fresh stream identity for each window, serializes
 access and holds the immutable decision, policy, route, dependency and
 outcome references for their required lifetimes. The window preserves

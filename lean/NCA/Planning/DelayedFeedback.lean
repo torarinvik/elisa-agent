@@ -1,4 +1,4 @@
-import Mathlib.Data.Nat.ModEq
+import NCA.Planning.PolicyVersions
 
 /-!
 # Delayed feedback in a bounded ring
@@ -69,5 +69,40 @@ theorem settlement_commutes {w : Window} {r : Ring Decision Outcome} {i j : Nat}
   · subst slot
     simp [write, apart]
   · simp [write, h]
+
+/-- Record only after checking the next ticket, publication and available space. -/
+def record (w : Window) (r : Ring Decision Outcome) (d : Decision) :
+    Ring Decision Outcome :=
+  fun slot => if slot = w.next % w.capacity then ⟨w.next, d, none⟩ else r slot
+
+def advance (w : Window) (space : w.next < w.first + w.capacity) : Window :=
+  ⟨w.first, w.next + 1, w.capacity, by omega⟩
+
+theorem record_preserves {w : Window} (space : w.next < w.first + w.capacity)
+    (r : Ring Decision Outcome) (d : Decision) {i : Nat} (live : w.live i) :
+    record w r d (i % w.capacity) = r (i % w.capacity) := by
+  have hi : (advance w space).live i := ⟨live.1, Nat.lt_succ_of_lt live.2⟩
+  have hn : (advance w space).live w.next :=
+    ⟨live.1.trans (Nat.le_of_lt live.2), Nat.lt_succ_self _⟩
+  have apart : i % w.capacity ≠ w.next % w.capacity :=
+    distinct_slots (w := advance w space) hi hn (Nat.ne_of_lt live.2)
+  simp [record, apart]
+
+open NCA.PolicyVersions
+
+/-- Copy the stamp into the decision. Settlement uses no policy lookup,
+so subsequent publication history changes cannot relabel this decision. -/
+theorem publication_attribution {Action : Type}
+    {latest capacity sequence : Nat} {slots trace : Nat → Publications.Stamp}
+    (accurate : Publications.accurate latest capacity slots trace)
+    (available : Publications.live latest capacity sequence)
+    (w : Window) (ordered : w.first ≤ w.next) (space : w.next < w.first + w.capacity)
+    (r : Ring (Publications.Stamp × Action) Outcome) (action : Action) (value : Outcome) :
+    let recorded := record w r (slots (sequence % capacity), action)
+    let next := advance w space
+    pending next recorded w.next ∧
+      write next recorded w.next value (w.next % w.capacity) =
+        ⟨w.next, (trace sequence, action), some value⟩ := by
+  simp [pending, advance, Window.live, ordered, record, write, accurate sequence available]
 
 end NCA.DelayedFeedback

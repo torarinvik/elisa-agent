@@ -7,6 +7,7 @@ error FeedbackError:
     UnknownDecision
     AlreadySettled
     Pending
+    UnknownPublication
 
 module DelayedFeedback:
     public:

@@ -1,4 +1,4 @@
-include "../../src/nca/native/learning/delayed_feedback.elisa.inc"
+include "../../src/nca/native/learning/policy_feedback.elisa.inc"
 
 def decision(revision: u64) -> DelayedFeedback::Decision:
     DelayedFeedback::Decision{lineage: 7, revision: revision, bundle: 3, route: 19, dependencies: 20, chosen: 5, executed: 9, fallback: true}
@@ -55,7 +55,74 @@ def exercise() -> i32 error[FeedbackError] can[Memory.Allocate, Abort.Panic]:
         return 14 if not (rejected(&window, pending, FeedbackError.UnknownDecision) can Abort.Panic)
     0 if (blocked(&window, FeedbackError.Pending) can Abort.Panic) else 15
 
+def origin(sequence: u64, publication: u64, stream: u64 = 9, lineage: u64 = 7) -> PolicyFeedback::Origin:
+    ticket = DelayedFeedback::Ticket{stream: stream, sequence: sequence}
+    PolicyFeedback::Origin{ticket: ticket, lineage: lineage, publication: publication}
+
+def action() -> PolicyFeedback::Action:
+    PolicyFeedback::Action{route: 19, dependencies: 20, chosen: 5, executed: 9, fallback: true}
+
+def denied(window: mutable DelayedFeedback::Window&, history: PolicyVersions::History&, source: PolicyFeedback::Origin, expected: FeedbackError) -> bool can[Abort.Panic]:
+    catch PolicyFeedback::record(window, history, source, action()) can Abort.Panic:
+        _: false
+        error failure: failure == expected
+
+def attribution(history: mutable PolicyVersions::History, restored: PolicyVersions::Selection) -> i32 error[FeedbackError] can[Memory.Allocate, Abort.Panic]:
+    last = |history|
+        window: mutable DelayedFeedback::Window = try DelayedFeedback::opened(9, 2) can[Memory.Allocate, Abort.Panic]
+        return 20 if:
+            not (denied(&window, &history, origin(0, 0, 8), FeedbackError.UnknownDecision) can Abort.Panic)
+            not (denied(&window, &history, origin(1, 0), FeedbackError.UnknownDecision) can Abort.Panic)
+            not (denied(&window, &history, origin(0, 0, 9, 8), FeedbackError.UnknownPublication) can Abort.Panic)
+            not (denied(&window, &history, origin(0, 2), FeedbackError.UnknownPublication) can Abort.Panic)
+            window.next != 0
+        _ = |window|
+            earlier = try PolicyFeedback::record(&window, &history, origin(0, 0), action()) can Abort.Panic
+            return 21 if earlier.revision != 1 or earlier.bundle != 10
+        _ = |history|
+            sequence =
+                catch PolicyVersions::remember(&history, restored) can Abort.Panic:
+                    value: value
+                    error _:
+                        return 23
+            return 22 if sequence != 2
+        return 24 if:
+            not (denied(&window, &history, origin(0, 1), FeedbackError.UnknownDecision) can Abort.Panic)
+            not (denied(&window, &history, origin(1, 0), FeedbackError.UnknownPublication) can Abort.Panic)
+            window.next != 1
+        _ = try PolicyFeedback::record(&window, &history, origin(1, 2), action()) can Abort.Panic
+        return 25 if not (denied(&window, &history, origin(2, 2), FeedbackError.Full) can Abort.Panic)
+        try DelayedFeedback::settle(&window, origin(1, 2).ticket, 0) can Abort.Panic
+        try DelayedFeedback::settle(&window, origin(0, 0).ticket, 77) can Abort.Panic
+        _ = |window|
+            entry = try DelayedFeedback::take(&window) can Abort.Panic
+            return 26 if:
+                entry.decision.lineage != 7 or entry.decision.revision != 1 or entry.decision.bundle != 10
+                entry.decision.route != 19 or entry.decision.dependencies != 20
+                entry.decision.chosen != 5 or entry.decision.executed != 9 or not entry.decision.fallback
+                (get entry.outcome else return 27) != 77
+        try DelayedFeedback::take(&window) can Abort.Panic
+    0 if last.decision.revision == 3 and last.decision.bundle == 10 else 28
+
+def publications() -> i32 error[PolicyChangeError] can[Memory.Allocate, Abort.Panic]:
+    history: mutable PolicyVersions::History =
+        initial = PolicyVersions::Selection{required: 1, lineage: 7, revision: 1, active: 10, prior: 0, newest: 10}
+        try PolicyVersions::history(initial, 2) can[Memory.Allocate, Abort.Panic]
+    _ = |history|
+        promoted = PolicyVersions::Selection{required: 1, lineage: 7, revision: 2, active: 11, prior: 10, newest: 11}
+        _ = try PolicyVersions::remember(&history, promoted) can Abort.Panic
+    restored = PolicyVersions::Selection{required: 1, lineage: 7, revision: 3, active: 10, prior: 0, newest: 11}
+    catch attribution(history, restored) can[Memory.Allocate, Abort.Panic]:
+        status: status
+        error _: 29
+
 def main() -> i32 can[Memory.Allocate, Abort.Panic]:
+    _ =
+        status =
+            catch publications() can[Memory.Allocate, Abort.Panic]:
+                result: result
+                error _: 30
+        return status if status != 0
     catch exercise() can[Memory.Allocate, Abort.Panic]:
         status: status
         error failure: 3
