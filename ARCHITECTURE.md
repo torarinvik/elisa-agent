@@ -3468,6 +3468,24 @@ new review of the immediate predecessor. It advances the revision and
 preserves the highest published identifier so stale reviews and retired
 identifiers cannot be reused when an earlier model becomes active again.
 
+A bundle's identity can change while a component stays in use. For each
+slot whose origin matters, call `initial_slot` on the initial selection.
+Stage `advance_slot` once per approved change and install the results
+together with the selection only if every check succeeds. On publication,
+supply either the old origin for unchanged contents or the new bundle's
+component for a replacement. On rollback, supply the saved predecessor
+origin. For example, if bundle 12 reused slot 1 from bundle 11, restoring
+12 after a replacement in 13 requires origin 11 for that slot. The
+manifest must still stamp every member with bundle 12. Exact repeats
+require no slot update. The host must retain both payloads and verify
+representation compatibility. An origin alone cannot guarantee that a
+router will choose the component.
+
+`NCA.PolicyVersions.Publications.Advances` models these changes on
+valid, consecutive selections. Its preservation and restoration theorems
+cover slot identity and bounds. They assume truthful host declarations.
+Native tests exercise the transition checks separately from the proof.
+
 For chronological comparisons, `PolicyVersions::review_losses` turns a
 `LossTrial` into a review for the original lineage, revision, baseline and
 candidate. The three nonempty, half-open decision ranges must occur in

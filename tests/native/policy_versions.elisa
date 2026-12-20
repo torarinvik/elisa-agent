@@ -84,12 +84,52 @@ def loss_checks(current: PolicyVersions::Selection, parts: view[PolicyVersions::
     promoted = try PolicyVersions::publish(current, verdict, parts) can Abort.Panic
     0 if promoted.active == 11 and (refused(promoted, verdict, parts, PolicyChangeError.StaleReview) can Abort.Panic) else 47
 
+def rejects_slot(current: PolicyVersions::SlotVersion, selected: PolicyVersions::Selection, source: PolicyVersions::Component, expected: PolicyChangeError) -> bool:
+    catch PolicyVersions::advance_slot(current, selected, source):
+        _: false
+        error failure: failure == expected
+
+def slot_checks(original: PolicyVersions::Selection, promoted: PolicyVersions::Selection, later: view[PolicyVersions::Component]) -> i32 error[PolicyChangeError] can[Abort.Panic]:
+    _ =
+        rejected =
+            catch PolicyVersions::initial_slot(original, original.required):
+                _: false
+                error failure: failure == PolicyChangeError.InvalidState
+        return 52 if not rejected
+    next = try PolicyVersions::publish(promoted, review(2, 11, 12), later) can Abort.Panic
+    recovered =
+        learned =
+            first = try PolicyVersions::initial_slot(original, 1)
+            return 48 if not rejects_slot(first, next, part(12, 1), PolicyChangeError.StaleReview)
+            try PolicyVersions::advance_slot(first, promoted, part(11, 1))
+        return 49 if:
+            not rejects_slot(learned, next, part(11, 0), PolicyChangeError.MixedBundle)
+            not rejects_slot(learned, next, part(11, 1, 9), PolicyChangeError.MixedBundle)
+            not rejects_slot(learned, next, part(10, 1), PolicyChangeError.MixedBundle)
+            not rejects_slot(learned, promoted, learned.origin, PolicyChangeError.StaleReview)
+        replacement =
+            again =
+                parts: PolicyVersions::Component[3] = [part(13, 0), part(13, 1), part(13, 2)]
+                try PolicyVersions::publish(next, review(3, 12, 13), parts[:]) can Abort.Panic
+            carried = try PolicyVersions::advance_slot(learned, next, learned.origin)
+            return 50 if carried.origin.bundle != 11 or carried.owner.active != 12
+            try PolicyVersions::advance_slot(carried, again, part(13, 1))
+        back = try PolicyVersions::rollback(replacement.owner, review(4, 13, 12), later) can Abort.Panic
+        return 54 if:
+            not rejects_slot(replacement, back, part(12, 1), PolicyChangeError.MixedBundle)
+            not rejects_slot(replacement, back, replacement.origin, PolicyChangeError.MixedBundle)
+        try PolicyVersions::advance_slot(replacement, back, learned.origin)
+    0 if recovered.origin.bundle == 11 and recovered.owner.active == next.active and recovered.prior_origin == 0 else 51
+
 def timeline(before: view[PolicyVersions::Component], after: view[PolicyVersions::Component], later: view[PolicyVersions::Component]) -> i32 error[PolicyChangeError] can[Memory.Allocate, Abort.Panic]:
     original = try PolicyVersions::initial(7, 10, 3, before) can Abort.Panic
     _ =
         status = try loss_checks(original, after) can Abort.Panic
         return status if status != 0
     promoted = try PolicyVersions::publish(original, review(1, 10, 11), after) can Abort.Panic
+    _ =
+        status = try slot_checks(original, promoted, later) can Abort.Panic
+        return status if status != 0
     _ =
         status =
             second = try PolicyVersions::publish(original, review(1, 10, 12), later) can Abort.Panic

@@ -80,6 +80,43 @@ module PolicyVersions:
             raise PolicyChangeError.StaleReview if review.candidate != current.prior
             Selection{required: current.required, lineage: current.lineage, revision: current.revision + 1, active: current.prior, prior: 0, newest: current.newest}
 
+        # An origin names the publication that introduced an immutable slot
+        # value. The bundle manifest still stamps every slot with its owner.
+        struct SlotVersion:
+            owner: Selection
+            origin: Component
+            prior_origin: u64
+
+        def initial_slot(owner: Selection, slot: usize) -> SlotVersion error[PolicyChangeError]:
+            raise PolicyChangeError.InvalidState if:
+                not valid(owner) or owner.revision != 1 or owner.prior != 0
+                owner.newest != owner.active or slot >= owner.required
+            origin = Component{lineage: owner.lineage, bundle: owner.active, slot: slot}
+            SlotVersion{owner: owner, origin: origin, prior_origin: 0}
+
+        # Stage with the approved selection before installing either. A
+        # carried origin asserts identical contents and compatible semantics.
+        def advance_slot(current: SlotVersion, selected: Selection, source: Component) -> SlotVersion error[PolicyChangeError]:
+            _ =
+                previous = current.owner
+                raise PolicyChangeError.InvalidState if:
+                    not valid(previous) or not valid(selected) or previous.required != selected.required
+                    previous.lineage != selected.lineage or current.origin.lineage != previous.lineage
+                    current.origin.slot >= previous.required or current.origin.bundle == 0
+                    current.origin.bundle > previous.active or current.prior_origin > previous.prior
+                    (previous.prior == 0) != (current.prior_origin == 0)
+                    current.origin.bundle != previous.active and previous.prior != 0 and current.origin.bundle != current.prior_origin
+                raise PolicyChangeError.MixedBundle if source.lineage != selected.lineage or source.slot != current.origin.slot
+                raise PolicyChangeError.StaleReview if not successor(previous.revision, previous.active, previous.prior, previous.newest, selected)
+            prior_origin: u64 =
+                if selected.prior == 0:
+                    raise PolicyChangeError.MixedBundle if source.bundle != current.prior_origin
+                    0
+                else:
+                    raise PolicyChangeError.MixedBundle if source.bundle != selected.active and source.bundle != current.origin.bundle
+                    current.origin.bundle
+            SlotVersion{owner: selected, origin: source, prior_origin: prior_origin}
+
         # An update sequence counts all learner replies, including replies
         # that reuse a selection. A revision counts only policy changes.
         struct Publication:
@@ -110,16 +147,12 @@ module PolicyVersions:
             raise PolicyChangeError.Exhausted if log.latest == 0xffffffffffffffff
             _ =
                 last = log.slots[(log.latest % log.slots.count.u64()).usize()]
-                raise PolicyChangeError.StaleReview if selected.revision < last.revision or selected.revision - last.revision > 1
                 if selected.revision == last.revision:
                     raise PolicyChangeError.StaleReview if:
                         selected.active != last.bundle
                         selected.prior != log.prior or selected.newest != log.newest
-                elif selected.prior == 0:
-                    # Rollback consumes the predecessor without freeing its successor's ID.
-                    raise PolicyChangeError.StaleReview if selected.active != log.prior or selected.newest != log.newest
                 else:
-                    raise PolicyChangeError.StaleReview if selected.prior != last.bundle or selected.active <= log.newest
+                    raise PolicyChangeError.StaleReview if not successor(last.revision, last.bundle, log.prior, log.newest, selected)
             sequence = log.latest + 1
             log.slots[(sequence % log.slots.count.u64()).usize()] <- Publication{revision: selected.revision, bundle: selected.active}
             log.prior <- selected.prior
@@ -135,6 +168,15 @@ module PolicyVersions:
             log.slots[(sequence % log.slots.count.u64()).usize()]
 
     private:
+        # Both the reply log and individual slots follow the same publication
+        # sequence. Rollback consumes the predecessor without releasing its successor's ID.
+        def successor(revision: u64, active: u64, prior: u64, newest: u64, selected: Selection) -> bool:
+            return false if selected.revision <= revision or selected.revision - revision != 1
+            if selected.prior == 0:
+                selected.active == prior and selected.newest == newest
+            else:
+                selected.prior == active and selected.active > newest
+
         def finite_loss(value: f64) -> bool:
             value >= 0.0 and value - value == 0.0
 

@@ -195,6 +195,58 @@ theorem Continues.fresh_or_restored (reply : Continues s t) (valid : Valid t)
   · exact Or.inl ⟨back.2.1, back.1, back.2.2⟩
   · exact Or.inr ⟨forward.2.2, (valid.2.2.2.2.2.2.2 forward.1).symm, forward.2.1⟩
 
+/-- Bundle stamps describe membership. A slot origin describes which
+publication supplied the contents, even if other slots changed later.
+The host attests unchanged contents and representation compatibility. -/
+structure SlotVersion where
+  origin : Component
+  priorOrigin : Nat
+
+def SlotVersion.valid (v : SlotVersion) (owner : Selection) : Prop :=
+  v.origin.lineage = owner.lineage ∧ v.origin.slot < owner.required ∧
+  0 < v.origin.bundle ∧ v.origin.bundle ≤ owner.active ∧
+  v.priorOrigin ≤ owner.prior ∧ (v.priorOrigin = 0 ↔ owner.prior = 0) ∧
+  (owner.prior ≠ 0 → v.origin.bundle = owner.active ∨ v.origin.bundle = v.priorOrigin)
+
+def Advances (s t : Selection) (old new : SlotVersion) : Prop :=
+  Continues s t ∧ t.revision ≠ s.revision ∧
+  new.origin.lineage = t.lineage ∧ new.origin.slot = old.origin.slot ∧
+  (if t.prior = 0 then
+     new.origin.bundle = old.priorOrigin ∧ new.priorOrigin = 0
+   else
+     (new.origin.bundle = t.active ∨ new.origin.bundle = old.origin.bundle) ∧
+     new.priorOrigin = old.origin.bundle)
+
+theorem Advances.preserves {old new : SlotVersion} (step : Advances s t old new)
+    (live : old.valid s) (before : Valid s) (after : Valid t) : new.valid t := by
+  obtain ⟨reply, changed, lineage, slot, origin⟩ := step
+  have size := reply.2.1
+  have cases := reply.fresh_or_restored after changed
+  unfold SlotVersion.valid at live ⊢
+  unfold Valid at before after
+  split at origin <;> omega
+
+/-- Rollback recovers the previous slot contents even when those contents
+were themselves carried through an earlier publication. -/
+theorem Advances.restores {old middle last : SlotVersion} {u : Selection}
+    (publish : Advances s t old middle) (forward : t.prior ≠ 0)
+    (rollback : Advances t u middle last) (back : u.prior = 0)
+    (live : old.valid s) : last.origin = old.origin := by
+  obtain ⟨first, _, _, index, saved⟩ := publish
+  obtain ⟨second, _, lineage, position, restored⟩ := rollback
+  rw [if_neg forward] at saved
+  rw [if_pos back] at restored
+  have sameLineage := lineage.trans (second.1.trans (first.1.trans live.1.symm))
+  have sameSlot := position.trans index
+  have sameBundle := restored.1.trans saved.2
+  cases last with
+  | mk final _ =>
+    cases old with
+    | mk original _ =>
+      cases final
+      cases original
+      simp_all only
+
 structure Stamp where
   revision : Nat
   bundle : Nat
