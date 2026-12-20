@@ -161,6 +161,62 @@ def delivery() -> i32 error[FeedbackError] can[DelayedFeedback::ReceiveFeedback,
             return 41 if (try DelayedFeedback::deliver(&window, 5) can Abort.Panic) != 1
     42 if received[0] != 5 or received[1] != 1234 or received[2] != 17 or window.first != window.next else 0
 
+def bounded(window: mutable DelayedFeedback::Window&, expected: DelayedFeedback::Ticket, stop: u64, limit: usize, received: mutable view[u64]) -> DelayedFeedback::DeliveryReport error[FeedbackError] can[DelayedFeedback::ReceiveFeedback, Abort.Panic]:
+    can DelayedFeedback::Delivery as DelayedFeedback::ReceiveFeedback:
+        can DelayedFeedback::Delivery with Receiver(8, received):
+            return try DelayedFeedback::deliver_range(window, expected, stop, limit) can Abort.Panic
+
+def rejects_range(window: mutable DelayedFeedback::Window&, expected: DelayedFeedback::Ticket, stop: u64, received: mutable view[u64], reason: FeedbackError) -> bool can[DelayedFeedback::ReceiveFeedback, Abort.Panic]:
+    catch bounded(window, expected, stop, 3, received) can[DelayedFeedback::ReceiveFeedback, Abort.Panic]:
+        _: false
+        error failure: failure == reason
+
+def ranges() -> i32 error[FeedbackError] can[DelayedFeedback::ReceiveFeedback, Memory.Allocate, Abort.Panic]:
+    window: mutable DelayedFeedback::Window = try DelayedFeedback::opened(9, 3) can[Memory.Allocate, Abort.Panic]
+    received: mutable u64[3] = []
+    can[DelayedFeedback::ReceiveFeedback, Memory.Allocate, Abort.Panic]:
+        _ = |window, received|
+            first = try DelayedFeedback::record(&window, decision(1))
+            _ = |window|
+                second = try DelayedFeedback::record(&window, decision(2))
+                _ = |window|
+                    third = try DelayedFeedback::record(&window, decision(3))
+                    try DelayedFeedback::settle(&window, third, 17)
+                try DelayedFeedback::settle(&window, second, 0)
+            return 51 if not matches(try bounded(&window, first, 2, 3, received[:]), 0, 3, DelayedFeedback::DeliveryStop.AwaitingOutcome)
+            _ = try DelayedFeedback::take(&window, first)
+            return 52 if not rejects_range(&window, first, 2, received[:], FeedbackError.UnknownDecision)
+        _ = |window, received|
+            second = DelayedFeedback::Ticket{stream: 9, sequence: 1}
+            _ = |window, received|
+                third = DelayedFeedback::Ticket{stream: 9, sequence: 2}
+                return 53 if not rejects_range(&window, third, 3, received[:], FeedbackError.UnknownDecision)
+            return 54 if not rejects_range(&window, second, 0, received[:], FeedbackError.InvalidRange)
+            _ = |window, received|
+                foreign = DelayedFeedback::Ticket{stream: 8, sequence: 1}
+                return 55 if not rejects_range(&window, foreign, 2, received[:], FeedbackError.UnknownDecision)
+            return 56 if not matches(try bounded(&window, second, 1, 3, received[:]), 0, 2, DelayedFeedback::DeliveryStop.Limit)
+            return 57 if received[0] != 0 or window.first != 1
+            return 58 if not matches(try bounded(&window, second, 2, 3, received[:]), 1, 1, DelayedFeedback::DeliveryStop.Limit)
+        return 59 if received[0] != 1 or received[1] != 2 or received[2] != 0
+        _ = |window|
+            fourth = try DelayedFeedback::record(&window, decision(4))
+            try DelayedFeedback::settle(&window, fourth, 23)
+        _ = |window, received|
+            third = DelayedFeedback::Ticket{stream: 9, sequence: 2}
+            return 60 if not matches(try bounded(&window, third, 0xffffffffffffffff, 1, received[:]), 1, 1, DelayedFeedback::DeliveryStop.Limit)
+        return 61 if received[0] != 2 or received[1] != 23 or received[2] != 17
+        _ = |window, received|
+            resume = DelayedFeedback::Ticket{stream: 9, sequence: 3}
+            return 62 if not matches(try bounded(&window, resume, 4, 1, received[:]), 1, 0, DelayedFeedback::DeliveryStop.Drained)
+        return 63 if received[0] != 3 or received[1] != 234 or received[2] != 23
+        return 0
+
+def check_ranges() -> i32 can[DelayedFeedback::ReceiveFeedback, Memory.Allocate, Abort.Panic]:
+    catch ranges() can[DelayedFeedback::ReceiveFeedback, Memory.Allocate, Abort.Panic]:
+        status: status
+        error _: 50
+
 def check_publications() -> i32 can[Memory.Allocate, Abort.Panic]:
     catch publications() can[Memory.Allocate, Abort.Panic]:
         result: result
@@ -181,4 +237,4 @@ def and_then(status: i32, check: fn() -> i32 can[DelayedFeedback::ReceiveFeedbac
 
 def main() -> i32 can[DelayedFeedback::ReceiveFeedback, Memory.Allocate, Abort.Panic]:
     can[DelayedFeedback::ReceiveFeedback, Memory.Allocate, Abort.Panic]:
-        return check_publications().and_then(check_delivery).and_then(check_window)
+        return check_publications().and_then(check_delivery).and_then(check_window).and_then(check_ranges)

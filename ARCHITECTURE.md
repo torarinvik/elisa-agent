@@ -3440,6 +3440,19 @@ if each handler call is bounded. The ring advances after each acceptance,
 so a later error does not undo earlier deliveries. `take` remains available
 for direct consumption and explicit expiry.
 
+Use `deliver_range(window, expected, stop, limit)` when a learner needs
+a contiguous interval of decision IDs. The expected ticket must name
+the stream and current head. After expiry or an intervening delivery,
+a stale cursor raises `UnknownDecision` before any offer. A stop below
+the expected sequence raises `InvalidRange`. The stop is exclusive and
+can extend beyond the decisions recorded so far. For example, with
+training on decisions 64 through 255, start at ticket 64 with stop 256.
+Advance the expected sequence only by the accepted count. Delivery
+stops at the smaller of the work limit and the distance to 256, even
+if the next evaluation outcome is ready. The report still counts the
+whole window. `Drained` can precede the end of the interval, and
+`Limit` can mean the interval ended with later tickets still queued.
+
 `NCA.Planning.DelayedFeedback` proves that distinct live tickets in a
 bounded interval occupy distinct ring slots. For a fixed stream and
 interval, settling one pending ticket preserves its decision, prevents a
@@ -3450,7 +3463,13 @@ prefix within the limit. Given acceptance only for live entries,
 `delivered_preserves` keeps the new head within the window and preserves
 each declined or pending ticket. `delivery_accounting` proves conservation
 of the live count and distinguishes missing feedback from refusal when
-delivery stops short with tickets left. These are model results assuming
+delivery stops short with tickets left. `delivered_range` bounds the
+accepted prefix by both the exclusive stop and the work limit.
+`delivered_resume` shows that splitting a budget across two deliveries
+at the updated cursor preserves the accepted prefix for a fixed
+acceptance trace. A refusal may be offered again. The proof does not
+equate handler side effects or assume that newly arrived evidence
+leaves acceptance unchanged. These are model results assuming
 nonwrapping counters, serialized writes and immutable references. They
 do not verify the native implementation, expiry policy or host scheduling.
 

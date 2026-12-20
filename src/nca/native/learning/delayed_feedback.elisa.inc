@@ -8,6 +8,7 @@ error FeedbackError:
     AlreadySettled
     Pending
     UnknownPublication
+    InvalidRange
 
 module DelayedFeedback:
     public:
@@ -113,6 +114,17 @@ module DelayedFeedback:
                 window.first <- window.first + 1
             remaining = window.next - window.first
             DeliveryReport{accepted: limit, remaining: remaining, stop: DeliveryStop.Drained if remaining == 0 else DeliveryStop.Limit}
+
+        # Require the consumer's next ticket. A gap after expiry or a stale
+        # retry must be resolved explicitly before offering another decision.
+        def deliver_range(window: mutable Window&, expected: Ticket, stop: u64, limit: usize) -> DeliveryReport error[FeedbackError] can[Delivery, Abort.Panic]:
+            raise FeedbackError.InvalidWindow if not valid(window)
+            raise FeedbackError.UnknownDecision if expected.stream != window.stream or expected.sequence != window.first
+            raise FeedbackError.InvalidRange if stop < expected.sequence
+            budget =
+                available = stop - expected.sequence
+                available.usize() if available < limit.u64() else limit
+            try deliver_report(window, budget) can[Delivery, Abort.Panic]
 
         def deliver(window: mutable Window&, limit: usize) -> usize error[FeedbackError] can[Delivery, Abort.Panic]:
             report = try deliver_report(window, limit) can[Delivery, Abort.Panic]

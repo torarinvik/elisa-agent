@@ -185,4 +185,40 @@ theorem delivery_accounting (w : Window) (ordered : w.first ≤ w.next)
   cases h : settled head <;> simp [accepted, live, h] at declined ⊢
   exact declined
 
+/-- A caller that matches the live cursor and supplies an exclusive stop
+can bound both work and the range of decisions offered to the receiver. -/
+theorem delivered_range (accepted : Nat → Bool) {first stop : Nat}
+    (ordered : first ≤ stop) (limit : Nat) :
+    let count := delivered accepted first (min limit (stop - first))
+    count ≤ limit ∧ first + count ≤ stop ∧
+      (∀ i < count, first + i < stop ∧ accepted (first + i) = true) ∧
+      (count < limit → first + count < stop → accepted (first + count) = false) := by
+  obtain ⟨bound, prefix_ok, halted⟩ := delivered_prefix accepted first (min limit (stop - first))
+  exact ⟨by omega, by omega, fun i hi => ⟨by omega, prefix_ok i hi⟩,
+    fun _ _ => halted (by omega)⟩
+
+/-- Splitting a range across two dispatches does not change the consumed
+prefix if the same tickets remain acceptable. A refusal is retried. -/
+theorem delivered_resume (accepted : Nat → Bool) (first stop a b : Nat) :
+    let count := delivered accepted first (min a (stop - first))
+    count + delivered accepted (first + count) (min b (stop - (first + count))) =
+      delivered accepted first (min (a + b) (stop - first)) := by
+  induction a generalizing first with
+  | zero => simp [delivered]
+  | succ a ih =>
+    by_cases ended : stop ≤ first
+    · simp [Nat.sub_eq_zero_of_le ended, delivered]
+    have limit (n : Nat) :
+        min (n + 1) (stop - first) = min n (stop - (first + 1)) + 1 := by omega
+    rw [show Nat.succ a + b = a + b + 1 by omega, limit (a + b), limit a]
+    cases h : accepted first with
+    | false =>
+      cases hm : min b (stop - first) <;> simp [delivered, h, hm]
+    | true =>
+      simp only [delivered, h, if_true]
+      have next := ih (first + 1)
+      have shift (n : Nat) : first + (n + 1) = first + 1 + n := by omega
+      rw [shift (delivered accepted (first + 1) (min a (stop - (first + 1))))]
+      omega
+
 end NCA.DelayedFeedback
