@@ -3220,6 +3220,14 @@ outstanding evidence. An unresolved head can only be skipped by explicitly
 expiring that ticket. Expiry returns the decision without an outcome.
 A settled outcome of zero remains distinct from expiry.
 
+`NCA.Planning.DelayedFeedback` proves that distinct live tickets in a
+bounded interval occupy distinct ring slots. For a fixed stream and
+interval, settling one pending ticket preserves its decision, prevents a
+second settlement and leaves other pending tickets available. Settling
+two distinct pending tickets commutes. These are model results assuming
+nonwrapping counters, serialized writes and immutable references. They
+do not verify the native implementation, expiry policy or host scheduling.
+
 The owner chooses a fresh stream identity for each window, serializes
 access and holds the immutable decision, policy, route, dependency and
 outcome references for their required lifetimes. The window preserves
