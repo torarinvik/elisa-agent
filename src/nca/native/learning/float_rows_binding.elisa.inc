@@ -16,10 +16,6 @@ module FloatRows:
         def pack_affine(keys: py::Object, labels: py::Object, width: usize, responses: usize, inputs: mutable view[f64], outputs: mutable view[f64]) -> bool can[Abort.Panic]:
             pack_columns(keys, labels, width, responses, inputs, outputs)
 
-        def pack_matrix(rows: py::Object, width: usize, values: mutable view[f64]) -> bool can[Abort.Panic]:
-            empty: mutable darray[f64] = []
-            pack_columns(rows, null, width, null, values, empty[:])
-
         def pack_scalar(keys: py::Object, labels: py::Object, inputs: mutable view[f64], outputs: mutable view[f64]) -> bool can[Abort.Panic]:
             pack_columns(keys, labels, null, null, inputs, outputs)
 
@@ -102,11 +98,9 @@ module FloatRows:
             return CaptureStatus.Misaligned if excess or offset != design.len
             CaptureStatus.Complete
 
-        def pack_columns(keys: py::Object, labels: py::Object?, width: usize?, responses: usize?, inputs: mutable view[f64], outputs: mutable view[f64]) -> bool can[Abort.Panic]:
+        def pack_columns(keys: py::Object, labels: py::Object, width: usize?, responses: usize?, inputs: mutable view[f64], outputs: mutable view[f64]) -> bool can[Abort.Panic]:
             count: isize = PyTuple_Size(keys)
-            return false if count <= 0
-            if labels is targets:
-                return false if PyTuple_Size(targets) != count
+            return false if count <= 0 or PyTuple_Size(labels) != count
             if open_python_process(null, 2) is process:
                 defer block:
                     _ = close_library(process)
@@ -116,7 +110,7 @@ module FloatRows:
             can TypeInspection with OwnedType():
                 return pack_typed_columns(keys, labels, count, width, responses, inputs, outputs)
 
-        def pack_typed_columns(keys: py::Object, labels: py::Object?, count: isize, width: usize?, responses: usize?, inputs: mutable view[f64], outputs: mutable view[f64]) -> bool can[Abort.Panic, TypeInspection]:
+        def pack_typed_columns(keys: py::Object, labels: py::Object, count: isize, width: usize?, responses: usize?, inputs: mutable view[f64], outputs: mutable view[f64]) -> bool can[Abort.Panic, TypeInspection]:
             requires count > 0
             tuple_type: py::Object = get take_type(PyTuple_New(0)) else return false
             defer block:
@@ -128,10 +122,9 @@ module FloatRows:
                 return false if not pack_rows(keys, count, dimensions, tuple_type, float_type, inputs)
             else:
                 return false if inputs.len != count.usize() or not pack_values(keys, float_type, inputs)
-            targets: py::Object = get labels else return outputs.len == 0
             if responses is columns:
-                return pack_rows(targets, count, columns, tuple_type, float_type, outputs)
-            outputs.len == count.usize() and pack_values(targets, float_type, outputs)
+                return pack_rows(labels, count, columns, tuple_type, float_type, outputs)
+            outputs.len == count.usize() and pack_values(labels, float_type, outputs)
 
         @inline(always)
         def pack_values(row: py::Object, float_type: py::Object, values: mutable view[f64]) -> bool can[Abort.Panic, TypeInspection]:

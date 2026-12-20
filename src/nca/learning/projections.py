@@ -10,6 +10,8 @@ from heapq import heappop, heappush
 from itertools import combinations
 from typing import TYPE_CHECKING, Any
 
+import numpy as np
+
 from nca.abi import Manifest, Module
 from nca.effects import invoke_scoped
 from nca.episodes import Packed
@@ -162,14 +164,18 @@ def _group_centers(group: Sequence[tuple[float, ...]], limit: int,
     width = len(group[0])
     if not width:
         return ((),)
-    values = array("d", [0.0]) * (len(group) * width)
-    if not _PROTOTYPE_NATIVE.pack_matrix(tuple(group), width, values):
+    # The binding fills every element before the fit can read this private buffer.
+    values = np.empty(len(group) * width, dtype=np.float64)
+    rows = group if type(group) in (list, tuple) else tuple(group)
+    if not _PROTOTYPE_NATIVE.pack_matrix(rows, width, values):
         raise ValueError("prototype fitting requires aligned finite rows")
     centers = array("d", [0.0]) * (min(len(group), limit) * width)
     try:
         count = _PROTOTYPE_NATIVE.fit_centers(values, width, limit, steps, centers)
     except _PROTOTYPE_NATIVE.PrototypeError as error:
         raise ValueError("prototype distances or means exceed finite range") from error
+    if count == 1 and len(centers) == width:
+        return (tuple(centers),)
     return tuple(tuple(centers[i:i + width]) for i in range(0, count * width, width))
 
 

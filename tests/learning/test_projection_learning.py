@@ -657,6 +657,11 @@ def test_native_prototype_packed_shapes_and_ambiguous_cases() -> None:
     for width, limit, capacity in [(0, 2, 4), (3, 2, 4), (2, 0, 4), (2, 2, 3)]:
         with pytest.raises(native.PrototypeError):
             native.fit_centers(array("d", [0, 1, 2, 3]), width, limit, 2, array("d", [0]) * capacity)
+    for group in ([(1.0,), (2.0,)], ((1.0,), (2.0,))):
+        packed = array("d", [0, 0])
+        assert native.pack_matrix(rows=group, width=1, values=packed)
+        assert packed.tolist() == [1.0, 2.0]
+    assert not native.pack_matrix([(1.0,), (math.inf,)], 1, array("d", [0, 0]))
     assert not native.pack_matrix(((1.0,), (2,)), 1, array("d", [0, 0]))
     assert not native.pack_matrix(((1.0,), (2.0,)), 1, array("d", [0]))
     for value, centers in [((), ()), ((1.0, 2.0), (1.0,)), ((1.0,), ()),

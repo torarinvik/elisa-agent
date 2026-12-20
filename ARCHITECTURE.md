@@ -2821,6 +2821,12 @@ retains the conservative interval certificate. A negative certificate
 does not imply an exact tie. Agreement with the Python distance and
 mean reference is tested numerically.
 
+At the Python boundary, Stage1's `std:python_rows.elisa` copies a list or
+tuple of fixed-width float tuples into a private FP64 buffer. Invalid
+rows abort the fit before Learn sees the buffer. This path requires
+rebuilding the prototype extension with a compiler that exports
+`PythonRows::copy`. Elisa callers pass views directly to Learn.
+
 `learning.acquisition:prototype_fit` measures one group of 1,024 rows of
 eight values, four centers and up to three refinement steps.
 `learning.acquisition:centroid_fit` measures the single mean. Both charge

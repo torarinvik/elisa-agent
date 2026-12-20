@@ -1,16 +1,9 @@
 include "estimation/prototypes.elisa"
 
-@link_name("dlsym")
-extern lookup_symbol(library: void&, name: cstr) -> void&?
-@link_name("dlclose")
-extern close_library(library: void&) -> i32
-extern PyTuple_Size(items: py::Object) -> isize
-extern PyTuple_GetItem(items: py::Object, index: isize) -> py::Object?
-extern Py_DecRef(value: py::Object) -> void
-include "./learning/float_rows_binding.elisa.inc"
+include "std:python_rows.elisa"
 
 export pymodule prototypes:
-    fn pack_matrix = FloatRows::pack_matrix
+    fn pack_matrix = PythonRows::copy
     fn nearest = Prototypes::certified
     fn closest = Prototypes::closest
     fn fit_centers = Prototypes::fit
