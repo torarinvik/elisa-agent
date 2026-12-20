@@ -128,22 +128,40 @@ def learning() -> Callable[[], int]:
 
 def encoded_learning() -> Callable[[], int]:
     """Assimilate rows that arrive encoded, with posterior extraction checked at setup."""
+    return _encoded_learning(posterior=False)
+
+
+def encoded_posterior() -> Callable[[], int]:
+    """Include posterior extraction and its normalization check on every encoded batch."""
+    return _encoded_learning(posterior=True)
+
+
+def _encoded_learning(*, posterior: bool) -> Callable[[], int]:
     reference, schedules = _learning_fixture()
     encoded = [array("q", (-1 - int(row[name] == 1) if name in settings else int(row[name] == 1)
                            for row, settings in observations for name in reference.domains))
                for observations in schedules]
     learner = reference.prepare()
     for records, observations in zip(encoded, schedules, strict=True):
-        learner.apply_encoded(records)
+        if posterior:
+            weights = learner.learn_encoded(records)
+        else:
+            learner.apply_encoded(records)
+            weights = learner.weights()
         for row, settings in observations:
             reference.seen(row, settings)
-        if any(abs(p - q) > 1e-11 for p, q in zip(learner.weights(), reference.weights(), strict=True)):
+        if any(abs(p - q) > 1e-11 for p, q in zip(weights, reference.weights(), strict=True)):
             raise RuntimeError("encoded structure learning disagrees with sequential reference")
     schedule = 0
 
     def run() -> int:
         nonlocal schedule
-        learner.apply_encoded(encoded[schedule])
+        if posterior:
+            weights = learner.learn_encoded(encoded[schedule])
+            if abs(fsum(weights) - 1.) > 1e-12:
+                raise RuntimeError("structure posterior lost probability mass")
+        else:
+            learner.apply_encoded(encoded[schedule])
         size = len(schedules[schedule])
         schedule = 1 - schedule
         return size

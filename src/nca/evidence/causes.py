@@ -475,6 +475,10 @@ class StructureBatch:
                     raise ValueError("value outside the declared domain")
                 code = domain[value]
                 rows.append(-1 - code if variable in fixed else code)
+        return self.learn_encoded(rows)
+
+    def learn_encoded(self, rows: Sequence[int]) -> list[float]:
+        """Apply the same integer rows as apply_encoded and return the updated posterior."""
         try:
             weights = self._kernel.learn_structures(self._sizes, self._children, self._ends, self._parents,
                                                     self._members, rows, self._sample_size, self._counts, self._log)

@@ -299,7 +299,7 @@ FORMS: dict[str, tuple[str, str]] = {
     "learning.acquisition:polynomial_graph_reference": ("reference", "learning.acquisition:polynomial_graph"),
     "learning.acquisition:polynomial_snapshots": ("conversion", "learning.acquisition:polynomial_packed"),
     "learning.acquisition:vector_fit": ("conversion", "learning.acquisition:packed_fit"),
-    "residency:fresh": ("conversion", "residency:captured"),
+    "residency:fresh": ("conversion", "residency:points"),
     "residency:labeled": ("conversion", "residency:encoded"),
     "page_journal:mixed_records": ("conversion", "page_journal:mixed_payloads"),
     "planning:fresh_watching": ("conversion", "planning:reachable_watching"),
@@ -318,7 +318,7 @@ FORMS: dict[str, tuple[str, str]] = {
     "learning.acquisition:centered_projection": ("conversion", "learning.acquisition:packed_projection"),
     "page_journal:record_turnover_scalar": ("single step", "page_journal:record_turnover"),
     "causal:queries": ("conversion", "causal:encoded_queries"),
-    "causal:learning": ("conversion", "causal:encoded_learning"),
+    "causal:learning": ("conversion", "causal:encoded_posterior"),
     "causal:graph_search": ("setup", "causal:encoded_learning"),
     "causal:graph_installation": ("setup", "causal:encoded_learning"),
     "forecasting:episodes": ("conversion", "forecasting:encoded_episodes"),
@@ -549,6 +549,7 @@ WORKLOADS: tuple[tuple[str, str, str, tuple[str, ...], tuple[str, ...]], ...] = 
     ("causal learning", "causal:encoded_learning", "causal", ("--entry", "observe_structures"), ()),
     ("forecasting", "forecasting:encoded_episodes", "forecasting", (), ()),
     ("causal inference, labeled", "causal:queries", "causal", (), ()),
+    ("causal learning, encoded posterior", "causal:encoded_posterior", "causal", ("--entry", "learn_structures"), ()),
     ("causal learning, labeled", "causal:learning", "causal", ("--entry", "learn_structures"), ()),
     ("causal intervention scores", "causal:information", "causal", ("--entry", "structure_telling"), ()),
     ("causal graph search, setup", "causal:graph_search", "causal", ("--entry", "enumerate_structures"), ()),
@@ -724,10 +725,11 @@ def _workloads(selected: list[str], budget: int, reports: Path | None, shared: s
             measured[provider] = _measure(entries[provider], budget, reports, environment)
         return measured[provider]
 
+    requested = [provider for name, provider, *_ in WORKLOADS
+                 if not selected or any(part in provider or part in name for part in selected)]
+    displayed = set(requested)
     failed = 0
-    for name, provider, *_ in WORKLOADS:
-        if selected and not any(part in provider or part in name for part in selected):
-            continue
+    for provider in requested:
         cells, compliant = measure(provider)
         form = FORMS.get(provider)
         if form is None or compliant is None:
@@ -735,7 +737,10 @@ def _workloads(selected: list[str], budget: int, reports: Path | None, shared: s
             print(f"{cells} {'yes' if compliant else 'no'} |", flush=True)
             continue
         kind, native_provider = form
-        bound = measure(native_provider)[1]
+        native_cells, bound = measure(native_provider)
+        if native_provider not in displayed:
+            print(f"{native_cells} {'yes' if bound else 'no'} |", flush=True)
+            displayed.add(native_provider)
         failed += not bound
         print(f"{cells} {kind} of `{native_provider}`{'' if bound else ', which does not comply'} |", flush=True)
     return 1 if failed else 0

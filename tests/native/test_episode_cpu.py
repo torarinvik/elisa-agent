@@ -150,10 +150,12 @@ def test_every_other_form_names_a_native_control() -> None:
 
 
 @pytest.mark.parametrize(("selector", "single", "batch", "kernel", "entry"), [
+    ("residency:fresh", "residency:fresh", "residency:points", "residency", "replay_points"),
+    ("causal:learning", "causal:learning", "causal:encoded_posterior", "causal", "learn_structures"),
     ("planning:fresh_watching", "planning:fresh_watching", "planning:reachable_watching", "goal_model", "reachable"),
     ("competing producers, one request", "planning:competing", "planning:competing_batch", "planning", "ordered_solve"),
 ])
-def test_planning_comparison_requires_matching_native_operation(
+def test_comparison_requires_matching_native_operation(
         selector: str, single: str, batch: str, kernel: str, entry: str, monkeypatch: pytest.MonkeyPatch) -> None:
     script = Path(__file__).resolve().parents[2] / "benchmarks" / "episode_cpu.py"
     workloads = runpy.run_path(str(script))["workloads"]
@@ -189,7 +191,8 @@ def test_another_form_passes_only_while_its_native_control_complies(
 
     monkeypatch.setattr(subprocess, "run", run)
     assert workloads(["residency:labeled"], 5) == expected
-    row = capsys.readouterr().out.splitlines()[-1]
+    control, row = capsys.readouterr().out.splitlines()[-2:]
+    assert f"`residency:encoded` | {native_share:.2f}–{native_share:.2f}%" in control
     assert f"{comparison_share:.2f}–{comparison_share:.2f}%" in row and "conversion of `residency:encoded`" in row
     assert ("does not comply" in row) == bool(expected)
 

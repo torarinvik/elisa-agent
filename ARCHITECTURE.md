@@ -1968,6 +1968,8 @@ assimilates them in order, and returns the updated posterior.
 variable order, using domain indices and `-1 - value_code` for fixed
 variables. It updates the sufficient statistics and log weights in
 place. The posterior is available separately through `batch.weights()`.
+Use `batch.learn_encoded(rows)` to update the same state and return the
+posterior in one call to Elisa.
 The same `StructureLearning::observe` operation accepts views directly
 from Elisa. `batch.information(settings)` scores several interventions
 or observations in one call without updating the learner. Elisa
@@ -3127,7 +3129,10 @@ Elisa at 0.70 ms a batch of 16 queries.
 
 Use `python benchmarks/episode_cpu.py causal:learning --kernel causal --entry learn_structures`
 for successive labeled batches with posterior output. The control
-includes packing the rows and constructing the posterior. Use
+includes packing the rows and constructing the posterior. Its sustained
+counterpart `causal:encoded_posterior --kernel causal --entry learn_structures`
+receives integer codes and returns the same posterior on every batch.
+Both check normalization inside the timed operation. Use
 `causal:encoded_learning --kernel causal --entry observe_structures` when
 the input already arrives as integer codes and the caller needs only
 assimilation during the run. That control verifies posterior extraction
@@ -3284,7 +3289,9 @@ the log or page sizes change. The `residency:captured` control alternates
 entry limits and budget order, charging policy setup and report creation.
 `residency:fresh` charges label conversion on every call for the same
 policies. Both use `--kernel residency --entry replay_compact` and compare
-against explicit eviction.
+against explicit eviction. The CPU gate pairs fresh logs with
+`residency:points` so the native measurement includes address resolution
+and index construction even when no previous capture can be reused.
 
 `residency:lessons --kernel residency --entry lessons` checks
 `memory.hindsight_into` against the iterable log on the same trace.

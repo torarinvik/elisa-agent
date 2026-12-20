@@ -269,10 +269,18 @@ def test_native_structure_learning_keeps_shared_counts_across_batches() -> None:
     with pytest.raises(ValueError):
         learner.apply_encoded(array("q", [-1, 1, -2, 10]))
     assert learner.weights() == prior
+    with pytest.raises(ValueError):
+        learner.learn_encoded(array("q", [-1, 1, -2, 10]))
+    assert learner.weights() == prior
     learner.apply_encoded(array("q", [-1, 1, -2, 0]))
     reference.seen({"x": 0, "y": 1}, ("x",))
     reference.seen({"x": 1, "y": 0}, ("x",))
     assert learner.weights() == pytest.approx(reference.weights(), rel=1e-11)
+    posterior = learner.learn_encoded(array("q", [1, -1, 0, 1]))
+    reference.seen({"x": 1, "y": 0}, ("y",))
+    reference.seen({"x": 0, "y": 1}, ())
+    assert posterior == pytest.approx(reference.weights(), rel=1e-11)
+    assert learner.weights() == posterior
     with pytest.raises(ValueError, match="cell budget"):
         reference.prepare(max_cells=1)
 
