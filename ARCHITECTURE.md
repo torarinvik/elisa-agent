@@ -4413,10 +4413,13 @@ references. `IndexedPages::remove_record` resolves a reference, verifies
 the digest, decodes the body and checks supersession membership inside
 Elisa. Only the released byte count crosses back to the caller, with zero
 indicating absence. A stale receipt triggers a fresh lookup only if the
-same store advanced. Before publication, Elisa rereads the body, checks its extent
-checksum and compares it byte for byte with the verified request. The same
-buffer, bounded by `payload_bytes`, serves the scan of later bodies for
-dependent records. The same limit applies to individual
+same store advanced. One shared lock covers reference lookup, target
+verification and the scan for dependent records. A static handler checks
+the stored body against its reference for ordinary removals. For raw edits,
+a second handler compares the stored bytes with the authenticated request.
+Both paths check extent checksums and reuse one scratch buffer bounded by
+`payload_bytes`. Each removal still publishes separately so a failed
+eviction can report its committed prefix. The same limit applies to individual
 bodies on lookup and append. Static handlers select metadata scans or verified replay once per page.
 Scans return bounded batches of positions and references without loading
 bodies. Replay reads one append-ordered page from a single directory

@@ -261,25 +261,10 @@ extend IndexedPages:
             prior: RecordFields = try RecordLayout::read(previous[0:previous.count])
             raise RootError.SupersessionType if not same_bytes(previous[prior.type_start:previous.count - 2], body[fields.type_start:body.len - 2])
 
-        def check_removal(stream: mutable void&, directory: PageDirectory&, channel: NamedChannel, change: RecordChange, budget: usize) -> void error[RootError] can[Blocking.IO, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
-            requires change.reference.len == 71 and channel.number > 0 and change.remove > 0
-            # Include the target in the same bounded scan as its possible children.
-            affected: view[PageExtent] =
-                data: u64 = channel.number * 2 - 1
-                directory.entries[upper_bound(&directory.entries, data, change.remove - 1):upper_bound(&directory.entries, data, 0xffffffffffffffff)]
-            raise RootError.Corrupt if affected.len == 0 or affected[0].address != change.remove or affected[0].length != change.encoded.len.u64()
-            scratch: mutable darray[u8] =
-                largest: u64 = (item.length if item.length > size else size for item in affected with size: u64 = 0)
-                raise RootError.Exhausted if largest > budget.u64()
-                [0 for _ in 0..<largest.usize()]
-            for index, item in affected.enumerate() |stream, scratch|:
-                try fill_at(stream, item, scratch[0:scratch.count], 0)
-                body: view[u8] = scratch[0:item.length.usize()]
-                if index == 0:
-                    raise RootError.Corrupt if not same_bytes(body, change.encoded)
-                else:
-                    try check_links(stream, directory, channel, body, change.reference, budget)
+include "./record_removal.elisa.inc"
 
+extend IndexedPages:
+    private:
         # A caller supplying a receipt requests an exact raw edit. Only the
         # typed append path computes its own reference and accepts duplicates.
         def record_frame(path: cstr, expected: PageReceipt?, change: RecordChange, budget: usize, payload_bytes: usize) -> (frame: ChannelFrame, existing: u64) error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
@@ -294,55 +279,59 @@ extend IndexedPages:
                 try check_predecessor(&directory, receipt)
             removed, edits, updated = |stream|
                 catalog: ChannelCatalog = try channel_catalog(stream, &directory)
-                old: NamedChannel = try record_channel(stream, &directory, catalog, change.name, budget)
-                total: usize = catalog.channels + (1 if old.number == 0 else 0)
-                raise RootError.Exhausted if budget < 25 or change.name.len > budget - 25 or change.encoded.len > payload_bytes
-                if change.reference.len == 71:
-                    if expected != null:
-                        try verify_identity(change.encoded, change.reference)
-                    position: u64 = try reference_position(stream, &directory, old, change.reference)
-                    if position != change.remove:
-                        raise RootError.Conflict if expected != null
-                        raise RootError.Corrupt if:
-                            old.number == 0
-                            position == 0
-                        body: darray[u8] = try loaded_extent(stream, try record_extent(&directory, old, position), payload_bytes)
-                        return (ChannelFrame{directory: directory, catalog: catalog, edits: [], removed: [], deleted: 0}, position) if same_bytes(body[0:body.count], change.encoded) else raise RootError.DigestMismatch
-                    elif position == 0:
-                        try check_links(stream, &directory, old, change.encoded, change.reference[0:0], payload_bytes)
-                    elif old.number > 0 and change.remove > 0:
-                        try check_removal(stream, &directory, old, change, payload_bytes)
-                    else:
+                removed, channel, used, total, claimed = |stream|
+                    old: NamedChannel = try record_channel(stream, &directory, catalog, change.name, budget)
+                    total: usize = catalog.channels + (1 if old.number == 0 else 0)
+                    raise RootError.Exhausted if budget < 25 or change.name.len > budget - 25 or change.encoded.len > payload_bytes
+                    if change.reference.len == 71:
+                        if expected != null:
+                            try verify_identity(change.encoded, change.reference)
+                        position: u64 = try reference_position(stream, &directory, old, change.reference)
+                        if position != change.remove:
+                            raise RootError.Conflict if expected != null
+                            raise RootError.Corrupt if:
+                                old.number == 0
+                                position == 0
+                            body: darray[u8] = try loaded_extent(stream, try record_extent(&directory, old, position), payload_bytes)
+                            return (ChannelFrame{directory: directory, catalog: catalog, edits: [], removed: [], deleted: 0}, position) if same_bytes(body[0:body.count], change.encoded) else raise RootError.DigestMismatch
+                        elif position == 0:
+                            try check_links(stream, &directory, old, change.encoded, change.reference[0:0], payload_bytes)
+                        elif old.number > 0 and change.remove > 0:
+                            raise RootError.Corrupt if (try record_extent(&directory, old, position)).length != change.encoded.len.u64()
+                        else:
+                            raise RootError.Conflict
+                    elif change.reference.len != 0 or change.remove != 0 or change.encoded.len != 0:
                         raise RootError.Conflict
-                elif change.reference.len != 0 or change.remove != 0 or change.encoded.len != 0:
-                    raise RootError.Conflict
-                removed, channel, used = |stream|
-                    number: u64 = total.u64() if old.number == 0 else old.number
-                    charge: u64 = change.encoded.len.u64() + change.reference.len.u64()
-                    if change.remove != 0:
-                        raise RootError.Conflict if charge > old.used or old.entries == 0
-                        mask: darray[bool] = [item.address == change.remove and (item.channel == number * 2 or item.channel == number * 2 - 1) for item in directory.entries]
-                        raise RootError.Conflict if (n + 1 for drop in mask if drop with n: usize = 0) != 2
-                        (mask, NamedChannel{number: number, kind: ChannelKind.Records, position: old.position, used: old.used - charge, entries: old.entries - 1}, catalog.used - charge)
-                    else:
-                        raise RootError.Capacity if charge > catalog.capacity - catalog.used
-                        raise RootError.Exhausted if change.reference.len != 0 and old.position == 0x7fffffffffffffff
-                        added: u64 = 0 if change.reference.len == 0 else 1
-                        empty: darray[bool] = []
-                        (empty, NamedChannel{number: number, kind: ChannelKind.Records, position: old.position + added, used: old.used + charge, entries: old.entries + added}, catalog.used + charge)
-                edits: darray[ChannelEdit] = [] if change.reference.len == 0 and old.kind == ChannelKind.Records else [ChannelEdit{source: 0, channel: channel, first: 0, replacement: []}]
+                    removed, channel, used = |stream|
+                        number: u64 = total.u64() if old.number == 0 else old.number
+                        charge: u64 = change.encoded.len.u64() + change.reference.len.u64()
+                        if change.remove != 0:
+                            raise RootError.Conflict if change.reference.len != 71 or old.number == 0
+                            mask, remaining, released = try exact_removal(stream, &directory, old, change.reference, change.remove, payload_bytes, change.encoded)
+                            (mask, remaining, catalog.used - released)
+                        else:
+                            raise RootError.Capacity if charge > catalog.capacity - catalog.used
+                            raise RootError.Exhausted if change.reference.len != 0 and old.position == 0x7fffffffffffffff
+                            added: u64 = 0 if change.reference.len == 0 else 1
+                            empty: darray[bool] = []
+                            (empty, NamedChannel{number: number, kind: ChannelKind.Records, position: old.position + added, used: old.used + charge, entries: old.entries + added}, catalog.used + charge)
+                    (removed, channel, used, total, old.kind == ChannelKind.Records)
+                edits: darray[ChannelEdit] = [] if change.reference.len == 0 and claimed else [ChannelEdit{source: 0, channel: channel, first: 0, replacement: []}]
                 (removed, edits, ChannelCatalog{capacity: catalog.capacity, used: used, channels: total, fingerprint: catalog.fingerprint})
             (ChannelFrame{directory: directory, catalog: updated, edits: edits, removed: removed, deleted: 2 if change.remove != 0 else 0}, 0.u64())
 
         def commit_record(path: cstr, frame: ChannelFrame&, transaction: u64, change: RecordChange, budget: usize) -> PageReceipt error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+            writes: darray[ChannelWrite] =
+                if change.remove != 0 or change.reference.len == 0:
+                    []
+                else:
+                    [ChannelWrite{address: frame.edits[0].channel.position, bytes: change.encoded, key: change.reference}]
+            try publish_record(path, frame, transaction, change.name, writes, budget)
+
+        def publish_record(path: cstr, frame: ChannelFrame&, transaction: u64, name: view[u8], writes: darray[ChannelWrite], budget: usize) -> PageReceipt error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             result: PageDirectory =
                 encoded: PackedFrame =
-                    writes: darray[ChannelWrite] =
-                        if change.remove != 0 or change.reference.len == 0:
-                            []
-                        else:
-                            [ChannelWrite{address: frame.edits[0].channel.position, bytes: change.encoded, key: change.reference}]
-                    batches: darray[ChannelBatch] = [ChannelBatch{name: change.name, writes: writes}]
+                    batches: darray[ChannelBatch] = [ChannelBatch{name: name, writes: writes}]
                     packed_frame(frame, &batches, frame.directory.clock)
                 try publish_frame(path, frame, transaction, frame.directory.clock, encoded.rows[0:encoded.rows.count], encoded.data[0:encoded.data.count], budget)
             PageReceipts::of(&result)
@@ -456,27 +445,6 @@ extend IndexedPages:
                 processed: usize = try evict_records_into(path, name, transaction, requests, needed, forced, charges[:], budget, payload_bytes)
                 charges <- charges.resize(processed)
             charges
-
-        # Zero means absent. Every removed record also releases its 71-byte key.
-        def remove_record(path: cstr, name: view[u8], reference: view[u8], transaction: u64, budget: usize, payload_bytes: usize) -> u64 error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
-            raise RootError.Conflict if transaction == 0
-            return 0 if reference.len != 71
-            query: RecordQuery = RecordQuery{name: name, reference: reference, after: 0, limit: 1}
-            while released == 0 |released: mutable u64 = 0| -> released:
-                released <-
-                    snapshot: RecordResult = try read_records(path, query, budget, payload_bytes)
-                    return 0 if snapshot.rows.count == 0
-                    body: view[u8] = snapshot.rows[0].encoded[:]
-                    try RecordCodec::validate(body)
-                    change: RecordChange = RecordChange{name: name, reference: reference, encoded: body, remove: snapshot.rows[0].position}
-                    raise RootError.Conflict if transaction == snapshot.receipt.transaction
-                    catch change_record(path, snapshot.receipt, transaction, change, budget, payload_bytes):
-                        _:
-                            body.len.u64() + reference.len.u64()
-                        error failure:
-                            raise failure if failure != RootError.Conflict
-                            current: PageReceipt = try inspect(path, budget)
-                            0.u64() if current.store == snapshot.receipt.store and current.generation > snapshot.receipt.generation else raise failure
 
     private:
         effect AppendSource:

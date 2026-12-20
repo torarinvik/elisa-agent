@@ -1,5 +1,6 @@
 """Native record identity, authority, provenance and shared admission."""
 
+from array import array
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import Barrier
@@ -8,7 +9,7 @@ import pytest
 
 from nca import native
 from nca.effects import EffectDenied, effect_scope, expert_scope
-from nca.memory import IndexedRecords, IndexedStore, MemoryFull, MemoryRecord, StoreConflict
+from nca.memory import IndexedRecords, IndexedStore, MemoryFull, MemoryRecord, PageLookup, StoreConflict
 
 BOTH = frozenset({"read", "write"})
 
@@ -22,6 +23,25 @@ def store(tmp_path: Path) -> IndexedStore:
 
 def records(store: IndexedStore) -> IndexedRecords:
     return store.records(read_effect="read", write_effect="write")
+
+
+def test_record_changes_preserve_catalog_fingerprint(store: IndexedStore) -> None:
+    initial = store.create_channels(1, 1, capacity_bytes=5000)
+    point: list[PageLookup] = [dict(channel=0, address=0)]
+    header = bytearray(72)
+    store.read_into(point, array("q", [0]), header)
+    fingerprint = bytes(range(32))
+    header[40:] = fingerprint
+    store.update(initial, 2, [dict(channel=0, address=0, bytes=bytes(header))])
+    channel = records(store)
+    record = MemoryRecord("item", b"first", "a", 1.0)
+    with expert_scope(BOTH), effect_scope(BOTH):
+        channel.append(record)
+        store.read_into(point, array("q", [0]), header)
+        assert header[40:] == fingerprint
+        assert channel.remove(record.ref) > 0
+        store.read_into(point, array("q", [0]), header)
+        assert header[40:] == fingerprint
 
 
 def test_native_record_authority_and_provenance(store: IndexedStore) -> None:
@@ -186,6 +206,27 @@ def test_raw_removal_rechecks_stored_body(store: IndexedStore, tmp_path: Path) -
     assert failure.value.code == 1
     assert path.read_bytes() == damaged
     assert store.inspect() == receipt
+
+
+def test_removal_validates_target_before_oversized_successor(store: IndexedStore, tmp_path: Path) -> None:
+    store.create_channels(1, 1, capacity_bytes=5000)
+    first = MemoryRecord("item", b"first", "source", 1)
+    last = MemoryRecord("item", b"x" * 512, "source", 2)
+    with expert_scope(BOTH):
+        records(store).append_many([first, last])
+        limited = store.records(read_effect="read", write_effect="write", payload_bytes=len(first.encode()))
+        before = store.inspect()
+        with pytest.raises(BufferError):
+            limited.remove(first.ref)
+        assert store.inspect() == before
+        path = tmp_path / "store"
+        image = bytearray(path.read_bytes())
+        image[image.index(first.encode())] ^= 1
+        path.write_bytes(image)
+        with pytest.raises(ValueError, match="damaged"):
+            limited.remove(first.ref)
+        assert path.read_bytes() == image
+        assert store.inspect() == before
 
 
 def test_eviction_output_is_bounded_and_matches_owned_result(store: IndexedStore) -> None:
