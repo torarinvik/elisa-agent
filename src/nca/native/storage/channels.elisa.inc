@@ -54,10 +54,12 @@ extend IndexedPages:
             catalog: ChannelCatalog = try channel_catalog(stream, &directory)
             rows: darray[ChannelRow] = |stream|
                 channel: NamedChannel = try named_channel(stream, &directory, catalog.channels, query.name, budget, query.name[0:0])
-                if channel.kind != ChannelKind.Pages or query.first > query.last:
+                if channel.kind != ChannelKind.Pages:
+                    []
+                elif query.first > query.last:
                     []
                 else:
-                    raise RootError.Corrupt if channel.number == 0 or channel.number > 0x7fffffffffffffff
+                    raise RootError.Corrupt if not (channel.number > 0 and channel.number <= 0x7fffffffffffffff)
                     try channel_rows(stream, &directory, channel.number, query, budget, payload_bytes)
             ChannelRead{receipt: PageReceipts::of(&directory), capacity: catalog.capacity, used: catalog.used, rows: rows}
 
@@ -121,8 +123,9 @@ extend IndexedPages:
 
         def validated_channel(directory: PageDirectory&, number: u64, catalog: view[u8]) -> NamedChannel error[RootError] can[Abort.Panic]:
             requires catalog.len >= 25 and number > 0 and number <= 0x7fffffffffffffff
-            kind: ChannelKind = get ChannelKind.from_value(catalog[0]) else raise RootError.Corrupt
-            channel: NamedChannel = NamedChannel{number: number, kind: kind, position: StoreRoots::read_word(catalog, 1), used: StoreRoots::read_word(catalog, 9), entries: StoreRoots::read_word(catalog, 17)}
+            channel: NamedChannel =
+                kind: ChannelKind = get ChannelKind.from_value(catalog[0]) else raise RootError.Corrupt
+                NamedChannel{number: number, kind: kind, position: StoreRoots::read_word(catalog, 1), used: StoreRoots::read_word(catalog, 9), entries: StoreRoots::read_word(catalog, 17)}
             remaining: u64 =
                 start, middle =
                     metadata: u64 = 2 * number

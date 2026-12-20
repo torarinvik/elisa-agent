@@ -764,6 +764,34 @@ def test_private_steps_share_pins_expiry_and_capacity(tmp_path: Path) -> None:
 
 
 @pytest.mark.usefixtures("store")
+def test_private_directory_reuse_preserves_the_published_snapshot(tmp_path: Path) -> None:
+    path = tmp_path / "store"
+    store = IndexedStore(path)
+    initial = store.create_channels(1, 1, capacity_bytes=256)
+    seed: ChannelStep = dict(clock=1, batches=[
+        dict(name=name, writes=[dict(address=0, bytes=b"original", key=b"")])
+        for name in (b"left", b"middle", b"right")])
+    published = store.write_frames(initial, 2, [seed])
+    before = path.read_bytes()
+    steps: list[ChannelStep] = [
+        dict(clock=i + 1, batches=[
+            dict(name=name, before=max(0, i - 2), writes=[dict(address=i, bytes=bytes([i]), key=b"")])
+            for name in (b"left", b"right")])
+        for i in range(1, 65)]
+    rewind: ChannelStep = dict(clock=1, batches=[])
+    with pytest.raises(StoreConflict):
+        store.write_frames(published, 3, [*steps, rewind])
+    assert path.read_bytes() == before
+    committed = store.write_frames(published, 3, steps)
+    reopened = IndexedStore(path)
+    assert reopened.inspect() == committed
+    assert reopened.read_channel("middle")["rows"] == [dict(address=0, bytes=b"original", pinned=False)]
+    for name in ("left", "right"):
+        assert reopened.read_channel(name)["rows"] == [
+            dict(address=i, bytes=bytes([i]), pinned=False) for i in range(62, 65)]
+
+
+@pytest.mark.usefixtures("store")
 def test_step_admission_is_atomic(tmp_path: Path) -> None:
     path = tmp_path / "store"
     store = IndexedStore(path, directory_bytes=176)

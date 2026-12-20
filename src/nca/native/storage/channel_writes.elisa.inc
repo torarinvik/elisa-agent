@@ -137,16 +137,13 @@ extend IndexedPages:
             ChannelEdit{source: index, first: first, replacement: plan.replacement, channel: NamedChannel{number: number, kind: ChannelKind.Pages, position: position, used: previous.used - plan.released + charge, entries: previous.entries - plan.count.u64() + (batch.writes.count - first).u64()}}
 
         def publish_frame(path: cstr, state: ChannelFrame&, transaction: u64, clock: u64, rows: view[u64], data: view[u8], budget: usize) -> PageDirectory error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
-            entries: darray[PageExtent] = try frame_entries(state, state.directory.end_offset, rows, data, budget)
+            entries: darray[PageExtent] = try frame_entries(state, state.directory.end_offset, rows, data, budget, [])
             request: Publication = Publication{store: state.directory.root.store, previous: state.directory.root.generation, transaction: transaction}
             try publish(path, request, clock, state.directory.end_offset, state.directory.entries, state.directory.blocks, entries, data)
 
-        def frame_entries(state: ChannelFrame&, start: u64, rows: view[u64], data: view[u8], budget: usize) -> darray[PageExtent] error[RootError] can[Abort.Panic, Memory.Allocate]:
-            if state.deleted == 0:
-                try merge_packed(state.directory.entries, start, rows, data, budget)
-            else:
-                retained: darray[PageExtent] = [item for index, item in state.directory.entries.enumerate() if not state.removed[index]]
-                try merge_packed(retained, start, rows, data, budget)
+        def frame_entries[@owner](state: ChannelFrame&, start: u64, rows: view[u64], data: view[u8], budget: usize, spare: darray[PageExtent] @owner) -> darray[PageExtent] @owner error[RootError] can[Abort.Panic, Memory.Allocate]:
+            removed: darray[bool] = state.removed if state.deleted > 0 else []
+            try merge_packed[owner](state.directory.entries, start, rows, data, budget, removed, spare)
 
         def channel_header(data: mutable darray[u8], catalog: ChannelCatalog, clock: u64) -> darray[u8] can[Abort.Panic, Memory.Allocate]:
             data <- data.append_word(0x3130504d4941434e).append_word(catalog.capacity).append_word(catalog.used).append_word(clock).append_word(catalog.channels.u64())

@@ -260,13 +260,13 @@ extend IndexedPages:
 
     private:
         def write_encoded(path: cstr, request: Publication, clock: u64, start: u64, old: darray[PageExtent], previous: darray[IndexBlock], rows: view[u64], payload: view[u8], budget: usize) -> PageDirectory error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
-            entries: darray[PageExtent] = try merge_packed(old, start, rows, payload, budget)
+            entries: darray[PageExtent] = try merge_packed(old, start, rows, payload, budget, [], [])
             try publish(path, request, clock, start, old, previous, entries, payload)
 
-        def merge_packed(old: darray[PageExtent], start: u64, rows: view[u64], payload: view[u8], budget: usize) -> darray[PageExtent] error[RootError] can[Abort.Panic, Memory.Allocate]:
+        def merge_packed[@owner](old: darray[PageExtent], start: u64, rows: view[u64], payload: view[u8], budget: usize, removed: darray[bool], spare: darray[PageExtent] @owner) -> darray[PageExtent] @owner error[RootError] can[Abort.Panic, Memory.Allocate]:
             count: usize = try checked_rows(rows, payload, budget)
             can PageWrites with PackedWrites(rows, payload):
-                return try merge_writes(old, start, count, budget)
+                return try merge_writes[owner](old, start, count, budget, removed, spare)
 
         def checked_rows(rows: view[u64], payload: view[u8], budget: usize) -> usize error[RootError] can[Abort.Panic]:
             raise RootError.Conflict if rows.len % 4 != 0
@@ -280,29 +280,36 @@ extend IndexedPages:
 
         def merged(old: darray[PageExtent], start: u64, changes: darray[PageChange]&, budget: usize) -> darray[PageExtent] error[RootError] can[Abort.Panic, Memory.Allocate]:
             can PageWrites with StructuredWrites(changes):
-                return try merge_writes(old, start, changes.count, budget)
+                return try merge_writes(old, start, changes.count, budget, [], [])
 
         # Merge a strictly ordered write set. Only the first write to a channel
         # can discard earlier addresses. All other old extents are shared.
-        def merge_writes(old: darray[PageExtent], start: u64, count: usize, budget: usize) -> darray[PageExtent] error[RootError] can[PageWrites, Abort.Panic, Memory.Allocate]:
+        # A transaction may discard expired rows during the merge and reuse
+        # a distinct output buffer from an earlier private generation.
+        def merge_writes[@owner](old: darray[PageExtent], start: u64, count: usize, budget: usize, removed: darray[bool], spare: mutable darray[PageExtent] @owner) -> darray[PageExtent] @owner error[RootError] can[PageWrites, Abort.Panic, Memory.Allocate]:
             raise RootError.Exhausted if budget < 16 or count > (budget - 16) / 40
+            raise RootError.Corrupt if removed.count != 0 and removed.count != old.count
+            spare <- spare.clear()
             prefix, position =
-                for index in 0..<count |entries: mutable darray[PageExtent] = [], cursor: mutable usize = 0, offset: mutable u64 = start| -> (entries, cursor):
+                for index in 0..<count |entries: mutable darray[PageExtent] = spare, cursor: mutable usize = 0, offset: mutable u64 = start| -> (entries, cursor):
                     change: PageChange = PageWrites.change(index)
                     if entries.count > 0:
                         previous: PageExtent = entries[entries.count - 1]
                         raise RootError.Conflict if not DirectoryBlocks::before(previous, change.channel, change.address) or (change.expire_before and previous.channel == change.channel)
                     while cursor < old.count and DirectoryBlocks::before(old[cursor], change.channel, change.address) |cursor, entries|:
-                        entries.push(old[cursor]) if old[cursor].channel != change.channel or not change.expire_before
+                        if removed.count == 0 or not removed[cursor]:
+                            entries.push(old[cursor]) if old[cursor].channel != change.channel or not change.expire_before
                         cursor += 1
                     if cursor < old.count and old[cursor].channel == change.channel and old[cursor].address == change.address:
                         cursor += 1
                     raise RootError.Exhausted if change.bytes.len.u64() > 0x7fffffffffffffff - offset
                     entries.push(PageExtent{channel: change.channel, address: change.address, offset: offset, length: change.bytes.len.u64(), checksum: StoreRoots::checksum(change.bytes)})
                     offset <- offset + change.bytes.len.u64()
-            raise RootError.Exhausted if prefix.count + old.count - position > (budget - 16) / 40
-            for item in old[position:old.count] |result: mutable darray[PageExtent] = prefix| -> result:
-                result.push(item)
+            raise RootError.Exhausted if prefix.count > (budget - 16) / 40
+            for index, item in old[position:old.count].enumerate() |result: mutable darray[PageExtent] = prefix| -> result:
+                if removed.count == 0 or not removed[position + index]:
+                    raise RootError.Exhausted if result.count == (budget - 16) / 40
+                    result.push(item)
 
         def packed_payload(changes: darray[PageChange]&, budget: usize) -> darray[u8] error[RootError] can[Memory.Allocate, Abort.Panic]:
             raise RootError.Exhausted if budget < 16 or changes.count > (budget - 16) / 40

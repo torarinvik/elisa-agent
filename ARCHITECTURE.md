@@ -4328,6 +4328,9 @@ for each channel and retains one directory-wide removal bitmap.
 Each step sees earlier writes, pins and expiry and must satisfy capacity
 and clock constraints independently. Only surviving staged extents are
 published, in one generation after rechecking the predecessor receipt.
+The merge skips expired extents using the removal bitmap and alternates
+between two private directory buffers. The published directory stays
+intact for block reuse, even when several frames share a clock.
 The staging limit charges encoded data and metadata across steps, including
 superseded bytes. It excludes input buffers, decoded steps, directory
 workspace and the final copy of live extents.

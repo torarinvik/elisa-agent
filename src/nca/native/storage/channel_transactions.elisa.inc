@@ -34,19 +34,21 @@ extend IndexedPages:
             try check_predecessor(&original, expected, shared)
             current, pending = |stream|
                 initial: ChannelCatalog = try channel_catalog(stream, &original)
-                for step in steps |stream, directory: mutable PageDirectory = original, catalog: mutable ChannelCatalog = initial, data: mutable darray[u8] = []| -> (directory, data):
+                for step in steps |stream, directory: mutable PageDirectory = original, spare: mutable darray[PageExtent] = [], catalog: mutable ChannelCatalog = initial, data: mutable darray[u8] = []| -> (directory, data):
                     raise RootError.Conflict if step.clock < directory.clock
                     frame: ChannelFrame = try planned_frame(stream, directory, catalog, &step.batches, budget, data[0:data.count])
                     if step.clock != directory.clock or frame.edits.count > 0:
                         try check_staging(&frame, &step.batches, staging_bytes - data.count)
                         catalog <- frame.catalog
-                        directory <- |data|
-                            next: darray[PageExtent] = |data|
+                        directory <- |data, spare|
+                            next, recycle = |data|
                                 encoded: PackedFrame = packed_frame(&frame, &step.batches, step.clock)
                                 start: u64 = original.end_offset + data.count.u64()
                                 for byte in encoded.data |data|:
                                     data.push(byte)
-                                try frame_entries(&frame, start, encoded.rows[0:encoded.rows.count], encoded.data[0:encoded.data.count], budget)
+                                (try frame_entries(&frame, start, encoded.rows[:], encoded.data[:], budget, spare), start > original.end_offset)
+                            # Never recycle the original snapshot needed for publication.
+                            spare <- directory.entries if recycle else []
                             PageDirectory{root: original.root, end_offset: original.end_offset, clock: step.clock, entries: next, blocks: []}
             try live_transaction(original, &current, pending[0:pending.count])
 
