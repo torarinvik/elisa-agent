@@ -2847,8 +2847,12 @@ signed zeros. Other cases use the general canonical encoder.
 columns with different offsets to measure the cost of new identities.
 The tuple path also charges `pack_scalar_examples` to the host for checking and copying
 exact Python floats. Stage1's `PythonRows::column` checks the lengths
-and copies exact lists and tuples into unpublished FP64 arrays. Existing
-FP64 arrays pass directly to the solver. Learn owns
+and copies exact lists and tuples into private FP64 arrays on every fit.
+The binding retains one idle set of scalar buffers for up to 65,536 rows
+(1.5 MiB of column storage). A fit takes exclusive use before copying
+and returns the buffers only after reading both coefficients. Larger
+fits still run and release their storage. Caller-owned FP64 arrays pass
+directly to the solver. Learn owns
 the centered statistics, constant-input rule and numeric checks. Agent
 owns the interface contract, declared cost and persisted identity.
 With native kernels disabled, `fit_affine` uses a Python reference for

@@ -4,6 +4,7 @@ import hashlib
 import math
 import struct
 from array import array
+from collections import deque
 from collections.abc import Sequence
 from functools import lru_cache
 from typing import Any
@@ -52,6 +53,24 @@ class AffineAdapter:
         return _observation(self.slope * _observation(value) + self.offset)
 
 
+# Pop transfers exclusive use even when native execution releases the GIL
+# or a nested fit starts. Retain at most 1.5 MiB of column data between fits.
+_ScalarBuffers = tuple[np.ndarray, np.ndarray, np.ndarray, array]
+_idle: deque[_ScalarBuffers] = deque(maxlen=1)
+_MAX_RETAINED_ROWS = 65536
+
+
+def _buffers(count: int) -> _ScalarBuffers:
+    try:
+        buffers = _idle.pop()
+    except IndexError:
+        pass
+    else:
+        if len(buffers[0]) == count:
+            return buffers
+    return np.empty(count), np.empty(count), np.empty(count), array("d", [0.0, 0.0])
+
+
 def fit_affine(contract: Contract, keys: Sequence[Any], labels: Sequence[Any], *,
                cost: float) -> AffineAdapter:
     """Fit scalar finite-float pairs; reject unrepresentable statistics explicitly.
@@ -66,22 +85,27 @@ def fit_affine(contract: Contract, keys: Sequence[Any], labels: Sequence[Any], *
     module = native.load("episodes")
     if module is None:
         return _reference_fit(contract, keys, labels, cost)
+    buffers = None
     inputs: array | np.ndarray
     targets: array | np.ndarray
     if type(keys) in (tuple, list) and type(labels) in (tuple, list):
-        inputs = np.empty(len(keys), dtype=np.float64)
-        targets = np.empty(len(keys), dtype=np.float64)
+        buffers = _buffers(len(keys))
+        inputs, targets, partials, coefficients = buffers
         if not module.pack_scalar_examples(keys, labels, inputs, targets):
             raise ValueError("numeric observations must be finite floats")
     else:
         inputs = _column(keys)
         targets = _column(labels)
-    coefficients = array("d", [0.0, 0.0])
+        partials = np.empty(len(inputs), dtype=np.float64)
+        coefficients = array("d", [0.0, 0.0])
     try:
-        module.scalar_regression(inputs, targets, np.empty(len(inputs), dtype=np.float64), coefficients)
+        module.scalar_regression(inputs, targets, partials, coefficients)
     except module.EpisodeError as error:
         raise ValueError("unrepresentable centered variance or covariance, or nonfinite floats") from error
-    return AffineAdapter(contract, coefficients[0], coefficients[1], cost)
+    slope, offset = coefficients
+    if buffers is not None and len(inputs) <= _MAX_RETAINED_ROWS:
+        _idle.append(buffers)
+    return AffineAdapter(contract, slope, offset, cost)
 
 
 def _column(values: Sequence[Any]) -> array:

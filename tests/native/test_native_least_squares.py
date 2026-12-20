@@ -10,6 +10,7 @@ import pytest
 
 from nca import native
 from nca.abi import Contract
+from nca.learning import affine
 from nca.learning.affine import _reference_fit, fit_affine
 from nca.learning.numeric import least_squares, regression_direction_packed
 from nca.learning.vector import fit_vector_affine
@@ -141,6 +142,42 @@ def test_scalar_regression_preserves_coefficient_identity() -> None:
             actual = fit_affine(contract, column, targets, cost=1)
             assert actual.manifest == expected.manifest
             assert (actual.slope, actual.offset) == (expected.slope, expected.offset)
+
+
+def test_nested_scalar_fit_keeps_outer_columns_private(monkeypatch: pytest.MonkeyPatch) -> None:
+    episodes = native.load("episodes")
+    assert episodes is not None
+    contract = Contract(("input",), "output")
+    solve = episodes.scalar_regression
+    calls: list[tuple[object, ...]] = []
+
+    def nested(*buffers: object) -> None:
+        calls.append(buffers)
+        if len(calls) == 1:
+            inner = fit_affine(contract, (1.0, 2.0), (3.0, 8.0), cost=1.0)
+            assert inner.invoke(3.0) == 13.0
+        solve(*buffers)
+
+    monkeypatch.setattr(episodes, "scalar_regression", nested)
+    outer = fit_affine(contract, (0.0, 1.0), (1.0, 3.0), cost=1.0)
+    assert outer.invoke(3.0) == 7.0
+    again = fit_affine(contract, [1.0, 2.0], [4.0, 5.0], cost=1.0)
+    assert again.invoke(3.0) == 6.0
+    assert len(calls) == 3
+    for first, inner_buffer, reused in zip(*calls, strict=True):
+        assert first is reused and first is not inner_buffer
+
+
+def test_scalar_scratch_retention_does_not_limit_training(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(affine, "_MAX_RETAINED_ROWS", 2)
+    contract = Contract(("input",), "output")
+    fit_affine(contract, (1.0, 2.0), (3.0, 5.0), cost=1.0)
+    assert len(affine._idle) == 1
+    with pytest.raises(ValueError, match="finite floats"):
+        fit_affine(contract, (1.0, 2.0), (3.0, math.nan), cost=1.0)
+    assert not affine._idle
+    larger = fit_affine(contract, (1.0, 2.0, 3.0), (3.0, 5.0, 7.0), cost=1.0)
+    assert larger.invoke(4.0) == 9.0 and not affine._idle
 
 
 def test_scalar_regression_rejects_invalid_inputs_before_publication() -> None:
