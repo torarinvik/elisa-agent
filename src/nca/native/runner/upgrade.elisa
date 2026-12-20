@@ -14,9 +14,9 @@ extend BatchStorage:
         def verify(source: cstr) -> void error[RunnerError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             store: BatchStore = try opened(source)
             raise RunnerError.State if store.directory.firsts.count == 0 or store.directory.firsts[0].channel == 0
-            configuration: Found = get (try latest(&store, "configuration", 0, 0)) else raise RunnerError.Malformed
+            configuration: Found = get (try latest(&store, BatchChannel.Configuration, 0, 0)) else raise RunnerError.Malformed
             settings: RunnerConfiguration = try Configurations::read(configuration.bytes[0:configuration.bytes.count])
-            if (try latest(&store, "learned", 0, Saving::LastAddress)) is page:
+            if (try latest(&store, BatchChannel.LearnedState, 0, Saving::LastAddress)) is page:
                 identity: u8[32] = Sha256::digest(configuration.bytes[0:configuration.bytes.count])
                 _ = try Saving::checked(&page, &settings, identity[0:32])
 
@@ -34,11 +34,11 @@ extend BatchStorage:
 
     private:
         def bound_state(store: BatchStore&) -> darray[u8] error[RunnerError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
-            configuration: Found = get (try latest(store, "configuration", 0, 0)) else raise RunnerError.Malformed
+            configuration: Found = get (try latest(store, BatchChannel.Configuration, 0, 0)) else raise RunnerError.Malformed
             state, learned =
                 identity: u8[32] = Sha256::digest(configuration.bytes[0:configuration.bytes.count])
                 state: darray[u8] =
-                    page: Found = get (try latest(store, "learned", 0, Saving::LastAddress)) else raise RunnerError.State
+                    page: Found = get (try latest(store, BatchChannel.LearnedState, 0, Saving::LastAddress)) else raise RunnerError.State
                     raise RunnerError.State if page.bytes.count > PageBudget - 36
                     done: Unpacking::Read[i64] = try Unpacking::integer_from(page.bytes[0:page.bytes.count], try Unpacking::header_from(page.bytes[0:page.bytes.count], Saving::StateMagic))
                     raise RunnerError.State if done.value != page.address
@@ -60,13 +60,13 @@ extend BatchStorage:
 
         def write_verified(staging: cstr, receipt: PageReceipt, state: view[u8]) -> void error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             _ =
-                changes: darray[PageChange] = [PageChange{channel: LearnedState, address: receipt.clock, bytes: state}]
+                changes: darray[PageChange] = [PageChange{channel: BatchChannel.LearnedState.u64(), address: receipt.clock, bytes: state}]
                 try IndexedPages::apply_changes(staging, CheckpointVersion{store: receipt.store, generation: receipt.generation}, receipt.transaction + 1, receipt.clock, &changes, DirectoryBudget)
             bytes: darray[u8] =
                 item: PageExtent =
                     snapshot: PageSnapshot = try IndexedPages::snapshot(staging, DirectoryBudget)
                     raise RootError.Corrupt if snapshot.clock != receipt.clock or snapshot.total != receipt.entries
-                    get (try IndexedPages::lookup(staging, &snapshot, LearnedState, receipt.clock)) else raise RootError.Corrupt
+                    get (try IndexedPages::lookup(staging, &snapshot, BatchChannel.LearnedState.u64(), receipt.clock)) else raise RootError.Corrupt
                 raise RootError.Corrupt if item.address != receipt.clock
                 try IndexedPages::fetched(staging, item, PageBudget)
             raise RootError.Corrupt if bytes.count != state.len or (any index in 0..<state.len where bytes[index] != state[index])

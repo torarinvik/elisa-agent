@@ -8,13 +8,13 @@ module Runner:
             requires limit >= -1
             store: mutable BatchStore = try BatchStorage::opened(path)
             table, start, identity =
-                page: Found = get (try BatchStorage::latest(&store, "configuration", 0, 0)) else raise RunnerError.Malformed
+                page: Found = get (try BatchStorage::latest(&store, BatchChannel.Configuration, 0, 0)) else raise RunnerError.Malformed
                 configuration: RunnerConfiguration = try Configurations::read(page.bytes[0:page.bytes.count])
                 identity: u8[32] = Sha256::digest(page.bytes[0:page.bytes.count])
                 start: Resumed = try resumed(&store, &configuration, identity[0:32])
                 ((try Tables::built(&configuration) can Global{Read,Write}), start, identity)
             while limit < 0 or done - start.done < limit |store, learned: mutable Learned = start.learned, done: mutable i64 = start.done| -> done:
-                waiting: Found? = try BatchStorage::latest(&store, "batches", done, done)
+                waiting: Found? = try BatchStorage::latest(&store, BatchChannel.Batches, done, done)
                 break if waiting == null
                 if waiting is batch:
                     raise RunnerError.State if done == Saving::LastAddress
@@ -33,7 +33,7 @@ module Runner:
         # What the store saved of the run, or a fresh start.
         def resumed(store: BatchStore&, configuration: RunnerConfiguration&, identity: view[u8]) -> Resumed error[RunnerError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
             requires identity.len == 32
-            saved: Found? = try BatchStorage::latest(store, "learned", 0, Saving::LastAddress)
+            saved: Found? = try BatchStorage::latest(store, BatchChannel.LearnedState, 0, Saving::LastAddress)
             if saved is page:
                 try Saving::checked(&page, configuration, identity)
             else:

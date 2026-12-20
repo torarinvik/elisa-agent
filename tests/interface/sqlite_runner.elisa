@@ -11,16 +11,16 @@ module BatchStorage:
             BatchStore{path: path}
 
         # The latest page of `channel` from address `first` to `last`.
-        def latest(store: BatchStore&, channel: sview, first: i64, last: i64) -> Found? error[RunnerError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+        def latest(store: BatchStore&, channel: BatchChannel, first: i64, last: i64) -> Found? error[RunnerError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             requires first >= 0 and first <= last
-            try read(store.path, channel, first, last, 3, 4096)
+            try read(store.path, journal_name(channel), first, last, 3, 4096)
 
         # Write a batch's results and what was learned after it in one transaction.
         def saved(store: BatchStore, batch: i64, results: view[u8], state: view[u8]) -> BatchStore error[RunnerError] can[Abort.Panic, Memory.Allocate]:
             requires batch >= 0
             frames: darray[JournalFrame] =
-                answered: JournalChannel = JournalChannel{name: "results", expires: false, cutoff: 0, pages: [JournalPage{address: batch, encoded: results, keyed: false, key: results[0:0]}]}
-                kept: JournalChannel = JournalChannel{name: "learned", expires: true, cutoff: batch + 1, pages: [JournalPage{address: batch + 1, encoded: state, keyed: false, key: state[0:0]}]}
+                answered: JournalChannel = JournalChannel{name: journal_name(BatchChannel.Results), expires: false, cutoff: 0, pages: [JournalPage{address: batch, encoded: results, keyed: false, key: results[0:0]}]}
+                kept: JournalChannel = JournalChannel{name: journal_name(BatchChannel.LearnedState), expires: true, cutoff: batch + 1, pages: [JournalPage{address: batch + 1, encoded: state, keyed: false, key: state[0:0]}]}
                 [JournalFrame{clock: batch + 1, channels: [answered, kept]}]
             catch PageJournal::write(store.path, frames):
                 _:
@@ -29,6 +29,14 @@ module BatchStorage:
                     raise RunnerError.Store
 
     private:
+        # The journal's name for `channel`.
+        def journal_name(channel: BatchChannel) -> sview:
+            match channel:
+                BatchChannel.Configuration: "configuration"
+                BatchChannel.Batches: "batches"
+                BatchChannel.Results: "results"
+                BatchChannel.LearnedState: "learned"
+
         # Read the pages with room for `rows` of them and `room` bytes, and again with twice as
         # much while the room was too small.
         def read(store: cstr, channel: sview, first: i64, last: i64, rows: usize, room: usize) -> Found? error[RunnerError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:

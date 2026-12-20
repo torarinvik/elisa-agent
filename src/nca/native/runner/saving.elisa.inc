@@ -30,6 +30,18 @@ struct Found:
     address: i64
     bytes: darray[u8]
 
+# The runner's channels. The indexed store keeps each under this number in its page
+# directory; the SQLite reference keeps each under a name.
+const enum BatchChannel of u64:
+    # The runner's configuration, at address 0.
+    Configuration = 1
+    # Each batch of requests, at its batch number.
+    Batches = 2
+    # Each batch's results, at its batch number.
+    Results = 3
+    # The learned checkpoint after each batch, one address past it.
+    LearnedState = 4
+
 module Saving:
     public:
         # `NCAS` and `NCAO` read as little-endian numbers.
