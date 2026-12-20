@@ -103,6 +103,11 @@ class Foretelling:
         return self.beliefs.weight(OPEN) > level
 
 
+def _unpack_pair(row: Iterable[Hashable | None]) -> tuple[Hashable, Hashable | None]:
+    action, outcome = row
+    return action, outcome
+
+
 class ForecastBatch:
     """An independent, stationary forecast model and streaming belief state."""
 
@@ -139,14 +144,22 @@ class ForecastBatch:
 
     def score(self, episode: Iterable[tuple[Hashable, Hashable | None]]) -> float:
         """Assimilate action/outcome pairs in order and return their total surprise."""
-        rows = array("q")
-        for action, outcome in episode:
-            try:
-                rows.append(self._actions[action])
-                rows.append(-1 if outcome is None else self._outcomes[outcome])
-            except KeyError as error:
-                raise ValueError("forecast episode contains an undeclared action or outcome") from error
-        return self.score_encoded(rows)
+        items = iter(episode)
+        # One spare slot lets the same call see exhaustion. Unknown-length
+        # iterators grow geometrically without replaying any observations.
+        capacity = len(episode) + 1 if type(episode) in (tuple, list) else 64
+        rows = array("q", [0]) * (2 * capacity)
+        start = 0
+        while True:
+            count = self._kernel.pack_episode(
+                items, tuple, _unpack_pair, self._actions, self._outcomes, None, memoryview(rows)[2 * start:])
+            if count < 0:
+                raise ValueError("forecast episode contains an undeclared action or outcome or a malformed pair")
+            start += count
+            if start < capacity:
+                return self.score_encoded(memoryview(rows)[:2 * start])
+            rows *= 2
+            capacity *= 2
 
     def score_encoded(self, rows: Sequence[int]) -> float:
         """Score a flat buffer of action/outcome codes, with -1 for a missing outcome."""

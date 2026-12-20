@@ -86,6 +86,7 @@ HOST_BOUNDARIES["episodes", "learning.acquisition:centered_projection"] = {"pack
 HOST_BOUNDARIES["episodes", "learning.acquisition:polynomial_snapshots"] = {"capture_regression_examples": 1}
 for provider in ("labeled", "fresh"):
     HOST_BOUNDARIES["residency", f"residency:{provider}"] = {"encode_compact": 1}
+HOST_BOUNDARIES["forecasting", "forecasting:episodes"] = {"pack_episode": 1}
 BOUNDARY_ENTRIES = frozenset((kernel, entry) for (kernel, _), counts in HOST_BOUNDARIES.items() for entry in counts)
 
 

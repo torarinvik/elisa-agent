@@ -3219,8 +3219,14 @@ and prior buffers. Both check the candidate count on every call.
 Use `python benchmarks/episode_cpu.py forecasting:episodes --kernel forecasting`
 to score alternating labeled action/outcome episodes and verify their
 aggregate surprises. `forecasting:encoded_episodes` exercises the same
-episodes when records already arrive as integer pairs. The labeled
-control exceeds the CPU allowance.
+episodes when records already arrive as integer pairs. For labeled input,
+`pack_episode` reads the iterator once into unpublished integer pairs.
+A failed conversion discards the buffer before scoring. The benchmark
+charges the entire conversion call to the host, including label hashing
+and pair unpacking. Use `--profile-host` to time this call separately.
+The 768-row labeled control measured 7.53–7.74% outside Elisa with two
+crossings per episode. Already encoded rows measured 0.26–0.29% with one.
+Unsized iterators can require more conversion calls as the buffer grows.
 
 Use `python benchmarks/episode_cpu.py branching:decisions --kernel branching`
 to evaluate changing labeled beliefs under a fixed finite contingent

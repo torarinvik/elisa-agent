@@ -6,6 +6,58 @@ def score(actions: i64, outcomes: i64, scores: view[f64], rows: view[i64], broad
 def seal(probabilities: view[f64], least: f64) -> darray[f64] error[ForecastError] can[Abort.Panic, Memory.Allocate]:
     Forecasting::seal(probabilities, least)
 
+# Host conversion only. Hold each row through both label lookups, even if
+# hashing a label runs arbitrary Python code.
+extern PyIter_Check(items: py::Object) -> i32
+extern PyIter_Next(items: py::Object) -> py::Object?
+extern PyObject_Type(item: py::Object) -> py::Object?
+extern PyObject_CallOneArg(function: py::Object, item: py::Object) -> py::Object?
+extern PyTuple_Size(items: py::Object) -> isize
+extern PyTuple_GetItem(items: py::Object, index: isize) -> py::Object?
+extern PyDict_GetItemWithError(items: py::Object, key: py::Object) -> py::Object?
+extern PyLong_AsLongLong(item: py::Object) -> i64
+extern Py_DecRef(item: py::Object) -> void
+
+def label_code(labels: py::Object, label: py::Object) -> i64:
+    code: py::Object = get PyDict_GetItemWithError(labels, label) else return -1
+    PyLong_AsLongLong(code)
+
+# Transfer an exact tuple directly. Other iterables use Python pair unpacking,
+# which consumes at most three items even for a malformed unbounded row.
+def take_pair(item: py::Object, tuple_type: py::Object, unpack: py::Object) -> py::Object?:
+    if PyObject_Type(item) is kind:
+        defer block:
+            Py_DecRef(kind)
+        return item if kind == tuple_type
+        defer block:
+            Py_DecRef(item)
+        return PyObject_CallOneArg(unpack, item)
+    Py_DecRef(item)
+    null
+
+def pack_episode(episode: py::Object, tuple_type: py::Object, unpack: py::Object, actions: py::Object, outcomes: py::Object, missing: py::Object, rows: mutable view[i64]) -> i64 can[Abort.Panic]:
+    return -1 if rows.len % 2 != 0 or PyIter_Check(episode) == 0
+    for index in 0..<(rows.len / 2) |rows|:
+        pair: py::Object =
+            item: py::Object = get PyIter_Next(episode) else return index.i64()
+            get take_pair(item, tuple_type, unpack) else return -1
+        defer block:
+            Py_DecRef(pair)
+        return -1 if PyTuple_Size(pair) != 2
+        action: py::Object = get PyTuple_GetItem(pair, 0) else return -1
+        outcome: py::Object = get PyTuple_GetItem(pair, 1) else return -1
+        rows[2 * index] <- label_code(actions, action)
+        return -1 if rows[2 * index] < 0
+        rows[2 * index + 1] <-
+            if outcome == missing:
+                -1
+            else:
+                code = label_code(outcomes, outcome)
+                return -1 if code < 0
+                code
+    (rows.len / 2).i64()
+
 export pymodule forecasting:
+    fn pack_episode
     fn score
     fn seal

@@ -1,6 +1,6 @@
 """Acting on what is believed (THEORY §89): looking, branching plans, forecasts, waypoints and depth."""
 from array import array
-from collections.abc import Hashable
+from collections.abc import Hashable, Iterator
 import itertools
 import math
 from random import Random
@@ -45,6 +45,37 @@ def test_native_forecast_episode_matches_interactive_scoring(share: float) -> No
     with pytest.raises(ValueError, match="invalid installed forecast or episode"):
         batch.score_encoded(array("q", [0, 0, 1, 2]))
     assert batch.weights() == before
+
+
+def test_forecast_stream_packs_once_and_commits_only_complete_episodes() -> None:
+    if native.load("forecasting") is None:
+        pytest.skip("requires the native forecasting extension")
+    source = Foretelling({"fixed": lambda _: {0: .75, 1: .25}}, open=math.log(.5))
+    batch = source.prepare(("a",), (0, 1))
+    reference = source.prepare(("a",), (0, 1))
+
+    def pairs() -> Iterator[list[Hashable | None]]:
+        row: list[Hashable | None] = ["a", None]
+        for value in (0, 1, None) * 100:
+            row[1] = value
+            yield row
+
+    assert batch.score(pairs()) == reference.score_encoded(array("q", [0, 0, 0, 1, 0, -1] * 100))
+    before = batch.weights()
+
+    def broken() -> Iterator[tuple[str, int]]:
+        yield from [("a", 1)] * 129
+        raise KeyError("interrupted")
+
+    with pytest.raises(KeyError, match="interrupted"):
+        batch.score(broken())
+    with pytest.raises(ValueError, match="undeclared"):
+        batch.score(itertools.chain([("a", 1)] * 129, [("unknown", None)], broken()))
+    with pytest.raises(TypeError):
+        batch.score([("a", [])])
+    with pytest.raises(ValueError):
+        batch.score([iter(("a", 0, 1))])
+    assert batch.score([]) == 0.0 and batch.weights() == before
 
 
 def test_native_forecast_snapshot_and_impossible_observation() -> None:
