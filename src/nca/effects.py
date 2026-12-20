@@ -6,12 +6,12 @@ Effect identifiers are supplied by contributors; the kernel defines none.
 """
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any, TypeVar
 
-from nca.abi import Module
+from nca.abi import Contract, Module
 
 T = TypeVar("T")
 _GRANTED: ContextVar[frozenset[str] | None] = ContextVar("nca_effect_grants", default=None)
@@ -94,3 +94,30 @@ def invoke_scoped(module: Module, *arguments: Any) -> Any:
     scopes the immediate callback, not subsequent use of its returned objects.
     """
     return effect_call(module.manifest.effects, module.invoke, *arguments)
+
+
+_PURE: frozenset[str] = frozenset()
+
+
+def check_snapshot(module: Module, contract: Contract) -> None:
+    """Recheck admission before consuming or publishing reusable measurements."""
+    manifest = module.manifest
+    if (manifest.effects != _PURE or contract.slots
+            or (manifest.contract is not contract and manifest.contract != contract)):
+        raise EffectDenied("snapshot reuse requires an unchanged contract, empty effects and no slots")
+
+
+def snapshot_results(module: Module, contract: Contract, rows: Iterable[tuple[Any, ...]]) -> Iterator[Any]:
+    """Callers assert determinism. Check every invocation and the final declaration.
+
+    Resolve argument iterators before admission. End each callback's expert
+    scope before yielding, including when the consumer suspends iteration.
+    """
+    for row in rows:
+        arguments = row if type(row) is tuple else tuple(row)
+        check_snapshot(module, contract)
+        if same_effect_scope(_PURE):
+            yield module.invoke(*arguments)
+        else:
+            yield effect_call(_PURE, module.invoke, *arguments)
+    check_snapshot(module, contract)

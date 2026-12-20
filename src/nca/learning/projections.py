@@ -3,7 +3,7 @@
 import math
 from array import array
 from collections import Counter
-from collections.abc import Callable, Hashable, Mapping, Sequence
+from collections.abc import Callable, Hashable, Iterator, Mapping, Sequence
 from dataclasses import replace
 from functools import cached_property
 from heapq import heappop, heappush
@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 from nca.abi import Manifest, Module
-from nca.effects import invoke_scoped
+from nca.effects import check_snapshot, invoke_scoped, snapshot_results
 from nca.episodes import Packed
 from nca.learning.discovery import Proposal
 from nca.native import load
@@ -129,6 +129,9 @@ def _centroid_training(measurement: Module, rows: Sequence[tuple[Any, ...]],
     groups: dict[Hashable, list[tuple[float, ...]]] = {}
     dimension = None
     for row, label in zip(rows, labels, strict=True):
+        if reuse_observations:
+            row = tuple(row)
+            check_snapshot(measurement, contract)
         value = _vector(invoke_scoped(measurement, *row))
         if dimension is not None and len(value) != dimension:
             raise ValueError("inconsistent vector dimensions")
@@ -138,6 +141,8 @@ def _centroid_training(measurement: Module, rows: Sequence[tuple[Any, ...]],
         if label not in groups and max_groups is not None and len(groups) >= max_groups:
             raise ValueError("centroid group budget exceeded")
         groups.setdefault(label, []).append(value)
+    if reuse_observations:
+        check_snapshot(measurement, contract)
     centroids: list[tuple[float, ...]] = []
     for label, group in groups.items():
         limit = (centers_per_group if isinstance(centers_per_group, int)
@@ -519,7 +524,7 @@ def fit_polynomial_regression_packed(measurement: Module, observations: array | 
     return fitting.fit(observations, feedback)
 
 
-def _capture_polynomial_rows(measurement: Module, rows: Sequence[tuple[Any, ...]], count: int,
+def _capture_polynomial_rows(observations: Iterator[Any], count: int,
                              max_terms: int, capture: Callable[..., int]) -> tuple[array, int] | None:
     """Keep the scoped callback and let Elisa consume the resulting rows."""
     def normalize(observation: Any) -> tuple[float, ...]:
@@ -528,7 +533,6 @@ def _capture_polynomial_rows(measurement: Module, rows: Sequence[tuple[Any, ...]
         except StopIteration as error:
             raise RuntimeError("generator raised StopIteration") from error
 
-    observations = (invoke_scoped(measurement, *row) for row in rows)
     try:
         observation = next(observations)
     except StopIteration:
@@ -575,22 +579,32 @@ def fit_polynomial_regression_features(measurement: Module,
     if len(rows) < 2 or len(rows) != len(feedback):
         raise ValueError("polynomial regression needs aligned observations")
     contract = measurement.manifest.contract
-    if any(len(row) != len(contract.inputs) + len(contract.slots) for row in rows):
+    arity = len(contract.inputs) + len(contract.slots)
+    if any(len(row) != arity for row in rows):
         raise ValueError("training row arity differs from contract")
     if reuse_observations and (measurement.manifest.effects != frozenset() or contract.slots):
         raise ValueError("observation reuse requires known empty effects and no slots")
-    targets = tuple(map(_observation, feedback))
     if reuse_observations:
         columns: tuple[array, array] | None
-        capture = getattr(load("episodes"), "capture_regression_examples", None)
+        kernel = load("episodes")
+        capture = getattr(kernel, "capture_regression_examples", None)
+        observations = snapshot_results(measurement, contract, rows)
         if capture is not None:
-            captured = _capture_polynomial_rows(measurement, rows, len(targets), max_terms, capture)
+            pack = getattr(kernel, "pack_feedback", None)
+            if pack is not None and type(feedback) in (tuple, list):
+                packed_targets = array("d", [0.0]) * len(feedback)
+                if not pack(feedback, packed_targets):
+                    raise ValueError("numeric observations must be finite floats")
+            else:
+                packed_targets = array("d", map(_observation, feedback))
+            captured = _capture_polynomial_rows(observations, len(packed_targets), max_terms, capture)
             if captured is None:
                 return []
             design, dimension = captured
-            columns = design, array("d", targets)
+            columns = design, packed_targets
         else:
-            snapshots = tuple(_vector(invoke_scoped(measurement, *row)) for row in rows)
+            targets = tuple(map(_observation, feedback))
+            snapshots = tuple(_vector(observation) for observation in observations)
             dimension = len(snapshots[0])
             if not dimension or dimension > max_terms:
                 return []
@@ -603,6 +617,7 @@ def fit_polynomial_regression_features(measurement: Module,
         return fit_polynomial_regression_packed(measurement, *columns,
             dimension=dimension, max_degree=max_degree, max_terms=max_terms, max_error=max_error,
             lifting_cost=lifting_cost, projection_cost=projection_cost)
+    targets = tuple(map(_observation, feedback))
     dimension = len(_vector(invoke_scoped(measurement, *rows[0])))
     proposals = []
     for degree in range(1, max_degree + 1):

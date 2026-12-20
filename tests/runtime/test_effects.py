@@ -532,3 +532,30 @@ def test_selective_session_invocation_keeps_originating_expert_authority(
                 solve(route, {"weights": [Rung(reader)]}, "a", 1.0)
         require_effect("audit.write")
     assert len(accesses) == int(declared and not own_manifest)
+
+
+def test_snapshot_iterator_restores_parent_authority_before_each_yield() -> None:
+    from nca.effects import expert_scope, snapshot_results
+
+    parent = frozenset({"outer"})
+
+    class Source:
+        manifest = Manifest("source", "1", Contract(("input",), "output"), effects=frozenset())
+
+        def invoke(self, value: int) -> int:
+            with pytest.raises(EffectDenied):
+                require_effect("outer")
+            with pytest.raises(EffectDenied):
+                effect_call(parent, lambda: None)
+            if value == 2:
+                raise ValueError("measurement stopped")
+            return value
+
+    source = Source()
+    results = snapshot_results(source, source.manifest.contract, [(1,), (2,)])
+    with effect_scope(parent), expert_scope(parent):
+        assert next(results) == 1
+        require_effect("outer")
+        with pytest.raises(ValueError, match="measurement stopped"):
+            next(results)
+        require_effect("outer")

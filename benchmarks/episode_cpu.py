@@ -86,7 +86,9 @@ for provider in ("prototype_fit", "centroid_fit"):
 HOST_BOUNDARIES["episodes", "learning.acquisition:scalar_fit"] = {"pack_scalar_examples": 1}
 HOST_BOUNDARIES["episodes", "learning.acquisition:vector_fit"] = {"pack_affine_examples": 1}
 HOST_BOUNDARIES["episodes", "learning.acquisition:centered_projection"] = {"pack_regression_examples": 1}
-HOST_BOUNDARIES["episodes", "learning.acquisition:polynomial_snapshots"] = {"capture_regression_examples": 1}
+HOST_BOUNDARIES["episodes", "learning.acquisition:polynomial_snapshots"] = {
+    "pack_feedback": 1, "capture_regression_examples": 1,
+}
 for provider in ("labeled", "fresh"):
     HOST_BOUNDARIES["residency", f"residency:{provider}"] = {"encode_compact": 1}
 HOST_BOUNDARIES["forecasting", "forecasting:episodes"] = {"pack_episode": 1}

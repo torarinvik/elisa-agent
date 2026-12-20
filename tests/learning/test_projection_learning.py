@@ -446,6 +446,59 @@ def test_polynomial_growth_snapshot_reuse_preserves_models_and_runtime_source() 
     assert source.calls == 104  # Inference still invokes the original source.
 
 
+@pytest.mark.parametrize("route", ["centroids", "capture", "reference"])
+@pytest.mark.parametrize("change_at", [0, 2])
+@pytest.mark.parametrize("change", ["effects", "contract"])
+def test_reused_measurements_recheck_admission_even_without_a_host_restriction(
+        route: str, change_at: int, change: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    from dataclasses import replace
+
+    import nca.learning.projections as learning
+    from nca.effects import EffectDenied
+
+    calls = []
+
+    class Changing(Measurement):
+        def invoke(self, value: int) -> tuple[float, ...]:
+            calls.append(value)
+            if value == change_at:
+                if change == "effects":
+                    self.manifest = replace(self.manifest, effects=None)
+                else:
+                    self.manifest = replace(self.manifest, contract=Contract(("input",), "different"))
+            return (float(value),)
+
+    rows = [(0,), (1,), (2,)]
+    if route == "reference":
+        monkeypatch.setattr(learning, "load", lambda name: None)
+    elif route == "capture" and native.load("episodes") is None:
+        pytest.skip("needs the native episodes kernel")
+    with pytest.raises(EffectDenied, match="snapshot reuse"):
+        if route == "centroids":
+            propose_projections(Baseline(), Changing(), rows, [False, True, True], limit=1,
+                                projection_cost=0, encoding_cost=0, decoder_cost=0, reuse_observations=True)
+        else:
+            learning.fit_polynomial_regression_features(
+                Changing(), rows, [1.0, 2.0, 3.0], max_degree=2, max_terms=10, max_error=0,
+                lifting_cost=0, projection_cost=0, reuse_observations=True)
+    assert calls == list(range(change_at + 1))
+
+
+@fitted_natively
+def test_snapshot_feedback_is_checked_before_any_callback() -> None:
+    from nca.learning.projections import fit_polynomial_regression_features
+
+    class Uncalled(Measurement):
+        def invoke(self, value: Any) -> Any:
+            pytest.fail("feedback must be admitted before observation")
+
+    for feedback in ([1.0, float("nan")], (1.0, 2)):
+        with pytest.raises(ValueError, match="finite floats"):
+            fit_polynomial_regression_features(
+                Uncalled(), [(0,), (1,)], feedback, max_degree=2, max_terms=10, max_error=0,
+                lifting_cost=0, projection_cost=0, reuse_observations=True)
+
+
 @fitted_natively
 @pytest.mark.parametrize("scenario, failure, message, observed", [
     ("bad number", ValueError, "finite floats", [0, 1]),

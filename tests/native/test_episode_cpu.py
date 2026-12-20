@@ -113,7 +113,7 @@ def child_report(command: list[str], share: float, growth: bool | None = None) -
     default = {"causal": "infer", "adaptive": "run"}.get(kernel, "replay")
     entries = [command[i + 1] for i, arg in enumerate(command) if arg == "--entry"] or [default]
     hosts = {
-        "learning.acquisition:polynomial_snapshots": ["capture_regression_examples"],
+        "learning.acquisition:polynomial_snapshots": ["pack_feedback", "capture_regression_examples"],
         "learning.acquisition:prototype_fit": ["pack_matrix"],
         "learning.acquisition:centroid_fit": ["pack_matrix"],
         "learning.acquisition:scalar_fit": ["pack_scalar_examples"],
