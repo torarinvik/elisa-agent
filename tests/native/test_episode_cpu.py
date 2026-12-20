@@ -149,23 +149,28 @@ def test_every_other_form_names_a_native_control() -> None:
         assert bound not in module["FORMS"]
 
 
-def test_fresh_goal_inference_requires_discovery_on_every_batch(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(("selector", "single", "batch", "kernel", "entry"), [
+    ("planning:fresh_watching", "planning:fresh_watching", "planning:reachable_watching", "goal_model", "reachable"),
+    ("competing producers, one request", "planning:competing", "planning:competing_batch", "planning", "ordered_solve"),
+])
+def test_planning_comparison_requires_matching_native_operation(
+        selector: str, single: str, batch: str, kernel: str, entry: str, monkeypatch: pytest.MonkeyPatch) -> None:
     script = Path(__file__).resolve().parents[2] / "benchmarks" / "episode_cpu.py"
     workloads = runpy.run_path(str(script))["workloads"]
     calls = []
 
     def run(command: list[str], **_: object) -> subprocess.CompletedProcess[str]:
         calls.append(command[2:])
-        share = 11.0 if command[2] == "planning:reachable_watching" else 0.5
+        share = 11.0 if command[2] == batch else 0.5
         report = json.dumps(dict(cpu_budget_percent=10, within_budget=share <= 10, within_growth_budget=None,
                                  samples=[dict(outside_percent=share, mean_batch_ms=1)] * 5))
         return subprocess.CompletedProcess(command, int(share > 10), report, "")
 
     monkeypatch.setattr(subprocess, "run", run)
-    assert workloads(["planning:fresh_watching"], 10) == 1
-    assert [call[0] for call in calls] == ["planning:fresh_watching", "planning:reachable_watching"]
-    assert calls[1][calls[1].index("--kernel") + 1] == "goal_model"
-    assert calls[1][calls[1].index("--entry") + 1] == "reachable"
+    assert workloads([selector], 10) == 1
+    assert [call[0] for call in calls] == [single, batch]
+    assert calls[1][calls[1].index("--kernel") + 1] == kernel
+    assert calls[1][calls[1].index("--entry") + 1] == entry
 
 
 @pytest.mark.parametrize("comparison_share", [0.5, 60.0])

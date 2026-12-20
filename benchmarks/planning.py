@@ -354,6 +354,29 @@ def competing() -> Callable[[], int]:
     return run
 
 
+def competing_batch() -> tuple[Callable[[], int], Callable[[], None]]:
+    """Retain minimum-cost decisions at both depths and check every tied winner."""
+    modules = _competitors()
+    planner = GroundPlanner(modules, (), goals=("goal",), specialization_fuel=3)
+    lengths = array("q", range(1, 33))
+    batches = [(planner.solve(lengths, fuel=fuel),
+                [_reference_min(modules, (), "goal", length, fuel) for length in lengths])
+               for fuel in (2, 3)]
+
+    def run() -> int:
+        for plans, _ in batches:
+            plans.refresh(lengths)
+        return len(lengths) * len(batches)
+
+    def check() -> None:
+        for plans, expected in batches:
+            for index, winner in enumerate(expected):
+                if winner is None or plans.result(index, "goal") != winner:
+                    raise RuntimeError("wrong depth-dependent minimum-cost winner")
+
+    return run, check
+
+
 def changing_risk() -> Callable[[], int]:
     """Replay packed, length-specific error bounds on a fixed cyclic library."""
     return _changing_risk(pack=False)

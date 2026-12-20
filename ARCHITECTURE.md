@@ -2777,7 +2777,11 @@ before tracing Python allocations. Earlier peaks can mask small leaks.
 `planning:competing --kernel planning --entry ordered_solve --entry extract` alternates
 depths on a prepared graph and inspects each winning Python tree.
 As one request a crossing it exceeds the allowance (78% on 20 December
-2026); `planning:competing_catalog` is its sustained form.
+2026). Its sustained form, `planning:competing_batch`, retains compact
+minimum-cost decisions for lengths 1 through 32 at each depth. Two
+`ordered_solve` calls refresh the decisions per batch. Independent checks
+decode all 64 winners before and after each sample. The separate
+`planning:competing_catalog` control tests prefix and depth search.
 Measure changing input scopes separately with
 `planning:binding_installation --kernel planning --entry install_joined`.
 Repeated installations of the same immutable contracts reuse the
