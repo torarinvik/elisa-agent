@@ -144,7 +144,7 @@ def test_every_other_form_names_a_native_control() -> None:
     module = runpy.run_path(str(script))
     providers = {provider for _, provider, *_ in module["WORKLOADS"]}
     for provider, (kind, bound) in module["FORMS"].items():
-        assert kind in ("reference", "conversion", "single step")
+        assert kind in ("reference", "conversion", "single step", "setup")
         assert provider in providers and bound in providers
         assert bound not in module["FORMS"]
 

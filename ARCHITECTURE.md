@@ -3114,7 +3114,8 @@ against the sequential reference during setup.
 Use `python benchmarks/episode_cpu.py causal:information --kernel causal --entry structure_telling`
 to score batches of candidate interventions on an installed posterior.
 The control includes packing each batch and checking every information
-gain against the Python reference. It currently exceeds the CPU allowance.
+gain against the Python reference: 0.88–0.97% outside Elisa on
+20 December 2026.
 
 The setup controls `causal:graph_search --kernel causal --entry enumerate_structures`
 and `causal:graph_installation --kernel causal --entry compile_structures`
