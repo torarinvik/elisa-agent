@@ -87,6 +87,7 @@ HOST_BOUNDARIES["episodes", "learning.acquisition:polynomial_snapshots"] = {"cap
 for provider in ("labeled", "fresh"):
     HOST_BOUNDARIES["residency", f"residency:{provider}"] = {"encode_compact": 1}
 HOST_BOUNDARIES["forecasting", "forecasting:episodes"] = {"pack_episode": 1}
+HOST_BOUNDARIES["horizon", "horizon:decisions"] = {"pack_episode": 1, "episode_size": 1}
 BOUNDARY_ENTRIES = frozenset((kernel, entry) for (kernel, _), counts in HOST_BOUNDARIES.items() for entry in counts)
 
 
@@ -826,7 +827,7 @@ def _plan(common: argparse.ArgumentParser, argv: list[str]) -> _Plan:
     if any(entry not in owned[args.kernel] if args.kernel in owned else entry in claimed
            for entry in args.entry or ()):
         parser.error("entry does not belong to the selected kernel")
-    entries: list[str] = args.entry or [{"planning": "solve", "goal_model": "fresh", "episodes": "run", "causal": "infer", "forecasting": "score", "branching": "decide", "horizon": "run", "adaptive": "run", "residency": "replay", "page_journal": "write", "indexed_pages": "read_encoded_into", "decoding": "decode_many"}[args.kernel]]
+    entries: list[str] = args.entry or [{"planning": "solve", "goal_model": "fresh", "episodes": "run", "causal": "infer", "forecasting": "score", "branching": "decide", "horizon": "run_packed" if args.provider == "horizon:decisions" else "run", "adaptive": "run", "residency": "replay", "page_journal": "write", "indexed_pages": "read_encoded_into", "decoding": "decode_many"}[args.kernel]]
     if len(set(entries)) != len(entries):
         parser.error("specify each entry once")
     calls: list[int | Fraction] = args.calls_per_batch or [1]

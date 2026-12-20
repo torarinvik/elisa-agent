@@ -470,6 +470,27 @@ def test_native_horizon_keeps_context_state_and_audits_in_order() -> None:
     assert native_batch.state("unseen") == (0, {2: 1., 7: 0.})
 
 
+def test_horizon_packing_preserves_host_errors_before_publishing_visits() -> None:
+    if native.load("horizon") is None:
+        pytest.skip("requires the native horizon extension")
+    batch = Horizon([0, 1], float).prepare(("room",))
+    failure = RuntimeError("interrupted episode")
+
+    def interrupted() -> Iterator[tuple[str, DepthAudit | None]]:
+        yield "room", DepthAudit(1., {1: 1.})
+        raise failure
+
+    with pytest.raises(RuntimeError) as caught:
+        batch.run(interrupted())
+    assert caught.value is failure
+    with pytest.raises(TypeError):
+        batch.run([("room", None), ("room", DepthAudit(1., {1: "bad"}))])  # type: ignore[dict-item]
+    with pytest.raises(ValueError):
+        batch.run([("room", DepthAudit(1., {1: -math.inf}))])
+    assert batch.state("room") == (0, {})
+    assert list(batch.run(iter([("room", None)]))) == [1]
+
+
 def test_native_horizon_rejects_late_invalid_data_without_mutating_state() -> None:
     if native.load("horizon") is None:
         pytest.skip("requires the native horizon extension")

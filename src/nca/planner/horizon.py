@@ -74,6 +74,11 @@ class Horizon:
             self.loss[(context, depth)] = lost if held is None else held + self.rate * (lost - held)
 
 
+def _audit_pair(row: tuple[Hashable, DepthAudit | None]) -> tuple[Hashable, DepthAudit | None]:
+    context, audit = row
+    return context, audit
+
+
 class HorizonBatch:
     """An installed set of contexts with persistent native depth selection state."""
 
@@ -105,19 +110,21 @@ class HorizonBatch:
 
     def run(self, episode: Iterable[tuple[Hashable, DepthAudit | None]]) -> array[int]:
         """Select each depth and assimilate its optional audit before selecting the next."""
-        contexts, audit_steps = array("q"), array("q")
-        best, values = array("d"), array("d")
-        for step, (context, audit) in enumerate(episode):
-            if context not in self._contexts:
-                raise ValueError("unknown planning context")
-            contexts.append(self._contexts[context])
-            if audit is not None:
-                audit_steps.append(step)
-                best.append(audit.best)
-                values.extend(self._audit_values(audit))
-        selected = array("q", [0]) * len(contexts)
-        self.run_encoded(contexts, audit_steps, best, values, selected)
+        try:
+            packed = self._kernel.pack_episode(iter(episode), tuple, _audit_pair, self._contexts,
+                                               self._columns, None, "best", "choices")
+            selected = array("q", [0]) * self._kernel.episode_size(packed)
+            self._kernel.run_packed(packed, self._depths, self._costs, self._rate, self._settle,
+                                    self._check, self._visits, self._losses, selected)
+        except self._kernel.HorizonError as error:
+            self._raise(error)
         return selected
+
+    @staticmethod
+    def _raise(error: Exception) -> NoReturn:
+        if getattr(error, "code", None) == 3:
+            raise OverflowError("context visit counter exhausted") from error
+        raise ValueError(f"invalid depth configuration or episode: {error}") from error
 
     def run_encoded(self, contexts: Sequence[int], audit_steps: Sequence[int], best: Sequence[float],
                     values: Sequence[float], selected: array[int]) -> None:
@@ -130,9 +137,7 @@ class HorizonBatch:
             self._kernel.run(self._depths, self._costs, self._rate, self._settle, self._check,
                              contexts, audit_steps, best, values, self._visits, self._losses, selected)
         except self._kernel.HorizonError as error:
-            if error.code == 3:
-                raise OverflowError("context visit counter exhausted") from error
-            raise ValueError(f"invalid depth configuration or episode: {error}") from error
+            self._raise(error)
 
     def judge(self, context: Hashable, audit: DepthAudit) -> None:
         """Assimilate an audit received after selection without recording another visit."""

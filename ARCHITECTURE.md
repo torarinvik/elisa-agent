@@ -3245,9 +3245,13 @@ Python tree construction and every-node verification. It measured
 
 The controls `horizon:decisions --kernel horizon` and
 `horizon:encoded_decisions --kernel horizon` replay changing contexts
-and periodic deep audits. The labeled path includes packing audits
-and allocating the output buffer. The encoded path receives those
-arrays directly and reuses the output buffer.
+and periodic deep audits. The labeled binding consumes the iterator once
+into an owned episode before updating any visits or losses. Label lookup,
+audit conversion, reading the episode size and allocating the output count
+against the host budget. The encoded path receives arrays directly and
+reuses the output buffer. Both use the same native depth selection loop.
+The labeled path still exceeded the milestone at 83.89–85.11% outside
+Elisa, compared with 1.49–1.68% encoded.
 
 Run `python benchmarks/episode_cpu.py --cpu-budget 10 --workloads branching: horizon: forecasting:`
 to gate all eight controls independently. Each labeled control must meet
