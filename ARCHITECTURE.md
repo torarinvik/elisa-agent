@@ -1887,6 +1887,10 @@ seals and scores a complete episode without CPython.
 `forecast_episode_surprise` proves the real-valued identity underlying
 the aggregate score. Numeric equivalence is tested separately.
 
+Elisa Learn's `estimation/log_mixture.elisa` supplies fixed-share redistribution,
+normalization and loss mixing. Agent owns action and outcome codes, missing
+observations, the open explanation and publication of the episode posterior.
+
 `Forecasting::mix_losses` combines finite nonnegative log losses for one
 common observation. Supply normalized log weights, one per predictor,
 and a separate scratch view of equal length. The call returns the mixture

@@ -1,4 +1,4 @@
-include "estimation/softmax.elisa"
+include "estimation/log_mixture.elisa"
 extern log(x: f64) -> f64
 extern exp(x: f64) -> f64
 
@@ -14,66 +14,23 @@ module Forecasting:
         def finite(value: f64) -> bool:
             value - value == 0.0
 
-        def top(values: view[f64]) -> f64:
-            for value in values |peak: mutable f64 = log(0.0)| -> peak:
-                peak <- value if value > peak
-
-        def spread(weights: mutable view[f64], share: f64) -> void can[Abort.Panic]:
-            if share > 0.0 and weights.len > 1:
-                other: f64 = share / (weights.len.i64() - 1).f64()
-                for index in 0..<weights.len.i64() |weights|:
-                    weights[index] <-
-                        mass: f64 = exp(weights[index])
-                        log((1.0 - share) * mass + other * (1.0 - mass))
-
         def observe(scores: view[f64], base: i64, outcomes: i64, seen: i64, broad: f64, weights: mutable view[f64]) -> f64 error[ForecastError] can[Abort.Panic]:
             weights[0] += broad
             for model in 1..<weights.len.i64() |weights|:
                 weights[model] += scores[base + (model - 1) * outcomes + seen]
-            try normalize(weights) can Abort.Panic
-
-        def normalize(weights: mutable view[f64]) -> f64 error[ForecastError] can[Abort.Panic]:
-            peak: f64 = top(weights)
-            raise ForecastError.ImpossibleObservation if not finite(peak)
-            assert(weights.len > 0)
-            normalizer: f64 = Softmax::log_normalizer(weights, peak, 1.0) can Abort.Panic
-            for model in 0..<weights.len.i64() |weights|:
-                weights[model] <- (weights[model] - peak) - normalizer
-            -peak - normalizer
-
-        def checked_mass(weights: view[f64]) -> f64 error[ForecastError]:
-            total =
-                for weight in weights |mass: mutable f64 = 0.0| -> mass:
-                    raise ForecastError.InvalidModel if not (weight <= 0.0)
-                    mass += exp(weight)
-            raise ForecastError.InvalidModel if total < 0.999999999 or total > 1.000000001
-            total
+            catch LogMixture::normalize(weights) can Abort.Panic:
+                loss: loss
+                error _: raise ForecastError.ImpossibleObservation
 
     public:
         # All components score the same observed event. Carry the resulting
         # log weights into the next call, without switching or resetting.
         def mix_losses(losses: view[f64], weights: mutable view[f64], work: mutable view[f64]) -> f64 error[ForecastError] can[Abort.Panic]:
-            raise ForecastError.InvalidModel if:
-                weights.len == 0 or weights.len != losses.len or work.len != weights.len
-            surprise = |work|
-                # Center before subtracting. A large common loss must not
-                # erase the relative evidence in the existing posterior.
-                least =
-                    for index, loss in losses.enumerate() |best: mutable f64 = 1.7976931348623157e308| -> best:
-                        raise ForecastError.InvalidEpisode if not (loss >= 0.0 and finite(loss))
-                        best <- loss if finite(weights[index]) and loss < best
-                for index, weight in weights.enumerate() |work|:
-                    work[index] <- weight - (losses[index] - least) if finite(weight) else weight
-                excess = |work|
-                    mass = try checked_mass(weights)
-                    (try normalize(work) can Abort.Panic) + log(mass)
-                least + (excess if excess > 0.0 else 0.0)
-            raise ForecastError.InvalidEpisode if not finite(surprise)
-            for index, weight in work.enumerate():
-                raise ForecastError.InvalidEpisode if finite(weights[index]) and not finite(weight)
-            for index, weight in work.enumerate() |weights|:
-                weights[index] <- weight
-            surprise
+            catch LogMixture::mix_losses(losses, weights, work) can Abort.Panic:
+                loss: loss
+                LogMixtureError.InvalidPrior: raise ForecastError.InvalidModel
+                LogMixtureError.InvalidLoss: raise ForecastError.InvalidEpisode
+                LogMixtureError.NoMass: raise ForecastError.ImpossibleObservation
 
         def seal(probabilities: view[f64], least: f64) -> darray[f64] error[ForecastError] can[Memory.Allocate, Abort.Panic]:
             raise ForecastError.InvalidModel if:
@@ -107,12 +64,14 @@ module Forecasting:
                 raise ForecastError.InvalidModel if:
                     models > scores.len.i64() / actions / outcomes or scores.len.i64() != models * outcomes * actions
                     any score in scores where not (score <= 0.0 and finite(score))
-                _ = try checked_mass(weights)
+                catch LogMixture::checked_mass(weights):
+                    _: 0
+                    error _: raise ForecastError.InvalidModel
                 raise ForecastError.InvalidEpisode if rows.len.i64() % 2 != 0
                 for step in 0..<(rows.len.i64() / 2):
                     raise ForecastError.InvalidEpisode if rows[2 * step] < 0 or rows[2 * step] >= actions or rows[2 * step + 1] < -1 or rows[2 * step + 1] >= outcomes
                 for step in 0..<(rows.len.i64() / 2) |surprise: mutable f64 = 0.0, work| -> surprise:
-                    spread(work, share) can Abort.Panic
+                    LogMixture::spread(work, share) can Abort.Panic
                     if rows[2 * step + 1] >= 0:
                         surprise += try observe(scores, rows[2 * step] * models * outcomes, outcomes, rows[2 * step + 1], broad, work) can Abort.Panic
             raise ForecastError.InvalidEpisode if not finite(surprise)
