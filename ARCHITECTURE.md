@@ -3340,6 +3340,12 @@ A settled outcome of zero remains distinct from expiry.
 For a bounded handoff, `DelayedFeedback::deliver` offers settled entries
 in order to a static `Delivery` handler. It returns the count accepted,
 stopping at the limit, an empty window, a pending head or a refusal.
+Use `deliver_report` for the accepted count, remaining live tickets and
+reason for stopping. `Drained` includes finishing exactly at the limit.
+`Limit` with tickets left says nothing about the next outcome.
+`AwaitingOutcome` identifies a pending head and `Refused` a settled head
+declined by the receiver. Neither advances that head. The remaining count
+includes unsettled decisions. It excludes work queued outside this window.
 The handler must leave a refused ticket safe to retry and must neither
 mutate the window nor wait on a consumer. The count bounds work only
 if each handler call is bounded. The ring advances after each acceptance,
@@ -3354,7 +3360,9 @@ two distinct pending tickets commutes. For a fixed acceptance trace,
 `delivered_prefix` proves that delivery consumes the longest accepted
 prefix within the limit. Given acceptance only for live entries,
 `delivered_preserves` keeps the new head within the window and preserves
-each declined or pending ticket. These are model results assuming
+each declined or pending ticket. `delivery_accounting` proves conservation
+of the live count and distinguishes missing feedback from refusal when
+delivery stops short with tickets left. These are model results assuming
 nonwrapping counters, serialized writes and immutable references. They
 do not verify the native implementation, expiry policy or host scheduling.
 

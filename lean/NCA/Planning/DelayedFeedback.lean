@@ -158,4 +158,31 @@ theorem delivered_preserves (w : Window) (ordered : w.first ≤ w.next)
     have := reached i hi.1 (by omega)
     simp [declined] at this
 
+/-- On a fixed trace, a live ticket advances only when its outcome has
+arrived and the receiver accepts it. Remaining counts all live tickets,
+including later tickets whose outcomes may already have arrived. -/
+theorem delivery_accounting (w : Window) (ordered : w.first ≤ w.next)
+    (settled willing : Nat → Bool) (limit : Nat) :
+    let accepted := fun i => decide (i < w.next) && settled i && willing i
+    let count := delivered accepted w.first limit
+    let head := w.first + count
+    let remaining := w.next - head
+    count + remaining = w.next - w.first ∧
+      (remaining = 0 ↔ head = w.next) ∧
+      (remaining > 0 → count < limit →
+        settled head = false ∨ (settled head = true ∧ willing head = false)) := by
+  intro accepted count head remaining
+  obtain ⟨_, acceptedBefore, stop⟩ := delivered_prefix accepted w.first limit
+  have bound : head ≤ w.next := by
+    by_contra over
+    have last := acceptedBefore (w.next - w.first) (by omega)
+    rw [Nat.add_sub_of_le ordered] at last
+    simp [accepted] at last
+  refine ⟨by omega, by omega, ?_⟩
+  intro pending short
+  have live : head < w.next := by omega
+  have declined : accepted head = false := stop short
+  cases h : settled head <;> simp [accepted, live, h] at declined ⊢
+  exact declined
+
 end NCA.DelayedFeedback

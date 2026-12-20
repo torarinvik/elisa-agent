@@ -89,17 +89,34 @@ module DelayedFeedback:
         permission ReceiveFeedback:
             includes Delivery
 
-        # Offer only the settled prefix. Never expire, reorder or wait for a pending ticket.
-        def deliver(window: mutable Window&, limit: usize) -> usize error[FeedbackError] can[Delivery, Abort.Panic]:
+        enum DeliveryStop:
+            Drained
+            Limit
+            AwaitingOutcome
+            Refused
+
+        struct DeliveryReport:
+            accepted: usize
+            remaining: u64
+            stop: DeliveryStop
+
+        # Never probe a ticket beyond the budget. An empty window is known
+        # from its cursors alone, even when the last acceptance hit the limit.
+        def deliver_report(window: mutable Window&, limit: usize) -> DeliveryReport error[FeedbackError] can[Delivery, Abort.Panic]:
             raise FeedbackError.InvalidWindow if not valid(window)
             for count in 0..<limit:
-                return count if window.first == window.next
+                return DeliveryReport{accepted: count, remaining: 0, stop: DeliveryStop.Drained} if window.first == window.next
                 _ =
                     entry = try current(window) can Abort.Panic
-                    outcome: u64 = get entry.outcome else return count
-                    return count if not Delivery.accept(entry.ticket, entry.decision, outcome)
+                    outcome: u64 = get entry.outcome else return DeliveryReport{accepted: count, remaining: window.next - window.first, stop: DeliveryStop.AwaitingOutcome}
+                    return DeliveryReport{accepted: count, remaining: window.next - window.first, stop: DeliveryStop.Refused} if not Delivery.accept(entry.ticket, entry.decision, outcome)
                 window.first <- window.first + 1
-            limit
+            remaining = window.next - window.first
+            DeliveryReport{accepted: limit, remaining: remaining, stop: DeliveryStop.Drained if remaining == 0 else DeliveryStop.Limit}
+
+        def deliver(window: mutable Window&, limit: usize) -> usize error[FeedbackError] can[Delivery, Abort.Panic]:
+            report = try deliver_report(window, limit) can[Delivery, Abort.Panic]
+            report.accepted
 
     private:
         def current(window: Window&) -> Entry error[FeedbackError] can[Abort.Panic]:
