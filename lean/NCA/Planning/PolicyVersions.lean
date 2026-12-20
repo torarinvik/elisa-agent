@@ -68,6 +68,37 @@ inductive Change (s : Selection) (r : Review) (parts : List Component) : Selecti
 
 variable {s t : Selection} {r : Review} {parts : List Component}
 
+/-- Temporal part of a loss review. The host binds all observations to a
+single decision stream. The numerical comparisons are premises, including
+the finite-precision retention allowance. -/
+structure Panels where
+  retainedFirst : Nat
+  retainedStop : Nat
+  fitFirst : Nat
+  fitStop : Nat
+  freshFirst : Nat
+  freshStop : Nat
+
+def Panels.ordered (p : Panels) : Prop :=
+  p.retainedFirst < p.retainedStop ∧ p.retainedStop ≤ p.fitFirst ∧
+  p.fitFirst < p.fitStop ∧ p.fitStop ≤ p.freshFirst ∧ p.freshFirst < p.freshStop
+
+/-- No fitted observation can also count toward either evaluation, and
+every retained decision precedes every fresh one, even with gaps. -/
+theorem Panels.separate {p : Panels} (ok : p.ordered) {i j k : Nat}
+    (earlier : p.retainedFirst ≤ i ∧ i < p.retainedStop)
+    (fit : p.fitFirst ≤ j ∧ j < p.fitStop)
+    (fresh : p.freshFirst ≤ k ∧ k < p.freshStop) :
+    i < j ∧ j < k ∧ i < k := by
+  unfold ordered at ok
+  omega
+
+theorem Change.requires_both_panels (step : Change s r parts t) :
+    r.fresh = true ∧ r.retained = true := by
+  cases step with
+  | publish checked _ => exact checked.evidence.2
+  | rollback checked _ _ => exact checked.evidence.2
+
 theorem Change.preserves (step : Change s r parts t) :
     Valid t ∧ t.revision = s.revision + 1 ∧ s.newest ≤ t.newest ∧
     t.lineage = s.lineage ∧ t.required = s.required := by

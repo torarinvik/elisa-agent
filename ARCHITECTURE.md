@@ -3279,6 +3279,17 @@ new review of the immediate predecessor. It advances the revision and
 preserves the highest published identifier so stale reviews and retired
 identifiers cannot be reused when an earlier model becomes active again.
 
+For chronological comparisons, `PolicyVersions::review_losses` turns a
+`LossTrial` into a review for the original lineage, revision, baseline and
+candidate. The three nonempty, half-open decision ranges must occur in
+retention, fitting, fresh order. Gaps are allowed. Each evaluation range
+has paired nonnegative finite losses. Fresh loss must fall strictly.
+The FP64 difference between candidate and baseline retained loss must
+not exceed the caller's finite nonnegative allowance in the same units.
+The host supplies compatibility and attests to the decision IDs, matching
+exposure and correct measurements. The range check cannot detect data
+leakage inside a model. Other review methods remain available.
+
 A worker can keep a bounded `PolicyVersions::History` of the replies it
 has issued. Sequence zero names the initial selection. `remember` records
 each subsequent reply. An unchanged revision must repeat the full
@@ -3315,7 +3326,10 @@ selection state and covers the selected bundle in order. Across a
 history of changes the revision advances once per transition and the
 highest published identifier never decreases. A prior approval therefore
 cannot match after rollback. The model assumes immutable identities and
-truthful review results. The link to Elisa is tested at both compiler
+truthful review results. `Panels.separate` proves temporal separation given
+ordered endpoints. `Change.requires_both_panels` covers promotion and
+rollback. Neither theorem proves numerical comparisons or empirical
+retention. The link to Elisa is tested at both compiler
 stages, without a mechanized proof of the implementation.
 
 `adaptive:visits --kernel adaptive` includes labeled beliefs,

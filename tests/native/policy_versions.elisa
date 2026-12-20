@@ -51,8 +51,44 @@ def replay(original: PolicyVersions::Selection, promoted: PolicyVersions::Select
         _: 29
         error failure: 0 if failure == PolicyChangeError.Exhausted else 30
 
+def trial(earlier: f64 = 2.5, recent: f64 = 1.0, stop: u64 = 2, first: u64 = 4, split: u64 = 4) -> PolicyVersions::LossTrial:
+    prior = PolicyVersions::LossWindow{first: 0, stop: stop, baseline: 2.0, candidate: earlier}
+    fresh = PolicyVersions::LossWindow{first: first, stop: 6, baseline: 2.0, candidate: recent}
+    PolicyVersions::LossTrial{lineage: 7, revision: 1, baseline: 10, candidate: 11,
+            fit_first: 2, fit_stop: split, retained: prior, fresh: fresh}
+
+def invalid_evidence(measurements: PolicyVersions::LossTrial, allowance: f64 = 0.5) -> bool:
+    catch PolicyVersions::review_losses(measurements, true, allowance):
+        _: false
+        error failure: failure == PolicyChangeError.InvalidEvidence
+
+def loss_checks(current: PolicyVersions::Selection, parts: view[PolicyVersions::Component]) -> i32 error[PolicyChangeError] can[Abort.Panic]:
+    return 42 if:
+        not invalid_evidence(trial(2.5, 1.0, 0)) or not invalid_evidence(trial(2.5, 1.0, 3))
+        not invalid_evidence(trial(2.5, 1.0, 2, 3)) or not invalid_evidence(trial(2.5, 1.0, 2, 6))
+        not invalid_evidence(trial(2.5, 1.0, 2, 4, 2))
+    _ =
+        invalid: f64[4] = [-1.0, 0.0 / 0.0, 1.0 / 0.0, -1.0 / 0.0]
+        for loss in invalid:
+            return 43 if not invalid_evidence(trial(loss)) or not invalid_evidence(trial(2.5, loss)) or not invalid_evidence(trial(), loss)
+    _ =
+        regression = try PolicyVersions::review_losses(trial(2.5000000000000004), true, 0.5)
+        return 44 if not (refused(current, regression, parts, PolicyChangeError.Unapproved) can Abort.Panic)
+    _ =
+        tied = try PolicyVersions::review_losses(trial(2.0, 2.0), true, 0.5)
+        return 45 if not (refused(current, tied, parts, PolicyChangeError.Unapproved) can Abort.Panic)
+    _ =
+        incompatible = try PolicyVersions::review_losses(trial(), false, 0.5)
+        return 46 if not (refused(current, incompatible, parts, PolicyChangeError.Unapproved) can Abort.Panic)
+    verdict = try PolicyVersions::review_losses(trial(), true, 0.5)
+    promoted = try PolicyVersions::publish(current, verdict, parts) can Abort.Panic
+    0 if promoted.active == 11 and (refused(promoted, verdict, parts, PolicyChangeError.StaleReview) can Abort.Panic) else 47
+
 def timeline(before: view[PolicyVersions::Component], after: view[PolicyVersions::Component], later: view[PolicyVersions::Component]) -> i32 error[PolicyChangeError] can[Memory.Allocate, Abort.Panic]:
     original = try PolicyVersions::initial(7, 10, 3, before) can Abort.Panic
+    _ =
+        status = try loss_checks(original, after) can Abort.Panic
+        return status if status != 0
     promoted = try PolicyVersions::publish(original, review(1, 10, 11), after) can Abort.Panic
     _ =
         status =

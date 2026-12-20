@@ -7,6 +7,7 @@ error PolicyChangeError:
     Unapproved
     Exhausted
     UnknownPublication
+    InvalidEvidence
 
 module PolicyVersions:
     public:
@@ -31,6 +32,35 @@ module PolicyVersions:
             compatible: bool
             fresh: bool
             retained: bool
+
+        # Both losses cover the same half-open range of decision IDs.
+        struct LossWindow:
+            first: u64
+            stop: u64
+            baseline: f64
+            candidate: f64
+
+        # Capture the comparison identity at fit time, before later
+        # publications can change the active bundle.
+        struct LossTrial:
+            lineage: u64
+            revision: u64
+            baseline: u64
+            candidate: u64
+            fit_first: u64
+            fit_stop: u64
+            retained: LossWindow
+            fresh: LossWindow
+
+        def review_losses(trial: LossTrial, compatible: bool, allowance: f64) -> Review error[PolicyChangeError]:
+            raise PolicyChangeError.InvalidEvidence if:
+                not measured(trial.retained) or not measured(trial.fresh)
+                trial.retained.stop > trial.fit_first or trial.fit_first >= trial.fit_stop
+                trial.fit_stop > trial.fresh.first or not finite_loss(allowance)
+            Review{lineage: trial.lineage, revision: trial.revision, baseline: trial.baseline,
+                    candidate: trial.candidate, compatible: compatible,
+                    fresh: trial.fresh.candidate < trial.fresh.baseline,
+                    retained: trial.retained.candidate - trial.retained.baseline <= allowance}
 
         def initial(lineage: u64, bundle: u64, required: usize, components: view[Component]) -> Selection error[PolicyChangeError] can[Abort.Panic]:
             raise PolicyChangeError.InvalidState if lineage == 0 or bundle == 0
@@ -105,6 +135,12 @@ module PolicyVersions:
             log.slots[(sequence % log.slots.count.u64()).usize()]
 
     private:
+        def finite_loss(value: f64) -> bool:
+            value >= 0.0 and value - value == 0.0
+
+        def measured(window: LossWindow) -> bool:
+            window.first < window.stop and finite_loss(window.baseline) and finite_loss(window.candidate)
+
         def valid(current: Selection) -> bool:
             return false if:
                 current.required == 0 or current.lineage == 0 or current.revision == 0 or current.active == 0
