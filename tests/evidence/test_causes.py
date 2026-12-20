@@ -268,6 +268,29 @@ def test_structure_encoding_snapshots_labels_in_declared_order(generated: bool) 
         assert learner.learn_encoded(packed) == pytest.approx(model.weights())
 
 
+@pytest.mark.parametrize("generated", [False, True])
+def test_flagged_interventions_validate_every_row_before_updating(generated: bool) -> None:
+    if native.load("causal") is None:
+        pytest.skip("requires the native causal extension")
+    domains = {"x": (0, 1), "y": (0, 1, 2)}
+    model = Structures(domains, structures(tuple(domains), 1))
+    learner = StructureBatch.generate(domains, 1) if generated else model.prepare()
+    values = array("q", [1, 2, 0, 1])
+    flags = bytes([1, 0, 0, 1])
+    before = learner.weights()
+    for invalid, mask in [(values, flags[:-1]), (values[:-1], flags[:-1]), (values, bytes([1, 0, 0, 2])),
+                          (array("q", [1, 2, 0, -1]), flags), (array("q", [1, 2, 0, 3]), flags)]:
+        with pytest.raises(ValueError):
+            learner.apply_flagged(invalid, mask)
+        assert learner.weights() == before
+    for _ in range(3):
+        learner.apply_flagged(values, flags)
+        model.seen({"x": 1, "y": 2}, ("x",))
+        model.seen({"x": 0, "y": 1}, ("y",))
+        assert learner.weights() == pytest.approx(model.weights())
+    assert values.tolist() == [1, 2, 0, 1]
+
+
 def test_native_structure_learning_keeps_shared_counts_across_batches() -> None:
     if native.load("causal") is None:
         pytest.skip("requires the native causal extension")

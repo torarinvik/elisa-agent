@@ -29,9 +29,10 @@ def test_unmatched_filter_fails_before_running_any_workload() -> None:
 
 
 def test_causal_installation_and_posterior_require_native_execution() -> None:
-    result = controls("causal:graph_installation", "causal:generated_posterior", "causal:encoded_posterior")
+    providers = ("graph_installation", "generated_posterior", "encoded_posterior", "flagged_learning")
+    result = controls(*(f"causal:{provider}" for provider in providers))
     assert result.returncode == 1
-    for provider in ("graph_installation", "generated_posterior", "encoded_posterior"):
+    for provider in providers:
         rows = [line for line in result.stdout.splitlines() if f"`causal:{provider}`" in line]
         assert len(rows) == 1
         assert "native execution is disabled" in rows[0]

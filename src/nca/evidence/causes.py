@@ -508,6 +508,22 @@ class StructureBatch:
             return self._kernel.candidate_count(self._generated)
         return len(self._log)
 
+    def apply_flagged(self, values: Sequence[int], flags: Sequence[int]) -> None:
+        """Observe row-major domain indices and one intervention byte per value.
+
+        A one marks a fixed variable, a zero an observed variable. Supply
+        contiguous signed 64-bit values and unsigned bytes to avoid packing.
+        """
+        try:
+            if self._generated is not None:
+                self._kernel.observe_flagged_learner(self._generated, values, flags)
+                return
+            self._kernel.observe_flagged_structures(
+                self._sizes, self._children, self._ends, self._parents, self._members,
+                values, flags, self._sample_size, self._counts, self._log)
+        except self._kernel.CausalError as error:
+            raise ValueError(f"invalid structure observations or exhausted counter capacity: {error}") from error
+
     def apply_encoded(self, rows: Sequence[int]) -> None:
         """Update from a flat row-major integer buffer without extracting the posterior.
 

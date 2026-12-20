@@ -131,6 +131,32 @@ def encoded_learning() -> Callable[[], int]:
     return _encoded_learning(posterior=False)
 
 
+def flagged_learning() -> Callable[[], int]:
+    """Read successive batches of separate domain index and intervention buffers."""
+    reference, schedules = _learning_fixture()
+    learner = reference.prepare()
+    batches = []
+    for observations in schedules:
+        values = array("q", (int(row[name] == 1) for row, _ in observations for name in reference.domains))
+        flags = bytes(name in fixed for _, fixed in observations for name in reference.domains)
+        batches.append((values, flags))
+        learner.apply_flagged(values, flags)
+        for row, fixed in observations:
+            reference.seen(row, fixed)
+        if any(abs(p - q) > 1e-11 for p, q in zip(learner.weights(), reference.weights(), strict=True)):
+            raise RuntimeError("flagged structure learning disagrees with sequential reference")
+    schedule = 0
+
+    def run() -> int:
+        nonlocal schedule
+        learner.apply_flagged(*batches[schedule])
+        size = len(schedules[schedule])
+        schedule = 1 - schedule
+        return size
+
+    return run
+
+
 def encoded_posterior() -> Callable[[], int]:
     """Include posterior extraction and its normalization check on every encoded batch."""
     return _encoded_learning(posterior=True)

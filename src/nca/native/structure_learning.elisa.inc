@@ -45,8 +45,26 @@ module StructureLearning:
         def log_predictive(count: i64, total: i64, concentrations: view[f64], family: i64) -> f64 can[Abort.Panic]:
             log(count.f64() + concentrations[2 * family]) - log(total.f64() + concentrations[2 * family + 1])
 
-        def observe_family(family: i64, child: i64, domains: view[i64], ends: view[i64], parents: view[i64], offsets: view[i64], concentrations: view[f64], row: view[i64], counts: mutable view[i64]) -> f64 can[Abort.Panic]:
-            if row[child] < 0:
+        effect Interventions:
+            def valid(index: usize, value: i64, size: i64) -> bool
+            def fixed(index: usize, value: i64) -> bool
+
+        handler static SignedValues() for Interventions:
+            def valid(index: usize, value: i64, size: i64) -> bool:
+                decoded(value) < size
+
+            def fixed(index: usize, value: i64) -> bool:
+                value < 0
+
+        handler static SeparateFlags(flags: view[u8]) for Interventions:
+            def valid(index: usize, value: i64, size: i64) -> bool:
+                value >= 0 and value < size and flags[index] <= 1
+
+            def fixed(index: usize, value: i64) -> bool:
+                flags[index] == 1
+
+        def observe_family(fixed: bool, family: i64, child: i64, domains: view[i64], ends: view[i64], parents: view[i64], offsets: view[i64], concentrations: view[f64], row: view[i64], counts: mutable view[i64]) -> f64 can[Abort.Panic]:
+            if fixed:
                 0.0
             else:
                 observed, total =
@@ -65,9 +83,10 @@ module StructureLearning:
             for weight in weights |peak: mutable f64 = log(0.0)| -> peak:
                 peak <- weight if weight > peak
 
-        def advance(domains: view[i64], children: view[i64], ends: view[i64], parents: view[i64], offsets: view[i64], concentrations: view[f64], members: view[i64], row: view[i64], counts: mutable view[i64], weights: mutable view[f64], scores: mutable view[f64]) -> void can[Abort.Panic]:
+        def advance(start: usize, domains: view[i64], children: view[i64], ends: view[i64], parents: view[i64], offsets: view[i64], concentrations: view[f64], members: view[i64], row: view[i64], counts: mutable view[i64], weights: mutable view[f64], scores: mutable view[f64]) -> void can[Interventions, Abort.Panic]:
             for family, child in children.enumerate() |counts, scores|:
-                scores[family] <- observe_family(family, child, domains, ends, parents, offsets, concentrations, row, counts)
+                fixed = Interventions.fixed(start + child.usize(), row[child])
+                scores[family] <- observe_family(fixed, family, child, domains, ends, parents, offsets, concentrations, row, counts)
             peak: f64 = |weights|
                 for candidate in 0..<weights.len.i64() |weights, peak: mutable f64 = log(0.0)| -> peak:
                     weights[candidate] += candidate_score(candidate, domains.len.i64(), members, scores)
@@ -146,20 +165,35 @@ module StructureLearning:
                 raise CausalError.InvalidCost if gain - gain != 0.0
                 gain if gain >= 0.0 else 0.0
 
-    public:
-        # A row contains a value code for each variable. A negative code
-        # -1-value marks a setting. Cells for a family are grouped by
-        # parent context, with one extra total cell per context.
-        def observe(domains: view[i64], children: view[i64], ends: view[i64], parents: view[i64], members: view[i64], rows: view[i64], sample_size: f64, counts: mutable view[i64], weights: mutable view[f64]) -> void error[CausalError] can[Memory.Allocate, Abort.Panic]:
+        def assimilate(domains: view[i64], children: view[i64], ends: view[i64], parents: view[i64], members: view[i64], rows: view[i64], sample_size: f64, counts: mutable view[i64], weights: mutable view[f64]) -> void error[CausalError] can[Interventions, Memory.Allocate, Abort.Panic]:
             width: i64 = domains.len.i64()
             raise CausalError.InvalidGraph if width <= 0 or rows.len.i64() % width != 0
             installed: StructureLayout = try setup(domains, children, ends, parents, members, sample_size, counts.len.i64(), weights)
             for index, value in rows.enumerate():
-                raise CausalError.InvalidGraph if decoded(value) >= domains[index % width]
+                raise CausalError.InvalidGraph if not Interventions.valid(index.usize(), value, domains[index % width])
             batches: i64 = rows.len.i64() / width
             raise CausalError.ResourceLimit if any count in counts where count < 0 or count > 9223372036854775807 - batches
             for batch in 0..<batches |counts, weights, scores: mutable darray[f64] = [0.0 for _ in children]|:
-                advance(domains, children, ends, parents, installed.offsets[0:installed.offsets.count], installed.concentrations[0:installed.concentrations.count], members, rows[batch * width:(batch + 1) * width], counts, weights, scores[0:scores.count])
+                advance((batch * width).usize(), domains, children, ends, parents, installed.offsets[0:installed.offsets.count], installed.concentrations[0:installed.concentrations.count], members, rows[batch * width:(batch + 1) * width], counts, weights, scores[0:scores.count])
+
+    public:
+        permission ObservationInput:
+            includes Interventions
+
+        # A row contains a value code for each variable. A negative code
+        # -1-value marks a setting. Cells for a family are grouped by
+        # parent context, with one extra total cell per context.
+        def observe(domains: view[i64], children: view[i64], ends: view[i64], parents: view[i64], members: view[i64], rows: view[i64], sample_size: f64, counts: mutable view[i64], weights: mutable view[f64]) -> void error[CausalError] can[ObservationInput, Memory.Allocate, Abort.Panic]:
+            can Interventions as ObservationInput:
+                can Interventions with SignedValues():
+                    try assimilate(domains, children, ends, parents, members, rows, sample_size, counts, weights)
+
+        # Each nonnegative value has one parallel flag. A one marks a setting.
+        def observe_flagged(domains: view[i64], children: view[i64], ends: view[i64], parents: view[i64], members: view[i64], rows: view[i64], flags: view[u8], sample_size: f64, counts: mutable view[i64], weights: mutable view[f64]) -> void error[CausalError] can[ObservationInput, Memory.Allocate, Abort.Panic]:
+            raise CausalError.InvalidGraph if flags.len != rows.len
+            can Interventions as ObservationInput:
+                can Interventions with SeparateFlags(flags):
+                    try assimilate(domains, children, ends, parents, members, rows, sample_size, counts, weights)
 
         def posterior(weights: view[f64]) -> darray[f64] error[CausalError] can[Memory.Allocate, Abort.Panic]:
             probabilities: mutable darray[f64] = darray[f64](weights)
@@ -168,7 +202,7 @@ module StructureLearning:
             for index, value in probabilities.enumerate() |probabilities| -> probabilities:
                 probabilities[index] <- value / total
 
-        def learn(domains: view[i64], children: view[i64], ends: view[i64], parents: view[i64], members: view[i64], rows: view[i64], sample_size: f64, counts: mutable view[i64], weights: mutable view[f64]) -> darray[f64] error[CausalError] can[Memory.Allocate, Abort.Panic]:
+        def learn(domains: view[i64], children: view[i64], ends: view[i64], parents: view[i64], members: view[i64], rows: view[i64], sample_size: f64, counts: mutable view[i64], weights: mutable view[f64]) -> darray[f64] error[CausalError] can[ObservationInput, Memory.Allocate, Abort.Panic]:
             try observe(domains, children, ends, parents, members, rows, sample_size, counts, weights)
             posterior(weights)
 

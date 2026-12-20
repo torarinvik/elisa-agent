@@ -2005,8 +2005,19 @@ variables. It updates the sufficient statistics and log weights in
 place. The posterior is available separately through `batch.weights()`.
 Use `batch.learn_encoded(rows)` to update the same state and return the
 posterior in one call to Elisa.
-The same `StructureLearning::observe` operation accepts views directly
-from Elisa. `batch.information(settings)` scores several interventions
+For producers with separate row-major buffers, `batch.apply_flagged(values,
+flags)` accepts nonnegative 64-bit domain indices and one unsigned byte per
+value (0 observed, 1 fixed). The values and flags must have equal lengths
+and contain complete rows. Both buffers are borrowed for the call.
+
+Elisa callers use `StructureLearning::observe` for signed codes or
+`StructureLearning::observe_flagged` for separate views. Both require
+`StructureLearning::ObservationInput`. Static handlers validate the entire
+batch before updating counts and select which children contribute evidence.
+A fixed variable remains visible as a parent. Neither handler needs a
+repacked observation matrix.
+
+`batch.information(settings)` scores several interventions
 or observations in one call without updating the learner. Elisa
 enumerates compatible outcomes and sums the joint probability times
 the log likelihood ratio against the predictive mixture. It evaluates
