@@ -2008,6 +2008,9 @@ samples. Every sample must meet the selected ceiling. The samples follow
 128 untimed warmup batches, so they measure the sustained state rather than
 interpreter specialization and first-use caches. Process failures,
 missing native entries and requested memory limits still gate the run.
+When selecting a comparison control, the suite also runs its named native
+control, even if the comparison itself meets the CPU ceiling. A passing
+native control can cover only a CPU overrun in the comparison.
 
 Some controls are kept beside the recurring form of their operation, and
 `FORMS` in `benchmarks/episode_cpu.py` lists them. A reference is a Python

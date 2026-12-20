@@ -149,24 +149,46 @@ def test_every_other_form_names_a_native_control() -> None:
         assert bound not in module["FORMS"]
 
 
+@pytest.mark.parametrize("comparison_share", [0.5, 60.0])
 @pytest.mark.parametrize(("native_share", "expected"), [(0.5, 0), (9.0, 1)])
 def test_another_form_passes_only_while_its_native_control_complies(
-        native_share: float, expected: int, monkeypatch: pytest.MonkeyPatch,
+        comparison_share: float, native_share: float, expected: int, monkeypatch: pytest.MonkeyPatch,
         capsys: pytest.CaptureFixture[str]) -> None:
     script = Path(__file__).resolve().parents[2] / "benchmarks" / "episode_cpu.py"
     workloads = runpy.run_path(str(script))["workloads"]
 
     def run(command: list[str], **_: object) -> subprocess.CompletedProcess[str]:
-        share = 60.0 if command[2] == "residency:labeled" else native_share
+        share = comparison_share if command[2] == "residency:labeled" else native_share
         report = json.dumps(dict(cpu_budget_percent=5, within_budget=share <= 5, within_growth_budget=None,
                                  samples=[dict(outside_percent=share, mean_batch_ms=1)] * 5))
-        return subprocess.CompletedProcess(command, 0, report, "")
+        return subprocess.CompletedProcess(command, int(share > 5), report, "")
 
     monkeypatch.setattr(subprocess, "run", run)
     assert workloads(["residency:labeled"], 5) == expected
     row = capsys.readouterr().out.splitlines()[-1]
-    assert "60.00–60.00%" in row and "conversion of `residency:encoded`" in row
+    assert f"{comparison_share:.2f}–{comparison_share:.2f}%" in row and "conversion of `residency:encoded`" in row
     assert ("does not comply" in row) == bool(expected)
+
+
+@pytest.mark.parametrize(("share", "growth", "code", "error"), [
+    (60, False, 1, ""), (60, None, -9, ""), (60, None, 2, "failed"),
+    (0.5, None, 1, "cleanup failed at 100%"),
+])
+def test_bound_native_success_cannot_hide_control_failure(
+        monkeypatch: pytest.MonkeyPatch, share: float, growth: bool | None, code: int, error: str) -> None:
+    script = Path(__file__).resolve().parents[2] / "benchmarks" / "episode_cpu.py"
+    workloads = runpy.run_path(str(script))["workloads"]
+
+    def run(command: list[str], **_: object) -> subprocess.CompletedProcess[str]:
+        labeled = command[2] == "residency:labeled"
+        peak = share if labeled else 0.5
+        report = dict(cpu_budget_percent=10, within_budget=peak <= 10,
+                      within_growth_budget=growth if labeled else None,
+                      samples=[dict(outside_percent=peak, mean_batch_ms=1)] * 5)
+        return subprocess.CompletedProcess(command, code if labeled else 0, json.dumps(report), error if labeled else "")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    assert workloads(["residency:labeled"], 10) == 1
 
 
 @pytest.mark.parametrize(("peak", "milestone", "stretch"), [

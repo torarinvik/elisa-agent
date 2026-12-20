@@ -653,18 +653,18 @@ def workloads(selected: list[str], budget: int = 1, reports: Path | None = None)
 
 
 def _measure(entry: tuple[str, str, str, tuple[str, ...], tuple[str, ...]], budget: int, reports: Path | None,
-             environment: dict[str, str]) -> tuple[str, bool]:
-    """Run one control in its own process; return its table cells before the pass cell, and whether it complied."""
+             environment: dict[str, str]) -> tuple[str, bool | None]:
+    """Return table cells and CPU compliance. None indicates a non-CPU failure."""
     name, provider, kernel, arguments, libraries = entry
     missing = [f"NCA_BENCH_{library}" for library in libraries if f"NCA_BENCH_{library}" not in os.environ]
     if missing:
-        return f"| {name} | `{provider}` | not run: set {', '.join(missing)} | | | | |", False
+        return f"| {name} | `{provider}` | not run: set {', '.join(missing)} | | | | |", None
     try:
         done = subprocess.run([sys.executable, __file__, provider, "--kernel", kernel,
                                "--cpu-budget", str(budget), *arguments],
                               env=environment, capture_output=True, text=True, timeout=280)
     except subprocess.TimeoutExpired:
-        return f"| {name} | `{provider}` | timed out | | | | |", False
+        return f"| {name} | `{provider}` | timed out | | | | |", None
     if reports is not None:
         # Preserve failed controls as well as passing samples.
         path = reports / (provider.replace(":", "-") + ".json")
@@ -679,13 +679,16 @@ def _measure(entry: tuple[str, str, str, tuple[str, ...], tuple[str, ...]], budg
         status = cpu_status(samples, budget)
         shares = [sample["outside_percent"] for sample in samples]
         batch = sum(sample["mean_batch_ms"] for sample in samples) / len(samples)
-        compliant = status["within_budget"] and report["within_budget"] is True and report["within_growth_budget"] is not False
-        # A process can print a compliant sample and still fail during cleanup.
-        if done.returncode and compliant:
-            raise ValueError(f"exit {done.returncode} after CPU report")
+        compliant = bool(status["within_budget"])
+        if report["within_budget"] is not compliant:
+            raise ValueError("CPU verdict disagrees with samples")
+        if done.returncode != int(not compliant or report["within_growth_budget"] is False):
+            raise ValueError(f"unexpected exit {done.returncode} after CPU report")
+        if report["within_growth_budget"] is False:
+            compliant = None
     except (KeyError, TypeError, ValueError) as error:
         reason = (done.stderr.strip().splitlines() or [f"invalid CPU report ({error})"])[-1]
-        return f"| {name} | `{provider}` | failed: {reason[:100]} | | | | |", False
+        return f"| {name} | `{provider}` | failed: {reason[:100]} | | | | |", None
     return (f"| {name} | `{provider}` | {min(shares):.2f}–{max(shares):.2f}% | {batch:.3f} ms | "
             f"{'yes' if status['within_10_percent'] else 'no'} | "
             f"{'yes' if status['within_milestone'] else 'no'} | {'yes' if status['within_stretch'] else 'no'} |"), compliant
@@ -710,9 +713,9 @@ def _workloads(selected: list[str], budget: int, reports: Path | None, shared: s
     print(f"CPU budget {budget}% per sample")
     print("| Workload | Control | Outside Elisa | A batch | 10% | 5% | 1% | Pass |\n| --- | --- | --- | --- | --- | --- | --- | --- |")
     entries = {entry[1]: entry for entry in WORKLOADS}
-    measured: dict[str, tuple[str, bool]] = {}
+    measured: dict[str, tuple[str, bool | None]] = {}
 
-    def measure(provider: str) -> tuple[str, bool]:
+    def measure(provider: str) -> tuple[str, bool | None]:
         if provider not in measured:
             measured[provider] = _measure(entries[provider], budget, reports, environment)
         return measured[provider]
@@ -723,9 +726,9 @@ def _workloads(selected: list[str], budget: int, reports: Path | None, shared: s
             continue
         cells, compliant = measure(provider)
         form = FORMS.get(provider)
-        if form is None or compliant or "%" not in cells:
+        if form is None or compliant is None:
             failed += not compliant
-            print(f"{cells} {'yes' if compliant else 'no' if '%' in cells else ''} |", flush=True)
+            print(f"{cells} {'yes' if compliant else 'no'} |", flush=True)
             continue
         kind, native_provider = form
         bound = measure(native_provider)[1]
@@ -841,16 +844,17 @@ def main() -> int:
         tracemalloc.stop()
         rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
         status = cpu_status(samples, args.cpu_budget)
-        print(json.dumps(dict(provider=args.provider, kernel=args.kernel, entry=entries[0] if len(entries) == 1 else entries,
-                              host_charged_entries=boundaries,
-                              calls_per_batch=dict(zip(entries, map(float, calls), strict=True)),
-                              samples=samples, python_peak_bytes=peak,
-                              process_peak_bytes=rss * unit,
-                              first_batch_peak_increase_bytes=(first_peak - prepared) * unit,
-                              steady_peak_increase_bytes=growth,
-                              max_growth_bytes=args.max_growth_bytes, within_growth_budget=growth_ok,
-                              **status), indent=2))
-        return 0 if status["within_budget"] and growth_ok is not False else 1
+    # Publish results only after the temporary native build has been cleaned up.
+    print(json.dumps(dict(provider=args.provider, kernel=args.kernel, entry=entries[0] if len(entries) == 1 else entries,
+                          host_charged_entries=boundaries,
+                          calls_per_batch=dict(zip(entries, map(float, calls), strict=True)),
+                          samples=samples, python_peak_bytes=peak,
+                          process_peak_bytes=rss * unit,
+                          first_batch_peak_increase_bytes=(first_peak - prepared) * unit,
+                          steady_peak_increase_bytes=growth,
+                          max_growth_bytes=args.max_growth_bytes, within_growth_budget=growth_ok,
+                          **status), indent=2))
+    return 0 if status["within_budget"] and growth_ok is not False else 1
 
 
 if __name__ == "__main__":
