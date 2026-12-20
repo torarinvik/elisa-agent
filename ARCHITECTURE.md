@@ -3270,15 +3270,22 @@ identifiers cannot be reused when an earlier model becomes active again.
 
 A worker can keep a bounded `PolicyVersions::History` of the replies it
 has issued. Sequence zero names the initial selection. `remember` records
-each subsequent reply, even when its selection is unchanged. It rejects
-a skipped or decreasing revision and a change in bundle without a change
-in revision. `publication` resolves the original revision and bundle for
+each subsequent reply. An unchanged revision must repeat the full
+selection. A new revision must advance by one and either promote a new
+identifier from the last active bundle or restore its immediate predecessor
+while preserving the highest issued identifier. The history keeps these
+two identifiers once per stream, independent of ring capacity. Rejection
+leaves the sequence and stored publications unchanged.
+`publication` resolves the original revision and bundle for
 a delayed request. Foreign lineages, future sequences and overwritten
 entries are rejected. Start a new stream when replacing the history.
 Use a separate history per stream and retain each referenced payload.
 
 `NCA.PolicyVersions.Publications` proves that appending an entry preserves
-the contents of the represented window. If revisions advance by at most
+the contents of the represented window. Its continuity model accepts
+approved changes and exact repeats. A changed valid selection either
+advances the highest identifier or restores the predecessor and clears
+the rollback slot. If revisions advance by at most
 one per update and never decrease, any retained entry also lies within
 a revision window of equal capacity. The model assumes a serialized
 owner, truthful identities and nonwrapping counters. The log does not

@@ -51,9 +51,15 @@ def replay(original: PolicyVersions::Selection, promoted: PolicyVersions::Select
         _: 29
         error failure: 0 if failure == PolicyChangeError.Exhausted else 30
 
-def timeline(before: view[PolicyVersions::Component], after: view[PolicyVersions::Component]) -> i32 error[PolicyChangeError] can[Memory.Allocate, Abort.Panic]:
+def timeline(before: view[PolicyVersions::Component], after: view[PolicyVersions::Component], later: view[PolicyVersions::Component]) -> i32 error[PolicyChangeError] can[Memory.Allocate, Abort.Panic]:
     original = try PolicyVersions::initial(7, 10, 3, before) can Abort.Panic
     promoted = try PolicyVersions::publish(original, review(1, 10, 11), after) can Abort.Panic
+    _ =
+        status =
+            second = try PolicyVersions::publish(original, review(1, 10, 12), later) can Abort.Panic
+            next_parts: PolicyVersions::Component[3] = [part(13, 0), part(13, 1), part(13, 2)]
+            try check_branches(promoted, second, before, later, next_parts[:]) can[Memory.Allocate, Abort.Panic]
+        return status if status != 0
     restored = try PolicyVersions::rollback(promoted, review(2, 11, 10), before) can Abort.Panic
     try replay(original, promoted, restored) can[Memory.Allocate, Abort.Panic]
 
@@ -95,13 +101,42 @@ def exercise(restored: view[PolicyVersions::Component], candidate: view[PolicyVe
         try PolicyVersions::publish(selected, review(3, 10, 12), later) can Abort.Panic
     0 if resumed.active == 12 and resumed.revision == 4 else 13
 
+def stale(log: mutable PolicyVersions::History&, selected: PolicyVersions::Selection) -> bool can[Abort.Panic]:
+    catch PolicyVersions::remember(log, selected) can Abort.Panic:
+        _: false
+        error failure: failure == PolicyChangeError.StaleReview
+
+def check_branches(first: PolicyVersions::Selection, second: PolicyVersions::Selection, before: view[PolicyVersions::Component], right: view[PolicyVersions::Component], next_parts: view[PolicyVersions::Component]) -> i32 error[PolicyChangeError] can[Memory.Allocate, Abort.Panic]:
+    wrong_parent = try PolicyVersions::publish(first, review(2, 11, 13), next_parts) can Abort.Panic
+    # Both branches restore bundle 10 at revision 3, but retired different IDs.
+    alternative = try PolicyVersions::rollback(first, review(2, 11, 10), before) can Abort.Panic
+    restored = try PolicyVersions::rollback(second, review(2, 12, 10), before) can Abort.Panic
+    recycled = try PolicyVersions::publish(alternative, review(3, 10, 12), right) can Abort.Panic
+    fresh = try PolicyVersions::publish(restored, review(3, 10, 13), next_parts) can Abort.Panic
+    try check_history(second, wrong_parent, alternative, restored, recycled, fresh) can[Memory.Allocate, Abort.Panic]
+
+def check_history(start: PolicyVersions::Selection, wrong_parent: PolicyVersions::Selection, alternative: PolicyVersions::Selection, restored: PolicyVersions::Selection, recycled: PolicyVersions::Selection, fresh: PolicyVersions::Selection) -> i32 error[PolicyChangeError] can[Memory.Allocate, Abort.Panic]:
+    latest =
+        log: mutable PolicyVersions::History = try PolicyVersions::history(start, 1) can[Memory.Allocate, Abort.Panic]
+        return 35 if not (stale(&log, wrong_parent) can Abort.Panic) or log.latest != 0
+        return 34 if not (stale(&log, alternative) can Abort.Panic) or log.latest != 0
+        return 36 if (try PolicyVersions::remember(&log, restored) can Abort.Panic) != 1
+        return 37 if not (stale(&log, alternative) can Abort.Panic) or log.latest != 1
+        return 38 if not (stale(&log, recycled) can Abort.Panic) or log.latest != 1
+        _ =
+            retained = try PolicyVersions::publication(&log, 7, 1) can Abort.Panic
+            return 39 if retained.revision != 3 or retained.bundle != 10
+        return 40 if (try PolicyVersions::remember(&log, fresh) can Abort.Panic) != 2
+        try PolicyVersions::publication(&log, 7, 2) can Abort.Panic
+    0 if latest.revision == 4 and latest.bundle == 13 else 41
+
 def main() -> i32 can[Memory.Allocate, Abort.Panic]:
     restored: PolicyVersions::Component[3] = [part(10, 0), part(10, 1), part(10, 2)]
     candidate: PolicyVersions::Component[3] = [part(11, 0), part(11, 1), part(11, 2)]
     later: PolicyVersions::Component[3] = [part(12, 0), part(12, 1), part(12, 2)]
     _ =
         status: i32 =
-            catch timeline(restored[:], candidate[:]) can[Memory.Allocate, Abort.Panic]:
+            catch timeline(restored[:], candidate[:], later[:]) can[Memory.Allocate, Abort.Panic]:
                 result: result
                 error failure: 31
         return status if status != 0

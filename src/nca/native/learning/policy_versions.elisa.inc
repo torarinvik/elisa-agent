@@ -59,6 +59,8 @@ module PolicyVersions:
         struct History:
             lineage: u64
             required: usize
+            prior: mutable u64
+            newest: mutable u64
             latest: mutable u64
             slots: mutable darray[Publication]
 
@@ -67,7 +69,8 @@ module PolicyVersions:
             slots: darray[Publication] =
                 first = Publication{revision: initial_selection.revision, bundle: initial_selection.active}
                 [first for _ in 0..<capacity]
-            History{lineage: initial_selection.lineage, required: initial_selection.required, latest: 0, slots: slots}
+            History{lineage: initial_selection.lineage, required: initial_selection.required,
+                    prior: initial_selection.prior, newest: initial_selection.newest, latest: 0, slots: slots}
 
         # The owner records each admitted selection exactly once per reply.
         def remember(log: mutable History&, selected: Selection) -> u64 error[PolicyChangeError] can[Abort.Panic]:
@@ -77,11 +80,20 @@ module PolicyVersions:
             raise PolicyChangeError.Exhausted if log.latest == 0xffffffffffffffff
             _ =
                 last = log.slots[(log.latest % log.slots.count.u64()).usize()]
-                raise PolicyChangeError.StaleReview if:
-                    selected.revision < last.revision or selected.revision - last.revision > 1
-                    (selected.revision == last.revision) != (selected.active == last.bundle)
+                raise PolicyChangeError.StaleReview if selected.revision < last.revision or selected.revision - last.revision > 1
+                if selected.revision == last.revision:
+                    raise PolicyChangeError.StaleReview if:
+                        selected.active != last.bundle
+                        selected.prior != log.prior or selected.newest != log.newest
+                elif selected.prior == 0:
+                    # Rollback consumes the predecessor without freeing its successor's ID.
+                    raise PolicyChangeError.StaleReview if selected.active != log.prior or selected.newest != log.newest
+                else:
+                    raise PolicyChangeError.StaleReview if selected.prior != last.bundle or selected.active <= log.newest
             sequence = log.latest + 1
             log.slots[(sequence % log.slots.count.u64()).usize()] <- Publication{revision: selected.revision, bundle: selected.active}
+            log.prior <- selected.prior
+            log.newest <- selected.newest
             log.latest <- sequence
             sequence
 

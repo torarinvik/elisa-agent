@@ -123,6 +123,47 @@ theorem Change.invalidates (step : Change s r parts t) (old : Review)
 policy unchanged. Sequence numbers are consecutive and never wrap. -/
 namespace Publications
 
+/-- Structural continuity of a reply. Admission evidence remains the
+responsibility of the publisher. -/
+def Continues (s t : Selection) : Prop :=
+  t.lineage = s.lineage ∧ t.required = s.required ∧
+  (t.revision = s.revision ∧ t.active = s.active ∧
+     t.prior = s.prior ∧ t.newest = s.newest ∨
+   t.revision = s.revision + 1 ∧
+     (t.prior = 0 ∧ t.active = s.prior ∧ t.newest = s.newest ∨
+      t.prior ≠ 0 ∧ t.prior = s.active ∧ s.newest < t.active))
+
+theorem repeat_continues (current : Selection) : Continues current current :=
+  ⟨rfl, rfl, Or.inl ⟨rfl, rfl, rfl, rfl⟩⟩
+
+theorem change_continues (step : Change s r parts t) : Continues s t := by
+  cases step with
+  | publish checked later =>
+    have positive : s.active ≠ 0 := Nat.ne_of_gt (Nat.zero_lt_of_lt checked.valid.2.2.2.2.1)
+    exact ⟨rfl, rfl, Or.inr ⟨rfl, Or.inr ⟨positive, rfl, later⟩⟩⟩
+  | rollback checked available target =>
+    exact ⟨rfl, rfl, Or.inr ⟨rfl, Or.inl ⟨rfl, rfl, rfl⟩⟩⟩
+
+theorem Continues.same (reply : Continues s t) (unchanged : t.revision = s.revision) :
+    t = s := by
+  cases s
+  cases t
+  simp only [Continues] at reply
+  simp only at unchanged
+  obtain ⟨rfl, rfl, unchangedReply | advance⟩ := reply
+  · obtain ⟨rfl, rfl, rfl, rfl⟩ := unchangedReply
+    rfl
+  · omega
+
+theorem Continues.fresh_or_restored (reply : Continues s t) (valid : Valid t)
+    (changed : t.revision ≠ s.revision) :
+    (t.active = s.prior ∧ t.prior = 0 ∧ t.newest = s.newest) ∨
+    (s.newest < t.active ∧ t.newest = t.active ∧ t.prior = s.active) := by
+  obtain ⟨_, _, same | ⟨_, back | forward⟩⟩ := reply
+  · exact False.elim (changed same.1)
+  · exact Or.inl ⟨back.2.1, back.1, back.2.2⟩
+  · exact Or.inr ⟨forward.2.2, (valid.2.2.2.2.2.2.2 forward.1).symm, forward.2.1⟩
+
 structure Stamp where
   revision : Nat
   bundle : Nat
@@ -181,6 +222,22 @@ theorem revision_bound (trace : Nat → Stamp)
   rw [Nat.add_sub_of_le h.1] at bound
   unfold live at h
   omega
+
+/-- Consecutive accepted replies supply the growth hypothesis of
+revision_bound, even when a rollback returns to an older bundle. -/
+theorem covered_revision (trace : Nat → Selection)
+    (accepted : ∀ k, Continues (trace k) (trace (k+1)))
+    {latest capacity index : Nat} (h : live latest capacity index) :
+    (trace index).revision ≤ (trace latest).revision ∧
+    (trace latest).revision - (trace index).revision < capacity := by
+  have step (k : Nat) : (trace k).revision ≤ (trace (k+1)).revision ∧
+      (trace (k+1)).revision ≤ (trace k).revision + 1 := by
+    rcases (accepted k).2.2 with ⟨same, _⟩ | ⟨advance, _⟩ <;> omega
+  constructor
+  · exact monotone_nat_of_le_succ (f := fun k => (trace k).revision)
+      (fun k => (step k).1) h.1
+  · exact revision_bound (fun k => ⟨(trace k).revision, (trace k).active⟩)
+      (fun k => (step k).2) h
 
 end Publications
 
