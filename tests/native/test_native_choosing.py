@@ -277,6 +277,15 @@ def test_invalid_descriptions_and_contracts_publish_nothing(libraries: dict[str,
     assert contract.value.code == 1
     with pytest.raises(ValueError, match="width"):
         valid.add_key(0, [1.0, 0.0])
+    # Elisa refuses a signal kind outside its enum before routing anything.
+    signalled = NativeChooser(libraries["describer"], width=WIDTH, signals=("seldom",))
+    signalled.install(Expert(libraries["expert"], "source", "sink"))
+    signalled._kinds[0] = 3
+    with pytest.raises(RuntimeError) as kind:
+        signalled.run(packed(rows), input_type="source", output_type="sink", budget=5, confidence=0.5,
+                      workspace=Workspace(1, WIDTH))
+    assert kind.value.code == 1
+    assert signalled.evidence(0) == (0, 0.0)
 
 
 def test_a_failed_batch_leaves_exploring_as_it_was(libraries: dict[str, Path]) -> None:

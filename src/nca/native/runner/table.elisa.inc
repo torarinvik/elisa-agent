@@ -11,7 +11,7 @@ struct Fixed:
     parameters: darray[f64]
     # The exploring of each group, or -1.
     groups: darray[i64]
-    kinds: darray[i64]
+    kinds: darray[Native::SignalKind]
     lasting: darray[f64]
     # The given values, a row of signals for each expert.
     given: darray[f64]
@@ -156,8 +156,8 @@ module Tables:
                 for expert in configuration.experts |given: mutable darray[f64] = []| -> given:
                     _ =
                         for kind in configuration.kinds |given, used: mutable usize = 0| -> used:
-                            given.push(expert.doubts[used] if kind == Configurations::GivenSignal else 0.0)
-                            used <- used + (1 if kind == Configurations::GivenSignal else 0)
+                            given.push(expert.doubts[used] if kind == Native::SignalKind.Given else 0.0)
+                            used <- used + (1 if kind == Native::SignalKind.Given else 0)
             Fixed{parameters: parameters, groups: groups, kinds: [kind for kind in configuration.kinds], lasting: [configuration.lasting for _ in configuration.kinds], given: given}
 
         # How many groups an exploring's numbers reach, or `widest` if that is more.

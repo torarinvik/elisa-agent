@@ -52,9 +52,8 @@ struct RunnerConfiguration:
     describer: view[u8]
     width: i64
     sharpness: f64
-    # What each signal reads: 0 a value given with each expert, 1 how seldom it was asked,
-    # 2 how long ago it was last asked.
-    kinds: darray[i64]
+    # What each signal reads of an expert.
+    kinds: darray[Native::SignalKind]
     lasting: f64
     experts: darray[ConfiguredExpert]
     explorings: darray[ConfiguredExploring]
@@ -70,10 +69,6 @@ module Configurations:
         # `NCAR` and `NCAB` read as little-endian numbers.
         const Magic: u32 = 0x5241434E
         const BatchMagic: u32 = 0x4241434E
-        # What a signal reads of an expert, as `Exploration.kinds` names it.
-        const GivenSignal: i64 = 0
-        const StaleSignal: i64 = 2
-
         # The configuration whose record is the whole of `bytes`; its texts are views of `bytes`.
         def read(bytes: view[u8]) -> RunnerConfiguration error[RunnerError] can[Abort.Panic, Memory.Allocate]:
             folder: Unpacking::Read[view[u8]] = try Unpacking::text_from(bytes, try Unpacking::header_from(bytes, Magic))
@@ -86,7 +81,10 @@ module Configurations:
             explorings: Unpacking::Read[darray[ConfiguredExploring]] = try explorings_from(bytes, experts.next)
             terms: Unpacking::Read[RunTerms] = try terms_from(bytes, explorings.next)
             try Unpacking::ended(bytes, terms.next)
-            configuration: RunnerConfiguration = RunnerConfiguration{folder: folder.value, describer: describer.value, width: width.value, sharpness: sharpness.value, kinds: kinds.value, lasting: lasting.value, experts: experts.value, explorings: explorings.value, terms: terms.value}
+            named: darray[Native::SignalKind] =
+                for number in kinds.value |named: mutable darray[Native::SignalKind] = []| -> named:
+                    named.push(get signal_kind(number) else raise RunnerError.Configuration)
+            configuration: RunnerConfiguration = RunnerConfiguration{folder: folder.value, describer: describer.value, width: width.value, sharpness: sharpness.value, kinds: named, lasting: lasting.value, experts: experts.value, explorings: explorings.value, terms: terms.value}
             try checked(configuration)
             configuration
 
@@ -101,9 +99,16 @@ module Configurations:
 
         # How many of the signals read a value given with each expert.
         def given_signals(configuration: RunnerConfiguration&) -> usize can[Abort.Panic]:
-            (count + (1 if kind == GivenSignal else 0) for kind in configuration.kinds with count: usize = 0)
+            (count + (1 if kind == Native::SignalKind.Given else 0) for kind in configuration.kinds with count: usize = 0)
 
     private:
+        # The signal kind a configuration's number names, or none for a number no kind has.
+        def signal_kind(number: i64) -> Native::SignalKind?:
+            return Native::SignalKind.Given if number == Native::SignalKind.Given.i64()
+            return Native::SignalKind.Seldom if number == Native::SignalKind.Seldom.i64()
+            return Native::SignalKind.Stale if number == Native::SignalKind.Stale.i64()
+            null
+
         def experts_from(bytes: view[u8], at: usize) -> Unpacking::Read[darray[ConfiguredExpert]] error[RunnerError] can[Abort.Panic, Memory.Allocate]:
             count: Unpacking::Read[usize] = try Unpacking::count_from(bytes, at)
             raise RunnerError.Malformed if count.value > bytes.len
@@ -146,7 +151,6 @@ module Configurations:
             raise RunnerError.Configuration if:
                 configuration.width <= 0 or not (finite(configuration.sharpness) and configuration.sharpness > 0.0)
                 not (finite(configuration.lasting) and configuration.lasting > 0.0)
-                any kind in configuration.kinds where kind < GivenSignal or kind > StaleSignal
                 configuration.folder.len == 0 or configuration.describer.len == 0
                 any byte in configuration.folder where byte == 0
                 any byte in configuration.describer where byte == 0

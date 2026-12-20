@@ -13,9 +13,9 @@ struct Exploration:
     trust: mutable view[f64]
     # The exploring of each group, or -1; a group past the end does not explore.
     groups: view[i64]
-    # What each signal reads of an expert: 0 a value given for it, 1 how seldom it
-    # was asked, 2 how long ago it was last asked.
-    kinds: view[i64]
+    # What each signal reads of an expert. A host gives the kinds' numbers, which
+    # `checked_exploration` refuses outside the enum.
+    kinds: view[Native::SignalKind]
     # How long a look lasts, for a signal of how long ago.
     lasting: view[f64]
     # The given values, a row of signals for each expert.
@@ -29,14 +29,20 @@ struct Exploration:
     usual: mutable view[f64]
 
 extend Native:
+    public:
+        # What a signal reads of an expert, stored as the number a host gives.
+        const enum SignalKind of i64:
+            # A value given for the expert.
+            Given = 0
+            # How seldom the expert was asked.
+            Seldom = 1
+            # How long ago the expert was last asked.
+            Stale = 2
+
     private:
         const ExploringColumns: usize = 5
         # The judged outputs over which what is usual settles.
         const UsualWindow: i64 = 100
-
-        const GivenSignal: i64 = 0
-        const SeldomSignal: i64 = 1
-        const StaleSignal: i64 = 2
 
         struct Allowance:
             rate: f64
@@ -104,16 +110,17 @@ extend Native:
         # How strongly a signal doubts an expert's estimate, between nought and one.
         def doubt(exploration: Exploration, explorer: Explorer&, signal: usize, expert: usize) -> f64 can[Abort.Panic]:
             value: f64 =
-                if exploration.kinds[signal] == GivenSignal:
-                    exploration.given[expert * exploration.kinds.len + signal]
-                elif exploration.kinds[signal] == SeldomSignal:
-                    1.0 / sqrt(1.0 + explorer.taken[expert].f64())
-                elif explorer.last[expert] < 0:
-                    1.0
-                else:
-                    age: f64 = (explorer.step - explorer.last[expert]).f64()
-                    age / (age + exploration.lasting[signal])
+                match exploration.kinds[signal]:
+                    SignalKind.Given: exploration.given[expert * exploration.kinds.len + signal]
+                    SignalKind.Seldom: 1.0 / sqrt(1.0 + explorer.taken[expert].f64())
+                    SignalKind.Stale: stale_doubt(exploration, explorer, signal, expert)
             lesser(greater(value, 0.0), 1.0)
+
+        # How long ago an expert was last asked, as a doubt; one for an expert never asked.
+        def stale_doubt(exploration: Exploration, explorer: Explorer&, signal: usize, expert: usize) -> f64 can[Abort.Panic]:
+            return 1.0 if explorer.last[expert] < 0
+            age: f64 = (explorer.step - explorer.last[expert]).f64()
+            age / (age + exploration.lasting[signal])
 
         # One signal's part of an expert's bonus under an exploring.
         def part(exploration: Exploration, explorer: Explorer&, exploring: i64, signal: usize, expert: usize) -> f64 can[Abort.Panic]:
@@ -197,8 +204,8 @@ extend Native:
                 raise EpisodeError.InvalidContract if exploring < -1 or exploring >= explorings_in(exploration).i64()
             for signal, kind in exploration.kinds.enumerate():
                 raise EpisodeError.InvalidContract if:
-                    kind < GivenSignal or kind > StaleSignal
-                    kind == StaleSignal and not (finite(exploration.lasting[signal]) and exploration.lasting[signal] > 0.0)
+                    kind.i64() < SignalKind.Given.i64() or kind.i64() > SignalKind.Stale.i64()
+                    kind == SignalKind.Stale and not (finite(exploration.lasting[signal]) and exploration.lasting[signal] > 0.0)
             raise EpisodeError.InvalidContract if:
                 exploration.tally[0] < 0 or exploration.tally[1] < 0
                 not (exploration.usual[0] >= 0.0 and exploration.usual[0] <= 1.0)

@@ -97,11 +97,14 @@ def test_restart_and_failed_batch(tmp_path: Path) -> None:
                     native.ABI.parent / "runner/runner.elisa"], check=True, timeout=25)
     subprocess.run([compiler, *native.compile_flags(), "-l", "sqlite3", "-l", "dl", "-emit", "exe",
                     "-o", reference, here / "sqlite_runner.elisa"], check=True, timeout=25)
-    configuration_prefix = b"".join((
-        header(b"NCAR"), text(os.fsencode(folder)), text(os.fsencode(describer)),
-        struct.pack("<qd", 1, 1.), integers(), struct.pack("<dI", 1., 1),
-        text(b"example.first"), text(b"1.0"), struct.pack("<qq", 0, -1), numbers(), numbers(1.),
-    ))
+    def prefix(*kinds: int) -> bytes:
+        return b"".join((
+            header(b"NCAR"), text(os.fsencode(folder)), text(os.fsencode(describer)),
+            struct.pack("<qd", 1, 1.), integers(*kinds), struct.pack("<dI", 1., 1),
+            text(b"example.first"), text(b"1.0"), struct.pack("<qq", 0, -1), numbers(), numbers(1.),
+        ))
+
+    configuration_prefix = prefix()
     configuration_suffix = b"".join((
         text(b"example.value"), text(b"example.byte"),
         integers(2, -1, 1, -1, -1), struct.pack("<d", 0.),
@@ -130,6 +133,13 @@ def test_restart_and_failed_batch(tmp_path: Path) -> None:
             before_configuration = configured.read_bytes()
             assert subprocess.run([runner, configured, "0"], timeout=5).returncode == expected_status
             assert configured.read_bytes() == before_configuration
+        # A signal read as how seldom an expert was asked is decoded; a kind no signal has is refused.
+        for kind, expected_status in ((1, 0), (3, 4)):
+            configured = tmp_path / f"signal-{kind}"
+            source = tmp_path / f"signal-configuration-{kind}"
+            source.write_bytes(prefix(kind) + struct.pack("<I", 0) + configuration_suffix)
+            subprocess.run([provision, configured, source, *inputs[1:]], check=True, timeout=5)
+            assert subprocess.run([runner, configured, "0"], timeout=5).returncode == expected_status
         initial = snapshot(indexed, 0)
         assert initial == {(1, 0): configuration, (2, 0): rows[1][2], (2, 1): rows[2][2],
                            (2, 2): rows[2][2][:2]}

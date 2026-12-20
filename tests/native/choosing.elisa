@@ -34,7 +34,7 @@ def exploring_episode() -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerC
         # Rate, cap, floor, pace and opportunities; signals of a given value and of how long ago.
         parameters: f64[5] = [1.0, 1.0, 0.05, 0.02, 1.0]
         groups: i64[1] = [0]
-        kinds: i64[2] = [0, 2]
+        kinds: Native::SignalKind[2] = [Native::SignalKind.Given, Native::SignalKind.Stale]
         lasting: f64[2] = [2.0, 2.0]
         given: f64[4] = [1.0, 0.0, 0.0, 0.0]
         exploration: Exploration = Exploration{parameters: parameters[0:5], allowances: allowances[0:1], given_up: given_up[0:1], trust: trust[0:2], groups: groups[0:1], kinds: kinds[0:2], lasting: lasting[0:2], given: given[0:4], taken: taken[0:2], last: last[0:2], tally: tally[0:2], usual: usual[0:1]}
