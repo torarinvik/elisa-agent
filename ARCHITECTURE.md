@@ -2838,7 +2838,9 @@ fitting only. They exclude upstream measurement calls and label grouping.
 fit the same 4,096 scalar pairs through `episodes.scalar_regression`.
 Both construct an adapter and its identity on each fit. The tuple path
 also charges `pack_scalar_examples` to the host for checking and copying
-exact Python floats. FP64 arrays pass directly to the solver. Learn owns
+exact Python floats. Stage1's `PythonRows::column` checks the lengths
+and copies exact lists and tuples into unpublished FP64 arrays. Existing
+FP64 arrays pass directly to the solver. Learn owns
 the centered statistics, constant-input rule and numeric checks. Agent
 owns the interface contract, declared cost and persisted identity.
 With native kernels disabled, `fit_affine` uses a Python reference for
@@ -2850,18 +2852,20 @@ four outputs, as `fit_vector_affine` is called with tuples.
 `pack_affine_examples` checks exact tuple rows and finite, exact floats
 and packs both columns in one call. Custom sequences and tuple subclasses
 use the Python observation rules. The CPU control charges the entire packing
-call to the host because it reads Python objects. Float row packing and
-snapshot capture select a static type inspection handler per batch. They use
-the borrowed `Py_TYPE` accessor when CPython exports it and otherwise use
-`PyObject_Type` with a matching release. Tuple and packed fits must each pass the CPU gate independently. The
-tuple path allocates fresh numeric buffers directly from one zero double
-so it does not also allocate a temporary byte string for each buffer.
+call to the host because it reads Python objects. `PythonRows::matrix`
+checks the row count independently of the column count, including for
+empty vectors. Centered regression pairs a matrix with one scalar column.
+Tuple and packed fits must each pass the CPU gate independently.
+Snapshot capture uses a static handler to distinguish exact tuples from
+observations requiring normalization. It borrows the type through
+`Py_TYPE` when available and otherwise releases the owned result of
+`PyObject_Type`. It copies and checks each observation before requesting
+another, preserving callback order and snapshot semantics.
+
 `learning.acquisition:centered_projection --kernel episodes --entry
 centered_regression` fits from 4,096 tuples of eight inputs with scalar
-feedback. Ten 64-batch samples used 4.61–5.83% outside Elisa at two
-crossings per fit, including the host packing call. Each fit accepts Python rows.
-`learning.acquisition:packed_projection` independently checks the same fit
-from packed observations (0.06–0.07%).
+feedback. `learning.acquisition:packed_projection` independently checks
+the same fit from packed observations.
 `learning.acquisition:packed_fit` fits the same examples
 packed through an `AffineFitting` reused from fit to fit, as a loop proposing
 candidates does: 0.12 ms a batch, 0.51–0.60%. An adapter's manifest, whose

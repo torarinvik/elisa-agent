@@ -1,7 +1,7 @@
+include "std:python_rows.elisa"
+
 extern PyTuple_New(size: isize) -> py::Object?
-extern PyFloat_FromDouble(value: f64) -> py::Object?
 extern PyObject_Type(value: py::Object) -> py::Object?
-extern PyFloat_AsDouble(value: py::Object) -> f64
 extern PyIter_Check(value: py::Object) -> i32
 extern PyIter_Next(value: py::Object) -> py::Object?
 extern PyObject_CallOneArg(callback: py::Object, value: py::Object) -> py::Object?
@@ -14,13 +14,24 @@ module FloatRows:
         # The host owns the two unpublished buffers. A false result leaves
         # general sequence handling and error reporting to the caller.
         def pack_affine(keys: py::Object, labels: py::Object, width: usize, responses: usize, inputs: mutable view[f64], outputs: mutable view[f64]) -> bool can[Abort.Panic]:
-            pack_columns(keys, labels, width, responses, inputs, outputs)
+            # A pair of zero-width matrices carries no count in either
+            # buffer. The host passes a tuple of keys in that case.
+            count: usize =
+                if width != 0:
+                    inputs.len / width
+                elif responses != 0:
+                    outputs.len / responses
+                else:
+                    rows: isize = PyTuple_Size(keys)
+                    return false if rows <= 0
+                    rows.usize()
+            PythonRows::matrix(keys, count, width, inputs) and PythonRows::matrix(labels, count, responses, outputs)
 
         def pack_scalar(keys: py::Object, labels: py::Object, inputs: mutable view[f64], outputs: mutable view[f64]) -> bool can[Abort.Panic]:
-            pack_columns(keys, labels, null, null, inputs, outputs)
+            inputs.len == outputs.len and PythonRows::column(keys, inputs) and PythonRows::column(labels, outputs)
 
         def pack_regression(rows: py::Object, targets: py::Object, width: usize, design: mutable view[f64], feedback: mutable view[f64]) -> bool can[Abort.Panic]:
-            pack_columns(rows, targets, width, null, design, feedback)
+            PythonRows::matrix(rows, feedback.len, width, design) and PythonRows::column(targets, feedback)
 
         # Each observed row is owned until its validation and copy finish.
         # The caller publishes the design only on success.
@@ -71,16 +82,13 @@ module FloatRows:
             tuple_type: py::Object = get take_type(PyTuple_New(0)) else return CaptureStatus.InvalidObservation
             defer block:
                 Py_DecRef(tuple_type)
-            float_type: py::Object = get take_type(PyFloat_FromDouble(0.0)) else return CaptureStatus.InvalidObservation
-            defer block:
-                Py_DecRef(float_type)
             offset, ragged, excess =
                 while true |design, offset: usize = 0, ragged: bool = false, excess: bool = false| -> (offset, ragged, excess):
                     value: py::Object = get SnapshotSource.next() else break
                     defer block:
                         Py_DecRef(value)
                     if offset < design.len and TypeInspection.exact(value, tuple_type) and PyTuple_Size(value) == width.isize():
-                        return CaptureStatus.InvalidObservation if not pack_values(value, float_type, design[offset:offset + width])
+                        return CaptureStatus.InvalidObservation if not PythonRows::column(value, design[offset:offset + width])
                         offset <- offset + width
                     else:
                         row: py::Object = get PyObject_CallOneArg(normalize, value) else return CaptureStatus.InvalidObservation
@@ -89,7 +97,7 @@ module FloatRows:
                         if PyTuple_Size(row) != width.isize():
                             ragged <- true
                         elif offset < design.len:
-                            return CaptureStatus.InvalidObservation if not pack_values(row, float_type, design[offset:offset + width])
+                            return CaptureStatus.InvalidObservation if not PythonRows::column(row, design[offset:offset + width])
                             offset <- offset + width
                         else:
                             excess <- true
@@ -98,60 +106,8 @@ module FloatRows:
             return CaptureStatus.Misaligned if excess or offset != design.len
             CaptureStatus.Complete
 
-        def pack_columns(keys: py::Object, labels: py::Object, width: usize?, responses: usize?, inputs: mutable view[f64], outputs: mutable view[f64]) -> bool can[Abort.Panic]:
-            count: isize = PyTuple_Size(keys)
-            return false if count <= 0 or PyTuple_Size(labels) != count
-            if open_python_process(null, 2) is process:
-                defer block:
-                    _ = close_library(process)
-                if lookup_symbol(process, "Py_TYPE") is inspector:
-                    can TypeInspection with BorrowedType(inspector):
-                        return pack_typed_columns(keys, labels, count, width, responses, inputs, outputs)
-            can TypeInspection with OwnedType():
-                return pack_typed_columns(keys, labels, count, width, responses, inputs, outputs)
-
-        def pack_typed_columns(keys: py::Object, labels: py::Object, count: isize, width: usize?, responses: usize?, inputs: mutable view[f64], outputs: mutable view[f64]) -> bool can[Abort.Panic, TypeInspection]:
-            requires count > 0
-            tuple_type: py::Object = get take_type(PyTuple_New(0)) else return false
-            defer block:
-                Py_DecRef(tuple_type)
-            float_type: py::Object = get take_type(PyFloat_FromDouble(0.0)) else return false
-            defer block:
-                Py_DecRef(float_type)
-            if width is dimensions:
-                return false if not pack_rows(keys, count, dimensions, tuple_type, float_type, inputs)
-            else:
-                return false if inputs.len != count.usize() or not pack_values(keys, float_type, inputs)
-            if responses is columns:
-                return pack_rows(labels, count, columns, tuple_type, float_type, outputs)
-            outputs.len == count.usize() and pack_values(labels, float_type, outputs)
-
-        @inline(always)
-        def pack_values(row: py::Object, float_type: py::Object, values: mutable view[f64]) -> bool can[Abort.Panic, TypeInspection]:
-            for position in 0..<values.len |values|:
-                values[position] <-
-                    value: f64 =
-                        item: py::Object = get PyTuple_GetItem(row, position.isize()) else return false
-                        return false if not TypeInspection.exact(item, float_type)
-                        PyFloat_AsDouble(item)
-                    return false if value - value != 0.0
-                    value
-            true
-
         def take_type(value: py::Object?) -> py::Object?:
             owned: py::Object = get value else return null
             defer block:
                 Py_DecRef(owned)
             PyObject_Type(owned)
-
-        def pack_rows(rows: py::Object, count: isize, width: usize, tuple_type: py::Object, float_type: py::Object, values: mutable view[f64]) -> bool can[Abort.Panic, TypeInspection]:
-            requires count > 0
-            return false if:
-                width == 0 and values.len != 0
-                width != 0 and (values.len % width != 0 or values.len / width != count.usize())
-            for index in 0..<count |values|:
-                row: py::Object = get PyTuple_GetItem(rows, index) else return false
-                return false if not TypeInspection.exact(row, tuple_type) or PyTuple_Size(row) != width.isize()
-                offset: usize = index.usize() * width
-                return false if not pack_values(row, float_type, values[offset:offset + width])
-            true

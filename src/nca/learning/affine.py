@@ -5,6 +5,8 @@ from array import array
 from collections.abc import Sequence
 from typing import Any
 
+import numpy as np
+
 from nca import native
 from nca.abi import Contract, Manifest
 from nca.learning.numeric import _observation
@@ -40,9 +42,11 @@ def fit_affine(contract: Contract, keys: Sequence[Any], labels: Sequence[Any], *
     module = native.load("episodes")
     if module is None:
         return _reference_fit(contract, keys, labels, cost)
-    if type(keys) is tuple and type(labels) is tuple:
-        inputs = array("d", [0.0]) * len(keys)
-        targets = array("d", [0.0]) * len(keys)
+    inputs: array | np.ndarray
+    targets: array | np.ndarray
+    if type(keys) in (tuple, list) and type(labels) in (tuple, list):
+        inputs = np.empty(len(keys), dtype=np.float64)
+        targets = np.empty(len(keys), dtype=np.float64)
         if not module.pack_scalar_examples(keys, labels, inputs, targets):
             raise ValueError("numeric observations must be finite floats")
     else:
@@ -50,7 +54,7 @@ def fit_affine(contract: Contract, keys: Sequence[Any], labels: Sequence[Any], *
         targets = _column(labels)
     coefficients = array("d", [0.0, 0.0])
     try:
-        module.scalar_regression(inputs, targets, array("d", [0.0]) * len(inputs), coefficients)
+        module.scalar_regression(inputs, targets, np.empty(len(inputs), dtype=np.float64), coefficients)
     except module.EpisodeError as error:
         raise ValueError("unrepresentable centered variance or covariance, or nonfinite floats") from error
     return AffineAdapter(contract, coefficients[0], coefficients[1], cost)

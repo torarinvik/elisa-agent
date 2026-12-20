@@ -138,7 +138,8 @@ def fit_vector_affine(contract: Contract, keys: Sequence[Any], labels: Sequence[
             width, responses = len(keys[0]), len(labels[0])
             inputs = _ZERO * (len(keys) * width)
             outputs = _ZERO * (len(labels) * responses)
-            if pack(tuple(keys), tuple(labels), width, responses, inputs, outputs):
+            rows = keys if width or responses else tuple(keys)
+            if pack(rows, labels, width, responses, inputs, outputs):
                 return AffineFitting(len(keys), width, responses).fit(contract, inputs, outputs, cost=cost)
     xs, ys = list(map(_vector, keys)), list(map(_vector, labels))
     if any(len(x) != len(xs[0]) for x in xs) or any(len(y) != len(ys[0]) for y in ys):

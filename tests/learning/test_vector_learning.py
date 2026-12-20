@@ -17,7 +17,7 @@ from nca.learning.vector import AffineFitting, VectorAffineAdapter, fit_vector_a
 pytestmark = pytest.mark.skipif(native.load("episodes") is None, reason="needs the native episodes kernel")
 
 
-@pytest.mark.parametrize("inputs,outputs", [(0, 1), (1, 1), (2, 3), (4, 2), (2, 0)])
+@pytest.mark.parametrize("inputs,outputs", [(0, 0), (0, 1), (1, 1), (2, 3), (4, 2), (2, 0)])
 def test_dimensions_and_artifact_round_trip(tmp_path: Path, inputs: int, outputs: int) -> None:
     xs = [tuple(0.0 for _ in range(inputs))]
     xs += [tuple(float(i == j) for j in range(inputs)) for i in range(inputs)]

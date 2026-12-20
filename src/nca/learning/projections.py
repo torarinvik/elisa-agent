@@ -362,7 +362,7 @@ def _pack_regression_examples(values: Sequence[tuple[float, ...]],
     zero = array("d", [0.0])
     design = zero * (len(values) * width)
     feedback = zero * len(targets)
-    return (design, feedback) if pack(tuple(values), tuple(targets), width, design, feedback) else None
+    return (design, feedback) if pack(values, targets, width, design, feedback) else None
 
 
 def propose_projections(incumbent: Module, measurement: Module,

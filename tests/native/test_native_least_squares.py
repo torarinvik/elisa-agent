@@ -137,7 +137,7 @@ def test_scalar_regression_preserves_coefficient_identity() -> None:
         inputs = tuple(rng.random() for _ in range(24))
         targets = tuple(rng.random() for _ in inputs)
         expected = _reference_fit(contract, inputs, targets, 1)
-        for column in (inputs, array("d", inputs)):
+        for column in (inputs, list(inputs), array("d", inputs)):
             actual = fit_affine(contract, column, targets, cost=1)
             assert actual.manifest == expected.manifest
             assert (actual.slope, actual.offset) == (expected.slope, expected.offset)
@@ -174,3 +174,19 @@ def test_scalar_packing_requires_exact_finite_floats_and_aligned_buffers() -> No
     for left, right in [(1, 2), (2, 1), (2, 3), (3, 2)]:
         assert not episodes.pack_scalar_examples(
             (1.0, 2.0), (3.0, 4.0), array("d", [0.0]) * left, array("d", [0.0]) * right)
+
+
+def test_bulk_columns_check_counts_even_with_empty_vectors() -> None:
+    episodes = native.load("episodes")
+    assert episodes is not None
+    empty = array("d")
+    pair = array("d", [0, 0])
+    keys = ((), ())
+    labels = [(1.0,), (2.0,)]
+    assert episodes.pack_affine_examples(keys, labels, 0, 1, empty, pair)
+    assert pair.tolist() == [1.0, 2.0]
+    assert not episodes.pack_affine_examples(keys, labels[:1], 0, 1, empty, pair)
+    assert not episodes.pack_affine_examples(keys, ((),), 0, 0, empty, array("d"))
+    assert not episodes.pack_affine_examples(labels, labels, 1, 1, pair, array("d", [0]))
+    assert not episodes.pack_scalar_examples([1.0], [2.0, 3.0], array("d", [0]), pair)
+    assert not episodes.pack_regression_examples(labels, [1.0], 1, pair, array("d", [0]))
