@@ -378,6 +378,9 @@ extend Native:
         # one is believed enough, none waits, or the next would pass a budget.
         def search_observation(search: lmut Search, asking: mutable Asking, experts: darray[RoutedExpert]&, keyring: Keyring, counts: view[i64], rewards: view[f64], routing: Routing, exploration: Exploration, remaining: i64, observation: view[u8], previous: usize, previous_length: usize, offset: usize, output: mutable view[u8], routed: mutable view[u8]) -> void can[HostStep, Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             requires observation.len > 0 and routed.len == routing.situation_capacity.usize()
+            requires routed.len > 0 and routing.capacity.usize() > 0
+            requires offset <= output.len and routing.capacity.usize() <= output.len - offset
+            requires previous <= offset and previous_length <= offset - previous
             search <- emptied(search)
             search <- lead(search, experts, asking.describer, keyring, routing, exploration, observation, Branch{chance: 1.0, situation_type: routing.input_type, start: -1, length: observation.len.i64(), group: 0, next: 0, stop: 0, proposal: -1, credit: -1})
             while search.queue.count > 0 and search.progress.failure == Failure.None |search, asking, output, routed|:
