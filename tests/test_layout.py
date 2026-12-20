@@ -81,22 +81,54 @@ def test_import_scanner_checks_nested_and_dynamic_imports(tmp_path: Path) -> Non
                                         "direct_plugin", "another_plugin.impl"}
 
 
+def native_includes(source: str) -> set[str]:
+    """Recognize Elisa's ordinary, hash-prefixed and Pascal include directives."""
+    names = set(re.findall(r'^\s*#?\s*include\s*"([^"\n]+)"', source, re.MULTILINE))
+    for argument in re.findall(r"^\s*\{\$\s*(?:include|i)\s+([^}\n]+)\}", source, re.I | re.M):
+        name = argument.strip()
+        if len(name) >= 2 and name[0] in ("'", '"') and name[-1] == name[0]:
+            name = name[1:-1]
+        names.add(name)
+    return names
+
+
+def test_native_include_spellings() -> None:
+    source = """
+include "plain.elisa"
+    #include "hash.elisa"
+# include "spaced.elisa"
+{$I bare.elisa}
+{$ include 'with spaces.elisa'}
+{$INCLUDE "quoted.elisa"}
+"""
+    expected = {"plain.elisa", "hash.elisa", "spaced.elisa", "bare.elisa", "with spaces.elisa", "quoted.elisa"}
+    assert native_includes(source) == expected
+
+
 def test_native_dependencies_stay_within_core_and_declared_learn_interfaces() -> None:
     from nca.native import ABI, LEARN_INTERFACES
 
     external = set()
-    for path in PACKAGE.rglob("*.elisa*"):
-        if path.name.endswith((".elisa", ".elisa.inc")):
-            for name in re.findall(r'^\s*include\s+"([^"]+)"', path.read_text(), re.MULTILINE):
-                if name.startswith("std:"):
-                    continue
-                if name.startswith(("./", "../")):
-                    target = (path.parent / name).resolve()
-                    assert target.is_relative_to(PACKAGE) and target.is_file(), (path, name)
-                else:
-                    assert name in LEARN_INTERFACES, (path, name)
-                    # Both search locations precede the public Learn source directory.
-                    for folder in (path.parent, ABI):
-                        assert not (folder / name).exists(), (path, "shadows Learn", folder / name)
-                    external.add(name)
+    pending = {p for p in PACKAGE.rglob("*.elisa*") if p.name.endswith((".elisa", ".elisa.inc"))}
+    seen = set()
+    while pending:
+        path = pending.pop()
+        if path in seen:
+            continue
+        seen.add(path)
+        for name in native_includes(path.read_text()):
+            if name.startswith(("std:", "@std/")):
+                relative = Path(name[4:] if name.startswith("std:") else name[5:])
+                assert relative.parts and not relative.is_absolute() and ".." not in relative.parts, (path, name)
+                continue
+            if name.startswith(("./", "../")):
+                target = (path.parent / name).resolve()
+                assert target.is_relative_to(PACKAGE) and target.is_file(), (path, name)
+                pending.add(target)
+            else:
+                assert name in LEARN_INTERFACES, (path, name)
+                # Both search locations precede the public Learn source directory.
+                for folder in (path.parent, ABI):
+                    assert not (folder / name).exists(), (path, "shadows Learn", folder / name)
+                external.add(name)
     assert external == set(LEARN_INTERFACES)
