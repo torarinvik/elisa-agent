@@ -1,6 +1,4 @@
-def calibrated_difference(value: f64, anchor: f64, temperature: f64) -> f64:
-    difference: f64 = value - anchor
-    return value / temperature - anchor / temperature if temperature > 1.0 and difference == log(0.0) and value != log(0.0) else difference / temperature
+include "estimation/temperature.elisa"
 
 # Scale finite-or-negative-infinite rows into caller-owned binary64 storage.
 def scaled_logit_rows_into(values: view[f64], output: mutable view[f64], width: i64, temperature: f64) -> i64 can[Abort.Panic]:
@@ -15,7 +13,7 @@ def scaled_logit_rows_into(values: view[f64], output: mutable view[f64], width: 
                 maximum <- value if value > maximum else maximum
         return -1 if maximum == log(0.0)
         for j in 0..<width:
-            output[base + j] <- calibrated_difference(values[base + j], maximum, temperature)
+            output[base + j] <- Temperature::difference(values[base + j], maximum, temperature)
     return 0
 
 # Shift integer logits by their maximum before converting to binary64.
@@ -94,111 +92,16 @@ def calibration_subset(labels: view[i64], classes: view[i64], groups: view[i64],
             next += 1
     return result
 
-# Mean grouped negative log-likelihood for each supplied temperature.
-# An empty result asks the caller to use its reference implementation.
-def calibration_singleton_loss_grid(logits: view[f64], labels: view[i64], temperatures: view[f64], rows: i64, width: i64) -> darray[f64] can[Memory.Allocate, Abort.Panic]:
-    maxima: darray[f64] = [log(0.0) for _ in 0..<rows]
-    for row in 0..<rows:
-        return [] if labels[row] < 0 or labels[row] >= width
-        for j in 0..<width:
-            value: f64 = logits[row * width + j]
-            return [] if value != value or value == log(0.0) or value == -log(0.0)
-            maxima[row] <- value if value > maxima[row] else maxima[row]
-    result: darray[f64] = [0.0 for _ in 0..<temperatures.len.i64()]
-    for t in 0..<temperatures.len.i64():
-        temperature: f64 = temperatures[t]
-        return [] if temperature <= 0.0 or temperature != temperature or temperature == -log(0.0)
-        loss: f64 =
-            for row in 0..<rows |loss: f64 = 0.0| -> loss:
-                maximum: f64 = maxima[row]
-                target: f64 = logits[row * width + labels[row]]
-                total: f64 =
-                    for j in 0..<width |total: f64 = 0.0| -> total:
-                        value: f64 = logits[row * width + j]
-                        total += 1.0 if value == maximum else exp(calibrated_difference(value, maximum, temperature))
-                loss += calibrated_difference(target, maximum, temperature) * -1.0 + log(total)
-        result[t] <- loss / rows.f64()
-    return result
-
+# Preserve the decoder ABI. An empty result requests reference evaluation.
 def calibration_loss_grid(logits: view[f64], labels: view[i64], groups: view[i64], entries: i64, temperatures: view[f64]) -> darray[f64] can[Memory.Allocate, Abort.Panic]:
-    rows: i64 = labels.len.i64()
-    width: i64 = groups.len.i64()
-    return [] if entries <= 0 or temperatures.len.i64() == 0 or not matrix_shape(logits.len.i64(), rows, width)
-    for j in 0..<width:
-        return [] if groups[j] < 0 or groups[j] >= entries
-    singleton: bool =
-        for j in 0..<width |identity: bool = entries == width| -> identity:
-            identity <- false if groups[j] != j else identity
-    return calibration_singleton_loss_grid(logits, labels, temperatures, rows, width) if singleton
-    maxima: darray[f64] = [log(0.0) for _ in 0..<rows]
-    target_maxima: darray[f64] = [log(0.0) for _ in 0..<rows]
-    target_sizes: darray[i64] = [0 for _ in 0..<rows]
-    for row in 0..<rows:
-        return [] if labels[row] < 0 or labels[row] >= entries
-        for j in 0..<width:
-            value: f64 = logits[row * width + j]
-            return [] if value != value or value == log(0.0) or value == -log(0.0)
-            maxima[row] <- value if value > maxima[row] else maxima[row]
-            target_maxima[row] <- value if groups[j] == labels[row] and value > target_maxima[row] else target_maxima[row]
-            target_sizes[row] <- target_sizes[row] + 1 if groups[j] == labels[row] else target_sizes[row]
-        return [] if target_maxima[row] == log(0.0)
-    result: darray[f64] = [0.0 for _ in 0..<temperatures.len.i64()]
-    for t in 0..<temperatures.len.i64():
-        temperature: f64 = temperatures[t]
-        return [] if temperature <= 0.0 or temperature != temperature or temperature == -log(0.0)
-        loss: f64 =
-            for row in 0..<rows |loss: f64 = 0.0| -> loss:
-                maximum: f64 = maxima[row]
-                target_max: f64 = target_maxima[row]
-                if target_sizes[row] == 1:
-                    total: f64 =
-                        for j in 0..<width |total: f64 = 0.0| -> total:
-                            value: f64 = logits[row * width + j]
-                            total += 1.0 if value == maximum else exp(calibrated_difference(value, maximum, temperature))
-                    loss += calibrated_difference(target_max, maximum, temperature) * -1.0 + log(total)
-                else:
-                    total, target_total =
-                        for j in 0..<width |total: f64 = 0.0, target_total: f64 = 0.0| -> (total, target_total):
-                            value: f64 = logits[row * width + j]
-                            total += 1.0 if value == maximum else exp(calibrated_difference(value, maximum, temperature))
-                            target_total += (1.0 if value == target_max else exp(calibrated_difference(value, target_max, temperature))) if groups[j] == labels[row] else 0.0
-                    loss += calibrated_difference(target_max, maximum, temperature) * -1.0 + log(total) - log(target_total)
-        result[t] <- loss / rows.f64()
-    return result
+    catch (Temperature::losses(logits, labels, groups, entries, temperatures, false) can[Memory.Allocate, Abort.Panic]):
+        losses: losses
+        error _: []
 
-# Preserve the ordinary grid calculation, rescaling only overflowing means.
 def calibration_loss_grid_stable(logits: view[f64], labels: view[i64], groups: view[i64], entries: i64, temperatures: view[f64]) -> darray[f64] can[Memory.Allocate, Abort.Panic]:
-    result: darray[f64] = calibration_loss_grid(logits, labels, groups, entries, temperatures)
-    return result if result.count != temperatures.len.i64()
-    rows: i64 = labels.len.i64()
-    width: i64 = groups.len.i64()
-    overflowed: bool =
-        for t in 0..<temperatures.len.i64() |found: bool = false| -> found:
-            found <- true if result[t] == -log(0.0) else found
-    return result if not overflowed
-    maxima: darray[f64] = [log(0.0) for _ in 0..<rows]
-    target_maxima: darray[f64] = [log(0.0) for _ in 0..<rows]
-    for row in 0..<rows:
-        for j in 0..<width:
-            value: f64 = logits[row * width + j]
-            maxima[row] <- value if value > maxima[row] else maxima[row]
-            target_maxima[row] <- value if groups[j] == labels[row] and value > target_maxima[row] else target_maxima[row]
-    for t in 0..<temperatures.len.i64():
-        continue if result[t] != -log(0.0)
-        temperature: f64 = temperatures[t]
-        mean: f64 =
-            for row in 0..<rows |mean: f64 = 0.0| -> mean:
-                maximum: f64 = maxima[row]
-                target_max: f64 = target_maxima[row]
-                total, target_total =
-                    for j in 0..<width |total: f64 = 0.0, target_total: f64 = 0.0| -> (total, target_total):
-                        value: f64 = logits[row * width + j]
-                        total += 1.0 if value == maximum else exp(calibrated_difference(value, maximum, temperature))
-                        target_total += (1.0 if value == target_max else exp(calibrated_difference(value, target_max, temperature))) if groups[j] == labels[row] else 0.0
-                gap: f64 = -calibrated_difference(target_max, maximum, temperature * rows.f64())
-                mean += gap + (log(total) - log(target_total)) / rows.f64()
-        result[t] <- mean
-    return result
+    catch (Temperature::losses(logits, labels, groups, entries, temperatures, true) can[Memory.Allocate, Abort.Panic]):
+        losses: losses
+        error _: []
 
 # Risk of a selected entry under nonnegative, not necessarily normalized weights.
 # A negative result signals invalid weights, group ids or a selected index.
@@ -256,18 +159,18 @@ def calibrated_group_rows_into(logits: view[f64], groups: view[i64], output: mut
         return -1 if largest == log(0.0)
         total: f64 =
             for j in 0..<width |total: f64 = 0.0| -> total:
-                total += exp(calibrated_difference(logits[base + j], largest, temperature))
+                total += exp(Temperature::difference(logits[base + j], largest, temperature))
         for j in 0..<width:
             group: i64 = groups[j]
             value: f64 = logits[base + j]
             if logarithmic:
-                totals[group] <- totals[group] + exp(calibrated_difference(value, maxima[group], temperature)) if maxima[group] != log(0.0) else totals[group]
+                totals[group] <- totals[group] + exp(Temperature::difference(value, maxima[group], temperature)) if maxima[group] != log(0.0) else totals[group]
             else:
-                output[out + group] <- output[out + group] + exp(calibrated_difference(value, largest, temperature)) / total
+                output[out + group] <- output[out + group] + exp(Temperature::difference(value, largest, temperature)) / total
         if logarithmic:
             normalizer: f64 = log(total)
             for g in 0..<entries:
-                output[out + g] <- calibrated_difference(maxima[g], largest, temperature) + log(totals[g]) - normalizer if maxima[g] != log(0.0) else log(0.0)
+                output[out + g] <- Temperature::difference(maxima[g], largest, temperature) + log(totals[g]) - normalizer if maxima[g] != log(0.0) else log(0.0)
     return 0
 
 # Stable temperature-scaled softmax, summed into caller-declared groups.
@@ -278,7 +181,7 @@ def calibrated_groups(logits: view[f64], groups: view[i64], entries: i64, temper
             return [] if logits[k] != logits[k] or logits[k] == -log(0.0) or groups[k] < 0 or groups[k] >= entries
             largest <- logits[k] if logits[k] > largest else largest
     return [] if largest == log(0.0)
-    weights: darray[f64] = [exp(calibrated_difference(logits[k], largest, temperature)) for k in 0..<logits.len.i64()]
+    weights: darray[f64] = [exp(Temperature::difference(logits[k], largest, temperature)) for k in 0..<logits.len.i64()]
     total: f64 =
         for k in 0..<weights.count |total: f64 = 0.0| -> total:
             total += weights[k]
@@ -301,14 +204,14 @@ def calibrated_log_groups(logits: view[f64], groups: view[i64], entries: i64, te
     totals: darray[f64] = [0.0 for _ in 0..<entries]
     for k in 0..<logits.len.i64():
         group: i64 = groups[k]
-        totals[group] <- totals[group] + exp(calibrated_difference(logits[k], maxima[group], temperature)) if maxima[group] != log(0.0) else totals[group]
-        state[1] <- state[1] + exp(calibrated_difference(logits[k], largest, temperature))
-    return [calibrated_difference(maxima[g], largest, temperature) + log(totals[g]) - log(state[1]) if maxima[g] != log(0.0) else log(0.0) for g in 0..<entries]
+        totals[group] <- totals[group] + exp(Temperature::difference(logits[k], maxima[group], temperature)) if maxima[group] != log(0.0) else totals[group]
+        state[1] <- state[1] + exp(Temperature::difference(logits[k], largest, temperature))
+    return [Temperature::difference(maxima[g], largest, temperature) + log(totals[g]) - log(state[1]) if maxima[g] != log(0.0) else log(0.0) for g in 0..<entries]
 
 def risk_at_offset(logits: view[f64], groups: view[i64], base: i64, width: i64, chosen: i64, temperature: f64, largest: f64) -> f64 can[Memory.Allocate, Abort.Panic]:
     total, outside =
         for i in 0..<width |total: f64 = 0.0, outside: f64 = 0.0| -> (total, outside):
-            weight: f64 = exp(calibrated_difference(logits[base + i], largest, temperature))
+            weight: f64 = exp(Temperature::difference(logits[base + i], largest, temperature))
             total += weight
             group: i64 = i if groups.len.i64() == 0 else groups[i]
             outside += weight if group != chosen else 0.0
@@ -322,8 +225,8 @@ def risk_at_offset(logits: view[f64], groups: view[i64], base: i64, width: i64, 
     scaled: f64 =
         for i in 0..<width |sum: f64 = 0.0| -> sum:
             group: i64 = i if groups.len.i64() == 0 else groups[i]
-            sum += exp(calibrated_difference(logits[base + i], largest_outside, temperature)) if group != chosen else 0.0
-    recovered: f64 = exp(calibrated_difference(largest_outside, largest, temperature) + log(scaled) - log(total))
+            sum += exp(Temperature::difference(logits[base + i], largest_outside, temperature)) if group != chosen else 0.0
+    recovered: f64 = exp(Temperature::difference(largest_outside, largest, temperature) + log(scaled) - log(total))
     return nextafter(0.0, 1.0) if recovered == 0.0 else recovered
 
 def risk_at_anchor(logits: view[f64], groups: view[i64], chosen: i64, temperature: f64, largest: f64) -> f64 can[Memory.Allocate, Abort.Panic]:

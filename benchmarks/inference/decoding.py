@@ -41,3 +41,39 @@ def batched() -> Checked:
                 raise RuntimeError("batched decoding differs from decoding each sequence alone")
 
     return run, check
+
+
+def calibration() -> Checked:
+    """Fit a temperature to stored observations, including grouping and selection."""
+    import torch
+
+    from nca.ladder import Rung
+
+    rng = np.random.default_rng(1220)
+    rows, width, size = 512, 32, 4
+    scores = rng.standard_normal((rows, width))
+    entries = [tuple(range(i, i + size)) for i in range(0, width, size)]
+    # Draw targets from a noisy version of the same observations.
+    labels = (scores + rng.gumbel(size=scores.shape)).argmax(axis=1) // size
+    temperatures = np.geomspace(0.1, 8.0, 120)
+
+    def loss(temperature: float) -> float:
+        weights = np.exp(scores / temperature)
+        grouped = weights.reshape(rows, -1, size).sum(axis=2)
+        return float(-np.log(grouped[np.arange(rows), labels] / weights.sum(axis=1)).mean())
+
+    expected = min(temperatures, key=loss)
+    observations = torch.from_numpy(scores)
+    targets = torch.from_numpy(labels)
+    selected = 0.0
+
+    def run() -> int:
+        nonlocal selected
+        selected = Rung._fit(observations, targets, entries)
+        return rows
+
+    def check() -> None:
+        if selected != expected:
+            raise RuntimeError("calibration differs from the reference probability grid")
+
+    return run, check
