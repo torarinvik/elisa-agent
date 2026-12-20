@@ -461,6 +461,8 @@ WORKLOADS: tuple[tuple[str, str, str, tuple[str, ...], tuple[str, ...]], ...] = 
     ("journal reads, encoded", "page_journal:encoded_reads", "page_journal", ("--entry", "read_into"), ()),
     ("journal reads, cached points", "page_journal:cached_points", "page_journal", ("--entry", "read_cached_into"), ()),
     ("journal reads, uncached points", "page_journal:uncached_points", "page_journal", ("--entry", "read_cached_into"), ()),
+    ("shared working memory, long history", "page_journal:shared_long_history", "indexed_pages",
+     ("--entry", "advance_encoded"), ()),
     ("journal, long history", "page_journal:long_history", "page_journal", ("--entry", "advance_encoded"), ()),
     ("record turnover, one record at a time", "page_journal:record_turnover_scalar", "indexed_pages",
      ("--entry", "remove_record", "--entry", "append_record", "--calls-per-batch", "16", "--calls-per-batch", "16"), ()),

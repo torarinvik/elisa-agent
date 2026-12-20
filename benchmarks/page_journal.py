@@ -17,6 +17,7 @@ from nca.memory.store import Store
 CHANNELS = ("events", "notes", "observations")
 WINDOW = 65
 BATCH = 256
+HISTORY_STEPS = 32_768
 # Enough fresh batches for the CPU gate's warmup, checks and default samples.
 BATCHES = 320
 CAPACITY = len(CHANNELS) * WINDOW * 130
@@ -307,16 +308,50 @@ def working_steps(*, indexed: bool = False, shared: bool = False) -> tuple[Calla
     return run, check
 
 
+def _history_inputs() -> tuple[array[int], bytes]:
+    pages = HISTORY_STEPS * len(CHANNELS)
+    return array("q", [16, -1]) * pages, b"x" * (16 * pages)
+
+
+def shared_long_history() -> tuple[Callable[[], int], Callable[[], None]]:
+    """Advance the public indexed store and verify retention through a fresh reader."""
+    directory = TemporaryDirectory()
+    path = Path(directory.name) / "history"
+    store = SharedStore(path, capacity_bytes=4096)
+    memory = WorkingMemory(dict.fromkeys(CHANNELS, WINDOW), store=store, resident_bytes=0,
+                           codecs=dict.fromkeys(CHANNELS, Codec(encode, bytes)))
+    sizes, payload = _history_inputs()
+
+    def run() -> int:
+        expected = memory.step + HISTORY_STEPS
+        if memory.advance_encoded(sizes, payload) != expected or store.usage() != (3072, 4096):
+            raise RuntimeError(f"unexpected retained history in {directory.name}")
+        return HISTORY_STEPS
+
+    def check() -> None:
+        reader = SharedStore(path, capacity_bytes=4096)
+        try:
+            if reader.clock() != memory.step:
+                raise RuntimeError("reopened history has the wrong clock")
+            expected = [(step, b"x" * 16) for step in range(memory.step - WINDOW + 1, memory.step)]
+            for name in CHANNELS:
+                if reader.read(name, 0, memory.step) != expected:
+                    raise RuntimeError(f"incorrect retained history for {name}")
+        finally:
+            reader.close()
+
+    return run, check
+
+
 def long_history() -> Callable[[], int]:
     """Measure one long packed sequence with a fixed 3 KiB retained history."""
     directory = TemporaryDirectory()
     path = Path(directory.name) / "memory.sqlite"
     store = Store(path, capacity_bytes=4096)
     journal = PageJournal(path)
-    count = 32_768
+    count = HISTORY_STEPS
     limits = array("q", [WINDOW]) * len(CHANNELS)
-    sizes = array("q", [16, -1]) * (count * len(CHANNELS))
-    payload = b"x" * (16 * count * len(CHANNELS))
+    sizes, payload = _history_inputs()
     clock = 0
 
     def run() -> int:

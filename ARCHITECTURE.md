@@ -3359,6 +3359,13 @@ replays the point-read trace through live working memory with three
 768-step channels and a 16 KiB budget. Each call includes Python channel
 configuration and receipt construction. Inputs and outputs are packed.
 
+`page_journal:shared_long_history --kernel indexed_pages --entry advance_encoded`
+advances the public working memory by 32,768 steps per transaction. Each
+timed call checks the clock and logical usage. Before and after each sample
+a fresh reader verifies the committed clock and all 64 retained addresses
+and values in each of three channels. The SQLite comparison uses the
+same packed input and retention window.
+
 `page_journal:long_history --kernel page_journal --entry advance_encoded
 --batches 3 --samples 3` writes 32,768 steps per transaction while keeping
 3 KiB of logical page data. The first measured increase in peak RSS is

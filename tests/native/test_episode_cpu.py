@@ -79,9 +79,9 @@ def test_acquisition_controls_require_sources_and_native_execution(monkeypatch: 
 
 def test_inverse_and_storage_controls_require_native_execution() -> None:
     result = controls("inverse fit", "residency", "read associations", "prefetch selection", "prefetch replay",
-                      "dictionary writes", "bound writes", "indexed record")
+                      "dictionary writes", "bound writes", "indexed record", "shared working memory, long history")
     assert result.returncode == 1
-    for provider in ("page_journal:indexed_working_replay", "page_journal:shared_working_replay",
+    for provider in ("page_journal:shared_long_history", "page_journal:indexed_working_replay", "page_journal:shared_working_replay",
                      "page_journal:fused_points", "page_journal:replayed_points", "residency:points", "residency:point_sweep", "residency:labeled", "residency:captured", "residency:fresh", "residency:dependent", "residency:prefetch", "residency:groups",
                      "residency:lessons", "residency:compact_lessons",
                      "planning:installed_inverse", "planning:changing_inverse", "planning:inverse",
