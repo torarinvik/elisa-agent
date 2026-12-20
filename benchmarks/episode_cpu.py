@@ -248,6 +248,12 @@ def checked(run: Callable[[], int], check: Callable[[], None] | None) -> int:
     return time.process_time_ns() - started
 
 
+def _valid_count(count: int, batches: int, rate: int | Fraction) -> bool:
+    # Only a partial period permits rounding. Warmup-only entries must stay idle.
+    expected = batches * rate
+    return type(count) is int and (rate == 0 or count > 0) and math.floor(expected) <= count <= math.ceil(expected)
+
+
 def measure(run: Callable[[], int], check: Callable[[], None] | None, clock: Any, batches: int,
             entries: list[str], calls_per_batch: list[int | Fraction], *,
             profile_indices: range = range(0)) -> dict[str, int | float]:
@@ -267,15 +273,14 @@ def measure(run: Callable[[], int], check: Callable[[], None] | None, clock: Any
     wall = time.perf_counter_ns() - start
     inside = clock.episode_elapsed() - before
     counts = {name: clock.episode_calls(i) - calls[i] for i, name in enumerate(entries)}
-    # Periodic refills can round up or down only for a partial period.
-    # A zero expectation asserts that a warmup-only entry stays out of the samples.
-    if any((expected > 0 and count < 1) or abs(count - batches * expected) >= 1
-           for count, expected in zip(counts.values(), calls_per_batch, strict=True)):
+    if not all(_valid_count(count, batches, rate)
+               for count, rate in zip(counts.values(), calls_per_batch, strict=True)):
         raise RuntimeError(f"unexpected native call counts {counts}")
     if not 0 < inside <= total:
         raise RuntimeError("missing or inconsistent native measurements")
     breakdown = {f"host_ns_{entries[i]}": clock.episode_host_ns(i) - start_ns for i, start_ns in host.items()}
     checking += checked(run, check)
+    breakdown.update({f"calls_{name}": count for name, count in counts.items()})
     return dict(**breakdown, steps=steps, crossings=sum(counts.values()), process_ns=total, native_ns=inside,
                 outside_percent=100 * (total - inside) / total,
                 steps_per_second=steps * 1e9 / wall, mean_batch_ms=wall / batches / 1e6,
@@ -829,9 +834,9 @@ def _plan(common: argparse.ArgumentParser, argv: list[str]) -> _Plan:
     for other in args.others:
         kernel, name, count = other.split(":")
         share = Fraction(count)
-        if kernel == args.kernel or name in others.setdefault(kernel, []) or share < 0:
+        if kernel == args.kernel or name in entries or any(name in group for group in others.values()) or share < 0:
             parser.error("name each other kernel's entry once, with a nonnegative call count or share such as 1/16")
-        others[kernel].append(name)
+        others.setdefault(kernel, []).append(name)
         if 0 < args.batches * share < 1:
             parser.error(f"increase --batches to measure at least one call to {kernel}:{name}")
         other_calls.setdefault(kernel, []).append(share)
@@ -851,15 +856,17 @@ def _verify_evidence(report: dict[str, Any], plan: _Plan) -> None:
             or report["host_charged_entries"] != list(plan.boundaries)
             or report["calls_per_batch"] != dict(zip(entries, map(float, calls), strict=True))):
         raise ValueError("native entries or call schedule differ from request")
-    # Each periodic entry can independently round up or down for a partial period.
-    minimum = sum(math.floor(args.batches * rate) for rate in calls)
-    maximum = sum(math.ceil(args.batches * rate) for rate in calls)
+    schedule = dict(zip(entries, calls, strict=True))
     for sample in report["samples"]:
         total, native_time = sample["process_ns"], sample["native_ns"]
         if (type(total) is not int or type(native_time) is not int or not 0 < native_time <= total
                 or sample["outside_percent"] != 100 * (total - native_time) / total):
             raise ValueError("inconsistent process and native CPU times")
-        if type(sample["crossings"]) is not int or not minimum <= sample["crossings"] <= maximum:
+        counts = {key[6:]: value for key, value in sample.items() if key.startswith("calls_")}
+        if counts.keys() != schedule.keys() or not all(
+                _valid_count(count, args.batches, schedule[name]) for name, count in counts.items()):
+            raise ValueError("unexpected native entry counts")
+        if type(sample["crossings"]) is not int or sample["crossings"] != sum(counts.values()):
             raise ValueError("unexpected native crossing count")
         if type(sample["steps"]) is not int or sample["steps"] < args.batches:
             raise ValueError("incomplete workload")

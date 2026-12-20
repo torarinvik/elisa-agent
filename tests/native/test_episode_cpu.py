@@ -1,5 +1,6 @@
 """The sustained CPU command must account for every requested observation format."""
 
+import argparse
 import json
 import os
 import runpy
@@ -122,13 +123,15 @@ def child_report(command: list[str], share: float, growth: bool | None = None) -
                 within_budget=share <= budget, within_growth_budget=growth,
                 samples=[dict(outside_percent=share, mean_batch_ms=1, process_ns=1000000,
                               native_ns=1000000 - round(share * 10000), steps=32,
-                              crossings=32 * sum(calls.values())) for _ in range(5)])
+                              crossings=32 * sum(calls.values()),
+                              **{f"calls_{entry}": 32 * count for entry, count in calls.items()}) for _ in range(5)])
 
 
 @pytest.mark.parametrize(("field", "value"), [
     ("provider", "planning:other"), ("kernel", "episodes"), ("entry", "solve"),
     ("calls_per_batch", {}), ("host_charged_entries", ["unexpected"]),
     ("process_ns", None), ("native_ns", 0), ("native_ns", 999999),
+    ("calls_inverse_paths", None), ("calls_inverse_paths", 32.0), ("calls_unknown", 0),
     ("steps", 0), ("crossings", 0), ("crossings", 31), ("mean_batch_ms", float("nan")),
 ])
 def test_suite_rejects_unverified_evidence(field: str, value: object, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -148,6 +151,24 @@ def test_suite_rejects_unverified_evidence(field: str, value: object, monkeypatc
     assert workloads(["planning:installed_inverse"], 10) == 1
 
 
+@pytest.mark.parametrize("substitute", [False, True])
+def test_suite_checks_each_native_count_even_when_the_total_matches(
+        monkeypatch: pytest.MonkeyPatch, substitute: bool) -> None:
+    script = Path(__file__).resolve().parents[2] / "benchmarks" / "episode_cpu.py"
+    workloads = runpy.run_path(str(script))["workloads"]
+
+    def run(command: list[str], **_: object) -> subprocess.CompletedProcess[str]:
+        report = child_report(command, 0.5)
+        if substitute:
+            sample = report["samples"][-1]
+            sample["calls_evict_text_summary"] -= 1
+            sample["calls_append_bound_records"] += 1
+        return subprocess.CompletedProcess(command, 0, json.dumps(report), "")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    assert workloads(["page_journal:fixed_eviction"], 10) == int(substitute)
+
+
 def test_failed_process_cannot_pass_with_compliant_samples(monkeypatch: pytest.MonkeyPatch,
                                                             capsys: pytest.CaptureFixture[str]) -> None:
     script = Path(__file__).resolve().parents[2] / "benchmarks" / "episode_cpu.py"
@@ -159,6 +180,18 @@ def test_failed_process_cannot_pass_with_compliant_samples(monkeypatch: pytest.M
     monkeypatch.setattr(subprocess, "run", failed)
     assert workloads(["planning:installed_inverse"]) == 1
     assert "cleanup failed" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("extra", [
+    ["--with", "episodes:solve:1"],
+    ["--with", "episodes:sample:1", "--with", "adaptive:sample:1"],
+])
+def test_entry_names_must_be_unique_across_kernels(extra: list[str]) -> None:
+    script = Path(__file__).resolve().parents[2] / "benchmarks" / "episode_cpu.py"
+    plan = runpy.run_path(str(script))["_plan"]
+    with pytest.raises(SystemExit) as error:
+        plan(argparse.ArgumentParser(add_help=False), ["planning:batched", "--kernel", "planning", *extra])
+    assert error.value.code == 2
 
 
 @pytest.mark.parametrize(("batches", "calls", "valid"), [
@@ -188,7 +221,10 @@ def test_periodic_native_entry_counts(batches: int, calls: int, valid: bool) -> 
 
     arguments = (run, None, clock, batches, ["loss_test", "decision_cutoffs"], [1, Fraction(1, 16)])
     if valid:
-        assert measure(*arguments)["crossings"] == batches + calls
+        sample = measure(*arguments)
+        assert sample["crossings"] == batches + calls
+        assert sample["calls_loss_test"] == batches
+        assert sample["calls_decision_cutoffs"] == calls
     else:
         with pytest.raises(RuntimeError, match="unexpected native call counts"):
             measure(*arguments)
