@@ -21,6 +21,7 @@ import NCA.Planning.Substitution
 import NCA.Planning.Upgrade
 import NCA.Planning.DelayedFeedback
 import NCA.Planning.PolicyVersions
+import NCA.Planning.RollingPrefix
 import NCA.Execution.Continuation
 import NCA.Execution.Exchange
 import NCA.Reliability.Normalize

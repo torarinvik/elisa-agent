@@ -3211,6 +3211,21 @@ and conditions the posterior. Both paths publish visit counts and losses
 after the entire episode succeeds. The public `Interaction` permission
 covers either handler.
 
+For deterministic sequential predictions, `RollingPrefix::schedule` in
+`native/planning_parts/rolling_prefix.elisa.inc` accepts a saved forecast
+and the snapshot observed at the next decision. A matching stream,
+publication revision, route, dependency identity and sequence permit
+dropping the consumed first prediction and retaining a bounded suffix.
+Zero stream or revision disables reuse. Passing `null` cancels prior work.
+The extension count is capped by both remaining space and the step budget.
+
+`NCA.Planning.RollingPrefix` proves these bounds, matching as a necessary
+condition for reuse, and suffix equivalence for a deterministic transition
+when the observed state equals the first prediction. The caller must
+identify all relevant state, avoid reusing version identities, keep the
+payload immutable and provide its true count. The proof does not verify
+those obligations, the native code, or a wall-clock deadline.
+
 The native `DelayedFeedback` window in
 `native/learning/delayed_feedback.elisa.inc` assigns a stream and sequence
 number to each recorded decision. Its fixed storage is allocated at

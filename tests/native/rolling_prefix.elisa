@@ -1,0 +1,31 @@
+include "../../src/nca/native/planning_parts/rolling_prefix.elisa.inc"
+
+def snapshot(stream: u64 = 1, revision: u64 = 2, route: u64 = 3, dependency: u64 = 4, sequence: u64 = 5) -> RollingPrefix::Snapshot:
+    RollingPrefix::Snapshot{stream: stream, revision: revision, route: route, dependency: dependency, sequence: sequence}
+
+def matches(saved: RollingPrefix::Saved?, observed: RollingPrefix::Snapshot, limit: usize, budget: usize, retained: usize, added: usize) -> bool:
+    work = RollingPrefix::schedule(saved, observed, limit, budget)
+    work.retained == retained and work.extend_by == added
+
+def main() -> i32 can[Abort.Panic]:
+    _ =
+        saved = RollingPrefix::Saved{snapshot: snapshot(), count: 6}
+        return 1 if:
+            not matches(saved, snapshot(), 8, 2, 5, 2)
+            not matches(saved, snapshot(), 8, 0, 5, 0)
+            not matches(saved, snapshot(), 3, 100, 3, 0)
+            not matches(saved, snapshot(), 0, 100, 0, 0)
+            not matches(saved, snapshot(), 8, 0xffffffffffffffff, 5, 3)
+            not matches(null, snapshot(), 8, 2, 0, 2)
+        _ =
+            unversioned: RollingPrefix::Snapshot[2] = [snapshot(0), snapshot(1, 0)]
+            for observed in unversioned:
+                invalid = RollingPrefix::Saved{snapshot: observed, count: 6}
+                return 3 if not matches(invalid, observed, 8, 2, 0, 2)
+        for count in 0..<2:
+            consumed = RollingPrefix::Saved{snapshot: snapshot(), count: count}
+            return 4 if not matches(consumed, snapshot(), 8, 2, 0, 2)
+        changed: RollingPrefix::Snapshot[6] = [snapshot(9), snapshot(1, 9), snapshot(1, 2, 9), snapshot(1, 2, 3, 9), snapshot(1, 2, 3, 4, 6), snapshot(1, 2, 3, 4, 4)]
+        for observed in changed:
+            return 2 if not matches(saved, observed, 8, 2, 0, 2)
+    0

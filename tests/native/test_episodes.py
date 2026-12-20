@@ -35,7 +35,7 @@ def compile_object(source: str, directory: Path) -> Path:
     return target
 
 
-@pytest.mark.parametrize("source", ["branching", "horizon", "adaptive", "delayed_feedback", "policy_versions", "goal_model", "planning"])
+@pytest.mark.parametrize("source", ["branching", "horizon", "adaptive", "delayed_feedback", "policy_versions", "rolling_prefix", "goal_model", "planning"])
 @pytest.mark.parametrize("stage", [0, 1])
 @pytest.mark.parametrize("level", ["-O0", "-O2"])
 def test_native_planner(tmp_path: Path, source: str, stage: int, level: str) -> None:
