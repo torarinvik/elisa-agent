@@ -2983,6 +2983,9 @@ Packed pairs can be passed as contiguous signed 64-bit views of existing
 storage. `planning:encoded_watching` alternates two slices of one buffer,
 `planning:changing_watching` encodes labeled moves on every batch, and
 `planning:fresh_watching` also includes callback discovery and valuation.
+Its native comparison is `planning:reachable_watching`, which discovers
+reachable states and computes their values on each alternating stream.
+The installed model in `planning:watching` would omit that work.
 Three static handlers share the observation traversal. In addition to
 grouping and encoding moves, `StoreQueries` packs list and tuple batches
 of forecast queries with one state lookup per pair. The Python adapter

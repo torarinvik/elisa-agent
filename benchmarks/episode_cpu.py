@@ -302,7 +302,7 @@ FORMS: dict[str, tuple[str, str]] = {
     "residency:fresh": ("conversion", "residency:captured"),
     "residency:labeled": ("conversion", "residency:encoded"),
     "page_journal:mixed_records": ("conversion", "page_journal:mixed_payloads"),
-    "planning:fresh_watching": ("conversion", "planning:watching"),
+    "planning:fresh_watching": ("conversion", "planning:reachable_watching"),
     "planning:changing_watching": ("conversion", "planning:labeled_watching"),
     "planning:binding_installation": ("single step", "planning:batched_installation"),
     "planning:single": ("single step", "planning:batched"),
