@@ -21,8 +21,9 @@ def imported_modules(path: Path) -> set[str]:
             names.update(alias.name for alias in node.names)
         elif isinstance(node, ast.ImportFrom) and node.module is not None and node.level == 0:
             names.add(node.module)
-        elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
-              and node.func.attr == "import_module" and node.args
+        elif (isinstance(node, ast.Call) and node.args
+              and ((isinstance(node.func, ast.Attribute) and node.func.attr == "import_module")
+                   or (isinstance(node.func, ast.Name) and node.func.id in {"import_module", "__import__"}))
               and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str)):
             names.add(node.args[0].value)
     return names
@@ -36,6 +37,7 @@ def test_core_and_its_tests_import_only_declared_dependencies() -> None:
                     *(r for group in config.get("dependency-groups", {}).values() for r in group)]
     declared = {re.split(r"[<>=!~\[; ]", r, maxsplit=1)[0].lower().replace("-", "_")
                 for r in requirements}
+    assert "elisa_learn" not in declared, "Agent consumes Learn through native sources"
     owners = metadata.packages_distributions()
     allowed = set(sys.stdlib_module_names) | {"nca"} | declared
     test_modules = {p.stem for p in (ROOT / "tests").rglob("*.py")}
@@ -45,6 +47,7 @@ def test_core_and_its_tests_import_only_declared_dependencies() -> None:
         unexpected = []
         for module in imported_modules(path):
             name = module.split(".")[0]
+            assert name != "elisa_learn", (path, module)
             distributions = {d.lower().replace("-", "_") for d in owners.get(name, ())}
             if name not in allowed | local and not distributions & declared:
                 unexpected.append(module)
@@ -66,8 +69,11 @@ def test_import_scanner_checks_nested_and_dynamic_imports(tmp_path: Path) -> Non
     source = tmp_path / "sample.py"
     source.write_text('def f():\n    import hypothetical_plugin\n'
                       '    from another_plugin import Expert\n'
-                      '    importlib.import_module("dynamic_plugin.impl")\n')
-    assert imported_modules(source) == {"hypothetical_plugin", "another_plugin", "dynamic_plugin.impl"}
+                      '    importlib.import_module("dynamic_plugin.impl")\n'
+                      '    __import__("direct_plugin")\n'
+                      '    import_module("another_plugin.impl")\n')
+    assert imported_modules(source) == {"hypothetical_plugin", "another_plugin", "dynamic_plugin.impl",
+                                        "direct_plugin", "another_plugin.impl"}
 
 
 def test_native_dependencies_stay_within_core_and_declared_learn_interfaces() -> None:
