@@ -182,14 +182,10 @@ def binding_installation() -> Callable[[], int]:
 
 def batched_installation() -> tuple[Callable[[], int], Callable[[], None]]:
     """Plan the installation control's scopes 64 at a time, each grounded as its own installation."""
-    from nca import native
-    from nca.planner.scoped_batch import scoped_shallow
+    from nca.planner import plan_batch
 
     modules = _joins()
     requests = [(scope, "goal") for scope in _paired_scopes() * 8]
-    kernel = native.load("planning")
-    if kernel is None:
-        raise RuntimeError("the native planning kernel is not available")
     expected = [GroundPlanner(modules, scope, goals=(goal,), specialization_fuel=3).shallow(goal, fuel=3)
                 for scope, goal in requests]
     latest: list[Any] = []
@@ -197,7 +193,7 @@ def batched_installation() -> tuple[Callable[[], int], Callable[[], None]]:
     def run() -> int:
         # Packing the scopes is timed. The plans stay packed for a native consumer;
         # the check decodes them outside the timed batches.
-        latest[:] = [scoped_shallow(kernel, modules, requests, fuel=3, specialization_fuel=3)]
+        latest[:] = [plan_batch(modules, requests, fuel=3)]
         return len(requests)
 
     def check() -> None:

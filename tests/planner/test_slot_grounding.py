@@ -127,6 +127,19 @@ def test_a_batch_answers_every_request_as_the_reference_search() -> None:
                 assert found == _shallow(index, len(modules), available, goal, fuel, frozenset())
 
 
+def test_public_batch_rejects_replaced_manifests() -> None:
+    from nca.planner import plan_batch, ScopedRequests
+
+    module = Declaration(Manifest("producer", "1", Contract(("a",), "b")))
+    requests = [(("a",), "b"), (("a",), "c")]
+    packed = ScopedRequests([module], requests)
+    assert list(plan_batch([module], packed, fuel=2)) == [plan([module], *row, fuel=2) for row in requests]
+    module.manifest = Manifest("producer", "2", Contract(("a",), "c"))
+    with pytest.raises(ValueError, match="earlier manifests"):
+        plan_batch([module], packed, fuel=2)
+    assert list(plan_batch([module], requests, fuel=2)) == [plan([module], *row, fuel=2) for row in requests]
+
+
 def test_a_batch_reports_the_request_that_exhausts_its_budget() -> None:
     modules = [Declaration(Manifest("wrap", "1", GENERIC[2], 0., (Calls(1., .5),))),
                Declaration(Manifest("pair", "1", GROUND[3]))]

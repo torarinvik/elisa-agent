@@ -1569,7 +1569,11 @@ an encoded plan of givens, maps and applications with their grounded
 bindings. Its buffers grow up to the request budgets and are reused from
 request to request; a request that exhausts one gets a status of its own
 and the rest are still answered.
-[scoped_shallow](src/nca/planner/scoped_batch.py) packs the requests once
+Use [nca.planner.plan_batch](src/nca/planner/scoped_batch.py) for a sequence
+of ground requests over an input-determined library. For example,
+`plan_batch(modules, [(available, goal), (other_inputs, other_goal)], fuel=3)`
+packs both requests. To reuse the encoding, pass `ScopedRequests(modules, requests)`
+and rebuild it when a manifest changes. The planner grounds each request
 and returns `ScopedPlans`, which builds a plan's terms when it is read and
 raises `MemoryError` for an exhausted request, as `GroundPlanner.shallow`
 does. `tests/planner/test_slot_grounding.py` compares every plan of a batch

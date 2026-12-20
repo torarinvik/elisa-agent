@@ -36,6 +36,11 @@ from nca.abi import (App, Binding, Contract, Module, ScopedName, Term, TypeId, V
                      parse_type, resolve, seq_type, type_variables, variables_of, unify)
 from nca.index import ProducerIndex, rename_apart
 from nca.planner.ground import DEFAULT_FRONTIER_BYTES, GroundPlanner, UnsupportedContract, grounded
+from nca.planner.scoped_batch import (
+    plan_batch as plan_batch,
+    ScopedPlans as ScopedPlans,
+    ScopedRequests as ScopedRequests,
+)
 from nca.planner.specialize import (
     DEFAULT_SPECIALIZATION_BYTES,
     CoverageBatch as CoverageBatch,

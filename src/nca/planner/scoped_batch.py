@@ -14,6 +14,7 @@ from collections.abc import Sequence
 from types import ModuleType
 from typing import overload
 
+from nca import native
 from nca.abi import Binding, Module, TypeId
 from nca.planner.ground import DEFAULT_EXPANSION_BYTES, DEFAULT_FRONTIER_BYTES
 from nca.planner.scoped import _Library, _library
@@ -149,6 +150,26 @@ class ScopedRequests:
         return len(self.given_ends)
 
 
+def plan_batch(modules: Sequence[Module],
+               requests: Sequence[tuple[Sequence[TypeId], TypeId]] | ScopedRequests, *,
+               fuel: int = 8, specialization_fuel: int | None = None,
+               max_specialization_bytes: int = DEFAULT_SPECIALIZATION_BYTES,
+               max_expansion_bytes: int = DEFAULT_EXPANSION_BYTES,
+               max_workspace_bytes: int = DEFAULT_FRONTIER_BYTES) -> ScopedPlans:
+    """Find shallow witnesses for ground requests over an input-determined library.
+
+    Pass ScopedRequests to reuse an encoding while the declarations stay fixed.
+    Read individual results to decode them or pass the packed batch to the slotted runner.
+    """
+    kernel = native.load("planning")
+    if kernel is None:
+        raise RuntimeError("batch planning requires the native planning extension")
+    return scoped_shallow(kernel, modules, requests, fuel=fuel,
+                          specialization_fuel=fuel if specialization_fuel is None else specialization_fuel,
+                          max_specialization_bytes=max_specialization_bytes,
+                          max_expansion_bytes=max_expansion_bytes, max_workspace_bytes=max_workspace_bytes)
+
+
 def scoped_shallow(kernel: ModuleType, modules: Sequence[Module],
                    requests: Sequence[tuple[Sequence[TypeId], TypeId]] | ScopedRequests, *, fuel: int,
                    specialization_fuel: int,
@@ -168,12 +189,16 @@ def scoped_shallow(kernel: ModuleType, modules: Sequence[Module],
     if fuel > specialization_fuel:
         # Scopes grounded to a depth hold every witness up to that depth and no deeper.
         raise ValueError("fuel exceeds specialization_fuel")
-    if not isinstance(requests, ScopedRequests):
+    if isinstance(requests, ScopedRequests):
+        # Constructor IDs belong to the declarations used when packing.
+        library = requests._library
+        if len(library.modules) != len(modules) or any(
+                current is not original or current.manifest is not manifest
+                for current, original, manifest in zip(modules, library.modules, library.manifests, strict=True)):
+            raise ValueError("the requests were packed for another library or earlier manifests")
+    else:
         requests = ScopedRequests(modules, requests)
-    # Packed requests plan with the library they were packed for: their type words are its own.
-    library = requests._library
-    if len(library.modules) != len(modules) or any(a is not b for a, b in zip(library.modules, modules)):
-        raise ValueError("the requests were packed for another library")
+        library = requests._library
     program = library.program
     givens, given_ends, goals, goal_ends = requests.givens, requests.given_ends, requests.goals, requests.goal_ends
     arities, sequence = library.arities, library.sequence
