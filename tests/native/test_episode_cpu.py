@@ -6,6 +6,7 @@ import runpy
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -103,14 +104,59 @@ def test_inverse_and_storage_controls_require_native_execution() -> None:
         assert "native execution is disabled" in rows[0]
 
 
+def child_report(command: list[str], share: float, growth: bool | None = None) -> dict[str, Any]:
+    provider = command[2]
+    kernel = command[command.index("--kernel") + 1]
+    budget = int(command[command.index("--cpu-budget") + 1])
+    entries = [command[i + 1] for i, arg in enumerate(command) if arg == "--entry"] or ["replay"]
+    hosts = {
+        "residency:fresh": ["encode_compact"],
+        "residency:labeled": ["encode_compact"],
+        "planning:fresh_watching": ["discover_observations", "goal_values", "encode_observations"],
+    }.get(provider, [])
+    calls = dict.fromkeys(entries, 2 if provider == "planning:competing_batch" else 1)
+    calls.update(dict.fromkeys(hosts, 1))
+    entries.extend(hosts)
+    return dict(provider=provider, kernel=kernel, entry=entries if len(entries) > 1 else entries[0],
+                host_charged_entries=hosts, calls_per_batch=calls, cpu_budget_percent=budget,
+                within_budget=share <= budget, within_growth_budget=growth,
+                samples=[dict(outside_percent=share, mean_batch_ms=1, process_ns=1000000,
+                              native_ns=1000000 - round(share * 10000), steps=32,
+                              crossings=32 * sum(calls.values())) for _ in range(5)])
+
+
+@pytest.mark.parametrize(("field", "value"), [
+    ("provider", "planning:other"), ("kernel", "episodes"), ("entry", "solve"),
+    ("calls_per_batch", {}), ("host_charged_entries", ["unexpected"]),
+    ("process_ns", None), ("native_ns", 0), ("native_ns", 999999),
+    ("steps", 0), ("crossings", 0), ("crossings", 31), ("mean_batch_ms", float("nan")),
+])
+def test_suite_rejects_unverified_evidence(field: str, value: object, monkeypatch: pytest.MonkeyPatch) -> None:
+    script = Path(__file__).resolve().parents[2] / "benchmarks" / "episode_cpu.py"
+    workloads = runpy.run_path(str(script))["workloads"]
+
+    def run(command: list[str], **_: object) -> subprocess.CompletedProcess[str]:
+        report = child_report(command, 0.5)
+        target = report if field in report else report["samples"][-1]
+        if value is None:
+            del target[field]
+        else:
+            target[field] = value
+        return subprocess.CompletedProcess(command, 0, json.dumps(report), "")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    assert workloads(["planning:installed_inverse"], 10) == 1
+
+
 def test_failed_process_cannot_pass_with_compliant_samples(monkeypatch: pytest.MonkeyPatch,
                                                             capsys: pytest.CaptureFixture[str]) -> None:
     script = Path(__file__).resolve().parents[2] / "benchmarks" / "episode_cpu.py"
     workloads = runpy.run_path(str(script))["workloads"]
-    report = json.dumps(dict(cpu_budget_percent=1, within_budget=True, within_growth_budget=None,
-                             samples=[dict(outside_percent=0.5, mean_batch_ms=1)] * 5))
-    failed = subprocess.CompletedProcess(["python"], 1, report, "cleanup failed")
-    monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: failed)
+
+    def failed(command: list[str], **_: object) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(command, 1, json.dumps(child_report(command, 0.5)), "cleanup failed")
+
+    monkeypatch.setattr(subprocess, "run", failed)
     assert workloads(["planning:installed_inverse"]) == 1
     assert "cleanup failed" in capsys.readouterr().out
 
@@ -174,8 +220,7 @@ def test_comparison_requires_matching_native_operation(
     def run(command: list[str], **_: object) -> subprocess.CompletedProcess[str]:
         calls.append(command[2:])
         share = 11.0 if command[2] == batch else 0.5
-        report = json.dumps(dict(cpu_budget_percent=10, within_budget=share <= 10, within_growth_budget=None,
-                                 samples=[dict(outside_percent=share, mean_batch_ms=1)] * 5))
+        report = json.dumps(child_report(command, share))
         return subprocess.CompletedProcess(command, int(share > 10), report, "")
 
     monkeypatch.setattr(subprocess, "run", run)
@@ -195,8 +240,7 @@ def test_another_form_passes_only_while_its_native_control_complies(
 
     def run(command: list[str], **_: object) -> subprocess.CompletedProcess[str]:
         share = comparison_share if command[2] == "residency:labeled" else native_share
-        report = json.dumps(dict(cpu_budget_percent=5, within_budget=share <= 5, within_growth_budget=None,
-                                 samples=[dict(outside_percent=share, mean_batch_ms=1)] * 5))
+        report = json.dumps(child_report(command, share))
         return subprocess.CompletedProcess(command, int(share > 5), report, "")
 
     monkeypatch.setattr(subprocess, "run", run)
@@ -219,9 +263,7 @@ def test_bound_native_success_cannot_hide_control_failure(
     def run(command: list[str], **_: object) -> subprocess.CompletedProcess[str]:
         labeled = command[2] == "residency:labeled"
         peak = share if labeled else 0.5
-        report = dict(cpu_budget_percent=10, within_budget=peak <= 10,
-                      within_growth_budget=growth if labeled else None,
-                      samples=[dict(outside_percent=peak, mean_batch_ms=1)] * 5)
+        report = child_report(command, peak, growth if labeled else None)
         return subprocess.CompletedProcess(command, code if labeled else 0, json.dumps(report), error if labeled else "")
 
     monkeypatch.setattr(subprocess, "run", run)
@@ -264,8 +306,7 @@ def test_workload_budget_reaches_child_and_preserves_growth_check(
 
     def run(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
         assert command[command.index("--cpu-budget") + 1] == str(budget)
-        report = dict(cpu_budget_percent=budget, within_budget=budget >= 5, within_growth_budget=growth_ok,
-                      samples=[dict(outside_percent=2.0, mean_batch_ms=0.5)] * 5)
+        report = child_report(command, 2.0, growth_ok)
         return subprocess.CompletedProcess(command, expected, json.dumps(report), "")
 
     monkeypatch.setattr(subprocess, "run", run)
@@ -280,10 +321,14 @@ def test_milestone_fails_closed_on_incomplete_or_failed_child(
         monkeypatch: pytest.MonkeyPatch, count: int, budget: int, exit_code: int) -> None:
     script = Path(__file__).resolve().parents[2] / "benchmarks" / "episode_cpu.py"
     workloads = runpy.run_path(str(script))["workloads"]
-    report = dict(cpu_budget_percent=budget, within_budget=True, within_growth_budget=None,
-                  samples=[dict(outside_percent=0.5, mean_batch_ms=1)] * count)
-    child = subprocess.CompletedProcess(["python"], exit_code, json.dumps(report), "")
-    monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: child)
+
+    def child(command: list[str], **_: object) -> subprocess.CompletedProcess[str]:
+        report = child_report(command, 0.5)
+        report["cpu_budget_percent"] = budget
+        report["samples"] = report["samples"][:count]
+        return subprocess.CompletedProcess(command, exit_code, json.dumps(report), "")
+
+    monkeypatch.setattr(subprocess, "run", child)
     assert workloads(["planning:installed_inverse"], 5) == 1
 
 

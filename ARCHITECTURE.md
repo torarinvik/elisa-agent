@@ -2032,7 +2032,12 @@ standard output (including the unrounded JSON samples) and standard error
 of each completed child. Choose a new directory outside the checkout.
 The suite compiles each kernel once in a temporary directory. Each child
 instruments its own wrapper, links its own extension and verifies the loaded
-path. The next suite invocation starts with an empty build directory.
+path. Before accepting a row, the parent checks the provider, kernel,
+entry points, host charges and call schedule against the requested control.
+For every sample it checks the total crossings and recomputes the CPU
+share from the process and native times. The child checks each entry's
+call count separately. The next suite invocation starts with an empty
+build directory.
 Keep sources and toolchain fixed during a run.
 
 For goal inference and inverse fitting, `crossings` includes the native

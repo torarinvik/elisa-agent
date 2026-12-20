@@ -24,6 +24,7 @@ import argparse
 import ctypes
 import importlib
 import json
+import math
 import os
 import resource
 import subprocess
@@ -35,7 +36,7 @@ import tracemalloc
 from fractions import Fraction
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from nca import native
 
@@ -682,6 +683,8 @@ def _measure(entry: tuple[str, str, str, tuple[str, ...], tuple[str, ...]], budg
         samples = report["samples"]
         if len(samples) != DEFAULT_SAMPLES or report["cpu_budget_percent"] != budget:
             raise ValueError("incomplete sample set or mismatched CPU budget")
+        plan = _plan(argparse.ArgumentParser(add_help=False), [provider, "--kernel", kernel, *arguments])
+        _verify_evidence(report, plan)
         status = cpu_status(samples, budget)
         shares = [sample["outside_percent"] for sample in samples]
         batch = sum(sample["mean_batch_ms"] for sample in samples) / len(samples)
@@ -692,7 +695,7 @@ def _measure(entry: tuple[str, str, str, tuple[str, ...], tuple[str, ...]], budg
             raise ValueError(f"unexpected exit {done.returncode} after CPU report")
         if report["within_growth_budget"] is False:
             compliant = None
-    except (KeyError, TypeError, ValueError) as error:
+    except (KeyError, TypeError, ValueError, OverflowError) as error:
         reason = (done.stderr.strip().splitlines() or [f"invalid CPU report ({error})"])[-1]
         return f"| {name} | `{provider}` | failed: {reason[:100]} | | | | |", None
     return (f"| {name} | `{provider}` | {min(shares):.2f}–{max(shares):.2f}% | {batch:.3f} ms | "
@@ -747,16 +750,17 @@ def _workloads(selected: list[str], budget: int, reports: Path | None, shared: s
     return 1 if failed else 0
 
 
-def main() -> int:
-    common = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
-    common.add_argument("--cpu-budget", type=int, choices=(1, 5, 10), default=1,
-                        help="maximum outside-Elisa CPU percent per sample (strict 1, intermediate 5, milestone 10)")
-    common.add_argument("--reports", type=Path, help="new directory for raw workload reports")
-    options, remaining = common.parse_known_args()
-    if remaining[:1] == ["--workloads"]:
-        return workloads(remaining[1:], options.cpu_budget, options.reports)
-    if options.reports is not None:
-        common.error("--reports requires --workloads")
+class _Plan(NamedTuple):
+    args: argparse.Namespace
+    entries: list[str]
+    calls: list[int | Fraction]
+    boundaries: tuple[str, ...]
+    profile_indices: range
+    others: dict[str, list[str]]
+    other_calls: dict[str, list[Fraction]]
+
+
+def _plan(common: argparse.ArgumentParser, argv: list[str]) -> _Plan:
     parser = argparse.ArgumentParser(description=__doc__, parents=[common])
     parser.add_argument("provider", help="installed module:factory, or --workloads [NAME ...] for every workload")
     parser.add_argument("--kernel", choices=("episodes", "planning", "goal_model", "causal", "forecasting", "branching", "horizon", "adaptive", "residency", "page_journal", "indexed_pages", "decoding"), default="episodes")
@@ -782,7 +786,7 @@ def main() -> int:
     parser.add_argument("--samples", type=int, default=DEFAULT_SAMPLES)
     parser.add_argument("--max-growth-bytes", type=int,
                         help="limit process peak RSS growth across timed samples after warmup")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if args.max_growth_bytes is not None and args.max_growth_bytes < 0:
         parser.error("expected a nonnegative memory growth limit")
     if args.entry and args.kernel in ("forecasting", "horizon"):
@@ -797,10 +801,10 @@ def main() -> int:
     if any(entry not in owned[args.kernel] if args.kernel in owned else entry in claimed
            for entry in args.entry or ()):
         parser.error("entry does not belong to the selected kernel")
-    entries = args.entry or [{"planning": "solve", "goal_model": "fresh", "episodes": "run", "causal": "infer", "forecasting": "score", "branching": "decide", "horizon": "run", "adaptive": "run", "residency": "replay", "page_journal": "write", "indexed_pages": "read_encoded_into", "decoding": "decode_many"}[args.kernel]]
+    entries: list[str] = args.entry or [{"planning": "solve", "goal_model": "fresh", "episodes": "run", "causal": "infer", "forecasting": "score", "branching": "decide", "horizon": "run", "adaptive": "run", "residency": "replay", "page_journal": "write", "indexed_pages": "read_encoded_into", "decoding": "decode_many"}[args.kernel]]
     if len(set(entries)) != len(entries):
         parser.error("specify each entry once")
-    calls = args.calls_per_batch or [1]
+    calls: list[int | Fraction] = args.calls_per_batch or [1]
     if len(calls) == 1:
         calls = calls * len(entries)
     if len(calls) != len(entries) or min(calls) < 1:
@@ -825,14 +829,57 @@ def main() -> int:
         other_calls.setdefault(kernel, []).append(share)
     if args.batches < 2 or args.samples < 2:
         parser.error("use at least two batches and samples")
+    return _Plan(args, entries, calls, boundaries, profile_indices, others, other_calls)
+
+
+def _verify_evidence(report: dict[str, Any], plan: _Plan) -> None:
+    """Bind the child timings to the requested operation, including host-charged calls."""
+    args = plan.args
+    if report["provider"] != args.provider or report["kernel"] != args.kernel:
+        raise ValueError("wrong provider or kernel")
+    entries = plan.entries + [entry for group in plan.others.values() for entry in group]
+    calls = [*plan.calls, *(count for group in plan.other_calls.values() for count in group)]
+    if (report["entry"] != (entries[0] if len(entries) == 1 else entries)
+            or report["host_charged_entries"] != list(plan.boundaries)
+            or report["calls_per_batch"] != dict(zip(entries, map(float, calls), strict=True))):
+        raise ValueError("native entries or call schedule differ from request")
+    # Each periodic entry can independently round up or down for a partial period.
+    minimum = sum(math.floor(args.batches * rate) for rate in calls)
+    maximum = sum(math.ceil(args.batches * rate) for rate in calls)
+    for sample in report["samples"]:
+        total, native_time = sample["process_ns"], sample["native_ns"]
+        if (type(total) is not int or type(native_time) is not int or not 0 < native_time <= total
+                or sample["outside_percent"] != 100 * (total - native_time) / total):
+            raise ValueError("inconsistent process and native CPU times")
+        if type(sample["crossings"]) is not int or not minimum <= sample["crossings"] <= maximum:
+            raise ValueError("unexpected native crossing count")
+        if type(sample["steps"]) is not int or sample["steps"] < args.batches:
+            raise ValueError("incomplete workload")
+        if not math.isfinite(sample["mean_batch_ms"]) or sample["mean_batch_ms"] <= 0:
+            raise ValueError("invalid batch time")
+
+
+def main() -> int:
+    common = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
+    common.add_argument("--cpu-budget", type=int, choices=(1, 5, 10), default=1,
+                        help="maximum outside-Elisa CPU percent per sample (strict 1, intermediate 5, milestone 10)")
+    common.add_argument("--reports", type=Path, help="new directory for raw workload reports")
+    options, remaining = common.parse_known_args()
+    if remaining[:1] == ["--workloads"]:
+        return workloads(remaining[1:], options.cpu_budget, options.reports)
+    if options.reports is not None:
+        common.error("--reports requires --workloads")
+    plan = _plan(common, sys.argv[1:])
+    args, entries, calls, boundaries, profile_indices, others, other_calls = plan
     if os.getenv("NCA_NATIVE") == "0":
-        parser.error("native execution is disabled")
+        common.error("native execution is disabled")
     os.environ["NCA_NATIVE"] = "required"
     with tempfile.TemporaryDirectory() as work:
         timed = [(instrumented(Path(work), args.kernel, entries, profile_host=args.profile_host), len(entries))]
         for kernel, names in others.items():
             timed.append((instrumented(Path(work) / kernel, kernel, names), len(names)))
-            entries, calls = entries + names, calls + other_calls[kernel]
+            entries.extend(names)
+            calls.extend(other_calls[kernel])
         clock = Clocks(timed)
         module, factory = args.provider.split(":", 1)
         provided = getattr(importlib.import_module(module), factory)()
