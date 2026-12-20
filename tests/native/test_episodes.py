@@ -18,7 +18,7 @@ from nca import native
 from nca.abi import Contract, Manifest as RuleManifest
 from nca.episodes import Expert, GraphSession, Packed, PlannedSession, PortExpert, PreparedChain, PreparedComputedMap, PreparedGraph, PreparedSequenceMap, Result, Session, Workspace
 from nca.learning.native_search import NativeEnumeration, NativeWitnessLibrary
-from standalone_runtime import embedded_runtime
+from standalone_runtime import embedded_runtime, planner_project
 
 HERE = Path(__file__).parent
 
@@ -43,7 +43,11 @@ def test_native_planner(tmp_path: Path, source: str, stage: int, level: str) -> 
     compiler = os.getenv(variable)
     if not compiler:
         pytest.skip(f"set {variable} for the standalone planner")
-    if stage == 0 and source in ("goal_model", "planning"):
+    entry = HERE / (source + ".elisa")
+    command = [compiler]
+    project = stage == 0 and source in ("goal_model", "planning")
+    if project:
+        command.extend(planner_project(tmp_path, entry))
         runtime = embedded_runtime(tmp_path, level)
     else:
         installed = os.getenv("ELISA_RUNTIME_OBJ")
@@ -52,8 +56,10 @@ def test_native_planner(tmp_path: Path, source: str, stage: int, level: str) -> 
         runtime = Path(installed)
     flags = ("-fstrict-fp",) if stage == 0 else native.compile_flags()
     obj = tmp_path / (source + ".o")
-    subprocess.run([compiler, *flags, level, "-emit", "obj", "-o", obj, HERE / (source + ".elisa")],
-                   check=True, timeout=30)
+    command.extend([*flags, level, "-emit", "obj", "-o", str(obj)])
+    if not project:
+        command.append(str(entry))
+    subprocess.run(command, check=True, timeout=30)
     program = tmp_path / source
     subprocess.run(["cc", obj, runtime, "-lm", "-o", program], check=True, timeout=10)
     subprocess.run([program], cwd=tmp_path, check=True, timeout=5)

@@ -1,6 +1,5 @@
 include "./stochastic.elisa.inc"
-
-extern exp(x: f64) -> f64
+include "estimation/softmax.elisa"
 
 # Soft Bellman values and their weight derivatives (§92.2). Transition
 # rows are indexed by state * actions + choice. Empty rows are permitted
@@ -144,21 +143,6 @@ module Inverse:
                         raise PlanningError.InvalidCost if not Stochastic::finite(worth)
                         scores[row] <- worth
                         best <- worth if row == first or worth > best
-
-        def centered(worth: f64, best: f64, sureness: f64) -> f64:
-            difference: f64 = worth - best
-            if sureness == 0.0:
-                0.0
-            elif Stochastic::finite(difference) or sureness >= 1.0:
-                sureness * difference
-            else:
-                sureness * worth - sureness * best
-
-        def log_normalizer(scores: view[f64], best: f64, sureness: f64) -> f64 can[Abort.Panic]:
-            scale: f64 =
-                for worth in scores |total: mutable f64 = 0.0| -> total:
-                    total += exp(centered(worth, best, sureness))
-            log(scale)
 
     public:
         # limits[k-1] ends the observations with k moves left. A query root
@@ -327,11 +311,11 @@ module Inverse:
                                 try hard_layer(actions, ends, targets, chances, rewards[:], order[starts[depth + 1]:starts[depth]], history[:], offset, scores[:], along or depth == 0, depth == 0)
                                 for entry in first..<stop |mixed, policy|:
                                     mass: f64 = |policy|
-                                        base = grouped[entry]
-                                        best = history[offset + base / actions]
-                                        for action in 0..<actions |policy, total: f64 = 0.0| -> total:
-                                            policy[action] <- exp(centered(scores[base + action], best, sureness))
-                                            total += policy[action]
+                                        row, best =
+                                            base = grouped[entry]
+                                            (scores[base:base + actions], history[offset + base / actions])
+                                        assert(row.len == policy[:].len)
+                                        Softmax::weights(row, best, sureness, policy[:]) can Abort.Panic
                                     for action, chance in policy.enumerate() |mixed|:
                                         mixed[indices[entry] * actions + action.i64()] += share * (chance / mass)
                             first <- stop
@@ -374,8 +358,11 @@ module Inverse:
                                 if reuse:
                                     for state in order[starts[depth + 1]:starts[depth]] |history|:
                                         history[spare + state] <-
-                                            base: i64 = state * actions
-                                            log_normalizer(scores[base:base + actions], history[layer_base + state], sureness)
+                                            choices =
+                                                base: i64 = state * actions
+                                                scores[base:base + actions]
+                                            assert(choices.len > 0)
+                                            Softmax::log_normalizer(choices, history[layer_base + state], sureness) can Abort.Panic
                                 for entry in first..<stop |likelihoods| -> likelihoods:
                                     row: i64 = grouped[entry]
                                     state: i64 = row / actions
@@ -383,9 +370,12 @@ module Inverse:
                                         if reuse:
                                             history[spare + state]
                                         else:
-                                            base: i64 = state * actions
-                                            log_normalizer(scores[base:base + actions], history[layer_base + state], sureness)
-                                    likelihoods[indices[entry] * goals + column.i64()] <- centered(scores[row], history[layer_base + state], sureness) - normalizer
+                                            choices =
+                                                base: i64 = state * actions
+                                                scores[base:base + actions]
+                                            assert(choices.len > 0)
+                                            Softmax::log_normalizer(choices, history[layer_base + state], sureness) can Abort.Panic
+                                    likelihoods[indices[entry] * goals + column.i64()] <- Softmax::centered(scores[row], history[layer_base + state], sureness) - normalizer
                             first <- stop
                 impossible: f64 = log(0.0)
                 weights: mutable darray[f64] = [log(priors[goal]) for goal in supported]

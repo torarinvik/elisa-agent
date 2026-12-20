@@ -1,11 +1,14 @@
 """Link Stage0 hosts that include their own collection runtime."""
 
+import json
 import os
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
+
+from nca import native
 
 
 def embedded_runtime(directory: Path, level: str) -> Path:
@@ -23,3 +26,12 @@ def embedded_runtime(directory: Path, level: str) -> Path:
     shared = "-dynamiclib" if sys.platform == "darwin" else "-shared"
     subprocess.run(["cc", shared, runtime, "-lm", "-o", library], check=True, timeout=10)
     return library
+
+
+def planner_project(directory: Path, entry: Path) -> tuple[str, ...]:
+    """Stage0 accepts include directories through its project interface."""
+    learn = Path(os.environ[native.LEARN_SOURCES]).resolve()
+    target = {"entry": str(entry.resolve()), "include-dirs": [str(learn)]}
+    project = directory / "project.json"
+    project.write_text(json.dumps({"targets": {"planner": target}}))
+    return "build", "--project", str(project)

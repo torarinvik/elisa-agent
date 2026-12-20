@@ -3528,7 +3528,9 @@ For example, Agent defines the source trust objective and stopping policy,
 while Learn factors and solves the Newton system. Learn evaluates, fits and
 projects a supplied polynomial basis. Agent controls the degree search, term
 budget and candidate retention. Agent selects the replay prefix and Learn
-shuffles it. The dependency runs from Agent to Learn.
+shuffles it. In inverse planning, Agent computes action values and chooses
+when to reuse a normalizer. Learn computes the scaled softmax weights and
+log normalizers from those values. The dependency runs from Agent to Learn.
 
 Set `--learn` or `ELISA_LEARN_SOURCES` to the `src` folder of a Learn checkout
 or source distribution. The native builder checks the direct source interfaces

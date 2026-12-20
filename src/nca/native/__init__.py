@@ -48,6 +48,7 @@ LEARN_INTERFACES = (
     "estimation/least_squares.elisa",
     "estimation/linear.elisa",
     "estimation/polynomial.elisa",
+    "estimation/softmax.elisa",
     "objectives/grouping.elisa",
 )
 _SQLITE_JOURNAL = Path(__file__).with_name("page_journal.elisa").resolve()
