@@ -17,6 +17,10 @@ def write(path: cstr, frames: darray[JournalFrame]) -> i64 error[PageJournalErro
     try PageJournal::write(path, frames)
 
 @python_release_gil
+def write_labeled(path: cstr, names: darray[sview], frames: view[i64], labels: view[i64], cutoffs: view[i64], pages: view[i64], payload: view[u8]) -> i64 error[PageJournalError] can[Abort.Panic, Memory.Allocate]:
+    try PageJournal::write_labeled(path, &names, frames, labels, cutoffs, pages, payload)
+
+@python_release_gil
 def write_encoded(path: cstr, names: darray[sview], frames: view[i64], groups: view[i64], pages: view[i64], payload: view[u8]) -> i64 error[PageJournalError] can[Abort.Panic, Memory.Allocate]:
     try PageJournal::write_encoded(path, &names, frames, groups, pages, payload)
 
@@ -30,4 +34,5 @@ export pymodule page_journal:
     fn read_cached_into
     fn read_working_into
     fn write
+    fn write_labeled
     fn write_encoded

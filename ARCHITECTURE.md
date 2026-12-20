@@ -3360,10 +3360,13 @@ can diverge from its isolated run.
 
 `page_journal:encoded --kernel page_journal --entry write_encoded`
 advances three durable channels with a fixed retention window in batches of
-256 clock steps. `page_journal:labeled --kernel page_journal --entry write`
-also converts Python frames at each call. SQLite CPU time is inside the
-native call. The packed control passes the CPU gate and the labeled
-control exceeds the allowance.
+256 clock steps. `page_journal:labeled --kernel page_journal --entry write_labeled`
+also converts Python frames at each call. Both controls must pass independently.
+The labeled path interns channel names for the batch and passes their indices
+in expiry order followed by write order within each frame. Elisa groups writes
+by channel, preserving expiry precedence and page order, and releases the
+decoded pages after each frame. Both paths use the same transaction and
+include SQLite CPU time inside the native call.
 
 `page_journal:working_steps --kernel page_journal --entry advance_encoded`
 advances a live working memory by 256 steps per call across three paged

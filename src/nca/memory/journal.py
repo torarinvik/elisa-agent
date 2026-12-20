@@ -23,25 +23,6 @@ class PageFrame:
     expire: Mapping[str, int] = field(default_factory=dict)
 
 
-class _Page(TypedDict):
-    address: int
-    encoded: bytes
-    keyed: bool
-    key: bytes
-
-
-class _Channel(TypedDict):
-    name: str
-    expires: bool
-    cutoff: int
-    pages: list[_Page]
-
-
-class _Frame(TypedDict):
-    clock: int
-    channels: list[_Channel]
-
-
 class PageReadResult(TypedDict):
     """Clock of the read snapshot and the written row and byte counts."""
 
@@ -55,18 +36,6 @@ class CachedPageReadResult(PageReadResult):
 
     hits: int
     fetches: int
-
-
-def _frame(frame: PageFrame) -> _Frame:
-    groups: dict[str, list[_Page]] = {name: [] for name in frame.expire}
-    for name, address, encoded, key in frame.rows:
-        groups.setdefault(name, []).append(
-            dict(address=address, encoded=encoded, keyed=key is not None, key=key or b"")
-        )
-    return dict(clock=frame.clock, channels=[
-        dict(name=name, expires=name in frame.expire, cutoff=frame.expire.get(name, 0), pages=pages)
-        for name, pages in groups.items()
-    ])
 
 
 class PageJournal:
@@ -93,8 +62,30 @@ class PageJournal:
 
     def write(self, frames: Sequence[PageFrame]) -> int:
         """Commit the frames and return the committed clock."""
+        names: dict[str, int] = {}
+        spans: list[int] = []
+        labels: list[int] = []
+        cutoffs: list[int] = []
+        pages: list[int] = []
+        payload: list[bytes] = []
+        size = 0
+        for frame in frames:
+            for name, cutoff in frame.expire.items():
+                labels.append(names.setdefault(name, len(names)))
+                cutoffs.append(cutoff)
+            for name, address, data, key in frame.rows:
+                labels.append(names.setdefault(name, len(names)))
+                payload.append(data)
+                size += len(data)
+                end = size
+                if key is not None:
+                    payload.append(key)
+                    size += len(key)
+                pages.extend((address, end, -1 if key is None else size))
+            spans.extend((frame.clock, len(cutoffs), len(pages) // 3))
         try:
-            clock: int = self._kernel.write(self._path, [_frame(frame) for frame in frames])
+            clock: int = self._kernel.write_labeled(self._path, list(names), spans, labels, cutoffs, pages,
+                                                    b"".join(payload))
         except self._kernel.PageJournalError as error:
             self._raise(error.code, error.payload)
             raise

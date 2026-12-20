@@ -74,6 +74,49 @@ def test_journal_matches_store_with_pins_expiry_keys_and_empty_values(
         reference.close()
 
 
+def test_labeled_frames_group_interleaved_channels_in_each_generation(
+        journal_path: tuple[Path, Store], tmp_path: Path) -> None:
+    path, _ = journal_path
+    reference_path = tmp_path / "reference.sqlite"
+    reference = Store(reference_path, capacity_bytes=256)
+    frames = [
+        PageFrame(1, [(name, i, bytes([i]), key) for i in range(40)
+                      for name, key in (("b", None), ("a", b""))], {"a": 0, "empty": 0}),
+        PageFrame(1),
+        PageFrame(2, expire={"b": 30}),
+        PageFrame(3, [("a", 40, b"next", None), ("b", 41, b"last", b"x"),
+                      ("a", 41, b"", b"")], {"b": 40, "a": 32}),
+    ]
+    try:
+        for frame in frames:
+            reference.write(frame.rows, frame.clock, expire=frame.expire)
+        journal = PageJournal(path)
+        assert journal.write(frames) == journal.write([]) == 3
+        assert snapshot(path) == snapshot(reference_path)
+    finally:
+        reference.close()
+
+
+def test_labeled_columns_reject_invalid_spans_and_duplicate_expiry(
+        journal_path: tuple[Path, Store]) -> None:
+    path, store = journal_path
+    kernel = native.load("page_journal")
+    assert kernel is not None
+    store.write([("a", 1, b"first", None)], 1)
+    initial = snapshot(path)
+    for frames, labels, cutoffs, pages in (
+        ([2], [], [], []), ([2, -1, 0, 3, 0, 0], [], [], []),
+        ([2, 0, -1, 3, 0, 0], [], [], []), ([2, 0, 0], [0], [], []),
+        ([2, 1, 0], [-1], [2], []), ([2, 1, 0], [1], [2], []),
+        ([2, 1, 0, 3, 3, 0], [0, 0, 0], [2, 3, 4], []),
+        ([2, 0, 1], [0], [], [2, 1, -1]), ([2, 0, 1], [0], [], [2, 0, -2]),
+    ):
+        with pytest.raises(kernel.PageJournalError) as error:
+            kernel.write_labeled(path.as_uri(), ["a"], frames, labels, cutoffs, pages, b"")
+        assert error.value.variant == "InvalidFrame"
+        assert snapshot(path) == initial
+
+
 def test_late_failure_rolls_back_earlier_inserts_and_expiry(journal_path: tuple[Path, Store]) -> None:
     path, store = journal_path
     store.write([("pages", 1, b"first", None)], 1)

@@ -4,11 +4,11 @@ include "./resident_pages.elisa.inc"
 
 extern JournalDatabase
 extern JournalStatement
-extern sqlite3_open_v2(path: cstr, slot: mutable JournalDatabase?&, flags: i32, vfs: u8&?) -> i32
+extern sqlite3_open_v2(path: cstr, slot: mutable (JournalDatabase?)&, flags: i32, vfs: u8&?) -> i32
 extern sqlite3_close(database: JournalDatabase) -> i32
 extern sqlite3_busy_timeout(database: JournalDatabase, milliseconds: i32) -> i32
 extern sqlite3_exec(database: JournalDatabase, sql: cstr, callback: void&?, context: void&?, message: void&?) -> i32
-extern sqlite3_prepare_v2(database: JournalDatabase, sql: cstr, length: i32, slot: mutable JournalStatement?&, remainder: void&?) -> i32
+extern sqlite3_prepare_v2(database: JournalDatabase, sql: cstr, length: i32, slot: mutable (JournalStatement?)&, remainder: void&?) -> i32
 extern sqlite3_step(statement: JournalStatement) -> i32
 extern sqlite3_reset(statement: JournalStatement) -> i32
 extern sqlite3_finalize(statement: JournalStatement) -> i32
@@ -46,7 +46,7 @@ struct JournalChannel:
     name: sview
     expires: bool
     cutoff: i64
-    pages: darray[JournalPage]
+    pages: mutable darray[JournalPage]
 
 struct JournalFrame:
     clock: i64
@@ -81,6 +81,7 @@ module PageJournal:
 
         enum JournalInput:
             Frames(values: darray[JournalFrame])
+            Labeled(names: darray[sview]&, frames: view[i64], labels: view[i64], cutoffs: view[i64], pages: view[i64], payload: view[u8])
             Packed(names: darray[sview]&, frames: view[i64], groups: view[i64], pages: view[i64], payload: view[u8])
             Steps(names: darray[sview]&, limits: view[i64], sizes: view[i64], payload: view[u8])
 
@@ -222,6 +223,8 @@ module PageJournal:
                         for frame in values |current: mutable Snapshot = initial| -> current:
                             region frame_storage:
                                 current <- try advance(database, statements, frame, current)
+                    JournalInput.Labeled(names, frames, labels, cutoffs, pages, payload):
+                        try apply_labeled(database, statements, initial, names, frames, labels, cutoffs, pages, payload)
                     JournalInput.Packed(names, frames, groups, pages, payload):
                         try apply_packed(database, statements, initial, names, frames, groups, pages, payload)
                     JournalInput.Steps(names, limits, sizes, payload):
@@ -270,12 +273,44 @@ module PageJournal:
 
         # JournalLayout::valid has established monotone offsets and valid channel
         # indices for the borrowed input before any transaction starts.
+        def decode_page(pages: view[i64], payload: view[u8], page: usize) -> JournalPage can[Abort.Panic]:
+            first, encoded_end, stop, keyed = JournalLayout::page_bounds(pages, page)
+            JournalPage{address: pages[3 * page], encoded: payload[first:encoded_end], keyed: keyed, key: payload[encoded_end:stop]}
+
         def decode_pages(pages: view[i64], payload: view[u8], start: i64, end: i64) -> darray[JournalPage] can[Abort.Panic, Memory.Allocate]:
-            for page in start..<end |writes: mutable darray[JournalPage] = []| -> writes:
-                value: JournalPage =
-                    first, encoded_end, stop, keyed = JournalLayout::page_bounds(pages, page.usize())
-                    JournalPage{address: pages[3 * page], encoded: payload[first:encoded_end], keyed: keyed, key: payload[encoded_end:stop]}
-                writes.push(value)
+            [decode_page(pages, payload, page.usize()) for page in start..<end]
+
+        struct ChannelPosition:
+            generation: usize
+            position: usize
+
+        def labeled_channels(names: darray[sview]&, frames: view[i64], labels: view[i64], cutoffs: view[i64], pages: view[i64], payload: view[u8], frame: usize, positions: mutable view[ChannelPosition]) -> darray[JournalChannel] error[PageJournalError] can[Memory.Allocate, Abort.Panic]:
+            first_page = frames[3 * frame - 1].usize() if frame > 0 else 0
+            stop = frames[3 * frame + 1].usize()
+            generation = frame + 1
+            expired: mutable darray[JournalChannel] = |positions|
+                first_cutoff = frames[3 * frame - 2].usize() if frame > 0 else 0
+                for index in first_cutoff..<stop |positions, changes: mutable darray[JournalChannel] = []| -> changes:
+                    label = labels[first_page + index].usize()
+                    raise PageJournalError.InvalidFrame if positions[label].generation == generation
+                    positions[label] <- ChannelPosition{generation: generation, position: changes.count}
+                    changes.push(JournalChannel{name: names[label], expires: true, cutoff: cutoffs[index], pages: []})
+            for page in first_page..<frames[3 * frame + 2].usize() |positions, changes: mutable darray[JournalChannel] = expired| -> changes:
+                position = |positions, changes|
+                    label = labels[stop + page].usize()
+                    if positions[label].generation != generation:
+                        positions[label] <- ChannelPosition{generation: generation, position: changes.count}
+                        changes.push(JournalChannel{name: names[label], expires: false, cutoff: 0, pages: []})
+                    positions[label].position
+                changes[position].pages.push(decode_page(pages, payload, page))
+
+        def apply_labeled(database: JournalDatabase, statements: Statements, initial: Snapshot, names: darray[sview]&, frames: view[i64], labels: view[i64], cutoffs: view[i64], pages: view[i64], payload: view[u8]) -> Snapshot error[PageJournalError] can[Abort.Panic, Memory.Allocate]:
+            # A generation keeps the name index reusable without clearing it between frames.
+            positions: mutable darray[ChannelPosition] = [ChannelPosition{generation: 0, position: 0} for _ in 0..<names.count]
+            for frame in 0..<(frames.len / 3) |current: mutable Snapshot = initial, positions| -> current:
+                region frame_storage:
+                    channels = try labeled_channels(names, frames, labels, cutoffs, pages, payload, frame, positions[:])
+                    current <- try advance(database, statements, JournalFrame{clock: frames[3 * frame], channels: channels}, current)
 
         def decode_channels(names: darray[sview]&, groups: view[i64], pages: view[i64], payload: view[u8], start: i64, end: i64) -> darray[JournalChannel] can[Abort.Panic, Memory.Allocate]:
             for group in start..<end |changes: mutable darray[JournalChannel] = []| -> changes:
@@ -461,6 +496,10 @@ module PageJournal:
                 memory.clock < 0 or memory.channels.count != names.count
                 any channel in memory.channels where channel.retention < 0
             try read_points(path, memory, names, points, rows, payload, budget) can Global{Read,Write}
+
+        def write_labeled(path: cstr, names: darray[sview]&, frames: view[i64], labels: view[i64], cutoffs: view[i64], pages: view[i64], payload: view[u8]) -> i64 error[PageJournalError] can[Abort.Panic, Memory.Allocate]:
+            raise PageJournalError.InvalidFrame if not JournalLayout::valid_labeled(names.count, frames, labels, cutoffs, pages, payload)
+            try commit(path, JournalInput.Labeled(names, frames, labels, cutoffs, pages, payload), -1)
 
         def write_encoded(path: cstr, names: darray[sview]&, frames: view[i64], groups: view[i64], pages: view[i64], payload: view[u8]) -> i64 error[PageJournalError] can[Abort.Panic, Memory.Allocate]:
             raise PageJournalError.InvalidFrame if not JournalLayout::valid(names.count, frames, groups, pages, payload)

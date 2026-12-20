@@ -28,6 +28,24 @@ module JournalLayout:
                     groups[4 * index] < 0 or groups[4 * index] >= name_count
                     groups[4 * index + 1] != 0 and groups[4 * index + 1] != 1
                     groups[4 * index + 3] < (groups[4 * index - 1] if index > 0 else 0)
+            valid_payload(pages, payload)
+
+        # Each frame gives a clock and exclusive cutoff and page ends. Its
+        # channel indices list expiries first, then writes in input order.
+        def valid_labeled(names: usize, frames: view[i64], labels: view[i64], cutoffs: view[i64], pages: view[i64], payload: view[u8]) -> bool can[Abort.Panic]:
+            return false if:
+                frames.len % 3 != 0 or pages.len % 3 != 0
+                labels.len != cutoffs.len + pages.len / 3
+                (frames[frames.len - 2] if frames.len > 0 else 0) != cutoffs.len.i64()
+                (frames[frames.len - 1] if frames.len > 0 else 0) != pages.len.i64() / 3
+                any label in labels where label < 0 or label >= names.i64()
+            for index in 0..<(frames.len / 3):
+                return false if:
+                    frames[3 * index + 1] < (frames[3 * index - 2] if index > 0 else 0)
+                    frames[3 * index + 2] < (frames[3 * index - 1] if index > 0 else 0)
+            valid_payload(pages, payload)
+
+        def valid_payload(pages: view[i64], payload: view[u8]) -> bool can[Abort.Panic]:
             consumed: i64 =
                 for page in 0..<(pages.len.i64() / 3) |previous: mutable i64 = 0| -> previous:
                     previous <-

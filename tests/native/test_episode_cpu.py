@@ -198,6 +198,8 @@ def test_every_other_form_names_a_native_control() -> None:
     script = Path(__file__).resolve().parents[2] / "benchmarks" / "episode_cpu.py"
     module = runpy.run_path(str(script))
     providers = {provider for _, provider, *_ in module["WORKLOADS"]}
+    assert {"page_journal:labeled", "page_journal:encoded"} <= providers
+    assert {"page_journal:labeled", "page_journal:encoded"}.isdisjoint(module["FORMS"])
     for provider, (kind, bound) in module["FORMS"].items():
         assert kind in ("reference", "conversion", "single step", "setup")
         assert provider in providers and bound in providers

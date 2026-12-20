@@ -322,7 +322,6 @@ FORMS: dict[str, tuple[str, str]] = {
     "causal:learning": ("conversion", "causal:encoded_posterior"),
     "causal:graph_search": ("setup", "causal:graph_installation"),
     "forecasting:episodes": ("conversion", "forecasting:encoded_episodes"),
-    "page_journal:labeled": ("conversion", "page_journal:encoded"),
     "learning.inquiry:appending": ("single step", "learning.inquiry:replaying_retained_indexed_windows"),
     "learning.inquiry:appending_typed": ("single step", "learning.inquiry:replaying_retained_indexed_windows"),
     "learning.inquiry:appending_indexed": ("single step", "learning.inquiry:replaying_retained_indexed_windows"),
@@ -457,7 +456,7 @@ WORKLOADS: tuple[tuple[str, str, str, tuple[str, ...], tuple[str, ...]], ...] = 
     ("indexed working memory, reads", "page_journal:indexed_working_points", "indexed_pages", ("--entry", "read_working_into"), ()),
     ("working memory, steps", "page_journal:working_steps", "page_journal", ("--entry", "advance_encoded"), ()),
     ("journal writes, encoded", "page_journal:encoded", "page_journal", ("--entry", "write_encoded"), ()),
-    ("journal writes, labeled", "page_journal:labeled", "page_journal", ("--entry", "write"), ()),
+    ("journal writes, labeled", "page_journal:labeled", "page_journal", ("--entry", "write_labeled"), ()),
     ("journal reads, encoded", "page_journal:encoded_reads", "page_journal", ("--entry", "read_into"), ()),
     ("journal reads, cached points", "page_journal:cached_points", "page_journal", ("--entry", "read_cached_into"), ()),
     ("journal reads, uncached points", "page_journal:uncached_points", "page_journal", ("--entry", "read_cached_into"), ()),
@@ -773,7 +772,7 @@ def _plan(common: argparse.ArgumentParser, argv: list[str]) -> _Plan:
                        "enumerate_routes_packed", "enumerate_routes")
     branching_entries = ("plan", "stochastic_decide", "stochastic_plan")
     parser.add_argument("--entry", choices=("fresh", "reachable", *episode_entries, *causal_entries, *branching_entries, "replay", "replay_compact", "record_answers", "consolidate_selected", "consolidate_fitted", "compact_parameters", "sample", "loss_test", "loss_tests", "score", "replay_points", "capture_compact", "replay_reads", "lessons", "lessons_compact", "replay_prefetch", "prefetch", "read_groups", "simulate", "inverse", "inverse_paths", "infer_goals", "infer_goals_into", "expected_moves", "infer_labeled_goals_into", "meaningful_choice", "solve", "pareto", "join", "install", "scoped", "scoped_packed",
-                                            "minimum", "ordered_solve", "ordered_pareto", "populate", "register_ground", "map_sources", "map_sources_into", "write", "write_encoded", "advance_encoded", "update", "update_encoded", "compact_to", "append_bound_records", "lookup_records", "lookup_payloads", "lookup_text_records", "lookup_record_runs", "replay_payloads", "replay_history", "refresh_history", "retained_at_cursor", "refresh_history_batch", "read_records", "decode_record", "lookup_text_payloads", "lookup_columns", "replay_indexed_graphs", "admit_indexed_graph", "valid_record_evidence", "valid_text_evidence", "evict_encoded_into", "evict_text_summary", "evict_text_into", "evict_records_into", "append_record_columns", "remove_record", "append_record", "replace_records", "write_frames_encoded", "read_into", "read_encoded_into", "read_cached_into", "read_working_into", "read_and_replay_into",
+                                            "minimum", "ordered_solve", "ordered_pareto", "populate", "register_ground", "map_sources", "map_sources_into", "write", "write_labeled", "write_encoded", "advance_encoded", "update", "update_encoded", "compact_to", "append_bound_records", "lookup_records", "lookup_payloads", "lookup_text_records", "lookup_record_runs", "replay_payloads", "replay_history", "refresh_history", "retained_at_cursor", "refresh_history_batch", "read_records", "decode_record", "lookup_text_payloads", "lookup_columns", "replay_indexed_graphs", "admit_indexed_graph", "valid_record_evidence", "valid_text_evidence", "evict_encoded_into", "evict_text_summary", "evict_text_into", "evict_records_into", "append_record_columns", "remove_record", "append_record", "replace_records", "write_frames_encoded", "read_into", "read_encoded_into", "read_cached_into", "read_working_into", "read_and_replay_into",
                                             "forward", "specialize", "ground", "install_joined", "install_scoped", "scoped_shallow", "scoped_slotted", "generations", "positional", "map_witness", "map_batch", "map_indexed_batch", "coverage", "coverage_batch", "witnesses", "ordered_witnesses", "stable", "shallow", "prefixes", "depths", "extract", "risk_prices", "route_bounds"),
                         action="append", help="native operation (repeat for multiple operations)")
     parser.add_argument("--with", dest="others", action="append", default=[], metavar="KERNEL:ENTRY:CALLS",
@@ -795,7 +794,7 @@ def _plan(common: argparse.ArgumentParser, argv: list[str]) -> _Plan:
     owned = {"goal_model": ("fresh", "reachable"), "episodes": (*episode_entries, "replay", "record_answers", "consolidate_selected", "consolidate_fitted", "compact_parameters", "sample", "loss_test", "loss_tests", "score"), "causal": causal_entries, "branching": branching_entries,
              "residency": ("replay", "replay_compact", "replay_points", "capture_compact", "replay_reads", "lessons", "lessons_compact", "replay_prefetch", "prefetch", "read_groups"), "adaptive": ("run", "simulate"), "decoding": ("decode_many",),
              "indexed_pages": ("read_encoded_into", "read_into", "update", "update_encoded", "compact_to", "append_bound_records", "lookup_records", "lookup_payloads", "lookup_text_records", "lookup_record_runs", "replay_payloads", "replay_history", "refresh_history", "retained_at_cursor", "refresh_history_batch", "read_records", "decode_record", "lookup_text_payloads", "lookup_columns", "replay_indexed_graphs", "admit_indexed_graph", "valid_record_evidence", "valid_text_evidence", "evict_encoded_into", "evict_text_summary", "evict_text_into", "evict_records_into", "append_record_columns", "remove_record", "append_record", "replace_records", "write_frames_encoded", "advance_encoded", "read_working_into", "read_and_replay_into"),
-             "page_journal": ("write", "write_encoded", "advance_encoded", "read_into", "read_cached_into",
+             "page_journal": ("write", "write_labeled", "write_encoded", "advance_encoded", "read_into", "read_cached_into",
                               "read_working_into")}
     claimed = {entry for names in owned.values() for entry in names}
     if any(entry not in owned[args.kernel] if args.kernel in owned else entry in claimed
