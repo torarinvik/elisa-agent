@@ -190,13 +190,24 @@ def decoded_installation() -> tuple[Callable[[], int], Callable[[], None]]:
     return _installation_batch(decode=True)
 
 
-def _installation_batch(*, decode: bool) -> tuple[Callable[[], int], Callable[[], None]]:
+def distinct_installation() -> tuple[Callable[[], int], Callable[[], None]]:
+    """Decode every result with a different binding in each of 64 scopes."""
+    return _installation_batch(decode=True, distinct=True)
+
+
+def _installation_batch(*, decode: bool, distinct: bool = False) -> tuple[Callable[[], int], Callable[[], None]]:
     from nca.planner import plan_batch
 
     modules = _joins()
-    requests = [(scope, "goal") for scope in _paired_scopes() * 8]
+    scopes = _paired_scopes() * 8
+    if distinct:
+        scopes = [tuple(f"{name}[t{i}]" for name in ("x", "y") for i in range(first, first + 7))
+                  for first in range(64)]
+    requests = [(scope, "goal") for scope in scopes]
     expected = [GroundPlanner(modules, scope, goals=(goal,), specialization_fuel=3).shallow(goal, fuel=3)
                 for scope, goal in requests]
+    if distinct and any(plan is None or plan in expected[:i] for i, plan in enumerate(expected)):
+        raise RuntimeError("expected a distinct witness for each scope")
     latest: list[Any] = []
 
     def run() -> int:

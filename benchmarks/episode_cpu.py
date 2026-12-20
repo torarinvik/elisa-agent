@@ -360,6 +360,7 @@ WORKLOADS: tuple[tuple[str, str, str, tuple[str, ...], tuple[str, ...]], ...] = 
     ("goal inference, fresh", "planning:fresh_watching", "planning", ("--entry", "infer_goals_into"), ()),
     ("planning, one request", "planning:single", "planning", ("--entry", "register_ground", "--entry", "minimum"), ()),
     ("installation, changing scopes", "planning:binding_installation", "planning", ("--entry", "install_joined"), ()),
+    ("installation, distinct plans", "planning:distinct_installation", "planning", ("--entry", "scoped_shallow"), ()),
     ("installation, decoded plans", "planning:decoded_installation", "planning", ("--entry", "scoped_shallow"), ()),
     ("installation, changing scopes, batched", "planning:batched_installation", "planning", ("--entry", "scoped_shallow"), ()),
     ("scoped prices, eight changing inputs", "planning:changing_inputs", "planning", ("--entry", "scoped"), ()),

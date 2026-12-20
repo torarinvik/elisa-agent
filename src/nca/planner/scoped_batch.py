@@ -120,8 +120,14 @@ class ScopedPlans(Sequence[Plan | None]):
 
     def _binding(self, rule: int, start: int) -> Binding:
         """The binding a grounded record after its rule spells from `start`."""
-        catalog, words, bound = self._library.program_catalog, self._words, []
-        for name in self._library.program.names[rule]:
+        names = self._library.program.names[rule]
+        if not names:
+            return ()
+        catalog, words = self._library.program_catalog, self._words
+        if len(names) == 1:
+            return ((names[0], _decode(catalog, words, start + 1, start + 1 + words[start])),)
+        bound = []
+        for name in names:
             end = start + 1 + words[start]
             bound.append((name, _decode(catalog, words, start + 1, end)))
             start = end
@@ -143,9 +149,8 @@ class ScopedPlans(Sequence[Plan | None]):
                 built.append(Map(name, body, source))
             else:
                 slots, arguments = words[cursor + 1], words[cursor + 2]
-                children = tuple(built[node] for node in
-                                 words[cursor + 3:cursor + 3 + slots + arguments])
                 record = cursor + 3 + slots + arguments
+                children = tuple(map(built.__getitem__, words[cursor + 3:record]))
                 built.append(Apply(modules[head], children[slots:], children[:slots],
                                    self._binding(head, record + 1)))
                 cursor = record + 1 + words[record]

@@ -266,6 +266,11 @@ def _rules_for_patterns(patterns: tuple[tuple[TypeId, ...], ...], *,
 
 def _decode(constructors: tuple[tuple[str, int], ...], pool: array[int] | memoryview,
             first: int, stop: int) -> TypeId:
+    # A single constructor and a unary constructor over a leaf need no stack.
+    if stop == first + 1:
+        return constructors[pool[first]][0]
+    if stop == first + 2:
+        return f"{constructors[pool[first]][0]}[{constructors[pool[first + 1]][0]}]"
     stack: list[str] = []
     for token in reversed(pool[first:stop]):
         name, arity = constructors[token]
