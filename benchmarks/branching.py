@@ -60,6 +60,24 @@ def _decisions(*, encoded: bool = False) -> Callable[[], int]:
     return run
 
 
+def _check_policy(actual: Branch[int, int], expected: Branch[int, int]) -> int:
+    """Compare every node of the bounded-depth fixtures, regardless of sibling order."""
+    if actual.action != expected.action or not abs(actual.worth - expected.worth) <= 1e-12:
+        raise RuntimeError("policy action or value disagrees with the reference")
+    # Equal sizes and a lookup for each edge establish equal support without
+    # constructing key views or traversing the same edges twice.
+    if len(actual.then) != len(expected.then):
+        raise RuntimeError("policy has different supported observations")
+    nodes = 1
+    if actual.then:
+        for observation, child in actual.then.items():
+            other = expected.then.get(observation)
+            if other is None:
+                raise RuntimeError("policy has different supported observations")
+            nodes += _check_policy(child, other)
+    return nodes
+
+
 def policies() -> Callable[[], int]:
     """Compare the complete native policy against the recursive reference."""
     model, step, value, beliefs = _fixture()
@@ -68,17 +86,7 @@ def policies() -> Callable[[], int]:
 
     def run() -> int:
         belief, expected = next(requests)
-        pending = [(model.plan(belief, 5), expected)]
-        count = 0
-        while pending:
-            actual, other = pending.pop()
-            if actual.action != other.action or abs(actual.worth - other.worth) > 1e-12:
-                raise RuntimeError("native policy action or value disagrees with the reference")
-            if actual.then.keys() != other.then.keys():
-                raise RuntimeError("native policy has different supported observations")
-            count += 1
-            pending.extend((child, other.then[outcome]) for outcome, child in actual.then.items())
-        return count
+        return _check_policy(model.plan(belief, 5), expected)
 
     return run
 
@@ -151,16 +159,6 @@ def stochastic_policies() -> Callable[[], int]:
 
     def run() -> int:
         belief, expected = next(requests)
-        pending = [(model.plan(belief, 4), expected)]
-        nodes = 0
-        while pending:
-            actual, other = pending.pop()
-            if actual.action != other.action or abs(actual.worth - other.worth) > 1e-12:
-                raise RuntimeError("stochastic policy disagrees with normalized search")
-            if actual.then.keys() != other.then.keys():
-                raise RuntimeError("stochastic policy has different supported observations")
-            nodes += 1
-            pending.extend((child, other.then[observation]) for observation, child in actual.then.items())
-        return nodes
+        return _check_policy(model.plan(belief, 4), expected)
 
     return run

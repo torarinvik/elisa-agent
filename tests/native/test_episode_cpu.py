@@ -518,3 +518,20 @@ def test_suite_reuses_emission_with_independent_entry_instrumentation(
         assert f"elisa_pymodule_planning_{entry}();\n    elapsed" in wrapper
     assert emissions == ["planning"]
     assert "++calls" not in (shared / "planning" / "module.c").read_text()
+
+
+def test_branching_control_checks_every_supported_observation_and_value() -> None:
+    from nca.planner.branching import Branch
+
+    script = Path(__file__).resolve().parents[2] / "benchmarks" / "branching.py"
+    check = runpy.run_path(str(script))["_check_policy"]
+    leaf: Branch[int, int] = Branch(None, 1.)
+    expected = Branch(0, 2., {1: leaf, 2: Branch(1, 3., {3: leaf})})
+    assert check(Branch(0, 2., {2: expected.then[2], 1: leaf}), expected) == 4
+    for children in ({}, {4: leaf}, {3: leaf, 4: leaf}):
+        with pytest.raises(RuntimeError, match="observations"):
+            check(Branch(0, 2., {1: leaf, 2: Branch(1, 3., children)}), expected)
+    wrong: Branch[int, int]
+    for wrong in (Branch(1, 1.), Branch(None, 1.01), Branch(None, float("nan"))):
+        with pytest.raises(RuntimeError, match="action or value"):
+            check(Branch(0, 2., {1: leaf, 2: Branch(1, 3., {3: wrong})}), expected)

@@ -156,8 +156,8 @@ class ContingentModel(Generic[A, O]):
     def plan_encoded(self, belief: Sequence[float], depth: int, *, budget: int = 100_000) -> Branch[A, O]:
         """Return the full policy for a belief vector in the installed state order."""
         result = self._search("plan", belief, depth, budget)
-        actions, observations, parents, values = (
-            result[key] for key in ("actions", "observations", "parents", "values"))
+        actions, observations = result["actions"], result["observations"]
+        parents, values = result["parents"], result["values"]
         children: list[dict[O, Branch[A, O]]] = [{} for _ in parents]
         for index in reversed(range(len(parents))):
             action = self._actions[actions[index]] if actions[index] >= 0 else None

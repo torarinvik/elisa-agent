@@ -3235,13 +3235,16 @@ form. Both check the root action and worth against the recursive planner.
 `branching:policies --kernel branching --entry plan` includes Python
 tree materialization and checks the action, value and supported
 observations at every returned node. The deterministic full-tree control
-measured 1.72–1.76% outside Elisa with Python verification included.
+measured 1.25–1.30% outside Elisa with Python verification included.
 
 `branching:stochastic_policies --kernel branching --entry stochastic_plan`
 checks stochastic policy trees against a separate Python implementation
 that explicitly normalizes the observation beliefs. The control includes
 Python tree construction and every-node verification. It measured
-21.08–23.00% outside Elisa, above the 10% milestone.
+14.57–16.36% outside Elisa, above the 10% milestone. Both bounded
+fixtures compare sibling counts and look up each observation in the
+reference tree. Values must agree within 1e-12, including at leaves.
+A NaN fails the comparison.
 
 The controls `horizon:decisions --kernel horizon` and
 `horizon:encoded_decisions --kernel horizon` replay changing contexts
