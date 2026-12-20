@@ -35,6 +35,11 @@ struct BranchRun:
     trace: darray[PolicyNode]
     root_values: darray[f64]
 
+struct PolicyContinuation:
+    index: usize
+    action: i64
+    worth: f64
+
 struct BranchPolicy:
     actions: darray[i64]
     observations: darray[i64]
@@ -267,6 +272,26 @@ module BranchSearch:
             BranchPolicy{actions: actions, observations: observations, parents: parents, values: values, steps: steps}
 
     public:
+        # Start at index zero. Reuse the returned index only with this policy.
+        # Projection emits increasing parent indices and prepends each outcome
+        # to its sibling list, so observations within a parent are descending.
+        def follow(policy: BranchPolicy&, parent: usize, observed: i64) -> PolicyContinuation? can[Abort.Panic]:
+            child =
+                count = policy.parents.len
+                return null if:
+                    observed < 0 or parent >= count
+                    policy.actions.len != count or policy.observations.len != count or policy.values.len != count
+                    policy.actions[parent] < 0
+                while first < end |first: mutable usize = parent + 1, end: mutable usize = count| -> first:
+                    middle = first + (end - first) / 2
+                    owner = policy.parents[middle]
+                    if owner < parent.i64() or (owner == parent.i64() and policy.observations[middle] > observed):
+                        first <- middle + 1
+                    else:
+                        end <- middle
+            return null if child == policy.parents.len or policy.parents[child] != parent.i64() or policy.observations[child] != observed
+            PolicyContinuation{index: child, action: policy.actions[child], worth: policy.values[child]}
+
         def decide(actions: i64, outcomes: i64, targets: view[i64], observations: view[i64], rewards: view[f64], leaves: view[f64], initial: view[f64], depth: i64, budget: i64, discount: f64) -> BranchDecision error[BranchError] can[Memory.Allocate, Abort.Panic]:
             run: BranchRun = try search(actions, outcomes, targets, observations, rewards, leaves, initial, depth, budget, discount, false, false, false, targets[0:0], rewards[0:0])
             run.decision

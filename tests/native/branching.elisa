@@ -2,6 +2,17 @@ include "../../src/nca/native/branching.elisa.inc"
 
 extern fabs(x: f64) -> f64
 
+def check_continuations(policy: BranchPolicy&) -> i32 can[Abort.Panic]:
+    for index, parent in policy.parents.enumerate():
+        if parent >= 0:
+            child = get BranchSearch::follow(policy, parent.usize(), policy.observations[index]) else return 10
+            return 11 if child.index != index or child.action != policy.actions[index] or child.worth != policy.values[index]
+    return 12 if BranchSearch::follow(policy, 0, -1) != null
+    return 13 if BranchSearch::follow(policy, 0, 2) != null
+    return 14 if BranchSearch::follow(policy, policy.actions.len, 0) != null
+    return 15 if BranchSearch::follow(policy, policy.actions.len - 1, 0) != null
+    0
+
 # Peeking identifies the world without reward. A guess without that
 # information earns zero in expectation, even if followed by a guess.
 def deterministic_policy() -> i32 can[Memory.Allocate, Abort.Panic]:
@@ -22,7 +33,7 @@ def deterministic_policy() -> i32 can[Memory.Allocate, Abort.Panic]:
                         elif policy.parents[1] != 0 or policy.parents[2] != 0 or policy.observations[1] != 1 or policy.observations[2] != 0:
                             4
                         else:
-                            0 if policy.actions[1] == 2 and policy.actions[2] == 1 and policy.values[1] == 1.0 and policy.values[2] == 1.0 else 5
+                            check_continuations(&policy) if policy.actions[1] == 2 and policy.actions[2] == 1 and policy.values[1] == 1.0 and policy.values[2] == 1.0 else 5
                     error failure:
                         6
         error failure:
@@ -41,12 +52,28 @@ def noisy_policy() -> i32 can[Memory.Allocate, Abort.Panic]:
             if policy.actions.count != 5 or policy.actions[0] != 0 or policy.steps != 40:
                 7
             else:
-                0 if fabs(policy.values[0] - 0.4) < 1e-15 and policy.actions[1] == 2 and policy.actions[2] == 1 else 8
+                check_continuations(&policy) if fabs(policy.values[0] - 0.4) < 1e-15 and policy.actions[1] == 2 and policy.actions[2] == 1 else 8
         error failure:
             9
+
+# Sparse observation codes arrive in a different order from policy edges.
+def sparse_policy() -> i32 can[Memory.Allocate, Abort.Panic]:
+    targets: i64[6] = [0, 1, 2, 3, 4, 5]
+    observations: i64[6] = [9, 0, 3, 5, 7, 1]
+    values: f64[6] = []
+    belief: f64[6] = [0.25, 0.25, 0.125, 0.125, 0.125, 0.125]
+    catch BranchSearch::plan(1, 10, targets[:], observations[:], values[:], values[:], belief[:], 2, 1000, 1.0):
+        policy:
+            return 16 if policy.actions.len != 13
+            for missing in 0..<11:
+                if not (any code in observations where code == missing):
+                    return 17 if BranchSearch::follow(&policy, 0, missing) != null
+            check_continuations(&policy)
+        error failure:
+            18
 
 def and_then(status: i32, check: fn() -> i32 can[Memory.Allocate, Abort.Panic]) -> i32 can[Memory.Allocate, Abort.Panic]:
     check() if status == 0 else status
 
 def main() -> i32 can[Memory.Allocate, Abort.Panic]:
-    deterministic_policy().and_then(noisy_policy)
+    deterministic_policy().and_then(noisy_policy).and_then(sparse_policy)

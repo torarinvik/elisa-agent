@@ -3228,6 +3228,18 @@ The 768-row labeled control measured 7.53–7.74% outside Elisa with two
 crossings per episode. Already encoded rows measured 0.26–0.29% with one.
 Unsized iterators can require more conversion calls as the buffer grows.
 
+Native callers can retain a policy from `BranchSearch::plan` or
+`stochastic_plan` and call `BranchSearch::follow(&policy, parent, observed)`.
+Start with parent zero. A match supplies the next index, action and
+conditional worth. Action −1 denotes a leaf. An unsupported observation
+or a parent without a continuation returns null. Lookup binary-searches
+the projected edges by increasing parent and decreasing observation,
+without allocation or additional search transitions. This assumes an
+unchanged planner-produced policy. Indices are local to that policy.
+Callers must revalidate dependencies before acting on a retained plan.
+The standalone branching test checks the lookup against projected edges.
+The full-tree Python controls below still materialize every node.
+
 Use `python benchmarks/episode_cpu.py branching:decisions --kernel branching`
 to evaluate changing labeled beliefs under a fixed finite contingent
 model. `branching:encoded_decisions` uses the same beliefs in numeric
