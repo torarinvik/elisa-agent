@@ -32,7 +32,8 @@ module Forecasting:
                 weights[model] += scores[base + (model - 1) * outcomes + seen]
             peak: f64 = top(weights)
             raise ForecastError.ImpossibleObservation if not finite(peak)
-            normalizer: f64 = Softmax::log_normalizer(weights, peak, 1.0)
+            assert(weights.len > 0)
+            normalizer: f64 = Softmax::log_normalizer(weights, peak, 1.0) can Abort.Panic
             for model in 0..<weights.len.i64() |weights|:
                 weights[model] <- (weights[model] - peak) - normalizer
             -peak - normalizer
@@ -48,11 +49,24 @@ module Forecasting:
         # The log score table is action-major, then model-major, then outcome-major.
         # The complete batch is validated before publishing new beliefs.
         def score(actions: i64, outcomes: i64, scores: view[f64], rows: view[i64], broad: f64, share: f64, weights: mutable view[f64]) -> f64 error[ForecastError] can[Abort.Panic, Memory.Allocate]:
+            work: mutable darray[f64] = [weight for weight in weights]
+            try evaluate(actions, outcomes, scores, rows, broad, share, weights, work[:]) can Abort.Panic
+
+        # Workspace is scratch and may change on failure. Only a successful
+        # episode replaces the caller's beliefs.
+        def score_with_workspace(actions: i64, outcomes: i64, scores: view[f64], rows: view[i64], broad: f64, share: f64, weights: mutable view[f64], work: mutable view[f64]) -> f64 error[ForecastError] can[Abort.Panic]:
+            raise ForecastError.InvalidModel if work.len != weights.len
+            for index, weight in weights.enumerate() |work|:
+                work[index] <- weight
+            try evaluate(actions, outcomes, scores, rows, broad, share, weights, work) can Abort.Panic
+
+    private:
+        def evaluate(actions: i64, outcomes: i64, scores: view[f64], rows: view[i64], broad: f64, share: f64, weights: mutable view[f64], work: mutable view[f64]) -> f64 error[ForecastError] can[Abort.Panic]:
             raise ForecastError.InvalidModel if:
                 actions < 1 or outcomes < 1 or weights.len == 0
                 not (share >= 0.0 and share < 1.0)
                 not (broad <= 0.0 and (finite(broad) or broad == log(0.0)))
-            surprise, work =
+            surprise = |work|
                 models: i64 = weights.len.i64() - 1
                 raise ForecastError.InvalidModel if:
                     models > scores.len.i64() / actions / outcomes or scores.len.i64() != models * outcomes * actions
@@ -70,10 +84,10 @@ module Forecasting:
                 raise ForecastError.InvalidEpisode if rows.len.i64() % 2 != 0
                 for step in 0..<(rows.len.i64() / 2):
                     raise ForecastError.InvalidEpisode if rows[2 * step] < 0 or rows[2 * step] >= actions or rows[2 * step + 1] < -1 or rows[2 * step + 1] >= outcomes
-                for step in 0..<(rows.len.i64() / 2) |surprise: mutable f64 = 0.0, work: mutable darray[f64] = [weight for weight in weights]| -> (surprise, work):
-                    spread(work[0:work.count], share)
+                for step in 0..<(rows.len.i64() / 2) |surprise: mutable f64 = 0.0, work| -> surprise:
+                    spread(work, share) can Abort.Panic
                     if rows[2 * step + 1] >= 0:
-                        surprise += try observe(scores, rows[2 * step] * models * outcomes, outcomes, rows[2 * step + 1], broad, work[0:work.count])
+                        surprise += try observe(scores, rows[2 * step] * models * outcomes, outcomes, rows[2 * step + 1], broad, work) can Abort.Panic
             raise ForecastError.InvalidEpisode if not finite(surprise)
             for index, weight in work.enumerate() |weights|:
                 weights[index] <- weight

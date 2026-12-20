@@ -3555,7 +3555,13 @@ system. Agent tracks the maximum as it scores each answer and uses Learn's
 scalar weight function to avoid a second scan for that maximum. For sealed
 forecasts, Agent updates model scores and applies the fixed-share policy.
 Learn computes the log normalizer after Agent checks that at least one
-explanation remains possible. Learn evaluates, fits and
+explanation remains possible. Native callers scoring many candidates can
+reuse one separate scratch view of the same length as the log weights with
+`Forecasting::score_with_workspace`. It requires no allocation permission.
+Scratch may change on error. Beliefs are replaced only after the complete
+episode succeeds. The allocating `score` entry uses the same evaluator.
+
+Learn evaluates, fits and
 projects a supplied polynomial basis. Agent controls the degree search, term
 budget and candidate retention. Agent selects the replay prefix and Learn
 shuffles it. In inverse planning, Agent computes action values and chooses

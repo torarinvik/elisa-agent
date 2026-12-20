@@ -2,15 +2,49 @@ include "../../src/nca/native/forecasting.elisa.inc"
 
 extern fabs(x: f64) -> f64
 
+# A failed episode must not commit a partial update or poison the next call.
+def workspace_checks() -> i32 can[Abort.Panic]:
+    weights: mutable f64[2] = [0.0, log(0.0)]
+    scratch: mutable f64[2] = []
+    scores: f64[2] = [log(0.75), log(0.25)]
+    rows: i64[4] = [0, -1, 0, 0]
+    _ = |weights, scratch|
+        refused =
+            catch Forecasting::score_with_workspace(1, 2, scores[:], rows[:], log(0.0), 0.0, weights[:], scratch[:1]) can Abort.Panic:
+                _: false
+                error failure: failure == ForecastError.InvalidModel
+        return 4 if not refused
+    _ = |weights, scratch|
+        refused =
+            catch Forecasting::score_with_workspace(1, 2, scores[:], rows[:], log(0.0), 0.0, weights[:], scratch[:]) can Abort.Panic:
+                _: false
+                error failure: failure == ForecastError.ImpossibleObservation
+        return 5 if not refused or weights[0] != 0.0 or weights[1] != log(0.0)
+    _ = |weights, scratch|
+        refused =
+            extreme: f64[2] = [-1e308, 0.0]
+            twice: i64[4] = [0, 0, 0, 0]
+            catch Forecasting::score_with_workspace(1, 2, extreme[:], twice[:], -1e308, 0.5, weights[:], scratch[:]) can Abort.Panic:
+                _: false
+                error failure: failure == ForecastError.InvalidEpisode
+        return 8 if not refused or weights[0] != 0.0 or weights[1] != log(0.0)
+    catch Forecasting::score_with_workspace(1, 2, scores[:], rows[:], log(0.5), 0.5, weights[:], scratch[:]) can Abort.Panic:
+        result:
+            0 if fabs(result + log(0.625)) < 1e-15 and fabs(exp(weights[1]) - 0.6) < 1e-15 else 6
+        error _: 7
+
 # Two observed outcomes with a missing outcome between them. The joint
 # predictive chance is 0.2 * 0.5^2 + 0.8 * 0.75^2 = 0.5.
 def main() -> i32 can[Memory.Allocate, Abort.Panic]:
+    _ =
+        status = workspace_checks() can Abort.Panic
+        return status if status != 0
     probabilities: f64[2] = [0.75, 0.25]
     rows: i64[6] = [0, 0, 0, -1, 0, 0]
     weights: mutable f64[2] = [log(0.2), log(0.8)]
-    catch Forecasting::seal(probabilities[0:2], 0.000001):
+    catch Forecasting::seal(probabilities[0:2], 0.000001) can[Memory.Allocate, Abort.Panic]:
         scores:
-            catch Forecasting::score(1, 2, scores[0:scores.count], rows[0:6], log(0.5), 0.0, weights[0:2]):
+            catch Forecasting::score(1, 2, scores[0:scores.count], rows[0:6], log(0.5), 0.0, weights[0:2]) can[Memory.Allocate, Abort.Panic]:
                 surprise:
                     0 if fabs(surprise + log(0.5)) < 1e-15 and fabs(exp(weights[1]) - 0.9) < 1e-15 else 1
                 error failure:
