@@ -7,52 +7,52 @@ def review(revision: u64, baseline: u64, candidate: u64, compatible: bool = true
     PolicyVersions::Review{lineage: lineage, revision: revision, baseline: baseline, candidate: candidate, compatible: compatible, fresh: fresh, retained: retained}
 
 def refused(current: PolicyVersions::Selection, verdict: PolicyVersions::Review, components: view[PolicyVersions::Component], expected: PolicyChangeError) -> bool can[Abort.Panic]:
-    catch PolicyVersions::publish(current, verdict, components):
+    catch PolicyVersions::publish(current, verdict, components) can Abort.Panic:
         _: false
         error failure: failure == expected
 
 def exercise(restored: view[PolicyVersions::Component], candidate: view[PolicyVersions::Component], later: view[PolicyVersions::Component], verdict: PolicyVersions::Review) -> i32 error[PolicyChangeError] can[Abort.Panic]:
     _ =
         exhausted = PolicyVersions::Selection{lineage: 7, required: 3, revision: 0xffffffffffffffff, active: 10, prior: 0, newest: 10}
-        return 17 if not refused(exhausted, review(0xffffffffffffffff, 10, 11), candidate, PolicyChangeError.Exhausted)
+        return 17 if not (refused(exhausted, review(0xffffffffffffffff, 10, 11), candidate, PolicyChangeError.Exhausted) can Abort.Panic)
     resumed =
         selected =
             promoted =
-                original = try PolicyVersions::initial(7, 10, 3, restored)
+                original = try PolicyVersions::initial(7, 10, 3, restored) can Abort.Panic
                 _ =
                     mixed: PolicyVersions::Component[3] = [part(11, 0), part(10, 1), part(11, 2)]
-                    return 1 if not refused(original, verdict, mixed[:], PolicyChangeError.MixedBundle)
-                return 2 if not refused(original, verdict, candidate[0:2], PolicyChangeError.MixedBundle)
-                return 3 if not refused(original, review(1, 10, 11, false), candidate, PolicyChangeError.Unapproved)
-                return 4 if not refused(original, review(1, 10, 11, true, false), candidate, PolicyChangeError.Unapproved)
-                return 5 if not refused(original, review(1, 10, 11, true, true, false), candidate, PolicyChangeError.Unapproved)
-                return 6 if not refused(original, review(1, 10, 11, true, true, true, 8), candidate, PolicyChangeError.StaleReview)
+                    return 1 if not (refused(original, verdict, mixed[:], PolicyChangeError.MixedBundle) can Abort.Panic)
+                return 2 if not (refused(original, verdict, candidate[0:2], PolicyChangeError.MixedBundle) can Abort.Panic)
+                return 3 if not (refused(original, review(1, 10, 11, false), candidate, PolicyChangeError.Unapproved) can Abort.Panic)
+                return 4 if not (refused(original, review(1, 10, 11, true, false), candidate, PolicyChangeError.Unapproved) can Abort.Panic)
+                return 5 if not (refused(original, review(1, 10, 11, true, true, false), candidate, PolicyChangeError.Unapproved) can Abort.Panic)
+                return 6 if not (refused(original, review(1, 10, 11, true, true, true, 8), candidate, PolicyChangeError.StaleReview) can Abort.Panic)
                 _ =
                     crossed: PolicyVersions::Component[3] = [part(11, 0), part(11, 1, 8), part(11, 2)]
-                    return 15 if not refused(original, verdict, crossed[:], PolicyChangeError.MixedBundle)
+                    return 15 if not (refused(original, verdict, crossed[:], PolicyChangeError.MixedBundle) can Abort.Panic)
                 _ =
                     duplicate: PolicyVersions::Component[3] = [part(11, 0), part(11, 0), part(11, 2)]
-                    return 16 if not refused(original, verdict, duplicate[:], PolicyChangeError.MixedBundle)
-                try PolicyVersions::publish(original, verdict, candidate)
+                    return 16 if not (refused(original, verdict, duplicate[:], PolicyChangeError.MixedBundle) can Abort.Panic)
+                try PolicyVersions::publish(original, verdict, candidate) can Abort.Panic
             return 7 if promoted.active != 11 or promoted.prior != 10 or promoted.revision != 2
             _ =
                 denied: bool =
-                    catch PolicyVersions::rollback(promoted, review(2, 11, 10, true, true, false), restored):
+                    catch PolicyVersions::rollback(promoted, review(2, 11, 10, true, true, false), restored) can Abort.Panic:
                         _: false
                         error failure: failure == PolicyChangeError.Unapproved
                 return 8 if not denied
-            try PolicyVersions::rollback(promoted, review(2, 11, 10), restored)
+            try PolicyVersions::rollback(promoted, review(2, 11, 10), restored) can Abort.Panic
         return 10 if selected.active != 10 or selected.prior != 0 or selected.revision != 3
-        return 11 if not refused(selected, verdict, candidate, PolicyChangeError.StaleReview)
-        return 12 if not refused(selected, review(3, 10, 11), candidate, PolicyChangeError.StaleReview)
-        return 18 if not refused(selected, review(1, 10, 12), later, PolicyChangeError.StaleReview)
-        try PolicyVersions::publish(selected, review(3, 10, 12), later)
+        return 11 if not (refused(selected, verdict, candidate, PolicyChangeError.StaleReview) can Abort.Panic)
+        return 12 if not (refused(selected, review(3, 10, 11), candidate, PolicyChangeError.StaleReview) can Abort.Panic)
+        return 18 if not (refused(selected, review(1, 10, 12), later, PolicyChangeError.StaleReview) can Abort.Panic)
+        try PolicyVersions::publish(selected, review(3, 10, 12), later) can Abort.Panic
     0 if resumed.active == 12 and resumed.revision == 4 else 13
 
 def main() -> i32 can[Abort.Panic]:
     restored: PolicyVersions::Component[3] = [part(10, 0), part(10, 1), part(10, 2)]
     candidate: PolicyVersions::Component[3] = [part(11, 0), part(11, 1), part(11, 2)]
     later: PolicyVersions::Component[3] = [part(12, 0), part(12, 1), part(12, 2)]
-    catch exercise(restored[:], candidate[:], later[:], review(1, 10, 11)):
+    catch exercise(restored[:], candidate[:], later[:], review(1, 10, 11)) can Abort.Panic:
         status: status
         error failure: 14
