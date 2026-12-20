@@ -276,7 +276,11 @@ def _call_indexed_graph(memory: IndexedRecords, codec: ReplayPayload, references
         if error.variant == "EmptyPayload":
             raise ValueError("graph replay inputs and labels must be nonempty") from error
         if error.variant == "Storage":
-            memory.store._raise(error.payload["code"])
+            code = error.payload["code"]
+            variants = kernel.RootError.variants
+            if 1 <= code <= len(variants):
+                memory.store._raise(variants[code - 1])
+            raise
         if error.variant in {"Execution", "Preparation"}:
             episode_kernel = native.load("episodes")
             assert episode_kernel is not None
