@@ -339,4 +339,85 @@ theorem lookup_append (extended : Nat → PageEdit K V) (count : Nat)
 
 end PageEdit
 
+namespace Checkpoint
+
+/-- A validated descriptor. File reads, checksums and locking are external assumptions. -/
+structure Root where
+  store : Nat
+  generation : Nat
+  transaction : Nat
+  offset : Nat
+  length : Nat
+  checksum : Nat
+  deriving DecidableEq
+
+inductive Version where
+  | generation (store number : Nat)
+  | snapshot (root : Root)
+
+def Version.accepts (v : Version) (root : Root) : Prop :=
+  match v with
+  | .generation store number => root.store = store ∧ root.generation = number
+  | .snapshot expected => root = expected
+
+/-- Both version forms agree on the identity used for the publication request. -/
+theorem publication_identity {version : Version} {first second : Root}
+    (a : version.accepts first) (b : version.accepts second) :
+    first.store = second.store ∧ first.generation = second.generation := by
+  cases version with
+  | generation store number =>
+    simp only [Version.accepts] at a b
+    exact ⟨a.1.trans b.1.symm, a.2.trans b.2.symm⟩
+  | snapshot root =>
+    simp only [Version.accepts] at a b
+    rw [a, b]
+    exact ⟨rfl, rfl⟩
+
+/-- A retained snapshot binds even fields that the store and generation alone cannot identify. -/
+theorem snapshot_unique {expected first second : Root}
+    (a : (Version.snapshot expected).accepts first)
+    (b : (Version.snapshot expected).accepts second) : first = second :=
+  (show first = expected from a).trans (show second = expected from b).symm
+
+/-- If publication succeeded but the acknowledgement was lost, reconstruct
+the append position from the installed successor, ignoring any orphan tail. -/
+def retryStart (current prior : Root) (transaction payload : Nat) : Option Nat :=
+  if current.store = prior.store ∧ current.generation = prior.generation + 1 ∧
+      current.transaction = transaction ∧ payload ≤ current.offset ∧
+      prior.offset + prior.length ≤ current.offset - payload then
+    some (current.offset - payload)
+  else none
+
+theorem retryStart_spec (current prior : Root) (transaction payload start : Nat) :
+    retryStart current prior transaction payload = some start ↔
+      current.store = prior.store ∧ current.generation = prior.generation + 1 ∧
+      current.transaction = transaction ∧ prior.offset + prior.length ≤ start ∧
+      start + payload = current.offset := by
+  unfold retryStart
+  constructor
+  · intro admitted
+    split at admitted
+    · rename_i valid
+      obtain ⟨store, generation, tx, fits, priorEnd⟩ := valid
+      have position := Option.some.inj admitted
+      exact ⟨store, generation, tx, by omega, by omega⟩
+    · contradiction
+  · rintro ⟨store, generation, tx, priorEnd, position⟩
+    rw [if_pos ⟨store, generation, tx, by omega, by omega⟩]
+    exact congrArg some (by omega)
+
+/-- Under a retained snapshot, any two admissible retries of a fixed payload
+length agree on predecessor, transaction and append position. -/
+theorem retry_unique {current expected first second : Root} {a b payload x y : Nat}
+    (fa : (Version.snapshot expected).accepts first)
+    (fb : (Version.snapshot expected).accepts second)
+    (ra : retryStart current first a payload = some x)
+    (rb : retryStart current second b payload = some y) :
+    first = second ∧ a = b ∧ x = y := by
+  obtain ⟨_, _, ta, _, xa⟩ := (retryStart_spec ..).mp ra
+  obtain ⟨_, _, tb, _, yb⟩ := (retryStart_spec ..).mp rb
+  exact ⟨snapshot_unique fa fb, ta.symm.trans tb, Nat.add_right_cancel (xa.trans yb.symm)⟩
+
+end Checkpoint
+
 end NCA
