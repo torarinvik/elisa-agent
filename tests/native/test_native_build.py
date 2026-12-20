@@ -101,7 +101,9 @@ def test_build_requires_strict_floating_point_for_reference_equivalence(
 def test_build_searches_elisa_learn_sources_for_shared_algorithms(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     learn = tmp_path / "learn"
-    (learn / "estimation").mkdir(parents=True)
+    for name in native.LEARN_INTERFACES:
+        (learn / name).parent.mkdir(parents=True, exist_ok=True)
+        (learn / name).touch()
     calls = []
 
     def run(command: list[str], *, check: bool, env: dict[str, str]) -> None:
@@ -114,6 +116,9 @@ def test_build_searches_elisa_learn_sources_for_shared_algorithms(
     assert [flags[i + 1] for i, flag in enumerate(flags) if flag == "-I"] == [str(native.ABI), str(learn.resolve())]
     monkeypatch.setenv(native.LEARN_SOURCES, str(learn))
     assert native.compile_flags()[-2:] == ("-I", str(learn.resolve()))
+    (learn / "objectives/grouping.elisa").unlink()
+    with pytest.raises(ValueError, match="objectives/grouping"):
+        native.compile_flags()
     with pytest.raises(ValueError, match="source folder"):
         native.compile_flags(tmp_path)
     monkeypatch.delenv(native.LEARN_SOURCES)

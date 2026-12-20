@@ -68,3 +68,20 @@ def test_import_scanner_checks_nested_and_dynamic_imports(tmp_path: Path) -> Non
                       '    from another_plugin import Expert\n'
                       '    importlib.import_module("dynamic_plugin.impl")\n')
     assert imported_modules(source) == {"hypothetical_plugin", "another_plugin", "dynamic_plugin.impl"}
+
+
+def test_native_dependencies_stay_within_core_and_declared_learn_interfaces() -> None:
+    from nca.native import LEARN_INTERFACES
+
+    external = set()
+    for path in PACKAGE.rglob("*.elisa*"):
+        if path.name.endswith((".elisa", ".elisa.inc")):
+            for name in re.findall(r'^\s*include\s+"([^"]+)"', path.read_text(), re.MULTILINE):
+                if name.startswith("std:"):
+                    continue
+                if name.startswith(("./", "../")):
+                    target = (path.parent / name).resolve()
+                    assert target.is_relative_to(PACKAGE) and target.is_file(), (path, name)
+                else:
+                    external.add(name)
+    assert external == set(LEARN_INTERFACES)

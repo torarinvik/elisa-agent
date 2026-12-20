@@ -43,6 +43,12 @@ from weakref import WeakValueDictionary
 RESIDENT_LIBRARIES = 64
 _KEPT: WeakValueDictionary[str, ModuleType] = WeakValueDictionary()
 LEARN_SOURCES = "ELISA_LEARN_SOURCES"
+LEARN_INTERFACES = (
+    "estimation/centered_fit.elisa",
+    "estimation/least_squares.elisa",
+    "estimation/linear.elisa",
+    "objectives/grouping.elisa",
+)
 _SQLITE_JOURNAL = Path(__file__).with_name("page_journal.elisa").resolve()
 
 
@@ -57,8 +63,10 @@ def compile_flags(learn: Path | None = None) -> tuple[str, ...]:
     folder, searched for the includes a kernel does not find beside itself.
     """
     folder = learn or os.environ.get(LEARN_SOURCES)
-    if folder and not Path(folder, "estimation").is_dir():
-        raise ValueError(f"{folder} is not Elisa Learn's source folder")
+    if folder:
+        missing = [name for name in LEARN_INTERFACES if not Path(folder, name).is_file()]
+        if missing:
+            raise ValueError(f"Incomplete Elisa Learn source folder {folder}, missing {', '.join(missing)}")
     return ("-Wnever-leak=strict", "-fstrict-fp", "-I", str(ABI), *(("-I", str(Path(folder).resolve())) if folder else ()))
 
 

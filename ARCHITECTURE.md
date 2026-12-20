@@ -3522,11 +3522,17 @@ Install and test the independent core with `uv sync --extra trust`,
 `NCA_NATIVE=0 .venv/bin/python -m pytest -q`. Build core kernels with
 `uv run python -m nca.native`. For the full comparison suite, also run
 `uv run python -m nca.native page_journal` with SQLite installed.
-Kernels include shared learning algorithms from
-Elisa Learn's Elisa sources, such as its `Linear` Cholesky solve: name the `src`
-folder of an Elisa Learn checkout or source distribution with `--learn` or
-`ELISA_LEARN_SOURCES`, which `nca.native.compile_flags` passes to the compiler
-as an include directory (`-I`) for kernels, native tests and the CPU gate alike.
+Elisa Learn owns reusable numerical kernels. Agent supplies the observations,
+chooses which evidence to retain and decides when to admit a fitted model.
+For example, Agent defines the source trust objective and stopping policy,
+while Learn factors and solves the Newton system. Agent selects the replay
+prefix and Learn shuffles it. The dependency runs from Agent to Learn.
+
+Set `--learn` or `ELISA_LEARN_SOURCES` to the `src` folder of a Learn checkout
+or source distribution. The native builder checks the direct source interfaces
+in `nca.native.LEARN_INTERFACES` and passes the folder via `-I` to kernels,
+native tests and the CPU gate. Compilation checks transitive includes and
+signatures. The Learn Python package is unnecessary for these kernels.
 Numerical libraries are declared infrastructure
 dependencies; task-specific dependencies belong to their own distributions.
 
