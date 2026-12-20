@@ -54,6 +54,18 @@ urgency, ties going to the earlier turn, as in `Choice`. Experts are asked
 until one confirms with its belief times its confidence at the threshold,
 none waits, or the next would pass the batch or step budget. Records of what
 accepted answers were paid are published only when the whole batch succeeds.
+
+Native callers can supply an expert for an empty library path by installing
+a static `Native::HostStep` handler around `Native::run_routed_controlled`.
+The handler receives the expert index, message, previous answer, output
+buffer and one confidence slot. Return `null` for an unavailable expert,
+zero to abstain, or the number of output bytes written. Negative lengths,
+lengths beyond capacity and confidence outside [0, 1] fail the batch.
+The search owns the budget and publishes evidence only on success.
+`Native::run_routed` installs the library-only handler. The standalone
+[chooser test](tests/native/choosing.elisa) checks that a static host and
+the corresponding library produce the same answers, costs and exploration state.
+
 An installed `episodes.HostedExpert` is a Python expert with an empty path
 (§93.5): `run_routed_hosted` gives Elisa the chooser's `_host`, a callable
 through which Elisa calls the expert's step with its index, its views lent as
@@ -3942,7 +3954,7 @@ correctness of interactions between mechanisms.
 | [91.1–91.4](theory/causes/91-watching-doing-and-what-would-have-been.md) | `watching_is_doing` (91.1), `watching_cannot_tell_direction` (91.2), `unchanged_is_what_was` (91.3), `doing_does_not_settle` (91.4), `counterfactual_mass`, `fully_intervened_row`, `information_cell`, `cyclic_prefix_prunes` in `Causes/Rungs.lean` | `native/causal.elisa.inc`: `Causal::infer`; `native/structure_learning.elisa.inc`: `StructureLearning::observe`, `StructureLearning::telling`; `native/causal_graphs.elisa.inc`: `CausalGraphs::enumerate`, `CausalGraphs::compile`; `evidence/causes.py`: `Causal`, `CausalBatch`, `Mechanism`, `Structures`, `StructureBatch`, `structures` | The named results concern the mathematical model. Standalone and differential tests cover the native computations and distinguish interventional evidence from observations. |
 | [92.1–92.3](theory/agency/92-what-others-want.md) | `shift_says_nothing` (92.1), `favouring_moves_raise` (92.2), `gradient_is_expectation` (92.3), `goal_update_scale`, `stochastic_action_derivative`, `log_policy_derivative` in `Agency/Wanting.lean` | `planner/wanting.py`: `Watching`, `MaximumEntropy`; `native/inverse.elisa.inc`: `Inverse::solve`; `planner/agency.py`: `Plans` with `along` | One stochastic action derivative step for fixed transitions and differentiable suffixes, and the log policy derivative for differentiable scores, proved over the reals. Floating-point recursion checked by finite differences and differential tests. |
 | [93.1](theory/interface/93-manifests-in-expert-libraries.md) | `manifest_read_iff` (93.1), `manifest_lawful`, `manifest_refuses_version`, `read_eq_some_iff`, `versioned_refuses` in `Execution/Manifest.lean` | `native/abi/manifest.elisa`: `Manifests::written`, `Manifests::read`, `Manifests::checked`; `native/libraries/manifests.elisa.inc`: `LibraryManifests::written`; `native/manifests.py`: `read`, `decoded`, `discovered` | Proved of the model, whose words are unbounded; the writer checks that every text byte length and list count fits in four bytes before conversion. The reader borrows bounded slices of the input without pointer casts. The Elisa codec and the Python decoder are tested, not proved: `tests/interface/codec.elisa` round-trips manifests and checks every refusal of the reader and every condition of §93.3, and `tests/interface/test_manifests.py` reads libraries through the core. |
-| [93.5](theory/interface/93-manifests-in-expert-libraries.md) | `batch_congr`, `batch_fails` (93.5) in `Execution/Manifest.lean` | `native/choosing/routing.elisa.inc`: `Host`, `Native::run_routed_hosted`, `stepped`, `reply_of`; `episodes.HostedExpert`; `choosing.NativeChooser.install`, `_host` | Proved of a batch as a fold that may fail, with the experts' steps behind `next`. The kernel is tested, not proved: `tests/native/test_native_choosing.py` runs eight seeds with Python twins of the test libraries standing for some of them and checks the same choices, answers, spending and saved state, a raising or lengthless step publishing nothing, and the cost charged on each asking. |
+| [93.5](theory/interface/93-manifests-in-expert-libraries.md) | `batch_congr`, `batch_fails` (93.5) in `Execution/Manifest.lean` | `native/choosing/routing.elisa.inc`: `Native::HostStep`, `Native::run_routed_controlled`, `Native::run_routed_hosted`, `stepped`, `reply_of`; `episodes.HostedExpert`; `choosing.NativeChooser.install`, `_host` | Proved of a batch as a fold that may fail, with the experts' steps behind `next`. The kernel is tested, not proved: `tests/native/test_native_choosing.py` runs eight seeds with Python twins of the test libraries standing for some of them and checks the same choices, answers, spending and saved state, a raising or lengthless step publishing nothing, and the cost charged on each asking. |
 
 ### Additional theorem declarations
 
