@@ -3229,6 +3229,15 @@ The interface checks metadata without loading weights, evaluating models
 or synchronizing threads. It does not change Python router pins or the
 persistent runner format.
 
+`Planning/PolicyVersions.lean` models successful changes. Under the
+manifest and review assumptions, each transition preserves valid
+selection state and covers the selected bundle in order. Across a
+history of changes the revision advances once per transition and the
+highest published identifier never decreases. A prior approval therefore
+cannot match after rollback. The model assumes immutable identities and
+truthful review results. The link to Elisa is tested at both compiler
+stages, without a mechanized proof of the implementation.
+
 `adaptive:visits --kernel adaptive` includes labeled beliefs,
 context selection, contingent search and deep audits in each call.
 `adaptive:encoded_visits --kernel adaptive` uses context codes and
