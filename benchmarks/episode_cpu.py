@@ -296,21 +296,27 @@ INDEXED_INQUIRY_ENTRIES = (
     "--calls-per-batch", "2", "--calls-per-batch", "2",
 )
 
-# Controls that are not the recurring form of their operation, each with what it is and the
-# native control the budget binds in its place. A "reference" is a Python implementation kept
-# to verify the native one. A "conversion" control hands Python objects to every call; its
-# native control takes the same data packed. A "single step" control crosses once per small
-# step; its native control runs the same steps in batches. A "setup" control builds what a
-# session installs once, such as a learner; its native control is the work that installation serves.
+# Both sides of each comparison are sustained workloads. Selecting the
+# object-based API also measures its packed counterpart, each with its own gate.
+CONVERSIONS = {
+    "learning.acquisition:polynomial_snapshots": "learning.acquisition:polynomial_packed",
+    "residency:fresh": "residency:points",
+    "residency:labeled": "residency:encoded",
+    "page_journal:mixed_records": "page_journal:mixed_payloads",
+    "planning:fresh_watching": "planning:reachable_watching",
+    "planning:changing_watching": "planning:labeled_watching",
+    "planning:all_subsets": "planning:bound_subsets",
+    "adaptive:visits": "adaptive:encoded_visits",
+    "learning.acquisition:centered_projection": "learning.acquisition:packed_projection",
+    "causal:queries": "causal:encoded_queries",
+    "causal:learning": "causal:encoded_posterior",
+}
+
+# Only independent references, interactive steps and one-time installation
+# can use a corresponding native workload for the sustained CPU requirement.
 FORMS: dict[str, tuple[str, str]] = {
     "retained_replay:composed_reference": ("reference", "retained_replay:composed"),
     "learning.acquisition:polynomial_graph_reference": ("reference", "learning.acquisition:polynomial_graph"),
-    "learning.acquisition:polynomial_snapshots": ("conversion", "learning.acquisition:polynomial_packed"),
-    "residency:fresh": ("conversion", "residency:points"),
-    "residency:labeled": ("conversion", "residency:encoded"),
-    "page_journal:mixed_records": ("conversion", "page_journal:mixed_payloads"),
-    "planning:fresh_watching": ("conversion", "planning:reachable_watching"),
-    "planning:changing_watching": ("conversion", "planning:labeled_watching"),
     "planning:binding_installation": ("single step", "planning:batched_installation"),
     "planning:single": ("single step", "planning:batched"),
     "planning:changing_sources": ("single step", "planning:source_batch"),
@@ -320,12 +326,7 @@ FORMS: dict[str, tuple[str, str]] = {
     "planning:changing_inputs": ("single step", "planning:bound_subsets"),
     "planning:bound_eight": ("single step", "planning:bound_subsets"),
     "planning:stream_eight": ("single step", "planning:stream_subsets"),
-    "planning:all_subsets": ("conversion", "planning:bound_subsets"),
-    "adaptive:visits": ("conversion", "adaptive:encoded_visits"),
-    "learning.acquisition:centered_projection": ("conversion", "learning.acquisition:packed_projection"),
     "page_journal:record_turnover_scalar": ("single step", "page_journal:record_turnover"),
-    "causal:queries": ("conversion", "causal:encoded_queries"),
-    "causal:learning": ("conversion", "causal:encoded_posterior"),
     "causal:graph_search": ("setup", "causal:graph_installation"),
     "learning.inquiry:appending": ("single step", "learning.inquiry:replaying_retained_indexed_windows"),
     "learning.inquiry:appending_typed": ("single step", "learning.inquiry:replaying_retained_indexed_windows"),
@@ -763,6 +764,10 @@ def _workloads(selected: list[str], budget: int, reports: Path | None, shared: s
 
     requested = [provider for name, provider, *_ in WORKLOADS
                  if not selected or any(part in provider or part in name for part in selected)]
+    for name in requested.copy():
+        packed = CONVERSIONS.get(name)
+        if packed is not None and packed not in requested:
+            requested.append(packed)
     displayed = set(requested)
     failed = 0
     for provider in requested:

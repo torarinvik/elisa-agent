@@ -110,13 +110,18 @@ def child_report(command: list[str], share: float, growth: bool | None = None) -
     provider = command[2]
     kernel = command[command.index("--kernel") + 1]
     budget = int(command[command.index("--cpu-budget") + 1])
-    entries = [command[i + 1] for i, arg in enumerate(command) if arg == "--entry"] or ["replay"]
+    default = {"causal": "infer", "adaptive": "run"}.get(kernel, "replay")
+    entries = [command[i + 1] for i, arg in enumerate(command) if arg == "--entry"] or [default]
     hosts = {
+        "learning.acquisition:polynomial_snapshots": ["capture_regression_examples"],
+        "learning.acquisition:centered_projection": ["pack_regression_examples"],
+        "planning:changing_watching": ["encode_observations"],
         "residency:fresh": ["encode_compact"],
         "residency:labeled": ["encode_compact"],
         "planning:fresh_watching": ["discover_observations", "goal_values", "encode_observations"],
     }.get(provider, [])
-    calls = dict.fromkeys(entries, 2 if provider == "planning:competing_batch" else 1)
+    rates = [int(command[i + 1]) for i, arg in enumerate(command) if arg == "--calls-per-batch"]
+    calls = dict(zip(entries, rates or [1] * len(entries), strict=True))
     calls.update(dict.fromkeys(hosts, 1))
     entries.extend(hosts)
     return dict(provider=provider, kernel=kernel, entry=entries if len(entries) > 1 else entries[0],
@@ -241,10 +246,19 @@ def test_every_other_form_names_a_native_control() -> None:
                    "branching:retained_search", "branching:retained_pair", "branching:retained_medium", "branching:retained_wide",
                    "branching:stochastic_policies", "horizon:decisions", "horizon:encoded_decisions",
                    "horizon:prepared_decisions"}
+    conversions = module["CONVERSIONS"]
+    assert set(conversions) == {
+        "learning.acquisition:polynomial_snapshots", "learning.acquisition:centered_projection",
+        "residency:fresh", "residency:labeled", "page_journal:mixed_records",
+        "planning:fresh_watching", "planning:changing_watching", "planning:all_subsets",
+        "adaptive:visits", "causal:queries", "causal:learning",
+    }
+    independent.update(conversions)
+    independent.update(conversions.values())
     assert independent <= providers
     assert independent.isdisjoint(module["FORMS"])
     for provider, (kind, bound) in module["FORMS"].items():
-        assert kind in ("reference", "conversion", "single step", "setup")
+        assert kind in ("reference", "single step", "setup")
         assert provider in providers and bound in providers
         assert bound not in module["FORMS"]
 
@@ -275,25 +289,30 @@ def test_comparison_requires_matching_native_operation(
     assert calls[1][calls[1].index("--entry") + 1] == entry
 
 
-@pytest.mark.parametrize("comparison_share", [0.5, 60.0])
-@pytest.mark.parametrize(("native_share", "expected"), [(0.5, 0), (9.0, 1)])
-def test_another_form_passes_only_while_its_native_control_complies(
-        comparison_share: float, native_share: float, expected: int, monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("conversion_share", [0.5, 10.0, 10.000001])
+@pytest.mark.parametrize("packed_share", [0.5, 10.000001])
+def test_conversion_and_packed_controls_must_each_comply(
+        conversion_share: float, packed_share: float, monkeypatch: pytest.MonkeyPatch,
         capsys: pytest.CaptureFixture[str]) -> None:
     script = Path(__file__).resolve().parents[2] / "benchmarks" / "episode_cpu.py"
-    workloads = runpy.run_path(str(script))["workloads"]
+    module = runpy.run_path(str(script))
+    for conversion, packed in module["CONVERSIONS"].items():
+        shares = {conversion: conversion_share, packed: packed_share}
+        calls: list[str] = []
 
-    def run(command: list[str], **_: object) -> subprocess.CompletedProcess[str]:
-        share = comparison_share if command[2] == "residency:labeled" else native_share
-        report = json.dumps(child_report(command, share))
-        return subprocess.CompletedProcess(command, int(share > 5), report, "")
+        def run(command: list[str], **_: object) -> subprocess.CompletedProcess[str]:
+            calls.append(command[2])
+            share = shares[command[2]]
+            report = json.dumps(child_report(command, share))
+            return subprocess.CompletedProcess(command, int(share > 10), report, "")
 
-    monkeypatch.setattr(subprocess, "run", run)
-    assert workloads(["residency:labeled"], 5) == expected
-    control, row = capsys.readouterr().out.splitlines()[-2:]
-    assert f"`residency:encoded` | {native_share:.2f}–{native_share:.2f}%" in control
-    assert f"{comparison_share:.2f}–{comparison_share:.2f}%" in row and "conversion of `residency:encoded`" in row
-    assert ("does not comply" in row) == bool(expected)
+        monkeypatch.setattr(subprocess, "run", run)
+        assert module["workloads"]([conversion], 10) == int(max(shares.values()) > 10)
+        assert calls == [conversion, packed]
+        rows = capsys.readouterr().out.splitlines()[-2:]
+        for provider, row in zip(calls, rows, strict=True):
+            assert f"`{provider}`" in row
+            assert row.endswith(" yes |" if shares[provider] <= 10 else " no |")
 
 
 @pytest.mark.parametrize(("share", "growth", "code", "error"), [

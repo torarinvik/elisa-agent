@@ -2065,19 +2065,17 @@ samples. Every sample must meet the selected ceiling. The samples follow
 128 untimed warmup batches, so they measure the sustained state rather than
 interpreter specialization and first-use caches. Process failures,
 missing native entries and requested memory limits still gate the run.
-When selecting a comparison control, the suite also runs its named native
-control, even if the comparison itself meets the CPU ceiling. A passing
-native control can cover only a CPU overrun in the comparison.
 
-Some controls are kept beside the recurring form of their operation, and
-`FORMS` in `benchmarks/episode_cpu.py` lists them. A reference is a Python
-implementation that verifies the native one. A conversion control hands Python
-objects to every call. A single-step control crosses once per small step.
-Each names the native control that takes the same data packed or runs the
-same steps in batches. The table reports such a control's shares like any
-other. Its pass cell names the native control instead of a verdict; that
-control is measured in the same invocation, and the run fails when it does
-not meet the ceiling.
+`CONVERSIONS` in `benchmarks/episode_cpu.py` pairs recurring object-based
+calls with packed calls. Selecting an object-based control also schedules
+its packed counterpart once. Each gets its own verdict. Both must meet
+the ceiling in every sample, including recurring host conversion costs.
+
+`FORMS` lists independent verification references, interactive single steps
+and one-time setup. Selecting one also runs its named sustained control.
+The table reports both CPU ranges and identifies the sustained control
+that must meet the ceiling. Process, native entry and memory checks still
+apply to both.
 
 Add `--reports PATH` to a workload run to save the command, exit status,
 standard output (including the unrounded JSON samples) and standard error
@@ -2825,9 +2823,9 @@ so it does not also allocate a temporary byte string for each buffer.
 `learning.acquisition:centered_projection --kernel episodes --entry
 centered_regression` fits from 4,096 tuples of eight inputs with scalar
 feedback. Ten 64-batch samples used 4.61–5.83% outside Elisa at two
-crossings per fit, including the host packing call. It hands Python rows to
-every fit, so the budget binds `learning.acquisition:packed_projection`, the
-same fit from packed observations (0.06–0.07%), in its place.
+crossings per fit, including the host packing call. Each fit accepts Python rows.
+`learning.acquisition:packed_projection` independently checks the same fit
+from packed observations (0.06–0.07%).
 `learning.acquisition:packed_fit` fits the same examples
 packed through an `AffineFitting` reused from fit to fit, as a loop proposing
 candidates does: 0.12 ms a batch, 0.51–0.60%. An adapter's manifest, whose
@@ -3190,9 +3188,9 @@ Use `python benchmarks/episode_cpu.py causal:queries --kernel causal` to
 alternate batches of observational, interventional, and counterfactual
 queries. The control packs labeled queries and builds a dictionary per
 answer; its check compares them with independent callback-based
-enumeration. It exceeds the CPU allowance (3.2% on 13 December 2026).
+enumeration. It used 3.37–3.42% outside Elisa on 20 December 2026.
 `causal:encoded_queries --kernel causal --entry infer_into` answers the same
-queries packed once by `StructureBatch.encode`, with `evaluate_encoded`
+queries packed once by `CausalBatch.encode`, with `evaluate_encoded`
 writing the masses into a reused buffer (`infer_into`): 0.06–0.07% outside
 Elisa at 0.70 ms a batch of 16 queries.
 
@@ -3201,7 +3199,8 @@ for successive labeled batches with posterior output. The control
 includes packing the rows and constructing the posterior. Its sustained
 counterpart `causal:encoded_posterior --kernel causal --entry learn_structures`
 receives integer codes and returns the same posterior on every batch.
-Both check normalization inside the timed operation.
+Both check normalization inside the timed operation. The labeled path used
+49.54–51.37% outside Elisa on 20 December 2026 and fails the 10% gate.
 `causal:generated_posterior --kernel causal --entry update_learner`
 checks the same sequence using a generated, region-owned learner. Use
 `causal:encoded_learning --kernel causal --entry observe_structures` when
@@ -3459,7 +3458,7 @@ context selection, contingent search and deep audits in each call.
 belief vectors. Both check every selected depth, action and value
 against the independently composed Python reference, outside the timed run.
 The labeled control used 2.05–2.10% outside Elisa and the encoded one
-0.11%, which the budget binds in the labeled control's place.
+0.11%. Each must pass independently.
 
 `adaptive:simulations --kernel adaptive --entry simulate` and
 `adaptive:encoded_simulations --kernel adaptive --entry simulate`
