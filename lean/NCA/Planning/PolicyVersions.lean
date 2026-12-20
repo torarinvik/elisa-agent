@@ -1,4 +1,4 @@
-import Std
+import Mathlib.Data.Nat.ModEq
 
 /-!
 # Selection of resident policy bundles
@@ -118,5 +118,70 @@ theorem Change.invalidates (step : Change s r parts t) (old : Review)
   have revision := reached.monotone.1
   unfold Matches at earlier ⊢
   omega
+
+/-! The bounded publication log includes learner replies that leave the
+policy unchanged. Sequence numbers are consecutive and never wrap. -/
+namespace Publications
+
+structure Stamp where
+  revision : Nat
+  bundle : Nat
+
+def live (latest capacity index : Nat) : Prop :=
+  index ≤ latest ∧ latest - index < capacity
+
+def accurate (latest capacity : Nat) (slots trace : Nat → Stamp) : Prop :=
+  ∀ i, live latest capacity i → slots (i % capacity) = trace i
+
+theorem initial (capacity : Nat) (trace : Nat → Stamp) :
+    accurate 0 capacity (fun _ => trace 0) trace := by
+  intro i h
+  have : i = 0 := Nat.eq_zero_of_le_zero h.1
+  rw [this]
+
+theorem remember {latest capacity : Nat} {slots trace : Nat → Stamp}
+    (prior : accurate latest capacity slots trace) :
+    accurate (latest + 1) capacity
+      (fun slot => if slot = (latest + 1) % capacity then trace (latest + 1) else slots slot)
+      trace := by
+  intro i h
+  dsimp
+  by_cases last : i = latest + 1
+  · subst i
+    simp
+  · unfold live at h
+    have different : i % capacity ≠ (latest + 1) % capacity := by
+      intro equal
+      have same : 0 ≡ latest + 1 - i [MOD capacity] := by
+        apply Nat.ModEq.add_left_cancel' i
+        rw [Nat.add_zero, Nat.add_sub_of_le h.1]
+        exact equal
+      have := same.eq_of_lt_of_lt (by omega) h.2
+      omega
+    rw [if_neg different]
+    apply prior
+    unfold live
+    omega
+
+/-- A payload ring of the same length as the update log suffices if the
+owner advances the policy revision by zero or one on each reply. -/
+theorem revision_bound (trace : Nat → Stamp)
+    (bounded : ∀ k, (trace (k+1)).revision ≤ (trace k).revision + 1)
+    {latest capacity index : Nat} (h : live latest capacity index) :
+    (trace latest).revision - (trace index).revision < capacity := by
+  have growth : ∀ n, (trace (index + n)).revision ≤ (trace index).revision + n := by
+    intro n
+    induction n with
+    | zero => simp
+    | succ n ih =>
+      have := bounded (index + n)
+      rw [← Nat.add_assoc]
+      omega
+  have bound := growth (latest - index)
+  rw [Nat.add_sub_of_le h.1] at bound
+  unfold live at h
+  omega
+
+end Publications
 
 end NCA.PolicyVersions

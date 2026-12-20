@@ -6,6 +6,7 @@ error PolicyChangeError:
     MixedBundle
     Unapproved
     Exhausted
+    UnknownPublication
 
 module PolicyVersions:
     public:
@@ -49,12 +50,58 @@ module PolicyVersions:
             raise PolicyChangeError.StaleReview if review.candidate != current.prior
             Selection{required: current.required, lineage: current.lineage, revision: current.revision + 1, active: current.prior, prior: 0, newest: current.newest}
 
-    private:
-        def approve(current: Selection, review: Review, components: view[Component]) -> void error[PolicyChangeError] can[Abort.Panic]:
+        # An update sequence counts all learner replies, including replies
+        # that reuse a selection. A revision counts only policy changes.
+        struct Publication:
+            revision: u64
+            bundle: u64
+
+        struct History:
+            lineage: u64
+            required: usize
+            latest: mutable u64
+            slots: mutable darray[Publication]
+
+        def history(initial_selection: Selection, capacity: usize) -> History error[PolicyChangeError] can[Memory.Allocate, Abort.Panic]:
+            raise PolicyChangeError.InvalidState if capacity == 0 or not valid(initial_selection)
+            slots: darray[Publication] =
+                first = Publication{revision: initial_selection.revision, bundle: initial_selection.active}
+                [first for _ in 0..<capacity]
+            History{lineage: initial_selection.lineage, required: initial_selection.required, latest: 0, slots: slots}
+
+        # The owner records each admitted selection exactly once per reply.
+        def remember(log: mutable History&, selected: Selection) -> u64 error[PolicyChangeError] can[Abort.Panic]:
             raise PolicyChangeError.InvalidState if:
-                current.lineage == 0 or current.revision == 0 or current.active == 0
+                log.slots.count == 0 or not valid(selected)
+                log.lineage != selected.lineage or log.required != selected.required
+            raise PolicyChangeError.Exhausted if log.latest == 0xffffffffffffffff
+            _ =
+                last = log.slots[(log.latest % log.slots.count.u64()).usize()]
+                raise PolicyChangeError.StaleReview if:
+                    selected.revision < last.revision or selected.revision - last.revision > 1
+                    (selected.revision == last.revision) != (selected.active == last.bundle)
+            sequence = log.latest + 1
+            log.slots[(sequence % log.slots.count.u64()).usize()] <- Publication{revision: selected.revision, bundle: selected.active}
+            log.latest <- sequence
+            sequence
+
+        def publication(log: History&, lineage: u64, sequence: u64) -> Publication error[PolicyChangeError] can[Abort.Panic]:
+            raise PolicyChangeError.InvalidState if log.slots.count == 0 or log.lineage == 0
+            raise PolicyChangeError.UnknownPublication if:
+                lineage != log.lineage or sequence > log.latest
+                log.latest - sequence >= log.slots.count.u64()
+            log.slots[(sequence % log.slots.count.u64()).usize()]
+
+    private:
+        def valid(current: Selection) -> bool:
+            return false if:
+                current.required == 0 or current.lineage == 0 or current.revision == 0 or current.active == 0
                 current.newest < current.active or current.prior >= current.active
                 current.prior != 0 and current.active != current.newest
+            true
+
+        def approve(current: Selection, review: Review, components: view[Component]) -> void error[PolicyChangeError] can[Abort.Panic]:
+            raise PolicyChangeError.InvalidState if not valid(current)
             raise PolicyChangeError.Exhausted if current.revision == 0xffffffffffffffff
             raise PolicyChangeError.StaleReview if:
                 review.lineage != current.lineage or review.revision != current.revision

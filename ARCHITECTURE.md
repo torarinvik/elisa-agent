@@ -3261,6 +3261,22 @@ new review of the immediate predecessor. It advances the revision and
 preserves the highest published identifier so stale reviews and retired
 identifiers cannot be reused when an earlier model becomes active again.
 
+A worker can keep a bounded `PolicyVersions::History` of the replies it
+has issued. Sequence zero names the initial selection. `remember` records
+each subsequent reply, even when its selection is unchanged. It rejects
+a skipped or decreasing revision and a change in bundle without a change
+in revision. `publication` resolves the original revision and bundle for
+a delayed request. Foreign lineages, future sequences and overwritten
+entries are rejected. Start a new stream when replacing the history.
+Use a separate history per stream and retain each referenced payload.
+
+`NCA.PolicyVersions.Publications` proves that appending an entry preserves
+the contents of the represented window. If revisions advance by at most
+one per update and never decrease, any retained entry also lies within
+a revision window of equal capacity. The model assumes a serialized
+owner, truthful identities and nonwrapping counters. The log does not
+authorize a change or prove payload validity.
+
 The host owns immutable storage, unique identifiers, manifest contents
 and the compatibility, fresh evaluation and retention verdicts. It must
 pin the selected bundle for readers and serialize selection changes.

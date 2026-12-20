@@ -11,6 +11,52 @@ def refused(current: PolicyVersions::Selection, verdict: PolicyVersions::Review,
         _: false
         error failure: failure == expected
 
+def missing(log: PolicyVersions::History&, lineage: u64, sequence: u64) -> bool can[Abort.Panic]:
+    catch PolicyVersions::publication(log, lineage, sequence) can Abort.Panic:
+        _: false
+        error failure: failure == PolicyChangeError.UnknownPublication
+
+def replay(original: PolicyVersions::Selection, promoted: PolicyVersions::Selection, restored: PolicyVersions::Selection) -> i32 error[PolicyChangeError] can[Memory.Allocate, Abort.Panic]:
+    _ =
+        rejected: bool =
+            catch PolicyVersions::history(original, 0) can[Memory.Allocate, Abort.Panic]:
+                _: false
+                error failure: failure == PolicyChangeError.InvalidState
+        return 32 if not rejected
+    log: mutable PolicyVersions::History = try PolicyVersions::history(original, 3) can[Memory.Allocate, Abort.Panic]
+    return 20 if not (missing(&log, 8, 0) can Abort.Panic)
+    return 21 if not (missing(&log, 7, 1) can Abort.Panic)
+    _ = |log|
+        refused_skip: bool = |log|
+            catch PolicyVersions::remember(&log, restored) can Abort.Panic:
+                _: false
+                error failure: failure == PolicyChangeError.StaleReview
+        return 22 if not refused_skip or log.latest != 0
+    return 23 if (try PolicyVersions::remember(&log, original) can Abort.Panic) != 1
+    return 24 if (try PolicyVersions::remember(&log, promoted) can Abort.Panic) != 2
+    return 25 if (try PolicyVersions::remember(&log, restored) can Abort.Panic) != 3
+    _ = |log|
+        rejected: bool = |log|
+            catch PolicyVersions::remember(&log, promoted) can Abort.Panic:
+                _: false
+                error failure: failure == PolicyChangeError.StaleReview
+        return 33 if not rejected or log.latest != 3
+    return 26 if not (missing(&log, 7, 0) can Abort.Panic)
+    for index in 1..<4:
+        value = try PolicyVersions::publication(&log, 7, index.u64()) can Abort.Panic
+        return 27 if value.revision != index.u64() or value.bundle != (11 if index == 2 else 10)
+    return 28 if not (missing(&log, 7, 4) can Abort.Panic)
+    log.latest <- 0xffffffffffffffff
+    catch PolicyVersions::remember(&log, restored) can Abort.Panic:
+        _: 29
+        error failure: 0 if failure == PolicyChangeError.Exhausted else 30
+
+def timeline(before: view[PolicyVersions::Component], after: view[PolicyVersions::Component]) -> i32 error[PolicyChangeError] can[Memory.Allocate, Abort.Panic]:
+    original = try PolicyVersions::initial(7, 10, 3, before) can Abort.Panic
+    promoted = try PolicyVersions::publish(original, review(1, 10, 11), after) can Abort.Panic
+    restored = try PolicyVersions::rollback(promoted, review(2, 11, 10), before) can Abort.Panic
+    try replay(original, promoted, restored) can[Memory.Allocate, Abort.Panic]
+
 def exercise(restored: view[PolicyVersions::Component], candidate: view[PolicyVersions::Component], later: view[PolicyVersions::Component], verdict: PolicyVersions::Review) -> i32 error[PolicyChangeError] can[Abort.Panic]:
     _ =
         exhausted = PolicyVersions::Selection{lineage: 7, required: 3, revision: 0xffffffffffffffff, active: 10, prior: 0, newest: 10}
@@ -49,10 +95,16 @@ def exercise(restored: view[PolicyVersions::Component], candidate: view[PolicyVe
         try PolicyVersions::publish(selected, review(3, 10, 12), later) can Abort.Panic
     0 if resumed.active == 12 and resumed.revision == 4 else 13
 
-def main() -> i32 can[Abort.Panic]:
+def main() -> i32 can[Memory.Allocate, Abort.Panic]:
     restored: PolicyVersions::Component[3] = [part(10, 0), part(10, 1), part(10, 2)]
     candidate: PolicyVersions::Component[3] = [part(11, 0), part(11, 1), part(11, 2)]
     later: PolicyVersions::Component[3] = [part(12, 0), part(12, 1), part(12, 2)]
+    _ =
+        status: i32 =
+            catch timeline(restored[:], candidate[:]) can[Memory.Allocate, Abort.Panic]:
+                result: result
+                error failure: 31
+        return status if status != 0
     catch exercise(restored[:], candidate[:], later[:], review(1, 10, 11)) can Abort.Panic:
         status: status
         error failure: 14
