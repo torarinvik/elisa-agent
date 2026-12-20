@@ -53,7 +53,7 @@ export pymodule decoding:
     fn markov_shares
     fn combine_shares
     fn prior_partition
-    fn valid_log_weights
+    fn valid_log_weights = LogWeights::valid
     fn symbols_in_alphabet
     fn normalized_rows_fast
     fn decode

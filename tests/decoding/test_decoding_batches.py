@@ -47,3 +47,16 @@ def test_decode_many_refuses_broken_ends_and_inputs_as_decode_does() -> None:
     nan_rows[1, 1] = np.nan
     with pytest.raises(ValueError):
         decode_many(nan_rows, [3])
+
+
+@pytest.mark.skipif(decoding._NATIVE is None, reason="native decoding not built")
+def test_native_log_weight_validation_preserves_zero_mass() -> None:
+    assert decoding._NATIVE is not None
+    values = np.full(33, -np.inf)
+    assert decoding._NATIVE.valid_log_weights(values)
+    for position in (0, 15, 16, 32):
+        for invalid in (np.nan, np.inf):
+            values[position] = invalid
+            assert not decoding._NATIVE.valid_log_weights(values)
+        values[position] = 1e308
+        assert decoding._NATIVE.valid_log_weights(values)

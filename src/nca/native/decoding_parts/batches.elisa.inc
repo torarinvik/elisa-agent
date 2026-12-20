@@ -30,7 +30,7 @@ def decode_many(log_probs: view[f64], row_ends: view[i64], alphabet: view[i64], 
 # One sequence of `count` rows; the status as `decode_many` gives it.
 def decoded_into(log_probs: view[f64], alphabet: view[i64], count: usize, log_normalizer: mutable view[f64], arities: mutable view[i64], marginals: mutable view[f64]) -> i64 can[Memory.Allocate, Abort.Panic]:
     return DecodeStatus_Unparseable if count == 0
-    return DecodeStatus_Alone if any value in log_probs where value != value or value == -log(0.0)
+    return DecodeStatus_Alone if not LogWeights::valid(log_probs)
     found: darray[f64] =
         clamped: darray[i64] = [arity if arity <= count.i64() else count.i64() for arity in alphabet]
         linear: darray[f64] = decode(log_probs, clamped[0..<clamped.count])

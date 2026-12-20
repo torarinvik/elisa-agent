@@ -246,7 +246,9 @@ decoding and incremental bands live in `decoding`; weighted automata and prior
 selection live in `priors`. Agent owns the path recurrences and posterior
 normalization tolerance. Full decoding and incremental partitions share
 that tolerance through `native/decoding_parts/log_weights.elisa.inc`.
-Learn's `estimation/log_weights.elisa` supplies stable log addition, also
+Learn's `LogWeights::valid` checks the weights for both the exported
+validator and batch decoding. Agent decides whether to retry an individual
+sequence. Learn's `estimation/log_weights.elisa` supplies stable log addition, also
 used for causal inference, and checks rounding in path sums and products.
 Python reference implementations support validation and fallback.
 

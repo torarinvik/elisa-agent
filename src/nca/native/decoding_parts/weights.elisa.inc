@@ -127,13 +127,6 @@ def nonnegative_arities(symbols: view[i64]) -> bool can[Abort.Panic]:
         return false if symbols[i] < 0
     return true
 
-# Log weights may contain negative infinity but not NaN or positive infinity.
-def valid_log_weights(rows: view[f64]) -> bool can[Abort.Panic]:
-    for i in 0..<rows.len.i64():
-        x: f64 = rows[i]
-        return false if x != x or x == -log(0.0)
-    return true
-
 # Accept only rows comfortably inside the normalization tolerance. A false
 # result asks the caller to run its full validator, including boundary cases.
 def normalized_rows_fast(rows: view[f64], base: view[f64]) -> bool can[Abort.Panic]:
