@@ -116,13 +116,58 @@ def publications() -> i32 error[PolicyChangeError] can[Memory.Allocate, Abort.Pa
         status: status
         error _: 29
 
-def main() -> i32 can[Memory.Allocate, Abort.Panic]:
-    _ =
-        status =
-            catch publications() can[Memory.Allocate, Abort.Panic]:
-                result: result
-                error _: 30
-        return status if status != 0
+handler static Receiver(room: usize, received: mutable view[u64]) for DelayedFeedback::Delivery:
+    def accept(ticket: DelayedFeedback::Ticket, source: DelayedFeedback::Decision, outcome: u64) -> bool:
+        received[0] <- received[0] + 1
+        return false if ticket.sequence >= room.u64()
+        received[1] <- received[1] * 10 + source.revision
+        received[2] <- outcome
+        true
+
+def offer_to_receiver(window: mutable DelayedFeedback::Window&, limit: usize, room: usize, received: mutable view[u64]) -> usize error[FeedbackError] can[DelayedFeedback::ReceiveFeedback, Abort.Panic]:
+    can DelayedFeedback::Delivery as DelayedFeedback::ReceiveFeedback:
+        can DelayedFeedback::Delivery with Receiver(room, received):
+            return try DelayedFeedback::deliver(window, limit) can Abort.Panic
+
+def delivery() -> i32 error[FeedbackError] can[DelayedFeedback::ReceiveFeedback, Memory.Allocate, Abort.Panic]:
+    window: mutable DelayedFeedback::Window = try DelayedFeedback::opened(9, 2) can[Memory.Allocate, Abort.Panic]
+    received: mutable u64[3] = []
+    _ = |window, received|
+        first = try DelayedFeedback::record(&window, decision(1)) can Abort.Panic
+        _ = |window|
+            second = try DelayedFeedback::record(&window, decision(2)) can Abort.Panic
+            try DelayedFeedback::settle(&window, second, 0) can Abort.Panic
+        return 31 if (try offer_to_receiver(&window, 2, 2, received[:]) can[DelayedFeedback::ReceiveFeedback, Abort.Panic]) != 0
+        try DelayedFeedback::settle(&window, first, 99) can Abort.Panic
+    return 32 if (try offer_to_receiver(&window, 0, 2, received[:]) can[DelayedFeedback::ReceiveFeedback, Abort.Panic]) != 0 or received[0] != 0
+    return 33 if (try offer_to_receiver(&window, 2, 1, received[:]) can[DelayedFeedback::ReceiveFeedback, Abort.Panic]) != 1
+    return 34 if received[0] != 2 or received[1] != 1 or received[2] != 99 or window.first != 1
+    _ = |window|
+        third = try DelayedFeedback::record(&window, decision(3)) can Abort.Panic
+        try DelayedFeedback::settle(&window, third, 8) can Abort.Panic
+    return 35 if (try offer_to_receiver(&window, 1, 3, received[:]) can[DelayedFeedback::ReceiveFeedback, Abort.Panic]) != 1
+    return 36 if received[0] != 3 or received[1] != 12 or received[2] != 0
+    return 37 if (try offer_to_receiver(&window, 5, 3, received[:]) can[DelayedFeedback::ReceiveFeedback, Abort.Panic]) != 1
+    38 if received[0] != 4 or received[1] != 123 or received[2] != 8 or window.first != window.next else 0
+
+def check_publications() -> i32 can[Memory.Allocate, Abort.Panic]:
+    catch publications() can[Memory.Allocate, Abort.Panic]:
+        result: result
+        error _: 30
+
+def check_delivery() -> i32 can[DelayedFeedback::ReceiveFeedback, Memory.Allocate, Abort.Panic]:
+    catch delivery() can[DelayedFeedback::ReceiveFeedback, Memory.Allocate, Abort.Panic]:
+        result: result
+        error _: 39
+
+def check_window() -> i32 can[Memory.Allocate, Abort.Panic]:
     catch exercise() can[Memory.Allocate, Abort.Panic]:
         status: status
-        error failure: 3
+        error _: 3
+
+def and_then(status: i32, check: fn() -> i32 can[DelayedFeedback::ReceiveFeedback, Memory.Allocate, Abort.Panic]) -> i32 can[DelayedFeedback::ReceiveFeedback, Memory.Allocate, Abort.Panic]:
+    (check() can[DelayedFeedback::ReceiveFeedback, Memory.Allocate, Abort.Panic]) if status == 0 else status
+
+def main() -> i32 can[DelayedFeedback::ReceiveFeedback, Memory.Allocate, Abort.Panic]:
+    can[DelayedFeedback::ReceiveFeedback, Memory.Allocate, Abort.Panic]:
+        return check_publications().and_then(check_delivery).and_then(check_window)

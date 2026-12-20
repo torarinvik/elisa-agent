@@ -3276,11 +3276,24 @@ outstanding evidence. An unresolved head can only be skipped by explicitly
 expiring that ticket. Expiry returns the decision without an outcome.
 A settled outcome of zero remains distinct from expiry.
 
+For a bounded handoff, `DelayedFeedback::deliver` offers settled entries
+in order to a static `Delivery` handler. It returns the count accepted,
+stopping at the limit, an empty window, a pending head or a refusal.
+The handler must leave a refused ticket safe to retry and must neither
+mutate the window nor wait on a consumer. The count bounds work only
+if each handler call is bounded. The ring advances after each acceptance,
+so a later error does not undo earlier deliveries. `take` remains available
+for direct consumption and explicit expiry.
+
 `NCA.Planning.DelayedFeedback` proves that distinct live tickets in a
 bounded interval occupy distinct ring slots. For a fixed stream and
 interval, settling one pending ticket preserves its decision, prevents a
 second settlement and leaves other pending tickets available. Settling
-two distinct pending tickets commutes. These are model results assuming
+two distinct pending tickets commutes. For a fixed acceptance trace,
+`delivered_prefix` proves that delivery consumes the longest accepted
+prefix within the limit. Given acceptance only for live entries,
+`delivered_preserves` keeps the new head within the window and preserves
+each declined or pending ticket. These are model results assuming
 nonwrapping counters, serialized writes and immutable references. They
 do not verify the native implementation, expiry policy or host scheduling.
 

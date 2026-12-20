@@ -105,4 +105,57 @@ theorem publication_attribution {Action : Type}
         ⟨w.next, (trace sequence, action), some value⟩ := by
   simp [pending, advance, Window.live, ordered, record, write, accurate sequence available]
 
+/-- On a fixed stream, an offer succeeds only for a settled entry accepted
+by the receiver. A missing or pending entry counts as a refusal. -/
+def delivered (accepted : Nat → Bool) (first : Nat) : Nat → Nat
+  | 0 => 0
+  | limit + 1 =>
+    if accepted first then delivered accepted (first + 1) limit + 1 else 0
+
+/-- Retire exactly the longest accepted prefix within the delivery budget. -/
+theorem delivered_prefix (accepted : Nat → Bool) (first limit : Nat) :
+    let count := delivered accepted first limit
+    count ≤ limit ∧ (∀ i < count, accepted (first + i) = true) ∧
+      (count < limit → accepted (first + count) = false) := by
+  induction limit generalizing first with
+  | zero => simp [delivered]
+  | succ n ih =>
+    cases h : accepted first with
+    | false => simp [delivered, h]
+    | true =>
+      obtain ⟨bound, prefix_ok, stop⟩ := ih (first + 1)
+      simp only [delivered, h, if_true]
+      refine ⟨by omega, ?_, ?_⟩
+      · intro i hi
+        cases i with
+        | zero => exact h
+        | succ k =>
+          rw [show first + k.succ = first + 1 + k by omega]
+          exact prefix_ok k (by omega)
+      · intro short
+        rw [show first + (delivered accepted (first + 1) n + 1) =
+          first + 1 + delivered accepted (first + 1) n by omega]
+        exact stop (by omega)
+
+/-- With no acceptance beyond the live interval, advancing the head cannot
+overtake the next ticket. A pending or declined ticket remains live. -/
+theorem delivered_preserves (w : Window) (ordered : w.first ≤ w.next)
+    (accepted : Nat → Bool) (live : ∀ i, accepted i = true → w.live i) (limit : Nat) :
+    let first := w.first + delivered accepted w.first limit
+    first ≤ w.next ∧ ∀ i, w.live i → accepted i = false → first ≤ i := by
+  obtain ⟨_, ok, _⟩ := delivered_prefix accepted w.first limit
+  have reached : ∀ i, w.first ≤ i → i < w.first + delivered accepted w.first limit →
+      accepted i = true := by
+    intro i lo hi
+    have h := ok (i - w.first) (by omega)
+    rwa [Nat.add_sub_of_le lo] at h
+  constructor
+  · by_contra excess
+    have := (live w.next (reached w.next ordered (by omega))).2
+    omega
+  · intro i hi declined
+    by_contra skipped
+    have := reached i hi.1 (by omega)
+    simp [declined] at this
+
 end NCA.DelayedFeedback

@@ -72,10 +72,7 @@ module DelayedFeedback:
         def take(window: mutable Window&, expire: Ticket? = null) -> Entry error[FeedbackError] can[Abort.Panic]:
             raise FeedbackError.InvalidWindow if not valid(window)
             raise FeedbackError.Pending if window.first == window.next
-            head: Entry =
-                slot: Entry? = window.slots[(window.first % window.slots.count.u64()).usize()]
-                get slot else raise FeedbackError.InvalidWindow
-            raise FeedbackError.InvalidWindow if head.ticket.stream != window.stream or head.ticket.sequence != window.first
+            head = try current(window) can Abort.Panic
             if expire is ticket:
                 raise FeedbackError.UnknownDecision if ticket.stream != window.stream or ticket.sequence != window.first
                 raise FeedbackError.AlreadySettled if head.outcome != null
@@ -83,4 +80,31 @@ module DelayedFeedback:
                 raise FeedbackError.Pending if head.outcome == null
             # Retire by sequence. The slot holds only IDs and is overwritten on reuse.
             window.first <- window.first + 1
+            head
+
+        # A refusal must leave the receiver ready to retry the same ticket.
+        effect Delivery:
+            def accept(ticket: Ticket, decision: Decision, outcome: u64) -> bool
+
+        permission ReceiveFeedback:
+            includes Delivery
+
+        # Offer only the settled prefix. Never expire, reorder or wait for a pending ticket.
+        def deliver(window: mutable Window&, limit: usize) -> usize error[FeedbackError] can[Delivery, Abort.Panic]:
+            raise FeedbackError.InvalidWindow if not valid(window)
+            for count in 0..<limit:
+                return count if window.first == window.next
+                _ =
+                    entry = try current(window) can Abort.Panic
+                    outcome: u64 = get entry.outcome else return count
+                    return count if not Delivery.accept(entry.ticket, entry.decision, outcome)
+                window.first <- window.first + 1
+            limit
+
+    private:
+        def current(window: Window&) -> Entry error[FeedbackError] can[Abort.Panic]:
+            head: Entry =
+                slot: Entry? = window.slots[(window.first % window.slots.count.u64()).usize()]
+                get slot else raise FeedbackError.InvalidWindow
+            raise FeedbackError.InvalidWindow if head.ticket.stream != window.stream or head.ticket.sequence != window.first
             head
