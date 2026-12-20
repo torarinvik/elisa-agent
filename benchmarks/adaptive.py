@@ -9,7 +9,7 @@ from math import fsum
 from branching import _fixture as _decision_fixture
 
 from nca.planner.branching import Belief, Branching, ContingentModel, Step, narrowed, outcomes
-from nca.planner.horizon import AdaptivePlanner, Horizon
+from nca.planner.horizon import AdaptiveDecisions, AdaptivePlanner, AdaptiveSimulation, Horizon
 
 
 Episode = list[tuple[int, Belief]]
@@ -42,17 +42,17 @@ def _reference(horizon: Horizon, step: Step[int, int], leaf: Callable[[Belief], 
     return result
 
 
-def visits() -> Callable[[], int]:
+def visits() -> tuple[Callable[[], int], Callable[[], None]]:
     """Plan for a batch of labeled contexts and beliefs."""
     return _workload(encoded=False)
 
 
-def encoded_visits() -> Callable[[], int]:
+def encoded_visits() -> tuple[Callable[[], int], Callable[[], None]]:
     """Plan for context codes and numerical beliefs from a host."""
     return _workload(encoded=True)
 
 
-def _workload(*, encoded: bool) -> Callable[[], int]:
+def _workload(*, encoded: bool) -> tuple[Callable[[], int], Callable[[], None]]:
     model, step, leaf, episode = _fixture()
     reference = Horizon([0, 1, 4], lambda depth: depth * .035, settle=1, check=8)
     planner = AdaptivePlanner(reference.prepare((0, 1)), model, reflex=0)
@@ -63,16 +63,20 @@ def _workload(*, encoded: bool) -> Callable[[], int]:
     beliefs = array("d", (weight for _, belief in episode for weight in belief.values()))
     planner.run_encoded(contexts, beliefs)  # Settle the native state.
     depths, actions, values = zip(*expected, strict=True)
+    latest: list[AdaptiveDecisions[int]] = []
 
     def run() -> int:
-        result = planner.run_encoded(contexts, beliefs) if encoded else planner.run(episode)
+        latest[:] = [planner.run_encoded(contexts, beliefs) if encoded else planner.run(episode)]
+        return len(episode)
+
+    def check() -> None:
+        result = latest[0]
         if tuple(result.depths) != depths or tuple(result.action_codes) != actions:
             raise RuntimeError("adaptive choices disagree with the independent reference")
         if any(abs(found - want) > 1e-12 for found, want in zip(result.values, values, strict=True)):
             raise RuntimeError("adaptive values disagree with the independent reference")
-        return len(episode)
 
-    return run
+    return run, check
 
 
 def _simulate_reference(horizon: Horizon, step: Step[int, int], leaf: Callable[[Belief], float],
@@ -90,15 +94,15 @@ def _simulate_reference(horizon: Horizon, step: Step[int, int], leaf: Callable[[
     return trace, (world, state), belief
 
 
-def simulations() -> Callable[[], int]:
+def simulations() -> tuple[Callable[[], int], Callable[[], None]]:
     return _simulations(encoded=False)
 
 
-def encoded_simulations() -> Callable[[], int]:
+def encoded_simulations() -> tuple[Callable[[], int], Callable[[], None]]:
     return _simulations(encoded=True)
 
 
-def _simulations(*, encoded: bool) -> Callable[[], int]:
+def _simulations(*, encoded: bool) -> tuple[Callable[[], int], Callable[[], None]]:
     model, step, leaf, beliefs = _decision_fixture()
     reference = Horizon([0, 1, 4], lambda depth: depth * .035, rate=1., settle=1, check=8)
     planner = AdaptivePlanner(reference.prepare((0, 1)), model, reflex=0)
@@ -113,9 +117,15 @@ def _simulations(*, encoded: bool) -> Callable[[], int]:
 
     depths, actions, values, observations, rewards = zip(*trace, strict=True)
 
+    latest: list[AdaptiveSimulation[int, int]] = []
+
     def run() -> int:
-        result = (planner.simulate_encoded(contexts, mass, 0) if encoded
-                  else planner.simulate(contexts, initial, actual))
+        latest[:] = [planner.simulate_encoded(contexts, mass, 0) if encoded
+                     else planner.simulate(contexts, initial, actual)]
+        return len(contexts)
+
+    def check() -> None:
+        result = latest[0]
         decisions = result.decisions
         chosen = tuple(map(decisions.action_labels.__getitem__, decisions.action_codes))
         seen = tuple(map(result.observation_labels.__getitem__, result.observation_codes))
@@ -129,6 +139,5 @@ def _simulations(*, encoded: bool) -> Callable[[], int]:
         if (result.last_state != final_state or final.keys() != posterior.keys()
                 or any(abs(mass - posterior[key]) > 1e-12 for key, mass in final.items())):
             raise RuntimeError("closed-loop posterior disagrees with the reference")
-        return len(contexts)
 
-    return run
+    return run, check
