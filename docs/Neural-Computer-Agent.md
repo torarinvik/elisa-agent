@@ -1,11 +1,17 @@
-# NCA Neural-Computer Agent: A Modular, Community-Built Cognitive Architecture
+# Neural Computer Agent
 
-**Architecture and research specification — Draft v0.1**  
-**Date:** 29 October 2026  
-**Status:** Proposed design, not a claim that the architecture has been implemented or that its central hypotheses have been demonstrated  
-**Working description:** An open-ended, neuro-symbolic, sparsely executed, independently extensible cognitive operating system
+**Architecture and research specification — Draft v0.2 · 20 December 2026**
 
-> **Vision:** Build an intelligence that grows through independently trained and developed cognitive components, expands the detail and duration of information it can work with as resources increase, and discovers useful combinations of capabilities without repeatedly retraining a monolithic model.
+> The agent should act in real time, learn throughout its life and discover how to
+> compute over an expandable working memory. It should be able to acquire an
+> expert from another developer or create one from its own experience.
+
+This document specifies the target architecture. [Implementation status](../README.md#status)
+and the [architecture map](../ARCHITECTURE.md) describe what runs today, which
+invariants have proofs and where the implementation relies on tests or assumptions.
+The proposed [integrated experiment](#238-continual-learning-under-real-time-control)
+and [memory scaling study](#239-does-extra-working-memory-improve-capability)
+describe how to test the central claims.
 
 ---
 
@@ -18,22 +24,22 @@
 5. [The cognitive microkernel](#5-the-cognitive-microkernel)
 6. [Cognitive modules and their taxonomy](#6-cognitive-modules-and-their-taxonomy)
 7. [Cognitive ABI and interoperability](#7-cognitive-abi-and-interoperability)
-8. [The expandable cognitive workspace](#8-the-expandable-cognitive-workspace)
+8. [Working memory and the expandable scratchpad](#8-working-memory-and-the-expandable-scratchpad)
 9. [Arbitrary streams, fidelity, and progressive refinement](#9-arbitrary-streams-fidelity-and-progressive-refinement)
 10. [External memory and continuity](#10-external-memory-and-continuity)
 11. [Discovery, routing, and sparse execution](#11-discovery-routing-and-sparse-execution)
 12. [Composition, planning, and reasoning](#12-composition-planning-and-reasoning)
 13. [World modeling and prediction](#13-world-modeling-and-prediction)
-14. [Learning without mandatory global backpropagation](#14-learning-without-mandatory-global-backpropagation)
+14. [Continual learning and adaptation](#14-continual-learning-and-adaptation)
 15. [Credit assignment across modules](#15-credit-assignment-across-modules)
-16. [An evolving ecosystem of mechanisms](#16-an-evolving-ecosystem-of-mechanisms)
+16. [How the agent creates and retires experts](#16-how-the-agent-creates-and-retires-experts)
 17. [Cognitive compilation and consolidation](#17-cognitive-compilation-and-consolidation)
 18. [Compute, performance, and hardware scalability](#18-compute-performance-and-hardware-scalability)
 19. [Community training, distribution, and governance](#19-community-training-distribution-and-governance)
 20. [Security, isolation, and trustworthy operation](#20-security-isolation-and-trustworthy-operation)
 21. [Experimental methodology and success metrics](#21-experimental-methodology-and-success-metrics)
-22. [First experimental program: digits to composition](#22-first-experimental-program-digits-to-composition)
-23. [Later experiments: streams, memory, and scaling](#23-later-experiments-streams-memory-and-scaling)
+22. [Composition controls with handwritten expressions](#22-composition-controls-with-handwritten-expressions)
+23. [Experiments on streams, memory, and real-time control](#23-experiments-on-streams-memory-and-real-time-control)
 24. [Reference implementation and APIs](#24-reference-implementation-and-apis)
 25. [Phased roadmap and release gates](#25-phased-roadmap-and-release-gates)
 26. [Failure modes and mitigations](#26-failure-modes-and-mitigations)
@@ -47,43 +53,58 @@
 
 ## 1. Executive overview
 
-The **Neural Computer Agent** is a proposal for an extensible cognitive substrate rather than a single foundation model. Its smallest useful constituents are **cognitive modules**: small neural networks, recurrent mechanisms, symbolic algorithms, classifiers, predictors, programs, memory interfaces, planners, learned controllers, or larger models. A module can be created, trained, evaluated, distributed, installed, upgraded, or retired without requiring the whole system to be jointly retrained.
+The world keeps moving while the agent thinks and learns. An action may be
+due before a search finishes, a forgotten observation may become important much
+later, and an update that helps today may impair a skill needed tomorrow. The
+architecture gives the agent three concurrent responsibilities.
 
-A **cognitive microkernel** supplies the shared services that make those modules cooperate: discovery, routing, scheduling, memory access, budgets, typed communication, provenance, supervision, sandboxing, and lifecycle management. A **Cognitive ABI** is the stable compatibility layer. An **expandable workspace** holds the task state and evolving model of the world. Information remains addressable through persistent evidence and indexes rather than being forced into one fixed-size vector, token window, or internal hidden state.
+- **Act on time.** A resident controller uses current observations, a small
+  working set and any applicable results already available. It can act while a
+  larger computation is unfinished.
+- **Reason over working memory.** A learned policy selects what to read, which
+  expert to apply and what result to retain. Each write can change what the
+  agent does next. Computation can span many actions.
+- **Learn from experience.** The agent compares predictions with outcomes,
+  adapts its choices and tests new skills while the environment continues.
+  Successful computations can become experts in their own right.
 
-Intelligence is assembled at runtime: modules perceive parts of a problem, publish hypotheses and transformations, request additional evidence, predict consequences, verify conclusions, and propose actions. A sparse scheduler activates a tiny fraction of the available modules, chooses where detail or reasoning depth should increase, and coordinates their interactions under resource limits. The system learns from outcomes at the level of modules, routers, adapters, and composed skills. Frequently useful combinations may be cached, distilled, or compiled into efficient routines.
+A developer can train an expert in isolation. The agent can also discover a
+procedure, specialize a predictor or train a router for a recurring decision.
+Both kinds of expert use the same contracts, face the same admission tests and
+can contribute to further discoveries. Which capabilities to separate, reuse
+or combine is a learning problem.
 
-The architecture is intended to satisfy four orthogonal forms of growth:
+**Central hypothesis.** Under the same deadlines and resource limits, an agent
+that learns to transform working memory and reuse the resulting procedures can
+solve unfamiliar problems faster over its lifetime while retaining earlier skills.
+A separate scaling hypothesis is that the same trained controller can solve larger
+problems when given more addressable memory. Each claim needs its own test.
 
-1. **Capability growth:** more independently installed mechanisms enable more skills.
-2. **Fidelity growth:** richer representations and finer inspection become possible as storage and compute increase.
-3. **Computational growth:** deeper, broader, and more parallel reasoning can be allocated when necessary.
-4. **Learning growth:** individual mechanisms and their compositions improve continuously without mandatory global retraining.
+### 1.1 An example across several decisions
 
-The key scientific hypothesis is stronger than "a package system can load multiple models." It is that **independently acquired capabilities can accumulate and generalize compositionally**, with acceptable regressions and bounded coordination costs. This must be tested, not assumed.
+A moving object passes behind a screen. The agent retains two observations,
+estimates motion and writes two plausible trajectories to its scratchpad. Its
+controller keeps acting from the current estimate while a planner compares
+actions under both trajectories. If the object reappears somewhere unexpected,
+the agent can discard the stale plan and use the prediction error to learn.
 
-### 1.1 The simplest mental model
-
-The system resembles an operating system in which:
-
-- The **microkernel** provides scheduling, resource control, and trusted interfaces.
-- **Cognitive modules** resemble installable programs, services, algorithms, and devices.
-- The **Cognitive ABI** resembles an extensible, typed interprocess protocol.
-- The **workspace** resembles memory plus a structured shared data substrate.
-- The **evidence store** resembles durable files, event logs, and addressable media.
-- The **module registry** resembles a package manager and capability directory.
-- **Learning and evaluation** resemble continuous integration, optimization, and empirical science.
-- **Cognitive compilation** resembles specialization, caching, and optimizing frequently used programs.
-
-This analogy has limits. Intelligence depends on uncertainty, incomplete world models, conflicting hypotheses, and learned coordination. The ABI must therefore express more than deterministic function arguments and return values.
+Across repeated encounters the agent might discover that a cheaper sequence of
+reads and predictions usually suffices. It can test that procedure on fresh
+encounters, learn when to select it and retain the more expensive search for
+ambiguous cases. The environment supplies observations and consequences. The
+experiment must disclose which representations, transformations and choices
+were supplied and which the agent learned.
 
 ### 1.2 What is fixed, and what may change?
 
-**Intended to remain stable:** the interface model, resource and trust boundaries, versioning rules, provenance expectations, and the ability to preserve and address information.
+The **microkernel** enforces permissions, resource limits, versioning and
+provenance. The **Cognitive ABI** defines how independently developed experts
+declare their contracts and exchange values and references. These boundaries
+should remain stable across changes to the learning system.
 
-**Intended to be replaceable:** particular model architectures, training algorithms, encoders, representation adapters, optimizers, schedulers, world models, reasoning systems, and even parts of the microkernel behind compatible interfaces.
-
-The goal is **a durable architecture for future discoveries**, not a commitment to transformers, backpropagation, one embedding dimension, or any present-day frontier-model design.
+Encoders, memory policies, routers, expert creation methods, world models,
+planners and learning algorithms can all change behind those boundaries.
+No single neural architecture, embedding width or optimizer is required.
 
 ---
 
@@ -95,20 +116,17 @@ Conventional large foundation-model development has important strengths, but it 
 
 A community-built general agent needs a different development model: **small contributions must remain individually valuable while also participating in larger cognitive structures**.
 
-### 2.2 Core thesis: an intelligence is a process, not a fixed tensor
+### 2.2 Computation over time
 
-The architectural unit of general intelligence should not be one neural tensor of a predetermined size. It should be an executable process that can:
+A small controller can repeatedly apply the same operation to different parts
+of an expanding state. The amount of work then depends on the problem, the
+available resources and the time for which the result remains useful. The
+controller must learn both *which* computation to perform and *when* to stop,
+suspend it or use a partial result.
 
-1. Observe or receive ongoing information.
-2. Allocate attention to some part of that information.
-3. Retrieve or expand relevant persistent state.
-4. Invoke appropriate computational mechanisms.
-5. Construct, test, revise, and verify hypotheses.
-6. Act or produce an answer.
-7. Learn from consequences.
-8. Repeat, potentially indefinitely while resources and operation permit.
-
-A small mechanism may operate on huge problems through repeated operations over external state, just as a fixed sorting program can process larger collections when memory and time permit.
+An action creates a new situation for the agent to learn from. Predictions
+must account for actions already in flight. Learning must account for what the
+agent actually observed, chose and executed, including missed opportunities.
 
 ### 2.3 Community development is a technical requirement
 
@@ -145,6 +163,10 @@ Nothing in this specification establishes that a million independently trained m
 | G-13 | Long-term extensibility | Better future algorithms and hardware can be integrated without rewriting the conceptual architecture. |
 | G-14 | Open development | Forking, reproducible integration, independent evaluation, and transparent governance are first-class. |
 | G-15 | Trust boundaries | Untrusted models, data, and code cannot silently obtain unrestricted execution privileges. |
+| G-16 | Real-time control | The controller can meet its declared action schedule under concurrent reasoning, learning and memory pressure. |
+| G-17 | Continual learning | The agent learns from an ongoing stream, retains useful skills and remains able to acquire new ones after prolonged operation. |
+| G-18 | Learned memory operations | The agent learns which intermediate representations to write, retrieve, transform, revise and release. |
+| G-19 | Autonomous specialization | The agent can propose, evaluate, adopt and retire experts, including routers and procedures, without a fixed inventory of tasks. |
 
 ### 3.2 Non-goals
 
@@ -180,72 +202,106 @@ Nothing in this specification establishes that a million independently trained m
 
 **INV-10 — Measured composition:** Architectural claims must be judged against held-out tasks and monolithic or pipeline baselines.
 
+**INV-11 — Independent control.** Optional work cannot block the next required
+action. The host declares the deadline, the behavior on missing information
+and the response to overload. The runtime accounts for every miss.
+
+**INV-12 — Consistent decisions.** A decision uses one coherent set of model,
+routing and representation versions. Late results must pass a freshness and
+applicability check before they can influence a later decision.
+
+**INV-13 — Evidence integrity.** An inferred or simulated result keeps its
+origin through copying, reuse and consolidation. It cannot serve as an
+independent observation confirming its own prediction.
+
+**INV-14 — Controlled adaptation.** New or changed experts, including routers,
+remain candidates until admitted. An expert cannot grant itself execution
+privileges or certify its own improvement.
+
 ---
 
 ## 4. Top-level architecture
 
+The microkernel coordinates three activities with different timing requirements.
+They exchange versioned state through the workspace and the Cognitive ABI.
+Arrows show where information flows. Only the resident control path must
+complete for each action.
+
 ```mermaid
 flowchart TB
-    I[Continuous inputs: text / vision / audio / environment / tools]
-    AD[Perception and stream adapters]
-    ABI[Cognitive ABI: typed messages, capability contracts, references]
-    WS[Expandable cognitive workspace]
-    EV[(Durable evidence and event log)]
-    MEM[(Indexes, semantic memory, episodes, knowledge graph)]
-    R[Hierarchical capability discovery and sparse scheduler]
-    M1[Predictive modules]
-    M2[Causal and world-model modules]
-    M3[Symbolic / algorithmic modules]
-    M4[Behavior and planning modules]
-    M5[Memory / retrieval modules]
-    M6[Evaluation / metacognition modules]
-    EX[Simulation / verification / action gateway]
-    O[Answers, decisions, tools, environment actions]
-    L[Local training, credit assignment, integration testing]
-    REG[(Community module registry)]
-    COMP[Cognitive consolidation and compilation]
-
-    I --> AD --> ABI --> WS
-    AD --> EV
-    EV <--> WS
-    MEM <--> WS
-    WS <--> R
-    R --> M1 & M2 & M3 & M4 & M5 & M6
-    M1 & M2 & M3 & M4 & M5 & M6 --> WS
-    WS --> EX --> O
-    O --> L
-    WS --> L
-    L --> R
-    L --> REG
-    REG --> R
-    L --> COMP --> REG
+    World[Environment] --> Input[Timestamped observations and outcomes]
+    subgraph Control[Real-time control]
+        Active[Resident working set] --> Policy[Resident policy]
+        Policy --> Gate[Authorized action gateway]
+    end
+    subgraph Reasoning[Ongoing reasoning]
+        Scratch[Expandable scratchpad] --> Router[Learned routing and attention]
+        Router --> Execute[Kernel dispatch and bounded search]
+        Execute -->|Guarded updates| Scratch
+    end
+    subgraph Learning[Continual learning]
+        History[(Experience and evidence)] --> Train[Prediction, replay and skill discovery]
+        Train --> Test[Candidate evaluation]
+    end
+    Input --> Active
+    Gate -->|Applied action| World
+    Input --> History
+    Gate --> History
+    Input --> Scratch
+    Scratch -->|Applicable results| Active
+    Scratch -->|Selected traces| History
+    History -->|Recall| Scratch
+    Packages[Independent packages] --> Test
+    Test -->|Admitted versions| Library[(Local expert library)]
+    Library -->|Prepared controller versions| Policy
+    Library --> Router
 ```
 
-### 4.1 Four conceptual planes
+### 4.1 Concurrency and budgets
 
-1. **Data plane:** input streams, evidence, event logs, structured workspace, memories, artifacts, and derived representations.
-2. **Execution/control plane:** microkernel, module invocation, routing, scheduling, resource budgets, dependency handling, and actions.
-3. **Learning plane:** local optimizers, reward and prediction feedback, credit assignment, module evolution, adapter training, and consolidation.
-4. **Community/trust plane:** module publication, reproducible builds, evaluation, signatures, compatibility, distribution, security, and governance.
+| Activity | Progresses when | Work that must fit its budget |
+|---|---|---|
+| Real-time control | An action is due or an event requires a response | Perception, bounded state updates, selection, validation and delivery |
+| Ongoing reasoning | New evidence arrives or a useful computation can continue | Retrieval, expert calls, search, simulation and validation of partial results |
+| Continual learning | Feedback arrives or replay and training can run | Attribution, adaptation, evaluation, consolidation and preparation of new versions |
 
-These planes have different stability requirements. Training code may be experimental; an ABI and persistent evidence format need more conservative versioning.
+These are scheduling responsibilities. A single processor can interleave them.
+A larger machine can run them in parallel. Reserve enough execution time,
+resident memory and bandwidth for control first. Give learning a measurable
+share of the remaining resources so it can make progress under sustained load.
+If the requested rates cannot coexist, report the shortfall and apply the
+host's overload policy. Track both missed actions and the age of unprocessed
+experience.
 
-### 4.2 Operational cycle
+### 4.2 Meeting an action deadline
 
-1. A stream adapter records an observation and publishes a typed event.
-2. The workspace references the event and updates relevant task state.
-3. The scheduler considers unresolved goals, changes, opportunities, and expected module utility.
-4. Candidate modules read specific references, not automatically the entire world state.
-5. They publish predictions, edits, results, questions, proposed actions, or refinement requests.
-6. A validator checks schemas, permissions, consistency, and available proof obligations.
-7. The workspace commits approved changes; dependencies are updated.
-8. The scheduler decides whether additional processing is useful.
-9. Authorized actions are executed; their actual outcomes are observed.
-10. Learning and evaluation receive outcome records; changes remain versioned and reversible.
+1. Record the time of the observation and the identity of the last applied
+   action. Capture a consistent view of the resident state and policy.
+2. Compute a timely action using that view. An available plan can improve it
+   if its assumptions still hold and validation fits the remaining time.
+3. Reserve time for authorization and delivery. If required inputs are missing
+   or the primary path cannot finish in time, use the host's defined fallback.
+   Repeating the last command is appropriate only where the host permits it.
+4. Record the chosen command, what actually took effect and when. Associate
+   delayed feedback with the originating decision, even across model changes.
 
-### 4.3 Not a mandatory sequential pipeline
+A control period of 16.67 ms at 60 Hz, for example, includes sensing and
+delivery. A search that takes 100 ms may improve subsequent decisions.
+The controller must remain able to act throughout that search.
 
-The diagram suggests a flow, but the execution model is an **event-driven, potentially cyclic dataflow graph**. Many modules may operate concurrently. One module may request more perception, another may verify an existing hypothesis, and a third may maintain a long-running temporal model. The scheduler must enforce budget and termination policies for recursive or cyclic workflows.
+### 4.3 Reasoning and learning across actions
+
+Reasoning can start from a snapshot, suspend with a partial answer and resume
+when more evidence or time becomes available. Changes to dependencies can
+invalidate one branch while others remain useful. The controller reads only
+complete results that are still applicable. A late forecast can still teach
+the predictor after its useful action window has closed.
+
+Learning consumes records asynchronously. It can update estimates under an
+admitted rule and prepare changes to the rule itself as separate candidates.
+Publish a compatible set of admitted changes between decisions. Retain the
+previous set until outstanding readers finish and rollback is possible.
+Rolling back software cannot undo an action already delivered to the world.
 
 ---
 
@@ -266,7 +322,10 @@ The microkernel should be intentionally small. Its required responsibilities are
 - **Version compatibility:** validate contracts and negotiate adapters.
 - **Failure handling:** enforce deadlines, retries, fallbacks, circuit breakers, and rollback.
 
-It should **not** require a single blessed perception model, planner, world model, optimizer, or representation.
+The kernel is task independent. Experts describe their inputs, outputs and
+effects and request additional work through the kernel. The kernel mediates
+every invocation, including nested requests from routers. Domain meanings,
+action policies and fallback behavior come from the host and its packages.
 
 ### 5.2 Minimality versus intelligence
 
@@ -288,7 +347,16 @@ A module *package* is not the same as a running *instance*. Multiple instances o
 - **Session-persistent:** state survives many calls within a session.
 - **Durable:** explicit checkpoint and migration hooks persist state independently.
 
-Supervision policies control crashing, hung or looping modules. The kernel must not assume a model terminates correctly or returns sensible output.
+A timeout can reject a late answer while the computation still occupies a
+device. Admit only work with suitable execution bounds and residency to the
+control path. Isolate, subdivide or defer other work, including nonpreemptible
+accelerator calls. Avoid cold loads, synchronous storage commits and waits on
+training locks in the path to an action. Bound queues and record gaps when
+data must be discarded. Never silently lose feedback required for admission.
+
+A measured latency percentile is evidence for a particular workload. A hard
+deadline guarantee also requires defensible worst-case bounds on scheduling,
+interference, device execution and delivery across the deployment.
 
 ### 5.4 Microkernel compatibility promise
 
@@ -300,11 +368,21 @@ The real compatibility promise is **behavioral and contractual**, not binary for
 
 ### 6.1 What is a module?
 
-A **cognitive module** is a separately packaged computational capability with a declared contract. It is not necessarily a neural network, and it is not necessarily a human-recognizable specialty. A module can be an algorithm, local predictive learner, world-model primitive, retrieval function, verification tactic, policy, learned controller, or complex model.
+A **cognitive module**, or **expert**, is a callable capability with a
+declared contract. A package can supply several experts, an expert can serve
+many tasks and a task can use many experts. The agent can register a private
+expert without publishing a package. A reusable procedure may consist of a
+guarded sequence of requests to other experts through the kernel.
+
+The source of training examples does not prescribe the boundary of a skill.
+For instance, experience in several games could teach one motion predictor
+and another expert that decides when a second observation is worth obtaining.
+Keep tightly coupled operations together when separating them loses useful
+information or costs more than reuse saves.
 
 Each module declares at least:
 
-- Stable identity, version, author/publisher, and integrity hashes.
+- Stable identity, version, origin and integrity hashes, including parent versions for locally derived experts.
 - Input and output schemas and compatible interface versions.
 - Capabilities, assumptions, domains, limitations, and failure modes.
 - Whether it is pure, probabilistic, stateful, trainable, or side-effecting.
@@ -330,7 +408,7 @@ Each module declares at least:
 | Adapters | Convert between representations | Parsers, type-preserving mappers, embedding translators |
 | Consolidators | Fuse and optimize repeated compositions | Program synthesis, distillation, partial evaluation, compilation |
 
-### 6.3 Hierarchical granularity: a mixture of potentially unlimited experts
+### 6.3 Expert granularity
 
 There are at least three scales of expert:
 
@@ -420,9 +498,12 @@ payload:
 
 This is an **illustrative schema**, not a finalized wire specification. Numeric confidence is not automatically well-calibrated; calibration must be tested.
 
-### 7.3 Core semantic kinds
+### 7.3 Example semantic kinds
 
-The initial type system should support at least:
+The following are examples of contracts packages could define. The core
+provides generic type construction, identity and compatibility checks.
+Packages sharing a value type must agree on its identifier and definition.
+The runtime carries no fixed vocabulary of domain values.
 
 | Kind | Meaning |
 |---|---|
@@ -477,7 +558,12 @@ runtime.checkpoint(instance_id) -> DurableStateRef
 runtime.cancel(invocation_id) -> CancellationResult
 ```
 
-Invocations should be asynchronous in the general design. In the first prototype, synchronous in-process calls are sufficient if the contract anticipates future streaming/cancellation.
+A request that can outlive a decision needs a stable identity, a snapshot
+reference, the producer versions, a deadline in a declared clock domain and
+conditions for reuse. Record observation, submission, availability and actual
+execution times separately. A consumer can ignore, cancel or revalidate late
+work. A synchronous call is suitable for the control path only when its worst
+relevant cost fits the available time.
 
 ### 7.7 Composition compatibility
 
@@ -497,13 +583,21 @@ Use semantic versioning or another explicit compatibility policy, plus capabilit
 
 ---
 
-## 8. The expandable cognitive workspace
+## 8. Working memory and the expandable scratchpad
 
 ### 8.1 Purpose
 
-The workspace is a shared, structured, **expandable cognitive state**. It is not one tensor or an indefinitely growing prompt. It contains the currently relevant model of the task, intermediate results, plans, evidence pointers, uncertainties, and dependency relationships.
+Working memory has two complementary roles. **Channels** retain time-ordered
+observations, actions and events. The **scratchpad** holds what the agent
+writes for itself, including latent vectors, structured values, references,
+uncertain beliefs, partial plans and unfinished computations. A scratchpad
+entry can refer to an observation without copying it. Its validity may expire
+before the observation does.
 
-It should be possible to inspect an object coarsely, request more detail, introduce new subobjects, construct multiple competing explanations, and retain links back to source evidence.
+The workspace connects these records to their sources, dependencies and
+versions. The controller sees a small resident view. Reasoning can address a
+much larger working set across steps. An expert can request additional detail
+or suggest a transformation that produces a new entry for the next expert.
 
 ### 8.2 Data organization
 
@@ -558,7 +652,49 @@ The workspace can be very large while active computation remains small. This is 
 
 ### 8.6 Extensible schema without unlimited ambiguity
 
-Contributors should be able to add new kinds of relations and observations. However, untyped free-form key/value dumps cannot be the sole interoperability mechanism. Provide a small stable vocabulary, namespaced extensions, schema registries, type checking, and explicit conversion modules.
+Packages can introduce structured records, latent spaces and operations through
+versioned contracts. A private representation can stay local to its producer
+and compatible consumers. Sharing it requires a declared interpretation, a
+compatible encoder or an evaluated adapter (§7.5).
+
+### 8.7 Learning to compute on the scratchpad
+
+Treat a memory decision as part of the agent's behavior. Given a goal, a
+bounded view of the current state and the remaining resources, the controller
+can select an operation, its operands and where to put the result.
+
+| Choice the agent learns | What the runtime provides |
+|---|---|
+| Which observation to keep and in what form | A reference to the source, space for the result and a lifetime |
+| What to retrieve next | Addressed reads and bounded queries with explicit misses |
+| Which values to bind, compare or transform | Typed operands and kernel dispatch to a compatible expert |
+| Whether to explore an alternative | A snapshot and private changes that can be discarded |
+| Which inference to revise | A new version with dependencies and a check on the version being superseded |
+| When to stop, resume, compress or release | A continuation, resource accounting and protection for live dependencies |
+
+Start with operations whose effects can be checked. Allow experts to learn
+new transformations, including continuous ones, behind these contracts.
+The runtime validates access, shape, provenance and cost. The predictive or
+decision value of a learned representation must be established empirically.
+
+For the hidden object in §1.1, successive computations might read two source
+addresses, write a velocity estimate, advance a predicted position through
+several actions and revise it when the object returns. A position estimate
+can change on every step without another frame of the object. A successful
+read alone would leave this transformation untested.
+
+### 8.8 Learning which writes mattered
+
+Use subsequent observations to score predictions made before their arrival.
+On matched trials, suppress a write, substitute another value of the same
+type, or replay with the original input available but its transformation
+disabled. Compare the later decision and outcome, charging for the work.
+A record that was read may have been irrelevant. An unread record may expose
+a retrieval failure. Test writing, retrieval and use separately (§15).
+
+When delayed feedback is too sparse, start with short dependencies or
+demonstrations, then increase delays and distractors. Report the curriculum
+and compare against learning from the outset at the target difficulty.
 
 ---
 
@@ -633,7 +769,12 @@ If source pixels were never recorded at sufficient resolution, the system can re
 
 ### 9.5 Real-time streams
 
-Stream adapters need timestamps, sequence numbers, source IDs, clock alignment policy, ordering semantics, backpressure, and gap detection. Continuous input may be processed in time windows, event-triggered segments, or recurrent state updates. A system that pauses to think still needs a defined policy for preserving newly arriving events.
+Stream adapters attach timestamps, sequence numbers and source identities.
+Declare how clocks align and how gaps, duplicate events and out-of-order
+arrivals are handled. A recent state estimate can sometimes replace a queue
+of old estimates. A transient cue or delayed outcome may need independent
+retention. The host specifies what may be coalesced, dropped or delayed.
+Measure the age of the data actually used to control the environment.
 
 ### 9.6 Lossless visual-stream optimization
 
@@ -678,7 +819,16 @@ A small controller must be able to work with a large persistent knowledge store.
 | Evidence archive | Original source material and immutable provenance | Durable within explicit retention policy |
 | Module/model storage | Weights, adapters, optimizers, test metadata | Versioned and independently replaceable |
 
-This resembles a **volatility hierarchy**: fast and disposable state near computation, increasingly durable state farther away. It is not necessary to copy the exact hierarchy of physical hardware into the logical model.
+Separate an entry's logical lifetime from its physical location. A retained
+observation has the same address whether it is in RAM or on disk. Evicting a
+cached copy changes access time. Forgetting removes information. Compression
+that discards detail requires an explicit loss policy. Keep evidence needed
+for pending decisions and evaluation exact for its required lifetime.
+
+Reserve the working set needed by the next action. Fetch other entries
+asynchronously and expose misses. Compare learned eviction and prefetch
+against simple recency policies, including the cost of predicting future
+reads. The same principle applies to expert weights.
 
 ### 10.3 Retrieval is a cognitive operation
 
@@ -716,65 +866,85 @@ Success would support **externalized cognitive state**. It would not alone prove
 
 An open library may contain thousands, millions, or more candidate modules. Invoking all of them is impossible or wasteful. We require a learned or learnable mechanism for selecting a tiny relevant subset, but the selection mechanism itself must not require linearly examining every heavyweight module on each step.
 
-### 11.2 Hierarchical retrieval
+### 11.2 Learned routing over a graph of experts
 
-A proposed hierarchy:
+A router is an expert that proposes further work. It can read the current
+situation, request a transformation through the kernel and rank candidates
+using the new result. Several routers can reach the same expert. A router
+can in turn propose another router. The kernel meters every path, including
+rejected proposals, and stops cycles that exhaust their allowance.
 
-1. **Goal and type filtering:** exclude modules with incompatible input/output contracts or unmet assumptions.
-2. **Capability retrieval:** obtain candidates through lexical/schema indexes, hierarchical taxonomies, and optionally approximate nearest-neighbor search.
-3. **Context-sensitive reranking:** estimate relevant accuracy, previous success, uncertainty, trust, availability, and runtime cost.
-4. **Composition search:** identify short chains or small graphs of compatible outputs and inputs.
-5. **Resource allocation:** schedule a subset subject to time, memory, and policy constraints.
-6. **Post-execution feedback:** update relevance estimates, calibration, and observed costs.
+1. Filter by goal, available operands, contracts and permissions.
+2. Retrieve a bounded shortlist from an index. A small resident encoder can
+   describe the situation for comparison with expert keys. Version the
+   encoder and keys together. New encoder blocks can coexist with earlier ones.
+3. Rank candidates using relevance, measured reliability in context, expected
+   benefit, elapsed time and the cost of making them resident. Check each
+   candidate's applicability against its own record.
+4. Keep alternatives available. Rejection can widen retrieval or return to a
+   different branch while the budget allows. Use bounded exploration to give
+   new candidates a chance to provide evidence.
+5. Record what was retrieved, proposed, executed and ultimately used. Distinguish
+   these stages when assigning credit.
 
-The index can grow without loading every model into active accelerator memory. Approximate indexes trade discovery recall for cost and must be benchmarked.
+Start with a flat, indexed shortlist. Test a deeper router when an intermediate
+result changes which capability is useful or when indexing every possible
+composition becomes too expensive. Compare at equal cost, including index
+construction, missed candidates and the expense of evaluating routers.
+A recurring routing failure is a reason to test a new router (§16.3).
 
 ### 11.3 Scheduler objectives
 
-A stylized ranking is:
+First reserve the resources required for control and filter out work that
+violates a permission, a deadline or a hard resource limit. Among feasible
+options, estimate the value of doing one more computation relative to the
+best available course of action.
 
-\[
-U(m \mid s,g) = \mathbb{E}[\Delta\operatorname{quality}\mid s,g,m]
--\lambda_t\mathbb{E}[\operatorname{latency}]
--\lambda_c\mathbb{E}[\operatorname{compute}]
--\lambda_e\mathbb{E}[\operatorname{energy}]
--\lambda_r\operatorname{risk},
-\]
+$$
+V(c \mid s) =
+\mathbb{E}[\Delta R_{\mathrm{now}} + \Delta R_{\mathrm{future}} \mid s,c]
+- C_{\mathrm{execution}} - C_{\mathrm{delay}} - C_{\mathrm{displaced}}.
+$$
 
-where `s` is current state and `g` is the goal. The score is an approximation learned from data or specified by policy; true marginal quality is generally unknown until after execution.
+The state `s` includes outstanding requests, available time and current
+residency. A computation `c` may improve the current decision, a future
+decision, or both. Estimate the chance that it will finish while useful.
+Compare continuing, stopping, suspending and switching branches. Include
+the cost of delaying other work only once, and use common units or explicit
+separate resource constraints.
 
-Alternative multiobjective schedulers may optimize Pareto trade-offs or explicit budgets rather than combining all criteria into one scalar.
+These estimates are fallible. Retain an absolute work limit and compare
+learned stopping against fixed allowances. An uncertain decision may be
+impossible to improve with the available observations.
 
-### 11.4 Pseudocode
+### 11.4 Scheduling sketch
 
-```python
-# Illustrative scheduler, not a production implementation.
-while task.is_active():
-    events = workspace.pending_events(task.id)
-    goals = workspace.unresolved_goals(task.id)
-    candidates = registry.discover_by_contract(events, goals)
-    candidates = candidate_index.retrieve_and_rerank(candidates, task)
+The following handlers specify ordering constraints. Each can make progress
+without waiting for a whole batch of another activity to finish.
 
-    plan = scheduler.choose_invocations(
-        candidates=candidates,
-        workspace=workspace.snapshot(task.id),
-        budgets=budget_manager.remaining(task.id),
-        dependency_graph=workspace.dependencies(task.id),
-    )
+```text
+on control opportunity:
+    snapshot = acquire_resident_versions_and_state()
+    action = resident_policy_or_fallback(snapshot, delivery_cutoff)
+    apply_authorized_action(action, deadline)
+    record_decision_and_actual_delivery(snapshot, action)
 
-    results = runtime.execute_compatible_batches(plan)
-    accepted = validator.check(results, workspace, policy)
-    workspace.commit(accepted)
-    learning_log.record(plan, results, accepted)
+on reasoning allowance:
+    state = snapshot_relevant_entries()
+    work = choose_new_or_suspended_computation(state, available_budget)
+    advance_bounded_work_or_yield(work)
+    publish_complete_results_if_applicable(work, state.dependencies)
 
-    if workspace.goal_satisfied(task.id) or budget_manager.exhausted(task.id):
-        task.finish_or_suspend()
+on learning allowance:
+    join_available_outcomes_to_their_original_decisions()
+    advance_bounded_updates_replay_or_candidate_tests()
+    prepare_admitted_versions_for_a_later_decision()
 ```
 
 ### 11.5 Resource-aware execution
 
 - Co-locate and batch micro-experts to avoid tiny GPU launch overhead.
-- Cache hot weights and memory regions; demand-load cold ones.
+- Keep the control working set resident. Fetch other weights and memory regions outside the action path.
 - Prefer local fast experts for high-frequency operations.
 - Use remote services primarily at coarse task boundaries, where latency is acceptable and disclosure is authorized.
 - Support cancellation, timeouts, speculative parallelism, and early stopping.
@@ -842,7 +1012,7 @@ No one algorithm must perform all of these operations.
 
 **Reflective:** Check disagreement, request external verification, investigate unexplained failure, or allocate additional effort. Avoid infinite self-review loops through explicit stopping rules.
 
-### 12.5 Proposals, not uncontrolled mutations
+### 12.5 Guarded updates
 
 An untrusted module proposes a **guarded state patch**:
 
@@ -859,7 +1029,34 @@ The workspace validator decides whether and how to commit the patch. More advanc
 
 To test automatic composition, **separate training on atomic skills from evaluation on combinations**. Withhold some task graphs, expression layouts, operator sequences, and module combinations. A scheduler trained directly on the combined test tasks cannot be said to have demonstrated zero-shot composition on those same tasks.
 
-Also compare against a hand-coded pipeline; the learned scheduler must justify its additional complexity through flexibility, generalization, robustness, or efficiency.
+Compare against an explicitly wired pipeline and account for the cost of
+discovering the composition.
+
+### 12.7 Bounded neurosymbolic search
+
+A learned proposer can suggest which scratchpad entries to bind, which
+transformation to try and which branch to expand. Symbolic search checks
+contracts, tracks dependencies and executes the proposed computation.
+A type-correct branch can still make a poor prediction. Use an independent
+checker when one exists and record uncertainty when judging by outcomes.
+
+- Start with the best action or answer already available. Search may improve
+  it while time remains. A direct response can bypass search entirely.
+- Keep a frontier of partial computations. Each carries its assumptions,
+  references to intermediate results, remaining work and cost so far.
+  Share unchanged state across alternatives and isolate speculative writes.
+- Reuse deterministic results only while inputs, versions and assumptions
+  remain valid. Simulate potential effects in a branch. Only the authorized
+  gateway can perform an external action.
+- Return the best validated result available at the cutoff. Save promising
+  unfinished work for revalidation on the next observation. Exhausting a
+  search budget leaves open whether another solution exists.
+
+When a sequence succeeds repeatedly, propose a procedure with explicit
+inputs, intermediate bindings, stopping conditions and applicability checks.
+Test the procedure on new cases, then train a router to recognize when to use
+it. Compare the cost and return of autonomous selection with direct invocation
+and with repeating the search (§17).
 
 ---
 
@@ -904,7 +1101,7 @@ A reconciliation process can detect mutually inconsistent predictions, maintain 
 
 ---
 
-## 14. Learning without mandatory global backpropagation
+## 14. Continual learning and adaptation
 
 ### 14.1 Learning is local by default
 
@@ -939,18 +1136,56 @@ A strong default install protocol is:
 
 The integration cost and training data used must be reported. "Without retraining existing modules" is meaningful even if small new adapters are trained, but these cases should be distinguished.
 
-### 14.4 Online learning and drift
+### 14.4 Learning on a continuous stream
 
-Some modules may learn continuously. Such modules need replay buffers, validation gates, retained baselines, and rollback because online updates may degrade previously learned behavior. Unrestricted live learning is not automatically an advantage.
+The agent must be able to learn during operation, including when the host
+provides neither task identities nor boundaries. An expert can stay frozen
+while the agent learns how to use it. Maintain several forms of adaptation
+with different feedback delays.
 
-### 14.5 Continual learning versus persistent knowledge
+| What changes | Teaching signal | When a change can help |
+|---|---|---|
+| Working state and beliefs | Fresh observations and contradictions | Within the current interaction |
+| Retained experience | An event, decision or delayed outcome | On the next relevant encounter |
+| Predictions and routing estimates | Forecast error, realized return and measured cost | As evidence arrives |
+| Expert parameters and adapters | Local losses, demonstrations and replay | After testing a candidate version |
+| Expert library and procedures | Recurring failures or successful computations | After construction and admission |
 
-A module can remain frozen while the system learns new information by adding evidence, facts, or procedures to memory. This distinction should be measured:
+Record predictions before their targets arrive. Update only from information
+available at that time. A delayed outcome belongs to the decision and model
+versions that produced it. Missing feedback remains unknown. Track the lag
+from observation to learning and from learning to changed behavior.
 
-- **Parameter learning:** changes the mechanism itself.
-- **Memory learning:** changes what the system knows.
-- **Composition learning:** changes how mechanisms are selected and combined.
-- **Architectural learning:** creates, merges, or replaces mechanisms.
+### 14.5 Retention and the ability to keep learning
+
+Keep a reproducible baseline and a bounded replay sample. Mix recent cases
+with representative earlier experience, rare consequential failures,
+disagreements and successful expensive computations. Protect independent
+evaluation data from replay. Compare selection policies with simple uniform
+sampling under equal storage, training time and access to feedback.
+
+A frozen expert can remain accurate in isolation while the agent loses the
+ability to retrieve its inputs, select it or act on its output. Revisit old
+conditions without announcing the switch. Test the complete agent and then
+force the earlier route as a diagnostic. Separately measure how quickly it
+can still learn unfamiliar capabilities late in life. Good retention can
+coexist with declining ability to learn.
+
+### 14.6 Updating a running agent
+
+Allow online state changes within the scope of an admitted learning rule.
+For changes to shared representations, expert weights or routing behavior
+outside that scope, train a private candidate alongside the active version.
+Test compatibility with dependent readers, including entries encoded by
+earlier versions. Rebuild affected keys or supply an adapter before switching.
+A private improvement for one consumer requires separate evidence before it
+can replace a shared version.
+
+Prepare the candidate and its dependencies outside the control path.
+After admission, switch them together at a decision boundary. Preserve the
+previous configuration and sufficient compatible state to restore service.
+Record which observations, updates and actions occurred after the switch.
+A rollback must preserve the history of actual events.
 
 ---
 
@@ -983,7 +1218,15 @@ For a module `m`, task `t`, and system configuration `S`, define a measured inte
 
 This is meaningful only if the experimental comparison holds other conditions reasonably constant. Contributions are context-dependent and non-additive; two modules may be useless alone but valuable together. More sophisticated Shapley-like estimates may be attempted on small module sets but are costly for large combinations.
 
-### 15.4 Reward interaction, not only solo excellence
+For a delayed outcome, trace the applied action back through the selected
+route, its reads and the writes that produced those values. This identifies
+possible contributors. To estimate the benefit of one of them, vary that
+choice before the outcome is known. In a simulator, fork from the same
+snapshot and replay the same external disturbances. In a live environment,
+use authorized exploration within its allowance and record which alternatives
+were available. An untried alternative has no observed reward.
+
+### 15.4 Value of interactions
 
 The registry should track **complementarity**: a mechanism may be worth installing because it makes many other mechanisms useful. Evaluations should reward task outcomes and marginal contribution, not only standalone benchmark accuracy.
 
@@ -993,7 +1236,7 @@ Modules should not be allowed to edit evaluation outcomes, reward logs, or their
 
 ---
 
-## 16. An evolving ecosystem of mechanisms
+## 16. How the agent creates and retires experts
 
 ### 16.1 Growth operators
 
@@ -1012,21 +1255,47 @@ Over time, the system may:
 
 Evolutionary methods, including quality-diversity approaches, may maintain families of high-performing but different strategies. This is useful if tasks have distinct distributions or resource constraints. The objective should not always be to optimize one global leaderboard score.
 
-### 16.3 Growth versus complexity
+### 16.3 Choosing whether to grow
 
-Unbounded module creation is not itself progress. Each proposed addition should be assessed for:
+Repeated surprises create a need to investigate. The cause determines what
+to try. Compare several explanations before allocating another expert.
 
-- New capabilities or improved outcomes.
-- Complementarity and reduced failure modes.
-- Runtime/memory and registry overhead.
-- Compatibility and maintenance burden.
-- Trustworthiness and reproducibility.
+| Evidence on recurring cases | Candidate intervention |
+|---|---|
+| A suitable expert was available but absent from the shortlist | Repair the index or train a router on these situations |
+| A different choice succeeds after an intermediate result | Test a router that reads that result |
+| Restoring an earlier observation resolves the error | Improve writing, retention or retrieval |
+| A longer search succeeds within useful time | Change computation allocation or cache the procedure |
+| A stable expert fails in one recurring context | Learn a private correction, adapter or specialized copy |
+| All tried routes fail despite relevant evidence | Gather discriminating examples and test a new capability |
+| Errors are inconsistent or signals are noisy | Seek more evidence before changing the library |
+| Several costly routes repeatedly do the same work | Compare sharing, merging, compilation and distillation |
 
-A module with no demonstrated utility may remain experimental rather than become a default recommendation.
+The agent selects among available constructors supplied by packages. A
+constructor can teach a network, specialize an existing expert, synthesize
+a procedure or fit a router. New constructors can extend what the agent can
+create. Each proposal declares its contract, dependencies, examples used,
+applicability and expected cost. Failure of the current search does not
+establish that the capability is absent.
 
 ### 16.4 Dependency and deprecation management
 
 Modules may depend on ABI versions, adapters, encoders, and other modules. Dependencies must be explicit and resolvable. Deprecation should preserve reproducibility of old results through immutable packages and lockfiles where practical.
+
+### 16.5 Admission and retirement
+
+Compare a candidate against the current agent and cheaper remedies on fresh
+cases over a declared horizon. Estimate the change in cumulative return,
+including effects on other consumers. Charge for creation, evaluation,
+indexing, execution, memory movement and maintenance. Avoid double counting
+costs already included in return. Report uncertainty, time to recover the
+initial cost and regressions on rare or previously mastered cases.
+
+Test both direct invocation and ordinary routing. Admit an improvement only
+within its demonstrated scope and resource limits. If a candidate is useful
+but rarely needed, archive it with its dependencies. Test removal or merging
+on the same criteria before retiring a capability. These decisions determine
+how many experts are worth keeping and which should be resident.
 
 ---
 
@@ -1048,7 +1317,13 @@ A general scheduler is flexible but may incur overhead for repeated tasks. If a 
 
 ### 17.3 Correctness guards and deoptimization
 
-Compiled skills must include applicability conditions. If a new case violates their assumptions, the system falls back to the original composition. Verified algebraic transformations may carry proofs; learned distillations only carry empirical guarantees and must be evaluated on rare cases and distribution shifts.
+Each compiled skill retains its source procedure, required versions,
+assumptions and fallback. When a guard fails, resume the original computation
+if it remains affordable. Otherwise use the resident policy and reconsider
+the procedure later. A proof may cover an exact transformation under stated
+assumptions. A distilled predictor requires independent tests, including rare
+cases and distribution shifts. Never repeat an external effect by replaying
+a cached procedure.
 
 ### 17.4 Performance measurement
 
@@ -1058,26 +1333,43 @@ Measure the full cost: discovery, launch overhead, synchronization, memory trans
 
 ## 18. Compute, performance, and hardware scalability
 
-### 18.1 Three independent scaling axes
+### 18.1 Scaling capacity and computation independently
 
-- **Library size** `N`: number of available mechanisms.
-- **Problem size** `D`: amount and complexity of evidence, entities, relations, and history.
-- **Active compute** `K`: number of invoked modules, steps, branches, and precision levels.
+Vary the installed library, the amount of information needed for a decision,
+the resident working set and the allowed computation independently. A larger
+memory could support a larger problem even with exactly the same trained
+controller.
 
-An architecture for the future should let these grow at different rates. Ideally, a common easy task has active cost governed mostly by its own difficulty rather than by `N` or total accumulated evidence `D`.
+| Resource | What extra capacity can buy | What to measure |
+|---|---|---|
+| Persistent storage | Longer histories, more expert versions and replay cases | Retained bytes, lookup cost and recovery |
+| RAM | More live hypotheses, indexed records, intermediate results and resident experts | Process peak, working set, misses and time spent fetching |
+| Accelerator memory | More resident weights, latent state and concurrent predictions | Device peak, transfers and contention with training |
+| Compute and bandwidth | More transformations, simulations and retrievals before a deadline | Completed work, queueing and end-to-end latency |
+
+On shared-memory devices account for the physical allocation once and measure
+contention between users. Reserve room for the controller, indexes, temporary
+results, pending writes and version changes. A cache budget alone does not
+bound the memory used by the process.
+
+Keep ordinary access sparse. Use references and indexes to visit a bounded
+part of the state per operation, with opportunities to continue on later steps.
+A longer dependency chain may take more operations even with every entry
+resident. Compare larger memory at fixed work with extra work at fixed memory
+before attributing a gain to either (§23.9).
 
 ### 18.2 Runtime cost model
 
-A useful accounting decomposition is:
+For each applied action measure the interval from the source observation
+to delivery on a common monotonic clock. Record how old the relevant inputs
+were, the scheduled delivery deadline and any lateness. Report dropped,
+late and fallback actions alongside successful ones. Time spent waiting for
+an accelerator, storage or another worker contributes to latency.
 
-\[
-T_{\text{task}} \approx
-T_{\text{ingest}} + T_{\text{discover}} + T_{\text{schedule}}
-+ T_{\text{active modules}} + T_{\text{communication}}
-+ T_{\text{storage}} + T_{\text{verify}}.
-\]
-
-Overlapping and parallel steps mean elapsed wall-clock time is not generally their exact sum. Report latency, work, memory movement, energy, and throughput separately.
+Account separately for CPU across threads, accelerator work, synchronization,
+I/O, external processes and bytes moved. Overlapping work can increase resource
+usage without adding its entire duration to the action's latency. Measure
+both cold starts and sustained operation while learning is active.
 
 ### 18.3 Locality of computation
 
@@ -1132,6 +1424,19 @@ Propose capability
   -> Continuous monitoring
   -> Update, replace, fork, or retire
 ```
+
+A contributor can supply a trained expert, a router, a procedure, a memory
+transformation or a mechanism for creating new experts. A skill discovered by
+an agent starts as local state. Export requires an explicit publication
+decision, a portable contract, dependencies, examples that may be shared and
+an evaluation that a recipient can repeat. Private experience and local routing
+preferences stay with the originating agent unless separately authorized for
+release.
+
+A receiving agent first checks the public contract, then measures the skill
+both in isolation and through its own routing policy. It can learn a private
+adapter or decline the package. Different agents can preserve the same
+published artifact while developing different specializations.
 
 ### 19.2 Package ecosystem
 
@@ -1222,7 +1527,10 @@ Adversarial contributors may poison rewards, benchmarks, or downstream modules. 
 
 ### 21.1 Fundamental research question
 
-**Can independently trained components be installed, automatically composed, and scaled to improve a shared agent—without global retraining, unacceptable regression, or coordination costs that grow with the entire library?**
+Can an agent acting on a clock learn to transform an expanding working
+memory, improve through independently acquired and self-created experts,
+and retain earlier skills as conditions change? Evaluate these claims
+separately and in a single continuously running agent.
 
 ### 21.2 Experimental variables
 
@@ -1270,6 +1578,13 @@ A benchmark that only compares our system with zero functionality is insufficien
 | Attribution quality | Correlation of predicted module usefulness with controlled ablation effects |
 | Integration cost | Compute, labeled data, and time required to make a new module usable |
 | Reproducibility | Ability to replay or reproduce reported results |
+| Lifetime performance | Cumulative return from startup and return per wall-clock second, including acquisition and training costs |
+| Timeliness | Median, p95, p99 and worst observed latency, deadline misses, fallback frequency and input age |
+| Adaptation | Time and examples to recover after unannounced changes and to learn new skills early and late in the stream |
+| Behavioral retention | Return on earlier conditions when they recur, including the first decision before relearning |
+| Effective memory use | Change in outcomes when retained inputs, bindings or transformations are withheld or exchanged |
+| Expert growth | Creations, admissions, selections, reuse, consolidation, retirements and net benefit over the comparison horizon |
+| Learning under load | Feedback backlog, time to incorporate outcomes and effect of concurrent updates on foreground control |
 
 ### 21.5 Composition gain
 
@@ -1283,7 +1598,7 @@ Here `A ⊕ B` denotes the combined system, not literal addition of parameters. 
 
 ### 21.6 Add-and-freeze protocol
 
-The fundamental experiment should:
+To isolate the benefit of an independent contribution, use the following protocol.
 
 1. Freeze every previously installed task module.
 2. Install a new independently trained module.
@@ -1305,9 +1620,11 @@ In this project, "prove that modules add to the whole" initially means **control
 
 ---
 
-## 22. First experimental program: digits to composition
+## 22. Composition controls with handwritten expressions
 
-This is the recommended starting point: **small enough to implement and test on modest hardware, but structured to expose the real architectural challenge**.
+These small experiments isolate independent training, substitution and
+composition. Keep the task, its data and its experts in external packages.
+Use §23.8 for the integrated test of learning during real-time control.
 
 ### 22.1 Experiment 0 — Bootable microkernel
 
@@ -1404,7 +1721,11 @@ A failed criterion is useful research evidence. It should motivate changing the 
 
 ---
 
-## 23. Later experiments: streams, memory, and scaling
+## 23. Experiments on streams, memory, and real-time control
+
+The individual controls below isolate components of the integrated experiment
+in §23.8. The paired scaling study in §23.9 separates the effects of memory
+and computation.
 
 ### 23.1 Streaming temporal recognition
 
@@ -1432,7 +1753,7 @@ Grow an installed library through 10, 100, 1,000 and eventually many more module
 
 Use procedural computer-agent tasks with reproducible `reset`, `step`, `snapshot`, and `reward` behavior, seeded generation, and optional batch stepping. A shared action frame can expose keyboard/mouse-like input consistently to people and agents. Add tasks involving visual observation, procedural memory, movement, planning, and tool use.
 
-A practical early core can expose an interface conceptually like:
+An external test environment can expose the following operations.
 
 ```text
 create(seed, task_spec) -> environment
@@ -1443,31 +1764,99 @@ restore(environment, state_ref) -> observation
 render(environment, mode) -> frame
 ```
 
-These are test-environment APIs rather than the entire Cognitive ABI.
+Use stepping for deterministic diagnostics and matched interventions.
+For a real-time test, advance the environment on its own clock and timestamp
+the action actually received. A simulator that waits for the next call to
+`step` cannot measure the cost of missing an action opportunity.
 
 ### 23.7 Compiler and learned-skill tests
 
-Identify repeated successful invocation graphs. Compile or cache them with guards, then compare speed, memory, energy, generalization, and error rates. Require fallback to the original graph on unsupported cases.
+Identify repeated successful invocation graphs. Compile or cache them with
+guards and compare speed, memory, energy, generalization and errors. Test
+both fallback paths from §17.3.
+
+### 23.8 Continual learning under real-time control
+
+Run one agent throughout a changing, partially observable environment
+supplied by an independent package. For example, track several moving objects
+through occlusion, remember a cue that identifies a later target and act on
+that target while pursuing a second goal. Actions affect subsequent
+observations. Vary the delay before feedback and change the motion or control
+rules without announcing task boundaries. Return to an earlier rule and
+introduce a new combination after prolonged operation.
+
+Keep the environment advancing during search, loading, replay, training and
+version changes. Score from startup. Record what was available before each
+decision, then reveal feedback at its scheduled time. Separate physically
+paced runs from deterministic simulations with modeled costs. Hold out
+entire rule combinations and sequences of changes.
+
+| Comparison | Question |
+|---|---|
+| Resident recurrent policy and a simple fixed controller | What can immediate control achieve alone? |
+| Add a fixed retention policy, then learned reads and writes | Does the agent learn what to remember? |
+| Allow learned transformations on the same memory | Does computing with intermediate state improve decisions beyond recall? |
+| Compare fixed routing, a learned flat index and additional routers | Does routing improve the use of existing capabilities at equal cost? |
+| Enable bounded search, then reuse discovered procedures | Does a search find useful work, and does retaining it repay its cost? |
+| Permit new specialists and routers, then consolidation | Does autonomous growth improve lifetime return with acceptable retention and resource use? |
+| Install a capability from an independent agent | Can a recipient find and use it on unfamiliar combinations? |
+
+Use matched resource limits, initial experience and feedback access. Compare
+ongoing learning with frozen versions and with a simple replay learner.
+Match initial states and external disturbances across runs. Once actions
+diverge, allow the resulting observations to differ. Use separate matched
+forks for causal tests of individual reads and decisions.
+
+Declare the action deadlines, acceptable miss and regression rates, minimum
+useful gain, evaluation horizon and complete resource accounting before
+testing. Report the metrics in §21.4 with paired uncertainty across independent
+runs. A gain that depends on pausing the world, disclosing task switches or
+disabling the learner during timing does not establish this capability.
+
+### 23.9 Does extra working memory improve capability?
+
+Train at one working-set size. Freeze the controller, encoders and expert
+library for the scaling comparison. Allow ordinary scratchpad updates.
+Increase the number of simultaneously relevant items, the delay before use
+and the depth of required transformations independently. Include an easy
+control with many irrelevant observations.
+
+Cross several memory budgets with several computation budgets on identical
+problem distributions. Hold the action schedule fixed. Separate the limit on
+retained information from the amount that can stay resident. Vary RAM and
+accelerator residency where the hardware permits. Report successful problem
+size, outcome quality, reads, writes, evictions, memory traffic and timing.
+
+A larger cache may deliver the same answers faster. Additional retained
+state may allow previously impossible decisions. Extra time may let the
+controller traverse a longer chain. Report these as distinct results.
+Evidence for learned scaling requires improved performance on larger unseen
+problems with the same trained controller and verified use of the extra state.
 
 ---
 
 ## 24. Reference implementation and APIs
 
-### 24.1 Prototype-first engineering stance
+### 24.1 Runtime responsibilities
 
-The first implementation should optimize for *scientific iteration*, deterministic benchmarks, traceability, and component replacement—not for a premature million-expert deployment.
+The target runtime must work directly from Elisa without CPython. Elisa owns
+persistent state, recurring control flow, expert dispatch, planning, replay
+and learning. Shared learning algorithms use public native Elisa Learn
+interfaces. Lean specifies semantics and proves invariants under explicit
+assumptions. Differential tests connect reference behavior to the executable
+implementation.
 
-A practical experimental stack could use:
+Python provides public APIs, configuration, package discovery, experiments,
+visualization, debugging and lightweight orchestration. For each sustained
+workload the project requires at most 1% of agent CPU time in Python,
+including recurring preparation, conversion and callbacks. Check the actual
+backend, time across threads, allocations and language crossings. A missing
+native path or Python fallback must be visible. The CPU target and action
+deadlines are independent requirements.
 
-- **Python** for research orchestration, training, and evaluation.
-- **PyTorch or another modular training framework** for local neural modules.
-- **A typed schema/protocol** for messages, contracts, and task records.
-- **SQLite / simple file-backed stores** for evidence and workspace snapshots in the first prototype.
-- **Content-addressed artifacts** for packages, model versions, and evaluation traces.
-- **A small native runtime** in C++, Rust, or eventually Elisa for hot paths, batch scheduling, and sandbox boundaries.
-- **ONNX or other exchange formats** where useful, without requiring every future module to adopt them.
-
-This is a suggested implementation path, not an architectural dependence on Python, PyTorch, or any particular programming language. Elisa can become an attractive host for typed contracts, checked execution, and efficient system components as its tooling matures.
+See the [architecture map](../ARCHITECTURE.md) for implemented interfaces
+and their limits. The examples below illustrate contracts that an external
+package could publish.
 
 ### 24.2 Example module manifest
 
@@ -1542,44 +1931,21 @@ capability RefineRegion:
     effects: scoped evidence read and derived artifact write
 ```
 
-The exact syntax is only a design sketch. A formal schema and transport specification should be frozen after the first successful compositional experiment.
+The examples illustrate the intended semantics. Use versioned public
+interfaces for actual integrations.
 
-### 24.4 Suggested repository layout
+### 24.4 Package boundaries
 
-```text
-Neural-computer-agent/
-├── ARCHITECTURE.md
-├── RFCs/
-├── schemas/
-│   ├── messages/
-│   ├── modules/
-│   └── workspace/
-├── kernel/
-│   ├── registry/
-│   ├── runtime/
-│   ├── scheduler/
-│   ├── workspace/
-│   ├── security/
-│   └── traces/
-├── modules/
-│   ├── digit-recognition/
-│   ├── operator-recognition/
-│   ├── expression-parser/
-│   └── arithmetic/
-├── adapters/
-├── training/
-├── experiments/
-│   ├── 00-contracts/
-│   ├── 01-digit/
-│   ├── 02-arithmetic/
-│   ├── 03-auto-composition/
-│   ├── 04-substitution/
-│   ├── 05-streaming/
-│   └── 06-memory/
-├── benchmarks/
-├── tools/
-└── documentation/
-```
+The core supplies generic runtimes and interfaces. Each expert package,
+including a reusable expert library, lives in an independent repository
+and registers through the `nca.packages` entry-point group. Domains can use
+declared public expert libraries. They share types by identifier and identical
+constructor definitions, without importing each other. The core, its tests and
+build metadata remain independent of every expert package.
+
+A locally created expert belongs to the agent's versioned state. Exporting
+one for independent installation follows the publication and evaluation
+process in §19.1.
 
 ### 24.5 Tracing contract
 
@@ -1593,6 +1959,9 @@ Every invocation trace should answer:
 - How much CPU/GPU/memory/time did it consume?
 - Was it helpful according to subsequent outcomes?
 - Which version, seed, and training metadata produced the behavior?
+- When did observations, proposals, actions and delayed feedback become available?
+- Which scratchpad versions and branches affected the action that actually ran?
+- Did learning, eviction or another activity delay control?
 
 This trace is the foundation for debugging, attribution, cost optimization, and community trust.
 
@@ -1600,32 +1969,35 @@ This trace is the foundation for debugging, attribution, cost optimization, and 
 
 ## 25. Phased roadmap and release gates
 
-| Phase | Deliverable | Exit criterion |
-|---|---|---|
-| P0 — Contracts | Minimal ABI, workspace, registry, and toy modules | Independent packages communicate and can be swapped |
-| P1 — First learned module | Digit recognition module with repeatable evaluation | Standalone digit accuracy and module reproducibility measured |
-| P2 — Composition | Arithmetic, operator recognition, parsing, and typed pipelines | Handwritten arithmetic works with independently developed parts |
-| P3 — Automatic routing | Generic type/goal-based composition; optional learned reranker | Held-out task graph compositions outperform isolated baselines |
-| P4 — Capability growth | Comparison, sorting, counting, substitutions, module additions | Gains accumulate with controlled old-task regression |
-| P5 — Persistent cognition | External memory, versioning, temporal streams, refinement | Long tasks and evidence retrieval work without a fixed global context |
-| P6 — Scaling | Hundreds/thousands of available modules, sparse execution | Resource and performance curves are measured and acceptable |
-| P7 — Self-improvement | Credit assignment, local adaptation, consolidation, evolution | Repeatable improvements with rollback and clear attribution |
-| P8 — Community release | Registry federation, independent contributor SDK, security | Third parties publish compatible useful modules without private coordination |
+Prioritize one integrated agent running the experiment in §23.8. Introduce
+one mechanism at a time and retain the preceding controls. These are proposed
+tests of the design. Individual components may already exist without the
+integrated behavior having been demonstrated.
 
-**Prioritize P0–P4.** Do not build all of P5–P8 before learning whether independent composition is technically viable.
+| Phase | Capability to test | Evidence needed to advance |
+|---|---|---|
+| P0 | Resident real-time controller | Account for every action opportunity under load and meet the declared timing target, including during startup and fallback |
+| P1 | Learned scratchpad operations | Withheld or exchanged intermediate results expose a benefit beyond fixed retention and retrieval alone |
+| P2 | Continual prediction and adaptation | Learning while acting improves cumulative outcomes, with bounded regression when earlier conditions return |
+| P3 | Adaptive routing and computation | Selective work improves return or saves resources at matched service quality against strong fixed policies |
+| P4 | Bounded neurosymbolic search | Discover useful computations on held-out combinations while the controller keeps acting |
+| P5 | Reusable procedures | The agent recognizes opportunities to reuse discoveries and recovers the cost of finding and testing them |
+| P6 | Autonomous specialization | New experts and routers outperform cheaper repairs on fresh cases without unacceptable interference |
+| P7 | Consolidation and scaling | Control growth while retaining skills and demonstrate the separate effects of memory and computation in §23.9 |
+| P8 | Independent exchange | Another agent installs and uses a discovered skill with measured transfer, adaptation cost and rollback |
 
 ### 25.1 Minimum viable research result
 
-The smallest convincing paper or public demonstration might show:
+Demonstrate P0–P2 together. The same agent must act on time, learn a useful
+transformation of retained information and adapt to an unannounced change
+while preserving competence when the earlier condition returns. Compare with
+a recurrent policy, fixed memory operations and an otherwise identical
+frozen agent under matched budgets. Test whether changing the intermediate
+value changes the subsequent decision for the predicted reason.
 
-1. Three independently trained digit recognizers of different designs.
-2. Independently implemented operator recognition, parsing, and arithmetic.
-3. A generic module/goal router producing handwritten-arithmetic solutions.
-4. Held-out task compositions not used to train the router.
-5. Swapping recognizers without retraining arithmetic.
-6. Measurement of new capabilities, regressions, routing cost, and comparison baselines.
-
-That result would be limited in scope but directly addresses the architecture's central thesis.
+Report which operations and supervision were supplied. Claims about
+autonomous expert creation, generalization to larger working sets or
+independent exchange require their own comparisons.
 
 ---
 
@@ -1639,7 +2011,12 @@ That result would be limited in scope but directly addresses the architecture's 
 | Adapter explosion | Every pair needs a custom translator | Shared typed representations, compositional adapters, adapter benchmarks |
 | Router cannot find good modules | Useful capabilities remain dormant | Hierarchical retrieval, exploration, fallback routes, discovery recall tests |
 | Too much scheduler overhead | Small experts cost more to invoke than to compute | Batch/co-locate/fuse hot paths, compile repeated compositions |
-| Catastrophic interference | New capabilities degrade older skills | Freeze old weights, regression gates, rollback, controlled integration |
+| Catastrophic interference | An intact skill becomes unreachable after rerouting or representation changes | Test ordinary and forced routes on earlier conditions, version dependencies and support rollback |
+| Loss of plasticity | Later experience no longer improves performance | Compare matched acquisition early and late, test fresh capacity and replay |
+| Control starvation | Training, search or paging delays an action | Reserve resources, bound competing work and measure deadline misses under load |
+| Learning starvation | Timely actions conceal a growing backlog | Track update lag and enforce a sustainable learning budget |
+| Stale plans | A once valid action arrives after its assumptions change | Validate time, versions and dependencies at the point of use |
+| Uncontrolled specialization | A growing library costs more than the skills are worth | Test cheaper repairs, consolidation and removal on fresh cases |
 | Spurious success | Hand-coded glue disguises composition as intelligence | Baselines, unseen task graphs, inspection of routing traces |
 | Failed credit assignment | The wrong module is updated | Intermediate verifiers, controlled ablations, causal testing |
 | Stale memory | Incorrect or outdated facts persist | Provenance, invalidation, temporal scoping, corrections |
@@ -1710,37 +2087,39 @@ That result would be limited in scope but directly addresses the architecture's 
 
 ### 28.1 Strong current design commitments
 
-- Prefer a **modular cognitive operating system** over a mandatory single monolithic model.
-- Require **independent contribution, installability, and substitution**.
-- Retain **neural, symbolic, hybrid, and algorithmic diversity**.
-- Keep **external, expandable, addressable cognitive state**.
-- Reject a mandatory **fixed context length or fixed global fidelity**.
-- Use **sparse scheduling** and **compute-aware refinement**.
-- Preserve **evidence provenance** and distinguish observation from inference.
-- Use **local training** by default, without forbidding backpropagation locally.
-- Add **evaluation, security, versioning, and rollback** from the beginning.
-- Begin with **digits and compositional toy tasks**, then progress to streams and environments.
+- Keep real-time control responsive during reasoning, learning and overload.
+- Learn from a continuous stream, including feedback delayed across decisions.
+- Make the expandable scratchpad a place to compute, with sparse access and
+  explicit separation of observation, inference and simulation.
+- Support independent contributions and autonomous creation of experts,
+  including routers and procedures. Keep the core independent of domains.
+- Allow neural, symbolic and hybrid computations to cooperate through typed
+  contracts. Route additional requests through the kernel.
+- Protect admission, action permissions, resource limits, versioning and
+  rollback from changes proposed by the agent itself.
+- Judge improvements by timely behavior, retention, continued learning and
+  full cost on held-out conditions.
 
-### 28.2 Proposed defaults, not final standards
+### 28.2 Proposed defaults
 
-- Event-driven execution with versioned workspace transactions.
-- Typed symbolic interface plus explicitly typed latent/tensor exchange.
-- Hierarchical routing using type filtering, indexes, and optional learned reranking.
-- Content-addressed module artifacts and reproducible manifests.
-- Immutable evidence log plus indexed derived views.
-- Cheap local experts and relatively infrequent remote services.
-- Guarded cognitive compilation with fallback to original plans.
-- Python-first research harness with optional native optimization hot paths.
+- Maintain a small resident controller with a host-defined fallback.
+- Use versioned workspace snapshots and explicit dependencies for delayed work.
+- Start with a flat capability index, learned keys and contextual evidence.
+  Introduce further routers where they improve the decision.
+- Prefer private adaptation of published experts, bounded replay and
+  independent evaluation before sharing changes.
+- Preserve useful search traces as guarded procedures before testing cheaper
+  compiled or distilled implementations.
 
 ### 28.3 Deferred until experimental results
 
-- The exact wire format and ABI implementation language.
-- The universal minimum ontology, if any.
+- The wire formats and scheduling mechanisms for each deployment.
+- Which representations independent packages can usefully share.
 - Whether the default scheduler should be symbolic, neural, evolutionary, or hybrid.
-- The degree of shared representation space between modules.
+- How much time and resident memory to reserve for each activity under load.
 - Default module sizes and preferred micro-expert organization.
 - Whether local predictive learning offers compelling advantages over local gradient methods.
-- Rules for automated module creation, merging, and retirement.
+- Which signals and learning algorithms best guide creation, merging and retirement under the admission rules in §16.
 - Long-term training-data governance and registry federation protocols.
 
 ---
@@ -1751,9 +2130,26 @@ That result would be limited in scope but directly addresses the architecture's 
 
 **Cognitive microkernel:** Trusted minimal runtime for routing, execution, workspaces, resources, permissions, and module lifecycle.
 
-**Cognitive module:** Independently distributable processing capability, neural or otherwise.
+**Cognitive module or expert.** A callable capability with a declared contract.
+It can be acquired independently or created locally.
 
-**Workspace:** Structured, expandable current task state holding entities, goals, claims, hypotheses, plans, and evidence references.
+**Router.** An expert that proposes further computation from the current
+situation and the results of earlier work.
+
+**Workspace.** The agent's expandable state, with versions and dependencies
+linking observations, inferences and proposed changes.
+
+**Scratchpad.** The part of working memory the agent writes for its own use
+and transforms across computations and decisions.
+
+**Resident controller.** The policy and immediately accessible state needed
+to issue an action without waiting for optional work.
+
+**Continual learning.** Acquiring and revising capabilities while operating,
+with explicit tests of retention and the capacity to learn later.
+
+**Admission.** A scoped decision to make a tested candidate available for
+ordinary use under specified conditions and resource limits.
 
 **Evidence store:** Persistent original observations and associated provenance, subject to explicit capacity and retention policies.
 
@@ -1793,6 +2189,12 @@ The following works support **individual ingredients** of the proposal. None sho
 6. **Graves, *Adaptive Computation Time for Recurrent Neural Networks* (2016).** Variable learned computational effort; relevant to task-dependent reasoning depth. https://arxiv.org/abs/1603.08983
 7. **Jaegle et al., *Perceiver IO* (2021).** Flexible multimodal input/output processing with a compact latent space; informative contrast because our design rejects a mandatory single fixed latent bottleneck for all persistent knowledge. https://arxiv.org/abs/2107.14795
 8. **Mouret and Clune, *Illuminating Search Spaces by Mapping Elites* (2015).** Quality-diversity evolution for repertoires of differentiated solutions; relevant to module evolution and maintaining diversity. https://arxiv.org/abs/1504.04909
+9. [TEXPLORE](https://cdn.aaai.org/ocs/4271/4271-19461-1-PB.pdf) and [Real-Time Reinforcement Learning](https://proceedings.neurips.cc/paper_files/paper/2019/hash/54e36c5ff5f6a1802925ca009f3ebb68-Abstract.html) examine how to plan and learn while the world continues to change during action selection (§4).
+10. [The Act of Remembering](https://arxiv.org/abs/2010.01753) investigates how the available memory operations affect learning under partial observability (§8).
+11. [Scaling Memory-Augmented Neural Networks with Sparse Reads and Writes](https://arxiv.org/abs/1610.09027) and [DNCs Require More Planning Steps](https://proceedings.mlr.press/v235/shamshoum24a.html) motivate separate measurements of memory access and computational budgets (§18).
+12. [Experience Replay for Continual Learning](https://proceedings.neurips.cc/paper/2019/hash/fa7cdfad1a5aaf8370ebeda47a1ff1c3-Abstract.html) and [Loss of plasticity in deep continual learning](https://www.nature.com/articles/s41586-024-07711-7) motivate testing both preservation of old behavior and later learning ability (§14).
+13. [Continual Learning via Local Module Composition](https://arxiv.org/abs/2111.07736) studies module creation and composition without task identities, including difficulties selecting among many candidates (§§11, 16).
+14. [Real-Time Evaluation in Online Continual Learning](https://openaccess.thecvf.com/content/CVPR2023/papers/Ghunaim_Real-Time_Evaluation_in_Online_Continual_Learning_A_New_Hope_CVPR_2023_paper.pdf) studies how accounting for a stream that continues during training affects method comparisons (§23.8).
 
 ### 30.1 What existing research does *not* establish
 
@@ -1809,10 +2211,15 @@ These are research problems and proposed experimental targets.
 
 ## 31. Final architecture statement
 
-The **Linux of AI** is intended to be a **community-extensible cognitive runtime** rather than a fixed monolithic model. A trusted but minimal microkernel coordinates independently trained neural and non-neural mechanisms through a versioned Cognitive ABI. The mechanisms operate on an expandable workspace, persistent evidence, and addressable memory. Sparse hierarchical routing selects useful modules and determines when to refine information, run more computation, or consult additional capabilities. Local learning, explicit evaluation, credit assignment, and guarded compilation improve both the mechanisms and the ways they cooperate. Packages can be published, installed, tested, replaced, forked, and retired by independent contributors.
+The Neural Computer Agent should keep acting while it reasons and learns.
+Its controller reads a small resident working set. Other computations can
+use an expandable scratchpad to pursue hypotheses, revise predictions and
+discover procedures across many decisions. The agent can turn useful
+procedures into experts, learn when to invoke them and combine them with
+independently contributed capabilities.
 
-The architecture should remain useful as hardware improves: additional resources support more modules, higher fidelity, longer retained streams, deeper reasoning, and more parallel activity rather than requiring a fundamentally new model-wide width, context length, or resolution.
-
-Its first task is not to demonstrate general intelligence. It is to demonstrate—under controlled, reproducible conditions—that **capabilities acquired independently can become useful together, accumulate without unnecessary regression, and operate with manageable coordination cost**.
-
-> **The ultimate objective is not merely to make today's model larger. It is to build an open-ended computational substrate on which intelligence can be progressively constructed, recombined, refined, and improved by a worldwide community.**
+The first test is whether one continuously running agent can learn to make
+better decisions from intermediate state while meeting deadlines and retaining
+earlier skills. The longer-term test is whether that same design can use more
+memory, computation and shared expertise to solve harder problems without
+requiring a redesign for each new task.
