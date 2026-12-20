@@ -3211,6 +3211,24 @@ and conditions the posterior. Both paths publish visit counts and losses
 after the entire episode succeeds. The public `Interaction` permission
 covers either handler.
 
+For resident policy changes, the standalone Elisa interface in
+`native/learning/policy_versions.elisa.inc` selects a complete immutable
+bundle between decisions. `PolicyVersions::initial` fixes the model lineage
+and number of manifest slots. Each slot carries its position, lineage and
+bundle identity. A single owner calls `publish` with the current selection
+and a review bound to its revision, baseline and candidate. A rejected
+transition leaves the caller's selection intact. `rollback` requires a
+new review of the immediate predecessor. It advances the revision and
+preserves the highest published identifier so stale reviews and retired
+identifiers cannot be reused when an earlier model becomes active again.
+
+The host owns immutable storage, unique identifiers, manifest contents
+and the compatibility, fresh evaluation and retention verdicts. It must
+pin the selected bundle for readers and serialize selection changes.
+The interface checks metadata without loading weights, evaluating models
+or synchronizing threads. It does not change Python router pins or the
+persistent runner format.
+
 `adaptive:visits --kernel adaptive` includes labeled beliefs,
 context selection, contingent search and deep audits in each call.
 `adaptive:encoded_visits --kernel adaptive` uses context codes and
