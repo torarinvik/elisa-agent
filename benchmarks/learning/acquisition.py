@@ -27,13 +27,14 @@ from array import array
 from collections.abc import Callable, Iterator
 from itertools import chain
 
+from nca import native
 from nca.abi import Contract, Manifest
 from nca.episodes import Packed, PreparedGraph
 from nca.learning.affine import fit_affine
 from nca.learning.discovery import Proposal
 from nca.learning.numeric import regression_direction_packed
 from nca.learning.projections import (
-    PolynomialEncoder, PolynomialRegressionFitting, ProjectionEncoder, _regression_direction,
+    PolynomialEncoder, PolynomialRegressionFitting, ProjectionEncoder, _group_centers, _reference_centers, _regression_direction,
     fit_graph_regression_projection,
     fit_polynomial_regression_features,
     fit_polynomial_regression_packed,
@@ -62,6 +63,53 @@ def _close(found: array | tuple[float, ...], wanted: list[tuple[float, ...]]) ->
 
 
 CONTRACT = Contract(("hypothetical-input",), "hypothetical-output")
+
+
+def _prototype_fit(limit: int, packed: bool) -> Checked:
+    rng = random.Random(3654)
+    group = [tuple(rng.uniform(-3, 3) for _ in range(INPUTS)) for _ in range(1024)]
+    expected = _reference_centers(group, limit, 3)
+    kernel = native.load("prototypes")
+    if kernel is None:
+        raise RuntimeError("native prototype fitting required")
+    fit = kernel.fit_centers
+    values = array("d", chain.from_iterable(group))
+    output = array("d", [0.0]) * (limit * INPUTS)
+    latest: tuple[tuple[float, ...], ...] = ()
+    count = 0
+
+    def run() -> int:
+        nonlocal latest, count
+        if packed:
+            count = fit(values, INPUTS, limit, 3, output)
+        else:
+            latest = _group_centers(group, limit, 3)
+        return len(group)
+
+    def check() -> None:
+        if packed:
+            if count != len(expected) or tuple(output[:count * INPUTS]) != tuple(chain.from_iterable(expected)):
+                raise RuntimeError("packed centers differ from the independent reference")
+        elif latest != expected:
+            raise RuntimeError("centers differ from the independent reference")
+
+    return run, check
+
+
+def prototype_fit() -> Checked:
+    return _prototype_fit(4, False)
+
+
+def prototype_packed() -> Checked:
+    return _prototype_fit(4, True)
+
+
+def centroid_fit() -> Checked:
+    return _prototype_fit(1, False)
+
+
+def centroid_packed() -> Checked:
+    return _prototype_fit(1, True)
 
 
 def _scalar_fit(packed: bool) -> Checked:

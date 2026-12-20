@@ -605,6 +605,46 @@ def test_native_prototype_choices_match_reference_and_extremes(monkeypatch: pyte
         assert results[0] == results[1]
 
 
+def test_native_prototype_distances_preserve_first_seen_rounding_ties() -> None:
+    import math
+    from array import array
+
+    kernel = native.load("prototypes")
+    if kernel is None:
+        pytest.skip("prototype kernel not built or disabled")
+    rng = random.Random(37)
+    for _ in range(1000):
+        width = rng.randrange(2, 10)
+        first = [rng.uniform(-2.0, 2.0) for _ in range(width)]
+        second = first.copy()
+        index = rng.randrange(width)
+        second[index] = math.nextafter(second[index], 0.0)
+        origin = array("d", [0.0]) * width
+        centers = array("d", first + second)
+        expected = int(math.dist(origin, second) < math.dist(origin, first))
+        assert kernel.closest(origin, centers) == expected
+        assert kernel.nearest(origin, centers) in (-1, expected)
+
+
+def test_native_prototype_fits_match_group_reference() -> None:
+    import nca.learning.projections as learning
+
+    if learning._PROTOTYPE_NATIVE is None:
+        pytest.skip("prototype kernel not built or disabled")
+    rng = random.Random(77)
+    for _ in range(400):
+        width = rng.randrange(1, 10)
+        count = rng.randrange(1, 17)
+        scale = rng.choice([1.0, 1e-311, 1e-320, 1e-200, 1e200, 1e306])
+        group = [tuple(rng.uniform(-3, 3) * scale for _ in range(width)) for _ in range(count)]
+        limit, steps = rng.randrange(1, 8), rng.randrange(5)
+        assert learning._group_centers(group, limit, steps) == learning._reference_centers(group, limit, steps)
+    assert learning._group_centers([(), ()], 4, 3) == ((),)
+    assert learning._group_centers([(1e16,), (1.0,), (-1e16,)], 1, 0) == ((1.0 / 3.0,),)
+    with pytest.raises(ValueError, match="finite range"):
+        learning._group_centers([(1e308,), (-1e308,)], 2, 1)
+
+
 def test_native_prototype_packed_shapes_and_ambiguous_cases() -> None:
     import math
     from array import array
@@ -614,6 +654,11 @@ def test_native_prototype_packed_shapes_and_ambiguous_cases() -> None:
     native = learning._PROTOTYPE_NATIVE
     if native is None:
         pytest.skip("prototype kernel not built or disabled")
+    for width, limit, capacity in [(0, 2, 4), (3, 2, 4), (2, 0, 4), (2, 2, 3)]:
+        with pytest.raises(native.PrototypeError):
+            native.fit_centers(array("d", [0, 1, 2, 3]), width, limit, 2, array("d", [0]) * capacity)
+    assert not native.pack_matrix(((1.0,), (2,)), 1, array("d", [0, 0]))
+    assert not native.pack_matrix(((1.0,), (2.0,)), 1, array("d", [0]))
     for value, centers in [((), ()), ((1.0, 2.0), (1.0,)), ((1.0,), ()),
                             ((float("nan"),), (0.0,)), ((0.0,), (-1.0, 1.0)),
                             ((0.0,), (1.0, math.nextafter(1.0, math.inf)))]:

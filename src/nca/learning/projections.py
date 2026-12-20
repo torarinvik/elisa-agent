@@ -136,7 +136,7 @@ def _centroid_training(measurement: Module, rows: Sequence[tuple[Any, ...]],
         if label not in groups and max_groups is not None and len(groups) >= max_groups:
             raise ValueError("centroid group budget exceeded")
         groups.setdefault(label, []).append(value)
-    centroids = []
+    centroids: list[tuple[float, ...]] = []
     for label, group in groups.items():
         limit = (centers_per_group if isinstance(centers_per_group, int)
                  else centers_per_group[label])
@@ -157,6 +157,25 @@ def _prototype_distances(value: tuple[float, ...],
 
 def _group_centers(group: Sequence[tuple[float, ...]], limit: int,
                    steps: int) -> tuple[tuple[float, ...], ...]:
+    if _PROTOTYPE_NATIVE is None:
+        return _reference_centers(group, limit, steps)
+    width = len(group[0])
+    if not width:
+        return ((),)
+    values = array("d", [0.0]) * (len(group) * width)
+    if not _PROTOTYPE_NATIVE.pack_matrix(tuple(group), width, values):
+        raise ValueError("prototype fitting requires aligned finite rows")
+    centers = array("d", [0.0]) * (min(len(group), limit) * width)
+    try:
+        count = _PROTOTYPE_NATIVE.fit_centers(values, width, limit, steps, centers)
+    except _PROTOTYPE_NATIVE.PrototypeError as error:
+        raise ValueError("prototype distances or means exceed finite range") from error
+    return tuple(tuple(centers[i:i + width]) for i in range(0, count * width, width))
+
+
+def _reference_centers(group: Sequence[tuple[float, ...]], limit: int,
+                       steps: int) -> tuple[tuple[float, ...], ...]:
+    """Independent verification of first-seen seeding and refinement."""
     def mean(points: Sequence[tuple[float, ...]]) -> tuple[float, ...]:
         return _vector(tuple(math.fsum(x[i] / len(points) for x in points)
                              for i in range(len(points[0]))))
@@ -165,9 +184,9 @@ def _group_centers(group: Sequence[tuple[float, ...]], limit: int,
         return (mean(group),)
     centers = [group[0]]
     while len(centers) < limit:
-        distances = [min(_prototype_distances(value, centers)) for value in group]
-        index = max(range(len(group)), key=lambda i: distances[i])
-        if distances[index] == 0:
+        nearest = [min(_prototype_distances(value, centers)) for value in group]
+        index = max(range(len(group)), key=lambda i: nearest[i])
+        if nearest[index] == 0:
             break
         centers.append(group[index])
     for _ in range(steps):
@@ -207,12 +226,16 @@ class PrototypeEncoder:
         value = _vector(invoke_scoped(self.measurement, *inputs))
         if len(value) != len(self.centers[0]):
             raise ValueError("prototype input dimension differs from training")
+        if not value:
+            return 0
         if _PROTOTYPE_NATIVE is not None:
-            selected = _PROTOTYPE_NATIVE.nearest(array("d", value), self._packed_centers)
-            if selected >= 0:
-                if selected >= len(self.centers):
-                    raise RuntimeError("native prototype evaluator returned an invalid center")
-                return selected
+            try:
+                selected = _PROTOTYPE_NATIVE.closest(array("d", value), self._packed_centers)
+            except _PROTOTYPE_NATIVE.PrototypeError as error:
+                raise ValueError("prototype distances exceed finite range") from error
+            if not 0 <= selected < len(self.centers):
+                raise RuntimeError("native prototype evaluator returned an invalid center")
+            return selected
         distances = _prototype_distances(value, self.centers)
         return min(range(len(distances)), key=lambda i: distances[i])
 

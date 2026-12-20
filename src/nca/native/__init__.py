@@ -50,6 +50,7 @@ LEARN_INTERFACES = (
     "estimation/log_mixture.elisa",
     "estimation/partitions.elisa",
     "estimation/polynomial.elisa",
+    "estimation/prototypes.elisa",
     "estimation/softmax.elisa",
     "estimation/temperature.elisa",
     "objectives/grouping.elisa",

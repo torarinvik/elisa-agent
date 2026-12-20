@@ -2808,6 +2808,22 @@ writes, and `Trust.weights` is made from it when first read after a fit. Five
 used 0.18–0.20% at 0.60 ms a batch. Both met the growth allowance. The asker
 still packs each name in Python as it keeps it.
 
+Agent groups observations by opaque labels, sets per-group and total
+budgets, and gives the resulting partition its identity. Learn's
+`Prototypes::fit` selects and refines the centers within each group.
+`Prototypes::closest` compares scaled Euclidean distances in native code
+and chooses the first center on ties. The separate `nearest` binding
+retains the conservative interval certificate. A negative certificate
+does not imply an exact tie. Agreement with the Python distance and
+mean reference is tested numerically.
+
+`learning.acquisition:prototype_fit` measures one group of 1,024 rows of
+eight values, four centers and up to three refinement steps.
+`learning.acquisition:centroid_fit` measures the single mean. Both charge
+`pack_matrix` to the host. Their `prototype_packed` and `centroid_packed`
+counterparts use FP64 buffers directly. These controls measure group
+fitting only. They exclude upstream measurement calls and label grouping.
+
 `learning.acquisition:scalar_fit` and `learning.acquisition:scalar_packed`
 fit the same 4,096 scalar pairs through `episodes.scalar_regression`.
 Both construct an adapter and its identity on each fit. The tuple path
@@ -4393,7 +4409,7 @@ strict floating-point compilation for conservative numeric bounds.
 | `partition.elisa` | `partition.PartitionCursor`: selected/alternative path mass |
 | `stats.elisa` | `stats`, `retention.sampled`: count tails, confidence limits and sample sizing (its bounds, `learning/bounds.elisa.inc`, are shared with `episodes.elisa`) |
 | `polynomial.elisa` | `learning.polynomial`: supplied polynomial feature evaluation |
-| `prototypes.elisa` | `learning.projections`: certified nearest-prototype selection |
+| `prototypes.elisa` | `learning.projections`: Learn prototype fitting, nearest selection and interval certification |
 | `records.elisa` | `learning.features`, `learning.categorical`: record lookup and empirical category scores |
 | `residency.elisa` | `memory.ResidencyReplay`: one-pass miss counts across byte budgets. `memory.hindsight_into` extracts observed and censored waits. |
 | `page_journal.elisa` | `memory.PageJournal`: atomic durable frames, snapshot range reads and bounded point residency through the system SQLite library |

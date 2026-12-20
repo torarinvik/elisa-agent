@@ -81,6 +81,8 @@ HOST_BOUNDARIES = {
 for provider in ("replaying", "replaying_narrow", "replay_choice", "appending"):
     HOST_BOUNDARIES["episodes", f"learning.inquiry:{provider}"] = {"pack_judgements": 2 if provider == "appending" else 1}
 HOST_BOUNDARIES["episodes", "learning.inquiry:appending_typed"] = {"stage_typed_judgements": 2}
+for provider in ("prototype_fit", "centroid_fit"):
+    HOST_BOUNDARIES["prototypes", f"learning.acquisition:{provider}"] = {"pack_matrix": 1}
 HOST_BOUNDARIES["episodes", "learning.acquisition:scalar_fit"] = {"pack_scalar_examples": 1}
 HOST_BOUNDARIES["episodes", "learning.acquisition:vector_fit"] = {"pack_affine_examples": 1}
 HOST_BOUNDARIES["episodes", "learning.acquisition:centered_projection"] = {"pack_regression_examples": 1}
@@ -300,6 +302,8 @@ INDEXED_INQUIRY_ENTRIES = (
 # Both sides of each comparison are sustained workloads. Selecting the
 # object-based API also measures its packed counterpart, each with its own gate.
 CONVERSIONS = {
+    "learning.acquisition:prototype_fit": "learning.acquisition:prototype_packed",
+    "learning.acquisition:centroid_fit": "learning.acquisition:centroid_packed",
     "learning.acquisition:scalar_fit": "learning.acquisition:scalar_packed",
     "learning.acquisition:polynomial_snapshots": "learning.acquisition:polynomial_packed",
     "residency:fresh": "residency:points",
@@ -495,6 +499,10 @@ WORKLOADS: tuple[tuple[str, str, str, tuple[str, ...], tuple[str, ...]], ...] = 
     ("prefetch selection", "residency:prefetch", "residency", ("--entry", "prefetch"), ()),
     ("read associations", "residency:groups", "residency", ("--entry", "read_groups"), ()),
     ("training, trust", "learning.trust:fitting", "episodes", ("--entry", "fit_trust"), ()),
+    ("prototype fitting, tuples", "learning.acquisition:prototype_fit", "prototypes", ("--entry", "fit_centers"), ()),
+    ("prototype fitting, packed", "learning.acquisition:prototype_packed", "prototypes", ("--entry", "fit_centers"), ()),
+    ("centroid fitting, tuples", "learning.acquisition:centroid_fit", "prototypes", ("--entry", "fit_centers"), ()),
+    ("centroid fitting, packed", "learning.acquisition:centroid_packed", "prototypes", ("--entry", "fit_centers"), ()),
     ("scalar regression, tuples", "learning.acquisition:scalar_fit", "episodes", ("--entry", "scalar_regression"), ()),
     ("scalar regression, packed", "learning.acquisition:scalar_packed", "episodes", ("--entry", "scalar_regression"), ()),
     ("training, interfaces from tuples", "learning.acquisition:vector_fit", "episodes", ("--entry", "fit_affine"), ()),
@@ -804,7 +812,7 @@ class _Plan(NamedTuple):
 def _plan(common: argparse.ArgumentParser, argv: list[str]) -> _Plan:
     parser = argparse.ArgumentParser(description=__doc__, parents=[common])
     parser.add_argument("provider", help="installed module:factory, or --workloads [NAME ...] for every workload")
-    parser.add_argument("--kernel", choices=("episodes", "planning", "goal_model", "causal", "forecasting", "branching", "horizon", "adaptive", "residency", "page_journal", "indexed_pages", "decoding"), default="episodes")
+    parser.add_argument("--kernel", choices=("episodes", "prototypes", "planning", "goal_model", "causal", "forecasting", "branching", "horizon", "adaptive", "residency", "page_journal", "indexed_pages", "decoding"), default="episodes")
     causal_entries = ("infer_into", "learn_structures", "observe_structures", "observe_flagged_structures", "structure_telling",
                       "enumerate_structures", "compile_structures", "generate_learner", "candidate_count", "update_learner")
     episode_entries = ("search_witnesses", "acquire_source_rows", "acquire_packed_series", "acquire_source_series", "acquire_fitted", "acquire_sourced", "run", "run_witness", "run_prepared_witness", "run_prepared_witness_batches", "run_graph", "prepare_graph", "prepare_explicit_graph", "run_prepared_graph", "grow_polynomial_graph", "fit_centered_graph", "grow_polynomial_mapped_graph", "fit_centered_mapped_graph", "replay_graphs", "run_slotted_graph", "run_slotted_programs",
@@ -813,7 +821,7 @@ def _plan(common: argparse.ArgumentParser, argv: list[str]) -> _Plan:
                        "replay_indexed_inquiry", "step_retained_inquiry", "replay_retained_inquiry", "close_indexed_inquiry", "search_witnesses_packed", "fit_witnesses_packed",
                        "enumerate_routes_packed", "enumerate_routes")
     branching_entries = ("stochastic_retain", "retained_decision", "actions_after", "plan", "stochastic_decide", "stochastic_plan")
-    parser.add_argument("--entry", choices=("fresh", "reachable", "calibration_loss_grid_stable", "calibrated_columns_into", "calibrated_columns_f32_into", "calibrated_probabilities_f32_into", *episode_entries, *causal_entries, *branching_entries, "replay", "replay_compact", "record_answers", "consolidate_selected", "consolidate_fitted", "compact_parameters", "sample", "loss_test", "loss_tests", "score", "replay_points", "capture_compact", "replay_reads", "lessons", "lessons_compact", "replay_prefetch", "prefetch", "read_groups", "simulate", "inverse", "inverse_paths", "infer_goals", "infer_goals_into", "expected_moves", "infer_labeled_goals_into", "meaningful_choice", "solve", "pareto", "join", "install", "scoped", "scoped_packed",
+    parser.add_argument("--entry", choices=("fit_centers", "fresh", "reachable", "calibration_loss_grid_stable", "calibrated_columns_into", "calibrated_columns_f32_into", "calibrated_probabilities_f32_into", *episode_entries, *causal_entries, *branching_entries, "replay", "replay_compact", "record_answers", "consolidate_selected", "consolidate_fitted", "compact_parameters", "sample", "loss_test", "loss_tests", "score", "replay_points", "capture_compact", "replay_reads", "lessons", "lessons_compact", "replay_prefetch", "prefetch", "read_groups", "simulate", "inverse", "inverse_paths", "infer_goals", "infer_goals_into", "expected_moves", "infer_labeled_goals_into", "meaningful_choice", "solve", "pareto", "join", "install", "scoped", "scoped_packed",
                                             "minimum", "ordered_solve", "ordered_pareto", "populate", "register_ground", "map_sources", "map_sources_into", "write", "write_labeled", "write_encoded", "advance_encoded", "update", "update_encoded", "compact_to", "append_bound_records", "lookup_records", "lookup_payloads", "lookup_text_records", "lookup_record_runs", "replay_payloads", "replay_history", "refresh_history", "retained_at_cursor", "refresh_history_batch", "read_records", "decode_record", "lookup_text_payloads", "lookup_columns", "replay_indexed_graphs", "admit_indexed_graph", "valid_record_evidence", "valid_text_evidence", "evict_encoded_into", "evict_text_summary", "evict_text_into", "evict_records_into", "append_record_columns", "remove_record", "append_record", "replace_records", "write_frames_encoded", "read_into", "read_encoded_into", "read_cached_into", "read_working_into", "read_and_replay_into",
                                             "forward", "specialize", "ground", "install_joined", "install_scoped", "scoped_shallow", "scoped_slotted", "generations", "positional", "map_witness", "map_batch", "map_indexed_batch", "coverage", "coverage_batch", "witnesses", "ordered_witnesses", "stable", "shallow", "prefixes", "depths", "extract", "risk_prices", "route_bounds"),
                         action="append", help="native operation (repeat for multiple operations)")
@@ -833,7 +841,7 @@ def _plan(common: argparse.ArgumentParser, argv: list[str]) -> _Plan:
     if args.entry and args.kernel in ("forecasting", "horizon"):
         parser.error("the selected kernel has one timed entry")
     # The entries of each kernel that names its own; the planning kernel has those no other names.
-    owned = {"goal_model": ("fresh", "reachable"), "episodes": (*episode_entries, "replay", "record_answers", "consolidate_selected", "consolidate_fitted", "compact_parameters", "sample", "loss_test", "loss_tests", "score"), "causal": causal_entries, "branching": branching_entries,
+    owned = {"prototypes": ("fit_centers",), "goal_model": ("fresh", "reachable"), "episodes": (*episode_entries, "replay", "record_answers", "consolidate_selected", "consolidate_fitted", "compact_parameters", "sample", "loss_test", "loss_tests", "score"), "causal": causal_entries, "branching": branching_entries,
              "residency": ("replay", "replay_compact", "replay_points", "capture_compact", "replay_reads", "lessons", "lessons_compact", "replay_prefetch", "prefetch", "read_groups"), "adaptive": ("run", "simulate"), "decoding": ("decode_many", "calibration_loss_grid_stable", "calibrated_columns_into", "calibrated_columns_f32_into", "calibrated_probabilities_f32_into"),
              "indexed_pages": ("read_encoded_into", "read_into", "update", "update_encoded", "compact_to", "append_bound_records", "lookup_records", "lookup_payloads", "lookup_text_records", "lookup_record_runs", "replay_payloads", "replay_history", "refresh_history", "retained_at_cursor", "refresh_history_batch", "read_records", "decode_record", "lookup_text_payloads", "lookup_columns", "replay_indexed_graphs", "admit_indexed_graph", "valid_record_evidence", "valid_text_evidence", "evict_encoded_into", "evict_text_summary", "evict_text_into", "evict_records_into", "append_record_columns", "remove_record", "append_record", "replace_records", "write_frames_encoded", "advance_encoded", "read_working_into", "read_and_replay_into"),
              "page_journal": ("write", "write_labeled", "write_encoded", "advance_encoded", "read_into", "read_cached_into",
@@ -842,7 +850,7 @@ def _plan(common: argparse.ArgumentParser, argv: list[str]) -> _Plan:
     if any(entry not in owned[args.kernel] if args.kernel in owned else entry in claimed
            for entry in args.entry or ()):
         parser.error("entry does not belong to the selected kernel")
-    entries: list[str] = args.entry or [{"planning": "solve", "goal_model": "fresh", "episodes": "run", "causal": "infer", "forecasting": "score", "branching": "decide", "horizon": "run_packed" if args.provider in ("horizon:decisions", "horizon:prepared_decisions") else "run", "adaptive": "run", "residency": "replay", "page_journal": "write", "indexed_pages": "read_encoded_into", "decoding": "decode_many"}[args.kernel]]
+    entries: list[str] = args.entry or [{"prototypes": "fit_centers", "planning": "solve", "goal_model": "fresh", "episodes": "run", "causal": "infer", "forecasting": "score", "branching": "decide", "horizon": "run_packed" if args.provider in ("horizon:decisions", "horizon:prepared_decisions") else "run", "adaptive": "run", "residency": "replay", "page_journal": "write", "indexed_pages": "read_encoded_into", "decoding": "decode_many"}[args.kernel]]
     if len(set(entries)) != len(entries):
         parser.error("specify each entry once")
     calls: list[int | Fraction] = args.calls_per_batch or [1]

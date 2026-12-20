@@ -114,6 +114,8 @@ def child_report(command: list[str], share: float, growth: bool | None = None) -
     entries = [command[i + 1] for i, arg in enumerate(command) if arg == "--entry"] or [default]
     hosts = {
         "learning.acquisition:polynomial_snapshots": ["capture_regression_examples"],
+        "learning.acquisition:prototype_fit": ["pack_matrix"],
+        "learning.acquisition:centroid_fit": ["pack_matrix"],
         "learning.acquisition:scalar_fit": ["pack_scalar_examples"],
         "learning.acquisition:centered_projection": ["pack_regression_examples"],
         "planning:changing_watching": ["encode_observations"],
@@ -249,6 +251,7 @@ def test_every_other_form_names_a_native_control() -> None:
                    "horizon:prepared_decisions"}
     conversions = module["CONVERSIONS"]
     assert set(conversions) == {
+        "learning.acquisition:prototype_fit", "learning.acquisition:centroid_fit",
         "learning.acquisition:scalar_fit",
         "learning.acquisition:polynomial_snapshots", "learning.acquisition:centered_projection",
         "residency:fresh", "residency:labeled", "page_journal:mixed_records",
