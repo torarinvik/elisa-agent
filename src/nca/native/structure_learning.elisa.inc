@@ -1,3 +1,5 @@
+include "estimation/log_mixture.elisa"
+
 struct StructureLayout:
     offsets: darray[i64]
     concentrations: darray[f64]
@@ -79,10 +81,6 @@ module StructureLearning:
             for family in members[start:start + width] |score: mutable f64 = 0.0| -> score:
                 score += scores[family]
 
-        def top(weights: view[f64]) -> f64:
-            for weight in weights |peak: mutable f64 = log(0.0)| -> peak:
-                peak <- weight if weight > peak
-
         def advance(start: usize, domains: view[i64], children: view[i64], ends: view[i64], parents: view[i64], offsets: view[i64], concentrations: view[f64], members: view[i64], row: view[i64], counts: mutable view[i64], weights: mutable view[f64], scores: mutable view[f64]) -> void can[Interventions, Abort.Panic]:
             for family, child in children.enumerate() |counts, scores|:
                 fixed = Interventions.fixed(start + child.usize(), row[child])
@@ -138,18 +136,13 @@ module StructureLearning:
                             else:
                                 base: i64 = family_base(family, child, domains, ends, parents, offsets, row[0:row.count])
                                 log_predictive(counts[base + row[child]], counts[base + domains[child]], concentrations, family)
-                    log_mixture: f64 = |chances|
-                        peak: f64 =
-                            for candidate, prior in priors.enumerate() |chances, peak: mutable f64 = log(0.0)| -> peak:
-                                chances[candidate] <- candidate_score(candidate, domains.len.i64(), members, scores[0:scores.count])
-                                joint: f64 = prior + chances[candidate]
-                                peak <- joint if joint > peak
-                        mass: f64 =
-                            for candidate, chance in chances.enumerate() |mass: mutable f64 = 0.0| -> mass:
-                                mass += Softmax::weight(priors[candidate] + chance, peak, 1.0)
-                        peak + log(mass)
-                    for candidate, chance in chances.enumerate() |total: mutable f64 = gain| -> total:
-                        total += exp(priors[candidate] + chance) * (chance - log_mixture)
+                    peak =
+                        for candidate, prior in priors.enumerate() |chances, peak: mutable f64 = log(0.0)| -> peak:
+                            chances[candidate] <- candidate_score(candidate, domains.len.i64(), members, scores[:])
+                            joint: f64 = prior + chances[candidate]
+                            peak <- joint if joint > peak
+                    assert(priors.len == chances[:].len)
+                    LogMixture::add_information(gain, priors, chances[:], peak) can Abort.Panic
 
         def for_setting(domains: view[i64], children: view[i64], ends: view[i64], parents: view[i64], members: view[i64], settings: view[i64], counts: view[i64], offsets: view[i64], concentrations: view[f64], priors: view[f64], max_outcomes: i64) -> f64 error[CausalError] can[Memory.Allocate, Abort.Panic]:
             outcomes: i64 =
@@ -213,10 +206,10 @@ module StructureLearning:
             raise CausalError.ResourceLimit if max_outcomes < 1
             raise CausalError.InvalidGraph if any count in counts where count < 0
             priors: darray[f64] =
-                peak: f64 = top(weights)
-                assert(weights.len > 0)
-                log_total = Softmax::log_normalizer(weights, peak, 1.0) can Abort.Panic
-                [(weight - peak) - log_total for weight in weights]
+                normalized: mutable darray[f64] = darray[f64](weights)
+                catch LogMixture::normalize(normalized[:]) can Abort.Panic:
+                    _: normalized
+                    error _: raise CausalError.InvalidCost
             width: i64 = domains.len.i64()
             raise CausalError.InvalidGraph if settings.len.i64() % width != 0
             for index in 0..<(settings.len.i64() / width) |result: mutable darray[f64] = []| -> result:

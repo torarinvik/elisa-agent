@@ -2022,10 +2022,12 @@ A fixed variable remains visible as a parent. Neither handler needs a
 repacked observation matrix.
 
 `batch.information(settings)` scores several interventions
-or observations in one call without updating the learner. Elisa
-enumerates compatible outcomes and sums the joint probability times
-the log likelihood ratio against the predictive mixture. It evaluates
-each shared family once per outcome. Pass `max_outcomes` to bound the
+or observations in one call without updating the learner. Agent
+enumerates compatible outcomes, evaluates each shared family once per
+outcome and tracks the largest log joint while scoring candidates.
+Learn's `LogMixture::normalize` converts a copy of the weights to log
+priors. `LogMixture::add_information` accumulates joint probability
+times log likelihood ratio against the predictive mixture in nats. Pass `max_outcomes` to bound the
 enumeration for each setting. `information_cell` proves the equivalence
 between this likelihood-ratio contribution and the change in log
 belief for a positive joint cell. The original single-row reference
