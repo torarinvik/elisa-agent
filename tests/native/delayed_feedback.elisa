@@ -1,0 +1,61 @@
+include "../../src/nca/native/learning/delayed_feedback.elisa.inc"
+
+def decision(revision: u64) -> DelayedFeedback::Decision:
+    DelayedFeedback::Decision{lineage: 7, revision: revision, bundle: 3, route: 19, dependencies: 20, chosen: 5, executed: 9, fallback: true}
+
+def rejected(window: mutable DelayedFeedback::Window&, ticket: DelayedFeedback::Ticket, expected: FeedbackError) -> bool can[Abort.Panic]:
+    catch DelayedFeedback::settle(window, ticket, 42) can Abort.Panic:
+        _: false
+        error failure: failure == expected
+
+def blocked(window: mutable DelayedFeedback::Window&, expected: FeedbackError, expire: DelayedFeedback::Ticket? = null) -> bool can[Abort.Panic]:
+    catch DelayedFeedback::take(window, expire) can Abort.Panic:
+        _: false
+        error failure: failure == expected
+
+def exercise() -> i32 error[FeedbackError] can[Memory.Allocate, Abort.Panic]:
+    window: mutable DelayedFeedback::Window = try DelayedFeedback::opened(1, 2) can[Memory.Allocate, Abort.Panic]
+    _ = |window|
+        first = try DelayedFeedback::record(&window, decision(1)) can Abort.Panic
+        _ = |window|
+            second = try DelayedFeedback::record(&window, decision(3)) can Abort.Panic
+            try DelayedFeedback::settle(&window, second, 0) can Abort.Panic
+            return 6 if not (rejected(&window, second, FeedbackError.AlreadySettled) can Abort.Panic)
+            return 7 if not (blocked(&window, FeedbackError.UnknownDecision, second) can Abort.Panic)
+        return 8 if not (blocked(&window, FeedbackError.Pending) can Abort.Panic)
+        _ = |window|
+            full: bool =
+                catch DelayedFeedback::record(&window, decision(4)) can Abort.Panic:
+                    _: false
+                    error failure: failure == FeedbackError.Full
+            return 9 if not full
+        try DelayedFeedback::settle(&window, first, 99) can Abort.Panic
+        return 10 if not (blocked(&window, FeedbackError.AlreadySettled, first) can Abort.Panic)
+        _ = |window|
+            early = try DelayedFeedback::take(&window) can Abort.Panic
+            value: u64 = get early.outcome else return 4
+            return 1 if:
+                value != 99 or early.decision.revision != 1 or early.decision.bundle != 3
+                early.decision.route != 19 or early.decision.dependencies != 20
+                early.decision.chosen != 5 or early.decision.executed != 9 or not early.decision.fallback
+        _ = try DelayedFeedback::record(&window, decision(4)) can Abort.Panic
+        return 11 if not (rejected(&window, first, FeedbackError.UnknownDecision) can Abort.Panic)
+    _ = |window|
+        later = try DelayedFeedback::take(&window) can Abort.Panic
+        other: u64 = get later.outcome else return 5
+        return 2 if other != 0 or later.decision.revision != 3
+    _ = |window|
+        foreign = DelayedFeedback::Ticket{stream: 2, sequence: 2}
+        return 12 if not (rejected(&window, foreign, FeedbackError.UnknownDecision) can Abort.Panic)
+    _ = |window|
+        pending = DelayedFeedback::Ticket{stream: 1, sequence: 2}
+        _ = |window|
+            expired = try DelayedFeedback::take(&window, pending) can Abort.Panic
+            return 13 if expired.outcome != null or expired.decision.revision != 4
+        return 14 if not (rejected(&window, pending, FeedbackError.UnknownDecision) can Abort.Panic)
+    0 if (blocked(&window, FeedbackError.Pending) can Abort.Panic) else 15
+
+def main() -> i32 can[Memory.Allocate, Abort.Panic]:
+    catch exercise() can[Memory.Allocate, Abort.Panic]:
+        status: status
+        error failure: 3

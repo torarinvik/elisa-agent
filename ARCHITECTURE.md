@@ -3211,6 +3211,22 @@ and conditions the posterior. Both paths publish visit counts and losses
 after the entire episode succeeds. The public `Interaction` permission
 covers either handler.
 
+The native `DelayedFeedback` window in
+`native/learning/delayed_feedback.elisa.inc` assigns a stream and sequence
+number to each recorded decision. Its fixed storage is allocated at
+opening. A single owner can settle tickets in any order and consume them
+in decision order. A full window rejects new decisions without evicting
+outstanding evidence. An unresolved head can only be skipped by explicitly
+expiring that ticket. Expiry returns the decision without an outcome.
+A settled outcome of zero remains distinct from expiry.
+
+The owner chooses a fresh stream identity for each window, serializes
+access and holds the immutable decision, policy, route, dependency and
+outcome references for their required lifetimes. The window preserves
+the selected command and actual execution separately, including fallback.
+It supplies bookkeeping only. The host determines the deadline, overload
+response and when feedback has become too late to use.
+
 For resident policy changes, the standalone Elisa interface in
 `native/learning/policy_versions.elisa.inc` selects a complete immutable
 bundle between decisions. `PolicyVersions::initial` fixes the model lineage

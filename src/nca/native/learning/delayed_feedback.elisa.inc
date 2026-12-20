@@ -1,0 +1,85 @@
+# One owner serializes arrivals. References name immutable records retained by
+# that owner until the consumer has processed or explicitly expired each turn.
+error FeedbackError:
+    InvalidWindow
+    Full
+    Exhausted
+    UnknownDecision
+    AlreadySettled
+    Pending
+
+module DelayedFeedback:
+    public:
+        struct Ticket:
+            stream: u64
+            sequence: u64
+
+        struct Decision:
+            lineage: u64
+            revision: u64
+            bundle: u64
+            route: u64
+            dependencies: u64
+            chosen: u64
+            executed: u64
+            fallback: bool
+
+        struct Entry:
+            ticket: Ticket
+            decision: Decision
+            outcome: u64?
+
+        struct Window:
+            stream: u64
+            first: mutable u64
+            next: mutable u64
+            slots: mutable darray[Entry?]
+
+        def opened(stream: u64, capacity: usize) -> Window error[FeedbackError] can[Memory.Allocate, Abort.Panic]:
+            raise FeedbackError.InvalidWindow if stream == 0 or capacity == 0
+            slots: darray[Entry?] = [null for _ in 0..<capacity]
+            Window{stream: stream, first: 0, next: 0, slots: slots}
+
+        def valid(window: Window&) -> bool:
+            window.stream != 0 and window.slots.count > 0 and window.first <= window.next and window.next - window.first <= window.slots.count.u64()
+
+        # A rejected operation leaves the caller's window available for retry.
+        def record(window: mutable Window&, decision: Decision) -> Ticket error[FeedbackError] can[Abort.Panic]:
+            raise FeedbackError.InvalidWindow if not valid(window)
+            raise FeedbackError.Exhausted if window.next == 0xffffffffffffffff
+            raise FeedbackError.Full if window.next - window.first >= window.slots.count.u64()
+            ticket = Ticket{stream: window.stream, sequence: window.next}
+            window.slots[(ticket.sequence % window.slots.count.u64()).usize()] <- Entry{ticket: ticket, decision: decision, outcome: null}
+            window.next <- window.next + 1
+            ticket
+
+        def settle(window: mutable Window&, ticket: Ticket, outcome: u64) -> void error[FeedbackError] can[Abort.Panic]:
+            raise FeedbackError.InvalidWindow if not valid(window)
+            raise FeedbackError.UnknownDecision if:
+                ticket.stream != window.stream or ticket.sequence < window.first
+                ticket.sequence >= window.next
+            index = (ticket.sequence % window.slots.count.u64()).usize()
+            pending: Entry =
+                slot: Entry? = window.slots[index]
+                get slot else raise FeedbackError.UnknownDecision
+            raise FeedbackError.InvalidWindow if pending.ticket.stream != ticket.stream or pending.ticket.sequence != ticket.sequence
+            raise FeedbackError.AlreadySettled if pending.outcome != null
+            window.slots[index] <- Entry{ticket: ticket, decision: pending.decision, outcome: outcome}
+
+        # A missing head requires explicit expiry by its own ticket. Feedback
+        # for later decisions stays queued until its predecessors are consumed.
+        def take(window: mutable Window&, expire: Ticket? = null) -> Entry error[FeedbackError] can[Abort.Panic]:
+            raise FeedbackError.InvalidWindow if not valid(window)
+            raise FeedbackError.Pending if window.first == window.next
+            head: Entry =
+                slot: Entry? = window.slots[(window.first % window.slots.count.u64()).usize()]
+                get slot else raise FeedbackError.InvalidWindow
+            raise FeedbackError.InvalidWindow if head.ticket.stream != window.stream or head.ticket.sequence != window.first
+            if expire is ticket:
+                raise FeedbackError.UnknownDecision if ticket.stream != window.stream or ticket.sequence != window.first
+                raise FeedbackError.AlreadySettled if head.outcome != null
+            else:
+                raise FeedbackError.Pending if head.outcome == null
+            # Retire by sequence. The slot holds only IDs and is overwritten on reuse.
+            window.first <- window.first + 1
+            head
