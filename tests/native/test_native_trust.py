@@ -149,3 +149,26 @@ def test_a_failed_fit_leaves_the_weights_as_they_were() -> None:
         [math.exp(0.25) / (math.exp(0.25) + 1.0), 1.0 / (math.exp(0.25) + 1.0)])
     with pytest.raises(TypeError):
         trust.weights["one"] = 1.0  # type: ignore[index]
+
+
+@pytest.mark.skipif(native.load("decoding") is None, reason="needs the native decoding kernel")
+def test_trust_normalizes_each_answer_through_learn(monkeypatch: pytest.MonkeyPatch) -> None:
+    decoder = native.load("decoding")
+    assert decoder is not None
+    normalize = decoder.calibrated_group_rows_into
+    widths: list[int] = []
+
+    def checked(scores: np.ndarray, groups: np.ndarray, output: np.ndarray, entries: int,
+                temperature: float, logarithmic: bool) -> int:
+        widths.append(entries)
+        np.testing.assert_array_equal(groups, np.arange(entries))
+        return int(normalize(scores, groups, output, entries, temperature, logarithmic))
+
+    monkeypatch.setattr(decoder, "calibrated_group_rows_into", checked)
+    trust = Trust("namer", 0.9, start=1.0)
+    assert trust.chances({"a": [42.0]}) == [1.0]
+    assert trust.chances({"a": [1000.0, 1000.0, -math.inf]}) == [0.5, 0.5, 0.0]
+    assert trust.chances({"namer": [0.0, 1.0], "a": [math.log(3.0), 0.0]}) == pytest.approx([0.25, 0.75])
+    for value in (math.nan, math.inf, -math.inf):
+        assert all(math.isnan(p) for p in trust.chances({"a": [value, value]}))
+    assert widths == [1, 3, 2, 2, 2, 2]

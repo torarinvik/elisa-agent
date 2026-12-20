@@ -153,6 +153,18 @@ class Trust:
                 score += math.log(self.believed * max(1, len(word) - 1) / (1.0 - self.believed)) * word
             else:
                 score += self.weights.get(source, self.start) * word
+        decoder = native.load("decoding")
+        if decoder is not None:
+            # Each answer is its own decision group. Learn normalizes the scores.
+            chances = np.empty_like(score)
+            if decoder.calibrated_group_rows_into(score, np.arange(len(score), dtype=np.int64), chances,
+                                                  len(score), 1.0, False) != 0:
+                if math.isfinite(float(score.max())):
+                    raise RuntimeError("Learn rejected a valid answer distribution")
+                # The reference distribution is undefined for these scores.
+                return [math.nan] * len(score)
+            result: list[float] = chances.tolist()
+            return result
         score = np.exp(score - score.max())
         return [float(chance) for chance in score / score.sum()]
 

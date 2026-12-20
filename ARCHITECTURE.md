@@ -3779,8 +3779,12 @@ chooses which evidence to retain and decides when to admit a fitted model.
 For example, Agent defines the source trust objective and stopping policy,
 while Learn computes the softmax weights and factors and solves the Newton
 system. Agent tracks the maximum as it scores each answer and uses Learn's
-scalar weight function to avoid a second scan for that maximum. For sealed
-forecasts, Agent updates model scores and applies the fixed-share policy.
+scalar weight function to avoid a second scan for that maximum.
+For `Trust.chances`, Agent combines source testimony with
+its current trust weights. The decoding kernel sends one group per
+answer to Learn at unit temperature. Without that kernel the Python API
+uses a NumPy reference path, which does not count as native execution.
+For sealed forecasts, Agent updates model scores and applies the fixed-share policy.
 Learn computes the log normalizer after Agent checks that at least one
 explanation remains possible. Native callers scoring many candidates can
 reuse one separate scratch view of the same length as the log weights with
