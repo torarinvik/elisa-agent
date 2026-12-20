@@ -2798,7 +2798,10 @@ Elisa (51% on 20 December 2026). Its sustained form,
 grounds the same eight scopes 64 at a time, each with the budgets of its
 own installation, times packing the scopes and keeps the plans packed for
 a native consumer: 2.7%. Its check decodes every plan and compares it with
-a planner installed for that scope.
+a planner installed for that scope. The companion control
+`planning:decoded_installation` includes conversion to a Python list in
+each timed batch. Within one traversal, identical encoded witnesses share
+an immutable plan tree. Each request keeps its own status.
 Pricing, minimum depth and earliest prefix share one traversal of input
 masks. It verifies that optional vertices are distinct installed givens,
 preserves fixed givens and replaces every optional bit on each row. Static

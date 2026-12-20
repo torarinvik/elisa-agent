@@ -127,6 +127,21 @@ def test_a_batch_answers_every_request_as_the_reference_search() -> None:
                 assert found == _shallow(index, len(modules), available, goal, fuel, frozenset())
 
 
+def test_batch_iteration_shares_only_identical_witnesses() -> None:
+    from nca.planner import plan_batch
+
+    module = Declaration(Manifest("wrap", "1", Contract(("?x",), "box[?x]")))
+    requests = [(("a",), "box[a]"), (("b",), "box[b]"), (("a",), "missing")]
+    plans = plan_batch([module], requests * 2, fuel=2)
+    results = list(plans)
+    assert results == plans[:]
+    assert results[0] is results[3] and results[0] != results[1]
+    assert results[2] is None
+    plans.statuses[3] = 4
+    with pytest.raises(MemoryError, match="request 3"):
+        list(plans)
+
+
 def test_public_batch_rejects_replaced_manifests() -> None:
     from nca.planner import plan_batch, ScopedRequests
 

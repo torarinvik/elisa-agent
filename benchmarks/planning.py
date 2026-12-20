@@ -182,6 +182,15 @@ def binding_installation() -> Callable[[], int]:
 
 def batched_installation() -> tuple[Callable[[], int], Callable[[], None]]:
     """Plan the installation control's scopes 64 at a time, each grounded as its own installation."""
+    return _installation_batch(decode=False)
+
+
+def decoded_installation() -> tuple[Callable[[], int], Callable[[], None]]:
+    """Include construction of all Python plans in the timed batch."""
+    return _installation_batch(decode=True)
+
+
+def _installation_batch(*, decode: bool) -> tuple[Callable[[], int], Callable[[], None]]:
     from nca.planner import plan_batch
 
     modules = _joins()
@@ -191,9 +200,8 @@ def batched_installation() -> tuple[Callable[[], int], Callable[[], None]]:
     latest: list[Any] = []
 
     def run() -> int:
-        # Packing the scopes is timed. The plans stay packed for a native consumer;
-        # the check decodes them outside the timed batches.
-        latest[:] = [plan_batch(modules, requests, fuel=3)]
+        plans = plan_batch(modules, requests, fuel=3)
+        latest[:] = [list(plans) if decode else plans]
         return len(requests)
 
     def check() -> None:

@@ -10,7 +10,7 @@ read.
 from __future__ import annotations
 
 from array import array
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from types import ModuleType
 from typing import overload
 
@@ -71,6 +71,24 @@ class ScopedPlans(Sequence[Plan | None]):
 
     def __len__(self) -> int:
         return len(self.statuses)
+
+    def __iter__(self) -> Iterator[Plan | None]:
+        # Node indices are local to each plan. Equal words in this library
+        # encode identical bindings, input positions and immutable plan trees.
+        decoded: dict[bytes, Plan] = {}
+        words = memoryview(self._words)
+        start = 0
+        for index, stop in enumerate(self._ends):
+            if self.statuses[index] or start == stop:
+                yield self[index]
+            else:
+                key = bytes(words[start:stop])
+                plan = decoded.get(key)
+                if plan is None:
+                    plan = self._decoded(start, stop)
+                    decoded[key] = plan
+                yield plan
+            start = stop
 
     @overload
     def __getitem__(self, index: int) -> Plan | None: ...
