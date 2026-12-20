@@ -120,6 +120,19 @@ def test_the_kernel_refuses_malformed_names() -> None:
         assert failure.value.code == 1
 
 
+@pytest.mark.parametrize("word", [2.0, -2.0, math.nan])
+def test_invalid_answer_scores_restore_weights(word: float) -> None:
+    episodes = native.load("episodes")
+    names = dict(columns=array("q", [0]), words=array("d", [word, word]),
+                 ends=array("q", [1]), named=array("q", [0]))
+    weights = array("d", [1e308])
+    pull = dict(start=1e308, pull=1.0, steps=1, tolerance=1e-6)
+    with pytest.raises(episodes.EpisodeError) as failure:
+        episodes.fit_trust(names, 2, pull, weights, *(array("d", [0.0] * size) for size in (1, 1, 1, 2, 1)))
+    assert failure.value.code == 2
+    assert list(weights) == [1e308]
+
+
 def test_a_failed_fit_leaves_the_weights_as_they_were() -> None:
     trust = Trust("namer", 0.9, every=100)
     for named in (0, 1, 0, 1):

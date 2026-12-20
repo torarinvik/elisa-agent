@@ -1,3 +1,4 @@
+include "estimation/softmax.elisa"
 extern log(x: f64) -> f64
 extern exp(x: f64) -> f64
 
@@ -17,10 +18,6 @@ module Forecasting:
             for value in values |peak: mutable f64 = log(0.0)| -> peak:
                 peak <- value if value > peak
 
-        def shifted_mass(values: view[f64], peak: f64) -> f64:
-            for value in values |total: mutable f64 = 0.0| -> total:
-                total += exp(value - peak)
-
         def spread(weights: mutable view[f64], share: f64) -> void can[Abort.Panic]:
             if share > 0.0 and weights.len > 1:
                 other: f64 = share / (weights.len.i64() - 1).f64()
@@ -35,7 +32,7 @@ module Forecasting:
                 weights[model] += scores[base + (model - 1) * outcomes + seen]
             peak: f64 = top(weights)
             raise ForecastError.ImpossibleObservation if not finite(peak)
-            normalizer: f64 = log(shifted_mass(weights, peak))
+            normalizer: f64 = Softmax::log_normalizer(weights, peak, 1.0)
             for model in 0..<weights.len.i64() |weights|:
                 weights[model] <- (weights[model] - peak) - normalizer
             -peak - normalizer
@@ -63,7 +60,9 @@ module Forecasting:
                     any weight in weights where not (weight <= 0.0 and (finite(weight) or weight == log(0.0)))
                     not (any weight in weights where finite(weight))
                 _ =
-                    total: f64 = shifted_mass(weights, 0.0)
+                    total: f64 =
+                        for weight in weights |mass: mutable f64 = 0.0| -> mass:
+                            mass += exp(weight)
                     if total < 0.999999999 or total > 1.000000001:
                         raise ForecastError.InvalidModel
                     else:

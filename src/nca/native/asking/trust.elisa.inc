@@ -8,8 +8,7 @@
 # spread of the words under the chances plus `pull` times the identity, is positive definite,
 # with Elisa Learn's Cholesky factor and solve.
 include "estimation/linear.elisa"
-
-extern exp(x: f64) -> f64
+include "estimation/softmax.elisa"
 
 # The names kept: the source column and word of each entry, where each name's entries end, and
 # the answer each name named right.
@@ -73,7 +72,7 @@ module TrustFitting:
             for column in 0..<sources |slope|:
                 slope[column] <- 0.0
             for name in 0..<names.named.len |spread, slope, chance, means|:
-                gather(names, name, answers, weights, spread, slope, chance, means)
+                return 0.0 / 0.0 if not gather(names, name, answers, weights, spread, slope, chance, means)
             for column in 0..<sources |spread, slope|:
                 slope[column] <- slope[column] - pulled.pull * (weights[column] - pulled.start)
                 spread[column * sources + column] <- spread[column * sources + column] + pulled.pull
@@ -85,35 +84,42 @@ module TrustFitting:
                 largest <- moved if moved > largest or moved != moved else largest
 
         # Adds one name's share of the slope and of the spread.
-        def gather(names: KeptNames, name: usize, answers: usize, weights: view[f64], spread: mutable view[f64], slope: mutable view[f64], chance: mutable view[f64], means: mutable view[f64]) -> void can[Abort.Panic]:
-            first: usize = 0.usize() if name == 0 else names.ends[name - 1].usize()
-            last: usize = names.ends[name].usize()
-            sources: usize = weights.len
-            chances(names, first, last, answers, weights, chance)
-            for entry in first..<last |means, slope|:
-                mean: f64 = for answer in 0..<answers |total: f64 = 0.0| -> total:
-                    total <- total + chance[answer] * names.words[entry * answers + answer]
-                means[entry - first] <- mean
-                column: usize = names.columns[entry].usize()
-                slope[column] <- slope[column] + names.words[entry * answers + names.named[name].usize()] - mean
-            for entry in first..<last |spread|:
-                row: usize = names.columns[entry].usize() * sources
-                for other in first..<last:
-                    shared: f64 = for answer in 0..<answers |total: f64 = 0.0| -> total:
-                        total <- total + chance[answer] * names.words[entry * answers + answer] * names.words[other * answers + answer]
-                    place: usize = row + names.columns[other].usize()
-                    spread[place] <- spread[place] + shared - means[entry - first] * means[other - first]
+        def gather(names: KeptNames, name: usize, answers: usize, weights: view[f64], spread: mutable view[f64], slope: mutable view[f64], chance: mutable view[f64], means: mutable view[f64]) -> bool can[Abort.Panic]:
+            _ = |means, slope, spread, chance|
+                first: usize = 0.usize() if name == 0 else names.ends[name - 1].usize()
+                last: usize = names.ends[name].usize()
+                sources: usize = weights.len
+                return false if not chances(names, first, last, answers, weights, chance)
+                for entry in first..<last |means, slope|:
+                    mean: f64 = for answer in 0..<answers |total: f64 = 0.0| -> total:
+                        total <- total + chance[answer] * names.words[entry * answers + answer]
+                    means[entry - first] <- mean
+                    column: usize = names.columns[entry].usize()
+                    slope[column] <- slope[column] + names.words[entry * answers + names.named[name].usize()] - mean
+                for entry in first..<last |spread|:
+                    row: usize = names.columns[entry].usize() * sources
+                    for other in first..<last:
+                        shared: f64 = for answer in 0..<answers |total: f64 = 0.0| -> total:
+                            total <- total + chance[answer] * names.words[entry * answers + answer] * names.words[other * answers + answer]
+                        place: usize = row + names.columns[other].usize()
+                        spread[place] <- spread[place] + shared - means[entry - first] * means[other - first]
+            true
 
         # The chance of each answer under the weights: the softmax of the weighted words.
-        def chances(names: KeptNames, first: usize, last: usize, answers: usize, weights: view[f64], chance: mutable view[f64]) -> void can[Abort.Panic]:
-            for answer in 0..<answers |chance|:
-                chance[answer] <- for entry in first..<last |score: f64 = 0.0| -> score:
-                    score <- score + weights[names.columns[entry].usize()] * names.words[entry * answers + answer]
-            total: f64 =
-                peak: f64 = for answer in 0..<answers |largest: f64 = chance[0]| -> largest:
-                    largest <- chance[answer] if chance[answer] > largest else largest
-                for answer in 0..<answers |sum: f64 = 0.0, chance| -> sum:
-                    chance[answer] <- exp(chance[answer] - peak)
-                    sum <- sum + chance[answer]
-            for answer in 0..<answers |chance|:
-                chance[answer] <- chance[answer] / total
+        def chances(names: KeptNames, first: usize, last: usize, answers: usize, weights: view[f64], chance: mutable view[f64]) -> bool can[Abort.Panic]:
+            _ = |chance|
+                total: f64 = |chance|
+                    peak: f64 = |chance|
+                        for answer in 0..<answers |chance, largest: mutable f64 = 0.0| -> largest:
+                            score: f64 =
+                                for entry in first..<last |value: mutable f64 = 0.0| -> value:
+                                    value += weights[names.columns[entry].usize()] * names.words[entry * answers + answer]
+                            chance[answer] <- score
+                            largest <- score if answer == 0 or score > largest
+                    return false if peak - peak != 0.0
+                    for answer in 0..<answers |chance, mass: mutable f64 = 0.0| -> mass:
+                        chance[answer] <- Softmax::weight(chance[answer], peak, 1.0)
+                        mass += chance[answer]
+                for answer in 0..<answers |chance|:
+                    chance[answer] <- chance[answer] / total
+            true

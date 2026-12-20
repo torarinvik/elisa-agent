@@ -3550,7 +3550,12 @@ Install and test the independent core with `uv sync --extra trust`,
 Elisa Learn owns reusable numerical kernels. Agent supplies the observations,
 chooses which evidence to retain and decides when to admit a fitted model.
 For example, Agent defines the source trust objective and stopping policy,
-while Learn factors and solves the Newton system. Learn evaluates, fits and
+while Learn computes the softmax weights and factors and solves the Newton
+system. Agent tracks the maximum as it scores each answer and uses Learn's
+scalar weight function to avoid a second scan for that maximum. For sealed
+forecasts, Agent updates model scores and applies the fixed-share policy.
+Learn computes the log normalizer after Agent checks that at least one
+explanation remains possible. Learn evaluates, fits and
 projects a supplied polynomial basis. Agent controls the degree search, term
 budget and candidate retention. Agent selects the replay prefix and Learn
 shuffles it. In inverse planning, Agent computes action values and chooses
