@@ -299,7 +299,6 @@ FORMS: dict[str, tuple[str, str]] = {
     "retained_replay:composed_reference": ("reference", "retained_replay:composed"),
     "learning.acquisition:polynomial_graph_reference": ("reference", "learning.acquisition:polynomial_graph"),
     "learning.acquisition:polynomial_snapshots": ("conversion", "learning.acquisition:polynomial_packed"),
-    "learning.acquisition:vector_fit": ("conversion", "learning.acquisition:packed_fit"),
     "residency:fresh": ("conversion", "residency:points"),
     "residency:labeled": ("conversion", "residency:encoded"),
     "page_journal:mixed_records": ("conversion", "page_journal:mixed_payloads"),

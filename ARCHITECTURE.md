@@ -2762,8 +2762,9 @@ use the Python observation rules. The CPU control charges the entire packing
 call to the host because it reads Python objects. Float row packing and
 snapshot capture select a static type inspection handler per batch. They use
 the borrowed `Py_TYPE` accessor when CPython exports it and otherwise use
-`PyObject_Type` with a matching release. The 256-example tuple affine
-control used 9.45–9.93% outside Elisa in ten 64-batch samples.
+`PyObject_Type` with a matching release. Tuple and packed fits must each pass the CPU gate independently. The
+tuple path allocates fresh numeric buffers directly from one zero double
+so it does not also allocate a temporary byte string for each buffer.
 `learning.acquisition:centered_projection --kernel episodes --entry
 centered_regression` fits from 4,096 tuples of eight inputs with scalar
 feedback. Ten 64-batch samples used 4.61–5.83% outside Elisa at two

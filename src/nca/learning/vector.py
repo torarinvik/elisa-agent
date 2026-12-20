@@ -19,6 +19,9 @@ from nca.learning.numeric import _PRECISION, _observation
 from nca.objects import Primitive, contract_data, contract_from, digest
 
 
+_ZERO = array("d", [0.0])
+
+
 def _vector(value: Any) -> tuple[float, ...]:
     if not isinstance(value, tuple):
         raise ValueError("vector observations must be tuples of finite floats")
@@ -82,7 +85,7 @@ class VectorAffineAdapter:
         vector = _vector(value)
         if len(vector) != self.width:
             raise ValueError("input vector dimension differs from fitted interface")
-        outputs = array("d", bytes(8 * self.responses))
+        outputs = _ZERO * self.responses
         self.invoke_into(array("d", vector), outputs, 1)
         return tuple(outputs)
 
@@ -101,8 +104,8 @@ class AffineFitting:
         if type(count) is not int or count < 1 or min(width, responses) < 0:
             raise ValueError("fitting needs at least one example and dimensions of nought or more")
         self.count, self.width, self.responses = count, width, responses
-        self._design = array("d", bytes(8 * count * (width + 1)))
-        self._work = array("d", bytes(8 * (count * (width + 1) + (width + 1) ** 2)))
+        self._design = _ZERO * (count * (width + 1))
+        self._work = _ZERO * ((count * (width + 1) + (width + 1) ** 2))
         self._cutoff = _PRECISION * max(count, width + 1)
         self._fit = _episodes().fit_affine
 
@@ -110,7 +113,7 @@ class AffineFitting:
         """Fit the map of least squared error, and of least norm where the examples leave it open."""
         if len(inputs) != self.count * self.width or len(outputs) != self.count * self.responses:
             raise ValueError("the examples do not have the fitting's shape")
-        weights = array("d", bytes(8 * (self.width + 1) * self.responses))
+        weights = _ZERO * ((self.width + 1) * self.responses)
         try:
             self._fit(inputs, outputs, self.count, self.width, self._cutoff, weights, self._design, self._work)
         except _episodes().EpisodeError as error:
@@ -133,8 +136,8 @@ def fit_vector_affine(contract: Contract, keys: Sequence[Any], labels: Sequence[
         pack = getattr(native.load("episodes"), "pack_affine_examples", None)
         if pack is not None:
             width, responses = len(keys[0]), len(labels[0])
-            inputs = array("d", bytes(8 * len(keys) * width))
-            outputs = array("d", bytes(8 * len(labels) * responses))
+            inputs = _ZERO * (len(keys) * width)
+            outputs = _ZERO * (len(labels) * responses)
             if pack(tuple(keys), tuple(labels), width, responses, inputs, outputs):
                 return AffineFitting(len(keys), width, responses).fit(contract, inputs, outputs, cost=cost)
     xs, ys = list(map(_vector, keys)), list(map(_vector, labels))
