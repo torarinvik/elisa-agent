@@ -127,7 +127,7 @@ module StructureLearning:
                                 peak <- joint if joint > peak
                         mass: f64 =
                             for candidate, chance in chances.enumerate() |mass: mutable f64 = 0.0| -> mass:
-                                mass += exp((priors[candidate] + chance) - peak)
+                                mass += Softmax::weight(priors[candidate] + chance, peak, 1.0)
                         peak + log(mass)
                     for candidate, chance in chances.enumerate() |total: mutable f64 = gain| -> total:
                         total += exp(priors[candidate] + chance) * (chance - log_mixture)
@@ -162,14 +162,11 @@ module StructureLearning:
                 advance(domains, children, ends, parents, installed.offsets[0:installed.offsets.count], installed.concentrations[0:installed.concentrations.count], members, rows[batch * width:(batch + 1) * width], counts, weights, scores[0:scores.count])
 
         def posterior(weights: view[f64]) -> darray[f64] error[CausalError] can[Memory.Allocate, Abort.Panic]:
-            raw: darray[f64] =
-                peak: f64 = top(weights)
-                raise CausalError.InvalidCost if peak - peak != 0.0
-                [exp(weight - peak) for weight in weights]
-            total: f64 =
-                for weight in raw |total: mutable f64 = 0.0| -> total:
-                    total += weight
-            [weight / total for weight in raw]
+            probabilities: mutable darray[f64] = darray[f64](weights)
+            total = |probabilities|
+                get (Softmax::weights_in_place(probabilities[:]) can Abort.Panic) else raise CausalError.InvalidCost
+            for index, value in probabilities.enumerate() |probabilities| -> probabilities:
+                probabilities[index] <- value / total
 
         def learn(domains: view[i64], children: view[i64], ends: view[i64], parents: view[i64], members: view[i64], rows: view[i64], sample_size: f64, counts: mutable view[i64], weights: mutable view[f64]) -> darray[f64] error[CausalError] can[Memory.Allocate, Abort.Panic]:
             try observe(domains, children, ends, parents, members, rows, sample_size, counts, weights)
@@ -183,11 +180,8 @@ module StructureLearning:
             raise CausalError.InvalidGraph if any count in counts where count < 0
             priors: darray[f64] =
                 peak: f64 = top(weights)
-                log_total: f64 =
-                    total: f64 =
-                        for weight in weights |mass: mutable f64 = 0.0| -> mass:
-                            mass += exp(weight - peak)
-                    log(total)
+                assert(weights.len > 0)
+                log_total = Softmax::log_normalizer(weights, peak, 1.0) can Abort.Panic
                 [(weight - peak) - log_total for weight in weights]
             width: i64 = domains.len.i64()
             raise CausalError.InvalidGraph if settings.len.i64() % width != 0

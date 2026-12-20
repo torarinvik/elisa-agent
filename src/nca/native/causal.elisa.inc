@@ -1,5 +1,4 @@
-extern log(x: f64) -> f64
-extern exp(x: f64) -> f64
+include "estimation/softmax.elisa"
 extern log1p(x: f64) -> f64
 
 error CausalError:
@@ -85,7 +84,7 @@ module Causal:
                 before + log1p(exp(weight - before))
 
         def conditional(domains: view[i64], parent_ends: view[i64], parents: view[i64], noise_ends: view[i64], logs: view[f64], response_ends: view[i64], responses: view[i64], cases: i64, query: view[i64]) -> darray[f64] error[CausalError] can[Memory.Allocate, Abort.Panic]:
-            scaled: darray[f64] =
+            scaled: mutable darray[f64] =
                 weights: darray[f64] =
                     target: i64 = query[0]
                     observed, evidence, hypothetical =
@@ -113,11 +112,13 @@ module Causal:
                     for weight in weights |best: mutable f64 = log(0.0)| -> best:
                         best <- weight if weight > best
                 raise CausalError.Unavailable if peak - peak != 0.0
-                [exp(weight - peak) if weight - weight == 0.0 else -1.0 for weight in weights]
+                # Preserve structural absence even when a supported weight underflows.
+                [Softmax::weight(weight, peak, 1.0) if weight - weight == 0.0 else -1.0 for weight in weights]
             total: f64 =
                 for weight in scaled |mass: mutable f64 = 0.0| -> mass:
                     mass += weight if weight >= 0.0
-            [weight / total if weight >= 0.0 else -1.0 for weight in scaled]
+            for index, weight in scaled.enumerate() |scaled| -> scaled:
+                scaled[index] <- weight / total if weight >= 0.0
 
     public:
         # Each query is target, factual settings, evidence, hypothetical

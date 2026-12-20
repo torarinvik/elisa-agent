@@ -1972,6 +1972,10 @@ world. A per-query `max_cases` limits the joint noise enumeration.
 The [Elisa solver](src/nca/native/causal.elisa.inc) validates the tables,
 enumerates joint noise choices without building the Cartesian product in
 memory, and normalizes the compatible outcome masses in log space.
+Elisa Learn’s `estimation/softmax.elisa` supplies scaled weights and
+log normalizers for inference, structure posteriors and intervention
+scores. Agent preserves the distinction between an impossible outcome
+(encoded as −1) and a supported probability that rounds to zero.
 `counterfactual_mass` proves that the hypothetical bins sum to the
 observed evidence mass in the real-valued specification. The
 [standalone test](tests/native/causal.elisa) exercises both worlds without
@@ -1989,6 +1993,8 @@ likelihood is one when all mechanisms are replaced.
 
 `batch.learn(observations)` takes labeled rows and intervention sets,
 assimilates them in order, and returns the updated posterior.
+Python validates and converts each labeled row on every call. For
+sustained learning, supply encoded buffers directly from the producer.
 `batch.apply_encoded(rows)` consumes an integer buffer in declared
 variable order, using domain indices and `-1 - value_code` for fixed
 variables. It updates the sufficient statistics and log weights in

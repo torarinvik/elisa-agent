@@ -64,5 +64,35 @@ def generated_candidates() -> i32 can[Memory.Allocate, Abort.Panic]:
         error failure:
             10
 
+# Outcome one needs both rare draws. Its probability rounds to zero,
+# while outcome two has no supporting assignment at all.
+def rare_outcome() -> i32 can[Memory.Allocate, Abort.Panic]:
+    domains: i64[2] = [2, 3]
+    parent_ends: i64[2] = [0, 1]
+    parents: i64[1] = [0]
+    noise_ends: i64[2] = [2, 4]
+    noise: f64[4] = [1.0, 1e-200, 1.0, 1e-200]
+    responses: i64[6] = [0, 1, 0, 0, 0, 1]
+    query: i64[7] = [1, -1, -1, -1, -1, -1, -1]
+    catch Causal::infer(domains[:], parent_ends[:], parents[:], noise_ends[:], noise[:], responses[:], query[:], 4):
+        row:
+            0 if row.count == 3 and row[0] == 1.0 and row[1] == 0.0 and row[2] == -1.0 else 15
+        error failure:
+            16
+
+def masked_posterior() -> i32 can[Memory.Allocate, Abort.Panic]:
+    scores: f64[4] = [10000.0, log(0.0), 10000.0, -10000.0]
+    catch StructureLearning::posterior(scores[:]):
+        values:
+            0 if values.count == 4 and values[0] == 0.5 and values[1] == 0.0 and values[2] == 0.5 and values[3] == 0.0 else 11
+        error failure:
+            12
+
+def invalid_posterior() -> i32 can[Memory.Allocate, Abort.Panic]:
+    scores: f64[2] = [0.0, 0.0 / 0.0]
+    catch StructureLearning::posterior(scores[:]):
+        values: 13
+        error failure: 0 if failure == CausalError.InvalidCost else 14
+
 def main() -> i32 can[Memory.Allocate, Abort.Panic]:
-    counterfactual().and_then(learned_order).and_then(generated_candidates)
+    counterfactual().and_then(rare_outcome).and_then(learned_order).and_then(generated_candidates).and_then(masked_posterior).and_then(invalid_posterior)
