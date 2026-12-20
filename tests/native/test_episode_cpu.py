@@ -246,7 +246,8 @@ def test_every_other_form_names_a_native_control() -> None:
     module = runpy.run_path(str(script))
     providers = {provider for _, provider, *_ in module["WORKLOADS"]}
     independent = {"page_journal:labeled", "page_journal:encoded", "learning.acquisition:vector_fit",
-                   "learning.acquisition:packed_fit", "forecasting:episodes", "forecasting:encoded_episodes",
+                   "learning.acquisition:packed_fit", "learning.acquisition:scalar_changing",
+                   "forecasting:episodes", "forecasting:encoded_episodes",
                    "branching:decisions", "branching:encoded_decisions", "branching:policies",
                    "branching:retained_search", "branching:retained_pair", "branching:retained_medium", "branching:retained_wide",
                    "branching:stochastic_policies", "horizon:decisions", "horizon:encoded_decisions",

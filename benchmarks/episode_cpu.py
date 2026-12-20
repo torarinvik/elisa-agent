@@ -513,6 +513,7 @@ WORKLOADS: tuple[tuple[str, str, str, tuple[str, ...], tuple[str, ...]], ...] = 
     ("centroid fitting, packed", "learning.acquisition:centroid_packed", "prototypes", ("--entry", "fit_centers"), ()),
     ("scalar regression, tuples", "learning.acquisition:scalar_fit", "episodes", ("--entry", "scalar_regression"), ()),
     ("scalar regression, packed", "learning.acquisition:scalar_packed", "episodes", ("--entry", "scalar_regression"), ()),
+    ("scalar regression, changing", "learning.acquisition:scalar_changing", "episodes", ("--entry", "scalar_regression"), ()),
     ("training, interfaces from tuples", "learning.acquisition:vector_fit", "episodes", ("--entry", "fit_affine"), ()),
     ("training, interfaces", "learning.acquisition:packed_fit", "episodes", ("--entry", "fit_affine"), ()),
     ("regression projection, Python rows", "learning.acquisition:centered_projection", "episodes",

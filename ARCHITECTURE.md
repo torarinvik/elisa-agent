@@ -2838,12 +2838,14 @@ fitting only. They exclude upstream measurement calls and label grouping.
 
 `learning.acquisition:scalar_fit` and `learning.acquisition:scalar_packed`
 fit the same 4,096 scalar pairs through `episodes.scalar_regression`.
-Both construct an adapter and its identity on each fit. For immutable
+Both solve again and construct a fresh adapter on every fit. For immutable
 unary contracts and built-in float costs, Agent caches up to 128 canonical
-contract prefixes. It hashes the prefix with the current cost, offset and
-slope on every fit. Other cases use the general canonical encoder.
-The tuple path
-also charges `pack_scalar_examples` to the host for checking and copying
+contract prefixes and 128 immutable manifests. Manifest keys include the
+contract and exact FP64 bytes of the slope, offset and cost to distinguish
+signed zeros. Other cases use the general canonical encoder.
+`learning.acquisition:scalar_changing` cycles through 256 packed target
+columns with different offsets to measure the cost of new identities.
+The tuple path also charges `pack_scalar_examples` to the host for checking and copying
 exact Python floats. Stage1's `PythonRows::column` checks the lengths
 and copies exact lists and tuples into unpublished FP64 arrays. Existing
 FP64 arrays pass directly to the solver. Learn owns

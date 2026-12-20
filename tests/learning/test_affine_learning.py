@@ -100,3 +100,19 @@ def test_affine_identity_matches_canonical_object(cost: float) -> None:
             expected = digest({"contract": contract_data(contract), "slope": slope,
                                "offset": offset, "cost": cost})
             assert model.manifest.module_id == f"learned-affine/{expected}"
+
+
+def test_repeated_fits_share_only_immutable_metadata() -> None:
+    contract = Contract(("input",), "output")
+    keys = [0.0, 1.0]
+    targets = [1.0, 3.0]
+    first = fit_affine(contract, keys, targets, cost=1.0)
+    second = fit_affine(contract, keys, targets, cost=1.0)
+    assert first is not second and first.manifest is second.manifest
+    targets[1] = 4.0
+    changed = fit_affine(contract, keys, targets, cost=1.0)
+    assert changed.manifest.module_id != first.manifest.module_id
+    assert changed.invoke(2.0) == 7.0 and first.invoke(2.0) == 5.0
+    targets[1] = float("inf")
+    with pytest.raises(ValueError):
+        fit_affine(contract, keys, targets, cost=1.0)

@@ -2,6 +2,7 @@
 
 import hashlib
 import math
+import struct
 from array import array
 from collections.abc import Sequence
 from functools import lru_cache
@@ -21,16 +22,13 @@ def _identity_prefix(contract: Contract) -> bytes:
     return b'{"contract":' + canonical(contract_data(contract)) + b',"cost":'
 
 
-def _identity(contract: Contract, slope: float, offset: float, cost: float) -> str:
-    # Only cache immutable, structurally comparable contracts. For exact finite
-    # floats JSON uses repr, including the sign of zero and the exponent.
-    if (type(contract) is Contract and type(contract.inputs) is tuple
-            and type(contract.inputs[0]) is str and type(contract.output) is str
-            and type(contract.slots) is tuple and type(contract.relevant) is tuple
-            and not contract.relevant and type(cost) is float):
-        suffix = f'{cost!r},"offset":{offset!r},"slope":{slope!r}}}'.encode("ascii")
-        return "sha256:" + hashlib.sha256(_identity_prefix(contract) + suffix).hexdigest()
-    return digest({"contract": contract_data(contract), "slope": slope, "offset": offset, "cost": cost})
+@lru_cache(maxsize=128)
+def _manifest(contract: Contract, parameters: bytes) -> Manifest:
+    """Share only metadata. Byte keys preserve signed zeros across independent fits."""
+    slope, offset, cost = struct.unpack("ddd", parameters)
+    suffix = f'{cost!r},"offset":{offset!r},"slope":{slope!r}}}'.encode("ascii")
+    identity = "sha256:" + hashlib.sha256(_identity_prefix(contract) + suffix).hexdigest()
+    return Manifest(f"learned-affine/{identity}", "1", contract, cost=cost, effects=frozenset())
 
 
 class AffineAdapter:
@@ -40,7 +38,13 @@ class AffineAdapter:
         self.slope, self.offset = _observation(slope), _observation(offset)
         if not math.isfinite(cost) or cost < 0:
             raise ValueError("adapter cost must be finite and nonnegative")
-        identity = _identity(contract, slope, offset, cost)
+        if (type(contract) is Contract and type(contract.inputs) is tuple
+                and type(contract.inputs[0]) is str and type(contract.output) is str
+                and type(contract.slots) is tuple and type(contract.relevant) is tuple
+                and not contract.relevant and type(cost) is float):
+            self.manifest = _manifest(contract, struct.pack("ddd", slope, offset, cost))
+            return
+        identity = digest({"contract": contract_data(contract), "slope": slope, "offset": offset, "cost": cost})
         self.manifest = Manifest(f"learned-affine/{identity}", "1", contract,
                                  cost=cost, effects=frozenset())
 

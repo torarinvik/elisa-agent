@@ -3,7 +3,9 @@
 Run with ``benchmarks/episode_cpu.py learning.acquisition:<name> --kernel
 episodes --entry <entry>`` and ``PYTHONPATH`` naming the ``benchmarks``
 folder. Scalar controls ``scalar_fit`` and ``scalar_packed`` use
-``scalar_regression`` on 4,096 pairs, including adapter construction.
+``scalar_regression`` on 4,096 pairs, including adapter construction. The packed
+``scalar_changing`` control cycles through 256 distinct offsets to charge
+manifest construction even when repeated candidates share metadata.
 Each vector fit maps 256 examples of eight inputs to four outputs.
 
 ``vector_fit`` (entry ``fit_affine``) fits from tuples, as
@@ -40,6 +42,7 @@ from nca.learning.projections import (
     fit_polynomial_regression_packed,
 )
 from nca.learning.vector import AffineFitting, VectorAffineAdapter, fit_vector_affine
+from nca.objects import contract_data, digest
 
 EXAMPLES, INPUTS, OUTPUTS, APPLIED = 256, 8, 4, 4096
 Checked = tuple[Callable[[], int], Callable[[], None]]
@@ -137,6 +140,28 @@ def scalar_fit() -> Checked:
 
 def scalar_packed() -> Checked:
     return _scalar_fit(True)
+
+
+def scalar_changing() -> Checked:
+    inputs = array("d", (float(index % 79) for index in range(4096)))
+    outputs = tuple(array("d", (2.0 * value + offset for value in inputs)) for offset in range(256))
+    current = 0
+    latest = fit_affine(CONTRACT, inputs, outputs[current], cost=1.0)
+
+    def run() -> int:
+        nonlocal current, latest
+        current = (current + 1) % len(outputs)
+        latest = fit_affine(CONTRACT, inputs, outputs[current], cost=1.0)
+        return len(inputs)
+
+    def check() -> None:
+        if latest.slope != 2.0 or latest.offset != current:
+            raise RuntimeError("scalar regression reused a stale fit")
+        expected = digest({"contract": contract_data(CONTRACT), "slope": 2.0, "offset": float(current), "cost": 1.0})
+        if latest.manifest.module_id != f"learned-affine/{expected}":
+            raise RuntimeError("scalar regression reused a stale identity")
+
+    return run, check
 
 
 def vector_fit() -> Checked:
