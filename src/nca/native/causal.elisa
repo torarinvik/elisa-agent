@@ -31,7 +31,39 @@ def enumerate_structures(count: i64, most_parents: i64, max_graphs: i64) -> darr
 def compile_structures(domains: view[i64], most_parents: i64, max_graphs: i64, max_cells: i64) -> CompiledStructures error[CausalError] can[Memory.Allocate, Abort.Panic]:
     CausalGraphs::compile(domains, most_parents, max_graphs, max_cells)
 
+# Generated models own their tables, counts and log weights. Each update
+# borrows the model for one call and returns only its requested output.
+struct StructureLearner:
+    memory: owned region
+    state: mutable StructureState @memory
+
+def generate_learner(domains: view[i64], most_parents: i64, max_graphs: i64, max_cells: i64, sample_size: f64) -> StructureLearner error[CausalError] can[Memory.Allocate, Abort.Panic]:
+    region memory(4096)
+    StructureLearner{memory: move memory, state: try CausalGraphs::initialize(domains, most_parents, max_graphs, max_cells, sample_size)}
+
+def candidate_count(model: StructureLearner&) -> i64:
+    model.state.table.graphs
+
+def update_learner(model: mutable StructureLearner&, rows: view[i64]) -> darray[f64] error[CausalError] can[Memory.Allocate, Abort.Panic]:
+    StructureLearning::learn(model.state.domains[:], model.state.table.children[:], model.state.table.ends[:], model.state.table.parents[:], model.state.table.members[:], rows, model.state.sample_size, model.state.counts[:], model.state.weights[:])
+
+def observe_learner(model: mutable StructureLearner&, rows: view[i64]) -> void error[CausalError] can[Memory.Allocate, Abort.Panic]:
+    try StructureLearning::observe(model.state.domains[:], model.state.table.children[:], model.state.table.ends[:], model.state.table.parents[:], model.state.table.members[:], rows, model.state.sample_size, model.state.counts[:], model.state.weights[:])
+
+def learner_posterior(model: StructureLearner&) -> darray[f64] error[CausalError] can[Memory.Allocate, Abort.Panic]:
+    StructureLearning::posterior(model.state.weights[:])
+
+def learner_information(model: StructureLearner&, settings: view[i64], max_outcomes: i64) -> darray[f64] error[CausalError] can[Memory.Allocate, Abort.Panic]:
+    StructureLearning::telling(model.state.domains[:], model.state.table.children[:], model.state.table.ends[:], model.state.table.parents[:], model.state.table.members[:], settings, model.state.sample_size, model.state.counts[:], model.state.weights[:], max_outcomes)
+
 export pymodule causal:
+    class StructureLearner = StructureLearner
+    fn generate_learner
+    fn candidate_count
+    fn update_learner
+    fn observe_learner
+    fn learner_posterior
+    fn learner_information
     fn infer
     fn infer_into
     fn learn_structures

@@ -136,12 +136,17 @@ def encoded_posterior() -> Callable[[], int]:
     return _encoded_learning(posterior=True)
 
 
-def _encoded_learning(*, posterior: bool) -> Callable[[], int]:
+def generated_posterior() -> Callable[[], int]:
+    """Update a region-owned learner with the same rows as encoded_posterior."""
+    return _encoded_learning(posterior=True, generated=True)
+
+
+def _encoded_learning(*, posterior: bool, generated: bool = False) -> Callable[[], int]:
     reference, schedules = _learning_fixture()
     encoded = [array("q", (-1 - int(row[name] == 1) if name in settings else int(row[name] == 1)
                            for row, settings in observations for name in reference.domains))
                for observations in schedules]
-    learner = reference.prepare()
+    learner = StructureBatch.generate(reference.domains, 1) if generated else reference.prepare()
     for records, observations in zip(encoded, schedules, strict=True):
         if posterior:
             weights = learner.learn_encoded(records)
@@ -229,8 +234,9 @@ def graph_installation() -> Callable[[], int]:
 
     def run() -> int:
         learner = StructureBatch.generate(domains, 2)
-        if learner.candidate_count != 13956:
+        count = learner.candidate_count
+        if count != 13956:
             raise RuntimeError("incorrect installed candidate count")
-        return learner.candidate_count
+        return count
 
     return run

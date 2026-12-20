@@ -26,6 +26,15 @@ def test_unmatched_filter_fails_before_running_any_workload() -> None:
         assert not result.stdout
 
 
+def test_causal_installation_and_posterior_require_native_execution() -> None:
+    result = controls("causal:graph_installation", "causal:generated_posterior", "causal:encoded_posterior")
+    assert result.returncode == 1
+    for provider in ("graph_installation", "generated_posterior", "encoded_posterior"):
+        rows = [line for line in result.stdout.splitlines() if f"`causal:{provider}`" in line]
+        assert len(rows) == 1
+        assert "native execution is disabled" in rows[0]
+
+
 def test_goal_controls_validate_entries_and_refuse_disabled_native_execution() -> None:
     result = controls("goal inference")
     assert result.returncode == 1
@@ -151,6 +160,7 @@ def test_every_other_form_names_a_native_control() -> None:
 
 @pytest.mark.parametrize(("selector", "single", "batch", "kernel", "entry"), [
     ("residency:fresh", "residency:fresh", "residency:points", "residency", "replay_points"),
+    ("causal:graph_search", "causal:graph_search", "causal:graph_installation", "causal", "generate_learner"),
     ("causal:learning", "causal:learning", "causal:encoded_posterior", "causal", "learn_structures"),
     ("planning:fresh_watching", "planning:fresh_watching", "planning:reachable_watching", "goal_model", "reachable"),
     ("competing producers, one request", "planning:competing", "planning:competing_batch", "planning", "ordered_solve"),

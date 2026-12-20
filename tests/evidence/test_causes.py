@@ -79,6 +79,7 @@ def test_graphs_install_directly_into_native_learner() -> None:
         pytest.skip("requires the native causal extension")
     domains = {"a": (0, 1), "b": (0, 1, 2), "c": (0, 1)}
     learner = StructureBatch.generate(domains, 2, max_graphs=25)
+    assert learner.candidate_count == 25
     reference = Structures(domains, structures(tuple(domains), 2))
     assert learner.weights() == pytest.approx(reference.weights())
     rows = [
@@ -91,6 +92,13 @@ def test_graphs_install_directly_into_native_learner() -> None:
     assert learner.learn(rows) == pytest.approx(reference.weights(), abs=1e-13)
     settings = [{}, {"b": 2}, {"a": 1, "c": 0}]
     assert learner.information(settings) == pytest.approx([reference.telling(s) for s in settings], abs=1e-13)
+    before = learner.weights()
+    with pytest.raises(ValueError):
+        learner.apply_encoded(array("q", [1, 2, 0, 0, 3, 1]))
+    assert learner.weights() == before
+    learner.apply_encoded(array("q", [-2, 2, 0]))
+    reference.seen({"a": 1, "b": 2, "c": 0}, ("a",))
+    assert learner.weights() == pytest.approx(reference.weights(), abs=1e-13)
     for budget in ({"max_graphs": 24}, {"max_cells": 1}):
         with pytest.raises(ValueError, match="resource budget"):
             StructureBatch.generate(domains, 2, **budget)

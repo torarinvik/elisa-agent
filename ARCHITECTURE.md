@@ -1988,8 +1988,11 @@ across variables. During the search, adding a parent set that closes a
 cycle eliminates the whole prefix. `cyclic_prefix_prunes` proves that
 the cycle survives every extension. `StructureBatch.generate(domains,
 most_parents)` generates the same candidates with uniform prior weights
-and installs their shared numeric family tables directly. The public
-`structures` function projects labeled graphs for inspection. Both
+and installs their shared numeric family tables directly. An Elisa
+`StructureLearner` owns the generated tables, domain sizes, counts and
+log weights in one region. Python keeps the label mapping and a handle
+to the learner. Observations borrow it for the duration of an update.
+The public `structures` function projects labeled graphs for inspection. Both
 paths accept a graph count budget, and learner generation also accepts
 a count cell budget. The standalone causal test feeds the generated
 numeric tables into learning without CPython.
@@ -3132,7 +3135,9 @@ for successive labeled batches with posterior output. The control
 includes packing the rows and constructing the posterior. Its sustained
 counterpart `causal:encoded_posterior --kernel causal --entry learn_structures`
 receives integer codes and returns the same posterior on every batch.
-Both check normalization inside the timed operation. Use
+Both check normalization inside the timed operation.
+`causal:generated_posterior --kernel causal --entry update_learner`
+checks the same sequence using a generated, region-owned learner. Use
 `causal:encoded_learning --kernel causal --entry observe_structures` when
 the input already arrives as integer codes and the caller needs only
 assimilation during the run. That control verifies posterior extraction
@@ -3144,11 +3149,11 @@ The control includes packing each batch and checking every information
 gain against the Python reference: 0.88–0.97% outside Elisa on
 20 December 2026.
 
-The setup controls `causal:graph_search --kernel causal --entry enumerate_structures`
-and `causal:graph_installation --kernel causal --entry compile_structures`
-measure labeled graph extraction and direct learner installation,
-respectively. Both generate 13,956 candidates. The latter includes
-allocating the learner's sufficient statistics and prior buffers.
+The inspection control `causal:graph_search --kernel causal --entry enumerate_structures`
+extracts 13,956 labeled candidates. Its native counterpart
+`causal:graph_installation --kernel causal --entry generate_learner --entry candidate_count`
+enumerates the same candidates and installs their sufficient statistics
+and prior buffers. Both check the candidate count on every call.
 
 Use `python benchmarks/episode_cpu.py forecasting:episodes --kernel forecasting`
 to score alternating labeled action/outcome episodes and verify their

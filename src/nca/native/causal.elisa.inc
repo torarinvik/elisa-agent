@@ -94,6 +94,7 @@ module Causal:
                         for index in 1..<query.len.i64():
                             raise CausalError.InvalidGraph if query[index] < -1 or query[index] >= domains[(index - 1) % width]
                         (query[1:width + 1], query[width + 1:2 * width + 1], query[2 * width + 1:3 * width + 1])
+                    assert(observed.len == domains.len and hypothetical.len == domains.len and evidence.len == domains.len)
                     paired: bool = any variable in 0..<observed.len.i64() where observed[variable] != hypothetical[variable]
                     for sample in 0..<cases |assignment: mutable darray[i64] = [0 for _ in domains], row: mutable darray[i64] = [0 for _ in domains], weights: mutable darray[f64] = [log(0.0) for _ in 0..<domains[target]]| -> weights:
                         log_mass: f64 = |assignment|
@@ -103,10 +104,10 @@ module Causal:
                                     assignment[variable] <- cursor % count
                                     mass += logs[end - count + assignment[variable]]
                                     cursor / count
-                        world(domains, parent_ends, parents, noise_ends, response_ends, responses, assignment[0:assignment.count], observed, row[0:row.count])
-                        if agrees(row[0:row.count], evidence):
+                        world(domains, parent_ends, parents, noise_ends, response_ends, responses, assignment[:], observed, row[:])
+                        if agrees(row[:], evidence):
                             if paired:
-                                world(domains, parent_ends, parents, noise_ends, response_ends, responses, assignment[0:assignment.count], hypothetical, row[0:row.count])
+                                world(domains, parent_ends, parents, noise_ends, response_ends, responses, assignment[:], hypothetical, row[:])
                             weights[row[target]] <- log_sum(weights[row[target]], log_mass)
                 peak: f64 =
                     for weight in weights |best: mutable f64 = log(0.0)| -> best:

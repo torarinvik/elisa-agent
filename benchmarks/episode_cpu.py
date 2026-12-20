@@ -319,8 +319,7 @@ FORMS: dict[str, tuple[str, str]] = {
     "page_journal:record_turnover_scalar": ("single step", "page_journal:record_turnover"),
     "causal:queries": ("conversion", "causal:encoded_queries"),
     "causal:learning": ("conversion", "causal:encoded_posterior"),
-    "causal:graph_search": ("setup", "causal:encoded_learning"),
-    "causal:graph_installation": ("setup", "causal:encoded_learning"),
+    "causal:graph_search": ("setup", "causal:graph_installation"),
     "forecasting:episodes": ("conversion", "forecasting:encoded_episodes"),
     "page_journal:labeled": ("conversion", "page_journal:encoded"),
     "learning.inquiry:appending": ("single step", "learning.inquiry:replaying_retained_indexed_windows"),
@@ -550,10 +549,12 @@ WORKLOADS: tuple[tuple[str, str, str, tuple[str, ...], tuple[str, ...]], ...] = 
     ("forecasting", "forecasting:encoded_episodes", "forecasting", (), ()),
     ("causal inference, labeled", "causal:queries", "causal", (), ()),
     ("causal learning, encoded posterior", "causal:encoded_posterior", "causal", ("--entry", "learn_structures"), ()),
+    ("causal learning, generated posterior", "causal:generated_posterior", "causal", ("--entry", "update_learner"), ()),
     ("causal learning, labeled", "causal:learning", "causal", ("--entry", "learn_structures"), ()),
     ("causal intervention scores", "causal:information", "causal", ("--entry", "structure_telling"), ()),
     ("causal graph search, setup", "causal:graph_search", "causal", ("--entry", "enumerate_structures"), ()),
-    ("causal learner installation, setup", "causal:graph_installation", "causal", ("--entry", "compile_structures"), ()),
+    ("causal learner installation", "causal:graph_installation", "causal",
+     ("--entry", "generate_learner", "--entry", "candidate_count"), ()),
     ("forecasting, labeled", "forecasting:episodes", "forecasting", (), ()),
     ("simulation visits", "adaptive:visits", "adaptive", ("--entry", "run"), ()),
     ("routing, three routers", "choosing:routers", "episodes", ("--entry", "run_routed"), ("DESCRIBER", "EXPERT", "HESITANT", "ROUTER")),
@@ -684,7 +685,7 @@ def _measure(entry: tuple[str, str, str, tuple[str, ...], tuple[str, ...]], budg
         status = cpu_status(samples, budget)
         shares = [sample["outside_percent"] for sample in samples]
         batch = sum(sample["mean_batch_ms"] for sample in samples) / len(samples)
-        compliant = bool(status["within_budget"])
+        compliant: bool | None = bool(status["within_budget"])
         if report["within_budget"] is not compliant:
             raise ValueError("CPU verdict disagrees with samples")
         if done.returncode != int(not compliant or report["within_growth_budget"] is False):
@@ -760,7 +761,7 @@ def main() -> int:
     parser.add_argument("provider", help="installed module:factory, or --workloads [NAME ...] for every workload")
     parser.add_argument("--kernel", choices=("episodes", "planning", "goal_model", "causal", "forecasting", "branching", "horizon", "adaptive", "residency", "page_journal", "indexed_pages", "decoding"), default="episodes")
     causal_entries = ("infer_into", "learn_structures", "observe_structures", "structure_telling",
-                      "enumerate_structures", "compile_structures")
+                      "enumerate_structures", "compile_structures", "generate_learner", "candidate_count", "update_learner")
     episode_entries = ("search_witnesses", "acquire_source_rows", "acquire_packed_series", "acquire_source_series", "acquire_fitted", "acquire_sourced", "run", "run_witness", "run_prepared_witness", "run_prepared_witness_batches", "run_graph", "prepare_graph", "prepare_explicit_graph", "run_prepared_graph", "grow_polynomial_graph", "fit_centered_graph", "grow_polynomial_mapped_graph", "fit_centered_mapped_graph", "replay_graphs", "run_slotted_graph", "run_slotted_programs",
                        "run_sequence_map", "run_computed_map", "run_nested_map", "run_inner_computed_map",
                        "run_graph_maps", "run_routed", "fit_trust", "least_squares", "centered_regression", "fit_polynomial_projection", "grow_polynomial_projections", "project_polynomial_rows", "read_f64_observations", "fit_affine", "apply_affine", "fit_split", "fit_regions", "version_fit", "version_predict", "version_question", "behaviour_classes", "version_narrow", "project_images", "project_readings", "probe_set_costs", "image_set_costs", "view_replay", "relevance_grow_replay", "relevance_replay", "relevance_replay_choice", "relevance_choices", "relevance_options", "inquire", "score_windows", "stage_indexed_judgements", "relevance_projected_replay", "match_text_catalog_actions",

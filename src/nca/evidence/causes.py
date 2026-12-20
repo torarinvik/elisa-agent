@@ -399,6 +399,7 @@ class StructureBatch:
             raise ValueError("sample size must be finite and positive")
         self._kernel = kernel
         self._names = tuple(domains)
+        self._generated: object | None = None
         self._columns = {variable: index for index, variable in enumerate(self._names)}
         self._codes = {variable: {value: index for index, value in enumerate(domain)}
                        for variable, domain in domains.items()}
@@ -421,14 +422,10 @@ class StructureBatch:
         learner = cls.__new__(cls)
         learner._configure(domains, sample_size)
         try:
-            table = learner._kernel.compile_structures(learner._sizes, min(most_parents, len(domains)),
-                                                        max_graphs, max_cells)
+            learner._generated = learner._kernel.generate_learner(
+                learner._sizes, min(most_parents, len(domains)), max_graphs, max_cells, sample_size)
         except learner._kernel.CausalError as error:
             raise ValueError("causal graph enumeration or count cells exceed the resource budget") from error
-        learner._children, learner._ends, learner._parents, learner._members = (
-            array("q", table[field]) for field in ("children", "ends", "parents", "members"))
-        learner._counts = array("q", [0]) * table["cells"]
-        learner._log = array("d", [0.]) * table["graphs"]
         return learner
 
     def __init__(self, source: Structures, max_cells: int | None) -> None:
@@ -480,6 +477,8 @@ class StructureBatch:
     def learn_encoded(self, rows: Sequence[int]) -> list[float]:
         """Apply the same integer rows as apply_encoded and return the updated posterior."""
         try:
+            if self._generated is not None:
+                return self._kernel.update_learner(self._generated, rows)
             weights = self._kernel.learn_structures(self._sizes, self._children, self._ends, self._parents,
                                                     self._members, rows, self._sample_size, self._counts, self._log)
         except self._kernel.CausalError as error:
@@ -489,6 +488,8 @@ class StructureBatch:
     @property
     def candidate_count(self) -> int:
         """Number of structures represented by the posterior."""
+        if self._generated is not None:
+            return self._kernel.candidate_count(self._generated)
         return len(self._log)
 
     def apply_encoded(self, rows: Sequence[int]) -> None:
@@ -498,6 +499,9 @@ class StructureBatch:
         variable uses the negative code `-1 - value_code`.
         """
         try:
+            if self._generated is not None:
+                self._kernel.observe_learner(self._generated, rows)
+                return
             self._kernel.observe_structures(self._sizes, self._children, self._ends, self._parents,
                                            self._members, rows, self._sample_size, self._counts, self._log)
         except self._kernel.CausalError as error:
@@ -505,6 +509,8 @@ class StructureBatch:
 
     def weights(self) -> list[float]:
         """Return the posterior after the last successful batch."""
+        if self._generated is not None:
+            return self._kernel.learner_posterior(self._generated)
         posterior: list[float] = self._kernel.structure_posterior(self._log)
         return posterior
 
@@ -522,6 +528,8 @@ class StructureBatch:
         if not 1 <= max_outcomes < 1 << 63:
             raise ValueError("outcome budget must be a positive i64")
         try:
+            if self._generated is not None:
+                return self._kernel.learner_information(self._generated, requests, max_outcomes)
             gains: list[float] = self._kernel.structure_telling(
                 self._sizes, self._children, self._ends, self._parents, self._members, requests,
                 self._sample_size, self._counts, self._log, max_outcomes)

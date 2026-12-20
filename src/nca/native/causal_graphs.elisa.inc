@@ -6,6 +6,13 @@ struct CompiledStructures:
     parents: darray[i64]
     members: darray[i64]
 
+struct StructureState:
+    domains: darray[i64]
+    table: CompiledStructures
+    counts: mutable darray[i64]
+    weights: mutable darray[f64]
+    sample_size: f64
+
 # Search prefixes of the same cardinality-then-lexicographic family
 # product used by the reference. A cycle in a prefix survives every
 # completion, so no choices below that prefix need to be visited.
@@ -125,3 +132,10 @@ module CausalGraphs:
                                 members.push(family)
                             stop
             CompiledStructures{graphs: records[0], cells: cells, children: children, ends: ends, parents: parents, members: members}
+
+        def initialize(domains: view[i64], most_parents: i64, max_graphs: i64, max_cells: i64, sample_size: f64) -> StructureState error[CausalError] can[Memory.Allocate, Abort.Panic]:
+            raise CausalError.InvalidCost if not (sample_size > 0.0 and sample_size - sample_size == 0.0)
+            table: CompiledStructures = try compile(domains, most_parents, max_graphs, max_cells)
+            counts: darray[i64] = [0 for _ in 0..<table.cells]
+            weights: darray[f64] = [0.0 for _ in 0..<table.graphs]
+            StructureState{domains: darray[i64](domains), table: table, counts: counts, weights: weights, sample_size: sample_size}
