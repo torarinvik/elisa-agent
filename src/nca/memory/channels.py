@@ -60,7 +60,7 @@ class IndexedChannels:
         return [(row["address"], row["bytes"]) for row in self._rows(channel, first, first if last is None else last)]
 
     def read_some(self, channel: str, addresses: Sequence[int]) -> list[tuple[int, bytes]]:
-        return [row for address in sorted(set(addresses)) for row in self.read(channel, address)]
+        return self.store._read_some(self.receipt, channel, addresses)
 
     def newest(self, channel: str, key: bytes) -> int | None:
         rows = self._rows(channel, key=key, payload=False)
@@ -157,7 +157,7 @@ class Store(IndexedChannels):
 
     def read_some(self, channel: str, addresses: Sequence[int]) -> list[tuple[int, bytes]]:
         self._check_open()
-        return IndexedChannels(self.store).read_some(channel, addresses)
+        return self.store._read_some(None, channel, addresses)
 
     def write(self, rows: Sequence[tuple[str, int, bytes, bytes | None]], clock: int, *,
               expire: Mapping[str, int] | None = None, expected_clock: int | None = None) -> None:

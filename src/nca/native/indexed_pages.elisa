@@ -58,6 +58,10 @@ def read_channel(path: cstr, query: ChannelQuery, budget: usize, payload_bytes: 
     try IndexedPages::read_channel(path, query, budget, payload_bytes)
 
 @python_release_gil
+def read_selection(path: cstr, name: view[u8], addresses: view[u64], budget: usize, payload_bytes: usize) -> ChannelRead error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+    try IndexedPages::read_selection(path, name, addresses, budget, payload_bytes)
+
+@python_release_gil
 def create_channels(path: cstr, identity: u64, transaction: u64, capacity: u64, budget: usize) -> PageReceipt error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
     try IndexedPages::create_channels(path, identity, transaction, capacity, budget)
 
@@ -267,6 +271,7 @@ export pymodule indexed_pages:
     fn write_channel
     fn write_frame
     fn read_channel
+    fn read_selection
     fn compact_to
     fn read_encoded_into
     fn create

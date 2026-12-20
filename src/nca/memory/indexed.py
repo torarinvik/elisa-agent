@@ -300,6 +300,22 @@ class IndexedStore:
             raise
         return result
 
+    def _read_some(self, expected: PageReceipt | None, name: str, addresses: Sequence[int]) -> list[tuple[int, bytes]]:
+        """Read distinct points in address order, preserving the individual page limit."""
+        if any(type(address) is not int or address >= 1 << 63 for address in addresses):
+            raise ValueError("page addresses must be signed 64-bit integers")
+        points = array("Q", sorted({address for address in addresses if address >= 0}))
+        if not points:
+            return []
+        try:
+            result: ChannelRead = self._kernel.read_selection(self._path, name.encode(), points, self._budget, 64 << 20)
+        except self._kernel.RootError as error:
+            self._raise(error.code)
+            raise
+        if expected is not None and result["receipt"] != expected:
+            raise StoreConflict("working memory snapshot changed")
+        return [(row["address"], row["bytes"]) for row in result["rows"]]
+
     def compact_to(self, destination: str | Path, expected: PageReceipt, *,
                    output_bytes: int = (1 << 63) - 1) -> PageReceipt:
         """Copy the current live pages into a new file in a trusted directory.

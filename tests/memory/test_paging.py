@@ -494,3 +494,27 @@ def test_shared_batches_validate_inside_the_native_call(tmp_path: Path, monkeypa
     assert memory.step == 1 and other.read("seen", 1) == []
     store.close()
     other.close()
+
+
+def test_prefetch_reads_distinct_points_from_one_directory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    store = Store(tmp_path / "pages", capacity_bytes=100)
+    store.write([("seen", 0, b"", None), ("seen", 2, b"two", b"k"), ("seen", 9, b"nine", None)], 9)
+    calls: list[int] = []
+    select = store.store._kernel.read_selection
+
+    def counted(*args: object) -> object:
+        calls.append(1)
+        return select(*args)
+
+    monkeypatch.setattr(store.store._kernel, "read_selection", counted)
+    assert store.read_some("seen", []) == []
+    assert store.read_some("seen", [9, -1, 0, 1, 9, 5]) == [(0, b""), (9, b"nine")]
+    assert calls == [1]
+    with pytest.raises(ValueError):
+        store.read_some("seen", [0, 1 << 63])
+    old = store.store.inspect()
+    store.write([("seen", 10, b"ten", None)], 10)
+    with pytest.raises(StoreConflict):
+        store.store._read_some(old, "seen", [9, 10])
+    assert store.read_some("seen", [10, 2]) == [(2, b"two"), (10, b"ten")]
+    store.close()

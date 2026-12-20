@@ -44,6 +44,17 @@ struct NamedChannel:
 extend IndexedPages:
     public:
         def read_channel(path: cstr, query: ChannelQuery, budget: usize, payload_bytes: usize) -> ChannelRead error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+            addresses: darray[u64] = []
+            try read_pages(path, query, addresses[:], budget, payload_bytes)
+
+        # A sparse selection keeps the same per-page limit as individual reads.
+        def read_selection(path: cstr, name: view[u8], addresses: view[u64], budget: usize, payload_bytes: usize) -> ChannelRead error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+            query = ChannelQuery{name: name, first: 0, last: 0, keyed: false, key: name[0:0], payload: true}
+            raise RootError.Conflict if addresses.len == 0
+            try read_pages(path, query, addresses, budget, payload_bytes)
+
+    private:
+        def read_pages(path: cstr, query: ChannelQuery, addresses: view[u64], budget: usize, payload_bytes: usize) -> ChannelRead error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             stream: mutable heap void& = get fopen(path.cast[u8&], "rb") else raise RootError.Storage
             defer block:
                 _ = fclose(stream)
@@ -60,10 +71,15 @@ extend IndexedPages:
                     []
                 else:
                     raise RootError.Corrupt if not (channel.number > 0 and channel.number <= 0x7fffffffffffffff)
-                    try channel_rows(stream, &directory, channel.number, query, budget, payload_bytes)
+                    if addresses.len == 0:
+                        try channel_rows(stream, &directory, channel.number, query, budget, payload_bytes)
+                    else:
+                        for address in addresses |stream, selected: mutable darray[ChannelRow] = []| -> selected:
+                            point = ChannelQuery{name: query.name, first: address, last: address, keyed: false, key: query.key, payload: true}
+                            found = try channel_rows(stream, &directory, channel.number, point, budget, payload_bytes)
+                            selected.extend(found[:])
             ChannelRead{receipt: PageReceipts::of(&directory), capacity: catalog.capacity, used: catalog.used, rows: rows}
 
-    private:
         def channel_catalog(stream: mutable void&, directory: PageDirectory&) -> ChannelCatalog error[RootError] can[Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
             raise RootError.Unsupported if directory.entries.count == 0
             capacity, used, channels, fingerprint = |stream|
