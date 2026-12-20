@@ -292,6 +292,25 @@ module BranchSearch:
             return null if child == policy.parents.len or policy.parents[child] != parent.i64() or policy.observations[child] != observed
             PolicyContinuation{index: child, action: policy.actions[child], worth: policy.values[child]}
 
+        # Each history starts at the root. Empty histories request the root.
+        # A terminal action is -1. A missing continuation is -2.
+        def actions_after(policy: BranchPolicy&, observations: view[i64], ends: view[i64], selected: mutable view[i64]) -> void error[BranchError] can[Abort.Panic]:
+            raise BranchError.InvalidModel if:
+                policy.actions.len == 0 or ends.len != selected.len
+                observations.len.i64() != (0 if ends.len == 0 else ends[ends.len - 1])
+            for index, end in ends.enumerate():
+                raise BranchError.InvalidModel if end < 0 or (index > 0 and end < ends[index - 1])
+            for index, end in ends.enumerate() |selected|:
+                selected[index] <-
+                    start = 0 if index == 0 else ends[index - 1]
+                    for seen in observations[start:end] |parent: mutable usize = 0, action: mutable i64 = policy.actions[0]| -> action:
+                        if follow(policy, parent, seen) is child:
+                            parent <- child.index
+                            action <- child.action
+                        else:
+                            action <- -2
+                            break
+
         def decide(actions: i64, outcomes: i64, targets: view[i64], observations: view[i64], rewards: view[f64], leaves: view[f64], initial: view[f64], depth: i64, budget: i64, discount: f64) -> BranchDecision error[BranchError] can[Memory.Allocate, Abort.Panic]:
             run: BranchRun = try search(actions, outcomes, targets, observations, rewards, leaves, initial, depth, budget, discount, false, false, false, targets[0:0], rewards[0:0])
             run.decision

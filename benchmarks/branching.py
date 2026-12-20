@@ -162,3 +162,84 @@ def stochastic_policies() -> Callable[[], int]:
         return _check_policy(model.plan(belief, 4), expected)
 
     return run
+
+
+def _retained(width: int) -> tuple[Callable[[], int], Callable[[], None]]:
+    """The first observation identifies the world and thus the best next action."""
+    pairs = [(world, 0) for world in range(width)]
+    preferred: dict[Hashable, int] = {world: world % 2 for world in range(width)}
+
+    def step(world: Hashable, state: Hashable, action: int) -> tuple[Hashable, Hashable, float]:
+        return state, world, float(action == preferred[world])
+
+    model = ContingentModel(pairs, (0, 1), step, dict.fromkeys(pairs, 0.))
+    policy = model.retain(dict.fromkeys(pairs, 1. / width), 2)
+    random = Random(309)
+    count = 8192
+    histories = [array("q", (random.randrange(width) for _ in range(count))) for _ in range(4)]
+    expected = [array("q", (preferred[policy.observations[index]] for index in history))
+                for history in histories]
+    ends = array("q", range(1, count + 1))
+    selected = array("q", [-1]) * count
+    schedule = 0
+
+    def run() -> int:
+        nonlocal schedule
+        policy.actions_after(histories[schedule], ends, selected)
+        schedule = (schedule + 1) % len(histories)
+        return count
+
+    def check() -> None:
+        if selected != expected[schedule - 1]:
+            raise RuntimeError("retained policy disagrees with the known optimum")
+
+    for _ in histories:
+        run()
+        check()
+    return run, check
+
+
+def retained_pair() -> tuple[Callable[[], int], Callable[[], None]]:
+    return _retained(2)
+
+
+def retained_medium() -> tuple[Callable[[], int], Callable[[], None]]:
+    return _retained(16)
+
+
+def retained_wide() -> tuple[Callable[[], int], Callable[[], None]]:
+    return _retained(128)
+
+
+def retained_search() -> Callable[[], int]:
+    """Include stochastic search, ownership transfer and every supported action."""
+    model, reference, beliefs = _stochastic_fixture()
+    sample = model.retain(beliefs[0], 4)
+    observations = {label: index for index, label in enumerate(sample.observations)}
+    actions = {label: index for index, label in enumerate(sample.actions)}
+
+    def prepare(belief: Belief) -> tuple[Belief, Branch[int, int], array[int], array[int], array[int]]:
+        root = reference(belief)
+        pending: list[tuple[Branch[int, int], tuple[int, ...]]] = [(root, ())]
+        codes, ends, expected = array("q"), array("q"), array("q")
+        while pending:
+            node, path = pending.pop()
+            codes.extend(path)
+            ends.append(len(codes))
+            expected.append(sample.TERMINAL if node.action is None else actions[node.action])
+            for observation, child in node.then.items():
+                pending.append((child, (*path, observations[observation])))
+        return belief, root, codes, ends, expected
+
+    requests = cycle([prepare(belief) for belief in beliefs])
+
+    def run() -> int:
+        belief, root, codes, ends, expected = next(requests)
+        policy = model.retain(belief, 4)
+        selected = array("q", [0]) * len(ends)
+        policy.actions_after(codes, ends, selected)
+        if selected != expected or not abs(policy.decision.worth - root.worth) <= 1e-12:
+            raise RuntimeError("retained policy disagrees with normalized search")
+        return len(ends)
+
+    return run

@@ -3240,6 +3240,25 @@ Callers must revalidate dependencies before acting on a retained plan.
 The standalone branching test checks the lookup against projected edges.
 The full-tree Python controls below still materialize every node.
 
+Python callers can use `policy = model.retain(belief, depth, budget=...)`.
+The search charge, first action and value are in `policy.decision`. The
+projection owns its storage independently of the search workspace.
+`policy.actions_after(observations, ends, selected)` follows a batch of
+independent histories from the root. Concatenate indices into
+`policy.observations` and supply exclusive cumulative ends. For example,
+ends [0, 2] request the root and the decision after two observations.
+Each output is an index into `policy.actions`, −1 for a terminal node or
+−2 for an unsupported history. Check negative codes before indexing.
+Malformed boundaries leave the output unchanged.
+
+The `branching:retained_search` control includes search, transfer and
+checking the root value and all supported actions against normalized
+search. The separate `branching:retained_pair`, `retained_medium` and
+`retained_wide` controls measure reuse with 2, 16 and 128 outcomes.
+Each batch follows 8,192 one-observation histories with caller-owned
+buffers. Setup and whole-buffer checks are outside the lookup timing.
+These batch measurements do not establish individual control deadlines.
+
 Use `python benchmarks/episode_cpu.py branching:decisions --kernel branching`
 to evaluate changing labeled beliefs under a fixed finite contingent
 model. `branching:encoded_decisions` uses the same beliefs in numeric
@@ -3277,7 +3296,7 @@ output allocation. It excludes one-time preparation and cannot certify
 fresh labeled inputs.
 
 Run `python benchmarks/episode_cpu.py --cpu-budget 10 --workloads branching: horizon: forecasting:`
-to gate all nine controls independently. Each labeled control must meet
+to gate all thirteen controls independently. Each labeled control must meet
 the budget even if its encoded counterpart passes.
 
 `AdaptivePlanning` uses one episode loop for supplied beliefs and closed-loop

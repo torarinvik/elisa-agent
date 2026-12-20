@@ -267,6 +267,27 @@ def test_stochastic_branching_conditions_on_noisy_observations_and_charges_edges
     assert plan.then["left"].worth == pytest.approx(.5)
     with pytest.raises(BudgetExceeded):
         model.plan_encoded([.5, .5], 2, budget=39)
+    belief: Belief = {pair: .5 for pair in pairs}
+    with pytest.raises(BudgetExceeded):
+        model.retain(belief, 2, budget=39)
+    retained = model.retain(belief, 2, budget=40)
+    assert retained.decision == decision
+    del model
+    left, right, impossible, nothing = map(retained.observations.index, ("left", "right", "impossible", "nothing"))
+    selected = array("q", [99]) * 7
+    retained.actions_after([left, right, impossible, left, nothing, right, nothing, left, -1],
+                           [0, 1, 2, 3, 5, 8, 9], selected)
+    assert [retained.actions[i] for i in selected[:3]] == ["peek", "left", "right"]
+    assert list(selected[3:]) == [retained.UNSUPPORTED, retained.TERMINAL, retained.UNSUPPORTED,
+                                 retained.UNSUPPORTED]
+    previous = selected[:]
+    for ends in ([0, 1, 2, 3, 2, 3, 3], [-1, 0, 0, 0, 0, 0, 3], [3], [0] * 7):
+        with pytest.raises(ValueError):
+            retained.actions_after([left, right, impossible], ends, selected)
+        assert selected == previous
+    with pytest.raises(ValueError):
+        retained.actions_after([left] * 7, selected, selected)
+    assert selected == previous
 
 
 def test_stochastic_branching_keeps_a_policy_for_underflowing_positive_mass() -> None:

@@ -14,7 +14,7 @@ from array import array
 from collections.abc import Callable, Hashable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from math import fsum
-from typing import Any, Generic, Literal, TypeVar
+from typing import Any, ClassVar, Generic, Literal, TypeVar, overload
 
 from nca import native
 from nca.runtime import BudgetExceeded
@@ -54,6 +54,32 @@ class Transition(Generic[O]):
 
 
 StochasticStep = Callable[[Hashable, Hashable, A], Iterable[Transition[O]]]
+
+
+@dataclass(frozen=True, eq=False)
+class RetainedPolicy(Generic[A, O]):
+    """An owned native projection for one belief and model version."""
+
+    TERMINAL: ClassVar[int] = -1
+    UNSUPPORTED: ClassVar[int] = -2
+    actions: tuple[A, ...]
+    observations: tuple[O, ...]
+    decision: BranchDecision[A]
+    _kernel: Any = field(repr=False)
+    _projection: object = field(repr=False)
+
+    def actions_after(self, observations: Sequence[int], ends: Sequence[int], selected: array[int]) -> None:
+        """Follow independent histories from the root into a caller-owned buffer.
+
+        Supply observation indices and exclusive cumulative ends. Each result
+        is an action index, TERMINAL at a leaf, or UNSUPPORTED for a missing
+        path. Check negative codes before indexing actions. Replan when the
+        assumptions of the retained policy no longer hold.
+        """
+        try:
+            self._kernel.actions_after(self._projection, observations, ends, selected)
+        except self._kernel.BranchError as error:
+            raise ValueError("invalid observation history boundaries or output length") from error
 
 
 class ContingentModel(Generic[A, O]):
@@ -122,11 +148,19 @@ class ContingentModel(Generic[A, O]):
                 raise ValueError("belief contains a state outside the installed model")
             output[offset + index] = weight
 
+    @overload
     def _search(self, operation: Literal["decide", "plan"], belief: Sequence[float], depth: int,
-                budget: int) -> dict[str, Any]:
+                budget: int) -> dict[str, Any]: ...
+
+    @overload
+    def _search(self, operation: Literal["retain"], belief: Sequence[float], depth: int,
+                budget: int) -> object: ...
+
+    def _search(self, operation: Literal["decide", "plan", "retain"], belief: Sequence[float], depth: int,
+                budget: int) -> object:
         try:
             if self._ends:
-                result: dict[str, Any] = getattr(self._kernel, f"stochastic_{operation}")(
+                result = getattr(self._kernel, f"stochastic_{operation}")(
                     len(self._actions), len(self._outcomes), self._ends, self._targets, self._observations,
                     self._probabilities, self._rewards, self._leaves, belief, depth, budget, self._discount)
             else:
@@ -148,6 +182,14 @@ class ContingentModel(Generic[A, O]):
         result = self._search("decide", belief, depth, budget)
         action = self._actions[result["action"]] if result["action"] >= 0 else None
         return BranchDecision(action, result["worth"], result["steps"])
+
+    def retain(self, belief: Belief, depth: int, *, budget: int = 100_000) -> RetainedPolicy[A, O]:
+        """Search once and keep the selected policy in native storage."""
+        projection = self._search("retain", self._encode(belief), depth, budget)
+        root = self._kernel.retained_decision(projection)
+        action = self._actions[root["action"]] if root["action"] >= 0 else None
+        decision = BranchDecision(action, root["worth"], root["steps"])
+        return RetainedPolicy(self._actions, self._outcomes, decision, self._kernel, projection)
 
     def plan(self, belief: Belief, depth: int, *, budget: int = 100_000) -> Branch[A, O]:
         """Return the selected action and continuations for all supported observations."""

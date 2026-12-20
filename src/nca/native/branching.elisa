@@ -12,7 +12,35 @@ def stochastic_decide(actions: i64, outcomes: i64, ends: view[i64], targets: vie
 def stochastic_plan(actions: i64, outcomes: i64, ends: view[i64], targets: view[i64], observations: view[i64], probabilities: view[f64], rewards: view[f64], leaves: view[f64], initial: view[f64], depth: i64, budget: i64, discount: f64) -> BranchPolicy error[BranchError] can[Memory.Allocate, Abort.Panic]:
     BranchSearch::stochastic_plan(actions, outcomes, ends, targets, observations, probabilities, rewards, leaves, initial, depth, budget, discount)
 
+struct RetainedPolicy:
+    memory: owned region
+    policy: BranchPolicy @memory
+
+# Copy only the final projection. The search arena is released on return.
+def retain_projection(source: BranchPolicy&) -> RetainedPolicy can[Memory.Allocate, Abort.Panic]:
+    region memory(4096)
+    RetainedPolicy{memory: move memory, policy: BranchPolicy{actions: darray[i64](source.actions[:]), observations: darray[i64](source.observations[:]), parents: darray[i64](source.parents[:]), values: darray[f64](source.values[:]), steps: source.steps}}
+
+def retain(actions: i64, outcomes: i64, targets: view[i64], observations: view[i64], rewards: view[f64], leaves: view[f64], initial: view[f64], depth: i64, budget: i64, discount: f64) -> RetainedPolicy error[BranchError] can[Memory.Allocate, Abort.Panic]:
+    projection = try BranchSearch::plan(actions, outcomes, targets, observations, rewards, leaves, initial, depth, budget, discount)
+    retain_projection(&projection)
+
+def stochastic_retain(actions: i64, outcomes: i64, ends: view[i64], targets: view[i64], observations: view[i64], probabilities: view[f64], rewards: view[f64], leaves: view[f64], initial: view[f64], depth: i64, budget: i64, discount: f64) -> RetainedPolicy error[BranchError] can[Memory.Allocate, Abort.Panic]:
+    projection = try BranchSearch::stochastic_plan(actions, outcomes, ends, targets, observations, probabilities, rewards, leaves, initial, depth, budget, discount)
+    retain_projection(&projection)
+
+def retained_decision(retained: RetainedPolicy&) -> BranchDecision can[Abort.Panic]:
+    BranchDecision{action: retained.policy.actions[0], worth: retained.policy.values[0], steps: retained.policy.steps}
+
+def actions_after(retained: RetainedPolicy&, observations: view[i64], ends: view[i64], selected: mutable view[i64]) -> void error[BranchError] can[Abort.Panic]:
+    try BranchSearch::actions_after(&retained.policy, observations, ends, selected)
+
 export pymodule branching:
+    class RetainedPolicy = RetainedPolicy
+    fn retain
+    fn stochastic_retain
+    fn retained_decision
+    fn actions_after
     fn decide
     fn plan
     fn stochastic_decide

@@ -39,6 +39,19 @@ def deterministic_policy() -> i32 can[Memory.Allocate, Abort.Panic]:
         error failure:
             2
 
+def check_histories(policy: BranchPolicy&) -> i32 can[Abort.Panic]:
+    observations: i64[5] = [0, 1, 0, 2, 2]
+    ends: i64[5] = [0, 1, 2, 4, 5]
+    selected: mutable i64[5] = []
+    catch BranchSearch::actions_after(policy, observations[:], ends[:], selected[:]):
+        _:
+            return 19 if:
+                selected[0] != 0 or selected[1] != 1 or selected[2] != 2
+                selected[3] != -1 or selected[4] != -2
+            check_continuations(policy)
+        error failure:
+            20
+
 def noisy_policy() -> i32 can[Memory.Allocate, Abort.Panic]:
     ends: i64[6] = [2, 3, 4, 6, 7, 8]
     targets: i64[8] = [0, 0, 0, 0, 1, 1, 1, 1]
@@ -52,7 +65,7 @@ def noisy_policy() -> i32 can[Memory.Allocate, Abort.Panic]:
             if policy.actions.count != 5 or policy.actions[0] != 0 or policy.steps != 40:
                 7
             else:
-                check_continuations(&policy) if fabs(policy.values[0] - 0.4) < 1e-15 and policy.actions[1] == 2 and policy.actions[2] == 1 else 8
+                check_histories(&policy) if fabs(policy.values[0] - 0.4) < 1e-15 and policy.actions[1] == 2 and policy.actions[2] == 1 else 8
         error failure:
             9
 
