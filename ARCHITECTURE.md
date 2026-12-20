@@ -3543,7 +3543,9 @@ For prediction, Agent defines the decision groups and column order and
 interprets the resulting risk. Learn computes grouped probabilities and
 log probabilities with reusable row storage. Contiguous detached CPU
 FP32 and FP64 batches pass their original storage to Learn through the
-decoder. Other detached CPU layouts may require host packing. Autograd
+decoder. Learn accumulates in FP64 and writes FP32 probabilities directly
+for FP32 inputs. Log probabilities retain FP64 precision.
+Other detached CPU layouts may require host packing. Autograd
 and accelerator tensor paths remain separate from this native CPU gate.
 The dependency runs from Agent to Learn.
 

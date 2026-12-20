@@ -146,6 +146,11 @@ def calibrated_columns_f32_into(logits: view[f32], width: usize, columns: view[i
         _: 0
         error _: -1
 
+def calibrated_probabilities_f32_into(logits: view[f32], width: usize, columns: view[i64], groups: view[i64], output: mutable view[f32], entries: i64, temperature: f64) -> i64 can[Memory.Allocate, Abort.Panic]:
+    catch (Temperature::probabilities_f32_into(logits, width, columns, groups, output, entries, temperature) can[Memory.Allocate, Abort.Panic]):
+        _: 0
+        error _: -1
+
 def grouped_row(logits: view[f64], groups: view[i64], entries: i64, temperature: f64, logarithmic: bool) -> darray[f64] can[Memory.Allocate, Abort.Panic]:
     return [] if logits.len == 0 or groups.len != logits.len or entries <= 0
     result: mutable darray[f64] = [0.0 for _ in 0..<entries]

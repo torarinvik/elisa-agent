@@ -692,6 +692,8 @@ def test_batched_grouped_cpu_keeps_large_inputs_native(
     from nca import ladder as ladder_module
 
     entry = "calibrated_columns_f32_into" if dtype == torch.float32 else "calibrated_columns_into"
+    if dtype == torch.float32 and not logarithmic:
+        entry = "calibrated_probabilities_f32_into"
     kernel = getattr(ladder_module._NATIVE, entry, None)
     if kernel is None:
         pytest.skip("native grouped column kernel is not built")
@@ -710,6 +712,22 @@ def test_batched_grouped_cpu_keeps_large_inputs_native(
         expected = scores.double().softmax(dim=1).reshape(rows, 4, 2).sum(dim=1)
         torch.testing.assert_close(method(scores, decision), expected.log() if logarithmic else expected.to(dtype))
     assert calls == [16, large_rows * 8]
+
+
+def test_native_probabilities_round_after_repeated_group_runs() -> None:
+    from nca import ladder as ladder_module
+
+    kernel = getattr(ladder_module._NATIVE, "calibrated_probabilities_f32_into", None)
+    if kernel is None:
+        pytest.skip("native FP32 prediction is not built")
+    # Each tiny contribution is below half an FP32 ulp of the first one.
+    logits = np.array([0, -18, 0, -18, -18, -18], dtype=np.float32)
+    groups = np.array([0, 0, 1, 0, 0, 0], dtype=np.int64)
+    output = np.full(3, -1, dtype=np.float32)
+    assert kernel(logits, 6, np.empty(0, dtype=np.int64), groups, output, 3, 1.0) == 0
+    weights = np.exp(logits.astype(np.float64))
+    expected = np.bincount(groups, weights / weights.sum(), minlength=3)
+    np.testing.assert_array_equal(output, expected.astype(np.float32))
 
 
 def test_native_column_selection_rejects_invalid_layout_before_writing() -> None:

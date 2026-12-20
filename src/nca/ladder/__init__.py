@@ -406,22 +406,28 @@ def _grouped_batch(log: torch.Tensor, key: DecisionKey, temperature: float, *, l
     shape = (*log.shape[:-1], len(positions))
     native = getattr(_NATIVE, "calibrated_group_rows_into", None)
     entry = "calibrated_columns_f32_into" if log.dtype == torch.float32 else "calibrated_columns_into"
-    gather = getattr(_NATIVE, entry, None)
+    direct = log.dtype == torch.float32 and not logarithmic
+    gather = getattr(_NATIVE, "calibrated_probabilities_f32_into" if direct else entry, None)
     if native is not None and log.device.type == "cpu" and not log.requires_grad:
-        output = np.empty(math.prod(shape), dtype=np.float64)
         groups = _group_ids(key)
         if gather is not None and log.dtype in (torch.float32, torch.float64) and log.is_contiguous():
             if max(union) >= log.shape[-1]:
                 raise IndexError("decision column outside the score matrix")
-            values = log.numpy()
-            status = gather(values.reshape(-1), log.shape[-1], _native_indices(key), groups, output,
-                            len(positions), temperature, logarithmic)
+            output = np.empty(math.prod(shape), dtype=np.float32 if direct else np.float64)
+            values = log.numpy().reshape(-1)
+            indices = _native_indices(key)
+            if direct:
+                status = gather(values, log.shape[-1], indices, groups, output, len(positions), temperature)
+            else:
+                status = gather(values, log.shape[-1], indices, groups, output, len(positions), temperature, logarithmic)
         else:
+            output = np.empty(math.prod(shape), dtype=np.float64)
             values = _selected_logits(log, union).double().contiguous().numpy()
             status = native(values.reshape(-1), groups, output, len(positions), temperature, logarithmic)
         if status != 0:
             raise ValueError("calibrated decision requires finite log weights with positive mass")
-        return torch.from_numpy(output.reshape(shape)).to(output_dtype)
+        result = torch.from_numpy(output.reshape(shape))
+        return result if result.dtype == output_dtype else result.to(output_dtype)
     selected = (_selected_logits(log[..., union].cpu(), None)
                 if logarithmic and log.device.type == "mps" else _selected_logits(log, union))
     if logarithmic:
