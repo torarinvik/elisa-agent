@@ -98,4 +98,37 @@ theorem out_of_turn_costs {ι : Type*} (ahead : Finset ι) (p c : ι → ℝ) (c
   rw [Finset.mul_sum, Finset.mul_sum, sub_nonneg]
   exact Finset.sum_le_sum fun i among => by linarith [order i among, mul_comm cost (p i)]
 
+/-- The doubt of an expert last asked `age` steps ago, with half-life `lasting`. -/
+noncomputable def staleDoubt (lasting age : ℝ) : ℝ := age / (age + lasting)
+
+/-- The doubt of an expert asked `taken` times. -/
+noncomputable def seldomDoubt (taken : ℕ) : ℝ := 1 / Real.sqrt (1 + taken)
+
+/-- 87.7: with `lasting > 0`, the stale doubt of an expert asked at some point lies in `[0, 1)`, below
+the doubt `1` given to one never asked, and grows with the time since it was asked. -/
+theorem stale_doubt_bounded {lasting age : ℝ} (positive : 0 < lasting) (since : 0 ≤ age) :
+    0 ≤ staleDoubt lasting age ∧ staleDoubt lasting age < 1 := by
+  unfold staleDoubt
+  have sum_positive : 0 < age + lasting := by linarith
+  exact ⟨div_nonneg since sum_positive.le, (div_lt_one sum_positive).2 (by linarith)⟩
+
+theorem stale_doubt_grows {lasting earlier later : ℝ} (positive : 0 < lasting) (since : 0 ≤ earlier)
+    (older : earlier ≤ later) : staleDoubt lasting earlier ≤ staleDoubt lasting later := by
+  unfold staleDoubt
+  rw [div_le_div_iff₀ (by linarith) (by linarith)]
+  nlinarith
+
+/-- 87.7: the seldom doubt lies in `(0, 1]`, is `1` for an expert never asked, and falls as it is asked. -/
+theorem seldom_doubt_bounded (taken : ℕ) : 0 < seldomDoubt taken ∧ seldomDoubt taken ≤ 1 := by
+  unfold seldomDoubt
+  have root_one : 1 ≤ Real.sqrt (1 + taken) := by
+    rw [Real.one_le_sqrt]; linarith [Nat.cast_nonneg (α := ℝ) taken]
+  exact ⟨by positivity, by rw [div_le_one (by linarith)]; exact root_one⟩
+
+theorem seldom_doubt_falls {fewer more : ℕ} (asked : fewer ≤ more) : seldomDoubt more ≤ seldomDoubt fewer := by
+  unfold seldomDoubt
+  have count : (fewer : ℝ) ≤ more := Nat.cast_le.2 asked
+  have root_positive : 0 < Real.sqrt (1 + fewer) := Real.sqrt_pos.2 (by positivity)
+  exact one_div_le_one_div_of_le root_positive (Real.sqrt_le_sqrt (by linarith))
+
 end NCA

@@ -122,6 +122,16 @@ then found to be worth is, where it was the one taken, the costs ahead that it s
 opportunities to come, what it was paid above what a step is usually paid; and its own cost lost where it was
 not. The second term is the knowledge of 87.1: a better expert found once serves every later step like it.
 
+Two signals of 87.2 are read from the asking alone. An expert asked `n` times is doubted `1/√(1 + n)` for
+how seldom it was asked; one last asked `a ≥ 0` steps ago is doubted `a/(a + ℓ)` for how long ago, where the
+signal's lasting `ℓ > 0` is the age at which that doubt is one half, and an expert never asked is doubted `1`.
+
+**Proposition 87.7 (the asking signals doubt the less known more).** The seldom doubt lies in `(0, 1]`, is
+`1` for an expert never asked and does not grow as the expert is asked. The stale doubt of an expert once
+asked lies in `[0, 1)`, below that of an expert never asked, and does not fall as the time since it was asked
+grows. In Lean: `NCA.seldom_doubt_bounded`, `NCA.seldom_doubt_falls`, `NCA.stale_doubt_bounded`,
+`NCA.stale_doubt_grows`.
+
 ## 87.6 A concept that wonders
 
 The hypotheses of 87.4 enter thinking as one concept. Asked what a test would show, it gives each outcome the
