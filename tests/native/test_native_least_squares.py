@@ -165,11 +165,36 @@ def test_mixed_scalar_fit_reads_and_validates_each_column(packed_input: bool) ->
     packed[0] = 0.0
     second = fit_affine(contract, keys, labels, cost=1.0)
     assert second.offset == (3.0 if packed_input else -1.5)
-    assert all(buffer is not packed for buffer in affine._idle[0])
+    buffers, retained = affine._idle[0]
+    assert retained is None and all(buffer is not packed for buffer in buffers)
     for invalid in (math.nan, math.inf, 1, True):
         values[1] = invalid
         with pytest.raises(ValueError, match="finite floats"):
             fit_affine(contract, keys, labels, cost=1.0)
+
+
+def test_scalar_input_reuse_requires_validated_tuple_identity() -> None:
+    contract = Contract(("input",), "output")
+    keys = tuple([1.0, 2.0])
+    labels = [2.0, 4.0]
+    assert fit_affine(contract, keys, labels, cost=1.0).slope == 2.0
+    assert affine._idle[0][1] is keys
+    labels[1] = 6.0
+    assert fit_affine(contract, keys, labels, cost=1.0).slope == 4.0
+    # These integers compare equal to the validated floats.
+    with pytest.raises(ValueError, match="finite floats"):
+        fit_affine(contract, (1, 2), labels, cost=1.0)
+    assert not affine._idle
+    mutable = list(keys)
+    assert fit_affine(contract, mutable, labels, cost=1.0).slope == 4.0
+    mutable.reverse()
+    assert fit_affine(contract, mutable, labels, cost=1.0).slope == -4.0
+    assert affine._idle[0][1] is None
+    assert fit_affine(contract, keys, labels, cost=1.0).slope == 4.0
+    labels[1] = math.nan
+    with pytest.raises(ValueError, match="finite floats"):
+        fit_affine(contract, keys, labels, cost=1.0)
+    assert not affine._idle
 
 
 def test_nested_scalar_fit_keeps_outer_columns_private(monkeypatch: pytest.MonkeyPatch) -> None:

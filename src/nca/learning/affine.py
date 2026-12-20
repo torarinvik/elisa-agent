@@ -54,21 +54,23 @@ class AffineAdapter:
 
 
 # Pop transfers exclusive use even when native execution releases the GIL
-# or a nested fit starts. Retain at most 1.5 MiB of column data between fits.
+# or a nested fit starts. One idle set holds at most 1.5 MiB of numeric
+# storage and one validated tuple of at most 65,536 exact float inputs.
 _ScalarBuffers = tuple[np.ndarray, np.ndarray, np.ndarray, array]
-_idle: deque[_ScalarBuffers] = deque(maxlen=1)
+_IdleFit = tuple[_ScalarBuffers, tuple[float, ...] | None]
+_idle: deque[_IdleFit] = deque(maxlen=1)
 _MAX_RETAINED_ROWS = 65536
 
 
-def _buffers(count: int) -> _ScalarBuffers:
+def _buffers(count: int) -> _IdleFit:
     try:
-        buffers = _idle.pop()
+        buffers, previous = _idle.pop()
     except IndexError:
         pass
     else:
         if len(buffers[0]) == count:
-            return buffers
-    return np.empty(count), np.empty(count), np.empty(count), array("d", [0.0, 0.0])
+            return buffers, previous
+    return (np.empty(count), np.empty(count), np.empty(count), array("d", [0.0, 0.0])), None
 
 
 def fit_affine(contract: Contract, keys: Sequence[Any], labels: Sequence[Any], *,
@@ -91,12 +93,16 @@ def fit_affine(contract: Contract, keys: Sequence[Any], labels: Sequence[Any], *
     copy_inputs = type(keys) in (tuple, list)
     copy_targets = type(labels) in (tuple, list)
     if copy_inputs or copy_targets:
-        buffers = _buffers(len(keys))
+        buffers, previous = _buffers(len(keys))
         inputs, targets, partials, coefficients = buffers
-        if copy_inputs and copy_targets:
+        # Only a successful exact-float copy can establish this identity.
+        # Always read new feedback, even for a repeated input column.
+        if keys is previous and copy_targets:
+            valid = module.pack_feedback(labels, targets)
+        elif copy_inputs and copy_targets:
             valid = module.pack_scalar_examples(keys, labels, inputs, targets)
         elif copy_inputs:
-            valid = module.pack_feedback(keys, inputs)
+            valid = keys is previous or module.pack_feedback(keys, inputs)
             targets = _column(labels)
         else:
             inputs = _column(keys)
@@ -114,7 +120,7 @@ def fit_affine(contract: Contract, keys: Sequence[Any], labels: Sequence[Any], *
         raise ValueError("unrepresentable centered variance or covariance, or nonfinite floats") from error
     slope, offset = coefficients
     if buffers is not None and len(inputs) <= _MAX_RETAINED_ROWS:
-        _idle.append(buffers)
+        _idle.append((buffers, keys if type(keys) is tuple else None))
     return AffineAdapter(contract, slope, offset, cost)
 
 

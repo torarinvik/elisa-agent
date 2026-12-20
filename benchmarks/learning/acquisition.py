@@ -147,6 +147,34 @@ def scalar_mixed() -> Checked:
     return _scalar_fit(packed_inputs=True, packed_targets=False)
 
 
+def _alternating_pairs(*, replace_inputs: bool) -> Checked:
+    base = tuple(float(index % 79) for index in range(4096))
+    inputs = (base, tuple(reversed(base)) if replace_inputs else base)
+    outputs = tuple(tuple(2.0 * value + offset for value in column) for offset, column in enumerate(inputs))
+    current = 0
+    latest = fit_affine(CONTRACT, inputs[current], outputs[current], cost=1.0)
+
+    def run() -> int:
+        nonlocal current, latest
+        current = 1 - current
+        latest = fit_affine(CONTRACT, inputs[current], outputs[current], cost=1.0)
+        return len(base)
+
+    def check() -> None:
+        if latest.slope != 2.0 or latest.offset != current:
+            raise RuntimeError("scalar regression reused stale observations")
+
+    return run, check
+
+
+def scalar_feedback() -> Checked:
+    return _alternating_pairs(replace_inputs=False)
+
+
+def scalar_replaced() -> Checked:
+    return _alternating_pairs(replace_inputs=True)
+
+
 def scalar_changing() -> Checked:
     inputs = array("d", (float(index % 79) for index in range(4096)))
     outputs = tuple(array("d", (2.0 * value + offset for value in inputs)) for offset in range(256))

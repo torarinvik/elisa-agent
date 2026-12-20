@@ -118,7 +118,9 @@ def child_report(command: list[str], share: float, growth: bool | None = None) -
         "learning.acquisition:polynomial_snapshots": ["pack_feedback", "capture_regression_examples"],
         "learning.acquisition:prototype_fit": ["pack_matrix"],
         "learning.acquisition:centroid_fit": ["pack_matrix"],
-        "learning.acquisition:scalar_fit": ["pack_scalar_examples"],
+        "learning.acquisition:scalar_fit": ["pack_scalar_examples", "pack_feedback"],
+        "learning.acquisition:scalar_feedback": ["pack_scalar_examples", "pack_feedback"],
+        "learning.acquisition:scalar_replaced": ["pack_scalar_examples"],
         "learning.acquisition:scalar_mixed": ["pack_feedback"],
         "learning.acquisition:centered_projection": ["pack_regression_examples"],
         "planning:changing_watching": ["encode_observations"],
@@ -129,6 +131,8 @@ def child_report(command: list[str], share: float, growth: bool | None = None) -
     rates = [int(command[i + 1]) for i, arg in enumerate(command) if arg == "--calls-per-batch"]
     calls = dict(zip(entries, rates or [1] * len(entries), strict=True))
     calls.update(dict.fromkeys(hosts, 1))
+    if provider in ("learning.acquisition:scalar_fit", "learning.acquisition:scalar_feedback"):
+        calls["pack_scalar_examples"] = 0
     entries.extend(hosts)
     return dict(provider=provider, kernel=kernel, entry=entries if len(entries) > 1 else entries[0],
                 host_charged_entries=hosts, calls_per_batch=calls, cpu_budget_percent=budget,
@@ -256,7 +260,8 @@ def test_every_other_form_names_a_native_control() -> None:
     conversions = module["CONVERSIONS"]
     assert set(conversions) == {
         "learning.acquisition:prototype_fit", "learning.acquisition:centroid_fit",
-        "learning.acquisition:scalar_fit",
+        "learning.acquisition:scalar_fit", "learning.acquisition:scalar_feedback",
+        "learning.acquisition:scalar_replaced",
         "learning.acquisition:scalar_mixed",
         "learning.acquisition:polynomial_graph_rows", "learning.acquisition:polynomial_graph_callbacks",
         "learning.acquisition:polynomial_snapshots", "learning.acquisition:centered_projection",
@@ -415,6 +420,9 @@ def test_milestone_fails_closed_on_incomplete_or_failed_child(
     ("planning:fresh_watching", ("discover_observations", "goal_values", "encode_observations")),
     ("planning:changing_inverse", ("measure_paths", "encode_paths")),
     ("planning:inverse", ("install_paths", "discover_transitions", "inverse_features", "encode_paths")),
+    ("learning.acquisition:scalar_fit", ("pack_scalar_examples", "pack_feedback")),
+    ("learning.acquisition:scalar_feedback", ("pack_scalar_examples", "pack_feedback")),
+    ("learning.acquisition:scalar_replaced", ("pack_scalar_examples",)),
     ("learning.acquisition:scalar_mixed", ("pack_feedback",)),
     ("learning.inquiry:replaying", ("pack_judgements",)),
     ("learning.inquiry:replaying_narrow", ("pack_judgements",)),
@@ -431,7 +439,10 @@ def test_host_boundary_calls_are_counted_without_native_credit(provider: str, ex
     gate = runpy.run_path(str(script))
     kernel = "episodes" if provider.startswith("learning.") else provider.split(":")[0]
     counts = gate["HOST_BOUNDARIES"][kernel, provider]
-    assert counts == dict.fromkeys(expected, 2 if provider.startswith("learning.inquiry:appending") else 1)
+    if provider in ("learning.acquisition:scalar_fit", "learning.acquisition:scalar_feedback"):
+        assert counts == {"pack_scalar_examples": 0, "pack_feedback": 1}
+    else:
+        assert counts == dict.fromkeys(expected, 2 if provider.startswith("learning.inquiry:appending") else 1)
     entries = tuple(counts)
     assert entries == expected
     wrapper = "#include <Python.h>\n" + "".join(
