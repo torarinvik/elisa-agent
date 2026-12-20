@@ -1,30 +1,6 @@
 # Incremental selected/alternative path partitions for weighted automata.
 # Every table row describes the prefixes before the corresponding input row.
-extern exp(x: f64) -> f64
-extern log(x: f64) -> f64
-extern log1p(x: f64) -> f64
-
-def add_logs(x: f64, y: f64) -> f64:
-    return y if x == log(0.0)
-    return x if y == log(0.0)
-    larger: f64 = x if x >= y else y
-    smaller: f64 = y if x >= y else x
-    correction: f64 = log1p(exp(smaller - larger))
-    result: f64 = larger + correction
-    # Below 2^26, binary64 round-to-nearest error is less than 2^-27.
-    return result if result > -67108864.0 and result < 67108864.0
-    roundoff: f64 = (result - larger) - correction
-    return log(-1.0) if roundoff >= 1.01e-8 or roundoff <= -1.01e-8
-    return result
-
-def multiply_logs(x: f64, y: f64) -> f64:
-    result: f64 = x + y
-    return log(-1.0) if result == log(0.0) or result == -log(0.0) or result != result
-    return result if result > -67108864.0 and result < 67108864.0
-    virtual: f64 = result - x
-    residual: f64 = (x - (result - virtual)) + (y - virtual)
-    return log(-1.0) if residual != residual or residual >= 1.01e-8 or residual <= -1.01e-8
-    return result
+include "./decoding_parts/log_weights.elisa.inc"
 
 # Find the earliest changed input row without allocating a comparison array.
 def first_change(rows: view[f64], old_rows: view[f64], selected: view[i64], old_selected: view[i64], width: i64) -> i64:
@@ -98,18 +74,18 @@ def update(log_probs: view[f64], alphabet: view[i64], transitions: view[i64], pr
                 edge_weight: f64 = prior[edge]
                 continue if reading == unreachable or edge_weight == unreachable
                 continue if source == unreachable and (not same or alphabet[j] == selected[k])
-                weight: f64 = multiply_logs(reading, edge_weight)
+                weight: f64 = partition_log_product(reading, edge_weight)
                 return [] if weight != weight
                 if source != unreachable:
-                    through: f64 = multiply_logs(source, weight)
+                    through: f64 = partition_log_product(source, weight)
                     return [] if through != through
-                    combined: f64 = add_logs(alternatives[next + target], through)
+                    combined: f64 = partition_log_add(alternatives[next + target], through)
                     return [] if combined != combined
                     alternatives[next + target] <- combined
                 if same and alphabet[j] != selected[k]:
-                    through: f64 = multiply_logs(match_weight, weight)
+                    through: f64 = partition_log_product(match_weight, weight)
                     return [] if through != through
-                    combined: f64 = add_logs(alternatives[next + target], through)
+                    combined: f64 = partition_log_add(alternatives[next + target], through)
                     return [] if combined != combined
                     alternatives[next + target] <- combined
                 bounds[(k + 1) * 2] <- target if target < bounds[(k + 1) * 2] else bounds[(k + 1) * 2]
@@ -133,9 +109,9 @@ def update(log_probs: view[f64], alphabet: view[i64], transitions: view[i64], pr
                 reading: f64 = log_probs[k * width + chosen]
                 edge_weight: f64 = prior[edge]
                 if target >= 0 and reading != unreachable and edge_weight != unreachable:
-                    weight: f64 = multiply_logs(reading, edge_weight)
+                    weight: f64 = partition_log_product(reading, edge_weight)
                     return [] if weight != weight
-                    value: f64 = multiply_logs(match_weight, weight)
+                    value: f64 = partition_log_product(match_weight, weight)
                     return [] if value != value
                     matched_states[k + 1] <- target
                     matched_weights[k + 1] <- value
@@ -145,16 +121,16 @@ def update(log_probs: view[f64], alphabet: view[i64], transitions: view[i64], pr
         if match_weight == unreachable or final[match_state] == unreachable:
             unreachable
         else:
-            value: f64 = multiply_logs(match_weight, final[match_state])
+            value: f64 = partition_log_product(match_weight, final[match_state])
             return [] if value != value
             value
     other: f64 =
         for state in bounds[m * 2]..<(bounds[m * 2 + 1] + 1) |total: f64 = unreachable| -> total:
             prefix: f64 = alternatives[m * states + state]
             continue if prefix == unreachable or final[state] == unreachable
-            value: f64 = multiply_logs(prefix, final[state])
+            value: f64 = partition_log_product(prefix, final[state])
             return [] if value != value
-            combined: f64 = add_logs(total, value)
+            combined: f64 = partition_log_add(total, value)
             return [] if combined != combined
             total <- combined
     return [chosen, other]

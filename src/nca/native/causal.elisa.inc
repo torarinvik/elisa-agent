@@ -1,5 +1,5 @@
 include "estimation/softmax.elisa"
-extern log1p(x: f64) -> f64
+include "estimation/log_weights.elisa"
 
 error CausalError:
     InvalidGraph
@@ -77,12 +77,6 @@ module Causal:
         def agrees(row: view[i64], evidence: view[i64]) -> bool can[Abort.Panic]:
             not (any variable in 0..<evidence.len.i64() where evidence[variable] >= 0 and row[variable] != evidence[variable])
 
-        def log_sum(before: f64, weight: f64) -> f64:
-            if weight > before:
-                weight + log1p(exp(before - weight))
-            else:
-                before + log1p(exp(weight - before))
-
         def conditional(domains: view[i64], parent_ends: view[i64], parents: view[i64], noise_ends: view[i64], logs: view[f64], response_ends: view[i64], responses: view[i64], cases: i64, query: view[i64]) -> darray[f64] error[CausalError] can[Memory.Allocate, Abort.Panic]:
             scaled: mutable darray[f64] =
                 weights: darray[f64] =
@@ -107,7 +101,7 @@ module Causal:
                         if agrees(row[:], evidence) can Abort.Panic:
                             if paired:
                                 world(domains, parent_ends, parents, noise_ends, response_ends, responses, assignment[:], hypothetical, row[:]) can Abort.Panic
-                            weights[row[target]] <- log_sum(weights[row[target]], log_mass)
+                            weights[row[target]] <- LogWeights::add(weights[row[target]], log_mass)
                 peak: f64 =
                     for weight in weights |best: mutable f64 = log(0.0)| -> best:
                         best <- weight if weight > best

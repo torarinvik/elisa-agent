@@ -48,6 +48,7 @@ LEARN_INTERFACES = (
     "estimation/least_squares.elisa",
     "estimation/linear.elisa",
     "estimation/log_mixture.elisa",
+    "estimation/log_weights.elisa",
     "estimation/partitions.elisa",
     "estimation/polynomial.elisa",
     "estimation/prototypes.elisa",

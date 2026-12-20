@@ -1,0 +1,10 @@
+include "estimation/log_weights.elisa"
+
+# Both partition evaluators enforce the posterior normalization tolerance.
+@inline(always)
+def partition_log_add(x: f64, y: f64) -> f64:
+    LogWeights::checked_add(x, y, 1.01e-8)
+
+@inline(always)
+def partition_log_product(x: f64, y: f64) -> f64:
+    LogWeights::checked_product(x, y, 1.01e-8)

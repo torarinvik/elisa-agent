@@ -243,8 +243,12 @@ short-circuit rule. `nca_boolean.words.FormulaEvaluator` is the Boolean
 instance. `nca_standard_experts.edit.EditDistanceReader` reads noisy strings against any
 vocabulary. Formula data generation lives in `nca_boolean.formulas`; counter
 decoding and incremental bands live in `decoding`; weighted automata and prior
-selection live in `priors`. Numerical kernels remain in `native/decoding.elisa`,
-with Python reference implementations for validation and fallback.
+selection live in `priors`. Agent owns the path recurrences and posterior
+normalization tolerance. Full decoding and incremental partitions share
+that tolerance through `native/decoding_parts/log_weights.elisa.inc`.
+Learn's `estimation/log_weights.elisa` supplies stable log addition, also
+used for causal inference, and checks rounding in path sums and products.
+Python reference implementations support validation and fallback.
 
 `decoding.cursors` implements the incremental `Split` and `CertifiedSplit`
 tables; the `decoding` package retains whole-sequence passes, band selection,

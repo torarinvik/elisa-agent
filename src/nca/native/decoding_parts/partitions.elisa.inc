@@ -131,39 +131,6 @@ def prior_log_weight(alphabet: view[i64], transitions: view[i64], weights: view[
     return log(-1.0) if failed
     return partition_log_product(total, final[state])
 
-def log_add_present(x: f64, y: f64) -> f64:
-    return x + log1p(exp(y - x)) if x >= y else y + log1p(exp(x - y))
-
-# Stable log-sum, including unreachable states.
-def log_add(x: f64, y: f64) -> f64:
-    return y if x == log(0.0)
-    return x if y == log(0.0)
-    return log_add_present(x, y)
-
-# Detect a distorted log-sum correction at the posterior normalization tolerance.
-def partition_log_add(x: f64, y: f64) -> f64:
-    return y if x == log(0.0)
-    return x if y == log(0.0)
-    larger: f64 = x if x >= y else y
-    smaller: f64 = y if x >= y else x
-    correction: f64 = log1p(exp(smaller - larger))
-    result: f64 = larger + correction
-    # Below 2^26, binary64 round-to-nearest error is less than 2^-27.
-    return result if result > -67108864.0 and result < 67108864.0
-    roundoff: f64 = (result - larger) - correction
-    return log(-1.0) if roundoff >= 1.01e-8 or roundoff <= -1.01e-8
-    return result
-
-# TwoSum recovers the rounding residual of a finite log-weight addition.
-def partition_log_product(x: f64, y: f64) -> f64:
-    result: f64 = x + y
-    return log(-1.0) if result == log(0.0) or result == -log(0.0) or result != result
-    return result if result > -67108864.0 and result < 67108864.0
-    virtual: f64 = result - x
-    residual: f64 = (x - (result - virtual)) + (y - virtual)
-    return log(-1.0) if residual != residual or residual >= 1.01e-8 or residual <= -1.01e-8
-    return result
-
 # Construct checked tilted edges: 0 success, 1 overflow, 2 precision loss, 3 shape error.
 def tilt_weights_checked(weights: view[f64], factors: view[f64], output: mutable view[f64]) -> i64 can[Abort.Panic]:
     width: i64 = factors.len.i64()
@@ -195,8 +162,8 @@ def tail_mass_summary(log_probs: view[f64], reference: view[i64]) -> darray[f64]
             row, next_total =
                 for j in 0..<width |row: f64 = log(0.0), off: f64 = total| -> (row, off):
                     reading: f64 = log_probs[k * width + j]
-                    row <- log_add(row, reading)
-                    off <- log_add(off, reading) if j != reference[k] else off
+                    row <- LogWeights::add(row, reading)
+                    off <- LogWeights::add(off, reading) if j != reference[k] else off
             total <- next_total
             excess: f64 = row if row > 0.0 else 0.0
             adjusted: f64 = excess - correction
@@ -241,8 +208,8 @@ def tail_block_summary(log_probs: view[f64], reference: view[i64], blocks: mutab
                             correction <- (next - rest) - adjusted
                             rest <- next
                 row_off: f64 = peak + log1p(rest) if peak_index >= 0 else peak
-                row: f64 = log_add(log_probs[k * width + reference[k]], row_off)
-                off <- log_add(off, row_off)
+                row: f64 = LogWeights::add(log_probs[k * width + reference[k]], row_off)
+                off <- LogWeights::add(off, row_off)
                 excess: f64 = row if row > 0.0 else 0.0
                 adjusted: f64 = excess - block_correction
                 next: f64 = block_scale + adjusted
@@ -252,7 +219,7 @@ def tail_block_summary(log_probs: view[f64], reference: view[i64], blocks: mutab
         blocks[b * 2 + 1] <- block_scale
     total, scale, _ =
         for b in 0..<count |total: f64 = log(0.0), scale: f64 = 0.0, correction: f64 = 0.0| -> (total, scale, correction):
-            total <- log_add(total, blocks[b * 2])
+            total <- LogWeights::add(total, blocks[b * 2])
             adjusted: f64 = blocks[b * 2 + 1] - correction
             next: f64 = scale + adjusted
             correction <- (next - scale) - adjusted
@@ -411,7 +378,7 @@ def decode_log(log_probs: view[f64], alphabet: view[i64]) -> darray[f64] can[Mem
                 source: f64 = forward[offsets[k] + state]
                 through: f64 = source + step
                 return [log(-1.0)] if source != unreachable and step != unreachable and (through == unreachable or through == -unreachable or through != through)
-                forward[cell] <- log_add(forward[cell], through)
+                forward[cell] <- LogWeights::add(forward[cell], through)
                 candidate: f64 = best[best_source + state] + step
                 return [log(-1.0)] if best[best_source + state] != unreachable and step != unreachable and (candidate == unreachable or candidate == -unreachable or candidate != candidate)
                 if candidate > best[best_target + target]:
@@ -450,10 +417,10 @@ def decode_log(log_probs: view[f64], alphabet: view[i64]) -> darray[f64] can[Mem
                     suffix: f64 = backward[backward_next + target]
                     through: f64 = reading + suffix
                     return [log(-1.0)] if reading != unreachable and suffix != unreachable and (through == unreachable or through == -unreachable or through != through)
-                    backward[backward_here + state] <- log_add(backward[backward_here + state], through)
+                    backward[backward_here + state] <- LogWeights::add(backward[backward_here + state], through)
                     weighted: f64 = source + through
                     return [log(-1.0)] if source != unreachable and through != unreachable and (weighted == unreachable or weighted == -unreachable or weighted != weighted)
-                    total <- log_add(total, weighted)
+                    total <- LogWeights::add(total, weighted)
             result[1 + m + k * alphabet_size + j] <- exp(marginal - log_z)
     return result
 

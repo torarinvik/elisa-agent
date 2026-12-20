@@ -37,7 +37,7 @@ def prior_normalizer(log_probs: view[f64], alphabet: view[i64], transitions: vie
                     through: f64 = rows[here + state] + weight
                     return log(-1.0) if through == unreachable or through == -unreachable
                     existing: f64 = rows[next + target]
-                    rows[next + target] <- through if existing == unreachable else log_add_present(existing, through)
+                    rows[next + target] <- through if existing == unreachable else LogWeights::add_present(existing, through)
                     bounds[next_bound] <- target if target < bounds[next_bound] else bounds[next_bound]
                     bounds[next_bound + 1] <- target if target > bounds[next_bound + 1] else bounds[next_bound + 1]
     return
@@ -46,7 +46,7 @@ def prior_normalizer(log_probs: view[f64], alphabet: view[i64], transitions: vie
             continue if last == unreachable or final[state] == unreachable
             weighted: f64 = last + final[state]
             return log(-1.0) if weighted == unreachable or weighted == -unreachable
-            total <- log_add(total, weighted)
+            total <- LogWeights::add(total, weighted)
 
 # Sum the selected path and every different path separately. Empty output
 # signals finite arithmetic overflow; -inf denotes absent mass.
@@ -300,7 +300,7 @@ def decode_prior(log_probs: view[f64], alphabet: view[i64], transitions: view[i6
                     return null if weight != weight
                     through: f64 = forward[k * states + state] + weight if small else partition_log_product(forward[k * states + state], weight)
                     return null if through != through
-                    combined: f64 = log_add(forward[cell], through) if small else partition_log_add(forward[cell], through)
+                    combined: f64 = LogWeights::add(forward[cell], through) if small else partition_log_add(forward[cell], through)
                     return null if combined != combined
                     forward[cell] <- combined
                     if target < bounds[2 * (k + 1)]:
@@ -317,7 +317,7 @@ def decode_prior(log_probs: view[f64], alphabet: view[i64], transitions: view[i6
             continue if forward[m * states + state] == unreachable or final[state] == unreachable
             weighted: f64 = forward[m * states + state] + final[state] if small else partition_log_product(forward[m * states + state], final[state])
             return null if weighted != weighted
-            combined: f64 = log_add(log_z, weighted) if small else partition_log_add(log_z, weighted)
+            combined: f64 = LogWeights::add(log_z, weighted) if small else partition_log_add(log_z, weighted)
             return null if combined != combined
             log_z <- combined
             candidate: f64 = best[(m % 2) * states + state] + final[state] if small else partition_log_product(best[(m % 2) * states + state], final[state])
@@ -360,7 +360,7 @@ def decode_prior(log_probs: view[f64], alphabet: view[i64], transitions: view[i6
                     return null if weight != weight
                     through: f64 = weight + suffix if small else partition_log_product(weight, suffix)
                     return null if through != through
-                    combined: f64 = log_add(backward[here + state], through) if small else partition_log_add(backward[here + state], through)
+                    combined: f64 = LogWeights::add(backward[here + state], through) if small else partition_log_add(backward[here + state], through)
                     return null if combined != combined
                     backward[here + state] <- combined
                     first: f64 = forward[k * states + state] + reading if small else partition_log_product(forward[k * states + state], reading)

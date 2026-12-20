@@ -35,7 +35,7 @@ def banded_format(log_probs: view[f64], alphabet: view[i64], low: view[i64], hig
                 if forward[here + state] != missing:
                     incoming: f64 = forward[here + state] + step
                     return [log(-1.0)] if incoming == missing or incoming == -missing or incoming != incoming
-                    forward[next + target] <- log_add(forward[next + target], incoming)
+                    forward[next + target] <- LogWeights::add(forward[next + target], incoming)
                 if best[here + state] != missing:
                     candidate: f64 = best[here + state] + step
                     return [log(-1.0)] if candidate == missing or candidate == -missing or candidate != candidate
@@ -102,7 +102,7 @@ def advance_ragged_log(forward: mutable view[f64], forward_max: mutable view[f64
                 if forward[source] != log(0.0):
                     incoming: f64 = forward[source] + step
                     return -1 if incoming == log(0.0) or incoming == -log(0.0) or incoming != incoming
-                    forward[cell] <- incoming if forward[cell] == log(0.0) else log_add_present(forward[cell], incoming)
+                    forward[cell] <- incoming if forward[cell] == log(0.0) else LogWeights::add_present(forward[cell], incoming)
                 candidate: f64 = forward_max[source] + step
                 return -1 if forward_max[source] != log(0.0) and (candidate == log(0.0) or candidate == -log(0.0) or candidate != candidate)
                 forward_max[cell] <- candidate if candidate > forward_max[cell] else forward_max[cell]
@@ -134,7 +134,7 @@ def retreat_ragged_log(backward: mutable view[f64], backward_max: mutable view[f
                 if backward[source] != log(0.0):
                     incoming: f64 = backward[source] + step
                     return -1 if incoming == log(0.0) or incoming == -log(0.0) or incoming != incoming
-                    backward[cell] <- incoming if backward[cell] == log(0.0) else log_add_present(backward[cell], incoming)
+                    backward[cell] <- incoming if backward[cell] == log(0.0) else LogWeights::add_present(backward[cell], incoming)
                 candidate: f64 = backward_max[source] + step
                 return -1 if backward_max[source] != log(0.0) and (candidate == log(0.0) or candidate == -log(0.0) or candidate != candidate)
                 backward_max[cell] <- candidate if candidate > backward_max[cell] else backward_max[cell]
@@ -166,7 +166,7 @@ def scores_ragged_with_order(forward: view[f64], forward_max: view[f64], backwar
                     return [log(-1.0), log(-1.0)] if partial == log(0.0) or partial == -log(0.0) or partial != partial
                     incoming: f64 = partial + backward[next]
                     return [log(-1.0), log(-1.0)] if incoming == log(0.0) or incoming == -log(0.0) or incoming != incoming
-                    total <- incoming if total == log(0.0) else log_add_present(total, incoming)
+                    total <- incoming if total == log(0.0) else LogWeights::add_present(total, incoming)
                 if forward_max[here] != log(0.0) and backward_max[next] != log(0.0):
                     partial: f64 = forward_max[here] + log_row[j]
                     return [log(-1.0), log(-1.0)] if partial == log(0.0) or partial == -log(0.0) or partial != partial

@@ -11,9 +11,7 @@
 # F(k, n) / c(k) · q(k, a) · B(k + 1, n - 1 + a) / c(k + 1). The most probable sequence is
 # found in log space, where it needs only additions.
 
-extern exp(x: f64) -> f64
-extern log(x: f64) -> f64
-extern log1p(x: f64) -> f64
+include "./decoding_parts/log_weights.elisa.inc"
 extern lgamma(x: f64) -> f64
 extern nextafter(x: f64, y: f64) -> f64
 
