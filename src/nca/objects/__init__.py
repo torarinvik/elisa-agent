@@ -62,9 +62,14 @@ def _check_canonical(item: Any) -> None:
             raise ValueError("canonical encoding needs finite numbers")
         if kind is float:
             return
+    if kind is list or kind is tuple:
+        for child in item:
+            _check_canonical(child)
+        return
     if kind is dict or isinstance(item, Mapping):
-        if any(not isinstance(key, str) for key in item):
-            raise ValueError("canonical encoding needs string keys")
+        for key in item:
+            if not isinstance(key, str):
+                raise ValueError("canonical encoding needs string keys")
         for child in item.values():
             _check_canonical(child)
     elif isinstance(item, (list, tuple)):

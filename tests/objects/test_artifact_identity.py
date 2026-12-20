@@ -24,6 +24,18 @@ def primitive(arguments: dict | None = None) -> Primitive:
                      "hypothetical:Expert", arguments or {})
 
 
+def test_canonical_checks_nested_tuples_and_lists_before_encoding() -> None:
+    payload = {"z": [("æ", -0.0)], "a": [{"offset": 1e-12}]}
+    assert canonical(payload) == json.dumps(
+        payload, sort_keys=True, ensure_ascii=False, separators=(",", ":")
+    ).encode()
+    for items in (list, tuple):
+        with pytest.raises(ValueError, match="string keys"):
+            canonical({"nested": items([{1: "value"}])})
+        with pytest.raises(ValueError, match="finite numbers"):
+            canonical(items([{"values": (float("inf"),)}]))
+
+
 def test_admitted_bytes_survive_original_and_returned_view_mutation(tmp_path: Path) -> None:
     arguments = {"config": {"values": [1]}}
     obj = primitive(arguments)
