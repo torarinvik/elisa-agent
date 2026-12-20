@@ -84,6 +84,7 @@ HOST_BOUNDARIES["episodes", "learning.inquiry:appending_typed"] = {"stage_typed_
 for provider in ("prototype_fit", "centroid_fit"):
     HOST_BOUNDARIES["prototypes", f"learning.acquisition:{provider}"] = {"pack_matrix": 1}
 HOST_BOUNDARIES["episodes", "learning.acquisition:scalar_fit"] = {"pack_scalar_examples": 1}
+HOST_BOUNDARIES["episodes", "learning.acquisition:scalar_mixed"] = {"pack_feedback": 1}
 HOST_BOUNDARIES["episodes", "learning.acquisition:vector_fit"] = {"pack_affine_examples": 1}
 HOST_BOUNDARIES["episodes", "learning.acquisition:centered_projection"] = {"pack_regression_examples": 1}
 HOST_BOUNDARIES["episodes", "learning.acquisition:polynomial_graph_rows"] = {"pack_unary_examples": 1}
@@ -311,6 +312,7 @@ CONVERSIONS = {
     "learning.acquisition:prototype_fit": "learning.acquisition:prototype_packed",
     "learning.acquisition:centroid_fit": "learning.acquisition:centroid_packed",
     "learning.acquisition:scalar_fit": "learning.acquisition:scalar_packed",
+    "learning.acquisition:scalar_mixed": "learning.acquisition:scalar_packed",
     "learning.acquisition:polynomial_snapshots": "learning.acquisition:polynomial_packed",
     "learning.acquisition:polynomial_graph_rows": "learning.acquisition:polynomial_graph",
     "learning.acquisition:polynomial_graph_callbacks": "learning.acquisition:polynomial_graph",
@@ -512,6 +514,7 @@ WORKLOADS: tuple[tuple[str, str, str, tuple[str, ...], tuple[str, ...]], ...] = 
     ("centroid fitting, tuples", "learning.acquisition:centroid_fit", "prototypes", ("--entry", "fit_centers"), ()),
     ("centroid fitting, packed", "learning.acquisition:centroid_packed", "prototypes", ("--entry", "fit_centers"), ()),
     ("scalar regression, tuples", "learning.acquisition:scalar_fit", "episodes", ("--entry", "scalar_regression"), ()),
+    ("scalar regression, mixed", "learning.acquisition:scalar_mixed", "episodes", ("--entry", "scalar_regression"), ()),
     ("scalar regression, packed", "learning.acquisition:scalar_packed", "episodes", ("--entry", "scalar_regression"), ()),
     ("scalar regression, changing", "learning.acquisition:scalar_changing", "episodes", ("--entry", "scalar_regression"), ()),
     ("training, interfaces from tuples", "learning.acquisition:vector_fit", "episodes", ("--entry", "fit_affine"), ()),

@@ -2852,7 +2852,10 @@ The binding retains one idle set of scalar buffers for up to 65,536 rows
 (1.5 MiB of column storage). A fit takes exclusive use before copying
 and returns the buffers only after reading both coefficients. Larger
 fits still run and release their storage. Caller-owned FP64 arrays pass
-directly to the solver. Learn owns
+directly to the solver. When only one column is a Python list or tuple,
+`pack_feedback` checks and copies that column alone. The `scalar_mixed`
+control uses packed inputs and tuple targets for the same 4,096 pairs
+and charges this copy to the host on every fit. Learn owns
 the centered statistics, constant-input rule and numeric checks. Agent
 owns the interface contract, declared cost and persisted identity.
 With native kernels disabled, `fit_affine` uses a Python reference for

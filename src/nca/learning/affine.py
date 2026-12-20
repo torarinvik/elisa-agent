@@ -88,10 +88,20 @@ def fit_affine(contract: Contract, keys: Sequence[Any], labels: Sequence[Any], *
     buffers = None
     inputs: array | np.ndarray
     targets: array | np.ndarray
-    if type(keys) in (tuple, list) and type(labels) in (tuple, list):
+    copy_inputs = type(keys) in (tuple, list)
+    copy_targets = type(labels) in (tuple, list)
+    if copy_inputs or copy_targets:
         buffers = _buffers(len(keys))
         inputs, targets, partials, coefficients = buffers
-        if not module.pack_scalar_examples(keys, labels, inputs, targets):
+        if copy_inputs and copy_targets:
+            valid = module.pack_scalar_examples(keys, labels, inputs, targets)
+        elif copy_inputs:
+            valid = module.pack_feedback(keys, inputs)
+            targets = _column(labels)
+        else:
+            inputs = _column(keys)
+            valid = module.pack_feedback(labels, targets)
+        if not valid:
             raise ValueError("numeric observations must be finite floats")
     else:
         inputs = _column(keys)

@@ -119,6 +119,7 @@ def child_report(command: list[str], share: float, growth: bool | None = None) -
         "learning.acquisition:prototype_fit": ["pack_matrix"],
         "learning.acquisition:centroid_fit": ["pack_matrix"],
         "learning.acquisition:scalar_fit": ["pack_scalar_examples"],
+        "learning.acquisition:scalar_mixed": ["pack_feedback"],
         "learning.acquisition:centered_projection": ["pack_regression_examples"],
         "planning:changing_watching": ["encode_observations"],
         "residency:fresh": ["encode_compact"],
@@ -256,6 +257,7 @@ def test_every_other_form_names_a_native_control() -> None:
     assert set(conversions) == {
         "learning.acquisition:prototype_fit", "learning.acquisition:centroid_fit",
         "learning.acquisition:scalar_fit",
+        "learning.acquisition:scalar_mixed",
         "learning.acquisition:polynomial_graph_rows", "learning.acquisition:polynomial_graph_callbacks",
         "learning.acquisition:polynomial_snapshots", "learning.acquisition:centered_projection",
         "residency:fresh", "residency:labeled", "page_journal:mixed_records",
@@ -413,6 +415,7 @@ def test_milestone_fails_closed_on_incomplete_or_failed_child(
     ("planning:fresh_watching", ("discover_observations", "goal_values", "encode_observations")),
     ("planning:changing_inverse", ("measure_paths", "encode_paths")),
     ("planning:inverse", ("install_paths", "discover_transitions", "inverse_features", "encode_paths")),
+    ("learning.acquisition:scalar_mixed", ("pack_feedback",)),
     ("learning.inquiry:replaying", ("pack_judgements",)),
     ("learning.inquiry:replaying_narrow", ("pack_judgements",)),
     ("learning.inquiry:replay_choice", ("pack_judgements",)),

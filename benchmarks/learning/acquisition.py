@@ -115,11 +115,11 @@ def centroid_packed() -> Checked:
     return _prototype_fit(1, True)
 
 
-def _scalar_fit(packed: bool) -> Checked:
+def _scalar_fit(*, packed_inputs: bool, packed_targets: bool) -> Checked:
     values = tuple(float(index % 79) for index in range(4096))
     targets = tuple(2.0 * value + 1.0 for value in values)
-    inputs = array("d", values) if packed else values
-    outputs = array("d", targets) if packed else targets
+    inputs = array("d", values) if packed_inputs else values
+    outputs = array("d", targets) if packed_targets else targets
     latest = fit_affine(CONTRACT, inputs, outputs, cost=1.0)
 
     def run() -> int:
@@ -135,11 +135,16 @@ def _scalar_fit(packed: bool) -> Checked:
 
 
 def scalar_fit() -> Checked:
-    return _scalar_fit(False)
+    return _scalar_fit(packed_inputs=False, packed_targets=False)
 
 
 def scalar_packed() -> Checked:
-    return _scalar_fit(True)
+    return _scalar_fit(packed_inputs=True, packed_targets=True)
+
+
+def scalar_mixed() -> Checked:
+    """Packed features and Python feedback, charging the conversion on every call."""
+    return _scalar_fit(packed_inputs=True, packed_targets=False)
 
 
 def scalar_changing() -> Checked:

@@ -153,6 +153,25 @@ def test_scalar_regression_preserves_coefficient_identity() -> None:
             assert (actual.slope, actual.offset) == (expected.slope, expected.offset)
 
 
+@pytest.mark.parametrize("packed_input", [True, False])
+def test_mixed_scalar_fit_reads_and_validates_each_column(packed_input: bool) -> None:
+    contract = Contract(("input",), "output")
+    packed = array("d", [1.0, 2.0])
+    values = [3.0, 5.0]
+    keys, labels = (packed, values) if packed_input else (values, packed)
+    first = fit_affine(contract, keys, labels, cost=1.0)
+    assert first.slope == (2.0 if packed_input else 0.5)
+    values[1] = 7.0
+    packed[0] = 0.0
+    second = fit_affine(contract, keys, labels, cost=1.0)
+    assert second.offset == (3.0 if packed_input else -1.5)
+    assert all(buffer is not packed for buffer in affine._idle[0])
+    for invalid in (math.nan, math.inf, 1, True):
+        values[1] = invalid
+        with pytest.raises(ValueError, match="finite floats"):
+            fit_affine(contract, keys, labels, cost=1.0)
+
+
 def test_nested_scalar_fit_keeps_outer_columns_private(monkeypatch: pytest.MonkeyPatch) -> None:
     episodes = native.load("episodes")
     assert episodes is not None
