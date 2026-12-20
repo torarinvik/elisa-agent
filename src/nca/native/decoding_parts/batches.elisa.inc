@@ -37,7 +37,7 @@ def decoded_into(log_probs: view[f64], alphabet: view[i64], count: usize, log_no
         decode_log(log_probs, clamped[0..<clamped.count]) if linear[0] <= -1.0e300 else linear
     return DecodeStatus_Unparseable if found.count == 0
     return DecodeStatus_Alone if found[0] != found[0] or found.count != 1 + count + count * alphabet.len
-    return DecodeStatus_Alone if not posterior_rows_valid(found[1 + count..<found.count], alphabet.len.i64(), 1.01e-8)
+    return DecodeStatus_Alone if not posterior_rows_valid(found[1 + count..<found.count], alphabet.len.i64())
     log_normalizer[0] <- found[0]
     _ =
         for row in 0..<count |arities|:

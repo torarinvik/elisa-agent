@@ -1287,6 +1287,28 @@ def test_decoded_checks_marginal_rows(reference: bool, row: Any, valid: bool, mo
             priors.Decoded((0,), 0.0, np.array([row]))
 
 
+def test_native_posterior_validation(monkeypatch: pytest.MonkeyPatch) -> None:
+    if priors._NATIVE is None:
+        pytest.skip("requires the native decoder")
+    check = priors._NATIVE.posterior_rows_valid
+    assert not check(np.ones(3), 2)
+    assert not check(np.ones(1), 0)
+    assert not check(np.ones(1), -1)
+    assert not check(np.array([0.5, 0.5, 0.5, 0.4]), 2)
+
+    for bound in (1.0 - 1.01e-8, 1.0 + 1.01e-8):
+        for value in (np.nextafter(bound, 0.0), bound, np.nextafter(bound, 2.0)):
+            assert check(np.array([value]), 1) == np.isclose(value, 1.0, rtol=1e-8, atol=1e-10)
+
+    def unexpected_reference(*args: Any, **kwargs: Any) -> None:
+        pytest.fail("native decoder used the reference normalization check")
+
+    monkeypatch.setattr(np, "allclose", unexpected_reference)
+    priors.Decoded((0, 1), 0.0, np.array([[0.2, 0.8], [0.5, 0.5]])[:, ::-1])
+    with pytest.raises(ValueError, match="marginals are not normalized"):
+        priors.Decoded((0,), 0.0, np.empty((1, 0)))
+
+
 @pytest.mark.parametrize("reference", [False, True])
 def test_decoded_checks_marginal_shape(reference: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference:

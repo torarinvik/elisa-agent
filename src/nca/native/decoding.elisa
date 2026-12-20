@@ -27,6 +27,7 @@ include "./decoding_parts/batches.elisa.inc"
 include "./decoding_parts/calibration.elisa.inc"
 
 export pymodule decoding:
+    fn posterior_rows_valid
     fn calibrated_risk_rows_into
     fn calibrated_integer_risk_rows_into
     fn calibrated_group_rows_into

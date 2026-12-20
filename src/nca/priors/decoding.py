@@ -176,10 +176,9 @@ class Decoded:
                 or (self.prior is not None and self.marginals.shape[1] != len(self.prior.alphabet))):
             raise ValueError("decoder marginal shape must match the sequence and prior alphabet")
         # This detects gross numerical loss; it is not a roundoff certificate.
-        check = getattr(_priors._NATIVE, "posterior_rows_valid", None)
-        if check is not None and self.marginals.ndim == 2 and self.marginals.shape[1]:
-            valid = check(np.ascontiguousarray(self.marginals, dtype=np.float64).ravel(),
-                          self.marginals.shape[1], 1.01e-8)
+        if _priors._NATIVE is not None and self.marginals.dtype == np.float64:
+            valid = not self.arities or _priors._NATIVE.posterior_rows_valid(
+                np.ascontiguousarray(self.marginals).ravel(), self.marginals.shape[1])
         else:
             with np.errstate(over="ignore", invalid="ignore"):
                 totals = self.marginals.sum(axis=1)

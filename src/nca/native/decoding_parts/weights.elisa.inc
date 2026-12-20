@@ -159,17 +159,18 @@ def live(k: i64, m: i64, max_arity: i64) -> i64:
     return remaining if growth > (remaining - 1) / k
     return 1 + k * growth
 
+const POSTERIOR_TOLERANCE: f64 = 1.01e-8
+
 # Detect invalid posterior rows without claiming a floating-point error bound.
-def posterior_rows_valid(rows: view[f64], width: i64, tolerance: f64) -> bool can[Abort.Panic]:
+def posterior_rows_valid(rows: view[f64], width: i64) -> bool can[Abort.Panic]:
     return false if width < 1 or rows.len.i64() % width != 0
     for k in 0..<(rows.len.i64() / width):
         total: f64 =
-            for j in 0..<width |total: f64 = 0.0| -> total:
-                value: f64 = rows[k * width + j]
-                return false if value != value or value < 0.0 or value > 1.0 + tolerance
+            for value in rows[k * width..<(k + 1) * width] |total: f64 = 0.0| -> total:
+                return false if value != value or value < 0.0 or value > 1.0 + POSTERIOR_TOLERANCE
                 total += value
-        return false if total < 1.0 - tolerance or total > 1.0 + tolerance
-    return true
+        return false if total - 1.0 < -POSTERIOR_TOLERANCE or total - 1.0 > POSTERIOR_TOLERANCE
+    true
 
 # `log_probs` holds m rows of one log-probability per entry of `alphabet` (the arities).
 # The result is [log Z, decoded arities (m), posterior marginals (m rows)], or [FLOOR] when
