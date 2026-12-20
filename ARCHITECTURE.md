@@ -3234,19 +3234,24 @@ model. `branching:encoded_decisions` uses the same beliefs in numeric
 form. Both check the root action and worth against the recursive planner.
 `branching:policies --kernel branching --entry plan` includes Python
 tree materialization and checks the action, value and supported
-observations at every returned node. The full-tree control exceeds the
-CPU allowance.
+observations at every returned node. The deterministic full-tree control
+measured 1.72–1.76% outside Elisa with Python verification included.
 
 `branching:stochastic_policies --kernel branching --entry stochastic_plan`
 checks stochastic policy trees against a separate Python implementation
 that explicitly normalizes the observation beliefs. The control includes
-Python tree construction and exceeds the CPU allowance.
+Python tree construction and every-node verification. It measured
+21.08–23.00% outside Elisa, above the 10% milestone.
 
 The controls `horizon:decisions --kernel horizon` and
 `horizon:encoded_decisions --kernel horizon` replay changing contexts
 and periodic deep audits. The labeled path includes packing audits
 and allocating the output buffer. The encoded path receives those
 arrays directly and reuses the output buffer.
+
+Run `python benchmarks/episode_cpu.py --cpu-budget 10 --workloads branching: horizon: forecasting:`
+to gate all eight controls independently. Each labeled control must meet
+the budget even if its encoded counterpart passes.
 
 `AdaptivePlanning` uses one episode loop for supplied beliefs and closed-loop
 simulation. Static handlers for `Feedback` select a belief row and receive
