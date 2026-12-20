@@ -16,16 +16,26 @@ PACKAGE = ROOT / "src" / "nca"
 def imported_modules(path: Path) -> set[str]:
     """Absolute imports, including literal dynamic imports, at any depth."""
     names: set[str] = set()
+    loaders = {"import_module", "__import__"}
+    calls: list[ast.Call] = []
     for node in ast.walk(ast.parse(path.read_text(), str(path))):
         if isinstance(node, ast.Import):
             names.update(alias.name for alias in node.names)
-        elif isinstance(node, ast.ImportFrom) and node.module is not None and node.level == 0:
+        elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
             names.add(node.module)
-        elif (isinstance(node, ast.Call) and node.args
-              and ((isinstance(node.func, ast.Attribute) and node.func.attr == "import_module")
-                   or (isinstance(node.func, ast.Name) and node.func.id in {"import_module", "__import__"}))
-              and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str)):
-            names.add(node.args[0].value)
+            if node.module in {"importlib", "builtins"}:
+                loaders.update(alias.asname for alias in node.names
+                               if alias.asname and alias.name in {"import_module", "__import__"})
+        elif isinstance(node, ast.Call):
+            calls.append(node)
+    for call in calls:
+        function = call.func
+        if not ((isinstance(function, ast.Name) and function.id in loaders)
+                or (isinstance(function, ast.Attribute) and function.attr in {"import_module", "__import__"})):
+            continue
+        module = call.args[0] if call.args else next((kw.value for kw in call.keywords if kw.arg == "name"), None)
+        if isinstance(module, ast.Constant) and isinstance(module.value, str):
+            names.add(module.value)
     return names
 
 
@@ -75,10 +85,14 @@ def test_import_scanner_checks_nested_and_dynamic_imports(tmp_path: Path) -> Non
     source.write_text('def f():\n    import hypothetical_plugin\n'
                       '    from another_plugin import Expert\n'
                       '    importlib.import_module("dynamic_plugin.impl")\n'
+                      '    from importlib import import_module as load\n'
+                      '    load(name="aliased_plugin")\n'
+                      '    builtins.__import__("qualified_plugin")\n'
                       '    __import__("direct_plugin")\n'
                       '    import_module("another_plugin.impl")\n')
     assert imported_modules(source) == {"hypothetical_plugin", "another_plugin", "dynamic_plugin.impl",
-                                        "direct_plugin", "another_plugin.impl"}
+                                        "direct_plugin", "another_plugin.impl", "importlib",
+                                        "aliased_plugin", "qualified_plugin"}
 
 
 def native_includes(source: str) -> set[str]:
