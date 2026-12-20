@@ -3157,8 +3157,11 @@ errors propagate to the caller. Run
 to include discovery in each batch starting from signed integer triples.
 This measurement excludes Python tuple conversion and Python callbacks.
 
-The standalone planner tests run branching, horizon, adaptive, goal-model
-and integrated planning programs at `-O0` and `-O2` on both compilers.
+The standalone planner tests run branching, horizon, adaptive, causal,
+delayed feedback, policy versions, rolling prefixes, goal-model and
+integrated planning programs at `-O0` and `-O2` on both compilers.
+For the causal fixture, both stages use `ELISA_LEARN_SOURCES` as an
+include root. The test rejects missing local effect grants.
 For Stage0 programs with an embedded collection runtime, set
 `ELISA_STAGE0_SOURCE_ROOT` to the compiler directory for the optimized
 profiler hooks and `ELISA_RUNTIME_OBJ` for debug runtime helpers.

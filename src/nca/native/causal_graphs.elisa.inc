@@ -91,8 +91,8 @@ module CausalGraphs:
                         for index in 0..<size |graphs|:
                             graphs.push(parent_id(ranks[variable * capacity + index], variable))
                     child -= 1
-                elif following(child, count, capacity, degrees[0:degrees.count], ranks[0:ranks.count]):
-                    if not cycles(child, capacity, degrees[0:degrees.count], ranks[0:ranks.count], visited[0:visited.count], pending[0:pending.count]):
+                elif following(child, count, capacity, degrees[:], ranks[:]) can Abort.Panic:
+                    if not (cycles(child, capacity, degrees[:], ranks[:], visited[:], pending[:]) can Abort.Panic):
                         child += 1
                         degrees[child] <- -1 if child < count
                 else:
@@ -103,7 +103,7 @@ module CausalGraphs:
         def compile(domains: view[i64], most_parents: i64, max_graphs: i64, max_cells: i64) -> CompiledStructures error[CausalError] can[Memory.Allocate, Abort.Panic]:
             raise CausalError.InvalidGraph if domains.len == 0 or (any size in domains where size < 1 or size == 9223372036854775807)
             raise CausalError.ResourceLimit if max_cells < 1 or max_cells > 1152921504606846975
-            records: darray[i64] = try enumerate(domains.len.i64(), most_parents, max_graphs)
+            records: darray[i64] = try enumerate(domains.len.i64(), most_parents, max_graphs) can[Memory.Allocate, Abort.Panic]
             cells, children, ends, parents, members =
                 for _ in 0..<records[0] |cells: mutable i64 = 0, children: mutable darray[i64] = [], ends: mutable darray[i64] = [], parents: mutable darray[i64] = [], members: mutable darray[i64] = [], cursor: mutable i64 = 1| -> (cells, children, ends, parents, members):
                     for child, cardinality in domains.enumerate() |cells, children, ends, parents, members, cursor|:
@@ -112,7 +112,7 @@ module CausalGraphs:
                             _ = |cells, children, ends, parents, members|
                                 family: i64 =
                                     family_parents: view[i64] = records[cursor + 1:stop]
-                                    found: i64 = existing(child, family_parents, children[0:children.count], ends[0:ends.count], parents[0:parents.count])
+                                    found: i64 = existing(child, family_parents, children[:], ends[:], parents[:]) can Abort.Panic
                                     if found >= 0:
                                         found
                                     else:
@@ -135,7 +135,7 @@ module CausalGraphs:
 
         def initialize(domains: view[i64], most_parents: i64, max_graphs: i64, max_cells: i64, sample_size: f64) -> StructureState error[CausalError] can[Memory.Allocate, Abort.Panic]:
             raise CausalError.InvalidCost if not (sample_size > 0.0 and sample_size - sample_size == 0.0)
-            table: CompiledStructures = try compile(domains, most_parents, max_graphs, max_cells)
+            table: CompiledStructures = try compile(domains, most_parents, max_graphs, max_cells) can[Memory.Allocate, Abort.Panic]
             counts: darray[i64] = [0 for _ in 0..<table.cells]
             weights: darray[f64] = [0.0 for _ in 0..<table.graphs]
             StructureState{domains: darray[i64](domains), table: table, counts: counts, weights: weights, sample_size: sample_size}

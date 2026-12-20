@@ -27,7 +27,7 @@ module Causal:
                     raise CausalError.InvalidGraph if domain <= 0
                     cases <- |ends, response_end|
                         local_noise: i64 =
-                            start: i64 = begin_at(noise_ends, variable)
+                            start: i64 = begin_at(noise_ends, variable) can Abort.Panic
                             finish: i64 = noise_ends[variable]
                             raise CausalError.InvalidGraph if finish <= start or finish > noise.len.i64()
                             mass: f64 =
@@ -42,7 +42,7 @@ module Causal:
                         response_end <-
                             size: i64 =
                                 finish: i64 = parent_ends[variable]
-                                start: i64 = begin_at(parent_ends, variable)
+                                start: i64 = begin_at(parent_ends, variable) can Abort.Panic
                                 raise CausalError.InvalidGraph if finish < start or finish > parents.len.i64()
                                 for parent in parents[start:finish] |rows: mutable i64 = local_noise| -> rows:
                                     raise CausalError.InvalidGraph if:
@@ -69,10 +69,10 @@ module Causal:
                         setting
                     else:
                         parent_row: i64 =
-                            for parent in parents[begin_at(parent_ends, variable):parent_ends[variable]] |index: mutable i64 = 0| -> index:
+                            for parent in parents[(begin_at(parent_ends, variable) can Abort.Panic):parent_ends[variable]] |index: mutable i64 = 0| -> index:
                                 index <- index * domains[parent] + row[parent]
-                        noise_count: i64 = noise_ends[variable] - begin_at(noise_ends, variable)
-                        responses[begin_at(response_ends, variable) + parent_row * noise_count + assignment[variable]]
+                        noise_count: i64 = noise_ends[variable] - (begin_at(noise_ends, variable) can Abort.Panic)
+                        responses[(begin_at(response_ends, variable) can Abort.Panic) + parent_row * noise_count + assignment[variable]]
 
         def agrees(row: view[i64], evidence: view[i64]) -> bool can[Abort.Panic]:
             not (any variable in 0..<evidence.len.i64() where evidence[variable] >= 0 and row[variable] != evidence[variable])
@@ -99,14 +99,14 @@ module Causal:
                         log_mass: f64 = |assignment|
                             for variable, end in noise_ends.enumerate() |assignment, cursor: mutable i64 = sample, mass: mutable f64 = 0.0| -> mass:
                                 cursor <- |assignment, mass|
-                                    count: i64 = end - begin_at(noise_ends, variable)
+                                    count: i64 = end - (begin_at(noise_ends, variable) can Abort.Panic)
                                     assignment[variable] <- cursor % count
                                     mass += logs[end - count + assignment[variable]]
                                     cursor / count
-                        world(domains, parent_ends, parents, noise_ends, response_ends, responses, assignment[:], observed, row[:])
-                        if agrees(row[:], evidence):
+                        world(domains, parent_ends, parents, noise_ends, response_ends, responses, assignment[:], observed, row[:]) can Abort.Panic
+                        if agrees(row[:], evidence) can Abort.Panic:
                             if paired:
-                                world(domains, parent_ends, parents, noise_ends, response_ends, responses, assignment[:], hypothetical, row[:])
+                                world(domains, parent_ends, parents, noise_ends, response_ends, responses, assignment[:], hypothetical, row[:]) can Abort.Panic
                             weights[row[target]] <- log_sum(weights[row[target]], log_mass)
                 peak: f64 =
                     for weight in weights |best: mutable f64 = log(0.0)| -> best:
@@ -127,11 +127,11 @@ module Causal:
             raise CausalError.ResourceLimit if domains.len.i64() >= 576460752303423487 / 3
             stride: i64 = 1 + 3 * domains.len.i64()
             raise CausalError.InvalidGraph if requests.len.i64() % stride != 0
-            enumeration: Enumeration = try tables(domains, parent_ends, parents, noise_ends, noise, responses, max_cases)
+            enumeration: Enumeration = try tables(domains, parent_ends, parents, noise_ends, noise, responses, max_cases) can[Memory.Allocate, Abort.Panic]
             logs: darray[f64] = [log(probability) for probability in noise]
             for query in 0..<(requests.len.i64() / stride) |results: mutable darray[f64] = []| -> results:
                 distribution: darray[f64] =
                     start: i64 = query * stride
-                    try conditional(domains, parent_ends, parents, noise_ends, logs[0:logs.count], enumeration.ends[0:enumeration.ends.count], responses, enumeration.cases, requests[start:start + stride])
+                    try conditional(domains, parent_ends, parents, noise_ends, logs[:], enumeration.ends[:], responses, enumeration.cases, requests[start:start + stride]) can[Memory.Allocate, Abort.Panic]
                 for weight in distribution |results|:
                     results.push(weight)

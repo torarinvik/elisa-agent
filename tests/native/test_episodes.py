@@ -35,10 +35,10 @@ def compile_object(source: str, directory: Path) -> Path:
     return target
 
 
-@pytest.mark.parametrize("source", ["branching", "horizon", "adaptive", "delayed_feedback", "policy_versions", "rolling_prefix", "goal_model", "planning"])
+@pytest.mark.parametrize("source", ["branching", "horizon", "adaptive", "causal", "delayed_feedback", "policy_versions", "rolling_prefix", "goal_model", "planning"])
 @pytest.mark.parametrize("stage", [0, 1])
 @pytest.mark.parametrize("level", ["-O0", "-O2"])
-def test_native_planner(tmp_path: Path, source: str, stage: int, level: str) -> None:
+def test_native_planner(tmp_path: Path, capfd: pytest.CaptureFixture[str], source: str, stage: int, level: str) -> None:
     variable = "ELISACORE_BIN" if stage == 0 else "ELISA_STAGE1"
     compiler = os.getenv(variable)
     if not compiler:
@@ -55,11 +55,16 @@ def test_native_planner(tmp_path: Path, source: str, stage: int, level: str) -> 
             pytest.skip("set ELISA_RUNTIME_OBJ for the standalone planner")
         runtime = Path(installed)
     flags = ("-fstrict-fp",) if stage == 0 else native.compile_flags()
+    if stage == 0 and source == "causal":
+        flags += ("-I", os.environ[native.LEARN_SOURCES])
     obj = tmp_path / (source + ".o")
     command.extend([*flags, level, "-emit", "obj", "-o", str(obj)])
     if not project:
         command.append(str(entry))
     subprocess.run(command, check=True, timeout=30)
+    if source == "causal":
+        diagnostics = capfd.readouterr().err
+        assert "no explicit local effect grant" not in diagnostics, diagnostics
     program = tmp_path / source
     subprocess.run(["cc", obj, runtime, "-lm", "-o", program], check=True, timeout=10)
     subprocess.run([program], cwd=tmp_path, check=True, timeout=5)
