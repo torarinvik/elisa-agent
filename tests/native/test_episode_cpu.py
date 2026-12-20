@@ -238,7 +238,8 @@ def test_every_other_form_names_a_native_control() -> None:
     independent = {"page_journal:labeled", "page_journal:encoded", "learning.acquisition:vector_fit",
                    "learning.acquisition:packed_fit", "forecasting:episodes", "forecasting:encoded_episodes",
                    "branching:decisions", "branching:encoded_decisions", "branching:policies",
-                   "branching:stochastic_policies", "horizon:decisions", "horizon:encoded_decisions"}
+                   "branching:stochastic_policies", "horizon:decisions", "horizon:encoded_decisions",
+                   "horizon:prepared_decisions"}
     assert independent <= providers
     assert independent.isdisjoint(module["FORMS"])
     for provider, (kind, bound) in module["FORMS"].items():

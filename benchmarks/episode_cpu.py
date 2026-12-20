@@ -551,6 +551,7 @@ WORKLOADS: tuple[tuple[str, str, str, tuple[str, ...], tuple[str, ...]], ...] = 
     ("contingent policies", "branching:policies", "branching", ("--entry", "plan"), ()),
     ("stochastic policies", "branching:stochastic_policies", "branching", ("--entry", "stochastic_plan"), ()),
     ("horizon decisions", "horizon:decisions", "horizon", (), ()),
+    ("horizon decisions, prepared", "horizon:prepared_decisions", "horizon", (), ()),
     ("horizon decisions, encoded", "horizon:encoded_decisions", "horizon", (), ()),
     ("adaptive planning, encoded", "adaptive:encoded_visits", "adaptive", (), ()),
     ("simulation, encoded", "adaptive:encoded_simulations", "adaptive", ("--entry", "simulate"), ()),
@@ -827,7 +828,7 @@ def _plan(common: argparse.ArgumentParser, argv: list[str]) -> _Plan:
     if any(entry not in owned[args.kernel] if args.kernel in owned else entry in claimed
            for entry in args.entry or ()):
         parser.error("entry does not belong to the selected kernel")
-    entries: list[str] = args.entry or [{"planning": "solve", "goal_model": "fresh", "episodes": "run", "causal": "infer", "forecasting": "score", "branching": "decide", "horizon": "run_packed" if args.provider == "horizon:decisions" else "run", "adaptive": "run", "residency": "replay", "page_journal": "write", "indexed_pages": "read_encoded_into", "decoding": "decode_many"}[args.kernel]]
+    entries: list[str] = args.entry or [{"planning": "solve", "goal_model": "fresh", "episodes": "run", "causal": "infer", "forecasting": "score", "branching": "decide", "horizon": "run_packed" if args.provider in ("horizon:decisions", "horizon:prepared_decisions") else "run", "adaptive": "run", "residency": "replay", "page_journal": "write", "indexed_pages": "read_encoded_into", "decoding": "decode_many"}[args.kernel]]
     if len(set(entries)) != len(entries):
         parser.error("specify each entry once")
     calls: list[int | Fraction] = args.calls_per_batch or [1]

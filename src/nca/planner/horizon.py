@@ -110,10 +110,33 @@ class HorizonBatch:
 
     def run(self, episode: Iterable[tuple[Hashable, DepthAudit | None]]) -> array[int]:
         """Select each depth and assimilate its optional audit before selecting the next."""
+        return self._apply(*self._pack(episode))
+
+    def prepare_episode(self, episode: Iterable[tuple[Hashable, DepthAudit | None]]) -> Callable[[], array[int]]:
+        """Snapshot labeled inputs for repeated execution on this batch.
+
+        Each call uses current visits and losses, updates them, and returns a
+        fresh depth array. Changes to the source episode require a new snapshot.
+        Numeric validity is checked on execution, as for run_encoded.
+        """
+        packed, size = self._pack(episode)
+
+        def replay() -> array[int]:
+            return self._apply(packed, size)
+
+        return replay
+
+    def _pack(self, episode: Iterable[tuple[Hashable, DepthAudit | None]]) -> tuple[object, int]:
         try:
             packed = self._kernel.pack_episode(iter(episode), tuple, _audit_pair, self._contexts,
                                                self._columns, None, "best", "choices")
-            selected = array("q", [0]) * self._kernel.episode_size(packed)
+            return packed, self._kernel.episode_size(packed)
+        except self._kernel.HorizonError as error:
+            self._raise(error)
+
+    def _apply(self, packed: object, size: int) -> array[int]:
+        selected = array("q", [0]) * size
+        try:
             self._kernel.run_packed(packed, self._depths, self._costs, self._rate, self._settle,
                                     self._check, self._visits, self._losses, selected)
         except self._kernel.HorizonError as error:

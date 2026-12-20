@@ -470,6 +470,25 @@ def test_native_horizon_keeps_context_state_and_audits_in_order() -> None:
     assert native_batch.state("unseen") == (0, {2: 1., 7: 0.})
 
 
+def test_prepared_horizon_owns_inputs_and_recomputes_decisions() -> None:
+    if native.load("horizon") is None:
+        pytest.skip("requires the native horizon extension")
+    batch = Horizon([0, 1], float, settle=1, check=3).prepare(("room",))
+    choices = {0: 1., 1: 1.}
+    replay = batch.prepare_episode(iter([("room", DepthAudit(1., choices))]))
+    choices.clear()
+    assert batch.state("room") == (0, {})
+    first = replay()
+    assert batch.state("room") == (1, {0: 0., 1: 0.})
+    assert [list(replay()) for _ in range(3)] == [[0], [0], [1]]
+    assert list(first) == [1]
+    before = batch.state("room")
+    invalid = batch.prepare_episode([("room", None), ("room", DepthAudit(1., {0: 2.}))])
+    with pytest.raises(ValueError):
+        invalid()
+    assert batch.state("room") == before
+
+
 def test_horizon_packing_preserves_host_errors_before_publishing_visits() -> None:
     if native.load("horizon") is None:
         pytest.skip("requires the native horizon extension")

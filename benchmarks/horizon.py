@@ -51,10 +51,15 @@ def encoded_decisions() -> Callable[[], int]:
     return _run(encoded=True)
 
 
-def _run(*, encoded: bool) -> Callable[[], int]:
+def prepared_decisions() -> Callable[[], int]:
+    return _run(encoded=False, prepared=True)
+
+
+def _run(*, encoded: bool, prepared: bool = False) -> Callable[[], int]:
     source, contexts, schedules = _fixture()
     batch = source.prepare(contexts)
     expected = [_sequential(source, episode) for episode in schedules]
+    snapshots = [batch.prepare_episode(events) for events in schedules] if prepared else []
     packed = []
     for episode in schedules:
         codes, indices, best, values = array("q"), array("q"), array("d"), array("d")
@@ -70,6 +75,8 @@ def _run(*, encoded: bool) -> Callable[[], int]:
         if encoded:
             batch.run_encoded(*packed[index], output)
             actual = output
+        elif prepared:
+            actual = snapshots[index]()
         else:
             actual = batch.run(episode)
         if actual != expected[index]:
@@ -81,6 +88,8 @@ def _run(*, encoded: bool) -> Callable[[], int]:
         if encoded:
             batch.run_encoded(*packed[schedule], output)
             depths = output
+        elif prepared:
+            depths = snapshots[schedule]()
         else:
             depths = batch.run(schedules[schedule])
         # The complete traces are checked at setup. Spot-check the first

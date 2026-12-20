@@ -3253,8 +3253,16 @@ reuses the output buffer. Both use the same native depth selection loop.
 The labeled path still exceeded the milestone at 83.89–85.11% outside
 Elisa, compared with 1.49–1.68% encoded.
 
+For recurring schedules, `replay = batch.prepare_episode(events)` snapshots
+labels and audits once into native storage. Each `replay()` applies the
+snapshot to the same batch's current visits and losses and returns a fresh
+depth array. Reprepare after changing the schedule. The separate
+`horizon:prepared_decisions` control measures repeated execution including
+output allocation. It excludes one-time preparation and cannot certify
+fresh labeled inputs.
+
 Run `python benchmarks/episode_cpu.py --cpu-budget 10 --workloads branching: horizon: forecasting:`
-to gate all eight controls independently. Each labeled control must meet
+to gate all nine controls independently. Each labeled control must meet
 the budget even if its encoded counterpart passes.
 
 `AdaptivePlanning` uses one episode loop for supplied beliefs and closed-loop
