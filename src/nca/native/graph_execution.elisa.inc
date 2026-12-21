@@ -39,7 +39,7 @@ extend Native:
                 BoundStep.Ports(entry):
                     can ExpertPorts with PlainPorts(entry):
                         inputs: view[u8] = storage[:offset] if local else arena
-                        port_step(inputs, starts, stops, previous, storage[offset:offset + capacity])
+                        return port_step(inputs, starts, stops, previous, storage[offset:offset + capacity])
                 BoundStep.Slots(_):
                     # Only a slotted route supplies slot calls.
                     Reply{length: -1, confidence: 0.0}

@@ -181,8 +181,9 @@ extend Native:
                 Judged{verdict: verdict if verdict == 0 or verdict == 1 else -1, calls: 1}
 
         def judged(judge: Loaded?, answer: view[u8], label: view[u8]) -> Judged can[Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-            requires answer.len > 0 and label.len > 0
             if judge is judging:
+                # A library judge reads both spans from their first byte.
+                return Judged{verdict: -1, calls: 0} if answer.len == 0 or label.len == 0
                 can AnswerCheck with LibraryJudge(judging.step):
                     return AnswerCheck.compare(answer, label)
             can AnswerCheck with ExactAnswer():
@@ -190,7 +191,8 @@ extend Native:
 
         # How a version answers a case: asked with no previous output, then judged.
         def answered(expert: ExpertStep, judge: Loaded?, input: view[u8], label: view[u8], answer: mutable view[u8], confidence: f64) -> Judged can[Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-            requires input.len > 0 and answer.len > 0
+            # An expert is asked only with a question and room for its answer.
+            return Judged{verdict: -1, calls: 0} if input.len == 0 or answer.len == 0
             reply: Reply = invoke(expert, input[0:0], input, answer, 0, answer.len, 0, 0)
             if reply.length < 0:
                 Judged{verdict: -1, calls: 1}

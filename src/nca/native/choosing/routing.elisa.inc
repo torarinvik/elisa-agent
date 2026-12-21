@@ -459,7 +459,7 @@ extend Native:
                     proposal: Proposal = search.promotions.proposals[chosen]
                     payment: f64 =
                         share: f64 = feedback if accepted and credited(search.promotions.credits, search.progress.credit, place.i64()) else 0.0
-                        share * proposal.saved - (1.0 - share) * proposal.cost + allowance_of(exploration, proposal.exploring).opportunities * greater(share - search.explorer.usual, 0.0)
+                        share * proposal.saved - (1.0 - share) * proposal.cost + allowance_of(exploration, proposal.exploring.usize()).opportunities * greater(share - search.explorer.usual, 0.0)
                     search.explorer <- pay(search.explorer, exploration, proposal, search.promotions.shares[proposal.shares.usize():proposal.shares.usize() + exploration.kinds.len], payment)
                 if accepted and exploring_of(exploration, 0) >= 0:
                     search.explorer.judged <- search.explorer.judged + 1

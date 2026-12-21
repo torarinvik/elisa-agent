@@ -359,10 +359,10 @@ extend Native:
             batch, failure, libraries =
                 width: usize = pools.ends.len
                 answer: mutable darray[u8] = [0 for _ in 0..<sampling.capacity]
-                for decision in 0..<candidates.len / width |positions, losses, outcomes, verdicts, answer, libraries: mutable Libraries = unopened(names, versions), batch: mutable SampledBatch = SampledBatch{decisions: 0, accepted: 0, cases: 0, calls: 0}, failure: mutable Failure = Failure.None| -> (batch, failure, libraries):
+                for turn in 0..<candidates.len / width |positions, losses, outcomes, verdicts, answer, libraries: mutable Libraries = unopened(names, versions), batch: mutable SampledBatch = SampledBatch{decisions: 0, accepted: 0, cases: 0, calls: 0}, failure: mutable Failure = Failure.None| -> (batch, failure, libraries):
                     break if failure != Failure.None
-                    step: Decided = decision(libraries, routes, candidates[width * decision:width * (decision + 1)], retained, pools, sampling, positions, losses[width * decision:width * (decision + 1)], outcomes, answer[0:answer.count])
-                    recorded(verdicts, decision, step.verdict)
+                    step: Decided = decision(libraries, routes, candidates[width * turn:width * (turn + 1)], retained, pools, sampling, positions, losses[width * turn:width * (turn + 1)], outcomes, answer[0:answer.count]) can Global{Read,Write}
+                    recorded(verdicts, turn, step.verdict)
                     libraries, batch, failure <- (step.libraries, tallied(batch, step.verdict), step.failure)
             closed: bool = settled() can Global{Read,Write}
             raise EpisodeError.Unavailable if failure == Failure.Unavailable

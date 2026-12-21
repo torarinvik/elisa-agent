@@ -51,9 +51,8 @@ extend Native:
             pace: f64
             opportunities: f64
 
-        def allowance_of(exploration: Exploration, exploring: i64) -> Allowance can[Abort.Panic]:
-            requires exploring >= 0
-            row: view[f64] = exploration.parameters[ExploringColumns * exploring.usize():ExploringColumns * (exploring.usize() + 1)]
+        def allowance_of(exploration: Exploration, exploring: usize) -> Allowance can[Abort.Panic]:
+            row: view[f64] = exploration.parameters[ExploringColumns * exploring:ExploringColumns * (exploring + 1)]
             Allowance{rate: row[0], cap: row[1], floor: row[2], pace: row[3], opportunities: row[4]}
 
         # The first offer of a branch, waiting for the budget to let it be asked.
@@ -132,7 +131,7 @@ extend Native:
 
         # An exploring's allowance grown once more, as it would be at the next choice.
         def grown(explorer: Explorer&, exploration: Exploration, exploring: i64) -> f64 can[Abort.Panic]:
-            terms: Allowance = allowance_of(exploration, exploring)
+            terms: Allowance = allowance_of(exploration, exploring.usize())
             lesser(explorer.allowances[exploring] + terms.rate, terms.cap)
 
         def covers(explorer: Explorer&, exploration: Exploration, proposal: Proposal) -> bool can[Abort.Panic]:
@@ -140,7 +139,7 @@ extend Native:
 
         # Grow the allowance once and pay the gap, when the proposal's expert is asked.
         def commit(explorer: lmut Explorer, exploration: Exploration, proposal: Proposal) -> void can[Abort.Panic]:
-            requires covers(explorer, exploration, proposal)
+            assert covers(explorer, exploration, proposal)
             explorer.allowances[proposal.exploring] <- grown(explorer, exploration, proposal.exploring) - proposal.gap
             explorer.given_up[proposal.exploring] <- explorer.given_up[proposal.exploring] + proposal.gap
 
@@ -155,7 +154,7 @@ extend Native:
         def pay(explorer: mutable Explorer, exploration: Exploration, proposal: Proposal, shares: view[f64], payment: f64) -> Explorer can[Abort.Panic]:
             requires shares.len == exploration.kinds.len
             if proposal.gap > 0.0:
-                terms: Allowance = allowance_of(exploration, proposal.exploring)
+                terms: Allowance = allowance_of(exploration, proposal.exploring.usize())
                 surplus: f64 = greater(payment - proposal.worth, 0.0)
                 for signal, share in shares.enumerate() |explorer| -> explorer:
                     cell: usize = proposal.exploring.usize() * shares.len + signal
@@ -198,7 +197,7 @@ extend Native:
                 not finite_at_least(exploration.parameters, 0.0) or not finite_at_least(exploration.allowances, 0.0) or not finite_at_least(exploration.given_up, 0.0)
                 not finite_at_least(exploration.trust, 0.0) or not all_finite(exploration.given)
             for row in 0..<explorings_in(exploration):
-                terms: Allowance = allowance_of(exploration, row.i64())
+                terms: Allowance = allowance_of(exploration, row)
                 raise EpisodeError.InvalidContract if not (terms.pace > 0.0 and terms.pace <= 1.0) or exploration.allowances[row] > terms.cap
             for exploring in exploration.groups:
                 raise EpisodeError.InvalidContract if exploring < -1 or exploring >= explorings_in(exploration).i64()
