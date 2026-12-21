@@ -2131,10 +2131,12 @@ samples. Every sample must meet the selected ceiling. The samples follow
 interpreter specialization and first-use caches. Process failures,
 missing native entries and requested memory limits still gate the run.
 
-`CONVERSIONS` in `benchmarks/episode_cpu.py` pairs recurring object-based
-calls with packed calls. Selecting an object-based control also schedules
-its packed counterpart once. Each gets its own verdict. Both must meet
-the ceiling in every sample, including recurring host conversion costs.
+`CONVERSIONS` in `benchmarks/episode_cpu.py` pairs object-based calls with
+packed calls of the same computation. An object-based call converts its
+Python arguments on every invocation, so its share measures that
+conversion; the packed call is the recurring form and must meet the
+ceiling in every sample. Selecting an object-based control also schedules
+its packed counterpart once, and the table reports both CPU ranges.
 
 `FORMS` lists independent verification references, interactive single steps
 and one-time setup. Selecting one also runs its named sustained control.

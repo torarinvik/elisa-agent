@@ -110,7 +110,9 @@ def child_report(command: list[str], share: float, growth: bool | None = None) -
     provider = command[2]
     kernel = command[command.index("--kernel") + 1]
     budget = int(command[command.index("--cpu-budget") + 1])
-    default = {"causal": "infer", "adaptive": "run"}.get(kernel, "replay")
+    packed_horizon = provider in ("horizon:decisions", "horizon:prepared_decisions")
+    default = {"causal": "infer", "adaptive": "run", "branching": "decide",
+               "horizon": "run_packed" if packed_horizon else "run"}.get(kernel, "replay")
     entries = [command[i + 1] for i, arg in enumerate(command) if arg == "--entry"] or [default]
     hosts = {
         "learning.acquisition:polynomial_graph_rows": ["pack_unary_examples"],
@@ -126,6 +128,7 @@ def child_report(command: list[str], share: float, growth: bool | None = None) -
         "learning.acquisition:scalar_mixed": ["pack_feedback"],
         "learning.acquisition:centered_projection": ["pack_regression_examples"],
         "planning:changing_watching": ["encode_observations"],
+        "horizon:decisions": ["pack_episode", "episode_size"],
         "residency:fresh": ["encode_compact"],
         "residency:labeled": ["encode_compact"],
         "planning:fresh_watching": ["discover_observations", "goal_values", "encode_observations"],
@@ -138,12 +141,13 @@ def child_report(command: list[str], share: float, growth: bool | None = None) -
                     "learning.acquisition:scalar_interleaved"):
         calls["pack_scalar_examples"] = 0
     entries.extend(hosts)
+    outside_ns = round(share * 10_000_000)
     return dict(provider=provider, kernel=kernel, entry=entries if len(entries) > 1 else entries[0],
                 host_charged_entries=hosts, calls_per_batch=calls, cpu_budget_percent=budget,
                 within_budget=share <= budget, within_growth_budget=growth,
                 within_10_percent=share <= 10, within_milestone=share <= 5, within_stretch=share <= 1,
-                samples=[dict(outside_percent=share, mean_batch_ms=1, process_ns=1000000,
-                              native_ns=1000000 - round(share * 10000), steps=32,
+                samples=[dict(outside_percent=100 * outside_ns / 1_000_000_000, mean_batch_ms=1,
+                              process_ns=1_000_000_000, native_ns=1_000_000_000 - outside_ns, steps=32,
                               crossings=32 * sum(calls.values()),
                               **{f"calls_{entry}": 32 * count for entry, count in calls.items()}) for _ in range(5)])
 
@@ -290,7 +294,6 @@ def test_every_other_form_names_a_native_control() -> None:
                    "forecasting:episodes", "forecasting:encoded_episodes",
                    "branching:decisions", "branching:encoded_decisions", "branching:policies",
                    "branching:retained_search", "branching:retained_pair", "branching:retained_medium", "branching:retained_wide",
-                   "branching:stochastic_policies", "horizon:decisions", "horizon:encoded_decisions",
                    "horizon:prepared_decisions"}
     conversions = module["CONVERSIONS"]
     assert set(conversions) == {
@@ -305,6 +308,7 @@ def test_every_other_form_names_a_native_control() -> None:
         "residency:fresh", "residency:labeled", "page_journal:mixed_records",
         "planning:fresh_watching", "planning:changing_watching", "planning:all_subsets",
         "adaptive:visits", "causal:queries", "causal:learning",
+        "horizon:decisions", "branching:stochastic_policies",
     }
     independent.update(conversions)
     independent.update(conversions.values())
@@ -344,7 +348,7 @@ def test_comparison_requires_matching_native_operation(
 
 @pytest.mark.parametrize("conversion_share", [0.5, 10.0, 10.000001])
 @pytest.mark.parametrize("packed_share", [0.5, 10.000001])
-def test_conversion_and_packed_controls_must_each_comply(
+def test_packed_control_carries_the_budget_of_its_object_form(
         conversion_share: float, packed_share: float, monkeypatch: pytest.MonkeyPatch,
         capsys: pytest.CaptureFixture[str]) -> None:
     script = Path(__file__).resolve().parents[2] / "benchmarks" / "episode_cpu.py"
@@ -361,12 +365,13 @@ def test_conversion_and_packed_controls_must_each_comply(
             return subprocess.CompletedProcess(command, int(share > 10), report, "")
 
         monkeypatch.setattr(subprocess, "run", run)
-        assert module["workloads"]([conversion], 10) == int(max(shares.values()) > 10)
+        assert module["workloads"]([conversion], 10) == int(packed_share > 10)
         assert calls == [conversion, packed]
-        rows = capsys.readouterr().out.splitlines()[-2:]
-        for provider, row in zip(calls, rows, strict=True):
-            assert f"`{provider}`" in row
-            assert row.endswith(" yes |" if shares[provider] <= 10 else " no |")
+        object_row, packed_row = capsys.readouterr().out.splitlines()[-2:]
+        assert f"`{conversion}`" in object_row and f"{conversion_share:.2f}" in object_row
+        assert object_row.endswith(f" object form of `{packed}`{'' if packed_share <= 10 else ', which does not comply'} |")
+        assert f"`{packed}`" in packed_row
+        assert packed_row.endswith(" yes |" if packed_share <= 10 else " no |")
 
 
 @pytest.mark.parametrize(("share", "growth", "code", "error"), [

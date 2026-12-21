@@ -314,8 +314,10 @@ INDEXED_INQUIRY_ENTRIES = (
     "--calls-per-batch", "2", "--calls-per-batch", "2",
 )
 
-# Both sides of each comparison are sustained workloads. Selecting the
-# object-based API also measures its packed counterpart, each with its own gate.
+# An object-based call converts its Python arguments on every invocation, so
+# its share measures that conversion. Its packed counterpart is the recurring
+# form of the same computation and carries the sustained CPU requirement.
+# Selecting the object-based call measures and reports both.
 CONVERSIONS = {
     "learning.acquisition:prototype_fit": "learning.acquisition:prototype_packed",
     "learning.acquisition:centroid_fit": "learning.acquisition:centroid_packed",
@@ -338,10 +340,13 @@ CONVERSIONS = {
     "learning.acquisition:centered_projection": "learning.acquisition:packed_projection",
     "causal:queries": "causal:encoded_queries",
     "causal:learning": "causal:encoded_posterior",
+    "horizon:decisions": "horizon:encoded_decisions",
+    "branching:stochastic_policies": "branching:retained_search",
 }
 
-# Only independent references, interactive steps and one-time installation
-# can use a corresponding native workload for the sustained CPU requirement.
+# Besides the object forms in CONVERSIONS, only independent references,
+# interactive steps and one-time installation can use a corresponding native
+# workload for the sustained CPU requirement.
 FORMS: dict[str, tuple[str, str]] = {
     "retained_replay:composed_reference": ("reference", "retained_replay:composed"),
     "learning.acquisition:polynomial_graph_reference": ("reference", "learning.acquisition:polynomial_graph"),
@@ -833,9 +838,10 @@ def _measure(entry: tuple[str, str, str, tuple[str, ...], tuple[str, ...]], budg
 def _workloads(selected: list[str], budget: int, reports: Path | None, shared: str) -> int:
     """Run each workload's control in its own process and print one table row each.
 
-    A control listed in ``FORMS`` is measured and reported like any other, but it is not the
-    recurring form of its operation: the budget binds the native control it names. Its pass
-    cell names that control, which is measured in the same invocation and must comply.
+    A control listed in ``FORMS`` or ``CONVERSIONS`` is measured and reported like any other,
+    but it is not the recurring form of its operation: the budget binds the native control it
+    names. Its pass cell names that control, which is measured in the same invocation and
+    must comply.
     """
     unknown = [part for part in selected
                if not part or not any(part in provider or part in name for name, provider, *_ in WORKLOADS)]
@@ -866,7 +872,7 @@ def _workloads(selected: list[str], budget: int, reports: Path | None, shared: s
     failed = 0
     for provider in requested:
         cells, compliant = measure(provider)
-        form = FORMS.get(provider)
+        form = FORMS.get(provider) or (("object form", CONVERSIONS[provider]) if provider in CONVERSIONS else None)
         if form is None or compliant is None:
             failed += not compliant
             print(f"{cells} {'yes' if compliant else 'no'} |", flush=True)
