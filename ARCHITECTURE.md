@@ -2425,6 +2425,11 @@ reads 0.22–0.34% at 0.35 ms a call.
 cases a call (`learning.testing:streamed_evaluating`, now the evaluation row); one window a
 call read 0.80–1.02% on 14 December.
 
+For the fixed acquisition, certification and evaluation controls, the
+CPU suite checks the reported validation case total in every sample
+against the scheduled windows and requires a checked batch before and
+after timing. Training examples are separate from that total.
+
 Consolidation and acquisition through a Python fitter pass with little
 margin, 2–3 µs outside Elisa a decision each, and exceed the allowance when
 the machine is loaded; with a native learner each decision is one call and

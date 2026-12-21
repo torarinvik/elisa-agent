@@ -172,6 +172,32 @@ def test_suite_rejects_unverified_evidence(field: str, value: object, monkeypatc
     assert workloads(["planning:installed_inverse"], 10) == 1
 
 
+@pytest.mark.parametrize(("factory", "entry", "cases"), [
+    ("acquiring_fitted", "acquire_fitted", 16_384),
+    ("acquiring_source_rows", "acquire_source_rows", 16 * 4096),
+    ("acquiring_packed_series", "acquire_packed_series", 8 * 16_384),
+    ("streamed_certifying", "loss_tests", 4 * 16_384),
+    ("sustained_evaluating", "score", 16_384),
+])
+def test_fixed_case_evidence(factory: str, entry: str, cases: int) -> None:
+    script = Path(__file__).resolve().parents[2] / "benchmarks" / "episode_cpu.py"
+    suite = runpy.run_path(str(script))
+    args = [f"learning.testing:{factory}", "--kernel", "episodes", "--entry", entry]
+    plan = suite["_plan"](argparse.ArgumentParser(add_help=False), args)
+    report = child_report([sys.executable, str(script), *args, "--cpu-budget", "10"], 0.5)
+    for sample in report["samples"]:
+        sample.update(steps=32 * cases, checked_batches=2)
+    verify = suite["_verify_evidence"]
+    verify(report, plan)
+    last = report["samples"][-1]
+    for key, value in (("steps", 32 * cases - 1), ("steps", 32 * cases + 1), ("checked_batches", 1)):
+        original = last[key]
+        last[key] = value
+        with pytest.raises(ValueError, match="fixed case"):
+            verify(report, plan)
+        last[key] = original
+
+
 @pytest.mark.parametrize("substitute", [False, True])
 def test_suite_checks_each_native_count_even_when_the_total_matches(
         monkeypatch: pytest.MonkeyPatch, substitute: bool) -> None:

@@ -703,6 +703,22 @@ WORKLOADS: tuple[tuple[str, str, str, tuple[str, ...], tuple[str, ...]], ...] = 
 )
 
 
+# Pin labelled cases independently of the providers. Training examples are
+# excluded from these validation counts. The number of calls alone cannot
+# distinguish a shortened window from the full control.
+VALIDATION_CASES_PER_BATCH = {
+    "learning.testing:acquiring": 16_384,
+    "learning.testing:acquiring_fitted": 16_384,
+    "learning.testing:acquiring_sourced": 16_384,
+    "learning.testing:acquiring_source_rows": 16 * 4096,
+    "learning.testing:acquiring_packed_series": 8 * 16_384,
+    "learning.testing:acquiring_source_series": 8 * 16_384,
+    "learning.testing:streamed_certifying": 4 * 16_384,
+    "learning.testing:streamed_evaluating": 4 * 16_384,
+    "learning.testing:sustained_certifying": 16_384,
+    "learning.testing:sustained_evaluating": 16_384,
+}
+
 DEFAULT_SAMPLES = 5
 
 
@@ -929,6 +945,7 @@ def _verify_evidence(report: dict[str, Any], plan: _Plan) -> None:
             or report["host_charged_entries"] != list(plan.boundaries)
             or report["calls_per_batch"] != dict(zip(entries, map(float, calls), strict=True))):
         raise ValueError("native entries or call schedule differ from request")
+    cases = VALIDATION_CASES_PER_BATCH.get(args.provider)
     schedule = dict(zip(entries, calls, strict=True))
     for sample in report["samples"]:
         counts = {key[6:]: value for key, value in sample.items() if key.startswith("calls_")}
@@ -939,6 +956,10 @@ def _verify_evidence(report: dict[str, Any], plan: _Plan) -> None:
             raise ValueError("unexpected native crossing count")
         if type(sample["steps"]) is not int or sample["steps"] < args.batches:
             raise ValueError("incomplete workload")
+        if cases is not None and (sample["steps"] != cases * args.batches
+                                  or type(sample.get("checked_batches")) is not int
+                                  or sample["checked_batches"] != 2):
+            raise ValueError("fixed case count or surrounding correctness checks differ from control")
         if not math.isfinite(sample["mean_batch_ms"]) or sample["mean_batch_ms"] <= 0:
             raise ValueError("invalid batch time")
 
