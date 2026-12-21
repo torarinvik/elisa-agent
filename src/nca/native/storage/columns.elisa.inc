@@ -58,9 +58,6 @@ extend IndexedPages:
             }
 
     public:
-        def lookup_columns(path: cstr, name: view[u8], references: darray[sview]&, left: PayloadWindow, right: PayloadWindow, left_ends: mutable view[i64], right_ends: mutable view[i64], budget: usize, payload_bytes: usize) -> PayloadColumns error[RootError] can[Global.Read, Global.Write, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
-            try lookup_columns(path, name, references[:], left, right, left_ends, right_ends, budget, payload_bytes) can Global{Read,Write}
-
         # Equal windows share the left column. Validate both windows and all
         # metadata before publishing either set of cumulative offsets.
         def lookup_columns(path: cstr, name: view[u8], references: view[sview], left: PayloadWindow, right: PayloadWindow, left_ends: mutable view[i64], right_ends: mutable view[i64], budget: usize, payload_bytes: usize) -> PayloadColumns error[RootError] can[Global.Read, Global.Write, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:

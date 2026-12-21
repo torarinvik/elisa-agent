@@ -3,9 +3,9 @@ include "../../src/nca/native/retention/indexed_graph_replay.elisa.inc"
 def seed_replay(path: cstr, channel: sview) -> darray[RecordAppend] error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
     _ = try IndexedPages::create_channels(path, 123, 1, 4096, 65536)
     records: darray[RecordValue] = [
-        RecordValue{type_id: "case"[:], payload: [65, 65], producer: "fixture"[:], observed_at: "0"[:], parents: [], confidence: "null"[:], supersedes: []},
-        RecordValue{type_id: "case"[:], payload: [65, 64], producer: "fixture"[:], observed_at: "1"[:], parents: [], confidence: "null"[:], supersedes: []},
-        RecordValue{type_id: "case"[:], payload: [66, 67], producer: "fixture"[:], observed_at: "2"[:], parents: [], confidence: "null"[:], supersedes: []}]
+        RecordValue{type_id: [byte for byte in "case"], payload: [65, 65], producer: [byte for byte in "fixture"], observed_at: [byte for byte in "0"], parents: [], confidence: [byte for byte in "null"], supersedes: []},
+        RecordValue{type_id: [byte for byte in "case"], payload: [65, 64], producer: [byte for byte in "fixture"], observed_at: [byte for byte in "1"], parents: [], confidence: [byte for byte in "null"], supersedes: []},
+        RecordValue{type_id: [byte for byte in "case"], payload: [66, 67], producer: [byte for byte in "fixture"], observed_at: [byte for byte in "2"], parents: [], confidence: [byte for byte in "null"], supersedes: []}]
     try IndexedPages::append_records(path, channel, 2, &records, 65536, 4096)
 
 def exercise_replay(path: cstr, channel: sview, references: view[sview]) -> i32 error[IndexedGraphReplayError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
@@ -56,7 +56,7 @@ def main() -> i32 can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic,
         catch seed_replay(path, channel):
             records: records
             error failure: return 10 + failure.i32()
-    references: sview[4] = [rows[0].reference[:], rows[1].reference[:], rows[2].reference[:], rows[0].reference[:]]
+    references: sview[4] = [rows[0].reference.as_sview(), rows[1].reference.as_sview(), rows[2].reference.as_sview(), rows[0].reference.as_sview()]
     catch exercise_replay(path, channel, references[:]) can Global{Read,Write}:
         status: status
         error _: 6
