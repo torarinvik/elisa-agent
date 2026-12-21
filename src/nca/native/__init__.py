@@ -35,6 +35,7 @@ import subprocess
 import sys
 import sysconfig
 import tempfile
+from contextlib import ExitStack
 from pathlib import Path
 from types import ModuleType
 from weakref import WeakValueDictionary
@@ -134,11 +135,25 @@ def build(compiler: Path, sources: list[Path], learn: Path | None = None) -> Non
     suffix = sysconfig.get_config_var("EXT_SUFFIX")
     environment = dict(os.environ, PYTHON_BIN=sys.executable)
     flags = compile_flags(learn)
-    for source in sources:
-        out = source.with_suffix(suffix)
-        subprocess.run([str(compiler), *link_flags(source), *flags,
-                        "-emit", "pymodule-so", "-o", str(out), str(source)],
-                       check=True, env=environment)
+    # Stage beside each destination so replacement stays on one filesystem.
+    # A compiler failure must leave the entire installed kernel set intact.
+    with ExitStack() as staging:
+        pending = []
+        for source in sources:
+            out = source.with_suffix(suffix)
+            directory = staging.enter_context(tempfile.TemporaryDirectory(dir=out.parent))
+            candidate = Path(directory) / out.name
+            subprocess.run([str(compiler), *link_flags(source), *flags,
+                            "-emit", "pymodule-so", "-o", str(candidate), str(source)],
+                           check=True, env=environment)
+            if not candidate.is_file():
+                raise FileNotFoundError(f"Compiler produced no extension for {source}")
+            pending.append((candidate, out))
+            stub = candidate.parent / source.with_suffix(".pyi").name
+            if stub.is_file():
+                pending.append((stub, source.with_suffix(".pyi")))
+        for candidate, out in pending:
+            candidate.replace(out)
 
 
 def link_flags(source: Path) -> tuple[str, ...]:

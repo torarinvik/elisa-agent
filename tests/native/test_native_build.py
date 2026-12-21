@@ -2,6 +2,7 @@
 
 import os
 import sys
+import sysconfig
 from pathlib import Path
 
 import pytest
@@ -86,6 +87,7 @@ def test_build_requires_strict_floating_point_for_reference_equivalence(
     calls = []
 
     def run(command: list[str], *, check: bool, env: dict[str, str]) -> None:
+        Path(command[-2]).touch()
         calls.append((command, check, env))
 
     monkeypatch.setattr(native.subprocess, "run", run)
@@ -97,6 +99,33 @@ def test_build_requires_strict_floating_point_for_reference_equivalence(
     assert "-fstrict-fp" in command
     assert "-Wnever-leak=strict" in command
     assert check and environment["PYTHON_BIN"] == sys.executable
+
+
+def test_failed_kernel_batch_preserves_installed_extensions(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    sources = [tmp_path / "first.elisa", tmp_path / "second.elisa"]
+    outputs = [source.with_suffix(sysconfig.get_config_var("EXT_SUFFIX")) for source in sources]
+    stubs = [source.with_suffix(".pyi") for source in sources]
+    for output in outputs + stubs:
+        output.write_bytes(b"installed")
+
+    def run(command: list[str], *, check: bool, env: dict[str, str]) -> None:
+        candidate = Path(command[-2])
+        candidate.write_bytes(b"replacement")
+        (candidate.parent / Path(command[-1]).with_suffix(".pyi").name).write_bytes(b"stub")
+        if command[-1] == str(sources[1]):
+            raise RuntimeError("link failed")
+
+    monkeypatch.setattr(native.subprocess, "run", run)
+    with pytest.raises(RuntimeError, match="link failed"):
+        native.build(Path("compiler"), sources)
+    assert set(tmp_path.iterdir()) == set(outputs + stubs)
+    assert all(output.read_bytes() == b"installed" for output in outputs + stubs)
+    native.build(Path("compiler"), sources[:1])
+    assert outputs[0].read_bytes() == b"replacement"
+    assert outputs[1].read_bytes() == b"installed"
+    assert [stub.read_bytes() for stub in stubs] == [b"stub", b"installed"]
+    assert set(tmp_path.iterdir()) == set(outputs + stubs)
 
 
 def learn_sources(tmp_path: Path) -> Path:
@@ -134,6 +163,7 @@ def test_build_searches_elisa_learn_sources_for_shared_algorithms(
     calls = []
 
     def run(command: list[str], *, check: bool, env: dict[str, str]) -> None:
+        Path(command[-2]).touch()
         calls.append(command)
 
     monkeypatch.setattr(native.subprocess, "run", run)
