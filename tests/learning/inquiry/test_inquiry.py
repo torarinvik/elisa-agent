@@ -785,6 +785,35 @@ def test_packed_round_rejects_bad_columns_before_learning() -> None:
         np.testing.assert_array_equal(votes, np.zeros((2, 2)))
 
 
+@pytest.mark.parametrize(("limit", "capacity"), [(0, 0), (1, 1), (5, 3), (-1, 3), (None, 3)])
+def test_retained_probe_capacity_is_checked_before_admission(limit: int | None, capacity: int) -> None:
+    rows = np.zeros((8, 3), dtype=np.int64)
+    rows[1::2, 0] = 1
+    actions = np.zeros(len(rows), dtype=np.int64)
+    good = rows[:, 0] == 1
+    votes = np.empty((1, 2))
+    with IndexedInquirySession(3, action_count=1, largest=1, limit=limit, price=.1) as session:
+        kernel = session._kernel
+        for size in range(5):
+            if capacity <= size <= 3:
+                continue
+            with pytest.raises(kernel.EpisodeError):
+                kernel.step_retained_inquiry(session._handle, rows, actions, good.view(np.uint8),
+                                             rows[:1], actions[:1], votes, np.empty(size, dtype=np.int64))
+        empty = session.step(rows[:0], actions[:0], good[:0], rows[:1], actions[:1])
+        np.testing.assert_array_equal(empty.votes, np.zeros((1, 2)))
+        answer = session.step(rows, actions, good, rows[:1], actions[:1])
+        assert answer.view.tolist() == ([0] if capacity else [])
+        if capacity <= 1:
+            assert answer.view.flags.owndata
+        for size in range(capacity, 4):
+            output = np.full(size, -1, dtype=np.int64)
+            held = kernel.step_retained_inquiry(session._handle, rows[:0], actions[:0], good[:0].view(np.uint8),
+                                                rows[:1], actions[:1], votes, output)
+            np.testing.assert_array_equal(output[:held], answer.view)
+            assert np.all(output[held:] == -1)
+
+
 def test_a_closed_native_learner_rejects_every_retained_entry() -> None:
     from nca.learning.inquiry import IndexedInquirySession
 

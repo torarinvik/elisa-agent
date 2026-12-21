@@ -75,7 +75,11 @@ extend InquiryLoop:
 
         # Validate the following queries before admitting any rows in the batch.
         def step_indexed(state: mutable IndexedInquiry&, codes: view[i64], actions: view[i64], good: view[u8], queries: view[i64], asked: view[i64], tallies: mutable view[f64], probes: mutable view[i64]) -> usize error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
-            raise EpisodeError.InvalidContract if probes.len != state.settings.probes
+            # Indexed growth adds one probe at a time and stops at the limit.
+            # Accept full-width outputs from existing callers as well.
+            raise EpisodeError.InvalidContract if:
+                probes.len > state.settings.probes
+                probes.len < state.settings.probes and (state.settings.limit < 0 or probes.len < state.settings.limit.usize())
             try apply_indexed(state, codes, actions, good, queries, asked, tallies)
             copy_indexed_view(state, probes)
 

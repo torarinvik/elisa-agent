@@ -2353,7 +2353,11 @@ order at the session width. These columns and both action ID columns use
 native signed 64-bit integers. Verdicts use unsigned bytes with values
 zero or one. The call borrows the inputs and returns a pair of independent
 NumPy arrays for the current probe order and the two votes per query.
-It uses the same Elisa validation and state update as `step`. The retained
+Both `step` and `step_packed` allocate at most the configured probe limit
+for each reply. Native `step_indexed` accepts output capacities from the
+smaller of that limit and the input width through the full width. Without
+a limit it requires the full width. It checks capacity before accepting
+observations and writes only the selected prefix. The retained
 online CPU control requires 64 separate replies for 64 batches of 512
 judgements, including input slicing, output allocation and session closure.
 The producer may use each reply to construct its next batch.

@@ -878,7 +878,7 @@ _SIGNED_64_FORMATS = ("q", "l") if array("l").itemsize == 8 else ("q",)
 class IndexedInquirySession:
     """An online inquiry whose history and counts are owned by Elisa."""
 
-    __slots__ = ("_kernel", "_handle", "_probes", "_lock", "_catalog")
+    __slots__ = ("_kernel", "_handle", "_probes", "_capacity", "_lock", "_catalog")
 
     def __init__(self, probes: int, *, largest: int, action_count: int | None = None,
                  catalog: InquiryActionCatalog | None = None, keep: float = 0.,
@@ -894,10 +894,12 @@ class IndexedInquirySession:
             raise RuntimeError("indexed inquiry sessions require a compiled episodes extension with retained inquiry")
         self._lock = Lock()
         self._probes = index(probes)
+        bound = -1 if limit is None else index(limit)
+        self._capacity = self._probes if bound < 0 else min(self._probes, bound)
         try:
             self._handle = self._kernel.open_indexed_inquiry(
                 self._probes, action_count, largest, float(keep), bool(odds), float(price),
-                -1 if limit is None else limit,
+                bound,
             )
         except self._kernel.EpisodeError as error:
             raise ValueError("invalid indexed inquiry configuration") from error
@@ -947,7 +949,7 @@ class IndexedInquirySession:
     def _step(self, rows: np.ndarray | memoryview, actions: np.ndarray | memoryview,
               good: np.ndarray | memoryview, queries: np.ndarray | memoryview,
               asked: np.ndarray | memoryview) -> tuple[np.ndarray, np.ndarray]:
-        view = np.empty(self._probes, _PROBE_DTYPE)
+        view = np.empty(self._capacity, _PROBE_DTYPE)
         votes = np.empty((len(asked), 2), _VOTE_DTYPE)
         with self._lock:
             if self._handle is None:
@@ -956,7 +958,7 @@ class IndexedInquirySession:
                 held = self._kernel.step_retained_inquiry(self._handle, rows, actions, good, queries, asked, votes, view)
             except self._kernel.EpisodeError as error:
                 raise ValueError("invalid indexed inquiry round") from error
-        return view[:held], votes
+        return (view if held == self._capacity else view[:held]), votes
 
     def replay(self, rows: np.ndarray, actions: np.ndarray | PreparedInquiryActions, good: np.ndarray,
                ends: np.ndarray, queries: np.ndarray, asked: np.ndarray | PreparedInquiryActions,
