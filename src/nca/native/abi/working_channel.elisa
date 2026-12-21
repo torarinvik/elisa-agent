@@ -55,3 +55,50 @@ module WorkingChannel:
             requires bytes.len == 8
             for index in 0..<8 |bytes|:
                 bytes[index] <- (value >> ((7 - index) * 8).u64()).u8()
+
+# A separate, caller-owned scratchpad slot. The owner serializes commits
+# and supplies current versions independently of the pending computation.
+extend WorkingChannel:
+    public:
+        struct Basis:
+            session: u64
+            observations: u64
+            model: u64
+
+        struct Ticket:
+            basis: Basis
+            revision: u64
+
+        const NoteHeader: usize = 40
+
+        def ticket(slot: view[u8], current: Basis) -> Ticket error[ChannelError] can[Abort.Panic]:
+            raise ChannelError.Shape if slot.len < NoteHeader or current.session == 0 or current.model == 0
+            Ticket{basis: current, revision: number(slot[0:8])}
+
+        def commit(slot: mutable view[u8], pending: Ticket, current: Basis, value: view[u8]) -> Ticket error[ChannelError] can[Abort.Panic]:
+            revision =
+                prior = try ticket(slot, current)
+                raise ChannelError.Expired if not matches(prior, pending)
+                raise ChannelError.Full if prior.revision == 0xffffffffffffffff or value.len > slot.len - NoteHeader
+                prior.revision + 1
+            put(slot[8:16], current.session)
+            put(slot[16:24], current.observations)
+            put(slot[24:32], current.model)
+            put(slot[32:40], value.len.u64())
+            for index in 0..<(slot.len - NoteHeader) |slot|:
+                slot[NoteHeader + index] <- value[index] if index < value.len else 0
+            put(slot[0:8], revision)
+            Ticket{basis: current, revision: revision}
+
+        def recall(slot: view[u8], expected: Ticket, current: Basis) -> view[u8] error[ChannelError] can[Abort.Panic]:
+            raise ChannelError.Expired if:
+                not matches(try ticket(slot, current), expected) or expected.revision == 0
+                number(slot[8:16]) != current.session or number(slot[16:24]) != current.observations
+                number(slot[24:32]) != current.model
+            length = number(slot[32:40])
+            raise ChannelError.Shape if length > (slot.len - NoteHeader).u64()
+            slot[NoteHeader:NoteHeader + length.usize()]
+
+    private:
+        def matches(left: Ticket, right: Ticket) -> bool:
+            left.revision == right.revision and left.basis.session == right.basis.session and left.basis.observations == right.basis.observations and left.basis.model == right.basis.model

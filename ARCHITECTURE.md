@@ -796,6 +796,16 @@ clock and replaces one slot. A read checks that the requested address is
 still retained. Addresses expire on reset and must never cross sessions.
 This volatile storage is separate from the host's persistent channels.
 
+A separate zeroed scratchpad slot stores one derived byte sequence.
+Capture a `WorkingChannel::Ticket` before computing. At commit and recall,
+supply the current session, observation clock and model version from the
+owner. The slot rejects stale tickets, bounds the payload and increments
+its revision on replacement. Reuse requires a fresh session identity on
+reset. The owner must serialize access, change versions on invalidation
+and discard borrowed views before writing. The native live-loop fixture
+tests these checks. The slot neither synchronizes threads nor establishes
+the truth of an inference.
+
 The loop does not yet give an expert a look back into the host channels, ask
 chains of experts, or compact its store: the store's file grows by what
 each step writes, and retention bounds only what can be read back.

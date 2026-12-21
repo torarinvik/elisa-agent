@@ -12,7 +12,59 @@ include "../../../src/nca/native/live/loop.elisa.inc"
 
 include "../../../src/nca/native/abi/working_channel.elisa"
 
+def note_check() -> i32 error[ChannelError] can[Abort.Panic]:
+    slot: mutable u8[42] = []
+    basis = WorkingChannel::Basis{session: 1, observations: 2, model: 3}
+    saved = |slot|
+        value: u8[3] = [7, 8, 9]
+        saved = |slot|
+            pending = try WorkingChannel::ticket(slot[:], basis)
+            first = try WorkingChannel::commit(slot[:], pending, basis, value[0:2])
+            catch WorkingChannel::commit(slot[:], pending, basis, value[:1]):
+                stale:
+                    return 45
+                error failure:
+                    return 46 if failure != ChannelError.Expired
+                    first
+        return 40 if (try WorkingChannel::recall(slot[:], saved, basis))[1] != 8
+        _ = |slot|
+            changes: WorkingChannel::Basis[3] = [
+                WorkingChannel::Basis{session: 2, observations: 2, model: 3},
+                WorkingChannel::Basis{session: 1, observations: 3, model: 3},
+                WorkingChannel::Basis{session: 1, observations: 2, model: 4}
+            ]
+            for current in changes |slot|:
+                catch WorkingChannel::recall(slot[:], saved, current):
+                    stale:
+                        return 41
+                    error failure:
+                        return 42 if failure != ChannelError.Expired
+                        pass
+                catch WorkingChannel::commit(slot[:], saved, current, value[:1]):
+                    stale:
+                        return 43
+                    error failure:
+                        return 44 if failure != ChannelError.Expired
+                        pass
+        catch WorkingChannel::commit(slot[:], saved, basis, value[:]):
+            oversized:
+                return 47
+            error failure:
+                return 48 if failure != ChannelError.Full
+                pass
+        return 49 if (try WorkingChannel::recall(slot[:], saved, basis))[1] != 8
+        return 50 if (try WorkingChannel::commit(slot[:], saved, basis, value[1:2])).revision != 2 or slot[41] != 0
+        saved
+    catch WorkingChannel::recall(slot[:], saved, basis):
+        stale:
+            51
+        error failure:
+            0 if failure == ChannelError.Expired else 52
+
 def channel_check() -> i32 error[ChannelError] can[Abort.Panic]:
+    _ =
+        status = try note_check()
+        return status if status != 0
     storage: mutable u8[28] = []
     first: u8[2] = [5, 6]
     return 30 if (try WorkingChannel::append(storage[:], 2, first[:])) != 1
