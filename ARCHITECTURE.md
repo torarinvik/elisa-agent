@@ -3458,8 +3458,21 @@ when new decisions arrive. A foreign stream, a sequence past the tail or
 a reader overtaken by retirement raises `UnknownDecision` before any offer.
 
 The serialized owner retains the window and evidence until every required
-reader has advanced. The ring does not register readers or stall retirement
-on their behalf. Never reuse the retirement callback to train again on an
+reader has advanced. Use `deliver_shared(window, expected, readers, stop, limit)`
+to enforce this for a nonempty set of required cursors. It scans the supplied
+readers once before any callback and caps retirement at the earliest cursor
+or the exclusive stop, whichever comes first. An empty set raises
+`InvalidRange`. A foreign, stale or future cursor raises `UnknownDecision`
+even if another reader already blocks delivery. A stalled reader can fill
+the ring, so budget the reader count and handle backpressure explicitly.
+The ring does not register readers. The owner must include every required
+cursor and serialize access. Plain delivery and explicit expiry do not
+enforce this constraint. Lean's `shared_stop` and `shared_retirement`
+prove the minimum and prefix bounds for the supplied cursor positions
+under the ordering assumptions. They do not verify membership or the
+compiled code.
+
+Never reuse the retirement callback to train again on an
 already accepted outcome. Keep the cursor with the corresponding learner
 state. Lean's `reader_resume` proves disjoint ordered acceptance across two
 calls with changing readiness and a growing tail, assuming the cursor

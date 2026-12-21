@@ -286,6 +286,53 @@ def rejects_range(window: mutable DelayedFeedback::Window&, expected: DelayedFee
         _: false
         error failure: failure == reason
 
+def shared(window: mutable DelayedFeedback::Window&, readers: view[DelayedFeedback::Reader], stop: u64, received: mutable view[u64]) -> DelayedFeedback::DeliveryReport error[FeedbackError] can[DelayedFeedback::ReceiveFeedback, Abort.Panic]:
+    expected = DelayedFeedback::Ticket{stream: window.stream, sequence: window.first}
+    can DelayedFeedback::Delivery as DelayedFeedback::ReceiveFeedback:
+        can DelayedFeedback::Delivery with Receiver(8, received):
+            return try DelayedFeedback::deliver_shared(window, expected, readers, stop, 3) can Abort.Panic
+
+def rejects_shared(window: mutable DelayedFeedback::Window&, readers: view[DelayedFeedback::Reader], received: mutable view[u64], reason: FeedbackError) -> bool can[DelayedFeedback::ReceiveFeedback, Abort.Panic]:
+    catch shared(window, readers, 3, received) can[DelayedFeedback::ReceiveFeedback, Abort.Panic]:
+        _: false
+        error failure: failure == reason
+
+def shared_retirement() -> i32 error[FeedbackError] can[DelayedFeedback::ReceiveFeedback, Memory.Allocate, Abort.Panic]:
+    window: mutable DelayedFeedback::Window = try DelayedFeedback::opened(9, 3) can[Memory.Allocate, Abort.Panic]
+    received: mutable u64[3] = []
+    can[DelayedFeedback::ReceiveFeedback, Memory.Allocate, Abort.Panic]:
+        for revision in 1..<4 |window|:
+            ticket = try DelayedFeedback::record(&window, decision(revision.u64()))
+            try DelayedFeedback::settle(&window, ticket, revision.u64())
+        _ = |window, received|
+            readers: DelayedFeedback::Reader[2] = [DelayedFeedback::Reader{stream: 9, next: 3}, DelayedFeedback::Reader{stream: 9, next: 1}]
+            return 101 if not rejects_shared(&window, readers[0:0], received[:], FeedbackError.InvalidRange)
+            _ = |window, received|
+                invalid: DelayedFeedback::Reader[2] = [readers[0], DelayedFeedback::Reader{stream: 8, next: 3}]
+                return 103 if not rejects_shared(&window, invalid[:], received[:], FeedbackError.UnknownDecision)
+            return 105 if received[0] != 0 or window.first != 0
+            return 106 if not matches(try shared(&window, readers[:], 3, received[:]), 1, 2, DelayedFeedback::DeliveryStop.Limit)
+            return 107 if not matches(try shared(&window, readers[:], 3, received[:]), 0, 2, DelayedFeedback::DeliveryStop.Limit)
+            _ = |window, received|
+                invalid: DelayedFeedback::Reader[2] = [readers[1], DelayedFeedback::Reader{stream: 9, next: 4}]
+                return 113 if not rejects_shared(&window, invalid[:], received[:], FeedbackError.UnknownDecision)
+            _ = |window, received|
+                stale: DelayedFeedback::Reader[2] = [readers[0], DelayedFeedback::Reader{stream: 9, next: 0}]
+                return 114 if not rejects_shared(&window, stale[:], received[:], FeedbackError.UnknownDecision)
+        return 108 if window.first != 1 or received[0] != 1
+        _ = |window, received|
+            resumed: DelayedFeedback::Reader[2] =
+                fast = DelayedFeedback::Reader{stream: 9, next: 3}
+                [fast, fast]
+            return 109 if not matches(try shared(&window, resumed[:], 2, received[:]), 1, 1, DelayedFeedback::DeliveryStop.Limit)
+            return 110 if not matches(try shared(&window, resumed[:], 3, received[:]), 1, 0, DelayedFeedback::DeliveryStop.Drained)
+        return 111 if received[0] != 3 or received[1] != 123 or window.first != 3 else 0
+
+def check_shared() -> i32 can[DelayedFeedback::ReceiveFeedback, Memory.Allocate, Abort.Panic]:
+    catch shared_retirement() can[DelayedFeedback::ReceiveFeedback, Memory.Allocate, Abort.Panic]:
+        status: status
+        error _: 112
+
 def ranges() -> i32 error[FeedbackError] can[DelayedFeedback::ReceiveFeedback, Memory.Allocate, Abort.Panic]:
     window: mutable DelayedFeedback::Window = try DelayedFeedback::opened(9, 3) can[Memory.Allocate, Abort.Panic]
     received: mutable u64[3] = []
@@ -447,4 +494,4 @@ def and_then(status: i32, check: fn() -> i32 can[DelayedFeedback::ReceiveFeedbac
 
 def main() -> i32 can[DelayedFeedback::ReceiveFeedback, Memory.Allocate, Abort.Panic]:
     can[DelayedFeedback::ReceiveFeedback, Memory.Allocate, Abort.Panic]:
-        return check_publications().and_then(check_snapshots).and_then(check_reading).and_then(check_delivery).and_then(check_window).and_then(check_ranges)
+        return check_publications().and_then(check_snapshots).and_then(check_reading).and_then(check_delivery).and_then(check_window).and_then(check_ranges).and_then(check_shared)

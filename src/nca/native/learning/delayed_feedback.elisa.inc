@@ -123,9 +123,7 @@ module DelayedFeedback:
         # Never offer an outcome from the next interval, even if settled.
         def read_range(window: Window&, reader: mutable Reader&, stop: u64, limit: usize) -> DeliveryReport error[FeedbackError] can[Delivery, Abort.Panic]:
             raise FeedbackError.InvalidWindow if not valid(window)
-            raise FeedbackError.UnknownDecision if:
-                reader.stream != window.stream
-                reader.next < window.first or reader.next > window.next
+            try check_reader(window, reader.stream, reader.next)
             budget = try range_budget(reader.next, stop, limit)
             try dispatch(window.slots[:], window.stream, window.next, &reader.next, budget) can[Delivery, Abort.Panic]
 
@@ -137,11 +135,26 @@ module DelayedFeedback:
             budget = try range_budget(expected.sequence, stop, limit)
             try dispatch(window.slots[:], window.stream, window.next, &window.first, budget) can[Delivery, Abort.Panic]
 
+        # The owner supplies every required reader. Validate the whole set
+        # before offering anything, even when one reader has not advanced.
+        def deliver_shared(window: mutable Window&, expected: Ticket, readers: view[Reader], stop: u64, limit: usize) -> DeliveryReport error[FeedbackError] can[Delivery, Abort.Panic]:
+            raise FeedbackError.InvalidWindow if not valid(window)
+            raise FeedbackError.InvalidRange if readers.len == 0
+            frontier: u64 =
+                for reader in readers |earliest: u64 = stop| -> earliest:
+                    try check_reader(window, reader.stream, reader.next)
+                    earliest <- reader.next if reader.next < earliest else earliest
+            try deliver_range(window, expected, frontier, limit) can[Delivery, Abort.Panic]
+
         def deliver(window: mutable Window&, limit: usize) -> usize error[FeedbackError] can[Delivery, Abort.Panic]:
             report = try deliver_report(window, limit) can[Delivery, Abort.Panic]
             report.accepted
 
     private:
+        @inline(always)
+        def check_reader(window: Window&, stream: u64, cursor: u64) -> void error[FeedbackError]:
+            raise FeedbackError.UnknownDecision if stream != window.stream or cursor < window.first or cursor > window.next
+
         @inline(always)
         def range_budget(first: u64, stop: u64, limit: usize) -> usize error[FeedbackError]:
             raise FeedbackError.InvalidRange if stop < first

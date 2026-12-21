@@ -328,4 +328,27 @@ theorem reader_resume (w later : Window) (cursor firstBudget secondBudget : Nat)
   · intro j hj
     exact ⟨⟨by omega, (prefix_ok' j hj).1⟩, (prefix_ok' j hj).2, by intros; omega⟩
 
+/-- Folding the minimum computes the greatest stop respecting both
+the caller's interval and every supplied learner cursor. -/
+theorem shared_stop (readers : List Nat) (stop position : Nat) :
+    position ≤ readers.foldl min stop ↔
+      position ≤ stop ∧ ∀ cursor ∈ readers, position ≤ cursor := by
+  induction readers generalizing stop with
+  | nil => simp
+  | cons head rest ih =>
+    rw [List.foldl_cons, ih]
+    simp [and_assoc]
+
+/-- After stream and cursor validation, retirement cannot overtake
+any supplied reader, even on a partial delivery. -/
+theorem shared_retirement (accepted : Nat → Bool) (readers : List Nat)
+    (first stop limit : Nat) (ordered : first ≤ stop)
+    (live : ∀ cursor ∈ readers, first ≤ cursor) :
+    let count := delivered accepted first (min limit (readers.foldl min stop - first))
+    count ≤ limit ∧ first + count ≤ stop ∧
+      ∀ cursor ∈ readers, first + count ≤ cursor := by
+  have within := (shared_stop readers stop first).mpr ⟨ordered, live⟩
+  obtain ⟨bound, safe, _⟩ := delivered_range accepted within limit
+  exact ⟨bound, (shared_stop readers stop _).mp safe⟩
+
 end NCA.DelayedFeedback
