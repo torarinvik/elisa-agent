@@ -62,7 +62,7 @@ def test_native_planner(tmp_path: Path, capfd: pytest.CaptureFixture[str], sourc
     if not project:
         command.append(str(entry))
     subprocess.run(command, check=True, timeout=30)
-    if source == "causal":
+    if source in ("causal", "delayed_feedback"):
         diagnostics = capfd.readouterr().err
         assert "no explicit local effect grant" not in diagnostics, diagnostics
     program = tmp_path / source

@@ -114,7 +114,7 @@ module DelayedFeedback:
                 _ =
                     entry = try current(window) can Abort.Panic
                     outcome: u64 = get entry.outcome else return DeliveryReport{accepted: count, remaining: window.next - window.first, stop: DeliveryStop.AwaitingOutcome}
-                    return DeliveryReport{accepted: count, remaining: window.next - window.first, stop: DeliveryStop.Refused} if not Delivery.accept(entry.ticket, entry.decision, outcome)
+                    return DeliveryReport{accepted: count, remaining: window.next - window.first, stop: DeliveryStop.Refused} if not (Delivery.accept(entry.ticket, entry.decision, outcome) can Abort.Panic)
                 window.first <- window.first + 1
             remaining = window.next - window.first
             DeliveryReport{accepted: limit, remaining: remaining, stop: DeliveryStop.Drained if remaining == 0 else DeliveryStop.Limit}

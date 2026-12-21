@@ -236,7 +236,19 @@ def retryable(window: mutable DelayedFeedback::Window&, storage: view[PolicyFeed
         _: false
         error reason: reason == expected and window.first == first
 
-def snapshots(history: PolicyVersions::History&) -> i32 error[FeedbackError] can[Memory.Allocate, Abort.Panic]:
+handler static SnapshotReceiver(storage: view[PolicyFeedback::Snapshot[u64]]) for DelayedFeedback::Delivery:
+    def accept(ticket: DelayedFeedback::Ticket, source: DelayedFeedback::Decision, outcome: u64) -> bool:
+        catch PolicyFeedback::snapshot_for(storage, ticket, source) can Abort.Panic:
+            saved: saved.value == 41 and outcome == 77
+            error _: false
+
+def refuses_missing_evidence(window: mutable DelayedFeedback::Window&, storage: view[PolicyFeedback::Snapshot[u64]]) -> bool error[FeedbackError] can[DelayedFeedback::ReceiveFeedback, Abort.Panic]:
+    can DelayedFeedback::Delivery as DelayedFeedback::ReceiveFeedback:
+        can DelayedFeedback::Delivery with SnapshotReceiver(storage):
+            report = try DelayedFeedback::deliver_report(window, 1) can Abort.Panic
+            return matches(report, 0, 2, DelayedFeedback::DeliveryStop.Refused) and window.first == 0
+
+def snapshots(history: PolicyVersions::History&) -> i32 error[FeedbackError] can[DelayedFeedback::ReceiveFeedback, Memory.Allocate, Abort.Panic]:
     storage: mutable PolicyFeedback::Snapshot[u64][2] = []
     window: mutable DelayedFeedback::Window = try DelayedFeedback::opened(9, 2) can[Memory.Allocate, Abort.Panic]
     return 61 if:
@@ -260,6 +272,7 @@ def snapshots(history: PolicyVersions::History&) -> i32 error[FeedbackError] can
             _ =
                 foreign: PolicyFeedback::Snapshot[u64][2] = []
                 return 71 if not (retryable(&window, foreign[:], FeedbackError.UnknownDecision) can Abort.Panic)
+                return 75 if not (try refuses_missing_evidence(&window, foreign[:]) can[DelayedFeedback::ReceiveFeedback, Abort.Panic])
             stale[0] <- storage[0]
             return 65 if not (try snapshot_matches(storage[:], &window, 0, 41, 77) can Abort.Panic)
             _ = try PolicyFeedback::record_snapshot(&window, history, origin(2, 1), action(), storage[:], 43.u64()) can Abort.Panic
@@ -278,7 +291,7 @@ def snapshots(history: PolicyVersions::History&) -> i32 error[FeedbackError] can
         return 74 if window.first != 3 or window.next != 3
         0 if expired.entry.outcome == null and expired.snapshot.value == 43 else 72
 
-def check_snapshots() -> i32 can[Memory.Allocate, Abort.Panic]:
+def check_snapshots() -> i32 can[DelayedFeedback::ReceiveFeedback, Memory.Allocate, Abort.Panic]:
     history: mutable PolicyVersions::History =
         catch PolicyVersions::history(initial_selection(), 2) can[Memory.Allocate, Abort.Panic]:
             value: value
@@ -291,7 +304,7 @@ def check_snapshots() -> i32 can[Memory.Allocate, Abort.Panic]:
                 error _:
                     return 70
         return 69 if reply != 1
-    catch snapshots(&history) can[Memory.Allocate, Abort.Panic]:
+    catch snapshots(&history) can[DelayedFeedback::ReceiveFeedback, Memory.Allocate, Abort.Panic]:
         result: result
         error _: 71
 
