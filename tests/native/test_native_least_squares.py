@@ -155,7 +155,8 @@ def test_scalar_regression_preserves_coefficient_identity() -> None:
 
 
 @pytest.mark.parametrize("packed_input", [True, False])
-def test_mixed_scalar_fit_reads_and_validates_each_column(packed_input: bool) -> None:
+def test_mixed_scalar_fit_reads_and_validates_each_column(packed_input: bool, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(affine, "_idle", deque(maxlen=1))
     contract = Contract(("input",), "output")
     packed = array("d", [1.0, 2.0])
     values = [3.0, 5.0]
@@ -219,6 +220,35 @@ def test_packed_inputs_preserve_immutable_columns_without_caching_mutations(monk
     assert not affine._idle
 
 
+def test_mutable_features_share_one_slot_within_the_column_budget(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(affine, "_idle", deque(maxlen=1))
+    monkeypatch.setattr(affine, "_MAX_RETAINED_ROWS", 6)
+    contract = Contract(("input",), "output")
+    first, second, third = (tuple(float(i + j) for i in range(2)) for j in range(3))
+    labels = (1.0, 3.0)
+    for keys in (first, second, third):
+        fit_affine(contract, keys, labels, cost=1.0)
+    workspace = affine._idle[0]
+    reused = workspace.columns[id(first)][1]
+    mutable = list(first)
+    for slope in (2.0, -2.0, 2.0):
+        assert fit_affine(contract, mutable, labels, cost=1.0).slope == slope
+        assert workspace.inputs is reused
+        assert list(workspace.columns) == [id(second), id(third)]
+        mutable.reverse()
+        for keys in (second, third):
+            assert fit_affine(contract, keys, labels, cost=1.0).invoke(keys[0]) == 1.0
+            assert workspace.inputs is not reused
+    # A tuple miss can reclaim the temporary slot without a second eviction.
+    fit_affine(contract, first, labels, cost=1.0)
+    assert workspace.inputs is reused
+    assert list(workspace.columns) == [id(second), id(third), id(first)]
+    mutable[0] = math.nan
+    with pytest.raises(ValueError, match="finite floats"):
+        fit_affine(contract, mutable, labels, cost=1.0)
+    assert not affine._idle
+
+
 def test_scalar_feature_rotation_evicts_the_least_recent_input(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(affine, "_idle", deque(maxlen=1))
     monkeypatch.setattr(affine, "_MAX_RETAINED_ROWS", 6)
@@ -279,6 +309,7 @@ def test_small_scalar_columns_obey_count_and_shape_limits(monkeypatch: pytest.Mo
 
 
 def test_nested_scalar_fit_keeps_outer_columns_private(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(affine, "_idle", deque(maxlen=1))
     episodes = native.load("episodes")
     assert episodes is not None
     contract = Contract(("input",), "output")
@@ -293,13 +324,19 @@ def test_nested_scalar_fit_keeps_outer_columns_private(monkeypatch: pytest.Monke
         solve(*buffers)
 
     monkeypatch.setattr(episodes, "scalar_regression", nested)
-    outer = fit_affine(contract, (0.0, 1.0), (1.0, 3.0), cost=1.0)
+    features = (0.0, 1.0)
+    outer = fit_affine(contract, features, (1.0, 3.0), cost=1.0)
     assert outer.invoke(3.0) == 7.0
     again = fit_affine(contract, [1.0, 2.0], [4.0, 5.0], cost=1.0)
     assert again.invoke(3.0) == 6.0
-    assert len(calls) == 3
-    for first, inner_buffer, reused in zip(*calls, strict=True):
+    restored = fit_affine(contract, features, [2.0, 5.0], cost=1.0)
+    assert restored.invoke(3.0) == 11.0
+    assert len(calls) == 4
+    for index, (first, inner_buffer, mutable, reused) in enumerate(zip(*calls, strict=True)):
         assert first is reused and first is not inner_buffer
+        assert mutable is not inner_buffer
+        # Only the list input needs a separate slot. All scratch space is reused.
+        assert (mutable is first) == (index != 0)
 
 
 def test_scalar_scratch_retention_does_not_limit_training(monkeypatch: pytest.MonkeyPatch) -> None:

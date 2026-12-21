@@ -62,6 +62,7 @@ _MAX_INPUT_COLUMNS = 128
 class _ScalarWorkspace:
     def __init__(self, count: int) -> None:
         self.inputs = np.empty(count)
+        self.spare: np.ndarray | None = self.inputs
         self.targets = np.empty(count)
         self.partials = np.empty(count)
         self.coefficients = array("d", [0.0, 0.0])
@@ -70,23 +71,25 @@ class _ScalarWorkspace:
 
     def select(self, keys: Sequence[Any]) -> bool:
         """Borrow a validated feature column or reserve private space for a copy."""
-        if type(keys) is not tuple:
-            # A list can change between calls. Never write over a live tuple's column.
-            self.columns.clear()
-            return False
-        identity = id(keys)
-        saved = self.columns.get(identity)
-        if saved is not None:
-            # The strong reference keeps the identity unique without comparing
-            # floats to other objects that Python considers equal.
-            self.columns.move_to_end(identity)
-            self.inputs = saved[1]
-            return True
-        if self.columns:
-            if len(self.columns) >= self.capacity:
-                _, (_, self.inputs) = self.columns.popitem(last=False)
-            else:
-                self.inputs = np.empty(len(keys))
+        immutable = type(keys) is tuple
+        if immutable:
+            identity = id(keys)
+            saved = self.columns.get(identity)
+            if saved is not None:
+                # The strong reference keeps the identity unique without comparing
+                # floats to other objects that Python considers equal.
+                self.columns.move_to_end(identity)
+                self.inputs = saved[1]
+                return True
+        # Lists need a fresh copy each time. Keep their destination available
+        # across tuple hits, but let the next tuple miss claim it.
+        if self.spare is not None:
+            self.inputs = self.spare
+        elif len(self.columns) >= self.capacity:
+            _, (_, self.inputs) = self.columns.popitem(last=False)
+        else:
+            self.inputs = np.empty(len(keys))
+        self.spare = None if immutable else self.inputs
         return False
 
 

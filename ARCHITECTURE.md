@@ -2853,8 +2853,10 @@ recently used column supplies space on eviction. The total feature budget
 is 65,536 rows across at most 128 columns. With target and scratch buffers
 this uses at most 1.5 MiB of numeric columns, plus tuple objects, their
 floats and bookkeeping. Larger fits still run without retention.
-Changing row count in the workspace or copying a list of inputs
-drops the saved columns. Targets are read on every fit. Caller-owned
+Changing row count drops the saved columns. Lists are copied on every
+fit into one reusable slot within the same budget. If full, the workspace
+evicts only its least recently used tuple to obtain this slot. The next
+tuple miss can reclaim it. Targets are read on every fit. Caller-owned
 packed inputs are borrowed for the call and never retained. They do not
 evict same-sized tuple columns, even when the targets require copying.
 
