@@ -1,7 +1,7 @@
 include "../../src/nca/native/learning/policy_feedback.elisa.inc"
 
 def decision(revision: u64) -> DelayedFeedback::Decision:
-    DelayedFeedback::Decision{lineage: 7, revision: revision, bundle: 3, route: 19, dependencies: 20, chosen: 5, executed: 9, fallback: true}
+    DelayedFeedback::Decision{publication: 0, lineage: 7, revision: revision, bundle: 3, route: 19, dependencies: 20, chosen: 5, executed: 9, fallback: true}
 
 def rejected(window: mutable DelayedFeedback::Window&, ticket: DelayedFeedback::Ticket, expected: FeedbackError) -> bool can[Abort.Panic]:
     catch DelayedFeedback::settle(window, ticket, 42) can Abort.Panic:
@@ -422,8 +422,17 @@ def snapshots(history: PolicyVersions::History&) -> i32 error[FeedbackError] can
             first = try PolicyFeedback::record_snapshot(&window, history, origin(0, 0), action(), storage[:], 41.u64()) can Abort.Panic
             return 62 if not (missing_snapshot(storage[:], origin(0, 0, 8).ticket, first) can Abort.Panic)
             _ =
-                different = DelayedFeedback::Decision{lineage: 7, revision: 1, bundle: 10, route: 19, dependencies: 21, chosen: 5, executed: 9, fallback: true}
+                different = DelayedFeedback::Decision{publication: 0, lineage: 7, revision: 1, bundle: 10, route: 19, dependencies: 21, chosen: 5, executed: 9, fallback: true}
                 return 64 if not (missing_snapshot(storage[:], origin(0, 0).ticket, different) can Abort.Panic)
+            _ =
+                changed = DelayedFeedback::Decision{publication: 0, lineage: 7, revision: 2, bundle: 11, route: 19, dependencies: 20, chosen: 5, executed: 9, fallback: true}
+                return 151 if not (missing_snapshot(storage[:], origin(0, 0).ticket, changed) can Abort.Panic)
+            _ =
+                later = DelayedFeedback::Decision{publication: 1, lineage: 7, revision: 1, bundle: 10, route: 19, dependencies: 20, chosen: 5, executed: 9, fallback: true}
+                return 152 if not (missing_snapshot(storage[:], origin(0, 0).ticket, later) can Abort.Panic)
+            _ =
+                other = DelayedFeedback::Decision{publication: 0, lineage: 7, revision: 1, bundle: 10, route: 19, dependencies: 20, chosen: 5, executed: 5, fallback: false}
+                return 153 if not (missing_snapshot(storage[:], origin(0, 0).ticket, other) can Abort.Panic)
             _ = try PolicyFeedback::record_snapshot(&window, history, origin(1, 1), action(), storage[:], 42.u64()) can Abort.Panic
             return 63 if not (rejects_snapshot(&window, history, origin(2, 1), storage[:], FeedbackError.Full) can Abort.Panic)
             try DelayedFeedback::settle(&window, origin(1, 1).ticket, 0) can Abort.Panic
@@ -434,6 +443,8 @@ def snapshots(history: PolicyVersions::History&) -> i32 error[FeedbackError] can
                 foreign: PolicyFeedback::Snapshot[u64][2] = []
                 return 71 if not (retryable(&window, foreign[:], FeedbackError.UnknownDecision) can Abort.Panic)
                 return 75 if not (try refuses_missing_evidence(&window, foreign[:]) can[DelayedFeedback::ReceiveFeedback, Abort.Panic])
+            stale[0] <- PolicyFeedback::Snapshot[u64]{origin: origin(0, 1), revision: 1, bundle: 10, action: action(), value: 42}
+            return 154 if not (retryable(&window, stale[:], FeedbackError.UnknownDecision) can Abort.Panic)
             stale[0] <- storage[0]
             return 65 if not (try snapshot_matches(storage[:], &window, 0, 41, 77) can Abort.Panic)
             _ = try PolicyFeedback::record_snapshot(&window, history, origin(2, 1), action(), storage[:], 43.u64()) can Abort.Panic

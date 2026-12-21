@@ -28,7 +28,7 @@ module PolicyFeedback:
                         found: found
                         error _:
                             raise FeedbackError.UnknownPublication
-                DelayedFeedback::Decision{lineage: origin.lineage, revision: issued.revision, bundle: issued.bundle,
+                DelayedFeedback::Decision{publication: origin.publication, lineage: origin.lineage, revision: issued.revision, bundle: issued.bundle,
                         route: action.route, dependencies: action.dependencies, chosen: action.chosen,
                         executed: action.executed, fallback: action.fallback}
             _ = try DelayedFeedback::record(window, decision) can Abort.Panic
@@ -38,13 +38,16 @@ module PolicyFeedback:
         # even when several replies carried the same policy revision.
         struct Snapshot[T]:
             origin: Origin
-            dependencies: u64
+            revision: u64
+            bundle: u64
+            action: Action
             value: T
 
         def record_snapshot[T](window: mutable DelayedFeedback::Window&, history: PolicyVersions::History&, origin: Origin, action: Action, storage: mutable view[Snapshot[T]], value: T) -> DelayedFeedback::Decision error[FeedbackError] can[Abort.Panic]:
             raise FeedbackError.InvalidWindow if storage.len == 0 or storage.len != window.slots.count
             decision = try record(window, history, origin, action) can Abort.Panic
-            storage[(origin.ticket.sequence % storage.len.u64()).usize()] <- Snapshot[T]{origin: origin, dependencies: action.dependencies, value: value}
+            storage[(origin.ticket.sequence % storage.len.u64()).usize()] <- Snapshot[T]{origin: origin,
+                    revision: decision.revision, bundle: decision.bundle, action: action, value: value}
             decision
 
         # Read during delivery, or immediately after take before recording
@@ -52,7 +55,7 @@ module PolicyFeedback:
         def snapshot_for[T](storage: view[Snapshot[T]], ticket: DelayedFeedback::Ticket, decision: DelayedFeedback::Decision) -> Snapshot[T] error[FeedbackError] can[Abort.Panic]:
             raise FeedbackError.InvalidWindow if storage.len == 0
             saved = storage[(ticket.sequence % storage.len.u64()).usize()]
-            try check_identity(saved.origin, saved.dependencies, ticket, decision)
+            try check_identity(saved.origin, saved.revision, saved.bundle, saved.action, ticket, decision)
             saved
 
         struct Delivery[T]:
@@ -97,12 +100,17 @@ module PolicyFeedback:
             raise FeedbackError.UnknownDecision if:
                 saved.entry.ticket.stream != learner.stream or saved.entry.ticket.sequence != learner.next
                 saved.entry.outcome == null
-            try check_identity(saved.snapshot.origin, saved.snapshot.dependencies, saved.entry.ticket, saved.entry.decision)
+            try check_identity(saved.snapshot.origin, saved.snapshot.revision, saved.snapshot.bundle,
+                    saved.snapshot.action, saved.entry.ticket, saved.entry.decision)
             saved
 
     private:
         @inline(always)
-        def check_identity(origin: Origin, dependencies: u64, ticket: DelayedFeedback::Ticket, decision: DelayedFeedback::Decision) -> void error[FeedbackError]:
+        def check_identity(origin: Origin, revision: u64, bundle: u64, action: Action, ticket: DelayedFeedback::Ticket, decision: DelayedFeedback::Decision) -> void error[FeedbackError]:
             raise FeedbackError.UnknownDecision if:
                 ticket.stream == 0 or origin.ticket.stream != ticket.stream or origin.ticket.sequence != ticket.sequence
-                origin.lineage != decision.lineage or dependencies != decision.dependencies
+                origin.lineage != decision.lineage or origin.publication != decision.publication
+                revision != decision.revision or bundle != decision.bundle
+                action.route != decision.route or action.dependencies != decision.dependencies
+                action.chosen != decision.chosen or action.executed != decision.executed
+                action.fallback != decision.fallback

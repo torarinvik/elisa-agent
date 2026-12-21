@@ -3624,7 +3624,12 @@ between the live and private writes.
 For bounded delivery, call `snapshot_for` inside the handler and refuse
 delivery on lookup failure. It also works immediately after
 `take` before any new record. Supply the delivered ticket and decision.
-It checks the stream, sequence, lineage and dependency ID. A reused slot
+Live and deferred lookups compare the stream, sequence, lineage,
+publication, revision, bundle, route, dependency ID, chosen action,
+executed action and fallback flag. Direct decision constructors must
+supply the publication sequence. Read the saved dependency ID through
+`snapshot.action.dependencies`. The check assumes accurate identifiers
+and cannot validate the contents of an arbitrary payload. A reused slot
 rejects the old ticket. This is an identity check, not a liveness test.
 Retirement alone does not erase the slot. A consumer retaining data past
 delivery must own a copy. The owner must serialize access to both stores.
