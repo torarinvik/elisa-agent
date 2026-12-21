@@ -211,6 +211,11 @@ def replaying_retained_indexed_batches() -> tuple[Callable[[], int], Callable[[]
     return _appending(typed=True, scheduled_batches=64, retained_session=True)
 
 
+def replaying_retained_packed_batches() -> tuple[Callable[[], int], Callable[[], None]]:
+    """Return every round immediately from the same 64 batches via flat buffers."""
+    return _appending(typed=True, scheduled_batches=64, retained_session=True, packed=True)
+
+
 def replaying_retained_indexed_windows() -> tuple[Callable[[], int], Callable[[], None]]:
     """Submit 64 batches in four retained windows of 16 ready batches."""
     return _appending(typed=True, scheduled_batches=64, window_batches=16)
@@ -232,13 +237,13 @@ def replaying_fresh_label_windows() -> tuple[Callable[[], int], Callable[[], Non
 
 
 def _appending(*, typed: bool, indexed: bool = False, indexed_votes: bool = False,
-               scheduled_batches: int = 0, retained_session: bool = False,
+               scheduled_batches: int = 0, retained_session: bool = False, packed: bool = False,
                window_batches: int = 0, catalogued: bool = False,
                fresh_labels: bool = False) -> tuple[Callable[[], int], Callable[[], None]]:
     import numpy as np
 
     from nca.learning.inquiry import (
-        IndexedInquiryReplay, IndexedInquiryRound, IndexedInquirySession, Inquiry, InquiryActionCatalog,
+        IndexedInquiryReplay, IndexedInquirySession, Inquiry, InquiryActionCatalog,
         replay_indexed_inquiry,
     )
     from nca.learning.relevance import Relevance
@@ -263,12 +268,28 @@ def _appending(*, typed: bool, indexed: bool = False, indexed_votes: bool = Fals
     alternatives = np.asarray([action for _, action in pairs], dtype=np.int64)
 
     schedule: IndexedInquiryReplay | None = None
-    rounds: list[IndexedInquiryRound] = []
+    rounds: list[tuple[np.ndarray, np.ndarray]] = []
     windows: list[IndexedInquiryReplay] = []
     if retained_session:
         full_queries = np.zeros((len(pairs), rows.shape[1]), dtype=np.int64)
         full_queries[:, 0] = queries.ravel()
         batches = [slice(start, stop) for start, stop in zip([0, *ends[:-1]], ends, strict=True)]
+
+        spans = [(batch, slice(batch.start * rows.shape[1], batch.stop * rows.shape[1])) for batch in batches]
+
+        def run_packed() -> int:
+            rounds.clear()
+            readings = memoryview(rows.ravel())
+            labels = memoryview(ids)
+            verdict_bytes = memoryview(flags.view(np.uint8))
+            questions = memoryview(full_queries.ravel())
+            asked = memoryview(alternatives)
+            with IndexedInquirySession(rows.shape[1], action_count=len(catalog.actions),
+                                       largest=1, price=.1, limit=1) as learner:
+                for batch, span in spans:
+                    rounds.append(learner.step_packed(readings[span], labels[batch], verdict_bytes[batch],
+                                                      questions, asked))
+            return len(rows)
 
         def run_retained() -> int:
             rounds.clear()
@@ -355,9 +376,9 @@ def _appending(*, typed: bool, indexed: bool = False, indexed_votes: bool = Fals
 
     def check() -> None:
         if retained_session:
-            if any(batch.view.tolist() != [0] for batch in rounds):
+            if any(view.tolist() != [0] for view, _ in rounds):
                 raise RuntimeError("expected a stable one-probe view")
-            votes = [batch.votes for batch in rounds]
+            votes = [values for _, values in rounds]
         elif window_batches:
             if any(window.view.tolist() != [0] or not np.all(window.lengths == 1) for window in windows):
                 raise RuntimeError("expected a stable one-probe view")
@@ -372,7 +393,7 @@ def _appending(*, typed: bool, indexed: bool = False, indexed_votes: bool = Fals
             raise RuntimeError("incremental votes differ from scalar judgement replay")
 
     if retained_session:
-        return run_retained, check
+        return (run_packed if packed else run_retained), check
     if window_batches:
         return (run_catalogued_windows if catalogued else run_windows), check
     return (run_schedule if scheduled_batches else run), check

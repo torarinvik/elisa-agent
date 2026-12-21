@@ -734,6 +734,57 @@ def test_indexed_session_retains_native_state_and_returns_owned_results() -> Non
         learner.step(rows[:0], actions[:0], good[:0], queries[6:], asked[6:])
 
 
+def test_packed_rounds_use_immediate_feedback_and_keep_independent_results() -> None:
+    rng = np.random.default_rng(72)
+    readings = rng.integers(0, 3, (48, 4), dtype=np.int64)
+    actions = np.arange(48, dtype=np.int64) % 2
+    questions = readings[::8]
+    asked = actions[:6]
+    settings = dict(largest=1, action_count=2, limit=1, price=.1)
+    with IndexedInquirySession(4, **settings) as packed, IndexedInquirySession(4, **settings) as ordinary:
+        previous = False
+        for start in range(0, 48, 12):
+            rows = readings[start:start + 12, ::-1]
+            labels = actions[start:start + 12]
+            good = (rows[:, 0] == 1) ^ previous
+            expected = ordinary.step(rows, labels, good, questions, asked)
+            view, votes = packed.step_packed(memoryview(rows.ravel()).toreadonly(), memoryview(labels),
+                                             memoryview(good.view(np.uint8)), memoryview(questions.ravel()),
+                                             memoryview(asked))
+            np.testing.assert_array_equal(view, expected.view)
+            np.testing.assert_array_equal(votes, expected.votes)
+            previous = bool(votes[0, 0] > votes[0, 1])
+            view.fill(-1)
+            votes.fill(-1)
+        empty = memoryview(actions[:0])
+        assert packed.step_packed(empty, empty, memoryview(b""), empty, empty)[1].shape == (0, 2)
+    with pytest.raises(RuntimeError, match="closed"):
+        packed.step_packed(empty, empty, memoryview(b""), empty, empty)
+
+
+def test_packed_round_rejects_bad_columns_before_learning() -> None:
+    rows = memoryview(np.zeros(4, dtype=np.int64))
+    actions = rows[:2]
+    flags = memoryview(b"\x01\x01")
+    with IndexedInquirySession(2, largest=1, action_count=1) as session:
+        for column, bad, error in (
+            (0, memoryview(np.zeros((2, 2), dtype=np.int64)), ValueError),
+            (0, rows[::2], ValueError),
+            (0, memoryview(np.zeros(4, dtype=np.int32)), TypeError),
+            (1, actions[:1], ValueError),
+            (2, memoryview(b"\x01\x02"), ValueError),
+            (2, memoryview(np.ones(2, dtype=bool)), TypeError),
+            (3, rows[:3], ValueError),
+            (4, memoryview(np.array([0, 1], dtype=np.int64)), ValueError),
+        ):
+            columns = [rows, actions, flags, rows, actions]
+            columns[column] = bad
+            with pytest.raises(error):
+                session.step_packed(*columns)
+        _, votes = session.step_packed(rows[:0], actions[:0], flags[:0], rows, actions)
+        np.testing.assert_array_equal(votes, np.zeros((2, 2)))
+
+
 def test_a_closed_native_learner_rejects_every_retained_entry() -> None:
     from nca.learning.inquiry import IndexedInquirySession
 

@@ -2347,6 +2347,17 @@ the native `close_indexed_inquiry` call, and every later step, replay or
 close of the same learner is rejected. A session that is never closed is
 released when its capsule is collected.
 
+For an immediate answer to each incoming batch, `step_packed` accepts
+five flat contiguous memoryviews. Readings and queries use row-major
+order at the session width. These columns and both action ID columns use
+native signed 64-bit integers. Verdicts use unsigned bytes with values
+zero or one. The call borrows the inputs and returns a pair of independent
+NumPy arrays for the current probe order and the two votes per query.
+It uses the same Elisa validation and state update as `step`. The retained
+online CPU control requires 64 separate replies for 64 batches of 512
+judgements, including input slicing, output allocation and session closure.
+The producer may use each reply to construct its next batch.
+
 A producer with stable action labels can open the session with an
 `InquiryActionCatalog`. The catalog's `prepare` method resolves labels into
 a read-only action column that both `step` and `replay` can reuse. A prepared

@@ -540,6 +540,13 @@ def test_inquiry_control_sizes_cover_the_whole_suite() -> None:
     sizes = suite["FIXED_STEPS_PER_BATCH"]
     assert inquiry == {provider for provider in sizes if provider.startswith("learning.inquiry:")}
     assert sizes["learning.inquiry:replaying_fresh_label_windows"] == 64 * 512
+    online = "learning.inquiry:replaying_retained_packed_batches"
+    assert suite["FORMS"]["learning.inquiry:replaying_retained_indexed_batches"] == ("single step", online)
+    assert online not in suite["FORMS"]
+    assert sizes[online] == 64 * 512
+    arguments = next(args for _, provider, _, args, _ in suite["WORKLOADS"] if provider == online)
+    assert arguments == ("--entry", "step_retained_inquiry", "--calls-per-batch", "64",
+                         "--entry", "close_indexed_inquiry", "--calls-per-batch", "1")
 
 
 def test_short_batch_cannot_be_compensated_by_a_larger_batch() -> None:

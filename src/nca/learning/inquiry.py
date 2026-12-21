@@ -870,6 +870,11 @@ class IndexedInquiryScheduleError(ValueError):
         self.completed = completed
 
 
+_PROBE_DTYPE = np.dtype(np.int64)
+_VOTE_DTYPE = np.dtype(np.float64)
+_SIGNED_64_FORMATS = ("q", "l") if array("l").itemsize == 8 else ("q",)
+
+
 class IndexedInquirySession:
     """An online inquiry whose history and counts are owned by Elisa."""
 
@@ -912,20 +917,46 @@ class IndexedInquirySession:
         )
         if rows.shape[1] != self._probes:
             raise ValueError("inquiry readings must use the session's probe width")
-        view = np.empty(self._probes, dtype=np.int64)
-        votes = np.empty((len(query_codes), 2), dtype=np.float64)
+        view, votes = self._step(
+            np.ascontiguousarray(rows), np.ascontiguousarray(action_codes),
+            np.ascontiguousarray(good).view(np.uint8), np.ascontiguousarray(queries),
+            np.ascontiguousarray(query_codes),
+        )
+        return IndexedInquiryRound(view, votes)
+
+    def step_packed(self, rows: memoryview, actions: memoryview, good: memoryview,
+                    queries: memoryview, asked: memoryview) -> tuple[np.ndarray, np.ndarray]:
+        """Return owned (view, votes) immediately for one flat, contiguous round.
+
+        Supply native signed 64-bit readings and action IDs, and unsigned byte
+        verdicts (0 or 1). Flatten both reading matrices in row-major order
+        using the session's probe width. Inputs are borrowed only for this call.
+        """
+        if (type(rows) is not memoryview or type(actions) is not memoryview or type(good) is not memoryview
+                or type(queries) is not memoryview or type(asked) is not memoryview):
+            raise TypeError("expected packed memoryviews")
+        if (rows.format not in _SIGNED_64_FORMATS or actions.format not in _SIGNED_64_FORMATS
+                or good.format != "B" or queries.format not in _SIGNED_64_FORMATS or asked.format not in _SIGNED_64_FORMATS):
+            raise TypeError("expected native int64 columns and unsigned byte verdicts")
+        if (rows.ndim != 1 or actions.ndim != 1 or good.ndim != 1 or queries.ndim != 1 or asked.ndim != 1
+                or not (rows.c_contiguous and actions.c_contiguous and good.c_contiguous
+                        and queries.c_contiguous and asked.c_contiguous)):
+            raise ValueError("expected flat contiguous inquiry columns")
+        return self._step(rows, actions, good, queries, asked)
+
+    def _step(self, rows: np.ndarray | memoryview, actions: np.ndarray | memoryview,
+              good: np.ndarray | memoryview, queries: np.ndarray | memoryview,
+              asked: np.ndarray | memoryview) -> tuple[np.ndarray, np.ndarray]:
+        view = np.empty(self._probes, _PROBE_DTYPE)
+        votes = np.empty((len(asked), 2), _VOTE_DTYPE)
         with self._lock:
             if self._handle is None:
                 raise RuntimeError("indexed inquiry session is closed")
             try:
-                held = self._kernel.step_retained_inquiry(
-                    self._handle, rows.ravel(), np.ascontiguousarray(action_codes),
-                    np.ascontiguousarray(good).view(np.uint8), queries.ravel(),
-                    np.ascontiguousarray(query_codes), votes.ravel(), view,
-                )
+                held = self._kernel.step_retained_inquiry(self._handle, rows, actions, good, queries, asked, votes, view)
             except self._kernel.EpisodeError as error:
                 raise ValueError("invalid indexed inquiry round") from error
-        return IndexedInquiryRound(view[:held], votes)
+        return view[:held], votes
 
     def replay(self, rows: np.ndarray, actions: np.ndarray | PreparedInquiryActions, good: np.ndarray,
                ends: np.ndarray, queries: np.ndarray, asked: np.ndarray | PreparedInquiryActions,
@@ -1021,7 +1052,7 @@ def replay_indexed_inquiry(rows: np.ndarray, actions: np.ndarray, good: np.ndarr
     ends, query_ends = _indexed_ends(ends, query_ends)
     width = rows.shape[1]
     view, lengths = np.empty(width, np.int64), np.empty(len(ends), np.int64)
-    votes = np.empty((len(asked), 2), np.float64)
+    votes = np.empty((len(asked), 2), _VOTE_DTYPE)
     kernel = _episodes()
     try:
         held = kernel.replay_indexed_inquiry(
