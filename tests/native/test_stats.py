@@ -511,6 +511,43 @@ def test_native_binomial_bound_is_above_and_near_the_exact_cdf() -> None:
     assert 0.0 < bound(300, 16384, 0.05) < 1e-99
 
 
+def test_cutoff_pruning_matches_unpruned_search_at_split_boundaries() -> None:
+    from math import nextafter
+
+    from nca import stats
+
+    native = stats._NATIVE
+    if not hasattr(native, "certified_cutoff"):
+        pytest.skip("the statistics kernel is not built")
+
+    def unpruned(cases: int, level: float, rate: float) -> int:
+        if native.binomial_cdf_upper(0, cases, rate) >= level:
+            return -1
+        low, high = 0, cases
+        while high - low > 1:
+            middle = (low + high) // 2
+            if native.binomial_cdf_upper(middle, cases, rate) < level:
+                low = middle
+            else:
+                high = middle
+        return low
+
+    for cases in (1, 31, 128, 1025):
+        for level in (0.001, 0.125, 0.5, 0.875):
+            for split in (2, 4, 8, 16):
+                boundary = (1 - level) / split
+                for rate in (nextafter(boundary, 0.0), boundary, nextafter(boundary, 1.0)):
+                    assert stats.certified_cutoff(cases, level, rate) == unpruned(cases, level, rate)
+
+    cases, rate = 1_000_000, 0.0001
+    plans = DecisionPlans(ahead=8)
+    for index in range(8):
+        planned = plans.plan(0.5, index, 1, cases, rate)
+        assert planned is not None
+        level, cutoff = planned
+        assert cutoff == stats.certified_cutoff(cases, level, rate) == unpruned(cases, level, rate)
+
+
 def test_native_cutoff_is_the_bisection_of_the_bound(monkeypatch: pytest.MonkeyPatch) -> None:
     import random
 

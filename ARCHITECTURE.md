@@ -2670,6 +2670,14 @@ the Poisson-binomial mass and upper tail for unequal probabilities.
 The Agent statistics API supplies separate conservative probability
 and complement bounds to `PoissonBinomial::tail_above`, preserving the
 precision of the original inputs during conversion.
+
+For small tolerances, Agent skips the leading bisection midpoints above
+Learn’s outward-rounded Markov threshold. At each skipped count the true
+CDF is already at least the largest requested level, so every decision
+would reject that midpoint. The remaining search follows the same intervals
+as the full bisection without assuming monotonicity of numerical errors.
+The scalar and batched searches compute midpoints from the interval width
+to avoid adding two large counts.
 `tests/native/test_stats.py`
 checks the bound against exact rational sums and the cutoff against the
 Python bisection; the bound's soundness rests on IEEE rounding of single
