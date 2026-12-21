@@ -8,10 +8,11 @@ module Routes:
     private:
         def nearest(distance: view[i64], settled: view[bool]) -> i64 can[Abort.Panic]:
             requires distance.len == settled.len
-            for cost in distance |index: mutable i64 = 0, best: mutable i64 = -1| -> best:
+            ensure result < distance.len.i64()
+            for index, cost in distance.enumerate() |best: mutable i64 = -1| -> best:
+                invariant best < distance.len.i64()
                 if cost >= 0 and not settled[index] and (best < 0 or cost < distance[best]):
-                    best <- index
-                index <- index + 1
+                    best <- index.i64()
 
         def reconstruct(previous: view[i64], last: i64, cost: i64) -> Route can[Memory.Allocate, Abort.Panic]:
             requires last >= 0 and last.usize() < previous.len

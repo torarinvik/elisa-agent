@@ -100,11 +100,11 @@ module RelevanceState:
         # the table could fill past half or an action has no records.
         def judge(settings: Settings&, records: Records&, classes: Classes&, codes: view[i64], actions: view[i64], good: view[u8]) -> i64 can[Memory.Allocate, Abort.Panic]:
             members, ends = family(settings.width, settings.largest)
-            assert(ends[:].len >= 2)
             judge_family(settings, records, classes, members[:], ends[:], codes, actions, good)
 
         def judge_family(settings: Settings&, records: Records&, classes: Classes&, members: view[i64], ends: view[i64], codes: view[i64], actions: view[i64], good: view[u8], fresh: bool = false, source_width: i64 = -1) -> i64 can[Abort.Panic]:
-            requires ends.len >= 2
+            # A family without sets has nothing to judge.
+            return Judged if ends.len < 2
             _ =
                 row_width = settings.width if source_width < 0 else source_width.usize()
                 sets = ends.len - 1
@@ -132,11 +132,11 @@ module RelevanceState:
         # The weight judging each query good and the weight judging it bad, two to a query.
         def votes(settings: Settings&, records: Records&, classes: Classes&, queries: view[i64], asked: view[i64], tallies: mutable view[f64]) -> void can[Memory.Allocate, Abort.Panic]:
             members, ends = family(settings.width, settings.largest)
-            assert(ends[:].len >= 2)
             votes_family(settings, records, classes, members[:], ends[:], queries, asked, tallies)
 
         def votes_family(settings: Settings&, records: Records&, classes: Classes&, members: view[i64], ends: view[i64], queries: view[i64], asked: view[i64], tallies: mutable view[f64], source_width: i64 = -1) -> void can[Memory.Allocate, Abort.Panic]:
-            requires ends.len >= 2
+            # A family without sets casts no votes.
+            return if ends.len < 2
             sets: usize = ends.len - 1
             # All actions can borrow the same observation row.
             row_width = settings.width if source_width < 0 else source_width.usize()

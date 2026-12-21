@@ -377,7 +377,7 @@ module InquiryLoop:
     # The offer chosen: the one believed good by the widest majority, the earliest among
     # equals; failing any, a guess among those no bad majority judges, or among all.
     def choice(settings: Inquirer&, state: mutable Inquiring&, view: view[i64], offers: Offered&) -> usize can[Memory.Allocate, Abort.Panic]:
-        selected, following =
+        selected, following = |state|
             tallies: darray[f64] = votes(settings, state, view, offers)
             decision(tallies[:], state.random)
         state.random <- following
@@ -423,7 +423,7 @@ module InquiryLoop:
     def votes(settings: Inquirer&, state: mutable Inquiring&, view: view[i64], offers: Offered&) -> darray[f64] can[Memory.Allocate, Abort.Panic]:
         tallies: mutable darray[f64] = [0.0 for _ in 0..<2 * offers.count]
         return tallies if state.good.count == 0
-        _ =
+        _ = |state|
             asked: darray[i64] =
                 grouped: ActionGroups = grouping(state)
                 [kind_of(grouped, state, offers.actions[offer]) for offer in 0..<offers.count]
