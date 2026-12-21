@@ -2660,7 +2660,12 @@ uses Elisa Learn's `BinomialBound::cdf_above` from
 `estimation/confidence/binomial.elisa`, also exposed through
 `stats.binomial_cdf_upper`. Learn owns the outward rounding and scaling
 of the probability calculation. Agent owns the risk allocation and the
-decision to certify. Learn also computes Clopper–Pearson endpoints and
+decision to certify. Agent chooses the audit count, stage count and
+separation between observations. Learn's `ProbabilityBound` supplies the
+downward-rounded quotient for each allocation, uncapped upward addition
+for ledger charges, the negative log bound and pair-product reductions.
+Only the unordered pair upper bound caps the result at one. The separated
+pair sum uses ordinary binary64 arithmetic. Learn also computes Clopper–Pearson endpoints and
 the Poisson-binomial mass and upper tail for unequal probabilities.
 The Agent statistics API supplies separate conservative probability
 and complement bounds to `PoissonBinomial::tail_above`, preserving the

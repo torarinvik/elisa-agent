@@ -15,28 +15,11 @@ def poisson_binomial_upper(probabilities: view[f64], complements: view[f64], obs
 def poisson_binomial_pmf(probabilities: view[f64], complements: view[f64]) -> darray[f64] can[Memory.Allocate, Abort.Panic]:
     PoissonBinomial::mass(probabilities, complements) can[Memory.Allocate, Abort.Panic]
 
-# Upper bound on min(1, sum of unordered products) without subtraction.
 def pair_risk_upper(risks: view[f64]) -> f64:
-    total: f64 =
-        for value in risks |total: f64 = 0.0, prefix: f64 = 0.0| -> total:
-            total <- ProbabilityBound::sum(total, ProbabilityBound::product(prefix, value))
-            sum: f64 = prefix + value
-            prefix <-
-                if prefix == 0.0 or value == 0.0 or sum == -log(0.0):
-                    sum
-                else:
-                    nextafter(sum, -log(0.0))
-    total
+    ProbabilityBound::pair_sum_above(risks)
 
-# Sum products whose indices are separated by at least gap, without subtraction.
 def pair_gap_sum(risks: view[f64], gap: i64) -> f64:
-    n: i64 = risks.len.i64()
-    return 0.0 if gap <= 0 or gap >= n
-    return
-        for step in 0..<(n - gap) |total: f64 = 0.0, suffix: f64 = 0.0| -> total:
-            i: i64 = n - gap - 1 - step
-            suffix += risks[i + gap]
-            total += risks[i] * suffix
+    ProbabilityBound::separated_pair_sum(risks, gap)
 
 def binomial_cdf_upper(k: i64, n: i64, rate: f64) -> f64:
     BinomialBound::cdf_above(k, n, rate)
@@ -53,32 +36,16 @@ def certified_cutoff(cases: i64, level: f64, tolerance: f64) -> i64:
         else:
             high <- (low + high) / 2
 
-# Uncapped upward addition for nonnegative risk-account contributions.
-# FastTwoSum detects only downward rounding; exact sums retain their value.
 def nonnegative_add_upper(a: f64, b: f64) -> f64:
-    infinity: f64 = -log(0.0)
-    return log(-1.0) if a != a or b != b or a < 0.0 or b < 0.0
-    return b if a == 0.0
-    return a if b == 0.0
-    return infinity if a == infinity or b == infinity
-    larger: f64 = a if a >= b else b
-    smaller: f64 = b if a >= b else a
-    total: f64 = larger + smaller
-    nextafter(total, infinity) if total != infinity and smaller - (total - larger) > 0.0 else total
+    ProbabilityBound::add_above(a, b)
 
 def negative_log_upper(level: f64) -> f64:
-    return log(-1.0) if level != level or level <= 0.0 or level >= 1.0
-    # No reciprocal: every positive binary64 input has a finite logarithm.
-    # Outward rounding assumes libm's error is within the adjacent value.
-    return nextafter(-log(level), -log(0.0))
+    ProbabilityBound::negative_log_above(level)
 
-# The largest binary64 no greater than total / audits, for a count that binary64 holds exactly
-# and a total far enough from underflow that the fused remainder keeps its sign.
 def audit_share(total: f64, audits: i64) -> f64:
     requires audits >= 1 and audits <= 9007199254740992
     requires total >= 1.0e-280 and total < 1.0
-    level: f64 = total / audits.f64()
-    nextafter(level, 0.0) if fma(level, audits.f64(), -total) > 0.0 else level
+    ProbabilityBound::divide_below(total, audits)
 
 def stage_level(confidence: f64, decisions: i64, stages: i64) -> f64:
     requires decisions >= 1 and decisions <= 9007199254740992 and stages >= 1 and stages <= 9007199254740992
