@@ -126,7 +126,7 @@ def fit_affine(contract: Contract, keys: Sequence[Any], labels: Sequence[Any], *
     copy_targets = type(labels) in (tuple, list)
     if copy_inputs or copy_targets:
         buffers = _buffers(count)
-        reused = buffers.select(keys)
+        reused = copy_inputs and buffers.select(keys)
         inputs, targets = buffers.inputs, buffers.targets
         partials, coefficients = buffers.partials, buffers.coefficients
         # Only a successful exact-float copy can establish this identity.

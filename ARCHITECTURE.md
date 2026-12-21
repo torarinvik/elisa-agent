@@ -2853,9 +2853,10 @@ recently used column supplies space on eviction. The total feature budget
 is 65,536 rows across at most 128 columns. With target and scratch buffers
 this uses at most 1.5 MiB of numeric columns, plus tuple objects, their
 floats and bookkeeping. Larger fits still run without retention.
-Changing row count or supplying mutable inputs to the copying path
+Changing row count in the workspace or copying a list of inputs
 drops the saved columns. Targets are read on every fit. Caller-owned
-packed arrays are borrowed for the call and never retained.
+packed inputs are borrowed for the call and never retained. They do not
+evict same-sized tuple columns, even when the targets require copying.
 
 The CPU gate charges both copy entries to the host. After warmup,
 `scalar_fit`, `scalar_feedback` (alternating target tuples) and
@@ -2863,7 +2864,9 @@ The CPU gate charges both copy entries to the host. After warmup,
 and zero `pack_scalar_examples` calls per fit. `scalar_rotating` cycles
 32 distinct batches, twice the 16 columns that fit at this size, and
 requires a full pair copy on every call. `scalar_mixed` uses packed
-inputs and copies the tuple targets every time. Each workload solves
+inputs and copies the tuple targets every time. `scalar_interleaved`
+alternates tuple and packed inputs with changing targets and requires
+only the target copy on every warmed call. Each workload solves
 again on 4,096 pairs. Learn owns
 the centered statistics, constant-input rule and numeric checks. Agent
 owns the interface contract, declared cost and persisted identity.

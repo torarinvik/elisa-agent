@@ -121,6 +121,7 @@ def child_report(command: list[str], share: float, growth: bool | None = None) -
         "learning.acquisition:scalar_fit": ["pack_scalar_examples", "pack_feedback"],
         "learning.acquisition:scalar_feedback": ["pack_scalar_examples", "pack_feedback"],
         "learning.acquisition:scalar_replaced": ["pack_scalar_examples", "pack_feedback"],
+        "learning.acquisition:scalar_interleaved": ["pack_scalar_examples", "pack_feedback"],
         "learning.acquisition:scalar_rotating": ["pack_scalar_examples"],
         "learning.acquisition:scalar_mixed": ["pack_feedback"],
         "learning.acquisition:centered_projection": ["pack_regression_examples"],
@@ -133,7 +134,8 @@ def child_report(command: list[str], share: float, growth: bool | None = None) -
     calls = dict(zip(entries, rates or [1] * len(entries), strict=True))
     calls.update(dict.fromkeys(hosts, 1))
     if provider in ("learning.acquisition:scalar_fit", "learning.acquisition:scalar_feedback",
-                    "learning.acquisition:scalar_replaced"):
+                    "learning.acquisition:scalar_replaced",
+                    "learning.acquisition:scalar_interleaved"):
         calls["pack_scalar_examples"] = 0
     entries.extend(hosts)
     return dict(provider=provider, kernel=kernel, entry=entries if len(entries) > 1 else entries[0],
@@ -264,6 +266,7 @@ def test_every_other_form_names_a_native_control() -> None:
         "learning.acquisition:prototype_fit", "learning.acquisition:centroid_fit",
         "learning.acquisition:scalar_fit", "learning.acquisition:scalar_feedback",
         "learning.acquisition:scalar_replaced",
+        "learning.acquisition:scalar_interleaved",
         "learning.acquisition:scalar_rotating",
         "learning.acquisition:scalar_mixed",
         "learning.acquisition:polynomial_graph_rows", "learning.acquisition:polynomial_graph_callbacks",
@@ -426,6 +429,7 @@ def test_milestone_fails_closed_on_incomplete_or_failed_child(
     ("learning.acquisition:scalar_fit", ("pack_scalar_examples", "pack_feedback")),
     ("learning.acquisition:scalar_feedback", ("pack_scalar_examples", "pack_feedback")),
     ("learning.acquisition:scalar_replaced", ("pack_scalar_examples", "pack_feedback")),
+    ("learning.acquisition:scalar_interleaved", ("pack_scalar_examples", "pack_feedback")),
     ("learning.acquisition:scalar_rotating", ("pack_scalar_examples",)),
     ("learning.acquisition:scalar_mixed", ("pack_feedback",)),
     ("learning.inquiry:replaying", ("pack_judgements",)),
@@ -444,7 +448,8 @@ def test_host_boundary_calls_are_counted_without_native_credit(provider: str, ex
     kernel = "episodes" if provider.startswith("learning.") else provider.split(":")[0]
     counts = gate["HOST_BOUNDARIES"][kernel, provider]
     if provider in ("learning.acquisition:scalar_fit", "learning.acquisition:scalar_feedback",
-                    "learning.acquisition:scalar_replaced"):
+                    "learning.acquisition:scalar_replaced",
+                    "learning.acquisition:scalar_interleaved"):
         assert counts == {"pack_scalar_examples": 0, "pack_feedback": 1}
     else:
         assert counts == dict.fromkeys(expected, 2 if provider.startswith("learning.inquiry:appending") else 1)

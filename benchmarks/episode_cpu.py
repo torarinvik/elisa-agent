@@ -86,6 +86,7 @@ for provider in ("prototype_fit", "centroid_fit"):
 HOST_BOUNDARIES["episodes", "learning.acquisition:scalar_fit"] = {"pack_scalar_examples": 0, "pack_feedback": 1}
 HOST_BOUNDARIES["episodes", "learning.acquisition:scalar_feedback"] = {"pack_scalar_examples": 0, "pack_feedback": 1}
 HOST_BOUNDARIES["episodes", "learning.acquisition:scalar_replaced"] = {"pack_scalar_examples": 0, "pack_feedback": 1}
+HOST_BOUNDARIES["episodes", "learning.acquisition:scalar_interleaved"] = {"pack_scalar_examples": 0, "pack_feedback": 1}
 HOST_BOUNDARIES["episodes", "learning.acquisition:scalar_rotating"] = {"pack_scalar_examples": 1}
 HOST_BOUNDARIES["episodes", "learning.acquisition:scalar_mixed"] = {"pack_feedback": 1}
 HOST_BOUNDARIES["episodes", "learning.acquisition:vector_fit"] = {"pack_affine_examples": 1}
@@ -317,6 +318,7 @@ CONVERSIONS = {
     "learning.acquisition:scalar_fit": "learning.acquisition:scalar_packed",
     "learning.acquisition:scalar_feedback": "learning.acquisition:scalar_packed",
     "learning.acquisition:scalar_replaced": "learning.acquisition:scalar_packed",
+    "learning.acquisition:scalar_interleaved": "learning.acquisition:scalar_packed",
     "learning.acquisition:scalar_rotating": "learning.acquisition:scalar_packed",
     "learning.acquisition:scalar_mixed": "learning.acquisition:scalar_packed",
     "learning.acquisition:polynomial_snapshots": "learning.acquisition:polynomial_packed",
@@ -522,6 +524,7 @@ WORKLOADS: tuple[tuple[str, str, str, tuple[str, ...], tuple[str, ...]], ...] = 
     ("scalar regression, tuples", "learning.acquisition:scalar_fit", "episodes", ("--entry", "scalar_regression"), ()),
     ("scalar regression, changing feedback", "learning.acquisition:scalar_feedback", "episodes", ("--entry", "scalar_regression"), ()),
     ("scalar regression, changing tuples", "learning.acquisition:scalar_replaced", "episodes", ("--entry", "scalar_regression"), ()),
+    ("scalar regression, interleaved tuple and packed inputs", "learning.acquisition:scalar_interleaved", "episodes", ("--entry", "scalar_regression"), ()),
     ("scalar regression, rotating tuples", "learning.acquisition:scalar_rotating", "episodes", ("--entry", "scalar_regression"), ()),
     ("scalar regression, mixed", "learning.acquisition:scalar_mixed", "episodes", ("--entry", "scalar_regression"), ()),
     ("scalar regression, packed", "learning.acquisition:scalar_packed", "episodes", ("--entry", "scalar_regression"), ()),

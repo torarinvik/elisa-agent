@@ -26,7 +26,7 @@ from __future__ import annotations
 
 import random
 from array import array
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from itertools import chain
 
 from nca import native
@@ -147,7 +147,7 @@ def scalar_mixed() -> Checked:
     return _scalar_fit(packed_inputs=True, packed_targets=False)
 
 
-def _scalar_batches(inputs: tuple[tuple[float, ...], ...]) -> Checked:
+def _scalar_batches(inputs: tuple[Sequence[float], ...]) -> Checked:
     outputs = tuple(tuple(2.0 * value + offset for value in column) for offset, column in enumerate(inputs))
     current = 0
     latest = fit_affine(CONTRACT, inputs[current], outputs[current], cost=1.0)
@@ -173,6 +173,12 @@ def scalar_feedback() -> Checked:
 def scalar_replaced() -> Checked:
     base = tuple(float(index % 79) for index in range(4096))
     return _scalar_batches((base, tuple(reversed(base))))
+
+
+def scalar_interleaved() -> Checked:
+    """Alternate immutable observations with a borrowed packed column."""
+    base = tuple(float(index % 79) for index in range(4096))
+    return _scalar_batches((base, array("d", reversed(base))))
 
 
 def scalar_rotating() -> Checked:

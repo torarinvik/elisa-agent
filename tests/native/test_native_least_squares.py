@@ -199,6 +199,26 @@ def test_scalar_input_reuse_requires_validated_tuple_identity() -> None:
     assert not affine._idle
 
 
+def test_packed_inputs_preserve_immutable_columns_without_caching_mutations(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(affine, "_idle", deque(maxlen=1))
+    contract = Contract(("input",), "output")
+    keys = (0.0, 1.0, 2.0)
+    labels = (1.0, 3.0, 5.0)
+    packed = array("d", reversed(keys))
+    assert fit_affine(contract, keys, labels, cost=1.0).slope == 2.0
+    saved = affine._idle[0].columns[id(keys)]
+    for slope in (-2.0, 2.0):
+        assert fit_affine(contract, packed, labels, cost=1.0).slope == slope
+        assert list(affine._idle[0].columns) == [id(keys)]
+        assert affine._idle[0].columns[id(keys)] is saved
+        packed.reverse()
+        assert fit_affine(contract, keys, labels, cost=1.0).slope == 2.0
+    packed[0] = math.nan
+    with pytest.raises(ValueError):
+        fit_affine(contract, packed, labels, cost=1.0)
+    assert not affine._idle
+
+
 def test_scalar_feature_rotation_evicts_the_least_recent_input(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(affine, "_idle", deque(maxlen=1))
     monkeypatch.setattr(affine, "_MAX_RETAINED_ROWS", 6)
