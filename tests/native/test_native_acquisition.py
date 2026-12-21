@@ -5,6 +5,7 @@ import os
 import random
 from collections.abc import Hashable, Sequence
 from pathlib import Path
+from typing import Any
 from unittest.mock import patch
 
 import pytest
@@ -289,6 +290,59 @@ def test_consecutive_acquisition_matches_scalar_draws(libraries: dict[str, Path]
             assert batch.levels[index] == one.level
         assert (many.decisions, many.labels, many.level) == (one.decisions, one.labels, one.level)
         assert first.position == second.position
+
+
+def test_parameter_growth_checks_geometry_before_copying_completed_rows() -> None:
+    from nca import native
+
+    kernel = native.load("episodes")
+    if kernel is None:
+        pytest.skip("native episodes unavailable")
+    previous = b"abcdef"
+    for count, completed, size in ((0, 0, 12), (3, 4, 12), (4, 1, 12), (3, 2, 11), (3, 1, 6), (3, 1, 3)):
+        target = bytearray(b"!" * size)
+        with pytest.raises(kernel.EpisodeError):
+            kernel.widen_acquisition_parameters(previous, target, count, completed)
+        assert target == b"!" * size
+    target = bytearray(b"!" * 12)
+    kernel.widen_acquisition_parameters(previous, target, 3, 2)
+    assert target == b"ab!!cd!!!!!!"
+    generator = random.Random(19)
+    for width, count, done in ((0, 5, 4), (1, 4096, 4095), (64, 128, 127), (4096, 16, 16)):
+        source = generator.randbytes(width * count)
+        stride = width + 3
+        target = bytearray(stride * count)
+        kernel.widen_acquisition_parameters(source, target, count, done)
+        assert target == b"".join(source[i * width:(i + 1) * width] + bytes(3)
+                                  for i in range(done)) + bytes(stride * (count - done))
+
+
+def test_growth_after_a_completed_fit_retries_only_the_suffix(libraries: dict[str, Path]) -> None:
+    learner = NativeAcquirer(libraries["learner"], train=3, tolerance=0.1, confidence=0.1,
+                             validation_cases=200, capacity=2)
+    keys = (17, 231, 55)
+    stream = FreshCases((bytes([i]), bytes([i ^ key])) for key in keys for i in range(203))
+    run = learner._packed_series
+    starts: list[tuple[int, int]] = []
+
+    def wider_second_fit(examining: Any, series: dict[str, int], drawing: dict[str, int], cases: Any,
+                         parameters: bytearray | memoryview, counters: Any, levels: Any, progress: Any) -> None:
+        starts.append((series["index"], drawing["first"]))
+        if series["room"] == 1:
+            # Run one real decision, then simulate a larger fit request at row two.
+            run(examining, series, drawing, cases, memoryview(parameters)[:1], memoryview(counters)[:7],
+                memoryview(levels)[:1], progress)
+            counters[7], counters[12] = -4, 4
+        else:
+            run(examining, series, drawing, cases, parameters, counters, levels, progress)
+
+    with patch.object(learner, "_packed_series", wider_second_fit):
+        batch = learner.decide_many(stream, 3, room=1)
+    assert starts == [(0, 0), (1, 203)]
+    assert batch.room == 4
+    assert [batch.acquired(i).parameters for i in range(3)] == [bytes([key]) for key in keys]
+    assert learner.decisions == 3
+    assert learner.labels == stream.position == 609
 
 
 def test_series_grows_parameter_room_and_keeps_results(libraries: dict[str, Path]) -> None:

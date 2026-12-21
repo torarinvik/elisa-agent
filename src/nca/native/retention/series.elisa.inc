@@ -54,6 +54,20 @@ extend Native:
                 progress[1] += counters[row + 1]
 
     public:
+        # A later fit can need wider rows. Copy only committed decisions
+        # into fresh storage, leaving padding and the retry suffix untouched.
+        def widen_parameters(previous: view[u8], expanded: mutable view[u8], count: usize, completed: usize) -> void error[EpisodeError] can[Abort.Panic]:
+            raise EpisodeError.InvalidContract if:
+                count == 0 or completed > count or expanded.len <= previous.len
+                previous.len % count != 0 or expanded.len % count != 0
+            return if previous.len == 0
+            width = previous.len / count
+            stride = expanded.len / count
+            for row in 0..<completed |expanded|:
+                start = row * width
+                for column, value in previous[start:start + width].enumerate() |expanded|:
+                    expanded[row * stride + column] <- value
+
         def acquire_packed_series(examining: Examining, series: AcquisitionSeries, drawing: Drawing, cases: LabelledCases, parameters: mutable view[u8], counters: mutable view[i64], levels: mutable view[f64], progress: mutable view[i64]) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             try check_examining(examining, cases)
             raise EpisodeError.InvalidContract if drawing.first.usize() > cases.input_ends.len

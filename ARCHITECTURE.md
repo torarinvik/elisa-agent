@@ -2748,7 +2748,10 @@ either borrow a packed stream validated once per call or generate fresh
 cases from the current cursor. Each decision advances by its actual draws,
 including those spent on failed fits. Python records completed decisions
 even on error and retries only the unfinished suffix when the parameter
-buffer grows. The batch exposes individual results on demand.
+buffer grows. When a later fit requires wider rows, Python allocates a
+fresh zero-filled buffer. Elisa checks both row layouts before copying
+the completed parameter rows, leaving padding and the unfinished suffix
+untouched. The batch exposes individual results on demand.
 
 `NativeAcquirer.first_decisions` takes the first decision of many streams of
 one source in one call, each at decision 0's share of the confidence.

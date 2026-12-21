@@ -100,6 +100,7 @@ class NativeAcquirer:
         if module is None or not hasattr(module, "acquire_fitted") or not hasattr(module, "acquire_sourced"):
             raise RuntimeError("native acquisition requires a compiled episodes extension with acquire_sourced")
         self._acquire, self._acquire_sourced = module.acquire_fitted, module.acquire_sourced
+        self._widen_parameters = getattr(module, "widen_acquisition_parameters", None)
         self._packed_series = getattr(module, "acquire_packed_series", None)
         self._source_series = getattr(module, "acquire_source_series", None)
         self._acquire_many = getattr(module, "acquire_source_rows", None)
@@ -162,7 +163,7 @@ class NativeAcquirer:
             run, inputs = self._source_series, (stream.path, stream.settings)
         else:
             run, inputs = self._packed_series, (stream.labelled._record,)
-        if run is None:
+        if run is None or self._widen_parameters is None:
             raise RuntimeError("consecutive acquisition requires a rebuilt episodes extension")
         levels = array("d", [0.0]) * count
         counters = array("q", [0]) * (7 * count)
@@ -193,8 +194,8 @@ class NativeAcquirer:
                 if counters[7 * done] != _NEEDS_ROOM or needed <= room:
                     raise RuntimeError("invalid native acquisition progress")
                 expanded = bytearray(needed * count)
-                for index in range(done):
-                    expanded[index * needed:index * needed + room] = parameters[index * room:(index + 1) * room]
+                if done and room:
+                    self._widen_parameters(parameters, expanded, count, done)
                 parameters, room = expanded, needed
                 self._series_width = needed
         return AcquisitionBatch(counters, levels, parameters, room)
