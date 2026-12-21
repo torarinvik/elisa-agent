@@ -192,22 +192,7 @@ def tail_block_summary(log_probs: view[f64], reference: view[i64], blocks: mutab
             return [] if reference[k] < 0 or reference[k] >= width
         off, block_scale, _ =
             for k in start..<stop |off: f64 = log(0.0), block_scale: f64 = 0.0, block_correction: f64 = 0.0| -> (off, block_scale, block_correction):
-                peak, peak_index =
-                    for j in 0..<width |peak: f64 = log(0.0), peak_index: i64 = -1| -> (peak, peak_index):
-                        reading: f64 = log_probs[k * width + j]
-                        if j != reference[k] and reading > peak:
-                            peak <- reading
-                            peak_index <- j
-                last: i64 = width if peak_index >= 0 else 0
-                rest, _ =
-                    for j in 0..<last |rest: f64 = 0.0, correction: f64 = 0.0| -> (rest, correction):
-                        reading: f64 = log_probs[k * width + j]
-                        if j != reference[k] and j != peak_index and reading != log(0.0):
-                            adjusted: f64 = exp(reading - peak) - correction
-                            next: f64 = rest + adjusted
-                            correction <- (next - rest) - adjusted
-                            rest <- next
-                row_off: f64 = peak + log1p(rest) if peak_index >= 0 else peak
+                row_off = LogWeights::excluding(log_probs[k * width:(k + 1) * width], reference[k].usize())
                 row: f64 = LogWeights::add(log_probs[k * width + reference[k]], row_off)
                 off <- LogWeights::add(off, row_off)
                 excess: f64 = row if row > 0.0 else 0.0
