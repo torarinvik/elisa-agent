@@ -53,6 +53,8 @@ def test_core_and_its_tests_import_only_declared_dependencies() -> None:
     declared = {distribution(r) for r in requirements if isinstance(r, str)}
     build = {distribution(r) for r in config.get("build-system", {}).get("requires", [])}
     assert "elisa_learn" not in declared | build, "Agent consumes Learn through native sources"
+    for script in (ROOT / "benchmarks").rglob("*.py"):
+        assert all(name.split(".")[0] != "elisa_learn" for name in imported_modules(script)), script
     owners = metadata.packages_distributions()
     allowed = set(sys.stdlib_module_names) | {"nca"} | declared
     test_modules = {p.stem for p in (ROOT / "tests").rglob("*.py")}
@@ -123,13 +125,15 @@ def test_native_dependencies_stay_within_core_and_declared_learn_interfaces() ->
     from nca.native import ABI, LEARN_INTERFACES
 
     external = set()
-    pending = {p for p in PACKAGE.rglob("*.elisa*") if p.name.endswith((".elisa", ".elisa.inc"))}
+    roots = (PACKAGE, ROOT / "tests", ROOT / "benchmarks")
+    pending = {p for root in roots for p in root.rglob("*.elisa*") if p.name.endswith((".elisa", ".elisa.inc"))}
     seen = set()
     while pending:
         path = pending.pop()
         if path in seen:
             continue
         seen.add(path)
+        root = next(folder for folder in roots if path.is_relative_to(folder))
         for name in native_includes(path.read_text()):
             if name.startswith(("std:", "@std/")):
                 relative = Path(name[4:] if name.startswith("std:") else name[5:])
@@ -137,12 +141,16 @@ def test_native_dependencies_stay_within_core_and_declared_learn_interfaces() ->
                 continue
             if name.startswith(("./", "../")):
                 target = (path.parent / name).resolve()
-                assert target.is_relative_to(PACKAGE) and target.is_file(), (path, name)
+                assert target.is_file() and (target.is_relative_to(PACKAGE) or target.is_relative_to(root)), (path, name)
                 pending.add(target)
             else:
+                if root != PACKAGE and name in {"expert_abi.elisa", "expert_requests.elisa"}:
+                    assert (ABI / name).is_file() and not (path.parent / name).exists(), (path, name)
+                    continue
                 assert name in LEARN_INTERFACES, (path, name)
                 # Both search locations precede the public Learn source directory.
                 for folder in (path.parent, ABI):
                     assert not (folder / name).exists(), (path, "shadows Learn", folder / name)
-                external.add(name)
+                if root == PACKAGE:
+                    external.add(name)
     assert external == set(LEARN_INTERFACES)
