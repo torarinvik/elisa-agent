@@ -379,6 +379,50 @@ def test_a_type_installed_after_a_run_is_routed_to(libraries: dict[str, Path]) -
     assert list(known.choices) == [1] and known.accepted == 1
 
 
+def test_restore_checks_route_identity_before_copying_evidence(libraries: dict[str, Path]) -> None:
+    def make(first: str = "expert", second: str = "hesitant", rate: float = 0.25,
+             source: str = "source") -> NativeChooser:
+        chooser = NativeChooser(libraries["describer"], width=WIDTH, signals=("seldom",))
+        chooser.install(Expert(libraries[first], source, "sink"), [1.0, 0.0, 0.0])
+        chooser.install(Expert(libraries[second], source, "sink"), [0.0, 1.0, 0.0])
+        chooser.explore([0], rate=rate, cap=2.0)
+        return chooser
+
+    original = make()
+    original.run(packed([bytes([255, 128, 128])]), input_type="source", output_type="sink",
+                 budget=10, confidence=0.5, workspace=Workspace(1, WIDTH), feedback=array("d", [1.0]))
+    state = pickle.loads(pickle.dumps(original.snapshot()))
+    same = make()
+    same.restore(state)
+    assert same.snapshot() == state
+    for other in (make("hesitant", "expert"), make(rate=0.5), make(source="different")):
+        before = other.snapshot()
+        assert before != state
+        with pytest.raises(ValueError):
+            other.restore(state)
+        assert other.snapshot() == before
+    original.add_key(0, [0.0, 0.0, 1.0])
+    with pytest.raises(ValueError):
+        original.restore(state)
+
+
+def test_restore_rejects_unbound_or_foreign_hosted_state(libraries: dict[str, Path]) -> None:
+    first = NativeChooser(libraries["describer"], width=WIDTH)
+    second = NativeChooser(libraries["describer"], width=WIDTH)
+    for chooser in (first, second):
+        chooser.install(HostedExpert(python_step("expert"), "source", "sink"))
+    state = pickle.loads(pickle.dumps(first.snapshot()))
+    first.restore(state)
+    with pytest.raises(ValueError):
+        second.restore(state)
+    # The old pickle constructor supplies only learned arrays.
+    with pytest.raises(ValueError):
+        first.restore(type(state)(*state.arrays()))
+    first.sharpness *= 2
+    with pytest.raises(ValueError):
+        first.restore(state)
+
+
 def test_a_state_keeps_its_layout_and_fits_only_its_chooser(libraries: dict[str, Path]) -> None:
     native = NativeChooser(libraries["describer"], width=WIDTH)
     native.install(Expert(libraries["expert"], "source", "sink"))

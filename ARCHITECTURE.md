@@ -64,6 +64,16 @@ until one confirms with its belief times its confidence at the threshold,
 none waits, or the next would pass the batch or step budget. Records of what
 accepted answers were paid are published only when the whole batch succeeds.
 
+A `NativeChooser` snapshot records which routing configuration owns the
+learned columns. Restore checks layout and configuration before copying.
+Native registrations can share snapshots when the ordered library paths,
+type names, costs, groups, keys, description settings and exploration
+parameters match. Hosted callbacks bind a snapshot to its original chooser.
+Snapshots without this information cannot be restored. Equality still
+compares learned values so independent implementations can be compared.
+Library paths identify registrations only. Hosts must version their paths
+when replacing binaries or changing the meaning of an expert.
+
 Native callers can supply an expert for an empty library path by installing
 a static `Native::HostStep` handler around `Native::run_routed_controlled`.
 The handler receives the expert index, message, previous answer, output
@@ -2711,9 +2721,9 @@ a crossing decides the share: the generated binding converts a record and
 borrows an array in some 20 ns each (0.22 µs for `fit_trust`'s two records
 and six arrays), and the Python wrapper of each operation adds the rest.
 These controls check their results apart. A chooser's snapshot keeps the
-layout of its arrays and lends them out, so restoring compares one tuple
-and copies nine slices (0.2 µs, was 0.96 µs), and the chooser reuses its
-routing record while a run's terms stay the same. Five 256-batch samples
+layout of its arrays and lends them out. Restore checks that layout and
+the cached configuration identity, then copies nine slices. The chooser
+reuses its routing record while a run's terms stay the same. Five 256-batch samples
 each on 13 December 2026, CPU outside Elisa, time a batch and the check's
 CPU a batch; every control met the growth allowance:
 

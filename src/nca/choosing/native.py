@@ -7,7 +7,9 @@ explored by each observation's feedback, publishing records and exploring state 
 """
 from __future__ import annotations
 
+import hashlib
 import math
+import uuid
 from array import array
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
@@ -19,6 +21,16 @@ from nca.episodes import Expert, HostedExpert, Packed, Result, Step, Workspace
 SIGNALS = ("given", "seldom", "stale")
 """What a signal of doubt reads: a value given with each expert, how seldom the expert was asked, or how long
 ago it was last asked, as ``nca.exploring.allowance.Counts`` reads them when every asking is noted."""
+
+
+@dataclass(frozen=True)
+class _RoutingIdentity:
+    width: int
+    sharpness: float
+    signals: tuple[str, ...]
+    types: tuple[str, ...]
+    columns: tuple[bytes, ...]
+    hosted_owner: uuid.UUID | None
 
 
 @dataclass(frozen=True)
@@ -35,6 +47,9 @@ class ChooserState:
     last: array[int]
     tally: array[int]
     usual: array[float]
+    # Equality compares learned values, including across different backends.
+    # Restore additionally requires the configuration that gave the slots meaning.
+    identity: _RoutingIdentity | None = field(default=None, repr=False, compare=False)
     layout: tuple[tuple[str, int], ...] = field(init=False, repr=False, compare=False)
     """The typecode and length of each array, in the order of the fields. A state lends out each of its arrays
     for as long as it lives, so none of them can be resized and the layout stays true."""
@@ -44,8 +59,8 @@ class ChooserState:
         object.__setattr__(self, "layout", _layout(self.arrays()))
         object.__setattr__(self, "_lent", tuple(map(memoryview, self.arrays())))
 
-    def __reduce__(self) -> tuple[type[ChooserState], tuple[array, ...]]:
-        return ChooserState, self.arrays()
+    def __reduce__(self) -> tuple[type[ChooserState], tuple[object, ...]]:
+        return ChooserState, (*self.arrays(), self.identity)
 
     def arrays(self) -> tuple[array, ...]:
         """The learned arrays, in the order of the fields."""
@@ -112,6 +127,8 @@ class NativeChooser:
         self._learned = (self._confirmed, self._paid, self._allowances, self._given_up, self._trust, self._taken,
                          self._last, self._tally, self._usual)
         # The layout of the learned arrays, kept until an expert or an exploring grows them.
+        self._identity: _RoutingIdentity | None = None
+        self._hosted_owner: uuid.UUID | None = None
         self._shape: tuple[tuple[str, int], ...] | None = None
         # The routing record of the latest run, reused while its terms stay the same.
         self._routing: tuple[tuple[object, ...], dict[str, int | float]] | None = None
@@ -146,6 +163,8 @@ class NativeChooser:
             raise ValueError("an expert needs one finite value for each given signal")
         # An expert the host steps has an empty path.
         if isinstance(expert, HostedExpert):
+            if self._hosted_owner is None:
+                self._hosted_owner = uuid.uuid4()
             self._steps[len(self)] = expert.step
         self._paths += b"\0" if isinstance(expert, HostedExpert) else native.library_path(expert.library)
         self._columns.extend((len(self._paths), self._type(expert.input_type), self._type(expert.output_type),
@@ -156,7 +175,7 @@ class NativeChooser:
         self._taken.append(0)
         self._last.append(-1)
         # A new expert may bring a type the cached routing record did not know.
-        self._shape, self._routing = None, None
+        self._shape, self._routing, self._identity = None, None, None
         if values is not None:
             self._keys.extend(values)
             self._owners.append(len(self) - 1)
@@ -168,6 +187,7 @@ class NativeChooser:
             raise IndexError("no expert has this index")
         self._keys.extend(self._validated_key(key))
         self._owners.append(index)
+        self._identity = None
 
     def _validated_key(self, key: Sequence[float]) -> array[float]:
         values = array("d", key)
@@ -196,7 +216,7 @@ class NativeChooser:
         self._allowances.append(min(start, cap))
         self._given_up.append(0.0)
         self._trust.extend([max(trust, floor)] * len(self.signals))
-        self._shape = None
+        self._shape, self._identity = None, None
         return index
 
     def allowance(self, exploring: int) -> float:
@@ -224,17 +244,33 @@ class NativeChooser:
         """How often an expert has been asked."""
         return self._taken[index]
 
+    def _routing_identity(self) -> _RoutingIdentity:
+        # Hash each packed column separately without copying the key matrix.
+        # Only registration changes these columns. Repeated restores reuse the result.
+        identity = self._identity
+        if (identity is None or identity.width != self.width or identity.sharpness != self.sharpness
+                or identity.signals != self.signals):
+            columns = (self._describer, self._paths, self._columns, self._keys, self._owners,
+                       self._parameters, self._groups, self._given, self._kinds, self._lasting)
+            identity = _RoutingIdentity(self.width, self.sharpness, self.signals, tuple(self._types),
+                                        tuple(hashlib.sha256(column).digest() for column in columns),
+                                        self._hosted_owner)
+            self._identity = identity
+        return identity
+
     def snapshot(self) -> ChooserState:
         """A copy of what the chooser has learned."""
         return ChooserState(self._confirmed[:], self._paid[:], self._allowances[:], self._given_up[:],
-                            self._trust[:], self._taken[:], self._last[:], self._tally[:], self._usual[:])
+                            self._trust[:], self._taken[:], self._last[:], self._tally[:], self._usual[:],
+                            self._routing_identity())
 
     def restore(self, state: ChooserState) -> None:
         """Return to what a snapshot of this chooser held, with the same experts and explorings."""
         if self._shape is None:
             self._shape = _layout(self._learned)
-        if state.layout != self._shape:
-            raise ValueError("the state was not taken from a chooser with these experts and explorings")
+        identity = self._routing_identity()
+        if state.layout != self._shape or (state.identity is not identity and state.identity != identity):
+            raise ValueError("the state was not taken from a chooser with this routing configuration")
         confirmed, paid, allowances, given_up, trust, taken, last, tally, usual = self._learned
         confirmed[:], paid[:], allowances[:], given_up[:], trust[:] = (state.confirmed, state.paid, state.allowances,
                                                                        state.given_up, state.trust)
