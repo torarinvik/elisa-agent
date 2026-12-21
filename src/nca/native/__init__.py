@@ -46,6 +46,7 @@ _KEPT: WeakValueDictionary[str, ModuleType] = WeakValueDictionary()
 LEARN_SOURCES = "ELISA_LEARN_SOURCES"
 LEARN_INTERFACES = (
     "estimation/centered_fit.elisa",
+    "estimation/confidence/binomial.elisa",
     "estimation/least_squares.elisa",
     "estimation/linear.elisa",
     "estimation/log_mixture.elisa",

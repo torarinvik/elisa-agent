@@ -504,6 +504,8 @@ def test_native_binomial_bound_is_above_and_near_the_exact_cdf() -> None:
         assert exact <= found <= 1
         if exact > Fraction(1, 10 ** 300) and found < 1:
             assert found <= exact * (1 + Fraction(1, 10 ** 9))
+    assert bound(-1, 0, 0.0) == 0.0
+    assert bound(0, 10**12, 0.5) == math.nextafter(0.0, 1.0)
     # Many trials stay within k steps and within the range of a double.
     assert 0.5 < bound(10 ** 6, 10 ** 9, 1e-3) < 0.5006
     assert 0.0 < bound(300, 16384, 0.05) < 1e-99

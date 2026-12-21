@@ -2625,13 +2625,13 @@ admits, refuses and spends labels as the Python path does. Fitting,
 screening and the durable history still run as Python orchestration, once a
 decision.
 
-Planning a fixed-size test (`validation_plan`) bisects on
-`stats.binomial_cdf_upper`. That bound summed a table of n × k entries; it
-now multiplies the chance of no failure by the sum of the odds terms, each
-from the one before, every operation rounded up
-([BinomialBound](src/nca/native/learning/bounds.elisa.inc)), in k steps. For 16,384
-cases one bound fell from 63 ms to 0.1 ms. The bisection for the cutoff is
-one Elisa call too (`stats.certified_cutoff`). `tests/native/test_stats.py`
+Agent plans a fixed-size test (`validation_plan`) and chooses the largest
+acceptable error count by bisection (`stats.certified_cutoff`). Each step
+uses Elisa Learn's `BinomialBound::cdf_above` from
+`estimation/confidence/binomial.elisa`, also exposed through
+`stats.binomial_cdf_upper`. Learn owns the outward rounding and scaling
+of the probability calculation. Agent owns the risk allocation and the
+decision to certify. `tests/native/test_stats.py`
 checks the bound against exact rational sums and the cutoff against the
 Python bisection; the bound's soundness rests on IEEE rounding of single
 operations, not on a Lean proof.
