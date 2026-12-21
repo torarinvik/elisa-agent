@@ -227,12 +227,12 @@ module Native:
         # plans are rejected by the caller before any library is opened.
         def traverse(carry: view[u8], experts: darray[Expert]&, loaded: mutable view[ExpertStep?], counts: view[i64], rewards: view[f64], path: view[i64], first: i64, threshold: f64, observation: view[u8], prior: usize, prior_length: usize, offset: usize, capacity: usize, output: mutable view[u8], scratch: mutable view[u8], alternate: mutable view[u8]) -> Traversal can[Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             requires first >= 0
-            requires observation.len > 0
             requires capacity > 0
-            requires prior <= offset and prior_length <= offset - prior
-            requires offset <= output.len and capacity <= output.len - offset
-            requires path.len < 2 or scratch.len > 0
-            requires path.len < 3 or alternate.len == scratch.len
+            # An empty observation, a window or prior value outside the output, or missing
+            # intermediate storage is reported instead of trusted.
+            rejected: Traversal = Traversal{cost: 0, calls: 0, choice: -1, length: 0, failure: Failure.InvalidObservation}
+            return rejected if observation.len == 0 or prior > offset or prior_length > offset - prior or offset > output.len or capacity > output.len - offset
+            return rejected if (path.len >= 2 and scratch.len == 0) or (path.len >= 3 and alternate.len != scratch.len)
             hops: usize = path.len if path.len > 0 else 1
             for hop in 0..<hops |loaded, output, scratch, alternate, size: mutable usize = 0, score: mutable f64 = 1.0, cost: mutable i64 = 0, calls: mutable i64 = 0, choice: mutable i64 = -1, length: mutable i64 = 0, failure: mutable Failure = Failure.None| -> Traversal{cost: cost, calls: calls, choice: choice, length: length, failure: failure}:
                 index: usize = first.usize() if hop == 0 else path[hop].usize()
@@ -250,7 +250,9 @@ module Native:
                                 scratch[0:size]
                             else:
                                 alternate[0:size]
-                        if final:
+                        if message.len == 0:
+                            Reply{length: -1, confidence: 0.0}
+                        elif final:
                             invoke(expert, carry, message, output, offset, capacity, prior, prior_length)
                         elif hop % 2 == 0:
                             invoke(expert, message[0:0], message, scratch, 0, scratch.len, 0, 0)
@@ -288,7 +290,7 @@ module Native:
         # Validate all global boundaries before opening an expert or writing
         # evidence. Each batch borrows its original offsets without rebasing.
         def advance_batches(given: view[i64], witness: view[i64], intermediate_capacity: i64, experts: darray[Expert], confirmed: mutable view[i64], paid: mutable view[f64], episode: Episode, payload: view[u8], ends: view[i64], batch_ends: view[i64], feedback: view[f64], output: mutable view[u8], lengths: mutable view[i64], choices: mutable view[i64], counters: mutable view[i64]) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-            raise EpisodeError.InvalidContract if counters.len != 3 * batch_ends.len or episode.capacity <= 0
+            raise EpisodeError.InvalidContract if counters.len % 3 != 0 or counters.len / 3 != batch_ends.len or episode.capacity <= 0
             try check_packed(payload, ends)
             raise EpisodeError.InvalidObservation if (batch_ends[batch_ends.len - 1] if batch_ends.len > 0 else 0) != ends.len.i64()
             for stop in batch_ends |previous: mutable i64 = 0|:
@@ -414,6 +416,7 @@ module Native:
                     (spent, attempts, accepted, last, size, failed, settled() can Global{Read,Write})
                 raise EpisodeError.Unavailable if failed == Failure.Unavailable
                 raise EpisodeError.InvalidResponse if failed == Failure.InvalidResponse
+                raise EpisodeError.InvalidObservation if failed == Failure.InvalidObservation
                 raise EpisodeError.ReleaseFailed if not released
                 (Outcome{spent: spent, attempts: attempts, accepted: accepted}, last, size)
             if state.len == 2:

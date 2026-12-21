@@ -43,9 +43,10 @@ module TurnAlignment:
 
         # Marks in `alike`, a row of turns for each action, each turn past the first whose
         # turned copies, judged with the action's own judgements, cost less than twice the
-        # judgements alone and the square root of their number (§54.10).
+        # judgements alone and the square root of their number (§54.10). Cells past the last
+        # whole row are left as they were.
         def likenesses(judged: AlignedJudgements&, price: f64, alike: mutable view[u8]) -> void can[Memory.Allocate, Abort.Panic]:
-            requires judged.probes > 0 and judged.turns.len > 0 and alike.len % (judged.turns.len / judged.probes) == 0
+            requires judged.probes > 0 and judged.turns.len >= judged.probes
             turns: usize = judged.turns.len / judged.probes
             for kind in 0..<alike.len / turns |alike|:
                 rows: darray[i64] = [row.i64() for row in 0..<judged.actions.len if judged.actions[row] == kind.i64()]

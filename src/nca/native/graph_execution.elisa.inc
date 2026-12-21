@@ -25,7 +25,9 @@ extend Native:
         # an input span. Empty tables or byte spans still use valid addresses.
         @inline(always)
         def invoke_ports(expert: BoundStep, local: bool, arena: view[u8], starts: view[i64], stops: view[i64], previous: view[u8], storage: mutable view[u8], offset: i64, capacity: i64) -> Reply can[Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-            requires offset >= 0 and capacity > 0 and capacity <= storage.len.i64() - offset
+            # A window outside the storage, or port tables of unequal length, answer as an invalid reply.
+            if offset < 0 or capacity <= 0 or capacity > storage.len.i64() - offset or starts.len != stops.len:
+                return Reply{length: -1, confidence: 0.0}
             match expert:
                 BoundStep.Message(entry):
                     message: view[u8] = storage[starts[0]:stops[0]] if local else arena[starts[0]:stops[0]]
@@ -74,10 +76,13 @@ extend Native:
                 frame.stops[port] <- value.limit
 
         def graph_observation(codes: view[i64], experts: view[GraphCall], loaded: mutable view[BoundStep?], episode: GraphEpisode, payload: view[u8], ends: view[i64], previous: view[u8], scratch: mutable view[u8], frame: mutable GraphScratch&, output: mutable view[u8], offset: i64) -> Traversal can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-            if codes.len == 1 and codes[0] < 0:
+            only: i64 = codes[0] if codes.len == 1 else 0
+            if only < 0:
+                given: i64 = -1 - only
                 length: i64 = |output|
+                    return Traversal{cost: 0, calls: 0, choice: -1, length: 0, failure: Failure.InvalidResponse} if given.usize() >= ends.len
                     data: view[u8] =
-                        value: Span = input_span(ends, -1 - codes[0])
+                        value: Span = input_span(ends, given)
                         payload[value.first:value.limit]
                     return Traversal{cost: 0, calls: 0, choice: -1, length: 0, failure: Failure.InvalidResponse} if data.len.i64() > episode.capacity
                     for index, byte in data.enumerate() |output| -> data.len.i64():
@@ -88,7 +93,11 @@ extend Native:
             frame.values.clear()
             for position, code in codes.enumerate() |loaded, scratch, frame, output, used: mutable i64 = payload.len.i64(), score: mutable f64 = 1.0, cost: mutable i64 = 0, calls: mutable i64 = 0, choice: mutable i64 = -1, length: mutable i64 = 0, failure: mutable Failure = Failure.None| -> Traversal{cost: cost, calls: calls, choice: choice, length: length, failure: failure}:
                 if code < 0:
-                    frame.values.push(input_span(ends, -1 - code))
+                    given: i64 = -1 - code
+                    if given.usize() >= ends.len:
+                        failure <- Failure.InvalidResponse
+                        break
+                    frame.values.push(input_span(ends, given))
                     continue
                 if loaded[code] == null:
                     loaded[code] <- bound_step(experts[code].library, experts[code].abi) can Global{Read,Write}

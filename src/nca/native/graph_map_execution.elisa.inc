@@ -57,7 +57,9 @@ extend Native:
             for position, code in program[8:layout.code_end].enumerate() |loaded, arena, map_scratch, sequence, frame, output, used: mutable i64 = payload.len.i64(), reserved: mutable i64 = layout.price.cost, spent: mutable i64 = 0, attempts: mutable i64 = 0, score: mutable f64 = 1.0, choice: mutable i64 = -1, length: mutable i64 = 0| -> Traversal{cost: spent, calls: attempts, choice: choice, length: length, failure: Failure.None}:
                 if code < 0:
                     if code >= -layout.given_count:
-                        frame.values.push(input_span(ends, -1 - code))
+                        given: i64 = -1 - code
+                        raise EpisodeError.InvalidResponse if given.usize() >= ends.len
+                        frame.values.push(input_span(ends, given))
                     else:
                         mapped: SequenceOutcome = |loaded, arena, map_scratch, sequence|
                             stage: MapStage = layout.stages[-1 - code - layout.given_count]
