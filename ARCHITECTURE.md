@@ -3968,7 +3968,9 @@ and accelerator tensor paths remain separate from this native CPU gate.
 The dependency runs from Agent to Learn.
 
 Set `--learn` or `ELISA_LEARN_SOURCES` to the `src` folder of a Learn checkout
-or source distribution. The native builder checks the direct source interfaces
+or source distribution. An explicit `--learn` overrides the environment for both
+kernels and standalone experts, including experts discovered via `--package`.
+The native builder checks the direct source interfaces
 in `nca.native.LEARN_INTERFACES` and passes the folder via `-I` to kernels,
 native tests and the CPU gate. Compilation checks transitive includes and
 signatures. The Learn Python package is unnecessary for these kernels.

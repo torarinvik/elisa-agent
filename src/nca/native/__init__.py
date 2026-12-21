@@ -148,7 +148,8 @@ def link_flags(source: Path) -> tuple[str, ...]:
     return ()
 
 
-def build_expert(compiler: Path, source: Path, runtime: Path, output: Path) -> None:
+def build_expert(compiler: Path, source: Path, runtime: Path, output: Path,
+                 learn: Path | None = None) -> None:
     """Build a standalone POSIX expert library without linking CPython.
 
     The expert is optimized, which also leaves only its exported entry points global: the
@@ -161,7 +162,7 @@ def build_expert(compiler: Path, source: Path, runtime: Path, output: Path) -> N
     with tempfile.TemporaryDirectory(dir=output.parent) as directory:
         obj = Path(directory) / "expert.o"
         library = Path(directory) / output.name
-        subprocess.run([str(compiler), *compile_flags(), "-O2", "-emit", "obj",
+        subprocess.run([str(compiler), *compile_flags(learn), "-O2", "-emit", "obj",
                         "-o", str(obj), str(source)], check=True)
         flags = (["-dynamiclib", "-install_name", f"@rpath/{output.name}"]
                  if sys.platform == "darwin" else ["-shared", "-Wl,-z,defs"])
@@ -207,7 +208,7 @@ def main() -> None:
     if args.expert is not None:
         if args.names or args.packages or args.output is None or args.runtime is None:
             parser.error("--expert needs --output and --runtime and takes no kernel selectors")
-        build_expert(args.compiler, args.expert, args.runtime, args.output)
+        build_expert(args.compiler, args.expert, args.runtime, args.output, args.learn)
         return
     if args.output is not None:
         parser.error("--output requires --expert")
@@ -243,4 +244,4 @@ def main() -> None:
         parser.error("building standalone experts needs --runtime or ELISA_RUNTIME_OBJ")
     build(args.compiler, sorted(source for source in selected if role(source) == "kernel"), args.learn)
     for source in experts:
-        build_expert(args.compiler, source, args.runtime, source.with_suffix(".so"))
+        build_expert(args.compiler, source, args.runtime, source.with_suffix(".so"), args.learn)

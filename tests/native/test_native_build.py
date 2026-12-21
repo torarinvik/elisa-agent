@@ -54,17 +54,18 @@ def test_builder_builds_kernels_and_experts_and_skips_included_parts(
         "kernel", None, "expert", "expert", "expert"]
     monkeypatch.syspath_prepend(str(tmp_path))
     kernels: list[list[Path]] = []
-    experts: list[tuple[Path, Path, Path]] = []
+    experts: list[tuple[Path, Path, Path, Path | None]] = []
     monkeypatch.setattr(native, "build", lambda compiler, sources, learn=None: kernels.append(sources))
     monkeypatch.setattr(native, "build_expert",
-                        lambda compiler, source, runtime, output: experts.append((source, runtime, output)))
+                        lambda compiler, source, runtime, output, learn=None:
+                        experts.append((source, runtime, output, learn)))
     monkeypatch.setattr(sys, "argv", ["native", "--compiler", "/compiler", "--runtime", "/runtime.o",
-                                      "--package", "hypothetical_parts"])
+                                      "--package", "hypothetical_parts", "--learn", "/learn"])
     native.main()
     assert kernels == [[kernel]]
-    assert experts == [(expert, Path("/runtime.o"), expert.with_suffix(".so")),
-                       (second, Path("/runtime.o"), second.with_suffix(".so")),
-                       (learner, Path("/runtime.o"), learner.with_suffix(".so"))]
+    assert experts == [(expert, Path("/runtime.o"), expert.with_suffix(".so"), Path("/learn")),
+                       (second, Path("/runtime.o"), second.with_suffix(".so"), Path("/learn")),
+                       (learner, Path("/runtime.o"), learner.with_suffix(".so"), Path("/learn"))]
     monkeypatch.delenv("ELISA_RUNTIME_OBJ", raising=False)
     monkeypatch.setattr(sys, "argv", ["native", "--compiler", "/compiler", "--package", "hypothetical_parts",
                                       "answer"])
@@ -98,12 +99,38 @@ def test_build_requires_strict_floating_point_for_reference_equivalence(
     assert check and environment["PYTHON_BIN"] == sys.executable
 
 
-def test_build_searches_elisa_learn_sources_for_shared_algorithms(
-        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def learn_sources(tmp_path: Path) -> Path:
     learn = tmp_path / "learn"
     for name in native.LEARN_INTERFACES:
         (learn / name).parent.mkdir(parents=True, exist_ok=True)
         (learn / name).touch()
+    return learn
+
+
+def test_standalone_expert_uses_explicit_learn_before_environment(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    learn = learn_sources(tmp_path)
+    monkeypatch.setenv(native.LEARN_SOURCES, str(tmp_path / "obsolete"))
+    output = tmp_path / "expert.so"
+    monkeypatch.setattr(sys, "argv", ["native", "--compiler", "compiler", "--runtime", "runtime.o",
+                                      "--expert", "expert.elisa", "--output", str(output), "--learn", str(learn)])
+
+    def run(command: list[str], *, check: bool) -> None:
+        assert check
+        if command[0] == "cc":
+            Path(command[-1]).touch()
+        else:
+            includes = [command[i + 1] for i, flag in enumerate(command) if flag == "-I"]
+            assert includes == [str(native.ABI), str(learn.resolve())]
+
+    monkeypatch.setattr(native.subprocess, "run", run)
+    native.main()
+    assert output.is_file()
+
+
+def test_build_searches_elisa_learn_sources_for_shared_algorithms(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    learn = learn_sources(tmp_path)
     calls = []
 
     def run(command: list[str], *, check: bool, env: dict[str, str]) -> None:
