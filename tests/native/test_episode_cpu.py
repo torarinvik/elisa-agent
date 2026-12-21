@@ -141,6 +141,7 @@ def child_report(command: list[str], share: float, growth: bool | None = None) -
     return dict(provider=provider, kernel=kernel, entry=entries if len(entries) > 1 else entries[0],
                 host_charged_entries=hosts, calls_per_batch=calls, cpu_budget_percent=budget,
                 within_budget=share <= budget, within_growth_budget=growth,
+                within_10_percent=share <= 10, within_milestone=share <= 5, within_stretch=share <= 1,
                 samples=[dict(outside_percent=share, mean_batch_ms=1, process_ns=1000000,
                               native_ns=1000000 - round(share * 10000), steps=32,
                               crossings=32 * sum(calls.values()),
@@ -364,17 +365,32 @@ def test_bound_native_success_cannot_hide_control_failure(
 def test_cpu_ceilings_apply_to_each_unrounded_sample(peak: float, milestone: bool, stretch: bool) -> None:
     script = Path(__file__).resolve().parents[2] / "benchmarks" / "episode_cpu.py"
     status = runpy.run_path(str(script))["cpu_status"]
-    samples = [{"outside_percent": 0.1}, {"outside_percent": peak}, {"outside_percent": 0.2}]
+    samples = [dict(outside_percent=share, process_ns=100_000_000, native_ns=100_000_000 - round(share * 1_000_000))
+               for share in (0.1, peak, 0.2)]
     for budget, expected in ((1, stretch), (5, milestone), (10, peak <= 10)):
         assert status(samples, budget) == dict(cpu_budget_percent=budget, within_budget=expected,
                                                within_10_percent=peak <= 10,
                                                within_milestone=milestone, within_stretch=stretch)
 
 
+@pytest.mark.parametrize("budget", [1, 5, 10])
+def test_clock_ratios_decide_even_if_displayed_percentages_coincide(budget: int) -> None:
+    script = Path(__file__).resolve().parents[2] / "benchmarks" / "episode_cpu.py"
+    status = runpy.run_path(str(script))["cpu_status"]
+    total = 10**19
+    for delta in (-1, 0, 1):
+        outside = total * budget // 100 + delta
+        sample = dict(process_ns=total, native_ns=total - outside, outside_percent=100 * outside / total)
+        assert sample["outside_percent"] == budget
+        assert status([sample], budget)["within_budget"] is (delta <= 0)
+
+
 def test_cpu_budget_rejects_missing_or_invalid_measurements() -> None:
     script = Path(__file__).resolve().parents[2] / "benchmarks" / "episode_cpu.py"
     status = runpy.run_path(str(script))["cpu_status"]
-    for samples in ([], [{"outside_percent": -1}], [{"outside_percent": 1}, {"outside_percent": float("nan")}]):
+    for samples in ([], [{"outside_percent": -1}], [{"outside_percent": 1}],
+                    [{"outside_percent": 1, "process_ns": 100, "native_ns": 99}, {"outside_percent": float("nan")}],
+                    [{"outside_percent": 1, "process_ns": 100, "native_ns": 80}]):
         with pytest.raises(ValueError):
             status(samples, 5)
     assert controls("--cpu-budget", "6", "planning").returncode == 2
@@ -401,6 +417,20 @@ def test_workload_budget_reaches_child_and_preserves_growth_check(
     output = capsys.readouterr().out
     assert f"CPU budget {budget}%" in output
     assert f"| yes | no | {'yes' if expected == 0 else 'no'} |" in output
+
+
+@pytest.mark.parametrize("field", ["within_10_percent", "within_milestone", "within_stretch"])
+def test_workload_rejects_inconsistent_secondary_thresholds(monkeypatch: pytest.MonkeyPatch, field: str) -> None:
+    script = Path(__file__).resolve().parents[2] / "benchmarks" / "episode_cpu.py"
+    workloads = runpy.run_path(str(script))["workloads"]
+
+    def child(command: list[str], **_: object) -> subprocess.CompletedProcess[str]:
+        report = child_report(command, 0.5)
+        report[field] = False
+        return subprocess.CompletedProcess(command, 0, json.dumps(report), "")
+
+    monkeypatch.setattr(subprocess, "run", child)
+    assert workloads(["planning:installed_inverse"], 10) == 1
 
 
 @pytest.mark.parametrize(("count", "budget", "exit_code"), [(4, 5, 0), (5, 1, 0), (5, 5, 1)])

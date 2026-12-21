@@ -710,9 +710,18 @@ def cpu_status(samples: list[dict[str, int | float]], budget: int) -> dict[str, 
     """Apply all three ceilings independently to every unrounded sample."""
     if budget not in (1, 5, 10) or not samples:
         raise ValueError("expected CPU samples and a 1%, 5% or 10% budget")
-    peak = max(sample["outside_percent"] for sample in samples)
-    if not all(0 <= sample["outside_percent"] <= 100 for sample in samples):
-        raise ValueError("invalid outside-Elisa CPU percentage")
+    # Compare exact clock ratios. A float can round a one-nanosecond
+    # overrun down to the threshold on a sufficiently long aggregate.
+    peak = Fraction(0)
+    for sample in samples:
+        share = sample["outside_percent"]
+        if type(share) not in (float, int) or not 0 <= share <= 100:
+            raise ValueError("invalid outside-Elisa CPU percentage")
+        total, inside = sample.get("process_ns"), sample.get("native_ns")
+        if (type(total) is not int or type(inside) is not int or not 0 < inside <= total
+                or share != 100 * (total - inside) / total):
+            raise ValueError("inconsistent process and native CPU times")
+        peak = max(peak, Fraction(100 * (total - inside), total))
     return dict(cpu_budget_percent=budget, within_budget=peak <= budget,
                 within_10_percent=peak <= 10, within_milestone=peak <= 5, within_stretch=peak <= 1)
 
@@ -762,7 +771,7 @@ def _measure(entry: tuple[str, str, str, tuple[str, ...], tuple[str, ...]], budg
         shares = [sample["outside_percent"] for sample in samples]
         batch = sum(sample["mean_batch_ms"] for sample in samples) / len(samples)
         compliant: bool | None = bool(status["within_budget"])
-        if report["within_budget"] is not compliant:
+        if any(report[key] is not value for key, value in status.items() if key != "cpu_budget_percent"):
             raise ValueError("CPU verdict disagrees with samples")
         if done.returncode != int(not compliant or report["within_growth_budget"] is False):
             raise ValueError(f"unexpected exit {done.returncode} after CPU report")
@@ -922,10 +931,6 @@ def _verify_evidence(report: dict[str, Any], plan: _Plan) -> None:
         raise ValueError("native entries or call schedule differ from request")
     schedule = dict(zip(entries, calls, strict=True))
     for sample in report["samples"]:
-        total, native_time = sample["process_ns"], sample["native_ns"]
-        if (type(total) is not int or type(native_time) is not int or not 0 < native_time <= total
-                or sample["outside_percent"] != 100 * (total - native_time) / total):
-            raise ValueError("inconsistent process and native CPU times")
         counts = {key[6:]: value for key, value in sample.items() if key.startswith("calls_")}
         if counts.keys() != schedule.keys() or not all(
                 _valid_count(count, args.batches, schedule[name]) for name, count in counts.items()):
