@@ -1,0 +1,57 @@
+"""A bounded channel in private route storage. Addresses are local to a
+session. Reads check the version even after a physical slot is reused.
+"""
+error ChannelError:
+    Shape
+    Full
+    Expired
+
+module WorkingChannel:
+    public:
+        struct Layout:
+            slots: usize
+            stride: usize
+
+        def layout(bytes: usize, slots: usize) -> Layout error[ChannelError] can[Abort.Panic]:
+            raise ChannelError.Shape if slots == 0 or bytes < 8 or (bytes - 8) / slots <= 8
+            Layout{slots: slots, stride: (bytes - 8) / slots}
+
+        def clock(storage: view[u8]) -> u64 can[Abort.Panic]:
+            requires storage.len >= 8
+            number(storage[0:8])
+
+        def append(storage: mutable view[u8], slots: usize, value: view[u8]) -> u64 error[ChannelError] can[Abort.Panic]:
+            prior = |storage|
+                shape = try layout(storage.len, slots)
+                prior = clock(storage)
+                raise ChannelError.Full if prior == 0xffffffffffffffff or value.len > shape.stride - 8
+                start = 8 + (prior % slots.u64()).usize() * shape.stride
+                put(storage[start:start + 8], value.len.u64())
+                for index in 0..<(shape.stride - 8) |storage| -> prior:
+                    storage[start + 8 + index] <- value[index] if index < value.len else 0
+            put(storage[0:8], prior + 1)
+            prior + 1
+
+        def at(storage: view[u8], slots: usize, address: u64) -> view[u8] error[ChannelError] can[Abort.Panic]:
+            start, length =
+                shape = try layout(storage.len, slots)
+                start =
+                    _ =
+                        latest = clock(storage)
+                        raise ChannelError.Expired if address == 0 or address > latest or latest - address >= slots.u64()
+                    8 + ((address - 1) % slots.u64()).usize() * shape.stride
+                length = number(storage[start:start + 8])
+                if length > (shape.stride - 8).u64():
+                    raise ChannelError.Shape
+                else:
+                    (start, length)
+            storage[start + 8:start + 8 + length.usize()]
+
+    private:
+        def number(bytes: view[u8]) -> u64 can[Abort.Panic]:
+            (word << 8 | byte.u64() for byte in bytes with word: u64 = 0)
+
+        def put(bytes: mutable view[u8], value: u64) -> void can[Abort.Panic]:
+            requires bytes.len == 8
+            for index in 0..<8 |bytes|:
+                bytes[index] <- (value >> ((7 - index) * 8).u64()).u8()

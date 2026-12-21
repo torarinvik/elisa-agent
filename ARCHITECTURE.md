@@ -771,7 +771,14 @@ entries after reset. `replacement` gives identical future output traces
 if the replacing transition itself ignores prior state. That premise is
 expert-specific. No proof connects compiled code to these transitions.
 
-The loop does not yet give an expert a look back into the channels, ask
+[WorkingChannel](src/nca/native/abi/working_channel.elisa) provides a
+bounded session-local channel in a caller-owned zeroed byte span. Keep its
+length and slot count fixed until reset. Each append advances its local
+clock and replaces one slot. A read checks that the requested address is
+still retained. Addresses expire on reset and must never cross sessions.
+This volatile storage is separate from the host's persistent channels.
+
+The loop does not yet give an expert a look back into the host channels, ask
 chains of experts, or compact its store: the store's file grows by what
 each step writes, and retention bounds only what can be read back.
 [`tests/native/live`](tests/native/live) steps a loop over two expert
