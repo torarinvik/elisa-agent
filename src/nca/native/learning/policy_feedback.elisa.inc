@@ -56,3 +56,16 @@ module PolicyFeedback:
                 ticket.stream == 0 or saved.origin.ticket.stream != ticket.stream or saved.origin.ticket.sequence != ticket.sequence
                 saved.origin.lineage != decision.lineage or saved.dependencies != decision.dependencies
             saved
+
+        struct Delivery[T]:
+            entry: DelayedFeedback::Entry
+            snapshot: Snapshot[T]
+
+        # Validate both rings under the same serialized owner before retirement.
+        def take_snapshot[T](window: mutable DelayedFeedback::Window&, storage: view[Snapshot[T]], expire: DelayedFeedback::Ticket? = null) -> Delivery[T] error[FeedbackError] can[Abort.Panic]:
+            raise FeedbackError.InvalidWindow if storage.len != window.slots.count
+            saved =
+                head = try DelayedFeedback::peek(window, expire) can Abort.Panic
+                try snapshot_for(storage, head.ticket, head.decision) can Abort.Panic
+            entry = try DelayedFeedback::take(window, expire) can Abort.Panic
+            Delivery[T]{entry: entry, snapshot: saved}

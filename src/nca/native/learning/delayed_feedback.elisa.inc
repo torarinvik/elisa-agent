@@ -70,7 +70,7 @@ module DelayedFeedback:
 
         # A missing head requires explicit expiry by its own ticket. Feedback
         # for later decisions stays queued until its predecessors are consumed.
-        def take(window: mutable Window&, expire: Ticket? = null) -> Entry error[FeedbackError] can[Abort.Panic]:
+        def peek(window: Window&, expire: Ticket? = null) -> Entry error[FeedbackError] can[Abort.Panic]:
             raise FeedbackError.InvalidWindow if not valid(window)
             raise FeedbackError.Pending if window.first == window.next
             head = try current(window) can Abort.Panic
@@ -79,6 +79,10 @@ module DelayedFeedback:
                 raise FeedbackError.AlreadySettled if head.outcome != null
             else:
                 raise FeedbackError.Pending if head.outcome == null
+            head
+
+        def take(window: mutable Window&, expire: Ticket? = null) -> Entry error[FeedbackError] can[Abort.Panic]:
+            head = try peek(window, expire) can Abort.Panic
             # Retire by sequence. The slot holds only IDs and is overwritten on reuse.
             window.first <- window.first + 1
             head

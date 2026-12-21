@@ -3498,7 +3498,15 @@ unchanged. The snapshot retains the original reply sequence even if
 several replies used the same policy revision. Use immutable values for
 `T`. Copying an identifier or a view does not preserve its referent.
 
-Call `snapshot_for` inside the delivery handler, or immediately after
+For a single decision, use `PolicyFeedback::take_snapshot` to retrieve
+the entry and its evidence together. It checks the array length and
+uses `DelayedFeedback::peek` to check settlement or explicit expiry
+without advancing the window. Only a matching snapshot permits retirement.
+Retry a failed lookup with the original storage. This operation relies
+on one serialized owner and does not synchronize concurrent writers.
+
+For bounded delivery, call `snapshot_for` inside the handler and refuse
+delivery on lookup failure. It also works immediately after
 `take` before any new record. Supply the delivered ticket and decision.
 It checks the stream, sequence, lineage and dependency ID. A reused slot
 rejects the old ticket. This is an identity check, not a liveness test.
@@ -3508,7 +3516,11 @@ delivery must own a copy. The owner must serialize access to both stores.
 For one stream, Lean's `record_snapshot` proves that paired insertion
 preserves agreement with a decision and evidence trace for all live
 tickets. `recycled_snapshot` excludes reading replacement evidence via
-an older ticket. These results assume equal capacities, accurate prior
+an older ticket. Given a live head eligible for retirement, `retry_snapshot`
+shows that a sequence mismatch leaves the cursor unchanged and a retry
+with accurate storage consumes just that head. The native tests also
+cover wrong storage size, unmatched stream, pending and reordered
+feedback, zero outcomes and explicit expiry. The proofs assume equal capacities, accurate prior
 contents and a successful paired write. They do not prove that a caller
 captured the correct inputs or that a referenced object stayed immutable.
 

@@ -223,11 +223,18 @@ def missing_snapshot(storage: view[PolicyFeedback::Snapshot[u64]], ticket: Delay
         _: false
         error reason: reason == FeedbackError.UnknownDecision
 
-def snapshot_matches(storage: view[PolicyFeedback::Snapshot[u64]], window: mutable DelayedFeedback::Window&, publication: u64, value: u64) -> bool error[FeedbackError] can[Abort.Panic]:
-    saved = |window|
-        entry = try DelayedFeedback::take(window) can Abort.Panic
-        try PolicyFeedback::snapshot_for(storage, entry.ticket, entry.decision) can Abort.Panic
-    saved.origin.publication == publication and saved.value == value
+def snapshot_matches(storage: view[PolicyFeedback::Snapshot[u64]], window: mutable DelayedFeedback::Window&, publication: u64, value: u64, outcome: u64) -> bool error[FeedbackError] can[Abort.Panic]:
+    delivered = try PolicyFeedback::take_snapshot(window, storage) can Abort.Panic
+    feedback: u64 = get delivered.entry.outcome else return false
+    return false if delivered.snapshot.origin.publication != publication
+    return false if delivered.entry.ticket.sequence != delivered.snapshot.origin.ticket.sequence
+    feedback == outcome and delivered.snapshot.value == value
+
+def retryable(window: mutable DelayedFeedback::Window&, storage: view[PolicyFeedback::Snapshot[u64]], expected: FeedbackError) -> bool can[Abort.Panic]:
+    first = window.first
+    catch PolicyFeedback::take_snapshot(window, storage) can Abort.Panic:
+        _: false
+        error reason: reason == expected and window.first == first
 
 def snapshots(history: PolicyVersions::History&) -> i32 error[FeedbackError] can[Memory.Allocate, Abort.Panic]:
     storage: mutable PolicyFeedback::Snapshot[u64][2] = []
@@ -236,25 +243,40 @@ def snapshots(history: PolicyVersions::History&) -> i32 error[FeedbackError] can
         not (rejects_snapshot(&window, history, origin(0, 0), storage[0:1], FeedbackError.InvalidWindow) can Abort.Panic)
         not (rejects_snapshot(&window, history, origin(0, 2), storage[:], FeedbackError.UnknownPublication) can Abort.Panic)
         window.next != 0
-    rejected = |storage, window|
-        first = try PolicyFeedback::record_snapshot(&window, history, origin(0, 0), action(), storage[:], 41.u64()) can Abort.Panic
-        return 62 if not (missing_snapshot(storage[:], origin(0, 0, 8).ticket, first) can Abort.Panic)
-        _ =
-            different = DelayedFeedback::Decision{lineage: 7, revision: 1, bundle: 10, route: 19, dependencies: 21, chosen: 5, executed: 9, fallback: true}
-            return 64 if not (missing_snapshot(storage[:], origin(0, 0).ticket, different) can Abort.Panic)
-        _ = try PolicyFeedback::record_snapshot(&window, history, origin(1, 1), action(), storage[:], 42.u64()) can Abort.Panic
-        return 63 if not (rejects_snapshot(&window, history, origin(2, 1), storage[:], FeedbackError.Full) can Abort.Panic)
-        try DelayedFeedback::settle(&window, origin(1, 1).ticket, 0) can Abort.Panic
-        try DelayedFeedback::settle(&window, origin(0, 0).ticket, 77) can Abort.Panic
-        return 65 if not (try snapshot_matches(storage[:], &window, 0, 41) can Abort.Panic)
-        _ = try PolicyFeedback::record_snapshot(&window, history, origin(2, 1), action(), storage[:], 43.u64()) can Abort.Panic
-        missing_snapshot(storage[:], origin(0, 0).ticket, first) can Abort.Panic
-    if not rejected:
-        66
-    elif try snapshot_matches(storage[:], &window, 1, 42) can Abort.Panic:
-        0
+    refused = |window, storage|
+        stale: mutable PolicyFeedback::Snapshot[u64][2] = []
+        rejected = |storage, window, stale|
+            first = try PolicyFeedback::record_snapshot(&window, history, origin(0, 0), action(), storage[:], 41.u64()) can Abort.Panic
+            return 62 if not (missing_snapshot(storage[:], origin(0, 0, 8).ticket, first) can Abort.Panic)
+            _ =
+                different = DelayedFeedback::Decision{lineage: 7, revision: 1, bundle: 10, route: 19, dependencies: 21, chosen: 5, executed: 9, fallback: true}
+                return 64 if not (missing_snapshot(storage[:], origin(0, 0).ticket, different) can Abort.Panic)
+            _ = try PolicyFeedback::record_snapshot(&window, history, origin(1, 1), action(), storage[:], 42.u64()) can Abort.Panic
+            return 63 if not (rejects_snapshot(&window, history, origin(2, 1), storage[:], FeedbackError.Full) can Abort.Panic)
+            try DelayedFeedback::settle(&window, origin(1, 1).ticket, 0) can Abort.Panic
+            return 69 if not (retryable(&window, storage[:], FeedbackError.Pending) can Abort.Panic)
+            try DelayedFeedback::settle(&window, origin(0, 0).ticket, 77) can Abort.Panic
+            return 70 if not (retryable(&window, storage[0:1], FeedbackError.InvalidWindow) can Abort.Panic)
+            _ =
+                foreign: PolicyFeedback::Snapshot[u64][2] = []
+                return 71 if not (retryable(&window, foreign[:], FeedbackError.UnknownDecision) can Abort.Panic)
+            stale[0] <- storage[0]
+            return 65 if not (try snapshot_matches(storage[:], &window, 0, 41, 77) can Abort.Panic)
+            _ = try PolicyFeedback::record_snapshot(&window, history, origin(2, 1), action(), storage[:], 43.u64()) can Abort.Panic
+            missing_snapshot(storage[:], origin(0, 0).ticket, first) can Abort.Panic
+        if not rejected:
+            false
+        else:
+            return 68 if not (try snapshot_matches(storage[:], &window, 1, 42, 0) can Abort.Panic)
+            catch PolicyFeedback::take_snapshot(&window, stale[:], origin(2, 1).ticket) can Abort.Panic:
+                _: false
+                error reason: reason == FeedbackError.UnknownDecision and window.first == 2
+    if not refused:
+        73
     else:
-        68
+        expired = try PolicyFeedback::take_snapshot(&window, storage[:], origin(2, 1).ticket) can Abort.Panic
+        return 74 if window.first != 3 or window.next != 3
+        0 if expired.entry.outcome == null and expired.snapshot.value == 43 else 72
 
 def check_snapshots() -> i32 can[Memory.Allocate, Abort.Panic]:
     history: mutable PolicyVersions::History =

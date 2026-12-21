@@ -125,6 +125,32 @@ theorem recycled_snapshot (w : Window) (storage : Ring Evidence Unit)
     snapshotFor w.capacity (record w storage value) old = none := by
   simp [snapshotFor, record, sameSlot, (Nat.ne_of_lt earlier).symm]
 
+/-- The serialized owner has already checked the head ticket and its
+settlement or explicit expiry. The evidence lookup is the last check. -/
+def takeSnapshot (w : Window) (storage : Ring Evidence Unit) :
+    Nat × Option Evidence :=
+  match snapshotFor w.capacity storage w.first with
+  | none => (w.first, none)
+  | some value => (w.first + 1, some value)
+
+/-- Missing evidence leaves the same ticket available. Replacing the
+reader's storage with an accurate one retires exactly that head and
+leaves every later live decision within the remaining interval. -/
+theorem retry_snapshot (w : Window) (head : w.first < w.next)
+    (stale accurate : Ring Evidence Unit) (trace : Nat → Evidence)
+    (mismatch : (stale (w.first % w.capacity)).sequence ≠ w.first)
+    (ok : ∀ i, w.live i → snapshotFor w.capacity accurate i = some (trace i)) :
+    takeSnapshot w stale = (w.first, none) ∧
+    takeSnapshot w accurate = (w.first + 1, some (trace w.first)) ∧
+    ∀ i, w.live i → i ≠ w.first → (takeSnapshot w accurate).1 ≤ i ∧ i < w.next := by
+  have found := ok w.first ⟨le_rfl, head⟩
+  have missing : snapshotFor w.capacity stale w.first = none := by
+    simp [snapshotFor, mismatch]
+  simp only [takeSnapshot, missing, found, true_and]
+  intro i live different
+  unfold Window.live at live
+  omega
+
 open NCA.PolicyVersions
 
 /-- Copy the stamp into the decision. Settlement uses no policy lookup,
