@@ -47,7 +47,9 @@ extend BatchStorage:
                     raise RunnerError.State if page.bytes.count > Saving::PageBudget - 36
                     done: Unpacking::Read[i64] = try Unpacking::integer_from(page.bytes[0:page.bytes.count], try Unpacking::header_from(page.bytes[0:page.bytes.count], Saving::StateMagic))
                     raise RunnerError.State if done.value != page.address
-                    Packing::header(Saving::StateMagic, Saving::StateVersion).integer(done.value).text(identity[0:32]).extend(page.bytes[done.next:page.bytes.count])
+                    bound: mutable darray[u8] = Packing::header(Saving::StateMagic, Saving::StateVersion).integer(done.value).text(identity[0:32])
+                    bound.extend(page.bytes[done.next:page.bytes.count])
+                    bound
                 (state, try Saving::resumed(state[0:state.count], identity[0:32]))
             settings: RunnerConfiguration = try Configurations::read(configuration.bytes[0:configuration.bytes.count])
             if Tables::fits(&learned.learned, &settings):
@@ -77,12 +79,12 @@ extend BatchStorage:
             raise RootError.Corrupt if bytes.count != state.len or (any index in 0..<state.len where bytes[index] != state[index])
 
 def main(argc: i64, argv: mutable void&) -> i32 can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-    arguments: mutable cstr& = argv.cast[mutable cstr&&]
-    if argc == 3 and arguments[1][:] == "--verify":
-        return catch BatchStorage::verify(arguments[2]):
+    arguments: mutable cstr&& = argv.cast[mutable cstr&&]
+    if argc == 3 and arguments[1].cast[cstr][:] == "--verify":
+        return catch BatchStorage::verify(arguments[2].cast[cstr]):
             _: 0
             error failure: failure.i32() + 1
     return 1 if argc != 4
-    catch BatchStorage::upgrade(arguments[1], arguments[2], arguments[3]):
+    catch BatchStorage::upgrade(arguments[1].cast[cstr], arguments[2].cast[cstr], arguments[3].cast[cstr]):
         _: 0
         error failure: failure.i32() + 1

@@ -13,16 +13,16 @@ def input(path: cstr) -> darray[u8] error[RootError] can[Blocking.IO, Memory.All
     raise RootError.Storage if fread((&bytes[0]).cast[mutable void&], 1, bytes.count, stream) != bytes.count
     bytes
 
-def provision(arguments: mutable cstr&) -> PageDirectory error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-    configuration: darray[u8] = try input(arguments[2])
-    first: darray[u8] = try input(arguments[3])
-    second: darray[u8] = try input(arguments[4])
+def provision(arguments: mutable cstr&&) -> PageDirectory error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+    configuration: darray[u8] = try input(arguments[2].cast[cstr])
+    first: darray[u8] = try input(arguments[3].cast[cstr])
+    second: darray[u8] = try input(arguments[4].cast[cstr])
     changes: darray[PageChange] = [
         PageChange{channel: 1, address: 0, bytes: configuration[0:configuration.count]},
         PageChange{channel: 2, address: 0, bytes: first[0:first.count]},
         PageChange{channel: 2, address: 1, bytes: second[0:second.count]},
         PageChange{channel: 2, address: 2, bytes: second[0:2]}]
-    try IndexedPages::create(arguments[1], 42, 10, 0, &changes)
+    try IndexedPages::create(arguments[1].cast[cstr], 42, 10, 0, &changes)
 
 def main(argc: i64, argv: mutable void&) -> i32 can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
     return 1 if argc != 5

@@ -73,6 +73,6 @@ def main(argc: i64, argv: mutable void&) -> i32 can[Abort.Panic, Memory.Allocate
 
 def started(argc: i64, argv: mutable void&) -> i64 error[RunnerError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Global.Read, Global.Write, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
     raise RunnerError.Usage if argc < 2 or argc > 3
-    arguments: mutable cstr& = argv.cast[mutable cstr&&]
-    limit: i64 = (try Runner::counted(arguments[2])) if argc == 3 else -1
-    try Runner::run(arguments[1], limit) can Global{Read,Write}
+    arguments: mutable cstr&& = argv.cast[mutable cstr&&]
+    limit: i64 = (try Runner::counted(arguments[2].cast[cstr])) if argc == 3 else -1
+    try Runner::run(arguments[1].cast[cstr], limit) can Global{Read,Write}
