@@ -2282,6 +2282,12 @@ callbacks. Each coded replay batch crosses this boundary once, and the
 two-batch append control crosses it twice. The replay kernels themselves
 consume numeric views without Python objects.
 
+The CPU gate checks each inquiry batch against its fixed size, including
+warmup and the two correctness checks around each sample. Independent
+histories cover 64 × 64 judgements. Sustained schedules and retained
+windows cover 64 × 512, regardless of the number of native calls. Candidate
+costing counts 20 subsets and live judging counts 400 world steps.
+
 Numeric producers can install an `InquiryActionCatalog` and pass int64
 action IDs and boolean verdicts to `Inquiry.judge_indexed_rows`. The
 Elisa kernel stages the columns, checks the readings and action IDs, and

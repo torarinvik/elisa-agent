@@ -252,11 +252,16 @@ def instrumented(work: Path, kernel: str, entries: list[str], *, profile_host: b
     return library
 
 
-def checked(run: Callable[[], int], check: Callable[[], None] | None) -> int:
-    """Run one batch and check it, returning the CPU nanoseconds the check took."""
-    size = run()
+def _validate_steps(size: int, expected: int | None) -> None:
     if type(size) is not int or size <= 0:
         raise ValueError("workload must process a positive number of steps")
+    if expected is not None and size != expected:
+        raise ValueError(f"fixed case count differs from control: expected {expected}, got {size}")
+
+
+def checked(run: Callable[[], int], check: Callable[[], None] | None, expected: int | None = None) -> int:
+    """Run one batch and check it, returning the CPU nanoseconds the check took."""
+    _validate_steps(run(), expected)
     if check is None:
         return 0
     started = time.process_time_ns()
@@ -272,8 +277,8 @@ def _valid_count(count: int, batches: int, rate: int | Fraction) -> bool:
 
 def measure(run: Callable[[], int], check: Callable[[], None] | None, clock: Any, batches: int,
             entries: list[str], calls_per_batch: list[int | Fraction], *,
-            profile_indices: range = range(0)) -> dict[str, int | float]:
-    checking = checked(run, check)
+            profile_indices: range = range(0), expected: int | None = None) -> dict[str, int | float]:
+    checking = checked(run, check, expected)
     host = {i: clock.episode_host_ns(i) for i in profile_indices}
     before = clock.episode_elapsed()
     calls = [clock.episode_calls(i) for i in range(len(entries))]
@@ -282,8 +287,7 @@ def measure(run: Callable[[], int], check: Callable[[], None] | None, clock: Any
     steps = 0
     for _ in range(batches):
         size = run()
-        if type(size) is not int or size <= 0:
-            raise ValueError("workload must process a positive number of steps")
+        _validate_steps(size, expected)
         steps += size
     total = time.process_time_ns() - cpu
     wall = time.perf_counter_ns() - start
@@ -295,7 +299,7 @@ def measure(run: Callable[[], int], check: Callable[[], None] | None, clock: Any
     if not 0 < inside <= total:
         raise RuntimeError("missing or inconsistent native measurements")
     breakdown = {f"host_ns_{entries[i]}": clock.episode_host_ns(i) - start_ns for i, start_ns in host.items()}
-    checking += checked(run, check)
+    checking += checked(run, check, expected)
     breakdown.update({f"calls_{name}": count for name, count in counts.items()})
     return dict(**breakdown, steps=steps, crossings=sum(counts.values()), process_ns=total, native_ns=inside,
                 outside_percent=100 * (total - inside) / total,
@@ -703,10 +707,32 @@ WORKLOADS: tuple[tuple[str, str, str, tuple[str, ...], tuple[str, ...]], ...] = 
 )
 
 
-# Pin labelled cases independently of the providers. Training examples are
-# excluded from these validation counts. The number of calls alone cannot
-# distinguish a shortened window from the full control.
-VALIDATION_CASES_PER_BATCH = {
+# Pin work independently of providers. Acquisition counts validation cases only.
+# Inquiry counts judgements, candidate subsets for costing, or live world steps.
+FIXED_STEPS_PER_BATCH = {
+    "learning.inquiry:replaying": 64,
+    "learning.inquiry:replaying_narrow": 64,
+    "learning.inquiry:replay_choice": 64,
+    "learning.inquiry:replaying_histories": 64 * 64,
+    "learning.inquiry:replaying_histories_narrow": 64 * 64,
+    "learning.inquiry:replaying_workspaces": 64 * 64,
+    "learning.inquiry:choosing_histories": 64 * 64,
+    "learning.inquiry:choosing_histories_narrow": 64 * 64,
+    "learning.inquiry:rebuilding": 64,
+    "learning.inquiry:rebuilding_long": 1024,
+    "learning.inquiry:costing": 20,
+    "learning.inquiry:appending": 32 + 1024,
+    "learning.inquiry:appending_typed": 32 + 1024,
+    "learning.inquiry:appending_indexed": 32 + 1024,
+    "learning.inquiry:appending_and_voting_indexed": 32 + 1024,
+    "learning.inquiry:replaying_indexed_schedule": 32 + 1024,
+    "learning.inquiry:replaying_sustained_indexed_schedule": 64 * 512,
+    "learning.inquiry:replaying_retained_indexed_batches": 64 * 512,
+    "learning.inquiry:replaying_retained_indexed_windows": 64 * 512,
+    "learning.inquiry:replaying_retained_indexed_windows_of_32": 64 * 512,
+    "learning.inquiry:replaying_prepared_label_windows": 64 * 512,
+    "learning.inquiry:replaying_fresh_label_windows": 64 * 512,
+    "learning.inquiry:judging": 400,
     "learning.testing:acquiring": 16_384,
     "learning.testing:acquiring_fitted": 16_384,
     "learning.testing:acquiring_sourced": 16_384,
@@ -945,7 +971,7 @@ def _verify_evidence(report: dict[str, Any], plan: _Plan) -> None:
             or report["host_charged_entries"] != list(plan.boundaries)
             or report["calls_per_batch"] != dict(zip(entries, map(float, calls), strict=True))):
         raise ValueError("native entries or call schedule differ from request")
-    cases = VALIDATION_CASES_PER_BATCH.get(args.provider)
+    cases = FIXED_STEPS_PER_BATCH.get(args.provider)
     schedule = dict(zip(entries, calls, strict=True))
     for sample in report["samples"]:
         counts = {key[6:]: value for key, value in sample.items() if key.startswith("calls_")}
@@ -990,14 +1016,16 @@ def main() -> int:
         provided = getattr(importlib.import_module(module), factory)()
         run, check = provided if isinstance(provided, tuple) else (provided, None)
         prepared = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-        checked(run, check)
+        expected = FIXED_STEPS_PER_BATCH.get(args.provider)
+        checked(run, check, expected)
         first_peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
         for _ in range(WARMUP_BATCHES):
-            run()
+            _validate_steps(run(), expected)
         progress = os.environ.get("_NCA_CPU_PROGRESS")
         samples = []
         for _ in range(args.samples):
-            samples.append(measure(run, check, clock, args.batches, entries, calls, profile_indices=profile_indices))
+            samples.append(measure(run, check, clock, args.batches, entries, calls,
+                                   profile_indices=profile_indices, expected=expected))
             if progress:
                 # A timeout may interrupt the next write. Keep the previous complete samples.
                 pending = Path(progress).with_suffix(".tmp")

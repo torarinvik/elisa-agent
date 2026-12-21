@@ -172,17 +172,21 @@ def test_suite_rejects_unverified_evidence(field: str, value: object, monkeypatc
     assert workloads(["planning:installed_inverse"], 10) == 1
 
 
-@pytest.mark.parametrize(("factory", "entry", "cases"), [
-    ("acquiring_fitted", "acquire_fitted", 16_384),
-    ("acquiring_source_rows", "acquire_source_rows", 16 * 4096),
-    ("acquiring_packed_series", "acquire_packed_series", 8 * 16_384),
-    ("streamed_certifying", "loss_tests", 4 * 16_384),
-    ("sustained_evaluating", "score", 16_384),
+@pytest.mark.parametrize(("provider", "entry", "cases"), [
+    ("learning.testing:acquiring_fitted", "acquire_fitted", 16_384),
+    ("learning.testing:acquiring_source_rows", "acquire_source_rows", 16 * 4096),
+    ("learning.testing:acquiring_packed_series", "acquire_packed_series", 8 * 16_384),
+    ("learning.testing:streamed_certifying", "loss_tests", 4 * 16_384),
+    ("learning.testing:sustained_evaluating", "score", 16_384),
+    ("learning.inquiry:replaying_histories", "relevance_replay", 64 * 64),
+    ("learning.inquiry:choosing_histories_narrow", "relevance_choices", 64 * 64),
+    ("learning.inquiry:costing", "image_set_costs", 20),
+    ("learning.inquiry:judging", "inquire", 400),
 ])
-def test_fixed_case_evidence(factory: str, entry: str, cases: int) -> None:
+def test_fixed_case_evidence(provider: str, entry: str, cases: int) -> None:
     script = Path(__file__).resolve().parents[2] / "benchmarks" / "episode_cpu.py"
     suite = runpy.run_path(str(script))
-    args = [f"learning.testing:{factory}", "--kernel", "episodes", "--entry", entry]
+    args = [provider, "--kernel", "episodes", "--entry", entry]
     plan = suite["_plan"](argparse.ArgumentParser(add_help=False), args)
     report = child_report([sys.executable, str(script), *args, "--cpu-budget", "10"], 0.5)
     for sample in report["samples"]:
@@ -527,6 +531,28 @@ def test_host_boundary_calls_are_counted_without_native_credit(provider: str, ex
         assert f"host_ns[{index}] += thread_ns() - host_start; ++calls[{index}]" in profiled
     with pytest.raises(RuntimeError, match="cannot identify one native invocation"):
         gate["instrument"](wrapper + wrapper, kernel, list(entries))
+
+
+def test_inquiry_control_sizes_cover_the_whole_suite() -> None:
+    script = Path(__file__).resolve().parents[2] / "benchmarks" / "episode_cpu.py"
+    suite = runpy.run_path(str(script))
+    inquiry = {provider for _, provider, *_ in suite["WORKLOADS"] if provider.startswith("learning.inquiry:")}
+    sizes = suite["FIXED_STEPS_PER_BATCH"]
+    assert inquiry == {provider for provider in sizes if provider.startswith("learning.inquiry:")}
+    assert sizes["learning.inquiry:replaying_fresh_label_windows"] == 64 * 512
+
+
+def test_short_batch_cannot_be_compensated_by_a_larger_batch() -> None:
+    script = Path(__file__).resolve().parents[2] / "benchmarks" / "episode_cpu.py"
+    measure = runpy.run_path(str(script))["measure"]
+
+    class Clock:
+        def episode_elapsed(self) -> int:
+            return 0
+
+    sizes = iter((64, 63, 65, 64))
+    with pytest.raises(ValueError, match="fixed case"):
+        measure(lambda: next(sizes), None, Clock(), 2, [], [], expected=64)
 
 
 def test_host_profile_excludes_checks_and_preserves_cpu_charge(monkeypatch: pytest.MonkeyPatch) -> None:
