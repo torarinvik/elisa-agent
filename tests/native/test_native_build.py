@@ -3,6 +3,7 @@
 import os
 import sys
 import sysconfig
+from contextlib import ExitStack
 from pathlib import Path
 
 import pytest
@@ -57,9 +58,15 @@ def test_builder_builds_kernels_and_experts_and_skips_included_parts(
     kernels: list[list[Path]] = []
     experts: list[tuple[Path, Path, Path, Path | None]] = []
     monkeypatch.setattr(native, "build", lambda compiler, sources, learn=None: kernels.append(sources))
-    monkeypatch.setattr(native, "build_expert",
-                        lambda compiler, source, runtime, output, learn=None:
-                        experts.append((source, runtime, output, learn)))
+
+    def stage(staging: ExitStack, compiler: Path, source: Path, runtime: Path,
+              output: Path, learn: Path | None) -> Path:
+        experts.append((source, runtime, output, learn))
+        library = tmp_path / output.name
+        library.touch()
+        return library
+
+    monkeypatch.setattr(native, "_stage_expert", stage)
     monkeypatch.setattr(sys, "argv", ["native", "--compiler", "/compiler", "--runtime", "/runtime.o",
                                       "--package", "hypothetical_parts", "--learn", "/learn"])
     native.main()
@@ -73,6 +80,37 @@ def test_builder_builds_kernels_and_experts_and_skips_included_parts(
     with pytest.raises(SystemExit):
         native.main()
     assert len(experts) == 3
+
+
+@pytest.mark.parametrize("failure", ["second.so", "kernel.elisa"])
+def test_mixed_package_preserves_all_outputs_on_build_failure(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str) -> None:
+    package = tmp_path / "mixed_parts"
+    package.mkdir()
+    (package / "__init__.py").touch()
+    (package / "kernel.elisa").write_text("export pymodule kernel:\n")
+    for name in ("first", "second"):
+        (package / f"{name}.elisa").write_text("export fn nca_step_v1(\n")
+        (package / f"{name}.so").write_bytes(b"installed")
+    (package / ("kernel" + sysconfig.get_config_var("EXT_SUFFIX"))).write_bytes(b"installed")
+    (package / "kernel.pyi").write_bytes(b"installed")
+    before = {path: path.read_bytes() for path in package.iterdir()}
+
+    def run(command: list[str], *, check: bool, env: dict[str, str] | None = None) -> None:
+        target = Path(command[command.index("-o") + 1])
+        target.write_bytes(b"replacement")
+        if env is not None:
+            (target.parent / "kernel.pyi").write_bytes(b"replacement")
+        if target.name == failure or Path(command[-1]).name == failure:
+            raise RuntimeError("build failed")
+
+    monkeypatch.syspath_prepend(str(tmp_path))
+    monkeypatch.setattr(native.subprocess, "run", run)
+    monkeypatch.setattr(sys, "argv", ["native", "--compiler", "compiler", "--runtime", "runtime.o",
+                                      "--package", package.name])
+    with pytest.raises(RuntimeError, match="build failed"):
+        native.main()
+    assert {path: path.read_bytes() for path in package.iterdir()} == before
 
 
 def test_builder_rejects_a_missing_package(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -3974,10 +3974,11 @@ The native builder checks the direct source interfaces
 in `nca.native.LEARN_INTERFACES` and passes the folder via `-I` to kernels,
 native tests and the CPU gate. Compilation checks transitive includes and
 signatures. The Learn Python package is unnecessary for these kernels.
-The builder compiles all selected Python kernels before replacing any installed
-extension or generated type stub. Each file is replaced atomically. Stop consumers during a multi-file
-upgrade and restart them afterwards, since loaded modules keep their old code
-and the replacements and separate expert builds are individually visible.
+A package build compiles and links all selected experts and Python kernels
+before replacing any library, extension or generated type stub. Compiler and
+linker failures leave the previous installation intact. Replacement is atomic
+per file. Stop consumers during a multi-file upgrade and restart them afterwards
+because replacements are individually visible and loaded modules retain old code.
 Numerical libraries are declared infrastructure
 dependencies; task-specific dependencies belong to their own distributions.
 

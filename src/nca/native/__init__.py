@@ -170,20 +170,28 @@ def build_expert(compiler: Path, source: Path, runtime: Path, output: Path,
     The expert is optimized, which also leaves only its exported entry points global: the
     standard-library definitions it includes stay private beside the runtime object's.
     """
+    with ExitStack() as staging:
+        _stage_expert(staging, compiler, source, runtime, output, learn).replace(output)
+
+
+def _stage_expert(staging: ExitStack, compiler: Path, source: Path, runtime: Path,
+                  output: Path, learn: Path | None) -> Path:
     if output.suffix not in {".so", ".dylib"}:
         raise ValueError("expected a .so or .dylib output")
     if output.resolve() in {path.resolve() for path in (source, compiler, runtime)}:
         raise ValueError("expert output must be distinct from its inputs")
-    with tempfile.TemporaryDirectory(dir=output.parent) as directory:
-        obj = Path(directory) / "expert.o"
-        library = Path(directory) / output.name
-        subprocess.run([str(compiler), *compile_flags(learn), "-O2", "-emit", "obj",
-                        "-o", str(obj), str(source)], check=True)
-        flags = (["-dynamiclib", "-install_name", f"@rpath/{output.name}"]
-                 if sys.platform == "darwin" else ["-shared", "-Wl,-z,defs"])
-        subprocess.run(["cc", *flags, str(obj), str(runtime), "-ldl", "-lm", "-o", str(library)],
-                       check=True)
-        library.replace(output)
+    directory = staging.enter_context(tempfile.TemporaryDirectory(dir=output.parent))
+    obj = Path(directory) / "expert.o"
+    library = Path(directory) / output.name
+    subprocess.run([str(compiler), *compile_flags(learn), "-O2", "-emit", "obj",
+                    "-o", str(obj), str(source)], check=True)
+    flags = (["-dynamiclib", "-install_name", f"@rpath/{output.name}"]
+             if sys.platform == "darwin" else ["-shared", "-Wl,-z,defs"])
+    subprocess.run(["cc", *flags, str(obj), str(runtime), "-ldl", "-lm", "-o", str(library)],
+                   check=True)
+    if not library.is_file():
+        raise FileNotFoundError(f"Linker produced no library for {source}")
+    return library
 
 
 _KERNEL = re.compile(r"^export pymodule \w+:", re.MULTILINE)
@@ -257,6 +265,13 @@ def main() -> None:
     experts = sorted(source for source in selected if role(source) == "expert")
     if experts and args.runtime is None:
         parser.error("building standalone experts needs --runtime or ELISA_RUNTIME_OBJ")
-    build(args.compiler, sorted(source for source in selected if role(source) == "kernel"), args.learn)
-    for source in experts:
-        build_expert(args.compiler, source, args.runtime, source.with_suffix(".so"), args.learn)
+    kernels = sorted(source for source in selected if role(source) == "kernel")
+    with ExitStack() as staging:
+        pending = []
+        for source in experts:
+            output = source.with_suffix(".so")
+            library = _stage_expert(staging, args.compiler, source, args.runtime, output, args.learn)
+            pending.append((library, output))
+        build(args.compiler, kernels, args.learn)
+        for library, output in pending:
+            library.replace(output)
