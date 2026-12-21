@@ -67,6 +67,37 @@ def stepping(folder: cstr, store: cstr) -> i32 error[LiveError] can[Abort.Panic,
     walk <- try step(walk, 7, 1, -1, [1, 0, 0, 0, 0], 1, 13) can Global{Read,Write}
     8 if walk.failed == 0 and walk.loop.steps != 5 else walk.failed
 
+def streaming(folder: cstr) -> i32 error[LiveError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Global.Read, Global.Write, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+    _ =
+        limited: mutable Walk =
+            loop: LiveLoop =
+                given = inputs()
+                taken = outputs()
+                try Live::opened(folder, &given, &taken, LiveTerms{budget: 1, confidence: 0.5}, null, 1) can Global{Read,Write}
+            Walk{failed: 0, loop: loop}
+        limited <- try step(limited, 22, 1, -1, [5, 0, 0, 0, 0], 0, 0) can Global{Read,Write}
+        return 22 if limited.failed != 0 or limited.loop.streams[0].pending or limited.loop.streams[0].state[0] != 0
+    walk: mutable Walk =
+        loop: LiveLoop =
+            given = inputs()
+            taken = outputs()
+            try Live::opened(folder, &given, &taken, terms(), null, 1) can Global{Read,Write}
+        Walk{failed: 0, loop: loop}
+    walk <- try step(walk, 11, 1, -1, [5, 0, 0, 0, 0], 1, 5) can Global{Read,Write}
+    walk <- try step(walk, 12, -1, 1, [9, 0, 0, 0, 0], 1, 4) can Global{Read,Write}
+    walk <- try step(walk, 13, 1, -1, [2, 0, 0, 0, 0], 1, 2) can Global{Read,Write}
+    walk <- try step(walk, 14, 0, -1, [], 1, 1) can Global{Read,Write}
+    walk <- try step(walk, 15, -1, -1, [], 0, 0) can Global{Read,Write}
+    walk <- try step(walk, 16, 1, -1, [5, 0, 0, 0, 0], 1, 5) can Global{Read,Write}
+    walk.loop <- Live::reset(walk.loop)
+    walk <- try step(walk, 17, -1, -1, [], 0, 0) can Global{Read,Write}
+    return 18 if walk.loop.streams[0].state[0] != 0 or walk.loop.steps != 7
+    for code in 200..<204 |walk| -> walk.failed:
+        expected = 0.i64() if code == 202 else Live::Failed
+        walk <- try step(walk, 19, 1, -1, [code.u8(), 0, 0, 0, 0], expected, 0) can Global{Read,Write}
+        walk <- try step(walk, 20, -1, -1, [], 0, 0) can Global{Read,Write}
+        return 21 if walk.loop.streams[0].state[0] != 0
+
 def remembering(folder: cstr, store: cstr) -> i32 error[LiveError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Global.Read, Global.Write, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
     # A channel kept for two steps holds, at step five, what the fifth step wrote; one kept
     # for ever holds its only entry, the second step's.
@@ -85,6 +116,8 @@ def started(argc: i64, argv: mutable void&) -> i32 error[LiveError] can[Abort.Pa
     return 1 if argc != 3
     arguments: mutable cstr&& = argv.cast[mutable cstr&&]
     return 1 if (try made(arguments[2].cast[cstr])) != 0
+    stream_status = try streaming(arguments[1].cast[cstr]) can Global{Read,Write}
+    return stream_status if stream_status != 0
     status: i32 = try stepping(arguments[1].cast[cstr], arguments[2].cast[cstr]) can Global{Read,Write}
     if status != 0:
         status

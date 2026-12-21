@@ -63,6 +63,7 @@ struct LiveRoute:
 
 # An expert a loop can ask: the handles of its two types, and its cost.
 struct LiveExpert:
+    streaming: bool
     input_type: i64
     output_type: i64
     cost: i64
@@ -91,6 +92,7 @@ struct LiveLoop:
     # Two cells for each route, as `Native::advance` keeps them, and each route's last answer.
     states: darray[i64]
     carries: darray[u8]
+    streams: darray[LiveStream]
     memory: mutable LiveMemory?
     # How many steps the loop has taken.
     steps: mutable u64
@@ -103,9 +105,9 @@ module Live:
         # A loop over the experts in `folder`. With `memory`, the path of a store of named
         # channels a host has made, every input is written there and the count of steps goes
         # on from the store's clock.
-        def opened(folder: cstr, inputs: darray[LiveInput]&, outputs: darray[LiveOutput]&, terms: LiveTerms, memory: cstr?) -> LiveLoop error[LiveError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Global.Read, Global.Write, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+        def opened(folder: cstr, inputs: darray[LiveInput]&, outputs: darray[LiveOutput]&, terms: LiveTerms, memory: cstr?, stream_bytes: usize = 0) -> LiveLoop error[LiveError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Global.Read, Global.Write, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             try checked(inputs, outputs, terms)
-            paths, columns = try experts_of(folder, inputs, outputs) can Global{Read,Write}
+            paths, columns, streaming = try experts_of(folder, inputs, outputs) can Global{Read,Write}
             routes: darray[LiveRoute] = routes_of(columns[0:columns.count], inputs, outputs)
             kept: LiveMemory? =
                 if memory is path:
@@ -121,7 +123,10 @@ module Live:
             steps: u64 = held.receipt.clock if kept is held else 0
             experts: usize = columns.count / PackedExperts::Columns
             answers: usize = (total + route.capacity for route in routes with total: usize = 0)
-            LiveLoop{table: LiveTable{paths: paths, columns: columns, routes: routes, terms: terms, inputs: inputs.count}, confirmed: [0 for _ in 0..<experts], paid: [0.0 for _ in 0..<experts], states: [0 for _ in 0..<(2 * routes.count)], carries: [0 for _ in 0..<answers], memory: kept, steps: steps}
+            streams: darray[LiveStream] =
+                for route in routes |result: mutable darray[LiveStream] = []| -> result:
+                    result.push(try stream_for(route, columns[:], streaming[:], stream_bytes))
+            LiveLoop{streams: streams, table: LiveTable{paths: paths, columns: columns, routes: routes, terms: terms, inputs: inputs.count}, confirmed: [0 for _ in 0..<experts], paid: [0.0 for _ in 0..<experts], states: [0 for _ in 0..<(2 * routes.count)], carries: [0 for _ in 0..<answers], memory: kept, steps: steps}
 
         # How many bytes a step's answers take: every route's capacity, one after another.
         def answer_bytes(loop: LiveLoop&) -> usize can[Abort.Panic]:
@@ -130,7 +135,7 @@ module Live:
         # Take one step. `sizes` has the length of each input channel's entry, or -1 where
         # it has none this step, and `entries` the entries one after another. Each route's
         # answer is written to `answers` at the route's offset and its length to `lengths`:
-        # nought where its input had no entry or no expert answered surely enough, `Failed`
+        # nought where no chunk was accepted, `Failed`
         # where the expert asked failed.
         def stepped(loop: mutable LiveLoop, sizes: view[i64], entries: view[u8], lengths: mutable view[i64], answers: mutable view[u8]) -> LiveLoop error[LiveError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Global.Read, Global.Write, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             loop.memory <- try remembered(loop.memory, sizes, entries)
@@ -146,7 +151,15 @@ module Live:
                 route: LiveRoute = loop.table.routes[place]
                 size: i64 = sizes[route.input]
                 lengths[place] <- 0
-                if size > 0:
+                if loop.streams[place].expert is index:
+                    if size > 0 or loop.streams[place].pending:
+                        length, pending = |loop, answers|
+                            start = starts[route.input]
+                            stop = start + size.usize() if size > 0 else start
+                            streamed(experts[index], loop.table.terms, entries[start:stop], loop.streams[place].state[:], answers[route.offset:route.offset + route.capacity]) can Global{Read,Write}
+                        lengths[place] <- length
+                        loop.streams[place].pending <- pending
+                elif size > 0:
                     loop <- asked(loop, &experts, place, entries[starts[route.input]:starts[route.input] + size.usize()], lengths, answers) can Global{Read,Write}
 
     private:
@@ -195,18 +208,19 @@ module Live:
         # The libraries in `folder` that can join an input channel to an output channel, as
         # `PackedExperts` reads them: one input, no slots, a step of version one, no effects
         # and a whole cost of at least one.
-        def experts_of(folder: cstr, inputs: darray[LiveInput]&, outputs: darray[LiveOutput]&) -> (paths: darray[u8], columns: darray[i64]) error[LiveError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Global.Read, Global.Write, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+        def experts_of(folder: cstr, inputs: darray[LiveInput]&, outputs: darray[LiveOutput]&) -> (paths: darray[u8], columns: darray[i64], streaming: darray[bool]) error[LiveError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Global.Read, Global.Write, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             discovery: Discovery =
                 catch (ExpertRegistry::discovered(folder) can Global{Read,Write}):
                     found:
                         found
                     error failure:
                         raise LiveError.Folder
-            for library, refusal in discovery.refusals.enumerate() |paths: mutable darray[u8] = [], columns: mutable darray[i64] = []| -> (paths, columns):
+            for library, refusal in discovery.refusals.enumerate() |paths: mutable darray[u8] = [], columns: mutable darray[i64] = [], streaming: mutable darray[bool] = []| -> (paths, columns, streaming):
                 continue if refusal != 0
                 found: LiveExpert? = try joining(discovery.manifests[start_of(&discovery.manifest_ends, library):discovery.manifest_ends[library].usize()], inputs, outputs)
                 if found is expert:
                     paths.extend([byte for byte in discovery.paths[start_of(&discovery.path_ends, library):discovery.path_ends[library].usize()]])
+                    streaming.push(expert.streaming)
                     columns.extend([paths.count.i64(), expert.input_type, expert.output_type, expert.cost])
 
         # What the manifest in `bytes` says of an expert that a loop can ask, or nothing where
@@ -222,7 +236,7 @@ module Live:
                 return null if manifest.contract.inputs.count != 1 or manifest.contract.slots.count != 0 or not (any entry in manifest.entries where entry == "nca_step_v1")
                 return null if not (manifest.effects is declared and declared.count == 0)
                 return null if not whole(manifest.costs.cost)
-                LiveExpert{input_type: type_handle(inputs, outputs, manifest.contract.inputs[0]), output_type: type_handle(inputs, outputs, manifest.contract.output), cost: manifest.costs.cost.i64()}
+                LiveExpert{streaming: (any entry in manifest.entries where entry == "nca_stream_v1"), input_type: type_handle(inputs, outputs, manifest.contract.inputs[0]), output_type: type_handle(inputs, outputs, manifest.contract.output), cost: manifest.costs.cost.i64()}
             expert if expert.input_type >= 0 and expert.output_type >= 0 else null
 
         # Whether a cost is a whole number of at least one that a column holds exactly.
@@ -270,3 +284,5 @@ module Live:
                     error failure:
                         raise LiveError.Memory
             LiveMemory{path: held.path, receipt: receipt, names: held.names, limits: held.limits}
+
+include "./stream.elisa.inc"

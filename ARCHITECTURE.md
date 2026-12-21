@@ -743,12 +743,33 @@ is where the count of steps resumes. `Live::stepped(loop, sizes, entries,
 lengths, answers)` takes one step: `sizes[i]` is the length of input `i`'s
 entry in `entries`, or -1; the entries go to the store through
 `IndexedPages::advance_channels_encoded` with each input's retention as its
-limit; each route whose input has an entry is asked through
+limit; each ordinary route whose input has an entry is asked through
 `Native::advance`; and route `r`'s answer is left at
 `answers[route.offset:]` with its length in `lengths[r]`, nought where
 nothing was asked and `Live::Failed` where asking failed.
 `Live::answer_bytes` is the room `answers` needs. A refusal is a
 `LiveError`.
+
+An optional sixth argument to `Live::opened` specifies private bytes per
+streaming route. Zero keeps the synchronous ABI. A positive size enables
+`nca_stream_v1` where advertised alongside `nca_step_v1`. A streaming
+route needs one unambiguous implementation. Each step grants at most one
+call within the declared cost budget. A pending route can run without an
+entry. Fresh input takes precedence. The expert controls interruption
+semantics. Invalid lengths, flags and confidences clear pending work and
+report failure. Below-threshold confidence discards output and state.
+`Live::reset` clears pending work, private bytes and previous answers
+while retaining the store and clock. Tests in `tests/native/live` exercise
+both paths. These checks assume cooperative native libraries that honor
+the buffer contract and bound their work. They do not prove timing or
+preempt a running call.
+
+[Live.lean](lean/NCA/Interface/Live.lean) models an admitted deterministic
+route with all its state explicit. `NCA.Live.refused` establishes reset on
+rejection and `silent_after_reset` shows silence for any sequence of absent
+entries after reset. `replacement` gives identical future output traces
+if the replacing transition itself ignores prior state. That premise is
+expert-specific. No proof connects compiled code to these transitions.
 
 The loop does not yet give an expert a look back into the channels, ask
 chains of experts, or compact its store: the store's file grows by what

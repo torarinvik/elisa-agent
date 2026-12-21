@@ -11,7 +11,31 @@ def summed(input: view[u8], previous: view[u8], output: mutable view[u8], chance
 
 def described(output: mutable view[u8]) -> i64 can[Abort.Panic, Memory.Allocate]:
     contract: ManifestContract = ManifestContract{inputs: ["example.value"], output: "example.sum", slots: []}
-    Manifests::written(ExpertManifest{identity: "example.summing", version: "1.0", contract: contract, costs: ManifestCosts{cost: 1.0, calls: [], expected: null}, effects: [], entries: ["nca_step_v1"]}, output)
+    Manifests::written(ExpertManifest{identity: "example.summing", version: "1.0", contract: contract, costs: ManifestCosts{cost: 2.0, calls: [], expected: null}, effects: [], entries: ["nca_step_v1", "nca_stream_v1"]}, output)
 
 export fn nca_step_v1(input: view[u8], previous: view[u8], output: mutable view[u8], chance: mutable f64&) -> i64 = summed
 export fn nca_manifest_v1(output: mutable view[u8]) -> i64 = described
+
+# The stream emits a descending sequence. A fresh entry supersedes it.
+def counted(input: view[u8], state: mutable view[u8], output: mutable view[u8], more: mutable i64&, confidence: mutable f64&) -> i64 can[Abort.Panic]:
+    return -1 if state.len != 1 or output.len != 4
+    state[0] <- input[0] if input.len > 0 else state[0]
+    return -1 if state[0] == 0
+    output[0] <- state[0]
+    state[0] <- state[0] - 1
+    more <- 1 if state[0] > 0 else 0
+    confidence <- 1.0
+    match output[0]:
+        200:
+            more <- 2
+        201:
+            confidence <- 0.0 / 0.0
+        202:
+            confidence <- 0.25
+        203:
+            return 5
+        _:
+            pass
+    1
+
+export fn nca_stream_v1(input: view[u8], state: mutable view[u8], output: mutable view[u8], more: mutable i64&, confidence: mutable f64&) -> i64 = counted

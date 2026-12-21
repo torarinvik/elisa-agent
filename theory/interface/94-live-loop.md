@@ -55,3 +55,18 @@ The loop does not pace steps: a step ends when the host has its answers, and
 the host decides when the next begins. Whether the agent keeps up with the
 other side is therefore a measured property of a host and its experts, not a
 guarantee of the loop.
+
+## 94.4 Optional continuation
+
+For a route with one streaming expert, replace the previous answer by a
+bounded private state and a pending bit, initially zero. A step asks this
+expert once if its cost fits and either a nonempty entry arrived or the
+bit was set. It receives the new entry if present and the empty string
+otherwise. An accepted transition supplies a chunk, updated state and the
+next pending bit. An invalid or rejected transition returns no chunk and
+clears both state and bit. No entry is written to the input channel merely
+because a computation resumed. A session reset clears all route states.
+
+Consequently a pending computation and new input cannot cause two calls
+on the same route in a step. Whether a chunk reflects a correction depends
+on the expert transition. Continuation alone gives no bound on its duration.

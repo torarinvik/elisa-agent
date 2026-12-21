@@ -25,6 +25,19 @@ needs that much room; it is then called again with at least that much. The fitte
 version answers like a version 1 step, with the parameters it was fitted with first.
 Nothing else of the learner persists between calls.
 
+A single-input version 1 expert can also list this optional live entry:
+
+    export fn nca_stream_v1(input: view[u8], state: mutable view[u8], output: mutable view[u8], more: mutable i64&, confidence: mutable f64&) -> i64
+
+Each call borrows the spans for one step only. The loop owns a private,
+initially zero byte buffer per route. Store no pointers in it. Write 1
+to `more` to request another step, or 0 to wait for fresh input. A fresh
+entry takes precedence over an empty continuation. The expert handles
+replacement or merging before emitting any further output. Return the
+number of bytes written, possibly zero, or a negative value on failure.
+Set confidence in [0,1] even for empty output. A rejected call clears
+the buffer and pending request. The same declared step cost applies.
+
 Every expert describes itself with a manifest (THEORY §93), built from the types of
 `manifest.elisa`, and exports
 
