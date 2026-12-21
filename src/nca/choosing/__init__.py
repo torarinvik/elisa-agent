@@ -108,21 +108,38 @@ class Keys:
                 without[place] = True
             else:
                 places[expert] = place
-        chances = np.where(without, math.exp(-2.0 * self.sharpness), 0.0)
-        if not without.all():
-            at = places[self._owners[:self._used]]
-            cosines = self._keys[:self._used][at >= 0] @ _unit(self.describe(memory))
-            chances += np.bincount(at[at >= 0], np.exp(self.sharpness * (cosines.astype(float) - 1.0)), len(names))
+        if without.all():
+            return [1.0 / len(names)] * len(names) if len(names) else []
+        at = places[self._owners[:self._used]]
+        eligible = at >= 0
+        cosines = self._keys[:self._used][eligible] @ _unit(self.describe(memory))
+        scores = np.clip(cosines.astype(float), -1.0, 1.0)
+        shift = float(scores.max()) if self.sharpness > 350.0 else 1.0
+        # Differences are nonpositive. Overflow to -inf gives zero weight.
+        with np.errstate(over="ignore", under="ignore"):
+            weights = np.exp(self.sharpness * (scores - shift))
+        chances = np.where(without, math.exp(self.sharpness * (-1.0 - shift)), 0.0)
+        chances += np.bincount(at[eligible], weights, len(names))
         whole = chances.sum()
         return (chances / whole).tolist() if whole > 0 else chances.tolist()
 
 
 def _unit(vector: np.ndarray) -> np.ndarray:
-    vector = np.asarray(vector, np.float32)
+    vector = np.asarray(vector, np.float64)
     if vector.ndim != 1 or not len(vector) or not np.isfinite(vector).all():
         raise ValueError("a key or a description must be a vector of finite numbers")
-    length = float(np.linalg.norm(vector))
-    return vector / length if length > 0 else vector
+    # Preserve ordinary single-precision normalization. Rescale before
+    # narrowing if the squared length could underflow or overflow.
+    scale = np.max(np.abs(vector))
+    if scale == 0:
+        return vector.astype(np.float32)
+    with np.errstate(under="ignore"):
+        limits = np.finfo(np.float32)
+        upper = math.sqrt(float(limits.max) / len(vector)) / 2
+        if scale < math.sqrt(limits.tiny) or scale >= upper:
+            vector = vector / scale
+        values = vector.astype(np.float32)
+        return values / float(np.linalg.norm(values))
 
 
 class Records:

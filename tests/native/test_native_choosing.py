@@ -234,6 +234,18 @@ def test_keys_put_the_likeliest_first(libraries: dict[str, Path], magnitude: flo
     assert (result.spent, result.attempts, result.accepted) == (2, 2, 2)
 
 
+@pytest.mark.parametrize("sharpness", [1000.0, 1.7e308])
+def test_sharp_routing_centers_on_the_best_eligible_key(libraries: dict[str, Path], sharpness: float) -> None:
+    native = NativeChooser(libraries["describer"], width=WIDTH, sharpness=sharpness)
+    expert = Expert(libraries["expert"], "source", "sink")
+    native.install(expert, [-1.0, 0.0, 0.0])
+    native.install(expert, [0.0, 1.0, 0.0])
+    native.install(expert, [1.0, 0.0, 0.0], group=1)
+    result = native.run(packed([bytes([255, 128, 128])]), input_type="source", output_type="sink",
+                        budget=1, confidence=0.5, workspace=Workspace(1, WIDTH))
+    assert list(result.choices) == [1]
+
+
 def test_records_pass_over_an_expert_that_is_not_paid(libraries: dict[str, Path]) -> None:
     native = NativeChooser(libraries["describer"], width=WIDTH)
     native.install(Expert(libraries["expert"], "source", "sink"), [1.0, 0.0, 0.0])

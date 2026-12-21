@@ -1,5 +1,5 @@
-extern exp(x: f64) -> f64
 include "estimation/similarity.elisa"
+include "estimation/softmax.elisa"
 
 include "../abi/numeric_wire.elisa"
 
@@ -123,24 +123,39 @@ extend Native:
             keyed: view[bool]
             sharpness: f64
 
+        @inline(always)
+        def key_similarity(keyring: Keyring, row: usize, description: view[f64], length: f64) -> f64 can[Abort.Panic]:
+            key =
+                first = row * description.len
+                keyring.keys[first:first + description.len]
+            assert(key.len == description.len)
+            Similarity::cosine(key, description, keyring.norms[row], length) can Abort.Panic
+
         # The chance of each expert that fits: exp(sharpness (cos − 1)) summed over its keys, and
         # exp(−2 sharpness) for one without a key, over the same for all that fit (§83.1).
         def weigh(experts: darray[RoutedExpert]&, keyring: Keyring, group: i64, situation_type: i64, output_type: i64, description: view[f64], chances: mutable view[f64]) -> void can[Abort.Panic]:
             requires chances.len == experts.count and keyring.keyed.len == experts.count
             requires keyring.keys.len == keyring.owners.len * description.len and keyring.norms.len == keyring.owners.len
-            for index, expert in experts.enumerate() |chances|:
-                chances[index] <- exp(-2.0 * keyring.sharpness) if fits(expert, group, situation_type, output_type) and not keyring.keyed[index] else 0.0
             _ =
-                length: f64 = Similarity::norm_hint(description)
+                length = Similarity::norm_hint(description)
+                # With cosines in [-1, 1], exp(-700) is still normal. Above
+                # that range use the best eligible score as the common shift.
+                shift =
+                    if keyring.sharpness <= 350.0:
+                        1.0
+                    else:
+                        for row, owner in keyring.owners.enumerate() |best: f64 = -1.0| -> best:
+                            if fits(experts[owner], group, situation_type, output_type):
+                                score = key_similarity(keyring, row, description, length) can Abort.Panic
+                                best <- score if score > best else best
+                _ =
+                    unkeyed = Softmax::weight(-1.0, shift, keyring.sharpness)
+                    for index, expert in experts.enumerate() |chances|:
+                        chances[index] <- unkeyed if fits(expert, group, situation_type, output_type) and not keyring.keyed[index] else 0.0
                 for row, owner in keyring.owners.enumerate() |chances|:
                     if fits(experts[owner], group, situation_type, output_type):
-                        cosine: f64 =
-                            key =
-                                first = row * description.len
-                                keyring.keys[first:first + description.len]
-                            assert(key.len == description.len)
-                            Similarity::cosine(key, description, keyring.norms[row], length) can Abort.Panic
-                        chances[owner] += exp(keyring.sharpness * (cosine - 1.0))
+                        score = key_similarity(keyring, row, description, length) can Abort.Panic
+                        chances[owner] += Softmax::weight(score, shift, keyring.sharpness)
             total: f64 =
                 for chance in chances |total: mutable f64 = 0.0| -> total:
                     total += chance

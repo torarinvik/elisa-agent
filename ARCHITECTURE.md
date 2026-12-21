@@ -50,7 +50,11 @@ vectors when their squared norms overflow or underflow. A zero vector
 has similarity zero. Agent caches the key norm hints for the batch and weighs the keys
 of a group's experts that fit the situation's type, normalizes their chances,
 ranks them by chance per cost with the earlier installed first among equals,
-and lets the first `offered` wait as a branch. A router is a native expert
+and lets the first `offered` wait as a branch. For sharpness above 350,
+the chooser centers Learn's softmax weights on the best eligible cosine
+before scaling. An expert without keys contributes one score of −1.
+This keeps at least one nonzero contribution whenever an expert fits.
+A router is a native expert
 that writes the situation for the group it leads to; that group's branch
 waits at the router's chance times its own. Branch heads share one heap by
 urgency, ties going to the earlier turn, as in `Choice`. Experts are asked

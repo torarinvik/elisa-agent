@@ -41,6 +41,28 @@ def keyed(keys: dict[str, np.ndarray], description: np.ndarray) -> Keys:
     return made
 
 
+@pytest.mark.parametrize("magnitude", [1e308, 1e-300, 5e-324])
+def test_keys_preserve_direction_before_single_precision_storage(magnitude: float) -> None:
+    with np.errstate(all="raise"):
+        keys = Keys(lambda held: np.array([0.0, magnitude]))
+        keys.add("first", np.array([magnitude, 0.0]))
+        keys.add("second", np.array([0.0, magnitude]))
+        assert keys.chances(memory(0), ["first", "second"])[1] > 0.99
+
+
+def test_sharp_keys_normalize_multiple_keys_and_unkeyed_experts() -> None:
+    keys = Keys(lambda held: np.array([1.0, 0.0]), sharpness=1.7e308)
+    keys.add("excluded", np.array([1.0, 0.0]))
+    keys.add("opposite", np.array([-1.0, 0.0]))
+    keys.add("pair", np.array([0.0, 1.0]))
+    keys.add("pair", np.array([0.0, -1.0]))
+    keys.add("single", np.array([0.0, 1.0]))
+    with np.errstate(all="raise"):
+        assert keys.chances(memory(0), ["opposite", "pair", "single", "none"]) == [0.0, 2 / 3, 1 / 3, 0.0]
+        assert keys.chances(memory(0), ["opposite", "none"]) == [0.5, 0.5]
+        assert keys.chances(memory(0), ["a", "b"]) == [0.5, 0.5]
+
+
 def offered(experts: dict[str, Knows], ordering: Keys) -> list[str]:
     return [name for name, _ in Chooser(experts, ordering).offers(memory(0))]
 
