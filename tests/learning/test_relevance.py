@@ -491,6 +491,32 @@ def test_fresh_replay_initializes_only_after_the_whole_batch_fits(odds: bool) ->
     assert sum(state[-2]) == 2
 
 
+def test_regrow_checks_table_geometry_and_occupancy_before_copying() -> None:
+    learner = ReplayedRelevance(1, largest=1)
+    old = learner._fresh_classes(4)
+    old[0][:3] = [0, 0, -1]
+    old[1][1] = 3
+    old[2][0] = 1
+    regrow = learner._native.relevance_regrow
+    for source, destination in (
+        (old, learner._fresh_classes(6)),
+        ((*old[:2], old[2][:0]), learner._fresh_classes(8)),
+        ((old[0], old[1][:-1], old[2]), learner._fresh_classes(8)),
+        ((*old[:2], old[2] * 0), learner._fresh_classes(8)),
+    ):
+        before = [column.copy() for column in destination]
+        with pytest.raises(learner._native.EpisodeError):
+            regrow(1, *source, *destination)
+        assert all((a == b).all() for a, b in zip(before, destination, strict=True))
+    fresh = learner._fresh_classes(8)
+    for column in fresh:
+        column.fill(99)
+    regrow(1, *old, *fresh)
+    assert fresh[2][0] == 1
+    assert sum(fresh[1]) == 3
+    assert (fresh[0][::3] == 0).sum() == 1
+
+
 def test_growth_replays_into_dirty_storage_and_preserves_old_table_on_rejection() -> None:
     from array import array
 

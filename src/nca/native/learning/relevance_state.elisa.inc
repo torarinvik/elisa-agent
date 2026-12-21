@@ -158,9 +158,20 @@ module RelevanceState:
             fresh.used[0] <- old.used[0]
 
         def well_formed(settings: Settings&, records: Records&, classes: Classes&) -> bool:
+            aligned(records) and valid_table(settings, classes)
+
+        # Verify borrowed occupancy once on growth, outside recurring lookups.
+        def can_expand(settings: Settings&, old: Classes&, fresh: Classes&) -> bool can[Abort.Panic]:
+            return false if:
+                fresh.keys.len <= old.keys.len
+                not valid_table(settings, old) or not valid_table(settings, fresh)
+            occupied = (total + (1 if old.keys[slot * (2 + settings.largest)] >= 0 else 0) for slot in 0..<slots(settings, old) with total: i64 = 0)
+            occupied == old.used[0] and occupied.usize() <= slots(settings, old) / 2
+
+        def valid_table(settings: Settings&, classes: Classes&) -> bool:
             width: usize = 2 + settings.largest
             slots_held: usize = classes.keys.len / width
-            aligned(records) and classes.keys.len % width == 0 and slots_held > 0 and (slots_held & (slots_held - 1)) == 0 and classes.counts.len == 2 * slots_held and classes.used.len == 1
+            classes.keys.len % width == 0 and slots_held > 0 and (slots_held & (slots_held - 1)) == 0 and classes.counts.len == 2 * slots_held and classes.used.len == 1
 
         # Keep the published prefix intact. Only new action slots start with neutral evidence.
         def expand_records(records: mutable Records&, odds: bool, alive: view[u8], predicted: view[u8], contradicted: view[i64], right: view[i64], weight: view[f64]) -> bool can[Abort.Panic]:

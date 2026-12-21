@@ -91,14 +91,14 @@ def relevance_grow_replay(old_keys: mutable view[i64], old_counts: mutable view[
     try relevance_replay(alive, predicted, contradicted, right, weight, keys, counts, used, width, largest, keep, negligible, odds, codes, actions, good, queries, asked, tallies, false, shared)
 
 def expand_replay_classes(old_keys: mutable view[i64], old_counts: mutable view[i64], old_used: mutable view[i64], alive: mutable view[u8], predicted: mutable view[u8], contradicted: mutable view[i64], right: mutable view[i64], weight: mutable view[f64], keys: mutable view[i64], counts: mutable view[i64], used: mutable view[i64], largest: i64, keep: f64, negligible: f64, odds: bool) -> void error[EpisodeError] can[Abort.Panic]:
-    raise EpisodeError.InvalidContract if largest < 0 or keys.len <= old_keys.len
+    raise EpisodeError.InvalidContract if largest < 0
     _ = |keys, counts, used|
         settings: RelevanceState::Settings = RelevanceState::Settings{width: 0, largest: largest.usize(), keep: keep, negligible: negligible, odds: odds}
         old: RelevanceState::Classes = RelevanceState::Classes{keys: old_keys, counts: old_counts, used: old_used}
         expanded: mutable RelevanceState::Classes = RelevanceState::Classes{keys: keys, counts: counts, used: used}
         _ =
             records: RelevanceState::Records = RelevanceState::Records{alive: alive, predicted: predicted, contradicted: contradicted, right: right, weight: weight}
-            raise EpisodeError.InvalidContract if not RelevanceState::well_formed(settings, records, old) or not RelevanceState::well_formed(settings, records, expanded)
+            raise EpisodeError.InvalidContract if not RelevanceState::well_formed(settings, records, old) or not RelevanceState::can_expand(settings, old, expanded)
         RelevanceState::expand(settings, old, expanded)
 
 def relevance_projected_replay(old_keys: mutable view[i64], old_counts: mutable view[i64], old_used: mutable view[i64], alive: mutable view[u8], predicted: mutable view[u8], contradicted: mutable view[i64], right: mutable view[i64], weight: mutable view[f64], keys: mutable view[i64], counts: mutable view[i64], used: mutable view[i64], width: i64, largest: i64, keep: f64, negligible: f64, odds: bool, codes: view[i64], actions: view[i64], good: view[u8], source_width: i64, selected: view[i64], queries: view[i64], asked: view[i64], tallies: mutable view[f64], fresh: bool, shared: bool) -> i64 error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
@@ -113,11 +113,11 @@ def relevance_expand_records(alive: mutable view[u8], predicted: mutable view[u8
     records: mutable RelevanceState::Records = RelevanceState::Records{alive: alive, predicted: predicted, contradicted: contradicted, right: right, weight: weight}
     raise EpisodeError.InvalidContract if not RelevanceState::expand_records(records, odds, old_alive, old_predicted, old_contradicted, old_right, old_weight)
 
-# Moves a full class table into an empty larger one.
+# Rehashes a class table into larger scratch storage.
 def relevance_regrow(largest: i64, keys: mutable view[i64], counts: mutable view[i64], used: mutable view[i64], fresh_keys: mutable view[i64], fresh_counts: mutable view[i64], fresh_used: mutable view[i64]) -> void error[EpisodeError] can[Abort.Panic]:
     raise EpisodeError.InvalidContract if largest < 0
     settings: RelevanceState::Settings = RelevanceState::Settings{width: 0, largest: largest.usize(), keep: 0.0, negligible: 0.5, odds: false}
     old: RelevanceState::Classes = RelevanceState::Classes{keys: keys, counts: counts, used: used}
     fresh: mutable RelevanceState::Classes = RelevanceState::Classes{keys: fresh_keys, counts: fresh_counts, used: fresh_used}
-    raise EpisodeError.InvalidContract if fresh_keys.len <= keys.len or fresh_keys.len % (2 + largest.usize()) != 0 or fresh_counts.len * (2 + largest.usize()) != 2 * fresh_keys.len
-    RelevanceState::regrow(settings, old, fresh)
+    raise EpisodeError.InvalidContract if not RelevanceState::can_expand(settings, old, fresh)
+    RelevanceState::expand(settings, old, fresh)

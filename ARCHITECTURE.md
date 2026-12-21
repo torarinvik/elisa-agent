@@ -2385,6 +2385,13 @@ query action column for indices after successful replay. Growing the
 class table or querying an existing history without pending judgements
 uses a separate `relevance_options` call.
 
+Agent owns the relevance classes, contradiction counts and voting rule.
+Native replay growth checks both power-of-two table sizes, column lengths
+and the old occupancy against its recorded count and half-load limit
+before clearing replacement storage. The replacement remains private
+scratch until replay succeeds. Ordinary lookups rely on callers preserving
+the initialized table between calls and avoid recounting occupied slots.
+
 For independent coded histories of equal length, `replay_histories`
 accepts a leading history dimension. Elisa validates the complete batch
 before publishing tallies, including nonnegative query readings. Negative
