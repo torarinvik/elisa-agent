@@ -61,9 +61,13 @@ struct LiveRoute:
     offset: usize
     capacity: usize
 
-# An expert a loop can ask: the handles of its two types, and its cost.
+struct StreamSupport:
+    enabled: bool
+    reviewed: bool
+
+# An expert a loop can ask, with its capabilities, type handles and cost.
 struct LiveExpert:
-    streaming: bool
+    streaming: StreamSupport
     input_type: i64
     output_type: i64
     cost: i64
@@ -208,14 +212,14 @@ module Live:
         # The libraries in `folder` that can join an input channel to an output channel, as
         # `PackedExperts` reads them: one input, no slots, a step of version one, no effects
         # and a whole cost of at least one.
-        def experts_of(folder: cstr, inputs: darray[LiveInput]&, outputs: darray[LiveOutput]&) -> (paths: darray[u8], columns: darray[i64], streaming: darray[bool]) error[LiveError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Global.Read, Global.Write, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+        def experts_of(folder: cstr, inputs: darray[LiveInput]&, outputs: darray[LiveOutput]&) -> (paths: darray[u8], columns: darray[i64], streaming: darray[StreamSupport]) error[LiveError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Global.Read, Global.Write, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             discovery: Discovery =
                 catch (ExpertRegistry::discovered(folder) can Global{Read,Write}):
                     found:
                         found
                     error failure:
                         raise LiveError.Folder
-            for library, refusal in discovery.refusals.enumerate() |paths: mutable darray[u8] = [], columns: mutable darray[i64] = [], streaming: mutable darray[bool] = []| -> (paths, columns, streaming):
+            for library, refusal in discovery.refusals.enumerate() |paths: mutable darray[u8] = [], columns: mutable darray[i64] = [], streaming: mutable darray[StreamSupport] = []| -> (paths, columns, streaming):
                 continue if refusal != 0
                 found: LiveExpert? = try joining(discovery.manifests[start_of(&discovery.manifest_ends, library):discovery.manifest_ends[library].usize()], inputs, outputs)
                 if found is expert:
@@ -236,7 +240,7 @@ module Live:
                 return null if manifest.contract.inputs.count != 1 or manifest.contract.slots.count != 0 or not (any entry in manifest.entries where entry == "nca_step_v1")
                 return null if not (manifest.effects is declared and declared.count == 0)
                 return null if not whole(manifest.costs.cost)
-                LiveExpert{streaming: (any entry in manifest.entries where entry == "nca_stream_v1"), input_type: type_handle(inputs, outputs, manifest.contract.inputs[0]), output_type: type_handle(inputs, outputs, manifest.contract.output), cost: manifest.costs.cost.i64()}
+                LiveExpert{streaming: StreamSupport{enabled: (any entry in manifest.entries where entry == "nca_stream_v1"), reviewed: (any entry in manifest.entries where entry == "nca_review_v1")}, input_type: type_handle(inputs, outputs, manifest.contract.inputs[0]), output_type: type_handle(inputs, outputs, manifest.contract.output), cost: manifest.costs.cost.i64()}
             expert if expert.input_type >= 0 and expert.output_type >= 0 else null
 
         # Whether a cost is a whole number of at least one that a column holds exactly.

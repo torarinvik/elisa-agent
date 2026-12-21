@@ -38,6 +38,18 @@ number of bytes written, possibly zero, or a negative value on failure.
 Set confidence in [0,1] even for empty output. A rejected call clears
 the buffer and pending request. The same declared step cost applies.
 
+A streaming expert can additionally advertise a reviewed state transition:
+
+    export fn nca_review_v1(state: mutable view[u8], expected: u64, fresh: i64, retained: i64) -> i64
+
+Only a trusted single writer may request this between steps. Check the
+expected revision against private state (initially revision 1), both
+approval flags equal to 1 and compatibility with the resident candidate.
+Return zero to defer, negative to reject or the successor revision to
+accept. Mutate only the borrowed bytes. The loop installs a private copy
+only on success. The caller binds evidence to this route, candidate and
+session and discards stale reviews whenever stream storage is reset.
+
 Every expert describes itself with a manifest (THEORY §93), built from the types of
 `manifest.elisa`, and exports
 

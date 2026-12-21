@@ -11,7 +11,7 @@ def summed(input: view[u8], previous: view[u8], output: mutable view[u8], chance
 
 def described(output: mutable view[u8]) -> i64 can[Abort.Panic, Memory.Allocate]:
     contract: ManifestContract = ManifestContract{inputs: ["example.value"], output: "example.sum", slots: []}
-    Manifests::written(ExpertManifest{identity: "example.summing", version: "1.0", contract: contract, costs: ManifestCosts{cost: 2.0, calls: [], expected: null}, effects: [], entries: ["nca_step_v1", "nca_stream_v1"]}, output)
+    Manifests::written(ExpertManifest{identity: "example.summing", version: "1.0", contract: contract, costs: ManifestCosts{cost: 2.0, calls: [], expected: null}, effects: [], entries: ["nca_step_v1", "nca_stream_v1", "nca_review_v1"]}, output)
 
 export fn nca_step_v1(input: view[u8], previous: view[u8], output: mutable view[u8], chance: mutable f64&) -> i64 = summed
 export fn nca_manifest_v1(output: mutable view[u8]) -> i64 = described
@@ -39,3 +39,10 @@ def counted(input: view[u8], state: mutable view[u8], output: mutable view[u8], 
     1
 
 export fn nca_stream_v1(input: view[u8], state: mutable view[u8], output: mutable view[u8], more: mutable i64&, confidence: mutable f64&) -> i64 = counted
+
+def reviewed(state: mutable view[u8], expected: u64, fresh: i64, retained: i64) -> i64 can[Abort.Panic]:
+    return -1 if state.len == 0 or fresh != 1 or retained != 1
+    state[0] <- 9
+    2 if expected == 1 else -1
+
+export fn nca_review_v1(state: mutable view[u8], expected: u64, fresh: i64, retained: i64) -> i64 = reviewed

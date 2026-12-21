@@ -100,10 +100,17 @@ def streaming(folder: cstr) -> i32 error[LiveError] can[Abort.Panic, Memory.Allo
             try Live::opened(folder, &given, &taken, terms(), null, 1) can Global{Read,Write}
         Walk{failed: 0, loop: loop}
     walk <- try step(walk, 11, 1, -1, [5, 0, 0, 0, 0], 1, 5) can Global{Read,Write}
+    return 40 if (Live::review(&walk.loop, 0, 1, true, true) can Global{Read,Write}) != 0
     walk <- try step(walk, 12, -1, 1, [9, 0, 0, 0, 0], 1, 4) can Global{Read,Write}
     walk <- try step(walk, 13, 1, -1, [2, 0, 0, 0, 0], 1, 2) can Global{Read,Write}
     walk <- try step(walk, 14, 0, -1, [], 1, 1) can Global{Read,Write}
     walk <- try step(walk, 15, -1, -1, [], 0, 0) can Global{Read,Write}
+    return 40 if (Live::review(&walk.loop, 0, 1, true, false) can Global{Read,Write}) != -1
+    return 41 if walk.loop.streams[0].state[0] != 0
+    return 40 if (Live::review(&walk.loop, 0, 2, true, true) can Global{Read,Write}) != -1
+    return 41 if walk.loop.streams[0].state[0] != 0
+    return 40 if (Live::review(&walk.loop, 0, 1, true, true) can Global{Read,Write}) != 2
+    return 41 if walk.loop.streams[0].state[0] != 9
     walk <- try step(walk, 16, 1, -1, [5, 0, 0, 0, 0], 1, 5) can Global{Read,Write}
     walk.loop <- Live::reset(walk.loop)
     walk <- try step(walk, 17, -1, -1, [], 0, 0) can Global{Read,Write}

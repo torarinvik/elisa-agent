@@ -764,6 +764,14 @@ both paths. These checks assume cooperative native libraries that honor
 the buffer contract and bound their work. They do not prove timing or
 preempt a running call.
 
+An optional `nca_review_v1` entry lets a trusted controller request a
+resident transition through `Live::review` between steps. Pending work
+defers it. The loop checks both review flags and installs the copied state
+only on the expected successor revision. The expert checks compatibility
+and its current revision. The controller owns evidence, candidate identity
+and session scoping. This call allocates and copies state outside normal
+stepping. It has no deadline guarantee and is never an input channel.
+
 [Live.lean](lean/NCA/Interface/Live.lean) models an admitted deterministic
 route with all its state explicit. `NCA.Live.refused` establishes reset on
 rejection and `silent_after_reset` shows silence for any sequence of absent
