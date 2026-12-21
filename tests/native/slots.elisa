@@ -5,6 +5,7 @@ include "expert_abi.elisa"
 # product of the answers it used; it abstains when a slot gives no answer.
 
 def twice(storage: view[u8], starts: view[i64], stops: view[i64], output: mutable view[u8], slots: SlotCalls&) -> SlotAnswer error[SlotError] can[Abort.Panic, Memory.Allocate]:
+    requires slots.slots == 2 and starts.len == stops.len
     middle: mutable darray[u8] = [0 for _ in 0..<output.len]
     first: SlotAnswer = try Slots::call(slots, 0, storage, starts, stops, middle[0:middle.count])
     second: SlotAnswer =
@@ -14,6 +15,7 @@ def twice(storage: view[u8], starts: view[i64], stops: view[i64], output: mutabl
     SlotAnswer{length: second.length, confidence: first.confidence * second.confidence}
 
 def answered(storage: view[u8], starts: view[i64], stops: view[i64], output: mutable view[u8], slots: SlotCalls&) -> SlotAnswer error[SlotError] can[Abort.Panic, Memory.Allocate]:
+    requires slots.slots == 2 and starts.len == stops.len
     if storage[starts[0]] % 2 == 0:
         return try twice(storage, starts, stops, output, slots)
     try Slots::call(slots, 1, storage, starts, stops, output)
