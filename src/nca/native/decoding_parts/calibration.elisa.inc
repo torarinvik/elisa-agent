@@ -164,25 +164,9 @@ def calibrated_log_groups(logits: view[f64], groups: view[i64], entries: i64, te
     grouped_row(logits, groups, entries, temperature, true) can[Memory.Allocate, Abort.Panic]
 
 def risk_at_offset(logits: view[f64], groups: view[i64], base: i64, width: i64, chosen: i64, temperature: f64, largest: f64) -> f64 can[Memory.Allocate, Abort.Panic]:
-    total, outside =
-        for i in 0..<width |total: f64 = 0.0, outside: f64 = 0.0| -> (total, outside):
-            weight: f64 = exp(Temperature::difference(logits[base + i], largest, temperature))
-            total += weight
-            group: i64 = i if groups.len.i64() == 0 else groups[i]
-            outside += weight if group != chosen else 0.0
-    result: f64 = outside / total
-    return result if result != 0.0
-    largest_outside: f64 =
-        for i in 0..<width |largest: f64 = log(0.0)| -> largest:
-            group: i64 = i if groups.len.i64() == 0 else groups[i]
-            largest <- logits[base + i] if group != chosen and logits[base + i] > largest else largest
-    return 0.0 if largest_outside == log(0.0)
-    scaled: f64 =
-        for i in 0..<width |sum: f64 = 0.0| -> sum:
-            group: i64 = i if groups.len.i64() == 0 else groups[i]
-            sum += exp(Temperature::difference(logits[base + i], largest_outside, temperature)) if group != chosen else 0.0
-    recovered: f64 = exp(Temperature::difference(largest_outside, largest, temperature) + log(scaled) - log(total))
-    return nextafter(0.0, 1.0) if recovered == 0.0 else recovered
+    probability, possible = Temperature::outside_group(logits[base:base + width], groups, chosen, temperature, largest) can Abort.Panic
+    # Keep a possible mistake distinguishable from certain success.
+    nextafter(0.0, 1.0) if possible and probability == 0.0 else probability
 
 def risk_at_anchor(logits: view[f64], groups: view[i64], chosen: i64, temperature: f64, largest: f64) -> f64 can[Memory.Allocate, Abort.Panic]:
     return risk_at_offset(logits, groups, 0, logits.len.i64(), chosen, temperature, largest)
