@@ -485,6 +485,51 @@ def shared_snapshots(history: PolicyVersions::History&) -> i32 error[FeedbackErr
         delivered = try PolicyFeedback::take_shared_snapshot(&window, storage[:], origin(1, 1).ticket, advanced[:])
         return 0 if delivered.snapshot.value == 66 and window.first == 2 else 122
 
+def deferred_evidence(history: PolicyVersions::History&) -> i32 error[FeedbackError] can[Memory.Allocate, Abort.Panic]:
+    window: mutable DelayedFeedback::Window = try DelayedFeedback::opened(9, 1) can[Memory.Allocate, Abort.Panic]
+    storage: mutable PolicyFeedback::Snapshot[u64][1] = []
+    deferred: mutable PolicyFeedback::Delivery[u64][2] = []
+    learner: mutable DelayedFeedback::Reader = DelayedFeedback::Reader{stream: 9, next: 0}
+    can Abort.Panic:
+        for index in 0..<6 |window, storage, deferred, learner|:
+            ticket = origin(index.u64(), 0).ticket
+            _ = try PolicyFeedback::record_snapshot(&window, history, origin(index.u64(), 0), action(), storage[:], index.u64() + 40)
+            try DelayedFeedback::settle(&window, ticket, index.u64())
+            readers: DelayedFeedback::Reader[1] = [DelayedFeedback::Reader{stream: 9, next: window.next}]
+            if index >= 2:
+                _ = |window|
+                    full =
+                        catch PolicyFeedback::defer_snapshot(&window, storage[:], ticket, readers[:], learner, deferred[:]):
+                            _: false
+                            error failure: failure == FeedbackError.Full
+                    return 140 if not full or window.first != index.u64()
+                _ =
+                    saved = try PolicyFeedback::deferred_snapshot(&window, learner, deferred[:])
+                    value = get saved.entry.outcome else return 141
+                    return 142 if value != learner.next or saved.snapshot.value != learner.next + 40
+                learner.next += 1
+            try PolicyFeedback::defer_snapshot(&window, storage[:], ticket, readers[:], learner, deferred[:])
+        return 143 if window.first != 6 or learner.next != 4
+        _ =
+            mixed: PolicyFeedback::Delivery[u64][2] =
+                wrong = PolicyFeedback::Delivery[u64]{entry: deferred[0].entry, snapshot: deferred[1].snapshot}
+                [wrong, deferred[1]]
+            rejected =
+                catch PolicyFeedback::deferred_snapshot(&window, learner, mixed[:]):
+                    _: false
+                    error reason: reason == FeedbackError.UnknownDecision
+            return 148 if not rejected
+        for _ in 0..<2 |learner|:
+            _ =
+                saved = try PolicyFeedback::deferred_snapshot(&window, learner, deferred[:])
+                return 144 if saved.entry.ticket.sequence != learner.next or saved.snapshot.value != learner.next + 40
+            learner.next += 1
+        status =
+            catch PolicyFeedback::deferred_snapshot(&window, learner, deferred[:]):
+                _: 145
+                error reason: 0 if reason == FeedbackError.Pending else 146
+        return status
+
 def check_snapshots() -> i32 can[DelayedFeedback::ReceiveFeedback, Memory.Allocate, Abort.Panic]:
     history: mutable PolicyVersions::History =
         catch PolicyVersions::history(initial_selection(), 2) can[Memory.Allocate, Abort.Panic]:
@@ -503,6 +548,12 @@ def check_snapshots() -> i32 can[DelayedFeedback::ReceiveFeedback, Memory.Alloca
             catch shared_snapshots(&history) can[Memory.Allocate, Abort.Panic]:
                 value: value
                 error _: 123
+        return status if status != 0
+    _ =
+        status =
+            catch deferred_evidence(&history) can[Memory.Allocate, Abort.Panic]:
+                value: value
+                error _: 147
         return status if status != 0
     catch snapshots(&history) can[DelayedFeedback::ReceiveFeedback, Memory.Allocate, Abort.Panic]:
         result: result

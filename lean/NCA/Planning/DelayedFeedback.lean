@@ -414,4 +414,37 @@ theorem reader_catchup (arrivals : List Nat) (debt limit : Nat)
     rw [List.foldl_cons, service, List.sum_cons, List.length_cons, Nat.succ_mul]
     omega
 
+/-- The private interval starts at the learner and ends at the live
+retirement head. Evidence here is the entire immutable delivery. Model
+the capacity guard assuming all other retirement checks succeed. -/
+def deferSnapshot (privateRing : Window) (storage : Ring Evidence Unit) (value : Evidence) :
+    Nat × Ring Evidence Unit :=
+  if privateRing.next < privateRing.first + privateRing.capacity then
+    (privateRing.next + 1, record privateRing storage value)
+  else (privateRing.next, storage)
+
+theorem deferred_full (w : Window) (storage : Ring Evidence Unit) (value : Evidence)
+    (full : w.next = w.first + w.capacity) :
+    deferSnapshot w storage value = (w.next, storage) := by
+  simp [deferSnapshot, full]
+
+/-- A successful transfer preserves every older unread delivery and
+makes the new one available even after the live slot is recycled. -/
+theorem deferred_prefix (w : Window) (storage : Ring Evidence Unit) (trace : Nat → Evidence)
+    (space : w.next < w.first + w.capacity)
+    (accurate : ∀ i, w.live i → snapshotFor w.capacity storage i = some (trace i)) :
+    let moved := deferSnapshot w storage (trace w.next)
+    moved.1 = w.next + 1 ∧ ∀ i, (advance w space).live i →
+      snapshotFor w.capacity moved.2 i = some (trace i) := by
+  simp only [deferSnapshot, if_pos space]
+  refine ⟨trivial, ?_⟩
+  intro i live
+  by_cases last : i = w.next
+  · subst i
+    simp [snapshotFor, record]
+  · have old : w.live i := ⟨live.1, Nat.lt_of_le_of_ne (Nat.le_of_lt_succ live.2) last⟩
+    unfold snapshotFor
+    rw [record_preserves space storage _ old]
+    exact accurate i old
+
 end NCA.DelayedFeedback

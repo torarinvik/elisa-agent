@@ -3571,6 +3571,23 @@ decision. Lean's `shared_snapshot` relates successful lookup to advancement
 of every supplied cursor, assuming a live, settled head and validated
 identities. It does not prove that the caller supplied all readers.
 
+For one paused learner, `PolicyFeedback::defer_snapshot` transfers a
+settled head into a separate caller-owned ring. Pass all other required
+readers to the shared retirement check. The private interval starts at
+the paused reader's next ticket and ends just before the live head.
+Keep the same nonempty buffer and serialized owner throughout. Use
+this operation for every retirement while the reader is behind. A full
+buffer raises `Full` without retiring the ticket. Never advance the live
+head around that refusal or reset a cursor independently of its evidence.
+
+`deferred_snapshot` checks the saved identities and returns a copy without
+advancing. Advance the learner once after a successful update. Resume
+live reads when it reaches the head. Budget the private deliveries and
+their referents separately. Lean's `deferred_prefix` and `deferred_full`
+model insertion and refusal for immutable deliveries under the interval
+invariant. They assume valid retirement checks and do not cover crashes
+between the live and private writes.
+
 For bounded delivery, call `snapshot_for` inside the handler and refuse
 delivery on lookup failure. It also works immediately after
 `take` before any new record. Supply the delivered ticket and decision.

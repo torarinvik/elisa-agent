@@ -52,9 +52,7 @@ module PolicyFeedback:
         def snapshot_for[T](storage: view[Snapshot[T]], ticket: DelayedFeedback::Ticket, decision: DelayedFeedback::Decision) -> Snapshot[T] error[FeedbackError] can[Abort.Panic]:
             raise FeedbackError.InvalidWindow if storage.len == 0
             saved = storage[(ticket.sequence % storage.len.u64()).usize()]
-            raise FeedbackError.UnknownDecision if:
-                ticket.stream == 0 or saved.origin.ticket.stream != ticket.stream or saved.origin.ticket.sequence != ticket.sequence
-                saved.origin.lineage != decision.lineage or saved.dependencies != decision.dependencies
+            try check_identity(saved.origin, saved.dependencies, ticket, decision)
             saved
 
         struct Delivery[T]:
@@ -78,3 +76,33 @@ module PolicyFeedback:
                 raise FeedbackError.UnknownDecision if expected.stream != window.stream or expected.sequence != window.first
                 raise FeedbackError.Pending if frontier == window.first
             try take_snapshot(window, storage) can Abort.Panic
+
+        # One serialized owner keeps the same private buffer for one lagging
+        # learner. Its unread interval is [learner.next, window.first).
+        def defer_snapshot[T](window: mutable DelayedFeedback::Window&, storage: view[Snapshot[T]], expected: DelayedFeedback::Ticket, readers: view[DelayedFeedback::Reader], learner: DelayedFeedback::Reader, deferred: mutable view[Delivery[T]]) -> void error[FeedbackError] can[Abort.Panic]:
+            raise FeedbackError.InvalidWindow if deferred.len == 0
+            raise FeedbackError.UnknownDecision if learner.stream != window.stream or learner.next > window.first
+            raise FeedbackError.Full if window.first - learner.next >= deferred.len.u64()
+            index = (window.first % deferred.len.u64()).usize()
+            deferred[index] <- try take_shared_snapshot(window, storage, expected, readers) can Abort.Panic
+
+        # Peek without advancing. The learner advances only after its update
+        # succeeds, then switches to live reads when it reaches window.first.
+        def deferred_snapshot[T](window: DelayedFeedback::Window&, learner: DelayedFeedback::Reader, deferred: view[Delivery[T]]) -> Delivery[T] error[FeedbackError] can[Abort.Panic]:
+            raise FeedbackError.InvalidWindow if not DelayedFeedback::valid(window) or deferred.len == 0
+            raise FeedbackError.UnknownDecision if learner.stream != window.stream or learner.next > window.first
+            raise FeedbackError.Pending if learner.next == window.first
+            raise FeedbackError.InvalidWindow if window.first - learner.next > deferred.len.u64()
+            saved = deferred[(learner.next % deferred.len.u64()).usize()]
+            raise FeedbackError.UnknownDecision if:
+                saved.entry.ticket.stream != learner.stream or saved.entry.ticket.sequence != learner.next
+                saved.entry.outcome == null
+            try check_identity(saved.snapshot.origin, saved.snapshot.dependencies, saved.entry.ticket, saved.entry.decision)
+            saved
+
+    private:
+        @inline(always)
+        def check_identity(origin: Origin, dependencies: u64, ticket: DelayedFeedback::Ticket, decision: DelayedFeedback::Decision) -> void error[FeedbackError]:
+            raise FeedbackError.UnknownDecision if:
+                ticket.stream == 0 or origin.ticket.stream != ticket.stream or origin.ticket.sequence != ticket.sequence
+                origin.lineage != decision.lineage or dependencies != decision.dependencies
