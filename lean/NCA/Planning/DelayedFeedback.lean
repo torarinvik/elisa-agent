@@ -351,4 +351,28 @@ theorem shared_retirement (accepted : Nat → Bool) (readers : List Nat)
   obtain ⟨bound, safe, _⟩ := delivered_range accepted within limit
   exact ⟨bound, (shared_stop readers stop _).mp safe⟩
 
+/-- After stream, ticket, settlement and reader validation, guard the
+evidence lookup by the first unread position across all learners. -/
+def takeSharedSnapshot (w : Window) (storage : Ring Evidence Unit) (readers : List Nat) :
+    Nat × Option Evidence :=
+  if readers ≠ [] ∧ w.first < readers.foldl min w.next then takeSnapshot w storage else (w.first, none)
+
+/-- A successful retirement needs both matching evidence and permission
+from every supplied cursor. Otherwise the same head is available to retry. -/
+theorem shared_snapshot (w : Window) (storage : Ring Evidence Unit)
+    (readers : List Nat) (head : w.first < w.next) :
+    takeSharedSnapshot w storage readers =
+      if readers ≠ [] ∧ (∀ cursor ∈ readers, w.first < cursor) then
+        match snapshotFor w.capacity storage w.first with
+        | some value => (w.first + 1, some value)
+        | none => (w.first, none)
+      else (w.first, none) := by
+  have ready : w.first < readers.foldl min w.next ↔ ∀ cursor ∈ readers, w.first < cursor := by
+    exact (shared_stop readers w.next (w.first + 1)).trans (and_iff_right head)
+  unfold takeSharedSnapshot
+  simp only [ready, takeSnapshot]
+  split
+  · cases snapshotFor w.capacity storage w.first <;> rfl
+  · rfl
+
 end NCA.DelayedFeedback

@@ -452,6 +452,39 @@ def snapshots(history: PolicyVersions::History&) -> i32 error[FeedbackError] can
         return 74 if window.first != 3 or window.next != 3
         0 if expired.entry.outcome == null and expired.snapshot.value == 43 else 72
 
+def held_snapshot(window: mutable DelayedFeedback::Window&, storage: view[PolicyFeedback::Snapshot[u64]], expected: DelayedFeedback::Ticket, readers: view[DelayedFeedback::Reader], reason: FeedbackError) -> bool can[Abort.Panic]:
+    before = window.first
+    catch PolicyFeedback::take_shared_snapshot(window, storage, expected, readers) can Abort.Panic:
+        _: false
+        error failure: reason == failure and window.first == before
+
+def shared_snapshots(history: PolicyVersions::History&) -> i32 error[FeedbackError] can[Memory.Allocate, Abort.Panic]:
+    window: mutable DelayedFeedback::Window = try DelayedFeedback::opened(9, 1) can[Memory.Allocate, Abort.Panic]
+    storage: mutable PolicyFeedback::Snapshot[u64][1] = []
+    can[Abort.Panic]:
+        _ = try PolicyFeedback::record_snapshot(&window, history, origin(0, 0), action(), storage[:], 55.u64())
+        try DelayedFeedback::settle(&window, origin(0, 0).ticket, 12)
+        _ = |window|
+            stalled: DelayedFeedback::Reader[2] = [DelayedFeedback::Reader{stream: 9, next: 1}, DelayedFeedback::Reader{stream: 9, next: 0}]
+            return 115 if not held_snapshot(&window, storage[:], origin(0, 0).ticket, stalled[:], FeedbackError.Pending)
+        _ = |window|
+            ready: DelayedFeedback::Reader[1] = [DelayedFeedback::Reader{stream: 9, next: 1}]
+            return 116 if not held_snapshot(&window, storage[:], origin(0, 0).ticket, ready[0:0], FeedbackError.InvalidRange)
+            return 117 if not held_snapshot(&window, storage[:], origin(0, 0, 8).ticket, ready[:], FeedbackError.UnknownDecision)
+            _ =
+                stale: PolicyFeedback::Snapshot[u64][1] = []
+                return 118 if not held_snapshot(&window, stale[:], origin(0, 0).ticket, ready[:], FeedbackError.UnknownDecision)
+            delivered = try PolicyFeedback::take_shared_snapshot(&window, storage[:], origin(0, 0).ticket, ready[:])
+            outcome = get delivered.entry.outcome else return 124
+            return 119 if delivered.snapshot.value != 55 or outcome != 12 or window.first != 1
+        _ = try PolicyFeedback::record_snapshot(&window, history, origin(1, 1), action(), storage[:], 66.u64())
+        advanced: DelayedFeedback::Reader[1] = [DelayedFeedback::Reader{stream: 9, next: 2}]
+        return 120 if not held_snapshot(&window, storage[:], origin(1, 1).ticket, advanced[:], FeedbackError.Pending)
+        try DelayedFeedback::settle(&window, origin(1, 1).ticket, 0)
+        return 121 if not held_snapshot(&window, storage[:], origin(0, 0).ticket, advanced[:], FeedbackError.UnknownDecision)
+        delivered = try PolicyFeedback::take_shared_snapshot(&window, storage[:], origin(1, 1).ticket, advanced[:])
+        return 0 if delivered.snapshot.value == 66 and window.first == 2 else 122
+
 def check_snapshots() -> i32 can[DelayedFeedback::ReceiveFeedback, Memory.Allocate, Abort.Panic]:
     history: mutable PolicyVersions::History =
         catch PolicyVersions::history(initial_selection(), 2) can[Memory.Allocate, Abort.Panic]:
@@ -465,6 +498,12 @@ def check_snapshots() -> i32 can[DelayedFeedback::ReceiveFeedback, Memory.Alloca
                 error _:
                     return 70
         return 69 if reply != 1
+    _ =
+        status =
+            catch shared_snapshots(&history) can[Memory.Allocate, Abort.Panic]:
+                value: value
+                error _: 123
+        return status if status != 0
     catch snapshots(&history) can[DelayedFeedback::ReceiveFeedback, Memory.Allocate, Abort.Panic]:
         result: result
         error _: 71

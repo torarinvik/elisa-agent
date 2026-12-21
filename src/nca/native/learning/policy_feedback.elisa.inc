@@ -69,3 +69,12 @@ module PolicyFeedback:
                 try snapshot_for(storage, head.ticket, head.decision) can Abort.Panic
             entry = try DelayedFeedback::take(window, expire) can Abort.Panic
             Delivery[T]{entry: entry, snapshot: saved}
+
+        # Retry the same settled ticket after every required learner advances.
+        # This path never expires a pending outcome.
+        def take_shared_snapshot[T](window: mutable DelayedFeedback::Window&, storage: view[Snapshot[T]], expected: DelayedFeedback::Ticket, readers: view[DelayedFeedback::Reader]) -> Delivery[T] error[FeedbackError] can[Abort.Panic]:
+            _ =
+                frontier = try DelayedFeedback::reader_frontier(window, readers) can Abort.Panic
+                raise FeedbackError.UnknownDecision if expected.stream != window.stream or expected.sequence != window.first
+                raise FeedbackError.Pending if frontier == window.first
+            try take_snapshot(window, storage) can Abort.Panic

@@ -3550,6 +3550,16 @@ without advancing the window. Only a matching snapshot permits retirement.
 Retry a failed lookup with the original storage. This operation relies
 on one serialized owner and does not synchronize concurrent writers.
 
+When independent learners need the same evidence, use
+`PolicyFeedback::take_shared_snapshot(window, storage, expected, readers)`.
+Supply the exact head ticket and every required reader. As with
+`deliver_shared`, an empty set is invalid. A blocked reader or an unsettled
+outcome returns `Pending`. A stale ticket cannot consume the next snapshot
+on retry, even after its slot is reused. This operation never expires a
+decision. Lean's `shared_snapshot` relates successful lookup to advancement
+of every supplied cursor, assuming a live, settled head and validated
+identities. It does not prove that the caller supplied all readers.
+
 For bounded delivery, call `snapshot_for` inside the handler and refuse
 delivery on lookup failure. It also works immediately after
 `take` before any new record. Supply the delivered ticket and decision.
