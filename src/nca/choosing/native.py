@@ -15,7 +15,7 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from nca import native
+from nca import native, objects
 from nca.episodes import Expert, HostedExpert, Packed, Result, Step, Workspace
 
 SIGNALS = ("given", "seldom", "stale")
@@ -31,6 +31,7 @@ class _RoutingIdentity:
     types: tuple[str, ...]
     columns: tuple[bytes, ...]
     hosted_owner: uuid.UUID | None
+    libraries: tuple[objects.Ref, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -112,6 +113,8 @@ class NativeChooser:
         self._steps: dict[int, Step] = {}
         self._raised: BaseException | None = None
         self._describer = native.library_path(describer)
+        # A registered path denotes one immutable artifact for this chooser.
+        self._libraries = {self._describer: objects.file_digest(describer)}
         self.width, self.sharpness, self.signals = width, sharpness, tuple(signals)
         self._types: dict[str, int] = {}
         self._paths = bytearray()
@@ -166,7 +169,12 @@ class NativeChooser:
             if self._hosted_owner is None:
                 self._hosted_owner = uuid.uuid4()
             self._steps[len(self)] = expert.step
-        self._paths += b"\0" if isinstance(expert, HostedExpert) else native.library_path(expert.library)
+            path = b"\0"
+        else:
+            path = native.library_path(expert.library)
+            if path not in self._libraries:
+                self._libraries[path] = objects.file_digest(expert.library)
+        self._paths += path
         self._columns.extend((len(self._paths), self._type(expert.input_type), self._type(expert.output_type),
                               expert.cost, group, -1 if leads_to is None else leads_to))
         self._confirmed.append(0)
@@ -254,7 +262,7 @@ class NativeChooser:
                        self._parameters, self._groups, self._given, self._kinds, self._lasting)
             identity = _RoutingIdentity(self.width, self.sharpness, self.signals, tuple(self._types),
                                         tuple(hashlib.sha256(column).digest() for column in columns),
-                                        self._hosted_owner)
+                                        self._hosted_owner, tuple(self._libraries.values()))
             self._identity = identity
         return identity
 

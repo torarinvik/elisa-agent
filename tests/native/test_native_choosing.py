@@ -13,6 +13,7 @@ import numpy as np
 import pytest
 from test_episodes import compile_object
 
+from nca import objects
 from nca.choosing import Chooser, Keys, NativeChooser, Records, Routed
 from nca.episodes import Expert, HostedExpert, Packed, Step, Workspace
 from nca.exploring import Counts, Exploring, Weighing
@@ -404,6 +405,59 @@ def test_restore_checks_route_identity_before_copying_evidence(libraries: dict[s
     original.add_key(0, [0.0, 0.0, 1.0])
     with pytest.raises(ValueError):
         original.restore(state)
+
+
+@pytest.mark.parametrize("changed", ["describer", "expert"])
+def test_restore_checks_registered_library_contents(tmp_path: Path, libraries: dict[str, Path],
+                                                   changed: str) -> None:
+    paths = {name: tmp_path / f"{name}.so" for name in ("describer", "expert")}
+    for name, path in paths.items():
+        path.write_bytes(libraries[name].read_bytes())
+
+    def create() -> NativeChooser:
+        chooser = NativeChooser(paths["describer"], width=WIDTH)
+        chooser.install(Expert(paths["expert"], "source", "sink"))
+        return chooser
+
+    original = create()
+    path = paths[changed]
+    initial = path.read_bytes()
+    # Replacement precedes the first snapshot. Registration fixes the identity.
+    path.write_bytes(libraries["hesitant"].read_bytes())
+    state = original.snapshot()
+    updated = create()
+    with pytest.raises(ValueError, match="routing configuration"):
+        updated.restore(state)
+    path.write_bytes(initial)
+    create().restore(state)
+
+
+def test_library_reads_stay_in_registration(tmp_path: Path, libraries: dict[str, Path],
+                                             monkeypatch: pytest.MonkeyPatch) -> None:
+    reads: list[Path] = []
+    digest = objects.file_digest
+
+    def record(path: Path) -> str:
+        reads.append(path)
+        return digest(path)
+
+    monkeypatch.setattr(objects, "file_digest", record)
+    chooser = NativeChooser(libraries["describer"], width=WIDTH)
+    expert = Expert(libraries["expert"], "source", "sink")
+    chooser.install(expert)
+    state = chooser.snapshot()
+    missing = tmp_path / "missing.so"
+    with pytest.raises(FileNotFoundError):
+        chooser.install(Expert(missing, "source", "sink"))
+    chooser.restore(state)
+    assert chooser.install(expert) == 1
+    start = chooser.snapshot()
+    for _ in range(2):
+        chooser.restore(start)
+        result = chooser.run(packed([bytes([1, 2, 3])]), input_type="source", output_type="sink",
+                             budget=1, confidence=0.5, workspace=Workspace(1, WIDTH))
+        assert result.accepted == 1
+    assert reads == [libraries["describer"], libraries["expert"], missing]
 
 
 def test_restore_rejects_unbound_or_foreign_hosted_state(libraries: dict[str, Path]) -> None:

@@ -66,13 +66,17 @@ accepted answers were paid are published only when the whole batch succeeds.
 
 A `NativeChooser` snapshot records which routing configuration owns the
 learned columns. Restore checks layout and configuration before copying.
-Native registrations can share snapshots when the ordered library paths,
+Native registrations can share snapshots when the ordered library paths, file digests,
 type names, costs, groups, keys, description settings and exploration
 parameters match. Hosted callbacks bind a snapshot to its original chooser.
 Snapshots without this information cannot be restored. Equality still
 compares learned values so independent implementations can be compared.
-Library paths identify registrations only. Hosts must version their paths
-when replacing binaries or changing the meaning of an expert.
+Registration reads each distinct native path once per chooser. Missing or
+unreadable files fail registration. Snapshot and restore reuse the recorded
+digests. Keep registered files immutable because a loaded handle can outlive
+a path replacement. For self-contained libraries, `agents.blob(agents.admit_blob(path))`
+provides a path named by content. Version external weights and dependencies
+separately. Older snapshots without library digests cannot establish compatibility.
 
 Native callers can supply an expert for an empty library path by installing
 a static `Native::HostStep` handler around `Native::run_routed_controlled`.
