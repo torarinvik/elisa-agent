@@ -129,8 +129,9 @@ module PageResidency:
             cache.pages[slot].span
 
         def remember(cache: lmut ResidentPages, address: PageAddress, span: PageSpan, limit: ResidentBudget) -> void can[Memory.Allocate, Abort.Panic, Global.Read, Global.Write]:
-            requires limit.bytes >= 0 and limit.entries >= 0 and span.end >= span.first
-            return if limit.entries == 0
+            requires limit.bytes >= 0 and limit.entries >= 0
+            # A span that ends before it starts holds no bytes to keep.
+            return if limit.entries == 0 or span.end < span.first
             cache.bytes <- |cache|
                 size: usize = span.end - span.first
                 while cache.oldest >= 0 and (size > limit.bytes.usize() - cache.bytes or cache.pages.count - cache.vacant.count >= limit.entries.usize()) |cache|:

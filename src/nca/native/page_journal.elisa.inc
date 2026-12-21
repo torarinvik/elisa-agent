@@ -337,6 +337,7 @@ module PageJournal:
             try checked(sqlite3_bind_int64(statement, 3, last))
 
         def append_blob(database: JournalDatabase, statement: JournalStatement, payload: mutable darray[u8], byte_capacity: usize) -> darray[u8] error[PageJournalError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            ensure result.count >= payload.count
             raise PageJournalError.IncompatibleStore if sqlite3_column_type(statement, 1) != SqliteBlob
             size: usize = sqlite3_column_bytes(statement, 1).usize()
             raise PageJournalError.OutputCapacity if size > byte_capacity - payload.count
@@ -378,6 +379,7 @@ module PageJournal:
             (page.address <= memory.clock and (limit == 0 or page.address > memory.clock - limit)) or sqlite3_column_int64(statement, 2) == 1
 
         def fetch_points(database: JournalDatabase, memory: WorkingRead&, names: darray[sview]&, points: view[i64], row_cells: usize, byte_capacity: usize, budget: ResidentBudget) -> FetchedPages error[PageJournalError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Global.Read, Global.Write]:
+            requires budget.bytes >= 0 and budget.entries >= 0
             statement: JournalStatement = try prepare(database, "SELECT address, encoded, pinned FROM entries WHERE channel=?1 AND address=?2 AND ref IS NULL")
             defer function:
                 _ = sqlite3_finalize(statement)
@@ -392,24 +394,27 @@ module PageJournal:
                             payload.extend(encoded)
                         hits += 1
                         true
-                    elif PageResidency::touch(cache, page) is span:
-                        raise PageJournalError.OutputCapacity if span.end - span.first > byte_capacity - payload.count
-                        payload <- PageResidency::reuse(payload, span, byte_capacity)
-                        hits += 1
-                        true
                     else:
-                        try bind_name(statement, names[page.channel])
-                        try checked(sqlite3_bind_int64(statement, 2, page.address))
-                        defer block:
-                            _ = sqlite3_reset(statement)
-                        if (try next_row(statement)) and visible(memory, page, statement):
-                            cache <- |payload, cache|
-                                first: usize = payload.count
-                                payload <- try append_blob(database, statement, payload, byte_capacity)
-                                PageResidency::remember(cache, page, PageSpan{first: first, end: payload.count}, budget) can Global{Read,Write}
+                        rebind resident: PageSpan?, cache = PageResidency::touch(cache, page)
+                        if resident is span:
+                            # A resident span lies in the bytes gathered so far.
+                            raise PageJournalError.InvalidFrame if span.end < span.first or span.end > payload.count
+                            raise PageJournalError.OutputCapacity if span.end - span.first > byte_capacity - payload.count
+                            payload <- PageResidency::reuse(payload, span, byte_capacity)
+                            hits += 1
                             true
                         else:
-                            false
+                            try bind_name(statement, names[page.channel])
+                            try checked(sqlite3_bind_int64(statement, 2, page.address))
+                            defer block:
+                                _ = sqlite3_reset(statement)
+                            if (try next_row(statement)) and visible(memory, page, statement):
+                                first: usize = payload.count
+                                payload <- try append_blob(database, statement, payload, byte_capacity)
+                                cache <- PageResidency::remember(cache, page, PageSpan{first: first, end: payload.count}, budget) can Global{Read,Write}
+                                true
+                            else:
+                                false
                 if found:
                     raise PageJournalError.OutputCapacity if row_cells - rows.count < 3
                     rows.push(request)

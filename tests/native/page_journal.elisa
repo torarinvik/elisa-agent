@@ -9,10 +9,12 @@ def check_cache() -> i32 can[Abort.Panic, Memory.Allocate, Global.Read, Global.W
         limit: ResidentBudget = ResidentBudget{bytes: 2, entries: 2}
         cache <- PageResidency::remember(cache, first, PageSpan{first: 1, end: 2}, limit) can Global{Read,Write}
         cache <- PageResidency::remember(cache, second, PageSpan{first: 2, end: 3}, limit) can Global{Read,Write}
-        PageResidency::remember(cache, PageAddress{channel: 1, address: 3}, PageSpan{first: 3, end: 4}, limit) can Global{Read,Write}
-    if PageResidency::touch(cache, first) is _:
+        cache <- PageResidency::remember(cache, PageAddress{channel: 1, address: 3}, PageSpan{first: 3, end: 4}, limit) can Global{Read,Write}
+    rebind evicted: PageSpan?, cache = PageResidency::touch(cache, first)
+    rebind kept: PageSpan?, cache = PageResidency::touch(cache, second)
+    if evicted is span:
         5
-    elif PageResidency::touch(cache, second) is span:
+    elif kept is span:
         0 if span.first == 2 and span.end == 3 else 6
     else:
         7
