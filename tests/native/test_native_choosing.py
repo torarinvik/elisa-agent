@@ -222,9 +222,10 @@ def test_a_router_leads_to_its_group(libraries: dict[str, Path]) -> None:
     assert (result.spent, result.attempts, result.accepted) == (4, 4, 1)
 
 
-def test_keys_put_the_likeliest_first(libraries: dict[str, Path]) -> None:
+@pytest.mark.parametrize("magnitude", [1.0, 1e308, 1e-300, 5e-324])
+def test_keys_put_the_likeliest_first(libraries: dict[str, Path], magnitude: float) -> None:
     native = NativeChooser(libraries["describer"], width=WIDTH)
-    for direction in ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0]):
+    for direction in ([magnitude, 0.0, 0.0], [0.0, magnitude, 0.0]):
         native.install(Expert(libraries["expert"], "source", "sink"), direction)
     rows = [bytes([255, 128, 128]), bytes([128, 255, 128])]
     result = native.run(packed(rows), input_type="source", output_type="sink", budget=10, confidence=0.5,

@@ -1,5 +1,5 @@
 extern exp(x: f64) -> f64
-extern sqrt(x: f64) -> f64
+include "estimation/similarity.elisa"
 
 include "../abi/numeric_wire.elisa"
 
@@ -111,12 +111,6 @@ extend Native:
             for step in 0..<(size / 2) |queue|:
                 sift(queue, size / 2 - 1 - step, size)
 
-        def length_of(vector: view[f64]) -> f64:
-            squares: f64 =
-                for value in vector |squares: mutable f64 = 0.0| -> squares:
-                    squares += value * value
-            sqrt(squares)
-
         def finite(value: f64) -> bool:
             value - value == 0.0
 
@@ -137,15 +131,15 @@ extend Native:
             for index, expert in experts.enumerate() |chances|:
                 chances[index] <- exp(-2.0 * keyring.sharpness) if fits(expert, group, situation_type, output_type) and not keyring.keyed[index] else 0.0
             _ =
-                length: f64 = length_of(description)
+                length: f64 = Similarity::norm_hint(description)
                 for row, owner in keyring.owners.enumerate() |chances|:
                     if fits(experts[owner], group, situation_type, output_type):
                         cosine: f64 =
-                            dot: f64 =
-                                first: usize = row * description.len
-                                for place, value in keyring.keys[first:first + description.len].enumerate() |dot: mutable f64 = 0.0| -> dot:
-                                    dot += value * description[place]
-                            dot / (keyring.norms[row] * length) if keyring.norms[row] > 0.0 and length > 0.0 else 0.0
+                            key =
+                                first = row * description.len
+                                keyring.keys[first:first + description.len]
+                            assert(key.len == description.len)
+                            Similarity::cosine(key, description, keyring.norms[row], length) can Abort.Panic
                         chances[owner] += exp(keyring.sharpness * (cosine - 1.0))
             total: f64 =
                 for chance in chances |total: mutable f64 = 0.0| -> total:
@@ -487,7 +481,7 @@ extend Native:
             raise EpisodeError.InvalidContract if describer.len < 2 or describer[describer.len - 1] != 0 or describer[0] == 0
             experts: darray[RoutedExpert] = try routed_experts(paths, columns)
             try check_routing(experts, keys, owners, confirmed, paid, routing, exploration, payload, ends, feedback, output.len, lengths.len, choices.len)
-            norms: darray[f64] = [length_of(keys[row * routing.width.usize():(row + 1) * routing.width.usize()]) for row in 0..<owners.len]
+            norms: darray[f64] = [Similarity::norm_hint(keys[row * routing.width.usize():(row + 1) * routing.width.usize()]) for row in 0..<owners.len]
             keyed: darray[bool] =
                 for owner in owners |keyed: mutable darray[bool] = [false for _ in experts]| -> keyed:
                     keyed[owner] <- true

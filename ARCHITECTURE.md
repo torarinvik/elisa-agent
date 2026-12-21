@@ -44,7 +44,10 @@ actual router invocations across repeated passes. The external
 for native experts in Elisa, a batch of observations per call (`run_routed`
 in the episodes kernel, `src/nca/native/choosing/`). Experts belong to numbered groups, and
 each observation starts in group 0. A native describer writes the
-description of each situation as little-endian doubles. Elisa weighs the keys
+description of each situation as little-endian doubles. Learn's
+`estimation/similarity.elisa` computes cosine similarity, rescaling the
+vectors when their squared norms overflow or underflow. A zero vector
+has similarity zero. Agent caches the key norm hints for the batch and weighs the keys
 of a group's experts that fit the situation's type, normalizes their chances,
 ranks them by chance per cost with the earlier installed first among equals,
 and lets the first `offered` wait as a branch. A router is a native expert
