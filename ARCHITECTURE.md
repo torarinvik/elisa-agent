@@ -43,7 +43,9 @@ actual router invocations across repeated passes. The external
 `choosing.NativeChooser` (`src/nca/choosing/native.py`) runs the same choice
 for native experts in Elisa, a batch of observations per call (`run_routed`
 in the episodes kernel, `src/nca/native/choosing/`). Experts belong to numbered groups, and
-each observation starts in group 0. A native describer writes the
+each observation starts in group 0. The chooser validates the initial key,
+type names, cost, group numbers and signal values before assigning an expert
+slot. A native describer writes the
 description of each situation as little-endian doubles. Learn's
 `estimation/similarity.elisa` computes cosine similarity, rescaling the
 vectors when their squared norms overflow or underflow. A zero vector
@@ -2559,7 +2561,9 @@ every accepted answer. `choosing:routers` puts the same experts in three
 groups behind three routers, about 4.7 askings each. They need
 `NCA_BENCH_DESCRIBER`, `NCA_BENCH_EXPERT`, `NCA_BENCH_HESITANT` and
 `NCA_BENCH_ROUTER` built from the test libraries of those names. The control
-checks accounting, choices and output bytes.
+checks accounting, choices, output lengths and bytes, and the learned
+state against a separate snapshot after the reference batch. Those checks
+run outside the timed batches. Restoring the initial state is timed.
 `retained_replay:native --kernel episodes --entry replay` replays 64
 proposals a crossing, each changing four of sixteen native routes with 64
 retained cases each, half of them judged natively, with the current

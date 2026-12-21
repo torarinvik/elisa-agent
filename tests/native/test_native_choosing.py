@@ -246,6 +246,26 @@ def test_sharp_routing_centers_on_the_best_eligible_key(libraries: dict[str, Pat
     assert list(result.choices) == [1]
 
 
+def test_rejected_install_keeps_existing_experts_and_next_slot(libraries: dict[str, Path]) -> None:
+    chooser = NativeChooser(libraries["describer"], width=WIDTH)
+    expert = Expert(libraries["expert"], "source", "sink")
+    chooser.install(expert, [1.0, 0.0, 0.0])
+    before = chooser.snapshot()
+    for key in ([1.0], [0.0, float("nan"), 0.0]):
+        with pytest.raises(ValueError):
+            chooser.install(expert, key)
+        assert chooser.snapshot() == before
+    with pytest.raises(ValueError):
+        chooser.install(Expert(libraries["hesitant"], "source", ""))
+    with pytest.raises(OverflowError):
+        chooser.install(expert, group=2**63)
+    assert chooser.install(expert, [0.0, 1.0, 0.0]) == 1
+    result = chooser.run(packed([bytes([128, 255, 128])]), input_type="source", output_type="sink",
+                         budget=1, confidence=0.5, workspace=Workspace(1, WIDTH))
+    assert list(result.choices) == [1]
+    assert result.accepted == 1
+
+
 def test_records_pass_over_an_expert_that_is_not_paid(libraries: dict[str, Path]) -> None:
     native = NativeChooser(libraries["describer"], width=WIDTH)
     native.install(Expert(libraries["expert"], "source", "sink"), [1.0, 0.0, 0.0])

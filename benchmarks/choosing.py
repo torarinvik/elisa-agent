@@ -62,8 +62,10 @@ def _choosing(*, groups: int, exploring: bool = False) -> tuple[Callable[[], int
     start = chooser.snapshot()
     reference = chooser.run(observations, input_type="source", output_type="sink", budget=budget,
                             confidence=0.6, workspace=workspace, feedback=feedback)
-    expected = (reference.spent, reference.attempts, reference.accepted, bytes(reference.storage),
-                reference.choices.tobytes())
+    # Result borrows the workspace, which each subsequent batch overwrites.
+    expected = reference._replace(storage=reference.storage.copy(), choices=reference.choices[:],
+                                  lengths=reference.lengths[:])
+    learned = chooser.snapshot()
     # The test router leads nowhere where an observation's last byte is below 64.
     if reference.accepted < steps // 2 or reference.attempts < 2 * steps:
         raise RuntimeError("the choosing workload should accept most steps after several askings")
@@ -77,9 +79,9 @@ def _choosing(*, groups: int, exploring: bool = False) -> tuple[Callable[[], int
         return steps
 
     def check() -> None:
-        result = latest[0]
-        if (result.spent, result.attempts, result.accepted) != expected[:3] or result.storage != expected[3] \
-                or result.choices.tobytes() != expected[4]:
+        if latest[0] != expected:
             raise RuntimeError("unexpected result from native choosing")
+        if chooser.snapshot() != learned:
+            raise RuntimeError("unexpected learned state after native choosing")
 
     return run, check

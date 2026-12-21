@@ -135,9 +135,14 @@ class NativeChooser:
             raise ValueError("a native expert's cost must be a positive integer")
         if type(group) is not int or group < 0 or (leads_to is not None and (type(leads_to) is not int or leads_to < 0)):
             raise ValueError("groups are numbered from nought")
+        if max(expert.cost, group, leads_to or 0) >= 2**63:
+            raise OverflowError("expert costs and groups must fit signed 64-bit columns")
+        if not all(isinstance(name, str) and name for name in (expert.input_type, expert.output_type)):
+            raise ValueError("a native expert needs input and output types")
+        values = self._validated_key(key) if key is not None else None
         given = iter(doubts)
         row = array("d", [next(given, math.nan) if signal == "given" else 0.0 for signal in self.signals])
-        if next(given, None) is not None or not all(math.isfinite(value) for value in row):
+        if any(True for _ in given) or not all(math.isfinite(value) for value in row):
             raise ValueError("an expert needs one finite value for each given signal")
         # An expert the host steps has an empty path.
         if isinstance(expert, HostedExpert):
@@ -152,19 +157,23 @@ class NativeChooser:
         self._last.append(-1)
         # A new expert may bring a type the cached routing record did not know.
         self._shape, self._routing = None, None
-        if key is not None:
-            self.add_key(len(self) - 1, key)
+        if values is not None:
+            self._keys.extend(values)
+            self._owners.append(len(self) - 1)
         return len(self) - 1
 
     def add_key(self, index: int, key: Sequence[float]) -> None:
         """Give an expert one more key; an expert serving unlike situations may have one for each kind."""
         if not 0 <= index < len(self):
             raise IndexError("no expert has this index")
+        self._keys.extend(self._validated_key(key))
+        self._owners.append(index)
+
+    def _validated_key(self, key: Sequence[float]) -> array[float]:
         values = array("d", key)
         if len(values) != self.width or not all(math.isfinite(value) for value in values):
             raise ValueError("a key must have the description's width and finite values")
-        self._keys.extend(values)
-        self._owners.append(index)
+        return values
 
     def explore(self, groups: Iterable[int], *, rate: float, cap: float, start: float = 0.0, trust: float = 1.0,
                 floor: float = 0.05, pace: float = 0.02, opportunities: float = 1.0) -> int:
@@ -217,7 +226,8 @@ class NativeChooser:
 
     def snapshot(self) -> ChooserState:
         """A copy of what the chooser has learned."""
-        return ChooserState(*(array(state.typecode, state) for state in self._learned))
+        return ChooserState(self._confirmed[:], self._paid[:], self._allowances[:], self._given_up[:],
+                            self._trust[:], self._taken[:], self._last[:], self._tally[:], self._usual[:])
 
     def restore(self, state: ChooserState) -> None:
         """Return to what a snapshot of this chooser held, with the same experts and explorings."""
@@ -283,6 +293,4 @@ class NativeChooser:
         return length
 
     def _type(self, name: str) -> int:
-        if not name:
-            raise ValueError("a native expert needs input and output types")
         return self._types.setdefault(name, len(self._types))
