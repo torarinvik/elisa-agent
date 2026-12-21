@@ -3446,6 +3446,24 @@ if each handler call is bounded. The ring advances after each acceptance,
 so a later error does not undo earlier deliveries. `take` remains available
 for direct consumption and explicit expiry.
 
+Use `read_ready(window, reader, limit)` to let a learner process settled
+feedback ahead of retirement. Initialize its `Reader` with the stream ID
+and the first sequence it needs. The static delivery handler sees the same
+ordered offers as retirement. Acceptance advances only that reader, even
+if a later slot is invalid. The remaining count starts at the reader's
+next sequence and includes pending outcomes. A drained reader can resume
+when new decisions arrive. A foreign stream, a sequence past the tail or
+a reader overtaken by retirement raises `UnknownDecision` before any offer.
+
+The serialized owner retains the window and evidence until every required
+reader has advanced. The ring does not register readers or stall retirement
+on their behalf. Never reuse the retirement callback to train again on an
+already accepted outcome. Keep the cursor with the corresponding learner
+state. Lean's `reader_resume` proves disjoint ordered acceptance across two
+calls with changing readiness and a growing tail, assuming the cursor
+survives and retirement has not overtaken it. It does not cover crashes
+or rollback of a learner independently of its cursor.
+
 Use `deliver_range(window, expected, stop, limit)` when a learner needs
 a contiguous interval of decision IDs. The expected ticket must name
 the stream and current head. After expiry or an intervening delivery,

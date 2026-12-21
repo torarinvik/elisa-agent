@@ -284,4 +284,30 @@ theorem delivered_resume (accepted : Nat → Bool) (first stop a b : Nat) :
       rw [shift (delivered accepted (first + 1) (min a (stop - (first + 1))))]
       omega
 
+/-- A reader can cross a retirement and a publication between calls.
+If retirement does not overtake its cursor, the accepted prefixes
+remain disjoint even if readiness changes between calls. -/
+theorem reader_resume (w later : Window) (cursor firstBudget secondBudget : Nat)
+    (ready nowReady : Nat → Bool)
+    (live : w.first ≤ cursor) (within : cursor ≤ w.next)
+    (grows : w.next ≤ later.next) :
+    let first := delivered ready cursor (min firstBudget (w.next - cursor))
+    let resume := cursor + first
+    let second := delivered nowReady resume (min secondBudget (later.next - resume))
+    later.first ≤ resume →
+      first ≤ firstBudget ∧ second ≤ secondBudget ∧
+      resume + second ≤ later.next ∧
+      (∀ i < first, w.live (cursor + i) ∧ ready (cursor + i) = true) ∧
+      (∀ j < second, later.live (resume + j) ∧ nowReady (resume + j) = true ∧
+        ∀ i < first, cursor + i < resume + j) := by
+  obtain ⟨bound, stop, prefix_ok, _⟩ := delivered_range ready within firstBudget
+  obtain ⟨bound', stop', prefix_ok', _⟩ :=
+    delivered_range nowReady (stop.trans grows) secondBudget
+  intro first resume second retained
+  refine ⟨bound, bound', stop', ?_, ?_⟩
+  · intro i hi
+    exact ⟨⟨by omega, (prefix_ok i hi).1⟩, (prefix_ok i hi).2⟩
+  · intro j hj
+    exact ⟨⟨by omega, (prefix_ok' j hj).1⟩, (prefix_ok' j hj).2, by intros; omega⟩
+
 end NCA.DelayedFeedback

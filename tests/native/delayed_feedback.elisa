@@ -133,6 +133,73 @@ def offer_to_receiver(window: mutable DelayedFeedback::Window&, limit: usize, ro
 def matches(report: DelayedFeedback::DeliveryReport, accepted: usize, remaining: u64, stop: DelayedFeedback::DeliveryStop) -> bool:
     report.accepted == accepted and report.remaining == remaining and report.stop == stop
 
+def read_into(window: DelayedFeedback::Window&, reader: mutable DelayedFeedback::Reader&, limit: usize, room: usize, received: mutable view[u64]) -> DelayedFeedback::DeliveryReport error[FeedbackError] can[DelayedFeedback::ReceiveFeedback, Abort.Panic]:
+    can DelayedFeedback::Delivery as DelayedFeedback::ReceiveFeedback:
+        can DelayedFeedback::Delivery with Receiver(room, received):
+            return try DelayedFeedback::read_ready(window, reader, limit) can Abort.Panic
+
+def invalid_reader(window: DelayedFeedback::Window&, stream: u64, sequence: u64) -> bool can[DelayedFeedback::ReceiveFeedback, Abort.Panic]:
+    reader: mutable DelayedFeedback::Reader = DelayedFeedback::Reader{stream: stream, next: sequence}
+    received: mutable u64[3] = []
+    catch read_into(window, &reader, 1, 3, received[:]) can[DelayedFeedback::ReceiveFeedback, Abort.Panic]:
+        _: false
+        error reason: reason == FeedbackError.UnknownDecision and reader.next == sequence and received[0] == 0
+
+def damaged_tail(window: mutable DelayedFeedback::Window&) -> bool can[DelayedFeedback::ReceiveFeedback, Abort.Panic]:
+    reader: mutable DelayedFeedback::Reader = DelayedFeedback::Reader{stream: window.stream, next: window.first}
+    received: mutable u64[3] = []
+    _ = |window, reader, received|
+        saved = window.slots[1]
+        window.slots[1] <- null
+        _ = |reader, received|
+            catch read_into(window, &reader, 2, 2, received[:]) can[DelayedFeedback::ReceiveFeedback, Abort.Panic]:
+                _:
+                    return false
+                error reason:
+                    return false if reason != FeedbackError.InvalidWindow
+                    0
+        window.slots[1] <- saved
+    return false if reader.next != 1 or window.first != 0 or received[0] != 1
+    catch read_into(window, &reader, 2, 2, received[:]) can[DelayedFeedback::ReceiveFeedback, Abort.Panic]:
+        report: report.accepted == 1 and received[0] == 2 and received[1] == 12 and reader.next == 2
+        error _: false
+
+def reading() -> i32 error[FeedbackError] can[DelayedFeedback::ReceiveFeedback, Memory.Allocate, Abort.Panic]:
+    window: mutable DelayedFeedback::Window = try DelayedFeedback::opened(9, 2) can[Memory.Allocate, Abort.Panic]
+    reader: mutable DelayedFeedback::Reader = DelayedFeedback::Reader{stream: 9, next: 0}
+    received: mutable u64[3] = []
+    can[DelayedFeedback::ReceiveFeedback, Abort.Panic]:
+        _ = |window, reader, received|
+            first = try DelayedFeedback::record(&window, decision(1))
+            _ = |window|
+                second = try DelayedFeedback::record(&window, decision(2))
+                try DelayedFeedback::settle(&window, second, 0)
+            return 80 if not matches(try read_into(&window, &reader, 2, 2, received[:]), 0, 2, DelayedFeedback::DeliveryStop.AwaitingOutcome)
+            try DelayedFeedback::settle(&window, first, 99)
+        return 92 if not damaged_tail(&window)
+        return 81 if not matches(try read_into(&window, &reader, 0, 2, received[:]), 0, 2, DelayedFeedback::DeliveryStop.Limit)
+        return 82 if not matches(try read_into(&window, &reader, 2, 1, received[:]), 1, 1, DelayedFeedback::DeliveryStop.Refused)
+        return 83 if reader.next != 1 or received[0] != 2 or received[1] != 1 or window.first != 0
+        return 84 if not matches(try read_into(&window, &reader, 1, 2, received[:]), 1, 0, DelayedFeedback::DeliveryStop.Drained)
+        return 85 if not matches(try read_into(&window, &reader, 2, 2, received[:]), 0, 0, DelayedFeedback::DeliveryStop.Drained)
+        return 86 if reader.next != 2 or received[0] != 3 or received[1] != 12 or received[2] != 0
+        _ = |window|
+            return 87 if (try DelayedFeedback::take(&window)).ticket.sequence != 0
+            third = try DelayedFeedback::record(&window, decision(3))
+            try DelayedFeedback::settle(&window, third, 42)
+        return 88 if:
+            not invalid_reader(&window, 9, 0)
+            not invalid_reader(&window, 9, 4)
+            not invalid_reader(&window, 8, 1)
+        return 89 if not matches(try read_into(&window, &reader, 2, 3, received[:]), 1, 0, DelayedFeedback::DeliveryStop.Drained)
+        return 90 if window.first != 1 or reader.next != 3 or received[1] != 123 or received[2] != 42
+        return 0
+
+def check_reading() -> i32 can[DelayedFeedback::ReceiveFeedback, Memory.Allocate, Abort.Panic]:
+    catch reading() can[DelayedFeedback::ReceiveFeedback, Memory.Allocate, Abort.Panic]:
+        status: status
+        error _: 91
+
 def delivery() -> i32 error[FeedbackError] can[DelayedFeedback::ReceiveFeedback, Memory.Allocate, Abort.Panic]:
     window: mutable DelayedFeedback::Window = try DelayedFeedback::opened(9, 2) can[Memory.Allocate, Abort.Panic]
     received: mutable u64[3] = []
@@ -333,4 +400,4 @@ def and_then(status: i32, check: fn() -> i32 can[DelayedFeedback::ReceiveFeedbac
 
 def main() -> i32 can[DelayedFeedback::ReceiveFeedback, Memory.Allocate, Abort.Panic]:
     can[DelayedFeedback::ReceiveFeedback, Memory.Allocate, Abort.Panic]:
-        return check_publications().and_then(check_snapshots).and_then(check_delivery).and_then(check_window).and_then(check_ranges)
+        return check_publications().and_then(check_snapshots).and_then(check_reading).and_then(check_delivery).and_then(check_window).and_then(check_ranges)

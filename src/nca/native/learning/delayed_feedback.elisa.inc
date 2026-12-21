@@ -73,7 +73,7 @@ module DelayedFeedback:
         def peek(window: Window&, expire: Ticket? = null) -> Entry error[FeedbackError] can[Abort.Panic]:
             raise FeedbackError.InvalidWindow if not valid(window)
             raise FeedbackError.Pending if window.first == window.next
-            head = try current(window) can Abort.Panic
+            head = try at_sequence(window.slots[:], window.stream, window.first) can Abort.Panic
             if expire is ticket:
                 raise FeedbackError.UnknownDecision if ticket.stream != window.stream or ticket.sequence != window.first
                 raise FeedbackError.AlreadySettled if head.outcome != null
@@ -109,15 +109,19 @@ module DelayedFeedback:
         # from its cursors alone, even when the last acceptance hit the limit.
         def deliver_report(window: mutable Window&, limit: usize) -> DeliveryReport error[FeedbackError] can[Delivery, Abort.Panic]:
             raise FeedbackError.InvalidWindow if not valid(window)
-            for count in 0..<limit:
-                return DeliveryReport{accepted: count, remaining: 0, stop: DeliveryStop.Drained} if window.first == window.next
-                _ =
-                    entry = try current(window) can Abort.Panic
-                    outcome: u64 = get entry.outcome else return DeliveryReport{accepted: count, remaining: window.next - window.first, stop: DeliveryStop.AwaitingOutcome}
-                    return DeliveryReport{accepted: count, remaining: window.next - window.first, stop: DeliveryStop.Refused} if not (Delivery.accept(entry.ticket, entry.decision, outcome) can Abort.Panic)
-                window.first <- window.first + 1
-            remaining = window.next - window.first
-            DeliveryReport{accepted: limit, remaining: remaining, stop: DeliveryStop.Drained if remaining == 0 else DeliveryStop.Limit}
+            try dispatch(window.slots[:], window.stream, window.next, &window.first, limit) can[Delivery, Abort.Panic]
+
+        # Each learner owns its cursor. Reading does not retire entries.
+        struct Reader:
+            stream: u64
+            next: mutable u64
+
+        def read_ready(window: Window&, reader: mutable Reader&, limit: usize) -> DeliveryReport error[FeedbackError] can[Delivery, Abort.Panic]:
+            raise FeedbackError.InvalidWindow if not valid(window)
+            raise FeedbackError.UnknownDecision if:
+                reader.stream != window.stream
+                reader.next < window.first or reader.next > window.next
+            try dispatch(window.slots[:], window.stream, window.next, &reader.next, limit) can[Delivery, Abort.Panic]
 
         # Require the consumer's next ticket. A gap after expiry or a stale
         # retry must be resolved explicitly before offering another decision.
@@ -135,9 +139,20 @@ module DelayedFeedback:
             report.accepted
 
     private:
-        def current(window: Window&) -> Entry error[FeedbackError] can[Abort.Panic]:
+        def dispatch(slots: view[Entry?], stream: u64, stop: u64, cursor: mutable u64&, limit: usize) -> DeliveryReport error[FeedbackError] can[Delivery, Abort.Panic]:
+            for count in 0..<limit:
+                return DeliveryReport{accepted: count, remaining: 0, stop: DeliveryStop.Drained} if cursor == stop
+                _ =
+                    entry = try at_sequence(slots, stream, cursor) can Abort.Panic
+                    outcome: u64 = get entry.outcome else return DeliveryReport{accepted: count, remaining: stop - cursor, stop: DeliveryStop.AwaitingOutcome}
+                    return DeliveryReport{accepted: count, remaining: stop - cursor, stop: DeliveryStop.Refused} if not (Delivery.accept(entry.ticket, entry.decision, outcome) can Abort.Panic)
+                cursor <- cursor + 1
+            remaining = stop - cursor
+            DeliveryReport{accepted: limit, remaining: remaining, stop: DeliveryStop.Drained if remaining == 0 else DeliveryStop.Limit}
+
+        def at_sequence(slots: view[Entry?], stream: u64, sequence: u64) -> Entry error[FeedbackError] can[Abort.Panic]:
             head: Entry =
-                slot: Entry? = window.slots[(window.first % window.slots.count.u64()).usize()]
+                slot: Entry? = slots[(sequence % slots.len.u64()).usize()]
                 get slot else raise FeedbackError.InvalidWindow
-            raise FeedbackError.InvalidWindow if head.ticket.stream != window.stream or head.ticket.sequence != window.first
+            raise FeedbackError.InvalidWindow if head.ticket.stream != stream or head.ticket.sequence != sequence
             head
