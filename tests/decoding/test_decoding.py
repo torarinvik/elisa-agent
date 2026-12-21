@@ -187,6 +187,32 @@ def test_native_tail_blocks_match_fresh_summary_after_updates(block_size: int) -
                                atol=1e-13)
 
 
+def test_native_tail_summary_retains_small_alternatives() -> None:
+    native = getattr(decoding._NATIVE, "tail_mass_summary", None)
+    if native is None:
+        pytest.skip("native tail summary is not built")
+    rows = np.full(4098, -38.0)
+    rows[:2] = [-np.inf, 1.0]
+    off, scale = native(rows, np.array([0], dtype=np.int64))
+    expected = 1.0 + math.log1p(4096 * math.exp(-39.0))
+    assert off == scale == expected
+
+
+def test_native_tail_summary_rejects_incomplete_rows_and_invalid_references() -> None:
+    native = getattr(decoding._NATIVE, "tail_mass_summary", None)
+    if native is None:
+        pytest.skip("native tail summary is not built")
+    rows = np.zeros(4)
+    reference = np.zeros(2, dtype=np.int64)
+    assert not native(rows[:-1], reference)
+    assert not native(rows[:0], reference)
+    assert not native(rows, reference[:0])
+    assert tuple(native(rows[:0], reference[:0])) == (-math.inf, 0.0)
+    for invalid in (-1, 2):
+        reference[1] = invalid
+        assert not native(rows, reference)
+
+
 def test_native_tail_blocks_reject_invalid_shapes() -> None:
     native = getattr(decoding._NATIVE, "tail_block_summary", None)
     if native is None:
@@ -199,6 +225,9 @@ def test_native_tail_blocks_reject_invalid_shapes() -> None:
     assert not native(rows[:-1], reference, blocks, 2, -1)
     assert not native(rows, reference, np.zeros(1), 2, -1)
     assert not native(rows, np.array([0, 2], dtype=np.int64), blocks, 2, -1)
+    cache = np.full(4, 17.0)
+    assert not native(rows, np.array([0, 2], dtype=np.int64), cache, 1, -1)
+    assert np.all(cache == 17.0)
 
 
 def test_native_tail_blocks_preserve_tiny_and_tolerated_mass() -> None:

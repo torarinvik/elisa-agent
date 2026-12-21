@@ -152,64 +152,76 @@ def tilt_weights_checked(weights: view[f64], factors: view[f64], output: mutable
                 output[index] <- value
     return 0
 
+struct TailScale:
+    total: f64
+    correction: f64
+
+@inline(always)
+def add_tail_scale(scale: TailScale, excess: f64) -> TailScale:
+    adjusted = excess - scale.correction
+    next = scale.total + adjusted
+    TailScale{total: next, correction: (next - scale.total) - adjusted}
+
 # Sum off-reference masses and log(max(1, row mass)) without cancellation.
+@inline(always)
+def tail_rows(log_probs: view[f64], reference: view[i64], width: i64) -> (log_off: f64, log_scale: f64) can[Abort.Panic]:
+    requires width > 0 and log_probs.len.i64() == reference.len.i64() * width
+    # A singleton has no alternative and needs no logarithmic reduction.
+    if width == 1:
+        scale =
+            for value in log_probs |scale: TailScale = TailScale{total: 0.0, correction: 0.0}| -> scale:
+                scale <- add_tail_scale(scale, value if value > 0.0 else 0.0)
+        return (log(0.0), scale.total)
+    off, scale =
+        for k, selected in reference.enumerate() |off: f64 = log(0.0), scale: TailScale = TailScale{total: 0.0, correction: 0.0}| -> (off, scale):
+            row =
+                weights = log_probs[k.i64() * width:(k.i64() + 1) * width]
+                other = LogWeights::excluding(weights, selected.usize())
+                off <- LogWeights::add(off, other)
+                LogWeights::add(weights[selected], other)
+            scale <- add_tail_scale(scale, row if row > 0.0 else 0.0)
+    (off, scale.total)
+
 def tail_mass_summary(log_probs: view[f64], reference: view[i64]) -> darray[f64] can[Memory.Allocate, Abort.Panic]:
-    m: i64 = reference.len.i64()
-    return [log(0.0), 0.0] if m == 0
-    width: i64 = log_probs.len.i64() / m
-    total, scale, _ =
-        for k in 0..<m |total: f64 = log(0.0), scale: f64 = 0.0, correction: f64 = 0.0| -> (total, scale, correction):
-            row, next_total =
-                for j in 0..<width |row: f64 = log(0.0), off: f64 = total| -> (row, off):
-                    reading: f64 = log_probs[k * width + j]
-                    row <- LogWeights::add(row, reading)
-                    off <- LogWeights::add(off, reading) if j != reference[k] else off
-            total <- next_total
-            excess: f64 = row if row > 0.0 else 0.0
-            adjusted: f64 = excess - correction
-            next: f64 = scale + adjusted
-            correction <- (next - scale) - adjusted
-            scale <- next
-    return [total, scale]
+    if reference.len == 0:
+        return [log(0.0), 0.0] if log_probs.len == 0 else []
+    return [] if log_probs.len % reference.len != 0
+    off, scale =
+        width = (log_probs.len / reference.len).i64()
+        return [] if width == 0 or (any selected in reference where selected < 0 or selected >= width)
+        tail_rows(log_probs, reference, width)
+    [off, scale]
 
 # Refresh one block, or every block for index -1, then combine their summaries.
 # The caller owns a pair of f64 values per block: log off-mass and log scale.
 def tail_block_summary(log_probs: view[f64], reference: view[i64], blocks: mutable view[f64], block_size: i64, index: i64) -> darray[f64] can[Memory.Allocate, Abort.Panic]:
-    m: i64 = reference.len.i64()
-    return [] if m == 0 or block_size <= 0 or index < -1 or index >= m
-    return [] if log_probs.len.i64() % m != 0
-    width: i64 = log_probs.len.i64() / m
-    return [] if width == 0
-    count: i64 = (m - 1) / block_size + 1
-    return [] if blocks.len.i64() / 2 != count or blocks.len.i64() % 2 != 0
-    first: i64 = 0 if index == -1 else index / block_size
-    end: i64 = count if index == -1 else first + 1
-    for b in first..<end:
-        start: i64 = b * block_size
-        remaining: i64 = m - start
-        stop: i64 = start + (block_size if block_size < remaining else remaining)
-        for k in start..<stop:
-            return [] if reference[k] < 0 or reference[k] >= width
-        off, block_scale, _ =
-            for k in start..<stop |off: f64 = log(0.0), block_scale: f64 = 0.0, block_correction: f64 = 0.0| -> (off, block_scale, block_correction):
-                row_off = LogWeights::excluding(log_probs[k * width:(k + 1) * width], reference[k].usize())
-                row: f64 = LogWeights::add(log_probs[k * width + reference[k]], row_off)
-                off <- LogWeights::add(off, row_off)
-                excess: f64 = row if row > 0.0 else 0.0
-                adjusted: f64 = excess - block_correction
-                next: f64 = block_scale + adjusted
-                block_correction <- (next - block_scale) - adjusted
-                block_scale <- next
-        blocks[b * 2] <- off
-        blocks[b * 2 + 1] <- block_scale
-    total, scale, _ =
-        for b in 0..<count |total: f64 = log(0.0), scale: f64 = 0.0, correction: f64 = 0.0| -> (total, scale, correction):
+    _ =
+        m: i64 = reference.len.i64()
+        return [] if m == 0 or block_size <= 0 or index < -1 or index >= m
+        return [] if log_probs.len.i64() % m != 0
+        width: i64 = log_probs.len.i64() / m
+        return [] if width == 0
+        count: i64 = (m - 1) / block_size + 1
+        return [] if blocks.len.i64() / 2 != count or blocks.len.i64() % 2 != 0
+        first: i64 = 0 if index == -1 else index / block_size
+        end: i64 = count if index == -1 else first + 1
+        # Check every affected reference before publishing the first block.
+        _ =
+            lower = first * block_size
+            upper = m if end == count else end * block_size
+            return [] if any selected in reference[lower:upper] where selected < 0 or selected >= width
+        for b in first..<end |blocks|:
+            off, block_scale =
+                start = b * block_size
+                stop = m if b + 1 == count else start + block_size
+                tail_rows(log_probs[start * width:stop * width], reference[start:stop], width)
+            blocks[b * 2] <- off
+            blocks[b * 2 + 1] <- block_scale
+    total, scale =
+        for b in 0..<(blocks.len.i64() / 2) |total: f64 = log(0.0), scale: TailScale = TailScale{total: 0.0, correction: 0.0}| -> (total, scale):
             total <- LogWeights::add(total, blocks[b * 2])
-            adjusted: f64 = blocks[b * 2 + 1] - correction
-            next: f64 = scale + adjusted
-            correction <- (next - scale) - adjusted
-            scale <- next
-    return [total, scale]
+            scale <- add_tail_scale(scale, blocks[b * 2 + 1])
+    [total, scale.total]
 
 # Search only through the number of positions; beyond it the tail is empty.
 def initial_band_changes_scaled(log_off: f64, log_factor: f64, log_slack: f64, length: i64) -> i64:
