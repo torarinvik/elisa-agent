@@ -3639,8 +3639,16 @@ preserves agreement with a decision and evidence trace for all live
 tickets. `recycled_snapshot` excludes reading replacement evidence via
 an older ticket. Given a live head eligible for retirement, `retry_snapshot`
 shows that a sequence mismatch leaves the cursor unchanged and a retry
-with accurate storage consumes just that head. The native tests also
-cover wrong storage size, unmatched stream, pending and reordered
+with accurate storage consumes just that head.
+
+For a head already eligible for retirement, Lean's `attributed_success`
+requires both the sequence and the full attribution to match.
+`retry_attributed` covers a conflicting identity at the same sequence.
+`attributed_after_record` derives successful retrieval from paired
+insertion and prior agreement with a common trace. These results assume
+a valid stream and faithful field mapping. The native tests exercise
+same-ticket publication mismatches in live and deferred storage,
+wrong storage size, unmatched stream, pending and reordered
 feedback, zero outcomes and explicit expiry. The proofs assume equal capacities, accurate prior
 contents and a successful paired write. They do not prove that a caller
 captured the correct inputs or that a referenced object stayed immutable.

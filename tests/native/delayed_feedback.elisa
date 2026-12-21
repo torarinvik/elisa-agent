@@ -521,9 +521,10 @@ def deferred_evidence(history: PolicyVersions::History&) -> i32 error[FeedbackEr
                 learner.next += 1
             try PolicyFeedback::defer_snapshot(&window, storage[:], ticket, readers[:], learner, deferred[:])
         return 143 if window.first != 6 or learner.next != 4
-        _ =
+        later = PolicyFeedback::Snapshot[u64]{origin: origin(4, 1), revision: 1, bundle: 10, action: action(), value: 44}
+        for replacement in [deferred[1].snapshot, later]:
             mixed: PolicyFeedback::Delivery[u64][2] =
-                wrong = PolicyFeedback::Delivery[u64]{entry: deferred[0].entry, snapshot: deferred[1].snapshot}
+                wrong = PolicyFeedback::Delivery[u64]{entry: deferred[0].entry, snapshot: replacement}
                 [wrong, deferred[1]]
             rejected =
                 catch PolicyFeedback::deferred_snapshot(&window, learner, mixed[:]):

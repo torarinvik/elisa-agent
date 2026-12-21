@@ -151,6 +151,72 @@ theorem retry_snapshot (w : Window) (head : w.first < w.next)
   unfold Window.live at live
   omega
 
+/-- Sequence is checked by the ring. These are the remaining identifiers
+on the original decision and on its separately stored evidence. -/
+structure Attribution where
+  stream : Nat
+  lineage : Nat
+  publication : Nat
+  revision : Nat
+  bundle : Nat
+  route : Nat
+  dependencies : Nat
+  chosen : Nat
+  executed : Nat
+  fallback : Bool
+  deriving DecidableEq
+
+/-- After settlement or explicit expiry, compare against the head decision
+before committing the cursor returned by the sequence-only lookup. -/
+def takeAttributed (w : Window) (storage : Ring (Attribution × Evidence) Unit)
+    (expected : Attribution) : Nat × Option Evidence :=
+  let (next, found) := takeSnapshot w storage
+  match found with
+  | some (actual, value) =>
+    if actual = expected then (next, some value) else (w.first, none)
+  | none => (w.first, none)
+
+/-- Exact characterization for any supplied ring, including stale ones. -/
+theorem attributed_success (w : Window) (storage : Ring (Attribution × Evidence) Unit)
+    (expected : Attribution) (value : Evidence) :
+    takeAttributed w storage expected = (w.first + 1, some value) ↔
+      snapshotFor w.capacity storage w.first = some (expected, value) := by
+  unfold takeAttributed takeSnapshot
+  cases snapshotFor w.capacity storage w.first with
+  | none => simp
+  | some pair =>
+    obtain ⟨actual, saved⟩ := pair
+    by_cases same : actual = expected <;> simp [same]
+
+/-- Even if sequence numbers match, a different publication or action
+must leave the head available for retry with the original storage. -/
+theorem retry_attributed (w : Window) (stale accurate : Ring (Attribution × Evidence) Unit)
+    (actual expected : Attribution) (wrong value : Evidence)
+    (hit : snapshotFor w.capacity stale w.first = some (actual, wrong))
+    (different : actual ≠ expected)
+    (original : snapshotFor w.capacity accurate w.first = some (expected, value)) :
+    takeAttributed w stale expected = (w.first, none) ∧
+      takeAttributed w accurate expected = (w.first + 1, some value) := by
+  exact ⟨by simp [takeAttributed, takeSnapshot, hit, different],
+    (attributed_success w accurate expected value).mpr original⟩
+
+/-- After a paired insertion, an eligible head reads its original value
+using the identity from the decision ring, even across slot reuse. -/
+theorem attributed_after_record {w : Window} (space : w.next < w.first + w.capacity)
+    (decisions : Ring Attribution Outcome) (storage : Ring (Attribution × Evidence) Unit)
+    (trace : Nat → Attribution × Evidence)
+    (accurate : ∀ i, w.live i →
+      (decisions (i % w.capacity)).decision = (trace i).1 ∧
+      snapshotFor w.capacity storage i = some (trace i))
+    (head : (advance w space).live w.first) :
+    takeAttributed (advance w space) (record w storage (trace w.next))
+      (record w decisions (trace w.next).1 (w.first % w.capacity)).decision =
+      (w.first + 1, some (trace w.first).2) := by
+  obtain ⟨identity, found⟩ := record_snapshot space decisions storage
+    (fun i => ((trace i).1, trace i)) accurate w.first head
+  rw [identity]
+  exact (attributed_success (advance w space) _ _ _).mpr found
+
 open NCA.PolicyVersions
 
 /-- Copy the stamp into the decision. Settlement uses no policy lookup,
