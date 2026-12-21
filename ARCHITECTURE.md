@@ -3479,6 +3479,17 @@ calls with changing readiness and a growing tail, assuming the cursor
 survives and retirement has not overtaken it. It does not cover crashes
 or rollback of a learner independently of its cursor.
 
+For a learner resuming after a pause, count only the contiguous outcomes
+it can accept, ending at the first gap, refusal or range boundary.
+Lean's `reader_debt` shows that each call subtracts its service limit
+from this ready count, flooring at zero. `reader_catchup` gives the
+remaining backlog after several calls with a fixed limit when newly
+available work never exceeds that limit in any call. Under that
+assumption a learner catches up once cumulative spare capacity covers
+the initial backlog. Count tickets unblocked by a late predecessor as
+newly available together. The formula does not bound time to settlement,
+storage for pending entries, or wall-clock service time.
+
 Use `read_range(window, reader, stop, limit)` to cap offers to an
 independent learner at an exclusive sequence number. For example, use
 the first review ticket as the stop for training, then switch handlers

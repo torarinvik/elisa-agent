@@ -375,4 +375,43 @@ theorem shared_snapshot (w : Window) (storage : Ring Evidence Unit)
   · cases snapshotFor w.capacity storage w.first <;> rfl
   · rfl
 
+/-- A tick exposes a contiguous prefix of settled, acceptable outcomes.
+The cursor may lag that prefix by old debt plus newly ready entries.
+A refusal or pending ticket ends the prefix, even if later tickets settled. -/
+theorem reader_debt (accepted : Nat → Bool) (cursor debt arrivals limit : Nat)
+    (ready : ∀ i < debt + arrivals, accepted (cursor + i) = true)
+    (boundary : accepted (cursor + (debt + arrivals)) = false) :
+    let count := delivered accepted cursor limit
+    count ≤ debt + arrivals ∧
+      debt + arrivals - count = debt + arrivals - limit := by
+  obtain ⟨bound, prefix_ok, halted⟩ := delivered_prefix accepted cursor limit
+  have available : delivered accepted cursor limit ≤ debt + arrivals := by
+    by_contra over
+    have ok := prefix_ok (debt + arrivals) (by omega)
+    simp [boundary] at ok
+  refine ⟨available, ?_⟩
+  by_cases short : delivered accepted cursor limit < limit
+  · have empty : debt + arrivals ≤ delivered accepted cursor limit := by
+      by_contra more
+      have ok := ready _ (Nat.lt_of_not_ge more)
+      simp [halted short] at ok
+    omega
+  · omega
+
+/-- After a pause, if each tick exposes at most the service limit in
+newly acceptable outcomes, all spare offers pay down the initial debt.
+This concerns ready work only, not outstanding or out-of-order outcomes. -/
+theorem reader_catchup (arrivals : List Nat) (debt limit : Nat)
+    (bounded : ∀ n ∈ arrivals, n ≤ limit) :
+    arrivals.sum ≤ arrivals.length * limit ∧
+    arrivals.foldl (fun remaining n => remaining + n - limit) debt =
+      debt + arrivals.sum - arrivals.length * limit := by
+  induction arrivals generalizing debt with
+  | nil => simp
+  | cons n rest ih =>
+    simp only [List.forall_mem_cons] at bounded
+    obtain ⟨capacity, service⟩ := ih (debt + n - limit) bounded.2
+    rw [List.foldl_cons, service, List.sum_cons, List.length_cons, Nat.succ_mul]
+    omega
+
 end NCA.DelayedFeedback
