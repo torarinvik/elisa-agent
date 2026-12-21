@@ -116,29 +116,38 @@ module DelayedFeedback:
             stream: u64
             next: mutable u64
 
+        @inline(always)
         def read_ready(window: Window&, reader: mutable Reader&, limit: usize) -> DeliveryReport error[FeedbackError] can[Delivery, Abort.Panic]:
+            try read_range(window, reader, window.next, limit) can[Delivery, Abort.Panic]
+
+        # Never offer an outcome from the next interval, even if settled.
+        def read_range(window: Window&, reader: mutable Reader&, stop: u64, limit: usize) -> DeliveryReport error[FeedbackError] can[Delivery, Abort.Panic]:
             raise FeedbackError.InvalidWindow if not valid(window)
             raise FeedbackError.UnknownDecision if:
                 reader.stream != window.stream
                 reader.next < window.first or reader.next > window.next
-            try dispatch(window.slots[:], window.stream, window.next, &reader.next, limit) can[Delivery, Abort.Panic]
+            budget = try range_budget(reader.next, stop, limit)
+            try dispatch(window.slots[:], window.stream, window.next, &reader.next, budget) can[Delivery, Abort.Panic]
 
         # Require the consumer's next ticket. A gap after expiry or a stale
         # retry must be resolved explicitly before offering another decision.
         def deliver_range(window: mutable Window&, expected: Ticket, stop: u64, limit: usize) -> DeliveryReport error[FeedbackError] can[Delivery, Abort.Panic]:
             raise FeedbackError.InvalidWindow if not valid(window)
             raise FeedbackError.UnknownDecision if expected.stream != window.stream or expected.sequence != window.first
-            raise FeedbackError.InvalidRange if stop < expected.sequence
-            budget =
-                available = stop - expected.sequence
-                available.usize() if available < limit.u64() else limit
-            try deliver_report(window, budget) can[Delivery, Abort.Panic]
+            budget = try range_budget(expected.sequence, stop, limit)
+            try dispatch(window.slots[:], window.stream, window.next, &window.first, budget) can[Delivery, Abort.Panic]
 
         def deliver(window: mutable Window&, limit: usize) -> usize error[FeedbackError] can[Delivery, Abort.Panic]:
             report = try deliver_report(window, limit) can[Delivery, Abort.Panic]
             report.accepted
 
     private:
+        @inline(always)
+        def range_budget(first: u64, stop: u64, limit: usize) -> usize error[FeedbackError]:
+            raise FeedbackError.InvalidRange if stop < first
+            available = stop - first
+            available.usize() if available < limit.u64() else limit
+
         def dispatch(slots: view[Entry?], stream: u64, stop: u64, cursor: mutable u64&, limit: usize) -> DeliveryReport error[FeedbackError] can[Delivery, Abort.Panic]:
             for count in 0..<limit:
                 return DeliveryReport{accepted: count, remaining: 0, stop: DeliveryStop.Drained} if cursor == stop

@@ -3464,6 +3464,15 @@ calls with changing readiness and a growing tail, assuming the cursor
 survives and retirement has not overtaken it. It does not cover crashes
 or rollback of a learner independently of its cursor.
 
+Use `read_range(window, reader, stop, limit)` to cap offers to an
+independent learner at an exclusive sequence number. For example, use
+the first review ticket as the stop for training, then switch handlers
+before increasing the stop. A stop behind the reader raises
+`InvalidRange` even with zero budget. At the stop, later entries still
+count toward the reader's remaining work. The status is `Limit` if any
+remain and `Drained` otherwise. This bounds what the handler receives.
+Callers with direct access to the window can still read its contents.
+
 Use `deliver_range(window, expected, stop, limit)` when a learner needs
 a contiguous interval of decision IDs. The expected ticket must name
 the stream and current head. After expiry or an intervening delivery,
@@ -3489,6 +3498,9 @@ each declined or pending ticket. `delivery_accounting` proves conservation
 of the live count and distinguishes missing feedback from refusal when
 delivery stops short with tickets left. `delivered_range` bounds the
 accepted prefix by both the exclusive stop and the work limit.
+For a fixed tail, `range_independent` proves that changing readiness or
+acceptance outside the requested interval preserves the accepted count
+when the two traces agree inside it.
 `delivered_resume` shows that splitting a budget across two deliveries
 at the updated cursor preserves the accepted prefix for a fixed
 acceptance trace. A refusal may be offered again. The proof does not

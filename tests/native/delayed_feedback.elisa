@@ -164,11 +164,57 @@ def damaged_tail(window: mutable DelayedFeedback::Window&) -> bool can[DelayedFe
         report: report.accepted == 1 and received[0] == 2 and received[1] == 12 and reader.next == 2
         error _: false
 
+def read_interval(window: DelayedFeedback::Window&, reader: mutable DelayedFeedback::Reader&, stop: u64, limit: usize, received: mutable view[u64]) -> DelayedFeedback::DeliveryReport error[FeedbackError] can[DelayedFeedback::ReceiveFeedback, Abort.Panic]:
+    can DelayedFeedback::Delivery as DelayedFeedback::ReceiveFeedback:
+        can DelayedFeedback::Delivery with Receiver(2, received):
+            return try DelayedFeedback::read_range(window, reader, stop, limit) can Abort.Panic
+
+# The first two tickets are settled. The reader must not even inspect
+# the second slot until the owner explicitly opens the next interval.
+def separated_reads(window: mutable DelayedFeedback::Window&) -> bool error[FeedbackError] can[DelayedFeedback::ReceiveFeedback, Abort.Panic]:
+    reader: mutable DelayedFeedback::Reader = DelayedFeedback::Reader{stream: window.stream, next: 0}
+    received: mutable u64[3] = []
+    can[DelayedFeedback::ReceiveFeedback, Abort.Panic]:
+        _ = |reader, window, received|
+            saved = window.slots[1]
+            window.slots[1] <- null
+            return false if not matches(try read_interval(window, &reader, 1, 100, received[:]), 1, 1, DelayedFeedback::DeliveryStop.Limit)
+            window.slots[1] <- saved
+        return false if not matches(try read_interval(window, &reader, 1, 100, received[:]), 0, 1, DelayedFeedback::DeliveryStop.Limit)
+        _ = |reader, received|
+            catch read_interval(window, &reader, 0, 0, received[:]):
+                _:
+                    return false
+                error reason:
+                    return false if reason != FeedbackError.InvalidRange
+                    0
+        return false if reader.next != 1 or received[0] != 1 or received[1] != 1 or received[2] != 99
+        return false if not matches(try read_interval(window, &reader, 0xffffffffffffffff, 1, received[:]), 1, 0, DelayedFeedback::DeliveryStop.Drained)
+        return window.first == 0 and reader.next == 2 and received[0] == 2 and received[1] == 12 and received[2] == 0
+
+def isolated_outcome(excluded: u64?) -> bool error[FeedbackError] can[DelayedFeedback::ReceiveFeedback, Memory.Allocate, Abort.Panic]:
+    window: mutable DelayedFeedback::Window = try DelayedFeedback::opened(7, 2) can[Memory.Allocate, Abort.Panic]
+    _ = |window|
+        _ = |window|
+            first = try DelayedFeedback::record(&window, decision(1)) can Abort.Panic
+            try DelayedFeedback::settle(&window, first, 37) can Abort.Panic
+        later = try DelayedFeedback::record(&window, decision(2)) can Abort.Panic
+        if excluded is value:
+            try DelayedFeedback::settle(&window, later, value) can Abort.Panic
+    reader: mutable DelayedFeedback::Reader = DelayedFeedback::Reader{stream: window.stream, next: window.first}
+    received: mutable u64[3] = []
+    report = try read_interval(&window, &reader, 1, 2, received[:]) can[DelayedFeedback::ReceiveFeedback, Abort.Panic]
+    matches(report, 1, 1, DelayedFeedback::DeliveryStop.Limit) and window.first == 0 and reader.next == 1 and received[0] == 1 and received[1] == 1 and received[2] == 37
+
 def reading() -> i32 error[FeedbackError] can[DelayedFeedback::ReceiveFeedback, Memory.Allocate, Abort.Panic]:
     window: mutable DelayedFeedback::Window = try DelayedFeedback::opened(9, 2) can[Memory.Allocate, Abort.Panic]
     reader: mutable DelayedFeedback::Reader = DelayedFeedback::Reader{stream: 9, next: 0}
     received: mutable u64[3] = []
-    can[DelayedFeedback::ReceiveFeedback, Abort.Panic]:
+    can[DelayedFeedback::ReceiveFeedback, Memory.Allocate, Abort.Panic]:
+        return 94 if:
+            not (try isolated_outcome(null))
+            not (try isolated_outcome(0))
+            not (try isolated_outcome(0xffffffffffffffff))
         _ = |window, reader, received|
             first = try DelayedFeedback::record(&window, decision(1))
             _ = |window|
@@ -176,6 +222,7 @@ def reading() -> i32 error[FeedbackError] can[DelayedFeedback::ReceiveFeedback, 
                 try DelayedFeedback::settle(&window, second, 0)
             return 80 if not matches(try read_into(&window, &reader, 2, 2, received[:]), 0, 2, DelayedFeedback::DeliveryStop.AwaitingOutcome)
             try DelayedFeedback::settle(&window, first, 99)
+        return 93 if not (try separated_reads(&window))
         return 92 if not damaged_tail(&window)
         return 81 if not matches(try read_into(&window, &reader, 0, 2, received[:]), 0, 2, DelayedFeedback::DeliveryStop.Limit)
         return 82 if not matches(try read_into(&window, &reader, 2, 1, received[:]), 1, 1, DelayedFeedback::DeliveryStop.Refused)

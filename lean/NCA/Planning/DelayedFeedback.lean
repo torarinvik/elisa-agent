@@ -260,6 +260,24 @@ theorem delivered_range (accepted : Nat → Bool) {first stop : Nat}
   exact ⟨by omega, by omega, fun i hi => ⟨by omega, prefix_ok i hi⟩,
     fun _ _ => halted (by omega)⟩
 
+/-- Varying readiness or receiver responses outside the requested
+interval cannot change the accepted prefix length. The stop can lie
+past the current tail. The report's remaining count still uses that tail. -/
+theorem range_independent (left right : Nat → Bool) (first stop tail budget : Nat)
+    (same : ∀ i, first ≤ i → i < stop → i < tail → left i = right i) :
+    let limit := min budget (min stop tail - first)
+    delivered left first limit = delivered right first limit := by
+  suffices bounded : ∀ n start, first ≤ start → n ≤ min stop tail - start →
+      delivered left start n = delivered right start n by
+    exact bounded _ first le_rfl (min_le_right _ _)
+  intro n
+  induction n with
+  | zero => intros; rfl
+  | succ n ih =>
+    intro start lower fits
+    have agree := same start lower (by omega) (by omega)
+    simp only [delivered, agree, ih (start + 1) (by omega) (by omega)]
+
 /-- Splitting a range across two dispatches does not change the consumed
 prefix if the same tickets remain acceptable. A refusal is retried. -/
 theorem delivered_resume (accepted : Nat → Bool) (first stop a b : Nat) :
