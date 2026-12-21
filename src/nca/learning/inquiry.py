@@ -875,6 +875,11 @@ _VOTE_DTYPE = np.dtype(np.float64)
 _SIGNED_64_FORMATS = ("q", "l") if array("l").itemsize == 8 else ("q",)
 
 
+def _probe_capacity(width: int, limit: int | None) -> tuple[int, int]:
+    bound = -1 if limit is None else index(limit)
+    return bound, width if bound < 0 else min(width, bound)
+
+
 class IndexedInquirySession:
     """An online inquiry whose history and counts are owned by Elisa."""
 
@@ -894,8 +899,7 @@ class IndexedInquirySession:
             raise RuntimeError("indexed inquiry sessions require a compiled episodes extension with retained inquiry")
         self._lock = Lock()
         self._probes = index(probes)
-        bound = -1 if limit is None else index(limit)
-        self._capacity = self._probes if bound < 0 else min(self._probes, bound)
+        bound, self._capacity = _probe_capacity(self._probes, limit)
         try:
             self._handle = self._kernel.open_indexed_inquiry(
                 self._probes, action_count, largest, float(keep), bool(odds), float(price),
@@ -976,7 +980,7 @@ class IndexedInquirySession:
         ends, query_ends = _indexed_ends(ends, query_ends)
         if rows.shape[1] != self._probes:
             raise ValueError("inquiry readings must use the session's probe width")
-        view = np.empty(self._probes, dtype=np.int64)
+        view = np.empty(self._capacity, _PROBE_DTYPE)
         lengths = np.empty(len(ends), dtype=np.int64)
         votes = np.empty((len(query_codes), 2), dtype=np.float64)
         with self._lock:
@@ -999,7 +1003,7 @@ class IndexedInquirySession:
                     completed = IndexedInquiryReplay(view[:lengths[count - 1]], lengths[:count],
                                                      votes[:query_ends[count - 1]])
                 raise IndexedInquiryScheduleError(completed) from error
-        return IndexedInquiryReplay(view[:held], lengths, votes)
+        return IndexedInquiryReplay(view if held == self._capacity else view[:held], lengths, votes)
 
     def close(self) -> None:
         """Release the retained native state now. Later calls raise RuntimeError."""
@@ -1053,7 +1057,8 @@ def replay_indexed_inquiry(rows: np.ndarray, actions: np.ndarray, good: np.ndarr
     rows, actions, good, queries, asked = _indexed_columns(rows, actions, good, queries, asked)
     ends, query_ends = _indexed_ends(ends, query_ends)
     width = rows.shape[1]
-    view, lengths = np.empty(width, np.int64), np.empty(len(ends), np.int64)
+    bound, capacity = _probe_capacity(width, limit)
+    view, lengths = np.empty(capacity, _PROBE_DTYPE), np.empty(len(ends), np.int64)
     votes = np.empty((len(asked), 2), _VOTE_DTYPE)
     kernel = _episodes()
     try:
@@ -1061,11 +1066,11 @@ def replay_indexed_inquiry(rows: np.ndarray, actions: np.ndarray, good: np.ndarr
             rows.ravel(), np.ascontiguousarray(actions), np.ascontiguousarray(good).view(np.uint8),
             np.ascontiguousarray(ends), queries.ravel(), np.ascontiguousarray(asked),
             np.ascontiguousarray(query_ends), action_count, width, largest, float(keep), bool(odds),
-            float(price), -1 if limit is None else limit, view, lengths, votes.ravel(),
+            float(price), bound, view, lengths, votes.ravel(),
         )
     except kernel.EpisodeError as error:
         raise ValueError("invalid indexed inquiry schedule") from error
-    return IndexedInquiryReplay(view[:held], lengths, votes)
+    return IndexedInquiryReplay(view if held == capacity else view[:held], lengths, votes)
 
 
 class WorldRun(NamedTuple):

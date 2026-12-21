@@ -667,14 +667,58 @@ def test_bulk_catalog_encoding_preserves_label_order_and_failure(
     assert not lookups
 
 
-def test_retained_schedule_reports_and_preserves_only_the_completed_prefix() -> None:
+@pytest.mark.parametrize("limit", [0, 1, 7, None])
+def test_replay_bounds_selected_storage_without_truncating_candidates(limit: int | None) -> None:
+    rows = np.zeros((4, 5), dtype=np.int64)
+    rows[1::2, -1] = 1
+    actions = np.zeros(4, dtype=np.int64)
+    ends = np.array([2, 4], dtype=np.int64)
+    good = rows[:, -1] == 1
+    with IndexedInquirySession(5, action_count=1, largest=1, limit=limit, price=.1) as session:
+        retained = session.replay(rows, actions, good, ends, rows, actions, ends)
+    standalone = replay_indexed_inquiry(rows, actions, good, ends, rows, actions, ends,
+                                         action_count=1, largest=1, limit=limit, price=.1)
+    for result in (retained, standalone):
+        assert result.view.tolist() == ([] if limit == 0 else [4])
+        assert result.lengths.tolist() == [len(result.view)] * 2
+        if limit in (0, 1):
+            assert result.view.flags.owndata
+    np.testing.assert_array_equal(retained.votes, standalone.votes)
+
+
+@pytest.mark.parametrize("capacity", [0, 1, 4])
+def test_native_schedule_rejects_bad_probe_capacity_before_admission(capacity: int) -> None:
+    rows = np.zeros((2, 3), dtype=np.int64)
+    actions = np.zeros(2, dtype=np.int64)
+    flags = np.ones(2, dtype=np.uint8)
+    ends = np.array([1, 2], dtype=np.int64)
+    lengths = np.full(2, 99, dtype=np.int64)
+    votes = np.full((2, 2), -1.0)
+    output = np.empty(capacity, dtype=np.int64)
+    with IndexedInquirySession(3, action_count=1, largest=1, limit=2) as session:
+        kernel = session._kernel
+        columns = rows.ravel(), actions, flags, ends, rows.ravel(), actions, ends
+        with pytest.raises(kernel.EpisodeError):
+            kernel.replay_indexed_inquiry(*columns, 1, 3, 1, 0., False, 1., 2, output, lengths, votes.ravel())
+        with pytest.raises(kernel.EpisodeError):
+            kernel.replay_retained_inquiry(session._handle, *columns, output, lengths, votes.ravel())
+        assert lengths.tolist() == [-1, -1]
+        assert np.all(votes == -1.)
+        empty = session.step(rows[:0], actions[:0], flags[:0].view(np.bool_), rows, actions)
+        assert np.all(empty.votes == 0.)
+
+
+@pytest.mark.parametrize("limit", [None, 2])
+def test_retained_schedule_reports_and_preserves_only_the_completed_prefix(limit: int | None) -> None:
     rows = np.array([[0, 7], [1, 7], [2, np.iinfo(np.int64).max], [1, 7]], dtype=np.int64)
     actions = np.zeros(4, dtype=np.int64)
     good = np.array([True, False, True, True])
     queries = np.array([[0, 7], [1, 7]] * 3, dtype=np.int64)
     asked = np.zeros(len(queries), dtype=np.int64)
     ends, query_ends = np.array([2, 3, 4]), np.array([2, 4, 6])
-    settings = dict(action_count=1, largest=1, price=.1)
+    rows = np.pad(rows, ((0, 0), (0, 1)))
+    queries = np.pad(queries, ((0, 0), (0, 1)))
+    settings = dict(action_count=1, largest=1, price=.1, limit=limit)
     expected = replay_indexed_inquiry(rows[[0, 1, 3]], actions[:3], good[[0, 1, 3]], np.array([2, 3]),
                                       queries[:4], asked[:4], query_ends[:2], **settings)
 

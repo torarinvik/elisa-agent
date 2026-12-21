@@ -2353,8 +2353,10 @@ order at the session width. These columns and both action ID columns use
 native signed 64-bit integers. Verdicts use unsigned bytes with values
 zero or one. The call borrows the inputs and returns a pair of independent
 NumPy arrays for the current probe order and the two votes per query.
-Both `step` and `step_packed` allocate at most the configured probe limit
-for each reply. Native `step_indexed` accepts output capacities from the
+Single steps, retained schedules and standalone indexed replay allocate
+at most the configured probe limit for each reply. The retained learner
+uses the same bound for selected indices. Scoring still considers every
+input column. Native indexed calls accept output capacities from the
 smaller of that limit and the input width through the full width. Without
 a limit it requires the full width. It checks capacity before accepting
 observations and writes only the selected prefix. The retained

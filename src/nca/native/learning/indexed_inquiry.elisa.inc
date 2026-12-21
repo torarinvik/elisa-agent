@@ -43,7 +43,7 @@ extend InquiryLoop:
                 settings.limit < -1 or settings.largest > 0x7FFFFFFFFFFFFFFF.usize()
             empty: darray[i64] = []
             rules: RelevanceState::Settings = indexed_rules(0, settings.largest, settings.keep, settings.odds)
-            IndexedInquiry{settings: settings, codes: [], actions: [], good: [], probes: [0 for _ in 0..<settings.probes], offers: [0.0 for _ in 0..<settings.probes], progress: IndexedProgress{held: 0, values: 1, kinds: 1}, counted: try empty_counts(rules, 0, empty[:])}
+            IndexedInquiry{settings: settings, codes: [], actions: [], good: [], probes: [0 for _ in 0..<probe_capacity(settings.probes, settings.limit)], offers: [0.0 for _ in 0..<settings.probes], progress: IndexedProgress{held: 0, values: 1, kinds: 1}, counted: try empty_counts(rules, 0, empty[:])}
 
         def indexed_view[@owner](state: IndexedInquiry& @owner) -> view[i64] @owner:
             state.probes[:state.progress.held]
@@ -75,11 +75,7 @@ extend InquiryLoop:
 
         # Validate the following queries before admitting any rows in the batch.
         def step_indexed(state: mutable IndexedInquiry&, codes: view[i64], actions: view[i64], good: view[u8], queries: view[i64], asked: view[i64], tallies: mutable view[f64], probes: mutable view[i64]) -> usize error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
-            # Indexed growth adds one probe at a time and stops at the limit.
-            # Accept full-width outputs from existing callers as well.
-            raise EpisodeError.InvalidContract if:
-                probes.len > state.settings.probes
-                probes.len < state.settings.probes and (state.settings.limit < 0 or probes.len < state.settings.limit.usize())
+            try check_probe_capacity(state.settings.probes, state.settings.limit, probes.len)
             try apply_indexed(state, codes, actions, good, queries, asked, tallies)
             copy_indexed_view(state, probes)
 
@@ -89,7 +85,7 @@ extend InquiryLoop:
             for index in 0..<output.lengths.len |output|:
                 output.lengths[index] <- -1
             raise EpisodeError.InvalidContract if batches.kinds != state.settings.actions
-            try check_judged_batches(state.settings.probes, batches, output)
+            try check_judged_batches(state.settings.probes, state.settings.limit, batches, output)
             _ = |state, output|
                 offset: usize = state.actions.count
                 stage_indexed(state, batches.codes, batches.actions, batches.good)

@@ -90,7 +90,7 @@ module InquiryLoop:
 
         def replay_judged(settings: Inquirer&, batches: JudgedBatches&, output: mutable BatchVotes&) -> usize error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
             raise EpisodeError.InvalidContract if settings.largest < 0 or not (settings.keep >= 0.0 and settings.keep < 1.0) or not (settings.price >= 0.0)
-            try check_judged_batches(settings.probes, batches, output)
+            try check_judged_batches(settings.probes, settings.limit, batches, output)
             config: IndexedInquiryConfig = IndexedInquiryConfig{probes: settings.probes, actions: batches.kinds, largest: settings.largest.usize(), keep: settings.keep, odds: settings.odds, price: settings.price, limit: settings.limit}
             for index, end in batches.ends.enumerate() |output, offers: mutable darray[f64] = [0.0 for _ in 0..<settings.probes], held: mutable usize = 0, counted: mutable RelevanceCounts = try empty_counts(relevance(settings, 0), 0, batches.actions[:0]), values: mutable usize = 1, kinds: mutable usize = 1| -> held:
                 held <- |output, counted, values, kinds|
@@ -130,9 +130,18 @@ module InquiryLoop:
                 held, state <- try grow(settings, state, view, held)
                 taken <- step + 1
 
-    def check_judged_batches(width: usize, batches: JudgedBatches&, output: BatchVotes&) -> void error[EpisodeError] can[Abort.Panic]:
+    # Indexed growth takes one probe per iteration. Only the selected
+    # prefix is bounded. Candidate scores still cover every input column.
+    def probe_capacity(width: usize, limit: i64) -> usize:
+        limit.usize() if limit >= 0 and limit.usize() < width else width
+
+    def check_probe_capacity(width: usize, limit: i64, capacity: usize) -> void error[EpisodeError]:
+        raise EpisodeError.InvalidContract if capacity > width or capacity < probe_capacity(width, limit)
+
+    def check_judged_batches(width: usize, limit: i64, batches: JudgedBatches&, output: BatchVotes&) -> void error[EpisodeError] can[Abort.Panic]:
+        try check_probe_capacity(width, limit, output.probes.len)
         raise EpisodeError.InvalidContract if:
-            output.probes.len != width or output.lengths.len != batches.ends.len
+            output.lengths.len != batches.ends.len
             batches.actions.len != batches.good.len or batches.ends.len != batches.query_ends.len
             output.tallies.len % 2 != 0 or output.tallies.len / 2 != batches.asked.len
             not valid_batch_ends(batches.ends, batches.actions.len) or not valid_batch_ends(batches.query_ends, batches.asked.len)
