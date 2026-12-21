@@ -24,27 +24,11 @@ def pair_gap_sum(risks: view[f64], gap: i64) -> f64:
 def binomial_cdf_upper(k: i64, n: i64, rate: f64) -> f64:
     BinomialBound::cdf_above(k, n, rate)
 
-# Skip only leading bisection steps where every level must fail. Strict
-# comparison remains safe if converting a large midpoint to f64 rounds up.
-def initial_cutoff_high(cases: i64, level: f64, tolerance: f64) -> i64:
-    threshold = BinomialBound::markov_threshold(cases, tolerance, level)
-    while true |high: mutable i64 = cases| -> high:
-        middle = high / 2
-        break if middle.f64() <= threshold
-        high <- middle
-
 # The most errors among `cases` for which the bound proves the Clopper–Pearson limit at `level`
 # is at most `tolerance`, or -1 when not even none does. Found by bisection, so a returned
 # cutoff is verified; if the bound is not monotone in the count it may be lower than need be.
 def certified_cutoff(cases: i64, level: f64, tolerance: f64) -> i64:
-    return -1 if cases < 1 or not (BinomialBound::cdf_above(0, cases, tolerance) < level)
-    while true |low: mutable i64 = 0, high: mutable i64 = initial_cutoff_high(cases, level, tolerance)| -> low:
-        break if low + 1 >= high
-        middle = low + (high - low) / 2
-        if BinomialBound::cdf_above(middle, cases, tolerance) < level:
-            low <- middle
-        else:
-            high <- middle
+    BinomialBound::lower_cutoff(cases, level, tolerance)
 
 def nonnegative_add_upper(a: f64, b: f64) -> f64:
     ProbabilityBound::add_above(a, b)
@@ -90,39 +74,9 @@ def decision_cutoffs(confidence: f64, first: i64, stages: i64, cases: i64, toler
         assert(decisions >= 1 and decisions <= 9007199254740992 and stages >= 1 and stages <= 9007199254740992)
         assert(confidence >= 1.0e-280 and confidence < 1.0)
         levels[place] <- stage_level(confidence, decisions, stages)
-    CutoffSearch::batch(levels[:], cutoffs, cases, tolerance)
-
-module CutoffSearch:
-    public:
-        def batch(levels: view[f64], cutoffs: mutable view[i64], cases: i64, tolerance: f64) -> void can[Abort.Panic]:
-            assert(levels.len == cutoffs.len and cases > 0)
-            assert(all index in 1..<levels.len where levels[index] <= levels[index - 1])
-            # Downward-rounded levels decrease with the decision index. Only the
-            # prefix passing the zero-error test enters the bisection.
-            viable: usize = passing(levels, BinomialBound::cdf_above(0, cases, tolerance))
-            for place in viable..<cutoffs.len |cutoffs|:
-                cutoffs[place] <- -2 if levels[place] == 0.0 else -1
-            return if viable == 0
-            high = initial_cutoff_high(cases, levels[0], tolerance)
-            settle(levels[:viable], cutoffs[:viable], cases, tolerance, 0, high)
-
-    private:
-        def passing(levels: view[f64], bound: f64) -> usize can[Abort.Panic]:
-            for level in levels |count: mutable usize = 0| -> count:
-                break if not (bound < level)
-                count += 1
-
-        # All members reached the same scalar interval. Split only on
-        # their actual midpoint comparison. No CDF monotonicity is needed.
-        def settle(levels: view[f64], cutoffs: mutable view[i64], cases: i64, tolerance: f64, low: i64, high: i64) -> void can[Abort.Panic]:
-            return if levels.len == 0
-            if high - low == 1:
-                for place in 0..<cutoffs.len |cutoffs|:
-                    cutoffs[place] <- low
-                return
-            middle: i64 = low + (high - low) / 2
-            split: usize = passing(levels, BinomialBound::cdf_above(middle, cases, tolerance))
-            if split > 0:
-                settle(levels[:split], cutoffs[:split], cases, tolerance, middle, high)
-            if split < levels.len:
-                settle(levels[split:], cutoffs[split:], cases, tolerance, low, middle)
+    # Zero marks a share requiring exact arithmetic. These form a suffix.
+    planned = while true |count: mutable usize = levels.len, cutoffs| -> count:
+        break if count == 0 or levels[count - 1] > 0.0
+        count -= 1
+        cutoffs[count] <- -2
+    BinomialBound::lower_cutoffs(levels[:planned], cutoffs[:planned], cases, tolerance) can Abort.Panic

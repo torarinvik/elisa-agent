@@ -2660,8 +2660,9 @@ admits, refuses and spends labels as the Python path does. Fitting,
 screening and the durable history still run as Python orchestration, once a
 decision.
 
-Agent plans a fixed-size test (`validation_plan`) and chooses the largest
-acceptable error count by bisection (`stats.certified_cutoff`). Each step
+Agent plans a fixed-size test (`validation_plan`). Its `stats.certified_cutoff`
+asks Learn's `BinomialBound::lower_cutoff` for a verified error count.
+Each bisection step
 uses Elisa Learn's `BinomialBound::cdf_above` from
 `estimation/confidence/binomial.elisa`, also exposed through
 `stats.binomial_cdf_upper`. Learn owns the outward rounding and scaling
@@ -2677,7 +2678,7 @@ The Agent statistics API supplies separate conservative probability
 and complement bounds to `PoissonBinomial::tail_above`, preserving the
 precision of the original inputs during conversion.
 
-For small tolerances, Agent skips the leading bisection midpoints above
+For small tolerances, Learn skips the leading bisection midpoints above
 Learn’s outward-rounded Markov threshold. At each skipped count the true
 CDF is already at least the largest requested level, so every decision
 would reject that midpoint. The remaining search follows the same intervals
@@ -2692,8 +2693,9 @@ operations, not on a Lean proof.
 `learning.testing:acquiring` measures four training cases, a Python fit,
 the plan and a native test of 16,384 fresh cases. `DecisionPlans` refills
 16 decisions per `stats.decision_cutoffs` call. The downward-rounded
-`audit_share` quotients produce nonincreasing levels. For any shared
-bisection interval, the levels above its midpoint CDF bound form a prefix.
+`audit_share` quotients produce nonincreasing levels. Agent reserves the zero-level
+suffix for exact arithmetic (−2) and passes the positive prefix to
+Learn's `BinomialBound::lower_cutoffs`. For any shared bisection interval, the levels above its midpoint CDF bound form a prefix.
 The prefix takes the upper half and the rest take the lower half, exactly
 as separate scalar searches would. This shares evaluations without assuming
 that numerical CDF bounds increase with the count. The zero-error check
