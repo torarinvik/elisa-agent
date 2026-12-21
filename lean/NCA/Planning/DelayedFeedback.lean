@@ -88,6 +88,43 @@ theorem record_preserves {w : Window} (space : w.next < w.first + w.capacity)
     distinct_slots (w := advance w space) hi hn (Nat.ne_of_lt live.2)
   simp [record, apart]
 
+/-! One parallel slot per decision in the same stream. Evidence includes
+the publication ID, dependency ID and immutable value. The unused outcome
+lets the evidence ring share the decision ring's insertion model. -/
+variable {Evidence : Type}
+
+def snapshotFor (capacity : Nat) (storage : Ring Evidence Unit) (ticket : Nat) :
+    Option Evidence :=
+  let saved := storage (ticket % capacity)
+  if saved.sequence = ticket then some saved.decision else none
+
+/-- A successful paired insertion extends the agreement between the two
+rings and the original decision trace, including all earlier live tickets. -/
+theorem record_snapshot {w : Window} (space : w.next < w.first + w.capacity)
+    (decisions : Ring Decision Outcome) (storage : Ring Evidence Unit)
+    (trace : Nat → Decision × Evidence)
+    (accurate : ∀ i, w.live i →
+      (decisions (i % w.capacity)).decision = (trace i).1 ∧
+      snapshotFor w.capacity storage i = some (trace i).2)
+    (i : Nat) (live : (advance w space).live i) :
+    (record w decisions (trace w.next).1 (i % w.capacity)).decision = (trace i).1 ∧
+    snapshotFor w.capacity (record w storage (trace w.next).2) i = some (trace i).2 := by
+  by_cases same : i = w.next
+  · subst i
+    simp [record, snapshotFor]
+  · have old : w.live i := ⟨live.1, Nat.lt_of_le_of_ne (Nat.le_of_lt_succ live.2) same⟩
+    unfold snapshotFor
+    rw [record_preserves space decisions _ old, record_preserves space storage _ old]
+    exact accurate i old
+
+/-- A lookup for an old sequence cannot observe its replacement even
+when the two publications share a policy revision and bundle. -/
+theorem recycled_snapshot (w : Window) (storage : Ring Evidence Unit)
+    (value : Evidence) {old : Nat} (earlier : old < w.next)
+    (sameSlot : old % w.capacity = w.next % w.capacity) :
+    snapshotFor w.capacity (record w storage value) old = none := by
+  simp [snapshotFor, record, sameSlot, (Nat.ne_of_lt earlier).symm]
+
 open NCA.PolicyVersions
 
 /-- Copy the stamp into the decision. Settlement uses no policy lookup,

@@ -3484,6 +3484,28 @@ must supply the correct history for the stream and the actual reply ID.
 The Lean results `record_preserves` and `publication_attribution` assume a
 live publication in an accurate history and space in the decision window.
 
+When feedback needs the actual inputs to a past decision, use
+`PolicyFeedback::record_snapshot` with a dedicated caller-owned array of
+`Snapshot[T]`, one slot per window entry. Pass the same array for every
+decision in the stream. Size and recording errors leave both stores
+unchanged. The snapshot retains the original reply sequence even if
+several replies used the same policy revision. Use immutable values for
+`T`. Copying an identifier or a view does not preserve its referent.
+
+Call `snapshot_for` inside the delivery handler, or immediately after
+`take` before any new record. Supply the delivered ticket and decision.
+It checks the stream, sequence, lineage and dependency ID. A reused slot
+rejects the old ticket. This is an identity check, not a liveness test.
+Retirement alone does not erase the slot. A consumer retaining data past
+delivery must own a copy. The owner must serialize access to both stores.
+
+For one stream, Lean's `record_snapshot` proves that paired insertion
+preserves agreement with a decision and evidence trace for all live
+tickets. `recycled_snapshot` excludes reading replacement evidence via
+an older ticket. These results assume equal capacities, accurate prior
+contents and a successful paired write. They do not prove that a caller
+captured the correct inputs or that a referenced object stayed immutable.
+
 The owner chooses a fresh stream identity for each window, serializes
 access and holds the immutable decision, policy, route, dependency and
 outcome references for their required lifetimes. The window preserves

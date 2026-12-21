@@ -33,3 +33,26 @@ module PolicyFeedback:
                         executed: action.executed, fallback: action.fallback}
             _ = try DelayedFeedback::record(window, decision) can Abort.Panic
             decision
+
+        # One caller-owned slot per decision. Keep the actual reply sequence
+        # even when several replies carried the same policy revision.
+        struct Snapshot[T]:
+            origin: Origin
+            dependencies: u64
+            value: T
+
+        def record_snapshot[T](window: mutable DelayedFeedback::Window&, history: PolicyVersions::History&, origin: Origin, action: Action, storage: mutable view[Snapshot[T]], value: T) -> DelayedFeedback::Decision error[FeedbackError] can[Abort.Panic]:
+            raise FeedbackError.InvalidWindow if storage.len == 0 or storage.len != window.slots.count
+            decision = try record(window, history, origin, action) can Abort.Panic
+            storage[(origin.ticket.sequence % storage.len.u64()).usize()] <- Snapshot[T]{origin: origin, dependencies: action.dependencies, value: value}
+            decision
+
+        # Read during delivery, or immediately after take before recording
+        # another decision. A recycled slot cannot answer an older ticket.
+        def snapshot_for[T](storage: view[Snapshot[T]], ticket: DelayedFeedback::Ticket, decision: DelayedFeedback::Decision) -> Snapshot[T] error[FeedbackError] can[Abort.Panic]:
+            raise FeedbackError.InvalidWindow if storage.len == 0
+            saved = storage[(ticket.sequence % storage.len.u64()).usize()]
+            raise FeedbackError.UnknownDecision if:
+                ticket.stream == 0 or saved.origin.ticket.stream != ticket.stream or saved.origin.ticket.sequence != ticket.sequence
+                saved.origin.lineage != decision.lineage or saved.dependencies != decision.dependencies
+            saved
