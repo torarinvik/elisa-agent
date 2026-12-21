@@ -1,46 +1,25 @@
-# Count tails, confidence limits and the sizing of certification tests (§20.22, §43.7), shared
-# by the kernels that plan and decide tests. Every bound rounds outward. Distributions of a sum of
-# independent Bernoulli variables update descending, which preserves the preceding row in place.
+# Certification policy and Python entry points for Learn's count distributions.
 include "estimation/confidence/binomial.elisa"
+include "estimation/confidence/poisson_binomial.elisa"
+include "estimation/confidence/probability.elisa"
 
-def upper_product(a: f64, b: f64) -> f64:
-    return 0.0 if a == 0.0 or b == 0.0
-    product: f64 = a * b
-    return 1.0 if product >= 1.0
-    return nextafter(product, 1.0)
-
-def upper_add(a: f64, b: f64) -> f64:
-    return b if a == 0.0
-    return a if b == 0.0
-    total: f64 = a + b
-    return 1.0 if total >= 1.0
-    return nextafter(total, 1.0)
-
-def upper_power(base: f64, n: i64) -> f64:
-    return
-        for _ in 0..<63 |value: f64 = 1.0, factor: f64 = base, remaining: i64 = n| -> value:
-            break if remaining == 0
-            value <- upper_product(value, factor) if remaining % 2 == 1 else value
-            remaining <- remaining / 2
-            factor <- upper_product(factor, factor) if remaining > 0 else factor
-
-# Upper bisection endpoint for the zero-error Clopper–Pearson limit.
 def clopper_zero_upper(n: i64, alpha: f64) -> f64:
-    return 1.0 if n <= 0
-    return
-        for _ in 0..<60 |low: f64 = 0.0, high: f64 = 1.0| -> high:
-            mid: f64 = (low + high) / 2.0
-            cdf: f64 = 0.0 if mid >= 1.0 else upper_power(nextafter(1.0 - mid, 1.0), n)
-            if cdf >= alpha:
-                low <- mid
-            else:
-                high <- mid
+    BinomialBound::clopper_upper(0, n, alpha)
+
+def clopper_upper(k: i64, n: i64, alpha: f64) -> f64:
+    BinomialBound::clopper_upper(k, n, alpha)
+
+def poisson_binomial_upper(probabilities: view[f64], complements: view[f64], observed: i64) -> f64 can[Memory.Allocate, Abort.Panic]:
+    PoissonBinomial::tail_above(probabilities, complements, observed) can[Memory.Allocate, Abort.Panic]
+
+def poisson_binomial_pmf(probabilities: view[f64], complements: view[f64]) -> darray[f64] can[Memory.Allocate, Abort.Panic]:
+    PoissonBinomial::mass(probabilities, complements) can[Memory.Allocate, Abort.Panic]
 
 # Upper bound on min(1, sum of unordered products) without subtraction.
 def pair_risk_upper(risks: view[f64]) -> f64:
     total: f64 =
         for value in risks |total: f64 = 0.0, prefix: f64 = 0.0| -> total:
-            total <- upper_add(total, upper_product(prefix, value))
+            total <- ProbabilityBound::sum(total, ProbabilityBound::product(prefix, value))
             sum: f64 = prefix + value
             prefix <-
                 if prefix == 0.0 or value == 0.0 or sum == -log(0.0):
@@ -59,55 +38,6 @@ def pair_gap_sum(risks: view[f64], gap: i64) -> f64:
             suffix += risks[i + gap]
             total += risks[i] * suffix
 
-def fixed_event(p: f64, q: f64) -> bool:
-    return (p == 0.0 and q == 1.0) or (p == 1.0 and q == 0.0)
-
-# Track the tail directly while retaining only counts below the threshold.
-def upper_success_tail(probabilities: view[f64], complements: view[f64], threshold: i64) -> f64 can[Memory.Allocate, Abort.Panic]:
-    result: f64 =
-        for i in 0..<probabilities.len.i64() |pmf: darray[f64] = [1.0 if j == 0 else 0.0 for j in 0..<threshold], result: f64 = 0.0, active: i64 = 0| -> result:
-            p: f64 = probabilities[i]
-            q: f64 = complements[i]
-            continue if fixed_event(p, q)
-            active <- active + 1
-            result <- upper_add(result, upper_product(p, pmf[threshold - 1]))
-            high: i64 = active if active < threshold else threshold - 1
-            for step in 0..<(high + 1):
-                k: i64 = high - step
-                pmf[k] <- upper_add(upper_product(q, pmf[k]), upper_product(p, pmf[k - 1])) if k > 0 else upper_product(q, pmf[0])
-    return result
-
-# Upper bound on P(successes >= observed), using a short count range.
-def poisson_binomial_upper(probabilities: view[f64], complements: view[f64], observed: i64) -> f64 can[Memory.Allocate, Abort.Panic]:
-    return 1.0 if complements.len != probabilities.len or observed <= 0
-    return 0.0 if observed > probabilities.len.i64()
-    certain, active =
-        for i in 0..<probabilities.len |certain: i64 = 0, active: i64 = 0| -> (certain, active):
-            p: f64 = probabilities[i]
-            q: f64 = complements[i]
-            certain <- certain + 1 if p == 1.0 and q == 0.0 else certain
-            active <- active + 1 if not fixed_event(p, q) else active
-    return 1.0 if observed <= certain
-    return 0.0 if observed - certain > active
-    return upper_success_tail(probabilities, complements, observed - certain) if observed - certain < active - (observed - certain)
-    assert(active - (observed - certain) >= 0 and complements.len == probabilities.len)
-    upper_failure_head(probabilities, complements, active - (observed - certain))
-
-# The chance of at most `width` failures among the events that are not fixed, tracked directly.
-def upper_failure_head(probabilities: view[f64], complements: view[f64], width: i64) -> f64 can[Memory.Allocate, Abort.Panic]:
-    requires width >= 0 and complements.len == probabilities.len
-    pmf: darray[f64] =
-        for i in 0..<probabilities.len |pmf: darray[f64] = [1.0 if j == 0 else 0.0 for j in 0..<(width + 1)], active: i64 = 0| -> pmf:
-            p: f64 = probabilities[i]
-            q: f64 = complements[i]
-            continue if fixed_event(p, q)
-            active <- active + 1
-            high: i64 = active if active < width else width
-            for step in 0..<(high + 1):
-                k: i64 = high - step
-                pmf[k] <- upper_add(upper_product(p, pmf[k]), upper_product(q, pmf[k - 1])) if k > 0 else upper_product(p, pmf[0])
-    (upper_add(total, chance) for chance in pmf with total: f64 = 0.0)
-
 def binomial_cdf_upper(k: i64, n: i64, rate: f64) -> f64:
     BinomialBound::cdf_above(k, n, rate)
 
@@ -122,45 +52,6 @@ def certified_cutoff(cases: i64, level: f64, tolerance: f64) -> i64:
             low <- (low + high) / 2
         else:
             high <- (low + high) / 2
-
-def clopper_upper(k: i64, n: i64, alpha: f64) -> f64 can[Memory.Allocate, Abort.Panic]:
-    return 1.0 if n <= 0 or k >= n
-    return clopper_zero_upper(n, alpha) if k == 0
-    return
-        for _ in 0..<60 |low: f64 = 0.0, high: f64 = 1.0| -> high:
-            mid: f64 = (low + high) / 2.0
-            if binomial_cdf_upper(k, n, mid) >= alpha:
-                low <- mid
-            else:
-                high <- mid
-
-# Shift once for all certain events, descending to preserve the source.
-def shifted_by_certain(pmf: mutable darray[f64], certain: i64) -> darray[f64] can[Abort.Panic]:
-    return pmf if certain == 0
-    for j in 0..<pmf.count |pmf| -> pmf:
-        k: i64 = pmf.count.i64() - 1 - j.i64()
-        pmf[k] <- 0.0 if k < certain else pmf[k - certain]
-
-def poisson_binomial_pmf(probabilities: view[f64], complements: view[f64]) -> darray[f64] can[Memory.Allocate, Abort.Panic]:
-    return [] if complements.len != probabilities.len
-    pmf, certain =
-        bounded: bool =
-            for i in 0..<probabilities.len |valid: bool = true| -> valid:
-                p: f64 = probabilities[i]
-                q: f64 = complements[i]
-                valid <- valid and p >= 0.0 and p <= 1.0 and q >= 0.0 and q <= 1.0
-        for i in 0..<probabilities.len |pmf: mutable darray[f64] = [1.0 if j == 0 else 0.0 for j in 0..<(probabilities.len + 1)], active: i64 = 0, certain: i64 = 0| -> (pmf, certain):
-            p: f64 = probabilities[i]
-            q: f64 = complements[i]
-            continue if bounded and p == 0.0 and q == 1.0
-            if bounded and p == 1.0 and q == 0.0:
-                certain <- certain + 1
-                continue
-            active <- active + 1
-            for j in 0..<(active + 1):
-                k: i64 = active - j
-                pmf[k] <- pmf[k] * q + pmf[k - 1] * p if k > 0 else pmf[0] * q
-    shifted_by_certain(pmf, certain)
 
 # Uncapped upward addition for nonnegative risk-account contributions.
 # FastTwoSum detects only downward rounding; exact sums retain their value.

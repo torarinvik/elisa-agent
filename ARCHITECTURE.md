@@ -2631,7 +2631,12 @@ uses Elisa Learn's `BinomialBound::cdf_above` from
 `estimation/confidence/binomial.elisa`, also exposed through
 `stats.binomial_cdf_upper`. Learn owns the outward rounding and scaling
 of the probability calculation. Agent owns the risk allocation and the
-decision to certify. `tests/native/test_stats.py`
+decision to certify. Learn also computes Clopper–Pearson endpoints and
+the Poisson-binomial mass and upper tail for unequal probabilities.
+The Agent statistics API supplies separate conservative probability
+and complement bounds to `PoissonBinomial::tail_above`, preserving the
+precision of the original inputs during conversion.
+`tests/native/test_stats.py`
 checks the bound against exact rational sums and the cutoff against the
 Python bisection; the bound's soundness rests on IEEE rounding of single
 operations, not on a Lean proof.
