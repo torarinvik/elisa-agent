@@ -728,6 +728,34 @@ included, rather than stopping (§93.4); `discover_libraries` hands the result
 to Python's `discovered`. Python decodes the format a second time, for its own
 objects only; what it decodes is what the core checked.
 
+### The live loop
+
+[`native/live/loop.elisa.inc`](src/nca/native/live/loop.elisa.inc) is the
+agent stepped by a host ([§94](theory/interface/94-live-loop.md)). A host is
+a native Elisa program outside the core that includes it; no Python runs in
+the loop. `Live::opened(folder, inputs, outputs, terms, memory)` takes the
+host's channels as `LiveInput{name, type_name, retention}` and
+`LiveOutput{name, type_name, capacity}`, finds the libraries in `folder`
+with `ExpertRegistry::discovered`, and builds one `LiveRoute` for each pair
+of an input and an output that an eligible expert joins. `memory` is the
+path of an existing store of named channels, or nothing; the store's clock
+is where the count of steps resumes. `Live::stepped(loop, sizes, entries,
+lengths, answers)` takes one step: `sizes[i]` is the length of input `i`'s
+entry in `entries`, or -1; the entries go to the store through
+`IndexedPages::advance_channels_encoded` with each input's retention as its
+limit; each route whose input has an entry is asked through
+`Native::advance`; and route `r`'s answer is left at
+`answers[route.offset:]` with its length in `lengths[r]`, nought where
+nothing was asked and `Live::Failed` where asking failed.
+`Live::answer_bytes` is the room `answers` needs. A refusal is a
+`LiveError`.
+
+The loop does not yet give an expert a look back into the channels, ask
+chains of experts, or compact its store: the store's file grows by what
+each step writes, and retention bounds only what can be read back.
+[`tests/native/live`](tests/native/live) steps a loop over two expert
+libraries and a store and reopens it.
+
 ### Persistent routed batches
 
 Build the [standalone runner](src/nca/native/runner/runner.elisa) with

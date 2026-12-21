@@ -149,3 +149,4 @@ link for its definitions, arguments, and results.
 ## The native expert interface
 
 - [93. Manifests carried by expert libraries](theory/interface/93-manifests-in-expert-libraries.md)
+- [94. The agent stepped by a host](theory/interface/94-live-loop.md)

@@ -1,0 +1,99 @@
+"""
+The live loop against a folder of expert libraries and a store of channels:
+
+    loop FOLDER STORE
+
+FOLDER holds `summing.elisa` built as a library, and may hold others that join no channel
+here. The program makes STORE, takes five steps and exits with nought, or with the number
+of the first check that did not hold.
+"""
+
+include "../../../src/nca/native/live/loop.elisa.inc"
+
+def inputs() -> darray[LiveInput] can[Abort.Panic, Memory.Allocate]:
+    [LiveInput{name: "shown", type_name: "example.value", retention: 2}, LiveInput{name: "unread", type_name: "example.unread", retention: 0}]
+
+def outputs() -> darray[LiveOutput] can[Abort.Panic, Memory.Allocate]:
+    [LiveOutput{name: "sums", type_name: "example.sum", capacity: 4}, LiveOutput{name: "unused", type_name: "example.nothing", capacity: 4}]
+
+def terms() -> LiveTerms:
+    LiveTerms{budget: 4, confidence: 0.5}
+
+# The loop under test, over the experts in `folder` and the channels in `store`.
+def opened(folder: cstr, store: cstr) -> LiveLoop error[LiveError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Global.Read, Global.Write, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+    given: darray[LiveInput] = inputs()
+    taken: darray[LiveOutput] = outputs()
+    try Live::opened(folder, &given, &taken, terms(), store) can Global{Read,Write}
+
+# How many bytes an entry of this size takes; a channel without one has the size -1.
+def taken(size: i64) -> usize:
+    size.usize() if size > 0 else 0
+
+# A loop being walked through its checks.
+struct Walk:
+    loop: mutable LiveLoop
+    # The number of the first check that did not hold, or nought.
+    failed: mutable i32
+
+# One step in which the two channels' entries have the sizes `first` and `second` and lie
+# at the start of `entries`. Check `check` holds if the only route then has `length` and,
+# where that is one, the answer `answer`.
+def step(walk: mutable Walk, check: i32, first: i64, second: i64, entries: u8[5], length: i64, answer: u8) -> Walk error[LiveError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Global.Read, Global.Write, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+    sizes: i64[2] = [first, second]
+    lengths: mutable i64[1] = []
+    answered: mutable u8[4] = []
+    walk.loop <- try Live::stepped(walk.loop, sizes[0:2], entries[0:taken(first) + taken(second)], lengths[0:1], answered[0:4]) can Global{Read,Write}
+    walk.failed <- check if walk.failed == 0 and not (lengths[0] == length and (length != 1 or answered[0] == answer)) else walk.failed
+    walk
+
+# The addresses `channel` holds in the store, as one number: a bit for each address.
+def held(store: cstr, channel: sview) -> u64 error[LiveError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+    catch IndexedPages::read_channel(store, ChannelQuery{name: channel[:], first: 0, last: 63, keyed: false, key: channel[0:0], payload: true}, 1048576, 1048576):
+        read:
+            (bits | (1 << row.address) for row in read.rows with bits: u64 = 0)
+        error failure:
+            raise LiveError.Memory
+
+def stepping(folder: cstr, store: cstr) -> i32 error[LiveError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Global.Read, Global.Write, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+    walk: mutable Walk =
+        loop: LiveLoop = try opened(folder, store) can Global{Read,Write}
+        Walk{failed: 0 if Live::answer_bytes(&loop) == 4 and loop.table.routes.count == 1 and loop.steps == 0 else 2, loop: loop}
+    walk <- try step(walk, 3, 1, -1, [5, 0, 0, 0, 0], 1, 5) can Global{Read,Write}
+    # The answer before is added, and the second channel's entry is asked of no one.
+    walk <- try step(walk, 4, 2, 3, [7, 9, 1, 2, 3], 1, 12) can Global{Read,Write}
+    walk <- try step(walk, 5, -1, -1, [0, 0, 0, 0, 0], 0, 0) can Global{Read,Write}
+    walk <- try step(walk, 6, 1, -1, [200, 0, 0, 0, 0], Live::Failed, 0) can Global{Read,Write}
+    # Neither a step without an entry nor a failed asking loses the answer before.
+    walk <- try step(walk, 7, 1, -1, [1, 0, 0, 0, 0], 1, 13) can Global{Read,Write}
+    8 if walk.failed == 0 and walk.loop.steps != 5 else walk.failed
+
+def remembering(folder: cstr, store: cstr) -> i32 error[LiveError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Global.Read, Global.Write, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+    # A channel kept for two steps holds, at step five, what the fifth step wrote; one kept
+    # for ever holds its only entry, the second step's.
+    return 9 if (try held(store, "shown")) != 16 or (try held(store, "unread")) != 2
+    again: LiveLoop = try opened(folder, store) can Global{Read,Write}
+    10 if again.steps != 5 else 0
+
+def made(store: cstr) -> u64 error[LiveError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+    catch IndexedPages::create_channels(store, 7, 1, 1048576, 1048576):
+        receipt:
+            receipt.clock
+        error failure:
+            raise LiveError.Memory
+
+def started(argc: i64, argv: mutable void&) -> i32 error[LiveError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Global.Read, Global.Write, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+    return 1 if argc != 3
+    arguments: mutable cstr&& = argv.cast[mutable cstr&&]
+    return 1 if (try made(arguments[2].cast[cstr])) != 0
+    status: i32 = try stepping(arguments[1].cast[cstr], arguments[2].cast[cstr]) can Global{Read,Write}
+    if status != 0:
+        status
+    else:
+        try remembering(arguments[1].cast[cstr], arguments[2].cast[cstr]) can Global{Read,Write}
+
+def main(argc: i64, argv: mutable void&) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+    catch (started(argc, argv) can Global{Read,Write}):
+        status:
+            status
+        error failure:
+            20 + failure.i64().i32()
