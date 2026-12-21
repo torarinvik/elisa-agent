@@ -83,6 +83,30 @@ def stepping(folder: cstr, store: cstr) -> i32 error[LiveError] can[Abort.Panic,
     walk <- try step(walk, 7, 1, -1, [1, 0, 0, 0, 0], 1, 13) can Global{Read,Write}
     8 if walk.failed == 0 and walk.loop.steps != 5 else walk.failed
 
+def fitting(folder: cstr) -> i32 error[LiveError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Global.Read, Global.Write, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+    walk: mutable Walk =
+        loop: LiveLoop =
+            given = inputs()
+            taken = outputs()
+            try Live::opened(folder, &given, &taken, terms(), null, 1) can Global{Read,Write}
+        Walk{failed: 0, loop: loop}
+    values: mutable f64[1] = [7.0]
+    return 50 if (Live::install(&walk.loop, 0, 1, true, false, values[:]) can Global{Read,Write}) != -1
+    return 51 if (Live::install(&walk.loop, 0, 1, true, true, values[:]) can Global{Read,Write}) != 2
+    values[0] <- -1.0
+    return 52 if (Live::install(&walk.loop, 0, 2, true, true, values[:]) can Global{Read,Write}) != -1
+    walk <- try step(walk, 53, 1, -1, [], 1, 7) can Global{Read,Write}
+    values[0] <- 9.0
+    return 54 if (Live::install(&walk.loop, 0, 1, true, true, values[:]) can Global{Read,Write}) != -1
+    return 55 if (Live::install(&walk.loop, 0, 2, true, true, values[:]) can Global{Read,Write}) != 3
+    walk <- try step(walk, 56, 1, -1, [], 1, 9) can Global{Read,Write}
+    return 57 if (Live::install(&walk.loop, 0, 3, true, true, values[0:0]) can Global{Read,Write}) != 4
+    return 58 if (Live::install(&walk.loop, 0, 4, true, true, values[0:0]) can Global{Read,Write}) != -1
+    walk <- try step(walk, 59, 1, -1, [], 1, 7) can Global{Read,Write}
+    walk.loop <- Live::reset(walk.loop)
+    walk <- try step(walk, 60, 1, -1, [], 1, 1) can Global{Read,Write}
+    walk.failed
+
 def streaming(folder: cstr) -> i32 error[LiveError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Global.Read, Global.Write, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
     _ =
         limited: mutable Walk =
@@ -143,9 +167,12 @@ def started(argc: i64, argv: mutable void&) -> i32 error[LiveError] can[Abort.Pa
             error failure:
                 37
     return result if result != 0
-    return 1 if argc != 3
+    return 1 if argc != 4
     arguments: mutable cstr&& = argv.cast[mutable cstr&&]
     return 1 if (try made(arguments[2].cast[cstr])) != 0
+    _ =
+        fitted_status = try fitting(arguments[3].cast[cstr]) can Global{Read,Write}
+        return fitted_status if fitted_status != 0
     stream_status = try streaming(arguments[1].cast[cstr]) can Global{Read,Write}
     return stream_status if stream_status != 0
     status: i32 = try stepping(arguments[1].cast[cstr], arguments[2].cast[cstr]) can Global{Read,Write}

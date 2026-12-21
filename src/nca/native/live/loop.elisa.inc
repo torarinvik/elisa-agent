@@ -62,6 +62,7 @@ struct LiveRoute:
     capacity: usize
 
 struct StreamSupport:
+    fitted: bool
     enabled: bool
     reviewed: bool
 
@@ -160,7 +161,7 @@ module Live:
                         length, pending = |loop, answers|
                             start = starts[route.input]
                             stop = start + size.usize() if size > 0 else start
-                            streamed(experts[index], loop.table.terms, entries[start:stop], loop.streams[place].state[:], answers[route.offset:route.offset + route.capacity]) can Global{Read,Write}
+                            streamed(experts[index], loop.table.terms, &loop.streams[place].parameters, entries[start:stop], loop.streams[place].state[:], answers[route.offset:route.offset + route.capacity]) can Global{Read,Write}
                         lengths[place] <- length
                         loop.streams[place].pending <- pending
                 elif size > 0:
@@ -240,7 +241,7 @@ module Live:
                 return null if manifest.contract.inputs.count != 1 or manifest.contract.slots.count != 0 or not (any entry in manifest.entries where entry == "nca_step_v1")
                 return null if not (manifest.effects is declared and declared.count == 0)
                 return null if not whole(manifest.costs.cost)
-                LiveExpert{streaming: StreamSupport{enabled: (any entry in manifest.entries where entry == "nca_stream_v1"), reviewed: (any entry in manifest.entries where entry == "nca_review_v1")}, input_type: type_handle(inputs, outputs, manifest.contract.inputs[0]), output_type: type_handle(inputs, outputs, manifest.contract.output), cost: manifest.costs.cost.i64()}
+                LiveExpert{streaming: StreamSupport{fitted: (any entry in manifest.entries where entry == "nca_accept_f64_v1") and (any entry in manifest.entries where entry == "nca_stream_f64_v1"), enabled: (any entry in manifest.entries where entry == "nca_stream_v1"), reviewed: (any entry in manifest.entries where entry == "nca_review_v1")}, input_type: type_handle(inputs, outputs, manifest.contract.inputs[0]), output_type: type_handle(inputs, outputs, manifest.contract.output), cost: manifest.costs.cost.i64()}
             expert if expert.input_type >= 0 and expert.output_type >= 0 else null
 
         # Whether a cost is a whole number of at least one that a column holds exactly.

@@ -50,6 +50,18 @@ accept. Mutate only the borrowed bytes. The loop installs a private copy
 only on success. The caller binds evidence to this route, candidate and
 session and discards stale reviews whenever stream storage is reset.
 
+To accept new binary64 parameters at runtime, advertise both entries
+below alongside nca_stream_v1 and omit nca_review_v1.
+
+    export fn nca_accept_f64_v1(values: view[f64], state: view[u8]) -> i64
+    export fn nca_stream_f64_v1(values: view[f64], input: view[u8], state: mutable view[u8], output: mutable view[u8], more: mutable i64&, confidence: mutable f64&) -> i64
+
+Acceptance checks compatibility with the expert and current state.
+Return 1 to accept, 0 to defer or -1 to reject. An empty span requests
+rollback and checks only the boundary. A fitted step borrows the accepted
+immutable parameters for one call and otherwise follows nca_stream_v1.
+Do not retain addresses between calls.
+
 Every expert describes itself with a manifest (THEORY §93), built from the types of
 `manifest.elisa`, and exports
 

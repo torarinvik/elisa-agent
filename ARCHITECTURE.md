@@ -772,6 +772,16 @@ and its current revision. The controller owns evidence, candidate identity
 and session scoping. This call allocates and copies state outside normal
 stepping. It has no deadline guarantee and is never an input channel.
 
+For experts advertising both binary64 streaming entries, `Live::install`
+checks the current revision and review flags, asks the expert to validate
+the proposed parameters and copies an accepted vector into the inactive
+slot. The single writer flips slots between steps. An empty proposal
+restores the previous slot once, including the original unmodified stream
+when applicable. Reset releases both vectors and starts again at revision
+one. A failed inference clears the continuation but retains its installed
+parameters. Approval assumes independent evaluation by the controller.
+Installation cost includes a full validation and copy of the vector.
+
 [Live.lean](lean/NCA/Interface/Live.lean) models an admitted deterministic
 route with all its state explicit. `NCA.Live.refused` establishes reset on
 rejection and `silent_after_reset` shows silence for any sequence of absent

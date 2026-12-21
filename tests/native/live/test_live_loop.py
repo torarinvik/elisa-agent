@@ -20,8 +20,11 @@ def test_live_loop(tmp_path: Path) -> None:
     # An expert whose output no channel carries joins nothing and is left out.
     native.build_expert(Path(compiler), here.parents[1] / "interface/described.elisa", Path(runtime),
                         folder / "first.so")
+    fitted = tmp_path / "fitted"
+    fitted.mkdir()
+    native.build_expert(Path(compiler), here / "fitted.elisa", Path(runtime), fitted / "fitted.so")
     program = tmp_path / "loop"
     subprocess.run([compiler, *native.compile_flags(), "-l", "dl", "-emit", "exe", "-o", program,
                     here / "loop.elisa"], check=True, timeout=120)
-    finished = subprocess.run([program, folder, tmp_path / "channels"], timeout=20)
+    finished = subprocess.run([program, folder, tmp_path / "channels", fitted], timeout=20)
     assert finished.returncode == 0
