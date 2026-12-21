@@ -9,12 +9,16 @@ include "../storage/directory.elisa.inc"
 include "./indexed.elisa.inc"
 
 extend BatchStorage:
+    # The upgraded state record is built with method calls on functions of Packing.
+    using Packing
+
     public:
         # Check imported state without discovering or loading expert libraries.
         def verify(source: cstr) -> void error[RunnerError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             store: BatchStore = try opened(source)
             raise RunnerError.State if store.directory.firsts.count == 0 or store.directory.firsts[0].channel == 0
             configuration: Found = get (try latest(&store, BatchChannel.Configuration, 0, 0)) else raise RunnerError.Malformed
+            raise RunnerError.Malformed if configuration.bytes.count > Saving::PageBudget
             settings: RunnerConfiguration = try Configurations::read(configuration.bytes[0:configuration.bytes.count])
             if (try latest(&store, BatchChannel.LearnedState, 0, Saving::LastAddress)) is page:
                 identity: u8[32] = Sha256::digest(configuration.bytes[0:configuration.bytes.count])
@@ -35,11 +39,12 @@ extend BatchStorage:
     private:
         def bound_state(store: BatchStore&) -> darray[u8] error[RunnerError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             configuration: Found = get (try latest(store, BatchChannel.Configuration, 0, 0)) else raise RunnerError.Malformed
+            raise RunnerError.Malformed if configuration.bytes.count > Saving::PageBudget
             state, learned =
                 identity: u8[32] = Sha256::digest(configuration.bytes[0:configuration.bytes.count])
                 state: darray[u8] =
                     page: Found = get (try latest(store, BatchChannel.LearnedState, 0, Saving::LastAddress)) else raise RunnerError.State
-                    raise RunnerError.State if page.bytes.count > PageBudget - 36
+                    raise RunnerError.State if page.bytes.count > Saving::PageBudget - 36
                     done: Unpacking::Read[i64] = try Unpacking::integer_from(page.bytes[0:page.bytes.count], try Unpacking::header_from(page.bytes[0:page.bytes.count], Saving::StateMagic))
                     raise RunnerError.State if done.value != page.address
                     Packing::header(Saving::StateMagic, Saving::StateVersion).integer(done.value).text(identity[0:32]).extend(page.bytes[done.next:page.bytes.count])
@@ -68,12 +73,12 @@ extend BatchStorage:
                     raise RootError.Corrupt if snapshot.clock != receipt.clock or snapshot.total != receipt.entries
                     get (try IndexedPages::lookup(staging, &snapshot, BatchChannel.LearnedState.u64(), receipt.clock)) else raise RootError.Corrupt
                 raise RootError.Corrupt if item.address != receipt.clock
-                try IndexedPages::fetched(staging, item, PageBudget)
+                try IndexedPages::fetched(staging, item, Saving::PageBudget)
             raise RootError.Corrupt if bytes.count != state.len or (any index in 0..<state.len where bytes[index] != state[index])
 
 def main(argc: i64, argv: mutable void&) -> i32 can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
     arguments: mutable cstr& = argv.cast[mutable cstr&&]
-    if argc == 3 and sview(arguments[1], 0, -1) == "--verify":
+    if argc == 3 and arguments[1][:] == "--verify":
         return catch BatchStorage::verify(arguments[2]):
             _: 0
             error failure: failure.i32() + 1

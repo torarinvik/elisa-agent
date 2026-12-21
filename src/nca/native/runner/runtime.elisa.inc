@@ -26,7 +26,7 @@ module Runner:
 
         # The number of batches a command-line argument names: decimal digits only.
         def counted(argument: cstr) -> i64 error[RunnerError] can[Abort.Panic, Unsafe.PointerCast]:
-            text: sview = sview(argument, 0, -1)
+            text: sview = argument[:]
             raise RunnerError.Usage if text.len == 0 or text.len > 18
             for byte in text |count: mutable i64 = 0| -> count:
                 raise RunnerError.Usage if byte < 48 or byte > 57
