@@ -98,14 +98,14 @@ module RelevanceState:
 
         # Counts the judgements in order: TableFull or RecordsFull, changing nothing, when
         # the table could fill past half or an action has no records.
-        def judge(settings: Settings&, records: mutable Records&, classes: mutable Classes&, codes: view[i64], actions: view[i64], good: view[u8]) -> i64 can[Memory.Allocate, Abort.Panic]:
+        def judge(settings: Settings&, records: Records&, classes: Classes&, codes: view[i64], actions: view[i64], good: view[u8]) -> i64 can[Memory.Allocate, Abort.Panic]:
             members, ends = family(settings.width, settings.largest)
             assert(ends[:].len >= 2)
             judge_family(settings, records, classes, members[:], ends[:], codes, actions, good)
 
-        def judge_family(settings: Settings&, records: mutable Records&, classes: mutable Classes&, members: view[i64], ends: view[i64], codes: view[i64], actions: view[i64], good: view[u8], fresh: bool = false, source_width: i64 = -1) -> i64 can[Abort.Panic]:
+        def judge_family(settings: Settings&, records: Records&, classes: Classes&, members: view[i64], ends: view[i64], codes: view[i64], actions: view[i64], good: view[u8], fresh: bool = false, source_width: i64 = -1) -> i64 can[Abort.Panic]:
             requires ends.len >= 2
-            _ = |records, classes|
+            _ =
                 row_width = settings.width if source_width < 0 else source_width.usize()
                 sets = ends.len - 1
                 _ =
@@ -146,12 +146,12 @@ module RelevanceState:
                 tallies[2 * query] <- share.good
                 tallies[2 * query + 1] <- share.bad
 
-        def expand(settings: Settings&, old: Classes&, fresh: mutable Classes&) -> void can[Abort.Panic]:
+        def expand(settings: Settings&, old: Classes&, fresh: Classes&) -> void can[Abort.Panic]:
             clear_classes(fresh)
             regrow(settings, old, fresh)
 
         # Moves every filled slot of `old` into the empty table `fresh`.
-        def regrow(settings: Settings&, old: Classes&, fresh: mutable Classes&) -> void can[Abort.Panic]:
+        def regrow(settings: Settings&, old: Classes&, fresh: Classes&) -> void can[Abort.Panic]:
             for slot in 0..<slots(settings, old):
                 continue if old.keys[slot * (2 + settings.largest)] < 0
                 moved(settings, fresh, slot_home(settings, fresh, old, slot), old, slot)
@@ -174,7 +174,7 @@ module RelevanceState:
             classes.keys.len % width == 0 and slots_held > 0 and (slots_held & (slots_held - 1)) == 0 and classes.counts.len == 2 * slots_held and classes.used.len == 1
 
         # Keep the published prefix intact. Only new action slots start with neutral evidence.
-        def expand_records(records: mutable Records&, odds: bool, alive: view[u8], predicted: view[u8], contradicted: view[i64], right: view[i64], weight: view[f64]) -> bool can[Abort.Panic]:
+        def expand_records(records: Records&, odds: bool, alive: view[u8], predicted: view[u8], contradicted: view[i64], right: view[i64], weight: view[f64]) -> bool can[Abort.Panic]:
             return false if:
                 not aligned(records) or alive.len > records.alive.len
                 predicted.len != alive.len or contradicted.len != alive.len
@@ -198,7 +198,7 @@ module RelevanceState:
         for index in start..<column.len |column|:
             column[index] <- initial
 
-    def initialize_records(records: mutable Records&, start: usize, odds: bool) -> void can[Abort.Panic]:
+    def initialize_records(records: Records&, start: usize, odds: bool) -> void can[Abort.Panic]:
         fill_column(records.alive, start, 1.u8())
         fill_column(records.predicted, start, 0.u8())
         fill_column(records.contradicted, start, 0.i64())
@@ -206,11 +206,11 @@ module RelevanceState:
         fill_column(records.weight, start, 0.0 if odds else 1.0)
 
     # Fresh caller storage becomes readable only after the whole batch fits.
-    def initialize(settings: Settings&, records: mutable Records&, classes: mutable Classes&) -> void can[Abort.Panic]:
+    def initialize(settings: Settings&, records: Records&, classes: Classes&) -> void can[Abort.Panic]:
         initialize_records(records, 0, settings.odds)
         clear_classes(classes)
 
-    def clear_classes(classes: mutable Classes&) -> void can[Abort.Panic]:
+    def clear_classes(classes: Classes&) -> void can[Abort.Panic]:
         fill_column(classes.keys, 0, -1.i64())
         fill_column(classes.counts, 0, 0.i64())
         classes.used[0] <- 0
@@ -257,20 +257,20 @@ module RelevanceState:
             break if fresh.keys[target * width] < 0
             target <- (target + 1) & (slots(settings, fresh) - 1)
 
-    def moved(settings: Settings&, fresh: mutable Classes&, target: usize, old: Classes&, slot: usize) -> void can[Abort.Panic]:
+    def moved(settings: Settings&, fresh: Classes&, target: usize, old: Classes&, slot: usize) -> void can[Abort.Panic]:
         for place in 0..<(2 + settings.largest):
             fresh.keys[target * (2 + settings.largest) + place] <- old.keys[slot * (2 + settings.largest) + place]
         fresh.counts[2 * target] <- old.counts[2 * slot]
         fresh.counts[2 * target + 1] <- old.counts[2 * slot + 1]
 
     # Counts a judgement of the class `key` against the record at `place`, filling its slot if new.
-    def judged_class(settings: Settings&, records: mutable Records&, classes: mutable Classes&, key: Key, place: usize, good: bool) -> void can[Abort.Panic]:
+    def judged_class(settings: Settings&, records: Records&, classes: Classes&, key: Key, place: usize, good: bool) -> void can[Abort.Panic]:
         slot: usize = filled(settings, classes, place_of(settings, classes, key), key)
         counted(settings, records, place, classes.counts[2 * slot], classes.counts[2 * slot + 1], good)
         classes.counts[2 * slot + (0 if good else 1)] <- classes.counts[2 * slot + (0 if good else 1)] + 1
 
     # The slot, with `key` written into it when it was empty.
-    def filled(settings: Settings&, classes: mutable Classes&, slot: usize, key: Key&) -> usize can[Abort.Panic]:
+    def filled(settings: Settings&, classes: Classes&, slot: usize, key: Key&) -> usize can[Abort.Panic]:
         return slot if classes.keys[slot * (2 + settings.largest)] >= 0
         for place in 0..<(2 + settings.largest):
             classes.keys[slot * (2 + settings.largest) + place] <- part(key, place)
@@ -279,7 +279,7 @@ module RelevanceState:
 
     # Updates the record at `place` for a judgement of a class with `held` good and `against`
     # bad judgements before it.
-    def counted(settings: Settings&, records: mutable Records&, place: usize, held: i64, against: i64, good: bool) -> void can[Abort.Panic]:
+    def counted(settings: Settings&, records: Records&, place: usize, held: i64, against: i64, good: bool) -> void can[Abort.Panic]:
         return if held == against
         records.predicted[place] <- 1
         records.contradicted[place] <- records.contradicted[place] + (1 if (held > against) != good else 0)
@@ -287,13 +287,17 @@ module RelevanceState:
         records.weight[place] <- log((records.right[place] + 1).f64() / (records.contradicted[place] + 1).f64()) if settings.odds else pow(settings.keep, records.contradicted[place].f64())
 
     # Drops the negligible contradicted sets of one action; sets voting by their odds stay.
-    def dropped(settings: Settings&, records: mutable Records&, first: usize, sets: usize) -> void can[Abort.Panic]:
+    def dropped(settings: Settings&, records: Records&, first: usize, sets: usize) -> void can[Abort.Panic]:
         return if settings.odds
+        # With zero retention any contradiction suffices, independent of the other sets.
         least: i64 =
-            fewest: i64 = (records.contradicted[place] if records.alive[place] == 1 and records.predicted[place] == 1 and records.contradicted[place] < low else low for place in first..<first + sets with low: i64 = 9223372036854775807)
-            0 if fewest == 9223372036854775807 else fewest
+            if settings.keep == 0.0:
+                0
+            else:
+                fewest: i64 = (records.contradicted[place] if records.alive[place] == 1 and records.predicted[place] == 1 and records.contradicted[place] < low else low for place in first..<first + sets with low: i64 = 9223372036854775807)
+                0 if fewest == 9223372036854775807 else fewest
         for place in first..<first + sets:
-            records.alive[place] <- 0 if negligible(settings, records.contradicted[place], least) else records.alive[place]
+            records.alive[place] <- 0 if negligible(settings, records.contradicted[place], least)
 
     def negligible(settings: Settings&, misses: i64, least: i64) -> bool:
         misses > 0 and (settings.keep == 0.0 or pow(settings.keep, (misses - least).f64()) < settings.negligible)
