@@ -2845,23 +2845,26 @@ contract and exact FP64 bytes of the slope, offset and cost to distinguish
 signed zeros. Other cases use the general canonical encoder.
 `learning.acquisition:scalar_changing` cycles through 256 packed target
 columns with different offsets to measure the cost of new identities.
-The binding retains one idle set of scalar buffers for up to 65,536 rows
-(1.5 MiB of column storage), plus at most one exact input tuple and
-its float objects. A fit takes exclusive use before copying and returns
-the buffers only after reading both coefficients. Larger fits still run
-and release their storage. Stage1's `PythonRows::column` checks the
-length and exact finite floats. A validated input tuple can reuse its
-private FP64 column only while it is the identical tuple. Lists are
-reread, as are all targets. Caller-owned FP64 arrays pass directly
-to the solver and are never retained.
+The binding retains one idle workspace for a single row count. Each fit
+takes exclusive use, including during nested calls. A successful native
+solve can retain validated built-in float tuples and their FP64 input
+columns by identity. Strong references prevent identity reuse. The least
+recently used column supplies space on eviction. The total feature budget
+is 65,536 rows across at most 128 columns. With target and scratch buffers
+this uses at most 1.5 MiB of numeric columns, plus tuple objects, their
+floats and bookkeeping. Larger fits still run without retention.
+Changing row count or supplying mutable inputs to the copying path
+drops the saved columns. Targets are read on every fit. Caller-owned
+packed arrays are borrowed for the call and never retained.
 
 The CPU gate charges both copy entries to the host. After warmup,
-`scalar_fit` and `scalar_feedback` require one `pack_feedback` and zero
-`pack_scalar_examples` calls per fit. The latter workload alternates
-two target tuples. `scalar_replaced` alternates both tuples and requires
-the full pair copy every time. `scalar_mixed` uses packed inputs and
-tuple targets and charges the target copy on every fit. All four
-solve each time on 4,096 pairs. Learn owns
+`scalar_fit`, `scalar_feedback` (alternating target tuples) and
+`scalar_replaced` (alternating both tuples) require one `pack_feedback`
+and zero `pack_scalar_examples` calls per fit. `scalar_rotating` cycles
+32 distinct batches, twice the 16 columns that fit at this size, and
+requires a full pair copy on every call. `scalar_mixed` uses packed
+inputs and copies the tuple targets every time. Each workload solves
+again on 4,096 pairs. Learn owns
 the centered statistics, constant-input rule and numeric checks. Agent
 owns the interface contract, declared cost and persisted identity.
 With native kernels disabled, `fit_affine` uses a Python reference for

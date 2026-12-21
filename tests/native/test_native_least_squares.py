@@ -3,6 +3,7 @@
 import math
 import random
 from array import array
+from collections import deque
 from itertools import chain
 
 import numpy as np
@@ -165,8 +166,9 @@ def test_mixed_scalar_fit_reads_and_validates_each_column(packed_input: bool) ->
     packed[0] = 0.0
     second = fit_affine(contract, keys, labels, cost=1.0)
     assert second.offset == (3.0 if packed_input else -1.5)
-    buffers, retained = affine._idle[0]
-    assert retained is None and all(buffer is not packed for buffer in buffers)
+    buffers = affine._idle[0]
+    assert not buffers.columns
+    assert all(buffer is not packed for buffer in (buffers.inputs, buffers.targets, buffers.partials, buffers.coefficients))
     for invalid in (math.nan, math.inf, 1, True):
         values[1] = invalid
         with pytest.raises(ValueError, match="finite floats"):
@@ -178,7 +180,7 @@ def test_scalar_input_reuse_requires_validated_tuple_identity() -> None:
     keys = tuple([1.0, 2.0])
     labels = [2.0, 4.0]
     assert fit_affine(contract, keys, labels, cost=1.0).slope == 2.0
-    assert affine._idle[0][1] is keys
+    assert affine._idle[0].columns[id(keys)][0] is keys
     labels[1] = 6.0
     assert fit_affine(contract, keys, labels, cost=1.0).slope == 4.0
     # These integers compare equal to the validated floats.
@@ -189,12 +191,49 @@ def test_scalar_input_reuse_requires_validated_tuple_identity() -> None:
     assert fit_affine(contract, mutable, labels, cost=1.0).slope == 4.0
     mutable.reverse()
     assert fit_affine(contract, mutable, labels, cost=1.0).slope == -4.0
-    assert affine._idle[0][1] is None
+    assert not affine._idle[0].columns
     assert fit_affine(contract, keys, labels, cost=1.0).slope == 4.0
     labels[1] = math.nan
     with pytest.raises(ValueError, match="finite floats"):
         fit_affine(contract, keys, labels, cost=1.0)
     assert not affine._idle
+
+
+def test_scalar_feature_rotation_evicts_the_least_recent_input(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(affine, "_idle", deque(maxlen=1))
+    monkeypatch.setattr(affine, "_MAX_RETAINED_ROWS", 6)
+    contract = Contract(("input",), "output")
+    first, second, third = (tuple(float(i + j) for i in range(3)) for j in range(3))
+    labels = [1.0, 3.0, 5.0]
+    for column in (first, second, first):
+        assert fit_affine(contract, column, labels, cost=1.0).invoke(column[0]) == 1.0
+    workspace = affine._idle[0]
+    first_buffer = workspace.columns[id(first)][1]
+    second_buffer = workspace.columns[id(second)][1]
+    assert first_buffer is not second_buffer
+    assert fit_affine(contract, third, labels, cost=1.0).invoke(2.0) == 1.0
+    assert list(workspace.columns) == [id(first), id(third)]
+    assert workspace.columns[id(third)][1] is second_buffer
+    labels.reverse()
+    assert fit_affine(contract, first, labels, cost=1.0).slope == -2.0
+    assert workspace.inputs is first_buffer
+    labels[2] = math.inf
+    with pytest.raises(ValueError, match="finite floats"):
+        fit_affine(contract, third, labels, cost=1.0)
+    assert not affine._idle
+
+
+def test_small_scalar_columns_obey_count_and_shape_limits(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(affine, "_idle", deque(maxlen=1))
+    monkeypatch.setattr(affine, "_MAX_INPUT_COLUMNS", 3)
+    contract = Contract(("input",), "output")
+    columns = [(float(index), float(index + 1)) for index in range(5)]
+    for column in columns:
+        assert fit_affine(contract, column, (1.0, 2.0), cost=1.0).invoke(column[0]) == 1.0
+    assert list(affine._idle[0].columns) == [id(column) for column in columns[-3:]]
+    other = (0.0, 1.0, 2.0)
+    assert fit_affine(contract, other, (1.0, 2.0, 3.0), cost=1.0).slope == 1.0
+    assert list(affine._idle[0].columns) == [id(other)]
 
 
 def test_nested_scalar_fit_keeps_outer_columns_private(monkeypatch: pytest.MonkeyPatch) -> None:

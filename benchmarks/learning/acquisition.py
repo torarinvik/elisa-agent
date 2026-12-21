@@ -147,18 +147,16 @@ def scalar_mixed() -> Checked:
     return _scalar_fit(packed_inputs=True, packed_targets=False)
 
 
-def _alternating_pairs(*, replace_inputs: bool) -> Checked:
-    base = tuple(float(index % 79) for index in range(4096))
-    inputs = (base, tuple(reversed(base)) if replace_inputs else base)
+def _scalar_batches(inputs: tuple[tuple[float, ...], ...]) -> Checked:
     outputs = tuple(tuple(2.0 * value + offset for value in column) for offset, column in enumerate(inputs))
     current = 0
     latest = fit_affine(CONTRACT, inputs[current], outputs[current], cost=1.0)
 
     def run() -> int:
         nonlocal current, latest
-        current = 1 - current
+        current = (current + 1) % len(inputs)
         latest = fit_affine(CONTRACT, inputs[current], outputs[current], cost=1.0)
-        return len(base)
+        return len(inputs[current])
 
     def check() -> None:
         if latest.slope != 2.0 or latest.offset != current:
@@ -168,11 +166,19 @@ def _alternating_pairs(*, replace_inputs: bool) -> Checked:
 
 
 def scalar_feedback() -> Checked:
-    return _alternating_pairs(replace_inputs=False)
+    base = tuple(float(index % 79) for index in range(4096))
+    return _scalar_batches((base, base))
 
 
 def scalar_replaced() -> Checked:
-    return _alternating_pairs(replace_inputs=True)
+    base = tuple(float(index % 79) for index in range(4096))
+    return _scalar_batches((base, tuple(reversed(base))))
+
+
+def scalar_rotating() -> Checked:
+    """Cycle more distinct columns than fit in the input budget."""
+    inputs = tuple(tuple(float((index + shift) % 79) for index in range(4096)) for shift in range(32))
+    return _scalar_batches(inputs)
 
 
 def scalar_changing() -> Checked:

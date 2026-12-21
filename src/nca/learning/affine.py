@@ -4,7 +4,7 @@ import hashlib
 import math
 import struct
 from array import array
-from collections import deque
+from collections import OrderedDict, deque
 from collections.abc import Sequence
 from functools import lru_cache
 from typing import Any
@@ -53,24 +53,55 @@ class AffineAdapter:
         return _observation(self.slope * _observation(value) + self.offset)
 
 
-# Pop transfers exclusive use even when native execution releases the GIL
-# or a nested fit starts. One idle set holds at most 1.5 MiB of numeric
-# storage and one validated tuple of at most 65,536 exact float inputs.
-_ScalarBuffers = tuple[np.ndarray, np.ndarray, np.ndarray, array]
-_IdleFit = tuple[_ScalarBuffers, tuple[float, ...] | None]
-_idle: deque[_IdleFit] = deque(maxlen=1)
+# Pop transfers exclusive use even if a kernel releases the GIL or a
+# nested fit starts. Only a successful solve returns its workspace.
 _MAX_RETAINED_ROWS = 65536
+_MAX_INPUT_COLUMNS = 128
 
 
-def _buffers(count: int) -> _IdleFit:
+class _ScalarWorkspace:
+    def __init__(self, count: int) -> None:
+        self.inputs = np.empty(count)
+        self.targets = np.empty(count)
+        self.partials = np.empty(count)
+        self.coefficients = array("d", [0.0, 0.0])
+        self.capacity = min(_MAX_INPUT_COLUMNS, _MAX_RETAINED_ROWS // count)
+        self.columns: OrderedDict[int, tuple[tuple[float, ...], np.ndarray]] = OrderedDict()
+
+    def select(self, keys: Sequence[Any]) -> bool:
+        """Borrow a validated feature column or reserve private space for a copy."""
+        if type(keys) is not tuple:
+            # A list can change between calls. Never write over a live tuple's column.
+            self.columns.clear()
+            return False
+        identity = id(keys)
+        saved = self.columns.get(identity)
+        if saved is not None:
+            # The strong reference keeps the identity unique without comparing
+            # floats to other objects that Python considers equal.
+            self.columns.move_to_end(identity)
+            self.inputs = saved[1]
+            return True
+        if self.columns:
+            if len(self.columns) >= self.capacity:
+                _, (_, self.inputs) = self.columns.popitem(last=False)
+            else:
+                self.inputs = np.empty(len(keys))
+        return False
+
+
+_idle: deque[_ScalarWorkspace] = deque(maxlen=1)
+
+
+def _buffers(count: int) -> _ScalarWorkspace:
     try:
-        buffers, previous = _idle.pop()
+        workspace = _idle.pop()
     except IndexError:
         pass
     else:
-        if len(buffers[0]) == count:
-            return buffers, previous
-    return (np.empty(count), np.empty(count), np.empty(count), array("d", [0.0, 0.0])), None
+        if len(workspace.inputs) == count:
+            return workspace
+    return _ScalarWorkspace(count)
 
 
 def fit_affine(contract: Contract, keys: Sequence[Any], labels: Sequence[Any], *,
@@ -82,7 +113,8 @@ def fit_affine(contract: Contract, keys: Sequence[Any], labels: Sequence[Any], *
     Real-valued least-squares optimality does not prove floating-point accuracy
     or generalization. Select the resulting route on independent observations.
     """
-    if not keys or len(keys) != len(labels):
+    count = len(keys)
+    if count == 0 or count != len(labels):
         raise ValueError("affine fitting needs aligned nonempty observations")
     module = native.load("episodes")
     if module is None:
@@ -93,16 +125,18 @@ def fit_affine(contract: Contract, keys: Sequence[Any], labels: Sequence[Any], *
     copy_inputs = type(keys) in (tuple, list)
     copy_targets = type(labels) in (tuple, list)
     if copy_inputs or copy_targets:
-        buffers, previous = _buffers(len(keys))
-        inputs, targets, partials, coefficients = buffers
+        buffers = _buffers(count)
+        reused = buffers.select(keys)
+        inputs, targets = buffers.inputs, buffers.targets
+        partials, coefficients = buffers.partials, buffers.coefficients
         # Only a successful exact-float copy can establish this identity.
         # Always read new feedback, even for a repeated input column.
-        if keys is previous and copy_targets:
+        if reused and copy_targets:
             valid = module.pack_feedback(labels, targets)
         elif copy_inputs and copy_targets:
             valid = module.pack_scalar_examples(keys, labels, inputs, targets)
         elif copy_inputs:
-            valid = keys is previous or module.pack_feedback(keys, inputs)
+            valid = reused or module.pack_feedback(keys, inputs)
             targets = _column(labels)
         else:
             inputs = _column(keys)
@@ -119,8 +153,10 @@ def fit_affine(contract: Contract, keys: Sequence[Any], labels: Sequence[Any], *
     except module.EpisodeError as error:
         raise ValueError("unrepresentable centered variance or covariance, or nonfinite floats") from error
     slope, offset = coefficients
-    if buffers is not None and len(inputs) <= _MAX_RETAINED_ROWS:
-        _idle.append((buffers, keys if type(keys) is tuple else None))
+    if buffers is not None and count <= _MAX_RETAINED_ROWS:
+        if type(keys) is tuple and not reused:
+            buffers.columns[id(keys)] = keys, buffers.inputs
+        _idle.append(buffers)
     return AffineAdapter(contract, slope, offset, cost)
 
 
