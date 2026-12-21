@@ -320,10 +320,11 @@ def _temperature_scores(log: torch.Tensor, temperature: float) -> torch.Tensor:
             values = (log.contiguous().numpy().view(np.int64) if unsigned else
                       log.to(torch.int64).contiguous().numpy())
             shifted = np.empty(values.size, dtype=np.float64)
-            status = (native(values.reshape(-1), shifted, log.shape[-1], unsigned) if rows else
-                      native(values.reshape(-1), shifted, unsigned))
-            if status == 0:
-                return torch.from_numpy(shifted).reshape(log.shape) / temperature
+            if rows:
+                native(values.reshape(-1), shifted, log.shape[-1], unsigned)
+            else:
+                native(values.reshape(-1), shifted, unsigned)
+            return torch.from_numpy(shifted).reshape(log.shape) / temperature
         if log.dtype == torch.uint64:
             values = log.detach().cpu().numpy()
             maximum = np.max(values, axis=-1, keepdims=True) if rows else np.max(values)
@@ -351,8 +352,10 @@ def _temperature_scores(log: torch.Tensor, temperature: float) -> torch.Tensor:
                 and not log.requires_grad and 0 < log.numel() <= 512):
             values = log.contiguous().numpy()
             scaled = np.empty(values.size, dtype=np.float64)
-            if native(values.reshape(-1), scaled, log.shape[-1], temperature) != 0:
-                raise ValueError("calibrated decision requires finite log weights with positive mass")
+            try:
+                native(values.reshape(-1), scaled, log.shape[-1], temperature)
+            except _NATIVE.LogitRowError as error:
+                raise ValueError("calibrated decision requires finite log weights with positive mass") from error
             return torch.from_numpy(scaled).reshape(log.shape)
         maximum = log.amax(dim=-1, keepdim=True)
         if not bool(torch.isfinite(maximum).all()):

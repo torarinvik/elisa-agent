@@ -1,25 +1,34 @@
 include "estimation/temperature.elisa"
 
+# Why a row of logits cannot be shifted: the rows do not tile the storage, the
+# temperature is not a positive finite number, or a row has no positive mass.
+error LogitRowError:
+    InvalidShape
+    InvalidTemperature
+    NoPositiveMass
+
+def rows_tile(count: usize, output: usize, width: i64) -> void error[LogitRowError]:
+    raise LogitRowError.InvalidShape if width <= 0 or count == 0 or output != count or count.i64() % width != 0
+
 # Scale finite-or-negative-infinite rows into caller-owned binary64 storage.
-def scaled_logit_rows_into(values: view[f64], output: mutable view[f64], width: i64, temperature: f64) -> i64 can[Abort.Panic]:
-    return -1 if width <= 0 or values.len.i64() == 0 or output.len.i64() != values.len.i64() or values.len.i64() % width != 0
-    return -1 if temperature <= 0.0 or temperature != temperature or temperature == -log(0.0)
+def scaled_logit_rows_into(values: view[f64], output: mutable view[f64], width: i64, temperature: f64) -> void error[LogitRowError] can[Abort.Panic]:
+    try rows_tile(values.len, output.len, width)
+    raise LogitRowError.InvalidTemperature if temperature <= 0.0 or temperature != temperature or temperature == -log(0.0)
     for row in 0..<(values.len.i64() / width):
         base: i64 = row * width
         maximum: f64 =
             for j in 0..<width |maximum: f64 = log(0.0)| -> maximum:
                 value: f64 = values[base + j]
-                return -1 if value != value or value == -log(0.0)
+                raise LogitRowError.NoPositiveMass if value != value or value == -log(0.0)
                 maximum <- value if value > maximum else maximum
-        return -1 if maximum == log(0.0)
+        raise LogitRowError.NoPositiveMass if maximum == log(0.0)
         for j in 0..<width:
             output[base + j] <- Temperature::difference(values[base + j], maximum, temperature)
-    return 0
 
 # Shift integer logits by their maximum before converting to binary64.
 # Unsigned inputs are passed as their bitwise-identical signed representation.
-def shifted_integer_rows_into(values: view[i64], output: mutable view[f64], width: i64, unsigned: bool) -> i64 can[Abort.Panic]:
-    return -1 if width <= 0 or values.len.i64() == 0 or output.len.i64() != values.len.i64() or values.len.i64() % width != 0
+def shifted_integer_rows_into(values: view[i64], output: mutable view[f64], width: i64, unsigned: bool) -> void error[LogitRowError] can[Abort.Panic]:
+    try rows_tile(values.len, output.len, width)
     minimum: i64 = -9223372036854775807 - 1
     for row in 0..<(values.len.i64() / width):
         base: i64 = row * width
@@ -37,10 +46,9 @@ def shifted_integer_rows_into(values: view[i64], output: mutable view[f64], widt
                 output[base + j] <- value.f64() - maximum.f64()
             else:
                 output[base + j] <- (value - maximum).f64()
-    return 0
 
-def shifted_integer_logits_into(values: view[i64], output: mutable view[f64], unsigned: bool) -> i64 can[Abort.Panic]:
-    return shifted_integer_rows_into(values, output, values.len.i64(), unsigned)
+def shifted_integer_logits_into(values: view[i64], output: mutable view[f64], unsigned: bool) -> void error[LogitRowError] can[Abort.Panic]:
+    try shifted_integer_rows_into(values, output, values.len.i64(), unsigned)
 
 # Find the group of a label in a small validated class list.
 def calibration_small_group(label: i64, classes: view[i64], groups: view[i64]) -> i64 can[Abort.Panic]:

@@ -200,9 +200,10 @@ def test_native_integer_row_shifts_match_exact_differences(unsigned: bool) -> No
     expected = np.array([[float(int(value) - max(map(int, row))) for value in row]
                          for row in values])
     output = np.empty(values.size, dtype=np.float64)
-    assert kernel(values.view(np.int64).reshape(-1), output, 13, unsigned) == 0
+    kernel(values.view(np.int64).reshape(-1), output, 13, unsigned)
     assert np.allclose(output.reshape(values.shape), expected, rtol=3e-16, atol=0.0)
-    assert kernel(values.view(np.int64).reshape(-1), output, 14, unsigned) == -1
+    with pytest.raises(ladder_module._NATIVE.LogitRowError):
+        kernel(values.view(np.int64).reshape(-1), output, 14, unsigned)
 
 
 def test_batched_float_readings_shift_each_row_and_validate_mass() -> None:
@@ -231,7 +232,8 @@ def test_native_batched_float_scaling_matches_individual_rows(monkeypatch: pytes
     def measured(*args: Any) -> Any:
         calls.append(True)
         return kernel(*args)
-    monkeypatch.setattr(ladder_module, "_NATIVE", SimpleNamespace(scaled_logit_rows_into=measured))
+    monkeypatch.setattr(ladder_module, "_NATIVE", SimpleNamespace(
+        scaled_logit_rows_into=measured, LogitRowError=ladder_module._NATIVE.LogitRowError))
     logits = torch.tensor([[1e308, -1e308], [-1e308, -1e308], [0.0, -math.inf]],
                           dtype=torch.float64)
     rung = Rung(None)
@@ -959,9 +961,10 @@ def test_native_integer_shift_matches_exact_integer_differences(unsigned: bool) 
         integers = [int(value) for value in values]
         expected = np.array([float(value - max(integers)) for value in integers])
         actual = np.empty(len(values), dtype=np.float64)
-        assert kernel(values.view(np.int64), actual, unsigned) == 0
+        kernel(values.view(np.int64), actual, unsigned)
         assert np.allclose(actual, expected, rtol=3e-16, atol=0.0)
-    assert kernel(np.array([1, 2], dtype=np.int64), np.empty(1), unsigned) == -1
+    with pytest.raises(ladder_module._NATIVE.LogitRowError, match="InvalidShape"):
+        kernel(np.array([1, 2], dtype=np.int64), np.empty(1), unsigned)
 
 
 @pytest.mark.parametrize("device", ["mps", "cuda"])
