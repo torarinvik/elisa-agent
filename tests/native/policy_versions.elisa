@@ -51,8 +51,8 @@ def replay(original: PolicyVersions::Selection, promoted: PolicyVersions::Select
         _: 29
         error failure: 0 if failure == PolicyChangeError.Exhausted else 30
 
-def trial(earlier: f64 = 2.5, recent: f64 = 1.0, stop: u64 = 2, first: u64 = 4, split: u64 = 4) -> PolicyVersions::LossTrial:
-    prior = PolicyVersions::LossWindow{first: 0, stop: stop, baseline: 2.0, candidate: earlier}
+def trial(earlier: f64 = 2.5, recent: f64 = 1.0, stop: u64 = 2, first: u64 = 4, split: u64 = 4, baseline: f64 = 2.0) -> PolicyVersions::LossTrial:
+    prior = PolicyVersions::LossWindow{first: 0, stop: stop, baseline: baseline, candidate: earlier}
     fresh = PolicyVersions::LossWindow{first: first, stop: 6, baseline: 2.0, candidate: recent}
     PolicyVersions::LossTrial{lineage: 7, revision: 1, baseline: 10, candidate: 11,
             fit_first: 2, fit_stop: split, retained: prior, fresh: fresh}
@@ -80,6 +80,13 @@ def loss_checks(current: PolicyVersions::Selection, parts: view[PolicyVersions::
     _ =
         incompatible = try PolicyVersions::review_losses(trial(), false, 0.5)
         return 46 if not (refused(current, incompatible, parts, PolicyChangeError.Unapproved) can Abort.Panic)
+    _ =
+        # Subtracting the tiny baseline rounds the regression down to the allowance.
+        rounded = try PolicyVersions::review_losses(trial(1.0, 1.0, 2, 4, 4, 1e-16), true, 0.9999999999999999)
+        return 170 if not (refused(current, rounded, parts, PolicyChangeError.Unapproved) can Abort.Panic)
+    _ =
+        exact = try PolicyVersions::review_losses(trial(1.0, 1.0, 2, 4, 4, 1.1102230246251565e-16), true, 0.9999999999999999)
+        return 171 if not exact.retained
     verdict = try PolicyVersions::review_losses(trial(), true, 0.5)
     promoted = try PolicyVersions::publish(current, verdict, parts) can Abort.Panic
     0 if promoted.active == 11 and (refused(promoted, verdict, parts, PolicyChangeError.StaleReview) can Abort.Panic) else 47

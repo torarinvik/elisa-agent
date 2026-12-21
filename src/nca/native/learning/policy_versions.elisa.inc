@@ -60,7 +60,7 @@ module PolicyVersions:
             Review{lineage: trial.lineage, revision: trial.revision, baseline: trial.baseline,
                     candidate: trial.candidate, compatible: compatible,
                     fresh: trial.fresh.candidate < trial.fresh.baseline,
-                    retained: trial.retained.candidate - trial.retained.baseline <= allowance}
+                    retained: within_allowance(trial.retained, allowance)}
 
         def initial(lineage: u64, bundle: u64, required: usize, components: view[Component]) -> Selection error[PolicyChangeError] can[Abort.Panic]:
             raise PolicyChangeError.InvalidState if lineage == 0 or bundle == 0
@@ -179,6 +179,15 @@ module PolicyVersions:
 
         def finite_loss(value: f64) -> bool:
             value >= 0.0 and value - value == 0.0
+
+        # Subtract the larger term. Between it and twice its value the
+        # subtraction is exact (Sterbenz). Outside, the sign or magnitude
+        # already decides the comparison without summing two large losses.
+        def within_allowance(window: LossWindow, allowance: f64) -> bool:
+            if window.baseline >= allowance:
+                window.candidate - window.baseline <= allowance
+            else:
+                window.candidate - allowance <= window.baseline
 
         def measured(window: LossWindow) -> bool:
             window.first < window.stop and finite_loss(window.baseline) and finite_loss(window.candidate)

@@ -3744,8 +3744,11 @@ For chronological comparisons, `PolicyVersions::review_losses` turns a
 candidate. The three nonempty, half-open decision ranges must occur in
 retention, fitting, fresh order. Gaps are allowed. Each evaluation range
 has paired nonnegative finite losses. Fresh loss must fall strictly.
-The FP64 difference between candidate and baseline retained loss must
-not exceed the caller's finite nonnegative allowance in the same units.
+The exact increase between the supplied FP64 retained losses must stay
+within the finite nonnegative allowance. Under strict IEEE arithmetic,
+subtracting the larger of baseline and allowance from the candidate
+keeps the comparison exact near the threshold. This guarantee covers
+the supplied values only. Loss accumulation can still introduce error.
 The host supplies compatibility and attests to the decision IDs, matching
 exposure and correct measurements. The range check cannot detect data
 leakage inside a model. Other review methods remain available.
