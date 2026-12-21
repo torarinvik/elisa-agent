@@ -3,23 +3,26 @@ include "std:sha256.elisa"
 module Runner:
     public:
         # Run the batches waiting in `store` after those already done, at most `limit` of them
-        # unless it is -1, and return how many are done.
+        # unless it is negative, and return how many are done.
         def run(path: cstr, limit: i64) -> i64 error[RunnerError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Global.Read, Global.Write, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-            requires limit >= -1
             store: mutable BatchStore = try BatchStorage::opened(path)
             table, start, identity =
                 page: Found = get (try BatchStorage::latest(&store, BatchChannel.Configuration, 0, 0)) else raise RunnerError.Malformed
+                raise RunnerError.Malformed if page.bytes.count > Saving::PageBudget
                 configuration: RunnerConfiguration = try Configurations::read(page.bytes[0:page.bytes.count])
                 identity: u8[32] = Sha256::digest(page.bytes[0:page.bytes.count])
                 start: Resumed = try resumed(&store, &configuration, identity[0:32])
                 ((try Tables::built(&configuration) can Global{Read,Write}), start, identity)
             while limit < 0 or done - start.done < limit |store, learned: mutable Learned = start.learned, done: mutable i64 = start.done| -> done:
+                # A batch number is an address, so never below nought.
+                raise RunnerError.State if done < 0
                 waiting: Found? = try BatchStorage::latest(&store, BatchChannel.Batches, done, done)
-                break if waiting == null
                 if waiting is batch:
                     raise RunnerError.State if done == Saving::LastAddress
                     store, learned <- try ran(store, &table, learned, done, &batch, identity[0:32]) can Global{Read,Write}
                     done += 1
+                else:
+                    break
 
         # The number of batches a command-line argument names: decimal digits only.
         def counted(argument: cstr) -> i64 error[RunnerError] can[Abort.Panic, Unsafe.PointerCast]:
@@ -41,7 +44,7 @@ module Runner:
 
         # Run batch `index` and save its results and what was learned by then.
         def ran(store: BatchStore, table: Table&, learned: mutable Learned, index: i64, page: Found&, identity: view[u8]) -> (store: BatchStore, learned: Learned) error[RunnerError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Global.Read, Global.Write, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-            requires identity.len == 32
+            requires identity.len == 32 and index >= 0 and index < Saving::LastAddress
             updated: BatchStore =
                 results: darray[u8] =
                     batch: Batch = try Configurations::batch(page.bytes[0:page.bytes.count])
@@ -54,10 +57,10 @@ module Runner:
                     exploration: Exploration = Exploration{parameters: fixed.parameters[0:fixed.parameters.count], allowances: learned.allowances[0:learned.allowances.count], given_up: learned.given_up[0:learned.given_up.count], trust: learned.trust[0:learned.trust.count], groups: fixed.groups[0:fixed.groups.count], kinds: fixed.kinds[0:fixed.kinds.count], lasting: fixed.lasting[0:fixed.lasting.count], given: fixed.given[0:fixed.given.count], taken: learned.taken[0:learned.taken.count], last: learned.last[0:learned.last.count], tally: learned.tally[0:learned.tally.count], usual: learned.usual[0:learned.usual.count]}
                     catch (Native::run_routed(table.paths[0:table.paths.count], table.columns[0:table.columns.count], table.describer[0:table.describer.count], table.keys[0:table.keys.count], table.owners[0:table.owners.count], learned.confirmed[0:learned.confirmed.count], learned.paid[0:learned.paid.count], table.routing, exploration, batch.payload, batch.ends[0:observations], batch.feedback[0:observations], output[0:output.count], lengths[0:observations], choices[0:observations]) can Global{Read,Write}):
                         result:
-                            Saving::results_record(result, choices[0:choices.count], lengths[0:lengths.count], output[0:output.count])
+                            try Saving::results_record(result, choices[0:choices.count], lengths[0:lengths.count], output[0:output.count])
                         error failure:
                             raise RunnerError.Batch
-                state: darray[u8] = Saving::state_record(index + 1, &learned, identity)
+                state: darray[u8] = try Saving::state_record(index + 1, &learned, identity)
                 try BatchStorage::saved(store, index, results[0:results.count], state[0:state.count])
             (updated, learned)
 

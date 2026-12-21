@@ -17,7 +17,7 @@ module BatchStorage:
             requires first >= 0 and first <= last
             item: PageExtent = get (try lookup(store.path, &store.directory, channel, last.u64())) else return null
             return null if item.address < first.u64()
-            catch IndexedPages::fetched(store.path, item, PageBudget):
+            catch IndexedPages::fetched(store.path, item, Saving::PageBudget):
                 bytes:
                     Found{address: item.address.i64(), bytes: bytes}
                 error failure:
@@ -25,7 +25,7 @@ module BatchStorage:
 
         def saved(store: mutable BatchStore, batch: i64, results: view[u8], state: view[u8]) -> BatchStore error[RunnerError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             requires batch >= 0 and batch < Saving::LastAddress
-            raise RunnerError.Store if results.len > PageBudget or state.len > PageBudget
+            raise RunnerError.Store if results.len > Saving::PageBudget or state.len > Saving::PageBudget
             changes: darray[PageChange] = [PageChange{channel: BatchChannel.Results.u64(), address: batch.u64(), bytes: results}, PageChange{channel: BatchChannel.LearnedState.u64(), address: batch.u64() + 1, bytes: state, expire_before: true}]
             raise RunnerError.State if store.directory.clock != batch.u64()
             raise RunnerError.Store if store.directory.root.transaction == 0xffffffffffffffff
@@ -68,4 +68,3 @@ module BatchStorage:
 
 
         const DirectoryBudget: usize = 67108864
-        const PageBudget: usize = 1073741824

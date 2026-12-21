@@ -53,16 +53,22 @@ module Saving:
         const ResultsMagic: u32 = 0x4F41434E
         # The largest address a page may have.
         const LastAddress: i64 = 9223372036854775807
+        # The most bytes a page of the runner's channels may hold.
+        const PageBudget: usize = 1073741824
 
-        def state_record(done: i64, learned: Learned&, identity: view[u8]) -> darray[u8] can[Abort.Panic, Memory.Allocate]:
+        def state_record(done: i64, learned: Learned&, identity: view[u8]) -> darray[u8] error[RunnerError] can[Abort.Panic, Memory.Allocate]:
             requires done >= 0 and identity.len == 32
+            raise RunnerError.State if learned.confirmed.count >= Packing::CountLimit or learned.paid.count >= Packing::CountLimit or learned.allowances.count >= Packing::CountLimit
+            raise RunnerError.State if learned.given_up.count >= Packing::CountLimit or learned.trust.count >= Packing::CountLimit or learned.taken.count >= Packing::CountLimit
+            raise RunnerError.State if learned.last.count >= Packing::CountLimit or learned.tally.count >= Packing::CountLimit or learned.usual.count >= Packing::CountLimit
             (Packing::header(StateMagic, StateVersion).integer(done).text(identity).integers(learned.confirmed[0:learned.confirmed.count]).numbers(learned.paid[0:learned.paid.count])
                 .numbers(learned.allowances[0:learned.allowances.count]).numbers(learned.given_up[0:learned.given_up.count]).numbers(learned.trust[0:learned.trust.count])
                 .integers(learned.taken[0:learned.taken.count]).integers(learned.last[0:learned.last.count]).integers(learned.tally[0:learned.tally.count]).numbers(learned.usual[0:learned.usual.count]))
 
         # What a batch gave: what it spent, how many experts it asked and how many answers it
         # accepted, then each observation's choice, the length of its answer and the answers.
-        def results_record(outcome: Outcome, choices: view[i64], lengths: view[i64], output: view[u8]) -> darray[u8] can[Abort.Panic, Memory.Allocate]:
+        def results_record(outcome: Outcome, choices: view[i64], lengths: view[i64], output: view[u8]) -> darray[u8] error[RunnerError] can[Abort.Panic, Memory.Allocate]:
+            raise RunnerError.Batch if choices.len >= Packing::CountLimit or lengths.len >= Packing::CountLimit or output.len >= Packing::CountLimit
             Packing::header(ResultsMagic).integer(outcome.spent).integer(outcome.attempts).integer(outcome.accepted).integers(choices).integers(lengths).text(output)
 
         def checked(page: Found&, configuration: RunnerConfiguration&, identity: view[u8]) -> Resumed error[RunnerError] can[Abort.Panic, Memory.Allocate]:

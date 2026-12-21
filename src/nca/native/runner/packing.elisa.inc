@@ -104,11 +104,14 @@ module Unpacking:
 # `Packing::header(magic).integer(done).integers(counts)`.
 module Packing:
     public:
+        # A record counts its items in 32 bits: one more than the most a record can hold.
+        const CountLimit: usize = 4294967296
+
         def header(magic: u32, version: u32 = 1) -> darray[u8] can[Abort.Panic, Memory.Allocate]:
             word([], magic).word(version)
 
         def count(record: mutable darray[u8], value: usize) -> darray[u8] can[Abort.Panic, Memory.Allocate]:
-            requires value < 4294967296
+            requires value < CountLimit
             word(record, value.u32())
 
         def integer(record: mutable darray[u8], value: i64) -> darray[u8] can[Abort.Panic, Memory.Allocate]:
@@ -118,18 +121,18 @@ module Packing:
             bits(record, packed_number_bits(value))
 
         def text(record: mutable darray[u8], value: view[u8]) -> darray[u8] can[Abort.Panic, Memory.Allocate]:
-            requires value.len < 4294967296
+            requires value.len < CountLimit
             record <- word(record, value.len.u32())
             record.extend([byte for byte in value])
             record
 
         def integers(record: mutable darray[u8], values: view[i64]) -> darray[u8] can[Abort.Panic, Memory.Allocate]:
-            requires values.len < 4294967296
+            requires values.len < CountLimit
             for value in values |encoded: mutable darray[u8] = word(record, values.len.u32())| -> encoded:
                 encoded <- integer(encoded, value)
 
         def numbers(record: mutable darray[u8], values: view[f64]) -> darray[u8] can[Abort.Panic, Memory.Allocate]:
-            requires values.len < 4294967296
+            requires values.len < CountLimit
             for value in values |encoded: mutable darray[u8] = word(record, values.len.u32())| -> encoded:
                 encoded <- number(encoded, value)
 
