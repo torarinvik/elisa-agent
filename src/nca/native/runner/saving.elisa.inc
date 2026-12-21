@@ -43,6 +43,9 @@ const enum BatchChannel of u64:
     LearnedState = 4
 
 module Saving:
+    # Records are built with method calls on the bytes packed so far.
+    using Packing
+
     public:
         # `NCAS` and `NCAO` read as little-endian numbers.
         const StateMagic: u32 = 0x5341434E

@@ -140,7 +140,7 @@ module Tables:
 
         def add_type(types: mutable Types&, name: view[u8]) -> void can[Abort.Panic, Memory.Allocate]:
             if id_of(types, name) < 0:
-                types.names.extend([byte for byte in name])
+                types.names.extend(name)
                 types.ends.push(types.names.count.i64())
 
         def fixed(configuration: RunnerConfiguration&) -> Fixed can[Abort.Panic, Memory.Allocate]:
