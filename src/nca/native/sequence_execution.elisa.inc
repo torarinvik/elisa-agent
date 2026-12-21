@@ -42,11 +42,18 @@ module PackedSequence:
             for byte in 0..<8 |output|:
                 output[offset + byte] <- ((word >> (8 * byte)) & 255).u8()
 
-        def pack(items: view[u8], lengths: view[i64], stride: i64, output: mutable view[u8]) -> i64 can[Abort.Panic]:
-            requires stride > 0 and output.len >= 8
-            write_word(lengths.len.i64(), output, 0)
+        # Writes a word whose place the caller has not proved. A word that
+        # does not fit is a resource limit and leaves the output unchanged.
+        def place_word(word: i64, output: mutable view[u8], offset: i64) -> void error[EpisodeError] can[Abort.Panic]:
+            raise EpisodeError.InvalidContract if word < 0
+            raise EpisodeError.ResourceLimit if offset < 0 or offset > output.len.i64() - 8
+            write_word(word, output, offset)
+
+        def pack(items: view[u8], lengths: view[i64], stride: i64, output: mutable view[u8]) -> i64 error[EpisodeError] can[Abort.Panic]:
+            requires stride > 0
+            try place_word(lengths.len.i64(), output, 0)
             for row, size in lengths.enumerate() |offset: mutable i64 = 8, output| -> offset:
-                write_word(size, output, offset)
+                try place_word(size, output, offset)
                 for index, byte in items[row.i64() * stride:row.i64() * stride + size].enumerate() |output|:
                     output[offset + 8 + index.i64()] <- byte
                 offset += 8 + size
@@ -316,27 +323,31 @@ extend Native:
                 prepared.push(depth if index == 0 else word)
 
         def apply_sequence(program: view[i64], calls: view[GraphCall], loaded: mutable view[BoundStep?], budget: i64, cost: i64, applications: i64, ports: i64, confidence: f64, payload: view[u8], scratch: mutable view[u8], output: mutable view[u8]) -> SequenceOutcome error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            raise EpisodeError.InvalidContract if program.len < 4 or budget < 0
+            capacity: i64 = program[2]
+            raise EpisodeError.InvalidContract if capacity <= 0
             outcome, written = |scratch, output, loaded|
-                episode: GraphEpisode = GraphEpisode{target: 0, budget: budget, capacity: program[2], intermediate_capacity: program[3], confidence: confidence, tape_cells: 0}
+                episode: GraphEpisode = GraphEpisode{target: 0, budget: budget, capacity: capacity, intermediate_capacity: program[3], confidence: confidence, tape_cells: 0}
                 codes: view[i64] = program[4:program.len]
                 batch: PackedSequence::Batch =
                     affordable: i64 = 0 if cost < 0 else episode.budget / cost if cost > 0 else payload.len.i64()
-                    try PackedSequence::unpack(payload, output.len.i64(), episode.capacity, affordable)
+                    try PackedSequence::unpack(payload, output.len.i64(), capacity, affordable)
                 if not batch.affordable:
                     return SequenceOutcome{spent: 0, attempts: 0, written: 0}
                 if batch.ends.count == 0:
                     try emit_empty_sequence(output)
                     return SequenceOutcome{spent: 0, attempts: 0, written: 8}
-                mapped: MappedLeaves = try map_leaves(codes, calls, loaded, cost, applications, ports, episode, batch.bytes[0:batch.bytes.count], batch.ends[0:batch.ends.count], scratch) can Global{Read,Write}
+                ends: view[i64] = batch.ends[0:batch.ends.count]
+                raise EpisodeError.ResourceLimit if ends.len.i64() > 9223372036854775807 / capacity
+                mapped: MappedLeaves = try map_leaves(codes, calls, loaded, cost, applications, ports, episode, batch.bytes[0:batch.bytes.count], ends, scratch) can Global{Read,Write}
                 if mapped.outcome.accepted == batch.ends.count.i64():
-                    (mapped.outcome, PackedSequence::pack(mapped.bytes[0:mapped.bytes.count], mapped.lengths[0:mapped.lengths.count], episode.capacity, output))
+                    (mapped.outcome, try PackedSequence::pack(mapped.bytes[0:mapped.bytes.count], mapped.lengths[0:mapped.lengths.count], capacity, output))
                 else:
                     (mapped.outcome, 0)
             SequenceOutcome{spent: outcome.spent, attempts: outcome.attempts, written: written}
 
         def emit_empty_sequence(output: mutable view[u8]) -> void error[EpisodeError] can[Abort.Panic]:
-            raise EpisodeError.ResourceLimit if output.len < 8
-            PackedSequence::write_word(0, output, 0)
+            try PackedSequence::place_word(0, output, 0)
 
 include "./nested_sequence.elisa.inc"
 include "./graph_map_execution.elisa.inc"

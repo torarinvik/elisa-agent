@@ -59,20 +59,20 @@ extend PackedSequence:
                     ends.push(bytes.count.i64())
 
         # Each close fills the length word reserved by its opening event.
-        def pack_nested(layout: view[Part], items: view[u8], lengths: view[i64], stride: i64, output: mutable view[u8]) -> i64 can[Memory.Allocate, Abort.Panic]:
+        def pack_nested(layout: view[Part], items: view[u8], lengths: view[i64], stride: i64, output: mutable view[u8]) -> i64 error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
             requires stride > 0
             for part in layout |parents: mutable darray[i64] = [], row: mutable i64 = 0, cursor: mutable i64 = 0, output| -> cursor:
                 match part:
                     Part.Open(count):
                         cursor <- |parents, output|
                             first: i64 = cursor + (8 if parents.count > 0 else 0)
-                            write_word(count, output, first)
+                            try place_word(count, output, first)
                             parents.push(first)
                             first + 8
                     Part.Leaf(_, _):
                         cursor <- |output, row|
                             size: i64 = lengths[row]
-                            write_word(size, output, cursor)
+                            try place_word(size, output, cursor)
                             _ = |output|
                                 first: i64 = row * stride
                                 for index, byte in items[first:first + size].enumerate() |output|:
@@ -81,7 +81,8 @@ extend PackedSequence:
                             cursor + 8 + size
                     Part.Close:
                         first: i64 = parents.pop()
-                        write_word(cursor - first, output, first - 8) if parents.count > 0
+                        if parents.count > 0:
+                            try place_word(cursor - first, output, first - 8)
 
 extend Native:
     public:
@@ -154,7 +155,7 @@ extend Native:
         def run_inner_branches(computed: view[i64], checked: CheckedMap, calls: view[GraphCall], loaded: mutable view[BoundStep?], layout: PackedSequence::Layout, capacity: i64, confidence: f64, payload: view[u8], scratch: mutable view[u8], output: mutable view[u8]) -> SequenceOutcome error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             budget: i64 = computed[2]
             sequence: mutable darray[u8] = [0 for _ in 0..<computed[3]]
-            PackedSequence::write_word(layout.leaves, output, 0)
+            try PackedSequence::place_word(layout.leaves, output, 0)
             for part in layout.parts |sequence, scratch, output, loaded, spent: mutable i64 = 0, attempts: mutable i64 = 0, complete: mutable bool = true, cursor: mutable i64 = 8| -> SequenceOutcome{spent: spent, attempts: attempts, written: cursor if complete else 0}:
                 if part is PackedSequence::Part.Leaf(first, limit):
                     if checked.source_price.cost < 0 or checked.source_price.cost > budget - spent:
@@ -166,7 +167,7 @@ extend Native:
                             try apply_computed(computed, checked, calls, loaded, budget - spent, confidence, payload[first:limit], ends[0:1], scratch, sequence[0:sequence.count], output[cursor + 8:cursor + 8 + capacity]) can Global{Read,Write}
                         next: i64 =
                             if result.written > 0:
-                                PackedSequence::write_word(result.written, output, cursor)
+                                try PackedSequence::place_word(result.written, output, cursor)
                                 cursor + 8 + result.written
                             else:
                                 cursor
@@ -182,9 +183,12 @@ extend Native:
             (nested.depth, graph)
 
         def apply_nested(depth: i64, program: view[i64], calls: view[GraphCall], loaded: mutable view[BoundStep?], budget: i64, cost: i64, applications: i64, ports: i64, confidence: f64, payload: view[u8], scratch: mutable view[u8], output: mutable view[u8]) -> SequenceOutcome error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            raise EpisodeError.InvalidContract if depth <= 0 or program.len < 4
+            capacity: i64 = program[2]
+            raise EpisodeError.InvalidContract if capacity <= 0
             layout: PackedSequence::Layout = try PackedSequence::shape(payload, depth)
             mapped: MappedLeaves = |scratch, loaded|
-                episode: GraphEpisode = GraphEpisode{target: 0, budget: budget, capacity: program[2], intermediate_capacity: program[3], confidence: confidence, tape_cells: 0}
+                episode: GraphEpisode = GraphEpisode{target: 0, budget: budget, capacity: capacity, intermediate_capacity: program[3], confidence: confidence, tape_cells: 0}
                 bytes, ends =
                     affordable: bool =
                         limit: i64 = 0 if cost < 0 else budget / cost if cost > 0 else payload.len.i64()
@@ -192,17 +196,18 @@ extend Native:
                     if affordable:
                         fits: bool =
                             overhead: i64 = payload.len.i64() - layout.leaf_bytes
-                            overhead <= output.len.i64() and layout.leaves <= (output.len.i64() - overhead) / episode.capacity
+                            overhead <= output.len.i64() and layout.leaves <= (output.len.i64() - overhead) / capacity
                         if fits:
                             PackedSequence::gather(layout.parts[0:layout.parts.count], payload)
                         else:
                             raise EpisodeError.ResourceLimit
                     else:
                         return SequenceOutcome{spent: 0, attempts: 0, written: 0}
+                raise EpisodeError.ResourceLimit if ends.count.i64() > 9223372036854775807 / capacity
                 try map_leaves(program[4:program.len], calls, loaded, cost, applications, ports, episode, bytes[0:bytes.count], ends[0:ends.count], scratch) can Global{Read,Write}
             written: i64 =
                 if mapped.outcome.accepted == layout.leaves:
-                    PackedSequence::pack_nested(layout.parts[0:layout.parts.count], mapped.bytes[0:mapped.bytes.count], mapped.lengths[0:mapped.lengths.count], program[2], output)
+                    try PackedSequence::pack_nested(layout.parts[0:layout.parts.count], mapped.bytes[0:mapped.bytes.count], mapped.lengths[0:mapped.lengths.count], capacity, output)
                 else:
                     0
             SequenceOutcome{spent: mapped.outcome.spent, attempts: mapped.outcome.attempts, written: written}
