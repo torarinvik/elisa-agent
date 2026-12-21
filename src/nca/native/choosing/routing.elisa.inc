@@ -133,10 +133,11 @@ extend Native:
 
         # The chance of each expert that fits: exp(sharpness (cos − 1)) summed over its keys, and
         # exp(−2 sharpness) for one without a key, over the same for all that fit (§83.1).
-        def weigh(experts: darray[RoutedExpert]&, keyring: Keyring, group: i64, situation_type: i64, output_type: i64, description: view[f64], chances: mutable view[f64]) -> void can[Abort.Panic]:
-            requires chances.len == experts.count and keyring.keyed.len == experts.count
-            requires keyring.keys.len == keyring.owners.len * description.len and keyring.norms.len == keyring.owners.len
-            _ =
+        # False, with the chances untouched, when the keyring or the chances do not fit the experts.
+        def weigh(experts: darray[RoutedExpert]&, keyring: Keyring, group: i64, situation_type: i64, output_type: i64, description: view[f64], chances: mutable view[f64]) -> bool can[Abort.Panic]:
+            return false if chances.len != experts.count or keyring.keyed.len != experts.count or keyring.norms.len != keyring.owners.len
+            return false if description.len == 0 or keyring.keys.len % description.len != 0 or keyring.keys.len / description.len != keyring.owners.len
+            _ = |chances|
                 length = Similarity::norm_hint(description)
                 # With cosines in [-1, 1], exp(-700) is still normal. Above
                 # that range use the best eligible score as the common shift.
@@ -148,7 +149,7 @@ extend Native:
                             if fits(experts[owner], group, situation_type, output_type):
                                 score = key_similarity(keyring, row, description, length) can Abort.Panic
                                 best <- score if score > best else best
-                _ =
+                _ = |chances|
                     unkeyed = Softmax::weight(-1.0, shift, keyring.sharpness)
                     for index, expert in experts.enumerate() |chances|:
                         chances[index] <- unkeyed if fits(expert, group, situation_type, output_type) and not keyring.keyed[index] else 0.0
@@ -162,6 +163,7 @@ extend Native:
             if total > 0.0:
                 for index in 0..<chances.len |chances|:
                     chances[index] <- chances[index] / total
+            true
 
         # What a router led to, or the observation itself: the chance of getting there, the type and
         # bytes of the situation, the group asked there, and the span of its ranked offers still to be asked.
@@ -219,13 +221,22 @@ extend Native:
 
         # Let a branch wait for its next offer at its own chance times the offer's, for the offer's cost.
         def enqueue(search: lmut Search, experts: darray[RoutedExpert]&, branch: i64) -> void can[Memory.Allocate, Abort.Panic]:
-            search.queue <-
-                entry: Urgent =
-                    head: Branch = search.branches[branch]
-                    Urgent{urgency: head.chance * search.chances[head.next] / experts[search.offers[head.next]].cost.f64(), index: search.turns.count.i64()}
-                search.queue.push(entry)
+            entry: Urgent =
+                head: Branch = search.branches[branch]
+                Urgent{urgency: head.chance * search.chances[head.next] / experts[search.offers[head.next]].cost.f64(), index: search.turns.count.i64()}
+            search.queue <- search.queue.push(entry)
             search.turns <- search.turns.push(branch)
-            rise(search.queue[0:search.queue.count], search.queue.count - 1)
+            waiting: mutable view[Urgent] = search.queue[0:search.queue.count]
+            if waiting.len > 0:
+                rise(waiting, waiting.len - 1)
+
+        # Read one binary64 for each value; false where the bytes do not hold exactly that many
+        # or one of them is not finite.
+        def decoded(bytes: view[u8], values: mutable view[f64]) -> bool can[Abort.Panic]:
+            return false if bytes.len % 8 != 0 or bytes.len / 8 != values.len
+            for place in 0..<values.len |values, described: mutable bool = true| -> described:
+                values[place] <- Binary64::little_endian(bytes[8 * place:8 * place + 8])
+                described <- described and finite(values[place])
 
         @inline(always)
         def valid_reply(reply: Reply) -> bool:
@@ -234,18 +245,19 @@ extend Native:
         # Describe a situation, rank the experts of the branch's group that fit it, likeliest for their
         # cost first, let an exploring group put one of them first, and let the first `offered` of them
         # wait as a new branch.
-        def lead(search: lmut Search, experts: darray[RoutedExpert]&, describer: ExpertStep, keyring: Keyring, routing: Routing, exploration: Exploration, situation: view[u8], branch: Branch) -> void can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-            requires situation.len > 0
+        def lead(search: lmut Search, experts: darray[RoutedExpert]&, describer: ExpertStep, keyring: Keyring, routing: Routing, exploration: Exploration, observation: view[u8], branch: Branch) -> void can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             # A description must fill its width with finite numbers.
             described: bool =
+                width: usize = search.description.count
                 filled: bool =
-                    reply: Reply = invoke(describer, situation[0:0], situation, search.description[0:search.description.count], 0, search.description.count, 0, 0)
-                    valid_reply(reply) and reply.length == search.description.count.i64()
-                for place in 0..<search.values.count |search, described: mutable bool = filled| -> described:
-                    search.values[place] <- Binary64::little_endian(search.description[8 * place:8 * place + 8])
-                    described <- described and finite(search.values[place])
-            if described:
-                weigh(experts, keyring, branch.group, branch.situation_type, routing.output_type, search.values[0:search.values.count], search.weights[0:search.weights.count])
+                    situation: view[u8] = observation if branch.start < 0 else search.situations[branch.start:branch.start + branch.length]
+                    if width == 0 or situation.len == 0:
+                        false
+                    else:
+                        reply: Reply = invoke(describer, situation[0:0], situation, search.description[0:width], 0, width, 0, 0)
+                        valid_reply(reply) and reply.length == width.i64()
+                filled and decoded(search.description[0:width], search.values[0:search.values.count])
+            if described and weigh(experts, keyring, branch.group, branch.situation_type, routing.output_type, search.values[0:search.values.count], search.weights[0:search.weights.count]):
                 first: i64 = search.offers.count.i64()
                 proposals: i64 = search.promotions.proposals.count.i64()
                 search <- rank(search, experts, routing, exploration, branch)
@@ -260,33 +272,59 @@ extend Native:
 
         # The most experts of a group offered in a situation where `waiting` fit it.
         def capped(routing: Routing, waiting: usize) -> usize:
+            ensure result <= waiting
             waiting if routing.offered < 0 or routing.offered.usize() > waiting else routing.offered.usize()
+
+        # List in `ranking` the experts of the branch's group that fit its situation, each with its
+        # chance for its cost, and count them; none where the ranking or the weights do not fit the experts.
+        def listed(ranking: mutable view[Urgent], experts: darray[RoutedExpert]&, weights: view[f64], routing: Routing, branch: Branch) -> usize can[Abort.Panic]:
+            ensure result <= ranking.len
+            return 0 if ranking.len != experts.count or weights.len != experts.count
+            for index, expert in experts.enumerate() |ranking, waiting: mutable usize = 0| -> waiting:
+                invariant waiting <= index and waiting <= ranking.len
+                if fits(expert, branch.group, branch.situation_type, routing.output_type):
+                    ranking[waiting] <- Urgent{urgency: weights[index] / expert.cost.f64(), index: index.i64()}
+                    waiting += 1
+
+        # Heap the experts that fit, likeliest for their cost first, and count them.
+        def heaped(ranking: mutable view[Urgent], experts: darray[RoutedExpert]&, weights: view[f64], routing: Routing, branch: Branch) -> usize can[Abort.Panic]:
+            ensure result <= ranking.len
+            waiting: usize = listed(ranking, experts, weights, routing, branch)
+            heapify(ranking, waiting)
+            waiting
+
+        # Take the first of a heap of `size` entries and restore the heap over the rest.
+        def take_first(ranking: mutable view[Urgent], size: usize) -> i64 can[Abort.Panic]:
+            requires size > 0 and size <= ranking.len
+            first: i64 = ranking[0].index
+            ranking[0] <- ranking[size - 1]
+            if size > 1:
+                sift(ranking, 0, size - 1)
+            first
+
+        # Append to `order` the first `taken` of a heap of `size` entries, likeliest for their cost first.
+        def drained(order: mutable darray[i64], ranking: mutable view[Urgent], size: usize, taken: usize) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
+            requires taken <= size and size <= ranking.len
+            for step in 0..<taken |ranking, order| -> order:
+                order <- order.push(take_first(ranking, size - step))
 
         # Rank the experts of the branch's group that fit its situation, likeliest for their cost first,
         # let an exploring group put one of them first, and keep in `order` those offered.
         def rank(search: lmut Search, experts: darray[RoutedExpert]&, routing: Routing, exploration: Exploration, branch: Branch) -> void can[Memory.Allocate, Abort.Panic]:
-            waiting: usize =
-                for index, expert in experts.enumerate() |search, waiting: mutable usize = 0| -> waiting:
-                    if fits(expert, branch.group, branch.situation_type, routing.output_type):
-                        search.ranking[waiting] <- Urgent{urgency: search.weights[index] / expert.cost.f64(), index: index.i64()}
-                        waiting += 1
-            heapify(search.ranking[0:search.ranking.count], waiting)
-            exploring: i64 = exploring_of(exploration, branch.group)
             search.order <- search.order.clear()
+            waiting: usize = heaped(search.ranking[0:search.ranking.count], experts, search.weights[0:search.weights.count], routing, branch)
+            exploring: i64 = exploring_of(exploration, branch.group)
             # Exploring weighs the whole order, so all of it is ranked.
-            for _ in 0..<(waiting if exploring >= 0 and waiting >= 2 else capped(routing, waiting)) |search, size: mutable usize = waiting|:
-                search.order <- search.order.push(search.ranking[0].index)
-                size -= 1
-                search.ranking[0] <- search.ranking[size]
-                if size > 0:
-                    sift(search.ranking[0:search.ranking.count], 0, size)
+            taken: usize = waiting if exploring >= 0 and waiting >= 2 else capped(routing, waiting)
+            search.order <- drained(search.order, search.ranking[0:search.ranking.count], waiting, taken)
             if exploring >= 0 and waiting >= 2:
                 search <- propose(search, experts, exploration, exploring, waiting)
                 search.order <- search.order.resize(capped(routing, waiting))
 
-        # Move the entry at `place` to the front, the ones before it one place on.
+        # Move the entry at `place` to the front, the ones before it one place on; a place past
+        # the end names no entry and moves none.
         def to_front(order: lmut darray[i64], place: usize) -> void can[Abort.Panic]:
-            requires place < order.count
+            return if place >= order.count
             for position in 0..<(place + 1) |order, carried: mutable i64 = order[place]|:
                 swapped: i64 = order[position]
                 order[position] <- carried
@@ -295,7 +333,8 @@ extend Native:
         # Weigh what asking each expert of the order first would give up against the signals' bonus, and
         # put the one taken first (§87.5); its proposal becomes the search's last.
         def propose(search: lmut Search, experts: darray[RoutedExpert]&, exploration: Exploration, exploring: i64, size: usize) -> void can[Memory.Allocate, Abort.Panic]:
-            requires size >= 2 and size <= search.order.count
+            # Fewer than two ranked leave nothing to weigh.
+            return if size < 2 or size > search.order.count
             # The first of the greatest worth, and the greatest worth and bonus, the greater worth among ties.
             top, top_place, best_worth, best_place =
                 for place, index in search.order[0:size].enumerate() |chance_ahead: mutable f64 = 0.0, cost_ahead: mutable f64 = 0.0, top: mutable f64 = 0.0, top_place: mutable usize = 0, best: mutable f64 = 0.0, best_worth: mutable f64 = 0.0, best_place: mutable usize = 0| -> (top, top_place, best_worth, best_place):
@@ -314,16 +353,15 @@ extend Native:
                 total: f64 = bonus(exploration, search.explorer, exploring, expert)
                 for signal in 0..<exploration.kinds.len |search|:
                     search.promotions.shares <- search.promotions.shares.push(part(exploration, search.explorer, exploring, signal, expert) / total if total > 0.0 else 0.0)
-            search.promotions.proposals <- |search|
-                proposal: Proposal =
-                    # Where the allowance cannot cover the best, the first of the greatest worth is taken at no cost.
-                    place, worth = (top_place, top) if top - best_worth > grown(search.explorer, exploration, exploring) else (best_place, best_worth)
-                    saved: f64 =
-                        for index in search.order[0:place] |saved: mutable f64 = 0.0| -> saved:
-                            saved += experts[index].cost.f64()
-                    Proposal{exploring: exploring, worth: worth, gap: top - worth, saved: saved, cost: experts[search.order[place]].cost.f64(), place: place.i64(), shares: search.promotions.shares.count.i64() - exploration.kinds.len.i64()}
-                search.order <- to_front(search.order, proposal.place.usize())
-                search.promotions.proposals.push(proposal)
+            proposal: Proposal =
+                # Where the allowance cannot cover the best, the first of the greatest worth is taken at no cost.
+                place, worth = (top_place, top) if top - best_worth > grown(search.explorer, exploration, exploring) else (best_place, best_worth)
+                saved: f64 =
+                    for index in search.order[0:place] |saved: mutable f64 = 0.0| -> saved:
+                        saved += experts[index].cost.f64()
+                Proposal{exploring: exploring, worth: worth, gap: top - worth, saved: saved, cost: experts[search.order[place]].cost.f64(), place: place.i64(), shares: search.promotions.shares.count.i64() - exploration.kinds.len.i64()}
+            search.order <- to_front(search.order, proposal.place.usize())
+            search.promotions.proposals <- search.promotions.proposals.push(proposal)
 
         struct Asking:
             loaded: darray[ExpertStep?]
@@ -392,11 +430,11 @@ extend Native:
         # Ask the waiting experts, likeliest for their cost first, following where routers lead, until
         # one is believed enough, none waits, or the next would pass a budget.
         def search_observation(search: lmut Search, asking: mutable Asking, experts: darray[RoutedExpert]&, keyring: Keyring, counts: view[i64], rewards: view[f64], routing: Routing, exploration: Exploration, remaining: i64, observation: view[u8], previous: usize, previous_length: usize, offset: usize, output: mutable view[u8], routed: mutable view[u8]) -> void can[HostStep, Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-            requires observation.len > 0 and routed.len == routing.situation_capacity.usize()
-            requires routed.len > 0 and routing.capacity.usize() > 0
-            requires offset <= output.len and routing.capacity.usize() <= output.len - offset
-            requires previous <= offset and previous_length <= offset - previous
             search <- emptied(search)
+            # An observation needs bytes, room for a routed situation and its own window of the output.
+            if observation.len == 0 or routed.len == 0 or routing.capacity <= 0 or offset > output.len or routing.capacity.usize() > output.len - offset or previous > offset or previous_length > offset - previous:
+                search.progress.failure <- Failure.InvalidObservation
+                return
             search <- lead(search, experts, asking.describer, keyring, routing, exploration, observation, Branch{chance: 1.0, situation_type: routing.input_type, start: -1, length: observation.len.i64(), group: 0, next: 0, stop: 0, proposal: -1, credit: -1})
             while search.queue.count > 0 and search.progress.failure == Failure.None |search, asking, output, routed|:
                 branch_index: i64 = |search|
@@ -406,7 +444,7 @@ extend Native:
                 branch: Branch = search.branches[branch_index]
                 if branch.proposal >= 0 and not covers(search.explorer, exploration, search.promotions.proposals[branch.proposal]):
                     # Another branch spent a shared allowance while this one waited, so its offers are ranked anew.
-                    search <- lead(search, experts, asking.describer, keyring, routing, exploration, observation if branch.start < 0 else search.situations[branch.start:branch.start + branch.length], branch)
+                    search <- lead(search, experts, asking.describer, keyring, routing, exploration, observation, branch)
                 else:
                     # The branch waits again for its next offer, if any.
                     search.branches[branch_index].proposal <- -1
@@ -424,6 +462,9 @@ extend Native:
                     if not expert.hosted and asking.loaded[index] == null:
                         asking.loaded[index] <- load_step(expert.library) can Global{Read,Write}
                     situation: view[u8] = observation if branch.start < 0 else search.situations[branch.start:branch.start + branch.length]
+                    if situation.len == 0:
+                        search.progress.failure <- Failure.InvalidObservation
+                        break
                     answer: Reply? =
                         if expert.leads_to >= 0:
                             reply_of(&asking, expert, index, output[previous:previous + previous_length], situation, routed, 0, routed.len, 0, 0)
@@ -441,7 +482,7 @@ extend Native:
                                 start: i64 = search.situations.count.i64()
                                 for byte in routed[0:reply.length.usize()] |search|:
                                     search.situations <- search.situations.push(byte)
-                                search <- lead(search, experts, asking.describer, keyring, routing, exploration, search.situations[start:start + reply.length], Branch{chance: branch.chance * search.chances[branch.next], situation_type: expert.output_type, start: start, length: reply.length, group: expert.leads_to, next: 0, stop: 0, proposal: -1, credit: credit})
+                                search <- lead(search, experts, asking.describer, keyring, routing, exploration, observation, Branch{chance: branch.chance * search.chances[branch.next], situation_type: expert.output_type, start: start, length: reply.length, group: expert.leads_to, next: 0, stop: 0, proposal: -1, credit: credit})
                         elif reply.length > 0 and reliability(counts[index], rewards[index]) * reply.confidence >= routing.confidence:
                             search.progress.length <- reply.length
                             search.progress.credit <- credit
@@ -538,6 +579,7 @@ extend Native:
                 released: bool = settled() can Global{Read,Write}
                 raise EpisodeError.Unavailable if failed == Failure.Unavailable
                 raise EpisodeError.InvalidResponse if failed == Failure.InvalidResponse
+                raise EpisodeError.InvalidObservation if failed == Failure.InvalidObservation
                 if released:
                     publish(explorer, exploration)
                     Outcome{spent: spent, attempts: attempts, accepted: accepted}

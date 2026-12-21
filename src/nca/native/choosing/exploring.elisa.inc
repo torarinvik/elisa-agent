@@ -96,8 +96,7 @@ extend Native:
             Explorer{allowances: [value for value in exploration.allowances], given_up: [value for value in exploration.given_up], trust: [value for value in exploration.trust], taken: [count for count in exploration.taken], last: [step for step in exploration.last], step: exploration.tally[0], judged: exploration.tally[1], usual: exploration.usual[0]}
 
         def exploring_of(exploration: Exploration, group: i64) -> i64 can[Abort.Panic]:
-            requires group >= 0
-            exploration.groups[group.usize()] if group.usize() < exploration.groups.len else -1
+            exploration.groups[group.usize()] if group >= 0 and group.usize() < exploration.groups.len else -1
 
         # The lesser of two numbers, the first where neither is less, as Python's `min` takes it.
         def lesser(first: f64, second: f64) -> f64:
@@ -152,7 +151,8 @@ extend Native:
         # Each signal's trust moves toward what the proposal was paid above its estimate, by its share
         # of the bonus, where a gap was paid for it.
         def pay(explorer: mutable Explorer, exploration: Exploration, proposal: Proposal, shares: view[f64], payment: f64) -> Explorer can[Abort.Panic]:
-            requires shares.len == exploration.kinds.len
+            # Shares that are not one for each kind of signal move no trust.
+            return explorer if shares.len != exploration.kinds.len
             if proposal.gap > 0.0:
                 terms: Allowance = allowance_of(exploration, proposal.exploring.usize())
                 surplus: f64 = greater(payment - proposal.worth, 0.0)

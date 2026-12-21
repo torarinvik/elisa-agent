@@ -59,16 +59,11 @@ def exploring_episode(hosted: bool) -> i32 can[Abort.Panic, Memory.Allocate, Uns
                     result
                 error failure:
                     return 1
-        if outcome.spent != 5 or outcome.attempts != 3 or outcome.accepted != 2:
-            2
-        elif choices[0] != 1 or choices[1] != 0 or lengths[0] != 1 or lengths[1] != 1 or output[0] != 7 or output[3] != 248:
-            3
-        elif confirmed[0] != 1 or confirmed[1] != 1 or paid[0] != 0.0 or paid[1] != 1.0:
-            4
-        elif taken[0] != 2 or taken[1] != 1 or last[0] != 3 or last[1] != 2 or tally[0] != 3 or tally[1] != 2:
-            5
-        else:
-            0 if close(allowances[0], 0.5) and close(given_up[0], 1.0) and close(trust[0], 4.87575) and close(trust[1], 4.92525) and close(usual[0], 0.5) else 6
+        return 2 if outcome.spent != 5 or outcome.attempts != 3 or outcome.accepted != 2
+        return 3 if choices[0] != 1 or choices[1] != 0 or lengths[0] != 1 or lengths[1] != 1 or output[0] != 7 or output[3] != 248
+        return 4 if confirmed[0] != 1 or confirmed[1] != 1 or paid[0] != 0.0 or paid[1] != 1.0
+        return 5 if taken[0] != 2 or taken[1] != 1 or last[0] != 3 or last[1] != 2 or tally[0] != 3 or tally[1] != 2
+        return 0 if close(allowances[0], 0.5) and close(given_up[0], 1.0) and close(trust[0], 4.87575) and close(trust[1], 4.92525) and close(usual[0], 0.5) else 6
 
 def main() -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
     _ =
