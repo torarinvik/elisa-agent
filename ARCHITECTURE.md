@@ -250,6 +250,8 @@ Learn's `LogWeights::valid` checks the weights for both the exported
 validator and batch decoding. Agent decides whether to retry an individual
 sequence. Learn's `estimation/log_weights.elisa` supplies stable log addition, also
 used for causal inference, and checks rounding in path sums and products.
+Agent supplies the tolerance, distinguishes tilt overflow from lost precision
+and gives a zero-mass edge precedence over an earlier arithmetic failure.
 For full and incremental tail estimates, Agent selects the reference entry and
 maintains the block cache. Learn's `LogWeights::excluding` computes each
 row's remaining log mass without subtracting nearly equal totals.

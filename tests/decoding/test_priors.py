@@ -2003,6 +2003,19 @@ def test_symbol_tilt_validation_and_identity() -> None:
             priors.tilt_prior(extreme, [factor])
 
 
+def test_native_tilt_distinguishes_overflow_from_rounding_loss() -> None:
+    native = getattr(priors._NATIVE, "tilt_weights_checked", None)
+    if native is None:
+        pytest.skip("native tilt constructor is not built")
+    output = np.zeros(1)
+    assert native(np.array([1e308]), np.array([1e308]), output) == 1
+    assert native(np.array([1e16]), np.array([1.0]), output) == 2
+    assert native(np.array([1e16]), np.array([-1e16]), output) == 0
+    assert output[0] == 0.0
+    assert native(np.array([-np.inf]), np.array([1e308]), output) == 0
+    assert output[0] == -np.inf
+
+
 def test_native_tilt_validation_rejects_invalid_dimensions() -> None:
     native = getattr(priors._NATIVE, "tilt_weights_checked", None)
     if native is None:

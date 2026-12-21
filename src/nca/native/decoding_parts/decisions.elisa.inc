@@ -216,15 +216,8 @@ def sequence_log_weight(log_probs: view[f64], alphabet: view[i64], selected: vie
             reading: f64 = log_probs[k * width + column]
             return log(0.0) if reading == log(0.0)
             if not failed:
-                value: f64 = total + reading
-                if value > -67108864.0 and value < 67108864.0:
-                    total <- value
-                else:
-                    checked: f64 = partition_log_product(total, reading)
-                    if checked != checked:
-                        failed <- true
-                    else:
-                        total <- checked
+                failed <- not LogWeights::product_accurate(total, reading, PARTITION_TOLERANCE)
+                total += reading
     return log(-1.0) if failed
     return total
 
@@ -256,17 +249,9 @@ def accepted_log_weight(log_probs: view[f64], alphabet: view[i64], selected: vie
             reading: f64 = log_probs[k * width + column]
             if reading == log(0.0):
                 zero <- true
-            else:
-                if not zero and not failed:
-                    value: f64 = total + reading
-                    if value > -67108864.0 and value < 67108864.0:
-                        total <- value
-                    else:
-                        checked: f64 = partition_log_product(total, reading)
-                        if checked != checked:
-                            failed <- true
-                        else:
-                            total <- checked
+            elif not zero and not failed:
+                failed <- not LogWeights::product_accurate(total, reading, PARTITION_TOLERANCE)
+                total += reading
     return [] if pending != 0
     return [log(0.0)] if zero
     return [log(-1.0)] if failed

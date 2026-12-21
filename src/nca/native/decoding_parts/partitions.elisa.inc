@@ -112,21 +112,15 @@ def prior_log_weight(alphabet: view[i64], transitions: view[i64], weights: view[
                             found <- j
                             break
             return log(0.0) if column < 0
-            edge: i64 = state * width + column
-            target: i64 = transitions[edge]
-            return log(0.0) if target < 0
-            return log(0.0) if weights[edge] == log(0.0)
+            reading =
+                edge = state * width + column
+                state <- transitions[edge]
+                return log(0.0) if state < 0
+                weights[edge]
+            return log(0.0) if reading == log(0.0)
             if not failed:
-                value: f64 = total + weights[edge]
-                if value > -67108864.0 and value < 67108864.0:
-                    total <- value
-                else:
-                    checked: f64 = partition_log_product(total, weights[edge])
-                    if checked != checked:
-                        failed <- true
-                    else:
-                        total <- checked
-            state <- target
+                total <- partition_log_product(total, reading)
+                failed <- total != total
     return log(0.0) if final[state] == log(0.0)
     return log(-1.0) if failed
     return partition_log_product(total, final[state])
@@ -144,11 +138,8 @@ def tilt_weights_checked(weights: view[f64], factors: view[f64], output: mutable
                 output[index] <- weight
             else:
                 value: f64 = weight + factors[symbol]
-                return 1 if value == log(0.0) or value == -log(0.0) or value != value
-                if value <= -67108864.0 or value >= 67108864.0:
-                    virtual: f64 = value - weight
-                    residual: f64 = (weight - (value - virtual)) + (factors[symbol] - virtual)
-                    return 2 if residual != residual or residual >= 1.01e-8 or residual <= -1.01e-8
+                if not LogWeights::product_accurate(weight, factors[symbol], PARTITION_TOLERANCE):
+                    return 1 if value - value != 0.0 else 2
                 output[index] <- value
     return 0
 
