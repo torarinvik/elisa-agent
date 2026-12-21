@@ -243,6 +243,28 @@ def test_scalar_feature_rotation_evicts_the_least_recent_input(monkeypatch: pyte
     assert not affine._idle
 
 
+def test_every_scalar_fit_across_full_workspace_turnover(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Sample boundaries cannot detect a stale fit in the middle of a scan."""
+    monkeypatch.setattr(affine, "_idle", deque(maxlen=1))
+    contract = Contract(("input",), "output")
+    columns = [tuple(float((i + shift) % 79) for i in range(4096)) for shift in range(32)]
+    resident: dict[int, np.ndarray] = {}
+    for epoch, slope in enumerate((2.0, -1.0, 0.5)):
+        for shift, keys in enumerate(columns):
+            # Change both coefficients on revisit, independently of key identity.
+            offset = float(epoch * len(columns) + shift)
+            targets = tuple(slope * key + offset for key in keys)
+            model = fit_affine(contract, keys, targets, cost=1.0)
+            assert (model.slope, model.offset) == (slope, offset), (epoch, shift)
+            workspace = affine._idle[0]
+            assert len(workspace.columns) <= 16
+            resident[id(workspace.inputs)] = workspace.inputs
+            assert len(resident) <= 16
+            assert np.array_equal(workspace.inputs, keys)
+            assert np.array_equal(workspace.targets, targets)
+    assert len(resident) == 16
+
+
 def test_small_scalar_columns_obey_count_and_shape_limits(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(affine, "_idle", deque(maxlen=1))
     monkeypatch.setattr(affine, "_MAX_INPUT_COLUMNS", 3)
