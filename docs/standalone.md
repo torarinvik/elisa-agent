@@ -28,7 +28,8 @@ arithmetic while Python still holds the loop or the state. *Python* means there 
 | Kalman and belief estimation, experts, objectives, row training, matrices | Kernel, with Elisa tests | no | `make test-native-*` |
 | Dense networks, block and Gauss–Newton training on CPU and GPU | Kernel | no | `make test` |
 | Policies, planning, prediction, exploration, plasticity, world models | Kernel | no | `make test` |
-| Batching, schedules, metrics, tables, fitting histories | Python | no | `make test` |
+| Learning-rate schedules | Native | yes | `make test-library` |
+| Batching, metrics, tables, fitting histories | Python | no | `make test` |
 | **Distributed** | | | |
 | Transport, collectives, reduction tree | Native | yes | `make test-native` |
 | Coordinating ridge workers: retry, cancel, resume | Native | no, a program | `make test-native` |
