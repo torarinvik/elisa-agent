@@ -48,7 +48,11 @@ $(BUILD)/learner: $(TESTS)/learner.c $(BUILD)/libelisa_agent.a $(BUILD)/elisa_ag
 $(BUILD)/inquiry: $(TESTS)/inquiry.c $(BUILD)/libelisa_agent.a $(BUILD)/elisa_agent.h $(BUILD)/experts/inquiry_world.so
 	$(CC) -Wall -Wextra -Werror -O2 -I"$(BUILD)" -o "$@" "$<" $(BUILD)/libelisa_agent.a -lm
 
-test: library $(BUILD)/consumer $(BUILD)/learner $(BUILD)/inquiry
+$(BUILD)/programs: $(TESTS)/programs.c $(BUILD)/libelisa_agent.a $(BUILD)/elisa_agent.h $(BUILD)/experts/ports.so
+	$(CC) -Wall -Wextra -Werror -O2 -I"$(BUILD)" -o "$@" "$<" $(BUILD)/libelisa_agent.a -lm
+
+test: library $(BUILD)/consumer $(BUILD)/learner $(BUILD)/inquiry $(BUILD)/programs
+	"$(BUILD)/programs" "$(BUILD)/experts/ports.so"
 	"$(BUILD)/inquiry" "$(BUILD)/experts/inquiry_world.so"
 	rm -f "$(BUILD)"/experts/store "$(BUILD)"/experts/store.*
 	"$(BUILD)/learner" "$(BUILD)/experts"

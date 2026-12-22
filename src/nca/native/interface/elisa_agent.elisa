@@ -20,11 +20,11 @@ if they hold. `failure_bound` bounds one expert's failure rate, and
 `verifier_rates` how often a verifier accepts wrong answers and rejects right
 ones. `verified_risk` then bounds the risk of an answer the verifier accepted.
 
-Learners and inquiries (`learner` and `inquiry` calls) are described in the files
-of those names beside this one.
+Learners, inquiries and programs (`learner`, `inquiry` and `programs` calls) are
+described in the files of those names beside this one.
 
-Ownership. The library keeps memory between calls only for an opened learner,
-until it is closed, and for expert libraries it has loaded,
+Ownership. The library keeps memory between calls only for an opened learner or
+space of programs, until it is closed, and for expert libraries it has loaded,
 as many as `keep_libraries` allows. It keeps no other open file. A store
 is named by its path and by a receipt of 5 numbers: store, generation,
 transaction, clock and entries. Every array is a pointer and a length in
@@ -57,6 +57,7 @@ include "../abi/working_channel.elisa"
 include "../evidence/decisions.elisa.inc"
 include "./learner.elisa.inc"
 include "./inquiry.elisa.inc"
+include "./programs.elisa.inc"
 
 module AgentInterface:
     private:
