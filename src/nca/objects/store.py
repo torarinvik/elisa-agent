@@ -11,6 +11,29 @@ from threading import RLock
 
 from nca import objects as _api
 from nca.abi import Contract
+from nca.native import library_path, load
+
+_ARTIFACTS = load("artifacts")
+_REFUSALS = {
+    "Folder": "the folder cannot be read",
+    "File": "a file cannot be read",
+    "Digest": "a file does not match its digest",
+    "NotCanonical": "an object is not in its canonical encoding",
+    "Fields": "an object lacks a field, or has one too many or of the wrong kind",
+    "Missing": "objects refer to references missing from the store",
+    "Refused": "an object may not refer to another as it does",
+    "Listing": "the list of packages is damaged or names a package twice",
+    "Kind": "the object is of another kind",
+    "Library": "the expert library cannot be opened, or its manifest is not well formed",
+    "Manifest": "the expert library describes another expert than the object does",
+}
+
+
+def refused(place: Path | str, error: RuntimeError) -> Exception:
+    """The error to raise where the native reader of package folders refuses ``place``."""
+    variant = getattr(error, "variant", None) or ""
+    kind = OSError if variant in ("Folder", "File") else ValueError
+    return kind(f"{place}: {_REFUSALS.get(variant, 'refused')}")
 
 
 def _contracts(obj: _api.Object) -> list[Contract]:
@@ -169,6 +192,13 @@ class Store:
             for ref in ready:
                 self.put(pending.pop(ref))
 
+    def update(self, other: Store) -> None:
+        """Put every object of ``other``, in the order they joined it."""
+        with other._lock:
+            references = tuple(other._objects)
+        for reference in references:
+            self.put(other.get(reference))
+
     def get(self, ref: _api.Ref) -> _api.Object:
         """Return a freshly decoded view; its mutations cannot change the store."""
         with self._lock:
@@ -241,18 +271,34 @@ class Store:
 
     @classmethod
     def open(cls, directory: Path) -> Store:
-        """Read every object in ``directory``, checking each file's digest."""
+        """Read every object in ``directory``, checking that each file is the canonical
+        encoding its name is the digest of. Elisa reads and admits them where its kernel is
+        built. It also refuses names, versions and other texts that are not strings."""
+        if _ARTIFACTS is None or not directory.is_dir():
+            return cls._open_reference(directory)
+        try:
+            found = _ARTIFACTS.admitted_objects(library_path(directory))
+        except _ARTIFACTS.PackageError as error:
+            raise refused(directory, error) from error
+        store = cls()
+        references = _references(found["references"])
+        start = 0
+        for reference, end in zip(references, found["ends"], strict=True):
+            store._objects[reference] = found["data"][start:end]
+            start = end
+        for claim, subject in zip(found["claims"], _references(found["subjects"]), strict=True):
+            store._about.setdefault(subject, []).append(references[claim])
+        return store
+
+    @classmethod
+    def _open_reference(cls, directory: Path) -> Store:
         store = cls()
         pending: dict[_api.Ref, _api.Object] = {}
         for path in sorted(directory.glob("*.json")):
-            data = json.loads(path.read_bytes())
-            ref = _api.digest(data)
-            if ref != f"sha256:{path.stem}":
+            encoded = path.read_bytes()
+            if hashlib.sha256(encoded).hexdigest() != path.stem:
                 raise ValueError(f"{path.name} does not match its digest")
-            obj = _api.object_from(data)
-            if obj.ref != ref:
-                raise ValueError(f"{path.name} does not match its decoded object's digest")
-            pending[ref] = obj
+            pending[f"sha256:{path.stem}"] = _decode(f"sha256:{path.stem}", encoded)
         while pending:
             ready = [ref for ref, obj in pending.items() if _ready(store, obj)]
             if not ready:
@@ -260,6 +306,12 @@ class Store:
             for ref in ready:
                 store.put(pending.pop(ref))
         return store
+
+
+def _references(joined: bytes) -> list[_api.Ref]:
+    """References of 71 characters each, one after another."""
+    text = joined.decode("ascii")
+    return [text[start:start + 71] for start in range(0, len(text), 71)]
 
 
 def _ready(store: Store, obj: _api.Object) -> bool:

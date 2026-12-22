@@ -91,7 +91,7 @@ def test_dependencies_preserve_scope_order_and_decoded_object_identity(tmp_path:
     data = artifact("noncanonical").data()
     data["dependencies"] = []  # The canonical representation omits an empty list.
     (tmp_path / f"{digest(data).removeprefix('sha256:')}.json").write_bytes(canonical(data))
-    with pytest.raises(ValueError, match="decoded object's digest"):
+    with pytest.raises(ValueError, match="round-trip canonically|lacks a field"):
         Store.open(tmp_path)
 
 

@@ -1,0 +1,6 @@
+include "./packages/python.elisa.inc"
+
+export pymodule artifacts:
+    fn admitted_objects
+    fn listed_packages
+    fn expert_library
