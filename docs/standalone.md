@@ -26,7 +26,7 @@ arithmetic while Python still holds the loop or the state. *Python* means there 
 | **Learn** | | | |
 | Square-root ridge learner: train, predict, score, save, resume | Native | yes | `make test-library` |
 | Kalman and belief estimation, experts, objectives, row training, matrices | Kernel, with Elisa tests | no | `make test-native-*` |
-| Dense networks on the CPU: train, fit in many passes, predict, score, save, resume | Native; `MultilayerGLE.fit` calls it, but Python runs the passes where a callback, score or checkpoint comes between them | yes | `make test-library` |
+| Dense networks and populations of them on the CPU: train, fit in many passes, predict, score, save, resume | Native; `MultilayerGLE.fit` and `GLEPopulation.fit` call it, but Python runs the passes where a callback, score or checkpoint comes between them | yes | `make test-library` |
 | Learned feedback and time constants, plasticity, learning-rate scales on the CPU | Native | yes | `make test-library` |
 | Block and Gauss–Newton training, GPUs | Kernel | no | `make test` |
 | Policies, planning, prediction, exploration, plasticity, world models | Kernel | no | `make test` |
@@ -35,7 +35,7 @@ arithmetic while Python still holds the loop or the state. *Python* means there 
 | **Distributed** | | | |
 | Transport, collectives, reduction tree | Native | yes | `make test-native` |
 | Coordinating ridge workers: retry, cancel, resume | Native | no, a program | `make test-native` |
-| Data-parallel networks and populations | Kernel | no | `make test` |
+| Data-parallel networks, and populations shared out among processes | Kernel | no | `make test` |
 | The launcher for other programs | Native; Python on Windows | not a library | `make test` |
 | **Conversation package** | | | |
 | Reasoner, continual learner, their supervisor and trace | Native | no, programs | its live pressure runs |
