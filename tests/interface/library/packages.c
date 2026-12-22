@@ -55,7 +55,7 @@ int main(int count, char **arguments) {
     uint64_t counts[3], size, ends[4];
 
     ANSWERS(0, listed(folder, texts, sizeof texts, rows, counts));
-    REQUIRE(counts[0] == 1 && counts[1] == 7 + 0 + 1 + REFERENCE && counts[2] == 4);
+    REQUIRE(counts[0] == 1 && counts[1] == 7 + 0 + 1 + REFERENCE && counts[2] == 7);
     REQUIRE(rows[0] == 0 && rows[1] == 7 && rows[2] == 7 && rows[3] == 8 && rows[4] == 8 + REFERENCE);
     REQUIRE(memcmp(texts, "example1sha256:", 15) == 0);
     memcpy(package, texts + 8, REFERENCE);
@@ -95,6 +95,11 @@ int main(int count, char **arguments) {
     REQUIRE(ends[0] == 6 && ends[1] == 8 && ends[3] == ends[2] + 2);
     REQUIRE(memcmp(data, "scheme\x0a\xff{\"claim\":{\"wrong\":0.25},\"claim_kind\":\"audit\",\"issuer\":\"scheme:0aff\",\"kind\":\"attestation\",\"subject\":\"sha256:", 113) == 0);
     REQUIRE(memcmp(data + ends[2] - 2, "\"}\x01\x02", 4) == 0);
+    /* The claims that package.sh signs with a key of RFC 8032: the library checks the signature itself. */
+#define SIGNER BYTES("ed25519:fc51cd8e6218a1a38da47ed00230f0580816ed13ba3303ac5deb911548908025\0")
+    ANSWERS(0, elisa_agent_package_claim_signed(folder, BYTES("sha256:e1e668ae67a14b0470db5680aeda38595f8a860fa07fbba5a4cb27bf9d08b8bd"), SIGNER, data, sizeof data, ends, 4));
+    REQUIRE(ends[0] == 7 && ends[1] == 7 + 32 && ends[3] == ends[2] + 64);
+    ANSWERS(UNSIGNED, elisa_agent_package_claim_signed(folder, BYTES("sha256:268feff9dab0afc8277cfc5a9129a709e55eb597788ad4b25a77f9f54de2def7"), SIGNER, data, sizeof data, ends, 4));
 
     snprintf(changed, sizeof changed, "%s/store/%.64s.json", folder, (const char *)experts + 7);
     damaged(changed, folder, DIGEST);

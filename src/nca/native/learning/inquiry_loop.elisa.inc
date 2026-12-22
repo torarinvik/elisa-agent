@@ -271,14 +271,12 @@ module InquiryLoop:
     # worse than apart by more than chance (TurnAlignment::likenesses).
     def likenesses_of(settings: Inquirer&, state: Inquiring&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
         # Without one whole turn there is nothing to liken.
-        places: view[i64] = settings.turns
-        probes: usize = settings.probes
-        return [] if probes == 0 or places.len < probes
-        turns: usize = places.len / probes
+        return [] if settings.probes == 0 or settings.turns.len < settings.probes
+        turns: usize = settings.turns.len / settings.probes
         sharing: Shared = shared(settings, state, settings.turns[0..<0], false)
         alike: mutable darray[u8] = [0.u8() for _ in 0..<sharing.count * turns]
         _ =
-            judged: TurnAlignment::AlignedJudgements = TurnAlignment::AlignedJudgements{raw: sharing.codes[:], probes: probes, actions: sharing.kinds[:], good: state.good[:], turns: places, values: sharing.values}
+            judged: TurnAlignment::AlignedJudgements = TurnAlignment::AlignedJudgements{raw: sharing.codes[:], probes: settings.probes, actions: sharing.kinds[:], good: state.good[:], turns: settings.turns, values: sharing.values}
             TurnAlignment::likenesses(judged, settings.price, alike[:])
         [(alike[sharing.action_kinds[group].usize() * turns + place] if state.frames[2 * group] == group.i64() else 0.u8()) for group in 0..<state.frames.count / 2 for place in 0..<turns]
 
@@ -323,13 +321,12 @@ module InquiryLoop:
 
     # Each numbered action's frame as TurnAlignment chooses it from the judgements.
     def frames_of(settings: Inquirer&, state: Inquiring&) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
-        held: view[i64] = state.frames[:]
-        frames: mutable darray[i64] = [0 for _ in held]
+        frames: mutable darray[i64] = [0 for _ in state.frames]
         # Frames come in pairs; a table without whole pairs keeps none.
-        return frames if held.len % 2 != 0
+        return frames if state.frames.count % 2 != 0
         _ =
             judged: TurnAlignment::AlignedJudgements = TurnAlignment::AlignedJudgements{raw: state.codes[:], probes: settings.probes, actions: state.actions[:], good: state.good[:], turns: settings.turns, values: ((code if code > high else high for code in state.codes with high: i64 = 0) + 1).usize()}
-            TurnAlignment::aligned(judged, settings.alike, settings.price, held, frames[:])
+            TurnAlignment::aligned(judged, settings.alike, settings.price, state.frames[:], frames[:])
         frames
 
     def with_frames(given: Inquiring, frames: darray[i64]) -> Inquiring can[Memory.Allocate, Abort.Panic]:

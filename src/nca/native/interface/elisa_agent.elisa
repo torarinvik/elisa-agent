@@ -36,9 +36,10 @@ opened and says of itself what the expert's object says: open it to run
 `nca_step_v1` and its other entries. Keep the folder's files writable only by
 those trusted to install packages, since a library is opened after it was
 checked. `package_claim_signed` answers 71 unless one of `issuers`, each ended
-by a zero byte, made the claim. It then gives a scheme, a key, a message and a
-signature, whose ends are in `ends`; believe the claim only if the signature
-verifies, which this library cannot do. Where a text is too small these calls
+by a zero byte, made the claim, and where the issuer is `ed25519:` and a key
+also if the signature does not verify. It then gives the scheme, the key, the
+message and the signature, whose ends are in `ends`. Believe a claim of another
+scheme only if you have verified its signature yourself. Where a text is too small these calls
 answer 21 and still tell its size.
 
 Learners, inquiries and programs (`learner`, `inquiry` and `programs` calls) are
@@ -68,8 +69,9 @@ success. Running out of memory ends the process, as everywhere in Elisa.
 
 Threads. Calls on different stores and notes may run at the same time on any
 threads. Several processes and threads may use one store, which receipts and a
-file lock keep consistent. A note takes one call at a time. Calls that load or
-ask expert libraries may only run one at a time in a process.
+file lock keep consistent. A note, a learner, a space of programs and a
+loop take one call at a time each. Calls that load or ask expert libraries
+wait for each other within a process.
 
 Compatibility. `elisa_agent_abi_version` is 1 for every library with this
 interface. A change that would break a caller raises it. New functions and new

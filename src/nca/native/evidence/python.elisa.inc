@@ -47,7 +47,7 @@ struct FittedReading:
     temperature: f64
 
 def trust_verifies(key: view[u8], message: view[u8], signature: view[u8]) -> bool can[Memory.Allocate, Abort.Panic]:
-    Curve25519::verifies(key, message, signature)
+    Ed25519::verified(key, message, signature)
 
 def calibration_temperature(logits: view[f64], width: i64, labels: view[i64], columns: view[i64], groups: view[i64], entries: i64) -> FittedReading error[CalibrationError] can[Memory.Allocate, Abort.Panic]:
     raise CalibrationError.Shape if width <= 0 or entries < 0

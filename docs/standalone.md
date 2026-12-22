@@ -13,10 +13,10 @@ arithmetic while Python still holds the loop or the state. *Python* means there 
 | Stores of named channels, retention, stale receipts | Native | yes | `make -C src/nca/native/interface test` |
 | Expiring notes (`WorkingChannel`) | Native | yes | the same |
 | Storage roots, records and recovery | Native | no | `tests/native/storage_roots.elisa`, `tests/memory/recovery.elisa` |
-| Stepping an open set of experts over a store | Native | no | `tests/native/live` |
+| Stepping an open set of experts over a store, turn after turn | Native | yes | `make -C src/nca/native/interface test`, `tests/native/live` |
 | Routed batches from a store | Native | no | `tests/interface/test_runner.py` |
-| Search for typed routes, contingent and adaptive plans, forecasts, causal queries | Native; `GroundPlanner` prepares goals and widens the search in Python | no | `standalone`, `planning`, `branching`, `horizon`, `adaptive`, `forecasting` and `causal` in `tests/native` |
-| Scoped and inverse planning, plans by positions | Kernel or Python | no | `tests/planner` |
+| Finding and following typed routes, plans by positions, contingent and adaptive plans, forecasts, causal queries, inferring goals | Native; `GroundPlanner` prepares goals and widens the search in Python | yes | `make -C src/nca/native/interface test`, `tests/planner`, `standalone`, `planning`, `branching`, `horizon`, `adaptive`, `forecasting` and `causal` in `tests/native` |
+| Scoped and inverse planning | Kernel or Python | no | `tests/planner` |
 | Choosing among routes, sampling, replaying recorded graphs | Native | no | `choosing`, `sampling` and `graph_replay` in `tests/native` |
 | Learning by inquiry against a world | Native | yes | `make -C src/nca/native/interface test`, `tests/learning/inquiry` |
 | Learning programs from examples | Native; the Python calls still hold their own loop | yes | `make -C src/nca/native/interface test`, `tests/learning` |
@@ -56,9 +56,9 @@ Learn does not need Distributed. Distributed's ridge trainer compiles against Le
 |---|---|
 | No Python needed at run time | Met by the *Native* rows only. |
 | No algorithm or lasting state held by Python | Open: every *Kernel* and *Python* row. |
-| Agent's event loop without Python in each turn | Met for the conversation's reasoner, learner and driver, and from Elisa. Not yet offered to C. |
+| Agent's event loop without Python in each turn | Met from C and Elisa, and for the conversation's reasoner, learner and driver. |
 | Learn trains, infers, scores, saves and resumes natively | Met for ridge models and dense networks on the CPU and, for blocks, on Metal. Open for policies, prediction and exploration. |
-| Distributed recovers from lost workers natively | Met for ridge models on one machine. A network's group stops when it loses a process, and resumes from a checkpoint. Several machines are untested. |
+| Distributed recovers from lost workers natively | Met for ridge models on one machine. A network's group stops when it loses a process, and resumes from a checkpoint. Tested with up to 8 containers that have an address each, not with separate computers. |
 | Versioned C interface with a generated header | Met for the rows marked *yes*. |
 | The same results from Elisa, C and Python | Met for ridge models, whose checkpoints agree byte for byte, for dense networks, whose weights and losses agree bit for bit, and for reading a store written from C. |
 | Python at most 10% of CPU in each sustained workload | Met by the ridge binding for blocks of 384 features (0.07–0.4%). Missed for small ones: 13% for 16 rows of 64 features, 64% for one row of 16. Met by fits of dense networks over many passes (0.003–0.06% for 20 to 200 passes), but not by a single short pass (10–45%). Met by a network that two processes train for 2,000 steps (0.2–1.4%), but not by one process with 16 samples (20%) nor by small calls of `ridge.fit` (6–42%). Met by measures of 10,000 rows (0.4–7%), missed by those of few (20–76%). |

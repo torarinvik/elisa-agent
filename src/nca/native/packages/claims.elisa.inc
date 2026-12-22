@@ -2,12 +2,14 @@
 Signed claims about packages and whom a deployment believes (THEORY §32). A claim's issuer is a public key written
 `scheme:key`, and its signature signs the claim's encoding without the signature.
 
-This module says whether a claim names someone the deployment trusts, and what they must have signed. Checking the
-signature is left to the caller, for the schemes the caller accepts: neither the core nor the standard library has any.
+This module says whether a claim names someone the deployment trusts, and what they must have signed. It checks the
+signatures of the scheme `ed25519` itself, and leaves those of any other scheme to the caller.
 """
+include "std:ed25519.elisa"
 include "./store.elisa.inc"
 
-# A claim that is believed if, and only if, `signature` signs `message` under the public `key` of `scheme`.
+# A claim that is believed if, and only if, `signature` signs `message` under the public `key` of `scheme`, which is
+# known already where the scheme is `ed25519`.
 struct SignedClaim:
     scheme: darray[u8]
     key: darray[u8]
@@ -17,18 +19,22 @@ struct SignedClaim:
 module SignedClaims:
     public:
         # What must hold for a claim to be believed, or null where nothing would make it so: none of the
-        # nought-terminated `issuers` made it, or its key or its signature is absent or not hexadecimal.
+        # nought-terminated `issuers` made it, its key or its signature is absent or not hexadecimal, or the signature
+        # is of the scheme `ed25519` and wrong.
         def read(claim: ArtifactObject&, issuers: view[u8]) -> SignedClaim? can[Abort.Panic, Memory.Allocate]:
             requires claim.kind == ObjectKind.Claim
-            place: usize = get CanonicalJson::member(&claim.document, 0, "signature") else return null
-            issuer: darray[u8] = CanonicalJson::text(&claim.document, ArtifactObjects::field(claim, "issuer"))
-            return null if not listed(issuers, issuer[:])
-            SignedClaim{
-                scheme: issuer[0:scheme_length(issuer[:])].clone(),
-                key: (get unhexed(after_scheme(issuer[:])) else return null),
-                message: without_signature(&claim.document, place),
-                signature: (get unhexed(CanonicalJson::spelled(&claim.document, place)) else return null)
-            }
+            signed: SignedClaim =
+                place: usize = get CanonicalJson::member(&claim.document, 0, "signature") else return null
+                issuer: darray[u8] = CanonicalJson::text(&claim.document, ArtifactObjects::field(claim, "issuer"))
+                return null if not listed(issuers, issuer[:])
+                SignedClaim{
+                    scheme: issuer[0:scheme_length(issuer[:])].clone(),
+                    key: (get unhexed(after_scheme(issuer[:])) else return null),
+                    message: without_signature(&claim.document, place),
+                    signature: (get unhexed(CanonicalJson::spelled(&claim.document, place)) else return null)
+                }
+            return null if signed.scheme[:].sview() == "ed25519" and not Ed25519::verified(signed.key[:], signed.message[:], signed.signature[:])
+            signed
 
     private:
         # The encoding without the member whose value is at `place`. A claim's `signature` stands between two others.

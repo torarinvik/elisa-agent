@@ -824,14 +824,18 @@ caller owns, which expires when what it was derived from changes. The
 *evidence* calls keep nothing: they take outcomes as flags and give sign tests,
 promotions, audits and bounds, from
 [`evidence/decisions.elisa.inc`](src/nca/native/evidence/decisions.elisa.inc),
-which Python calls as well.
+which Python calls as well. The *loop* calls step an open set of experts over a
+store, turn after turn; the *route*, *plan*, *forecast*, *causal* and *goals*
+calls find routes, follow them and plan. Signatures are checked with the
+standard library's Ed25519.
 
 ```sh
 make -C src/nca/native/interface library ELISAC=/path/to/elisac-stage1 \
   ELISA_LEARN_SOURCES=/path/to/elisa-learn/src BUILD=/tmp/elisa-agent
 ```
 
-This builds a shared library, a static one and `elisa_agent.h`. Building and
+This builds a shared library, a static one, `elisa_agent.h` and
+`elisa_agent_planning.h`. Building and
 using them needs no Python. The `test` target also runs the
 [C caller](tests/interface/library/consumer.c), and
 [`test_library.py`](tests/interface/test_library.py) reads the store that

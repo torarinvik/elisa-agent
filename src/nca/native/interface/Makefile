@@ -45,12 +45,12 @@ $(BUILD)/experts/inquiry_world.so: ../../../../tests/learning/inquiry/inquiry_wo
 $(BUILD)/live/summing.so: $(NATIVE_TESTS)/live/summing.elisa
 $(BUILD)/routes/doubling.so: $(TESTS)/doubling.elisa
 $(BUILD)/routes/described.so: $(TESTS)/../described.elisa
-$(BUILD)/experts/%.so: $(NATIVE_TESTS)/%.elisa
+$(patsubst %,$(BUILD)/experts/%.so,expert hesitant learner ports): $(BUILD)/experts/%.so: $(NATIVE_TESTS)/%.elisa
 
 $(EXPERTS): $(wildcard ../abi/*.elisa)
 	mkdir -p "$(@D)"
-	ELISA_STAGE1_PIC=1 "$(ELISAC)" $(FLAGS) -emit obj -o "$(@D).$(*F).o" "$(firstword $(filter-out ../abi/%,$^))"
-	$(CC) -shared -o "$@" "$(@D).$(*F).o" $(if $(ELISA_RUNTIME_OBJ),"$(ELISA_RUNTIME_OBJ)") -lm
+	ELISA_STAGE1_PIC=1 "$(ELISAC)" $(FLAGS) -emit obj -o "$(@D).$(basename $(@F)).o" "$(firstword $(filter-out ../abi/%,$^))"
+	$(CC) -shared -o "$@" "$(@D).$(basename $(@F)).o" $(if $(ELISA_RUNTIME_OBJ),"$(ELISA_RUNTIME_OBJ)") -lm
 
 test: library $(PROGRAMS) $(EXPERTS)
 	rm -f "$(BUILD)"/store "$(BUILD)"/store.* "$(BUILD)"/experts/store "$(BUILD)"/experts/store.*

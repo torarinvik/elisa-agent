@@ -158,7 +158,8 @@ static long peak(void) {
 }
 
 int main(int count, char **arguments) {
-    int64_t open, number;
+    int64_t number;
+    uint64_t open;
     uintptr_t learner;
     REQUIRE(count == 2);
     folder = arguments[1];
