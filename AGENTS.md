@@ -98,10 +98,11 @@ These rules apply to all Elisa source in this repository.
   4. a loop that returns void, only with a good practical reason.
 - An expression-based loop declares its accumulators in its header and yields
   them as a single value or a tuple. Do not declare mutable locals before the
-  loop and return them after it. A fixed array starts as `[]`, zero-filled:
+  loop and return them after it. They are mutable without the keyword. A fixed
+  array starts as `[]`, zero-filled:
 
   ```elisa
-  for item in 0..<COUNT |values: mutable f32[COUNT] = []| -> values:
+  for item in 0..<COUNT |values: f32[COUNT] = []| -> values:
       values[item] <- source[item] * 2.0
   ```
 
