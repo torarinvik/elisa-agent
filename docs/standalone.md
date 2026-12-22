@@ -26,7 +26,8 @@ arithmetic while Python still holds the loop or the state. *Python* means there 
 | **Learn** | | | |
 | Square-root ridge learner: train, predict, score, save, resume | Native | yes | `make test-library` |
 | Kalman and belief estimation, experts, objectives, row training, matrices | Kernel, with Elisa tests | no | `make test-native-*` |
-| Dense networks, block and Gauss–Newton training on CPU and GPU | Kernel | no | `make test` |
+| Dense networks on the CPU: train, predict, score, save, resume | Native; Python keeps its own copy of the state | yes | `make test-library` |
+| Learned feedback and time constants, block and Gauss–Newton training, GPUs | Kernel | no | `make test` |
 | Policies, planning, prediction, exploration, plasticity, world models | Kernel | no | `make test` |
 | Learning-rate schedules | Native | yes | `make test-library` |
 | Batching, metrics, tables, fitting histories | Python | no | `make test` |
@@ -48,10 +49,10 @@ Learn does not need Distributed. Distributed's ridge trainer compiles against Le
 | No Python needed at run time | Met by the *Native* rows only. |
 | No algorithm or lasting state held by Python | Open: every *Kernel* and *Python* row. |
 | Agent's event loop without Python in each turn | Met for the conversation's reasoner and learner. Its driver is Python. |
-| Learn trains, infers, scores, saves and resumes natively | Met for ridge models. Open for networks. |
+| Learn trains, infers, scores, saves and resumes natively | Met for ridge models and for dense networks on the CPU. Open for GPUs and the other ways to train a network. |
 | Distributed recovers from lost workers natively | Met for ridge models on one machine. Several machines are untested. |
 | Versioned C interface with a generated header | Met for the rows marked *yes*. |
-| The same results from Elisa, C and Python | Met for ridge models, whose checkpoints agree byte for byte, and for reading a store written from C. |
+| The same results from Elisa, C and Python | Met for ridge models, whose checkpoints agree byte for byte, for dense networks, whose weights and losses agree bit for bit, and for reading a store written from C. |
 | Python at most 10% of CPU in each sustained workload | Met by the ridge binding for blocks of 384 features (0.07–0.4%). Missed for small ones: 13% for 16 rows of 64 features, 64% for one row of 16. |
 | Builds and runs with Python blocked | Met for the two C libraries, `ridge_train` and their tests, on macOS. |
 | Checks against Python creeping back | The `make` targets above fail on a linked Python. No hosted CI runs them. |
