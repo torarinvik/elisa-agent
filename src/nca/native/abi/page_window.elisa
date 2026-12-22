@@ -27,3 +27,27 @@ module PageWindow:
                     sizes[index] <- stop.u64() - prior
                     prior <- stop.u64()
             raise PageWindowError.Shape if total != used.u64()
+
+        # Complete a dense prefix with the previous (if present) and current page.
+        # The caller lends disjoint input and output buffers and discards both
+        # outputs on failure. A previous step of -1 denotes a single-page window.
+        def finish_window(first: i64, rows: view[i64], used: usize, previous_step: i64, previous: view[u8], current_step: i64, current: view[u8], data: mutable view[u8], sizes: mutable view[u64]) -> usize error[PageWindowError] can Abort.Panic:
+            raise PageWindowError.Shape if:
+                first < 0 or current_step < first or sizes.len == 0
+                (current_step - first).u64() != (sizes.len - 1).u64()
+                sizes.len == 1 and (previous_step != -1 or previous.len != 0)
+                sizes.len > 1 and previous_step != current_step - 1
+                used > data.len or previous.len > data.len - used
+                current.len > data.len - used - previous.len
+            _ = |sizes|
+                cold = sizes.len - (1 if sizes.len == 1 else 2).usize()
+                try window_sizes(first, rows, used, sizes[:cold])
+                if sizes.len > 1:
+                    sizes[cold] <- previous.len.u64()
+            sizes[sizes.len - 1] <- current.len.u64()
+            for index, byte in previous.enumerate() |data|:
+                data[used + index] <- byte
+            offset = used + previous.len
+            for index, byte in current.enumerate() |data|:
+                data[offset + index] <- byte
+            offset + current.len

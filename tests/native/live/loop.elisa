@@ -23,6 +23,12 @@ def window_check() -> i32 error[PageWindowError] can[Abort.Panic]:
         try PageWindow::window_sizes(7, rows[:], 3, sizes[:])
     return 51 if points[0] != 2 or points[1] != 7 or points[2] != 2 or points[3] != 8
     return 52 if sizes[0] != 0 or sizes[1] != 3
+    data: mutable u8[3] = []
+    suffix: u8[3] = [9, 4, 8]
+    written = |data, sizes|
+        try PageWindow::finish_window(7, rows[:0], 0, 7, suffix[:1], 8, suffix[1:], data[:], sizes[:])
+    return 54 if written != 3 or sizes[0] != 1 or sizes[1] != 2
+    return 55 if data[0] != 9 or data[1] != 4 or data[2] != 8
     0
 
 def note_check() -> i32 error[ChannelError] can[Abort.Panic]:

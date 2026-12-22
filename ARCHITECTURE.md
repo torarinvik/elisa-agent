@@ -5571,6 +5571,8 @@ cached pages even with empty encodings. By default only configured byte
 limits apply. Neither cap covers pending writes, policy metadata or
 temporary buffers used to materialize bulk reads. The receipt counts pending reads and cache hits together.
 These reads keep their own statistics and bypass interactive policy training.
+`PageWindow::finish_window` checks the steps and remaining capacity of up
+to two resident rows before it appends their bytes to that buffer.
 
 For indexed working memory, `WorkingMemory.read_and_replay_into` accepts
 the same buffers plus a sequence of byte budgets. One native call returns
