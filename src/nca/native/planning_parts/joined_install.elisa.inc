@@ -41,10 +41,11 @@ module JoinedInstallation:
             raise PlanningError.InvalidWorkspace if budget < 0 or budget.usize().u64() != budget.u64()
             # The budget bounds the combined word capacity of the term pool
             # and the records, as it does for the caller-supplied installer.
-            maximum: usize = budget.usize() / (2 * size_of(i64))
-            estimate: usize = 4 * (min(program.len, maximum) + min(available.len, maximum))
             columns: mutable Columns = Columns{}
-            layout: InstalledGraph = try installed(Request{arities: arities, program: program, ends: ends, available: available, charges: charges}, min(maximum, max(64, estimate)), maximum, &columns)
+            layout: InstalledGraph = |columns|
+                maximum: usize = budget.usize() / (2 * size_of(i64))
+                estimate: usize = 4 * (min(program.len, maximum) + min(available.len, maximum))
+                try installed(Request{arities: arities, program: program, ends: ends, available: available, charges: charges}, min(maximum, max(64, estimate)), maximum, &columns)
             (layout, columns)
 
 # The Python binding transfers the initialized native-endian column prefixes

@@ -7,7 +7,7 @@ $(if $(BUILD),,$(error set BUILD to a folder outside the source tree))
 $(if $(ELISA_LEARN_SOURCES),,$(error set ELISA_LEARN_SOURCES to the src folder of Elisa Learn))
 TESTS := ../../../../tests/interface/library
 FLAGS := -Wnever-leak=strict -fstrict-fp -O2 -I ../abi -I "$(ELISA_LEARN_SOURCES)"
-SOURCES := elisa_agent.elisa $(wildcard ../storage/*.elisa.inc ../*.elisa.inc ../abi/*.elisa ../evidence/*.elisa.inc ../learning/*.elisa.inc *.elisa.inc ../live/*.elisa.inc ../libraries/*.elisa.inc)
+SOURCES := elisa_agent.elisa $(wildcard ../storage/*.elisa.inc ../*.elisa.inc ../abi/*.elisa ../evidence/*.elisa.inc ../learning/*.elisa.inc *.elisa.inc ../live/*.elisa.inc ../libraries/*.elisa.inc ../planning_parts/*.elisa.inc)
 SYSTEM := $(shell uname -s 2>/dev/null)
 LIBRARY := $(BUILD)/libelisa_agent$(if $(filter Darwin,$(SYSTEM)),.dylib,.so)
 LINKED := $(if $(filter Darwin,$(SYSTEM)),otool -L,ldd)
@@ -42,16 +42,17 @@ $(EXPERTS): $(wildcard ../abi/*.elisa)
 	ELISA_STAGE1_PIC=1 "$(ELISAC)" $(FLAGS) -emit obj -o "$(@D).$(*F).o" "$(filter-out ../abi/%,$^)"
 	$(CC) -shared -o "$@" "$(@D).$(*F).o" "$(ELISA_RUNTIME_OBJ)" -lm
 
-$(BUILD)/agent $(BUILD)/plans $(BUILD)/follow: $(BUILD)/%: $(TESTS)/%.c $(BUILD)/libelisa_agent.a $(BUILD)/elisa_agent.h
+$(BUILD)/agent $(BUILD)/plans $(BUILD)/follow $(BUILD)/goals: $(BUILD)/%: $(TESTS)/%.c $(BUILD)/libelisa_agent.a $(BUILD)/elisa_agent.h
 	$(CC) -Wall -Wextra -Werror -O2 -I"$(BUILD)" -o "$@" "$<" $(BUILD)/libelisa_agent.a -lm -lpthread
 
-test: library $(BUILD)/consumer $(BUILD)/agent $(BUILD)/plans $(BUILD)/follow $(EXPERTS)
+test: library $(BUILD)/consumer $(BUILD)/agent $(BUILD)/plans $(BUILD)/follow $(BUILD)/goals $(EXPERTS)
 	rm -f "$(BUILD)"/store "$(BUILD)"/store.*
 	"$(BUILD)/consumer" "$(BUILD)/store"
 	"$(BUILD)/agent" "$(BUILD)/experts" "$(BUILD)/store.agent"
 	"$(BUILD)/plans"
+	"$(BUILD)/goals"
 	"$(BUILD)/follow" "$(BUILD)/routes"
-	for file in "$(LIBRARY)" "$(BUILD)/consumer" "$(BUILD)/agent" "$(BUILD)/plans" "$(BUILD)/follow"; do \
+	for file in "$(LIBRARY)" "$(BUILD)/consumer" "$(BUILD)/agent" "$(BUILD)/plans" "$(BUILD)/follow" "$(BUILD)/goals"; do \
 		$(LINKED) "$$file" > "$(BUILD)/linked" || exit 1; \
 		if grep -i 'libpython\|Python\.framework' "$(BUILD)/linked"; then echo "$$file needs Python" >&2; exit 1; fi; \
 	done
