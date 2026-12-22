@@ -87,7 +87,7 @@ extend Native:
                 last <- depth == largest and solved.state.shared.cap >= work - solved.state.shared.work and allowance >= expansions - used
                 solved.state.shared.cap <- (work if solved.state.shared.cap >= work - solved.state.shared.work else solved.state.shared.cap)
                 offered <- (allowance if allowance < expansions - used else expansions - used)
-                solved <- solve(library, Solved{state: SearchState{memo: [], active: [], remaining: offered, shared: solved.state.shared}, route: [], stopped: false}, target, depth)
+                solved <- solve(library, Solved{state: SearchState{memo: [], active: [], remaining: offered, shared: solved.state.shared}, route: [], stopped: false}, target[0], depth)
                 used <- used + offered - solved.state.remaining
                 break if solved.route.count > 0 or last
                 solved.state.shared.cap <- grown(solved.state.shared.cap, (4 if depth == largest else 2), work)
