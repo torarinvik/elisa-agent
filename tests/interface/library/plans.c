@@ -1,4 +1,4 @@
-/* Forecasts, causal queries and plans through elisa_agent.h alone. */
+/* Forecasts, causal queries and plans through elisa_agent_planning.h. */
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include "elisa_agent.h"
+#include "elisa_agent_planning.h"
 
 enum { SMALL = 7, SHAPE = 20, MALFORMED = 40, EXCEEDED = 41, IMPOSSIBLE = 42 };
 

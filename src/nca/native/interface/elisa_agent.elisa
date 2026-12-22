@@ -20,9 +20,9 @@ if they hold. `failure_bound` bounds one expert's failure rate, and
 `verifier_rates` how often a verifier accepts wrong answers and rejects right
 ones. `verified_risk` then bounds the risk of an answer the verifier accepted.
 
-The `loop` calls run an agent. `loop.elisa.inc` says how, and `routes`, `plans`
-and `goals.elisa.inc` beside it describe the calls that find and follow routes,
-forecast, plan and infer goals.
+The `loop` calls run an agent and the `route` calls find and follow routes, as
+`loop.elisa.inc` and `routes.elisa.inc` say. `elisa_agent_planning.h` declares
+the library's forecasts, plans and inference of goals.
 
 Ownership. The library keeps no memory and no open file between calls, but
 expert libraries if `elisa_agent_experts_keep` allows it. A store
@@ -55,9 +55,7 @@ include "../storage/channel_points.elisa.inc"
 include "../abi/working_channel.elisa"
 include "../evidence/decisions.elisa.inc"
 include "./loop.elisa.inc"
-include "./plans.elisa.inc"
 include "./routes.elisa.inc"
-include "./goals.elisa.inc"
 
 module AgentInterface:
     private:
