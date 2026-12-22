@@ -10,6 +10,12 @@
 include "estimation/linear.elisa"
 include "estimation/softmax.elisa"
 
+error TrustError:
+    # The arrays or the settings do not belong together.
+    Shape
+    # A name is malformed, or a number among the words is not finite enough to fit.
+    Observation
+
 # The names kept: the source column and word of each entry, where each name's entries end, and
 # the answer each name named right.
 struct KeptNames:
@@ -32,11 +38,11 @@ module TrustFitting:
         # steps taken. A fit that fails leaves `weights` as they were, kept meanwhile in
         # `before`. `spread` holds sources × sources numbers, `before`, `slope` and `means` one
         # per source and `chance` one per answer; all five are working space.
-        def fit(names: KeptNames, answers: i64, pulled: TrustPull, weights: mutable view[f64], before: mutable view[f64], spread: mutable view[f64], slope: mutable view[f64], chance: mutable view[f64], means: mutable view[f64]) -> i64 error[EpisodeError] can[Abort.Panic]:
-            raise EpisodeError.InvalidContract if:
+        def fit(names: KeptNames, answers: i64, pulled: TrustPull, weights: mutable view[f64], before: mutable view[f64], spread: mutable view[f64], slope: mutable view[f64], chance: mutable view[f64], means: mutable view[f64]) -> i64 error[TrustError] can[Abort.Panic]:
+            raise TrustError.Shape if:
                 not settled_pull(pulled) or answers < 1 or weights.len == 0
                 before.len != weights.len or spread.len != weights.len * weights.len or slope.len != weights.len or means.len != weights.len or chance.len != answers.usize()
-            raise EpisodeError.InvalidObservation if not kept(names, answers.usize(), weights.len)
+            raise TrustError.Observation if not kept(names, answers.usize(), weights.len)
             for column in 0..<weights.len |before|:
                 before[column] <- weights[column]
             taken: i64 = for step in 0..<pulled.steps |steps: i64 = 0, weights, spread, slope, chance, means| -> steps:
@@ -45,7 +51,7 @@ module TrustFitting:
                 break if not (largest >= pulled.tolerance)
             for column in 0..<weights.len |weights|:
                 weights[column] <- before[column] if taken < 0 else weights[column]
-            raise EpisodeError.InvalidObservation if taken < 0
+            raise TrustError.Observation if taken < 0
             taken
 
     private:

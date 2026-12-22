@@ -1,0 +1,118 @@
+/* Judges evidence through elisa_agent.h alone: signatures, calibrated decisions, the charges of routes and climbs. */
+#include <math.h>
+#include <string.h>
+
+#include "elisa_agent.h"
+#include "require.h"
+
+enum { SHAPE = 20, RANGE = 40, UNFITTED = 41, GRAPH = 42, CHARGE = 43, ENDED = 44 };
+
+static void bytes_of(const char *digits, uint8_t *bytes, size_t count) {
+    for (size_t index = 0; index < count; index++) {
+        unsigned value;
+        REQUIRE(sscanf(digits + 2 * index, "%2x", &value) == 1);
+        bytes[index] = (uint8_t)value;
+    }
+}
+
+/* The third test of RFC 8032, section 7.1. */
+static void trusted(void) {
+    uint8_t keys[64] = {0}, signature[64], message[2] = {0xaf, 0x82}, *key = keys + 32;
+    bytes_of("fc51cd8e6218a1a38da47ed00230f0580816ed13ba3303ac5deb911548908025", key, 32);
+    bytes_of("6291d657deec24024827e69c3abe01a30ce548a284743a445e3680d7db5ac3ac"
+             "18ff9b538d16f290ae67f760984dc6594a7c15e9716ed28dc027beceea1ec40a", signature, 64);
+    REQUIRE(elisa_agent_trust_accepts(keys, 64, key, 32, message, 2, signature, 64) == 1);
+    REQUIRE(elisa_agent_trust_accepts(keys, 32, key, 32, message, 2, signature, 64) == 0);
+    REQUIRE(elisa_agent_trust_accepts(keys, 64, key, 32, message, 1, signature, 64) == 0);
+    REQUIRE(elisa_agent_trust_accepts(keys, 64, key, 32, message, 2, signature, 63) == 0);
+    signature[63] ^= 1;
+    REQUIRE(elisa_agent_trust_accepts(keys, 64, key, 32, message, 2, signature, 64) == 0);
+}
+
+static void calibrated(void) {
+    /* Eight readings of three classes. The expert says 0.9 and is right three times in four. */
+    double weights[24], logs[24], risks[8], shares[16], fitted, again[3];
+    int64_t labels[8], members[8], columns[3] = {2, 0, 1}, groups[3] = {0, 1, 1}, all[3] = {0, 1, 2}, other[1] = {2};
+    uint64_t matched;
+    for (int row = 0; row < 8; row++) {
+        double reading[3] = {0.9, 0.05, 0.05};
+        memcpy(weights + 3 * row, reading, sizeof reading);
+        labels[row] = row % 4 == 3;
+        members[row] = row % 2 ? 2 : 0;
+    }
+    ANSWERS(0, elisa_agent_calibration_logs(weights, 24, logs, 24));
+    REQUIRE(logs[0] == log(0.9));
+    ANSWERS(SHAPE, elisa_agent_calibration_logs(weights, 24, logs, 23));
+    ANSWERS(0, elisa_agent_calibration_temperature(logs, 24, 3, labels, 8, NULL, 0, NULL, 0, 0, &matched, 1, &fitted, 1));
+    REQUIRE(matched == 8 && fitted > 1.5 && fitted < 2.0);
+    ANSWERS(0, elisa_agent_calibration_risks(logs, 24, weights, 24, NULL, 0, 3, fitted, risks, 8));
+    REQUIRE(fabs(risks[0] - 0.25) < 0.03 && risks[7] == risks[0]);
+    ANSWERS(0, elisa_agent_calibration_risks(logs, 24, weights, 24, groups, 3, 2, 1.0, risks, 8));
+    REQUIRE(fabs(risks[0] - 0.1) < 1e-12);
+    ANSWERS(0, elisa_agent_calibration_shares(logs, 24, groups, 3, 2, 1.0, 0, shares, 16));
+    REQUIRE(fabs(shares[0] - 0.9) < 1e-12 && fabs(shares[1] - 0.1) < 1e-12);
+    ANSWERS(RANGE, elisa_agent_calibration_shares(logs, 24, groups, 3, 1, 1.0, 0, shares, 8));
+    ANSWERS(0, elisa_agent_calibration_temperature(logs, 24, 3, labels, 8, columns, 3, groups, 3, 2, &matched, 1, &fitted, 1));
+    REQUIRE(matched == 8 && fitted > 0.0);
+    ANSWERS(0, elisa_agent_calibration_temperature(logs, 24, 3, labels, 8, other, 1, all, 1, 1, &matched, 1, &fitted, 1));
+    REQUIRE(matched == 0 && fitted == 1.0);
+    ANSWERS(0, elisa_agent_calibration_grouped(logs, 24, 3, labels, 8, members, 8, again, 3));
+    REQUIRE(again[0] == 0.1 && again[1] == 0.0 && again[2] > 3.9 && again[2] < 4.5);
+    logs[0] = NAN;
+    ANSWERS(UNFITTED, elisa_agent_calibration_temperature(logs, 24, 3, labels, 8, NULL, 0, NULL, 0, 0, &matched, 1, &fitted, 1));
+}
+
+static void charged(void) {
+    /* A leaf, an expert on it, and one that calls that route in a slot 1 + 2 × length times. */
+    const int64_t sources[3] = {-1, -3, -4}, splits[3] = {0, 0, 2}, ends[3] = {0, 1, 3}, inputs[3] = {0, 1, 0};
+    const double fixed[3] = {0, 1, 0}, rates[3] = {0, 2, 0}, bounds[2] = {0.01, 0.125}, missing[2] = {-1, 0.125};
+    const int64_t roots[2] = {1, 2}, lengths[2] = {0, 3}, cyclic[3] = {1, 1, 0};
+    double charges[4], counts[2];
+    ANSWERS(0, elisa_agent_charges_evaluate(2, sources, 3, splits, 3, ends, 3, inputs, 3, fixed, 3, rates, 3, roots, 2,
+                                            lengths, 2, bounds, 2, charges, 4));
+    REQUIRE(charges[0] == 0.01 && charges[1] == 0.125 + 0.01 && charges[2] == 0.01 && charges[3] == 0.125 + 7 * 0.01);
+    ANSWERS(0, elisa_agent_charges_evaluate(2, sources, 3, splits, 3, ends, 3, inputs, 3, fixed, 3, rates, 3, roots, 2,
+                                            lengths, 1, missing, 2, charges, 2));
+    REQUIRE(charges[0] == -1 && charges[1] == -1);
+    ANSWERS(GRAPH, elisa_agent_charges_evaluate(2, sources, 3, splits, 3, ends, 3, cyclic, 3, fixed, 3, rates, 3, roots, 2,
+                                                lengths, 2, bounds, 2, charges, 4));
+    ANSWERS(0, elisa_agent_charges_counts(2, sources, 3, splits, 3, ends, 3, inputs, 3, fixed, 3, rates, 3, 2, 3, counts, 2));
+    REQUIRE(counts[0] == 7 && counts[1] == 1);
+    ANSWERS(0, elisa_agent_charges_levels(0.05, counts, 2));
+    REQUIRE(counts[0] > 0.04 && counts[0] + counts[1] <= 0.05);
+    ANSWERS(CHARGE, elisa_agent_charges_levels(1.5, counts, 2));
+}
+
+/* Two items, the second with a costlier reading left that settles it. The climb outlives each call. */
+static void climbed(void) {
+    enum { ITEMS = 2, RUNGS = 5 };
+    const int64_t heights[ITEMS] = {2, 3};
+    const double costs[RUNGS] = {1, 10, 1, 2, 4}, begun[ITEMS] = {0.1, 0.2};
+    uint64_t places[16];
+    double numbers[16], measures[2], charge;
+    int64_t step[3];
+    size_t place_count = elisa_agent_ladder_places(ITEMS), number_count = elisa_agent_ladder_numbers(ITEMS, RUNGS);
+    REQUIRE(place_count <= 16 && number_count <= 16);
+    ANSWERS(SHAPE, elisa_agent_ladder_begin(places, place_count, numbers, number_count, heights, ITEMS, costs, 4, 0, 0.125, 0, 0));
+    ANSWERS(0, elisa_agent_ladder_begin(places, place_count, numbers, number_count, heights, ITEMS, costs, RUNGS, 0, 0.125, 0, 0));
+    ANSWERS(SHAPE, elisa_agent_ladder_advance(places, place_count, numbers, number_count, begun, 1, step, 3, measures, 2));
+    ANSWERS(0, elisa_agent_ladder_advance(places, place_count, numbers, number_count, begun, ITEMS, step, 3, measures, 2));
+    REQUIRE(step[0] == 0 && step[1] == 1 && step[2] == 1 && measures[0] >= 0.3 && measures[1] == 2);
+    charge = -1;
+    ANSWERS(0, elisa_agent_ladder_advance(places, place_count, numbers, number_count, &charge, 1, step, 3, measures, 2));
+    REQUIRE(step[0] == 0 && step[1] == 1 && step[2] == 2 && isinf(measures[0]) && measures[1] == 4);
+    charge = 0;
+    ANSWERS(0, elisa_agent_ladder_advance(places, place_count, numbers, number_count, &charge, 1, step, 3, measures, 2));
+    REQUIRE(step[0] == 1 && measures[0] == 0.1 && measures[1] == 8);
+    ANSWERS(ENDED, elisa_agent_ladder_advance(places, place_count, numbers, number_count, &charge, 1, step, 3, measures, 2));
+    ANSWERS(0, elisa_agent_ladder_begin(places, place_count, numbers, number_count, heights, ITEMS, costs, RUNGS, 9, 0.125, 1, 1));
+    ANSWERS(0, elisa_agent_ladder_advance(places, place_count, numbers, number_count, begun, ITEMS, step, 3, measures, 2));
+    REQUIRE(step[0] == 2 && measures[1] == 18);
+}
+
+void judged(void) {
+    trusted();
+    calibrated();
+    charged();
+    climbed();
+}

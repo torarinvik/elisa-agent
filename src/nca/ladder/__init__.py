@@ -78,6 +78,7 @@ from nca.refinement.policies import (
 from nca.native import load
 
 _NATIVE = load("decoding")
+_STATS = load("stats")
 _FLOAT32_TINY = torch.finfo(torch.float32).tiny
 _FLOAT32_MAX = torch.finfo(torch.float32).max
 

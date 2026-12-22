@@ -1119,12 +1119,10 @@ def test_native_sparse_calibration_subset_matches_dense_and_validates() -> None:
 
 
 def test_restricted_calibration_subset_matches_reference(monkeypatch: pytest.MonkeyPatch) -> None:
-    from types import SimpleNamespace
     from nca import ladder as ladder_module
 
-    native = ladder_module._NATIVE
-    if getattr(native, "calibration_subset", None) is None:
-        pytest.skip("native calibration subset kernel is not built")
+    if ladder_module._STATS is None:
+        pytest.skip("Elisa statistics kernel is not built")
     rng = np.random.default_rng(638)
     logits = torch.tensor(rng.normal(size=(100, 8)), dtype=torch.float64)
     labels = torch.tensor(rng.integers(0, 8, size=100), dtype=torch.int64)
@@ -1132,8 +1130,7 @@ def test_restricted_calibration_subset_matches_reference(monkeypatch: pytest.Mon
     first = Rung(None)
     first.held_out = (logits, labels)
     actual = first.temperature(decision)
-    monkeypatch.setattr(ladder_module, "_NATIVE", SimpleNamespace(
-        calibration_loss_grid=getattr(native, "calibration_loss_grid", None)))
+    monkeypatch.setattr(ladder_module, "_STATS", None)
     second = Rung(None)
     second.held_out = (logits, labels)
     assert actual == second.temperature(decision)
@@ -1142,13 +1139,13 @@ def test_restricted_calibration_subset_matches_reference(monkeypatch: pytest.Mon
 def test_restricted_calibration_subset_falls_back_for_out_of_range_classes(monkeypatch: pytest.MonkeyPatch) -> None:
     from nca import ladder as ladder_module
 
-    if getattr(ladder_module._NATIVE, "calibration_subset", None) is None:
-        pytest.skip("native calibration subset kernel is not built")
+    if ladder_module._STATS is None:
+        pytest.skip("Elisa statistics kernel is not built")
     rung = Rung(None)
     rung.held_out = (torch.zeros((2, 3), dtype=torch.float64), torch.tensor([0, 1]))
     with pytest.raises(IndexError):
         rung.temperature(((0,), (7,)))
-    monkeypatch.setattr(ladder_module, "_NATIVE", None)
+    monkeypatch.setattr(ladder_module, "_STATS", None)
     with pytest.raises(IndexError):
         rung.temperature(((0,), (7,)))
 
@@ -1157,14 +1154,16 @@ def test_missing_restricted_calibration_is_cached_and_invalidated(monkeypatch: p
     from types import SimpleNamespace
     from nca import ladder as ladder_module
 
-    kernel = getattr(ladder_module._NATIVE, "calibration_subset", None)
+    kernel = ladder_module._STATS
     if kernel is None:
-        pytest.skip("native calibration subset kernel is not built")
+        pytest.skip("Elisa statistics kernel is not built")
     calls = []
     def measured(*args: Any) -> Any:
-        calls.append(True)
-        return kernel(*args)
-    monkeypatch.setattr(ladder_module, "_NATIVE", SimpleNamespace(calibration_subset=measured))
+        if len(args[3]):  # a decision among some of the classes
+            calls.append(True)
+        return kernel.calibration_temperature(*args)
+    monkeypatch.setattr(ladder_module, "_STATS", SimpleNamespace(
+        calibration_temperature=measured, CalibrationError=kernel.CalibrationError))
     rung = Rung(constant("missing-cache", (0.5, 0.3, 0.2), 1.0))
     rung.calibrate([0, 0], torch.tensor([0, 0]))
     decision = ((1,), (2,))
@@ -1336,6 +1335,7 @@ def test_native_temperature_fit_matches_reference(grouped: bool, monkeypatch: py
                       torch.tensor(targets, dtype=torch.int64)))
     native = [Rung._fit(logits, labels, entries) for logits, labels in cases]
     monkeypatch.setattr(ladder_module, "_NATIVE", None)
+    monkeypatch.setattr(ladder_module, "_STATS", None)
     assert native == [Rung._fit(logits, labels, entries) for logits, labels in cases]
 
 
@@ -1347,6 +1347,7 @@ def test_temperature_fit_respects_permuted_singleton_entries(native: bool, monke
         pytest.skip("native calibration kernel is not built")
     if not native:
         monkeypatch.setattr(ladder_module, "_NATIVE", None)
+        monkeypatch.setattr(ladder_module, "_STATS", None)
     rung = Rung(constant("singleton-order", (0.99, 0.01), 1.0))
     logits = rung.observe(None).unsqueeze(0)
     labels = torch.tensor([0], dtype=torch.int64)
@@ -1370,6 +1371,7 @@ def test_temperature_fit_stabilizes_large_finite_logits(native: bool, grouped: b
         pytest.skip("native calibration kernel is not built")
     if not native:
         monkeypatch.setattr(ladder_module, "_NATIVE", None)
+        monkeypatch.setattr(ladder_module, "_STATS", None)
     logits = torch.tensor([[high, low, low]] * rows, dtype=dtype)
     labels = torch.ones(rows, dtype=torch.int64)
     entries = ((0, 2), (1,)) if grouped else None
@@ -1397,6 +1399,7 @@ def test_grouped_fit_handles_unused_empty_entry(native: bool, monkeypatch: pytes
         pytest.skip("native calibration kernel is not built")
     if not native:
         monkeypatch.setattr(ladder_module, "_NATIVE", None)
+        monkeypatch.setattr(ladder_module, "_STATS", None)
     logits = torch.tensor([[1e308, -1e308]], dtype=torch.float64)
     assert Rung._fit(logits, torch.tensor([0]), ((1,), ())) == 8.0
     with pytest.raises(ValueError, match="target entry"):
@@ -1603,24 +1606,25 @@ def test_native_calibration_grid_matches_reference_losses(grouped: bool) -> None
     assert np.allclose(actual, expected, rtol=1e-13, atol=1e-13)
 
 
-@pytest.mark.parametrize("grouped,small_rows,large_rows", [(False, 100, 300), (True, 100, 2100)])
-def test_temperature_fit_routes_large_cpu_batches_to_reference(grouped: bool, small_rows: int, large_rows: int, monkeypatch: pytest.MonkeyPatch) -> None:
-    from types import SimpleNamespace
+@pytest.mark.parametrize("grouped", [False, True])
+def test_native_temperature_fits_match_the_reference_at_every_size(grouped: bool,
+                                                                   monkeypatch: pytest.MonkeyPatch) -> None:
     from nca import ladder as ladder_module
 
-    kernel = getattr(ladder_module._NATIVE, "calibration_loss_grid", None)
-    if kernel is None:
-        pytest.skip("native calibration kernel is not built")
-    calls = []
-    def measured(*args: Any) -> Any:
-        calls.append(True)
-        return kernel(*args)
-    monkeypatch.setattr(ladder_module, "_NATIVE", SimpleNamespace(calibration_loss_grid=measured))
-    entries = ((0, 1), (2, 3, 4, 5, 6, 7)) if grouped else None
-    for rows in (small_rows, large_rows):
-        Rung._fit(torch.zeros((rows, 8), dtype=torch.float64),
-                  torch.zeros(rows, dtype=torch.int64), entries)
-    assert calls == [True]
+    if ladder_module._STATS is None:
+        pytest.skip("Elisa statistics kernel is not built")
+    rng = np.random.default_rng(86)
+    entries = ((5, 1), (2, 3, 4, 0, 6, 7)) if grouped else None
+    batches = [(torch.tensor(rng.normal(0, 3, size=(rows, 8)), dtype=torch.float64),
+                torch.tensor(rng.integers(0, 2 if grouped else 8, size=rows), dtype=torch.int64))
+               for rows in (1, 7, 100, 300, 2100)]
+    # Labels the observations favour, so that the fit lies inside the grid.
+    batches += [(log, log[:, [5, 2]].argmax(dim=1) if grouped else log.argmax(dim=1)) for log, _ in batches]
+    with monkeypatch.context() as patched:
+        patched.setattr(ladder_module, "_temperature_scores", None)  # the reference must not run
+        found = [Rung._fit(log, labels, entries) for log, labels in batches]
+    monkeypatch.setattr(ladder_module, "_STATS", None)
+    assert found == [Rung._fit(log, labels, entries) for log, labels in batches]
 
 
 def test_observation_preserves_small_positive_probabilities() -> None:

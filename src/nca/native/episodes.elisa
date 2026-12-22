@@ -275,7 +275,12 @@ def describe_library(path: view[u8], output: mutable view[u8]) -> i64 error[Mani
 
 # Fits how far each source's word is believed (§76.17); see TrustFitting::fit.
 def fit_trust(names: KeptNames, answers: i64, pulled: TrustPull, weights: mutable view[f64], before: mutable view[f64], spread: mutable view[f64], slope: mutable view[f64], chance: mutable view[f64], means: mutable view[f64]) -> i64 error[EpisodeError] can[Abort.Panic]:
-    TrustFitting::fit(names, answers, pulled, weights, before, spread, slope, chance, means)
+    catch TrustFitting::fit(names, answers, pulled, weights, before, spread, slope, chance, means):
+        steps:
+            steps
+        error reason:
+            raise EpisodeError.InvalidContract if reason == TrustError.Shape
+            raise EpisodeError.InvalidObservation
 
 # Whether targets, solution and working space fit a design of `rows` × `columns`.
 def least_squares_shaped(rows: usize, columns: usize, targets: usize, solution: usize, work: usize) -> bool:
