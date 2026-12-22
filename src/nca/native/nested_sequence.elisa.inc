@@ -183,12 +183,10 @@ extend Native:
             (nested.depth, graph)
 
         def apply_nested(depth: i64, program: view[i64], calls: view[GraphCall], loaded: mutable view[BoundStep?], budget: i64, cost: i64, applications: i64, ports: i64, confidence: f64, payload: view[u8], scratch: mutable view[u8], output: mutable view[u8]) -> SequenceOutcome error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-            raise EpisodeError.InvalidContract if depth <= 0 or program.len < 4
-            capacity: i64 = program[2]
-            raise EpisodeError.InvalidContract if capacity <= 0
+            raise EpisodeError.InvalidContract if depth <= 0 or program.len < 4 or program[2] <= 0
             layout: PackedSequence::Layout = try PackedSequence::shape(payload, depth)
             mapped: MappedLeaves = |scratch, loaded|
-                episode: GraphEpisode = GraphEpisode{target: 0, budget: budget, capacity: capacity, intermediate_capacity: program[3], confidence: confidence, tape_cells: 0}
+                episode: GraphEpisode = GraphEpisode{target: 0, budget: budget, capacity: program[2], intermediate_capacity: program[3], confidence: confidence, tape_cells: 0}
                 bytes, ends =
                     affordable: bool =
                         limit: i64 = 0 if cost < 0 else budget / cost if cost > 0 else payload.len.i64()
@@ -196,18 +194,18 @@ extend Native:
                     if affordable:
                         fits: bool =
                             overhead: i64 = payload.len.i64() - layout.leaf_bytes
-                            overhead <= output.len.i64() and layout.leaves <= (output.len.i64() - overhead) / capacity
+                            overhead <= output.len.i64() and layout.leaves <= (output.len.i64() - overhead) / program[2]
                         if fits:
                             PackedSequence::gather(layout.parts[0:layout.parts.count], payload)
                         else:
                             raise EpisodeError.ResourceLimit
                     else:
                         return SequenceOutcome{spent: 0, attempts: 0, written: 0}
-                raise EpisodeError.ResourceLimit if ends.count.i64() > 9223372036854775807 / capacity
+                raise EpisodeError.ResourceLimit if ends.count.i64() > 9223372036854775807 / program[2]
                 try map_leaves(program[4:program.len], calls, loaded, cost, applications, ports, episode, bytes[0:bytes.count], ends[0:ends.count], scratch) can Global{Read,Write}
             written: i64 =
                 if mapped.outcome.accepted == layout.leaves:
-                    try PackedSequence::pack_nested(layout.parts[0:layout.parts.count], mapped.bytes[0:mapped.bytes.count], mapped.lengths[0:mapped.lengths.count], capacity, output)
+                    try PackedSequence::pack_nested(layout.parts[0:layout.parts.count], mapped.bytes[0:mapped.bytes.count], mapped.lengths[0:mapped.lengths.count], program[2], output)
                 else:
                     0
             SequenceOutcome{spent: mapped.outcome.spent, attempts: mapped.outcome.attempts, written: written}

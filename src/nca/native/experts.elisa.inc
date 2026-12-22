@@ -224,9 +224,9 @@ module Native:
             requires capacity > 0
             # An empty observation, a window or prior value outside the output, or missing
             # intermediate storage is reported instead of trusted.
-            rejected: Traversal = Traversal{cost: 0, calls: 0, choice: -1, length: 0, failure: Failure.InvalidObservation}
-            return rejected if observation.len == 0 or prior > offset or prior_length > offset - prior or offset > output.len or capacity > output.len - offset
-            return rejected if (path.len >= 2 and scratch.len == 0) or (path.len >= 3 and alternate.len != scratch.len)
+            return Traversal{cost: 0, calls: 0, choice: -1, length: 0, failure: Failure.InvalidObservation} if:
+                observation.len == 0 or prior > offset or prior_length > offset - prior or offset > output.len or capacity > output.len - offset
+                (path.len >= 2 and scratch.len == 0) or (path.len >= 3 and alternate.len != scratch.len)
             hops: usize = path.len if path.len > 0 else 1
             for hop in 0..<hops |loaded, output, scratch, alternate, size: mutable usize = 0, score: mutable f64 = 1.0, cost: mutable i64 = 0, calls: mutable i64 = 0, choice: mutable i64 = -1, length: mutable i64 = 0, failure: mutable Failure = Failure.None| -> Traversal{cost: cost, calls: calls, choice: choice, length: length, failure: failure}:
                 index: usize = first.usize() if hop == 0 else path[hop].usize()

@@ -164,7 +164,7 @@ int main(int count, char **arguments) {
     folder = arguments[1];
     ANSWERS(SETTING, elisa_agent_learner_open(0, 1000, 0.0, 0.05, &learner, 1));
     ANSWERS(SHAPE, elisa_agent_learner_library(0, "/none", 0, &number, 1));
-    ANSWERS(0, elisa_agent_keep_libraries(8, &open, 1));
+    ANSWERS(0, elisa_agent_experts_keep(8, &open, 1));
     learner = taught();
     changes(learner);
     screens(learner);
@@ -175,7 +175,7 @@ int main(int count, char **arguments) {
     long before = peak();
     for (int turn = 0; turn < 500; turn++) elisa_agent_learner_close(taught());
     REQUIRE(peak() <= before + before / 4);
-    ANSWERS(0, elisa_agent_keep_libraries(0, &open, 1));
+    ANSWERS(0, elisa_agent_experts_keep(0, &open, 1));
     REQUIRE(open == 0);
     return 0;
 }

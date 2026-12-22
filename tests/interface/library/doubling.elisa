@@ -1,0 +1,17 @@
+include "expert_abi.elisa"
+
+# An expert for the C interface's test of routes: it doubles the byte another expert found, and is
+# half sure of a byte over 100.
+
+def doubled(input: view[u8], previous: view[u8], output: mutable view[u8], chance: mutable f64&) -> i64 can[Abort.Panic]:
+    return -1 if input.len != 1 or output.len < 1 or input[0] > 127
+    chance <- 0.5 if input[0] > 100 else 1.0
+    output[0] <- 2 * input[0]
+    1
+
+def described(output: mutable view[u8]) -> i64 can[Abort.Panic, Memory.Allocate]:
+    contract: ManifestContract = ManifestContract{inputs: ["example.byte"], output: "example.doubled", slots: []}
+    Manifests::written(ExpertManifest{identity: "example.doubling", version: "1.0", contract: contract, costs: ManifestCosts{cost: 1.0, calls: [], expected: null}, effects: [], entries: ["nca_step_v1"]}, output)
+
+export fn nca_step_v1(input: view[u8], previous: view[u8], output: mutable view[u8], chance: mutable f64&) -> i64 = doubled
+export fn nca_manifest_v1(output: mutable view[u8]) -> i64 = described

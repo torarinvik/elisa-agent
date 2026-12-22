@@ -29,11 +29,11 @@ only if `forced`. `counts` receives the cases removed, the bytes freed and the n
 cases kept, and `lost` the evidence each route lost. A route may not change until as
 much new evidence is recorded.
 
-Expert libraries open in a table all learners share, so of the calls that ask a library
-(`gate`, `consolidate`, `answer`) and `keep_libraries` only one may run at a time. Other
-calls on different learners may run at the same time; a learner takes one call at a
-time. A library stays open between calls only within `keep_libraries`' limit, at first 0.
+A learner takes one call at a time, and different learners may run on different threads.
+Threads take turns to ask libraries (`gate`, `consolidate`, `answer`), which stay open
+between calls as `elisa_agent_experts_keep` allows, at first not at all.
 """
+include "./library_turns.elisa.inc"
 include "../retention/learner_cases.elisa.inc"
 include "../retention/learner_routes.elisa.inc"
 include "../retention/learner_image.elisa.inc"
@@ -101,12 +101,6 @@ module LearnerInterface:
                 _: null
 
     public:
-        def keep(limit: i64, resident: mutable view[i64]) -> i32 can[Abort.Panic, Memory.Allocate]:
-            return Shape if resident.len != 1
-            catch keep_libraries(limit) can Global{Read,Write}:
-                open: noted(resident, open)
-                error reason: status(LearnerParts::failed(reason))
-
         def open(answer_bytes: i64, case_bytes: i64, confidence: f64, screening: f64, handle: mutable view[uintptr]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             return Shape if handle.len != 1
             catch LearnerImage::opened(LearnerSettings{answer_bytes: answer_bytes, case_bytes: case_bytes, confidence: confidence, screening: screening}):
@@ -150,19 +144,25 @@ module LearnerInterface:
 
         def gate(handle: uintptr, routes: view[i64], versions: view[i64], max_losses: i64, install: u32, counts: mutable view[i64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             return Shape if handle == 0 or counts.len != 3
-            catch LearnerRoutes::gated(at(handle), routes, versions, max_losses, install != 0) can Global{Read,Write}:
+            LibraryTurns::begun() can Global{Read,Write}
+            answer: i32 = catch LearnerRoutes::gated(at(handle), routes, versions, max_losses, install != 0) can Global{Read,Write}:
                 verdict:
                     values: i64[3] = [1 if verdict.accepted else 0, verdict.cases, verdict.calls]
                     given(counts, values[:])
                 error reason: status(reason)
+            LibraryTurns::ended() can Global{Read,Write}
+            answer
 
         def consolidate(handle: uintptr, route: i64, fitter: i64, cases: view[i64], max_losses: i64, counts: mutable view[i64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             return Shape if handle == 0 or counts.len != 5
-            catch LearnerRoutes::consolidated(at(handle), route, fitter, cases, max_losses) can Global{Read,Write}:
+            LibraryTurns::begun() can Global{Read,Write}
+            answer: i32 = catch LearnerRoutes::consolidated(at(handle), route, fitter, cases, max_losses) can Global{Read,Write}:
                 done:
                     values: i64[5] = [LearnerRoutes::ending_of(done.ending), done.version, done.examples, done.verdict.cases, done.verdict.calls]
                     given(counts, values[:])
                 error reason: status(reason)
+            LibraryTurns::ended() can Global{Read,Write}
+            answer
 
         def evict(handle: uintptr, cases: view[i64], needed: i64, forced: u32, counts: mutable view[i64], lost: mutable view[i64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             return Shape if handle == 0 or counts.len != 3
@@ -174,9 +174,12 @@ module LearnerInterface:
 
         def answer(handle: uintptr, route: i64, input: view[u8], output: mutable view[u8], size: mutable view[i64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             return Shape if handle == 0 or size.len != 1
-            catch LearnerRoutes::answered(at(handle), route, input, output) can Global{Read,Write}:
+            LibraryTurns::begun() can Global{Read,Write}
+            answer: i32 = catch LearnerRoutes::answered(at(handle), route, input, output) can Global{Read,Write}:
                 length: noted(size, length)
                 error reason: status(reason)
+            LibraryTurns::ended() can Global{Read,Write}
+            answer
 
         # A route's version, its evidence and experience, and its losses and wins in the last gate that
         # changed it, against the trusted version and then against the current one.
@@ -203,7 +206,6 @@ module LearnerInterface:
                 learner: settled(move learner, handle)
                 error reason: status(reason)
 
-export fn elisa_agent_keep_libraries(limit: i64, resident: mutable view[i64]) -> i32 = LearnerInterface::keep
 export fn elisa_agent_learner_open(answer_bytes: i64, case_bytes: i64, confidence: f64, screening: f64, learner: mutable view[uintptr]) -> i32 = LearnerInterface::open
 export fn elisa_agent_learner_close(learner: uintptr) -> void = LearnerInterface::close
 export fn elisa_agent_learner_library(learner: uintptr, path: cstr, fits: u32, number: mutable view[i64]) -> i32 = LearnerInterface::library

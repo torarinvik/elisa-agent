@@ -95,9 +95,12 @@ module ProgramInterface:
     public:
         def open(paths: view[u8], path_ends: view[i64], patterns: view[i64], pattern_ends: view[i64], arities: view[i64], universe: view[i64], universe_ends: view[i64], scope: view[i64], target: i64, handle: mutable view[uintptr]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             return Shape if handle.len != 1
-            catch ProgramSpaces::opened(paths, path_ends, Native::EnumerationTables{columns: patterns, ends: pattern_ends, arities: arities, universe: universe, universe_ends: universe_ends}, scope, target):
+            LibraryTurns::begun() can Global{Read,Write}
+            answer: i32 = catch ProgramSpaces::opened(paths, path_ends, Native::EnumerationTables{columns: patterns, ends: pattern_ends, arities: arities, universe: universe, universe_ends: universe_ends}, scope, target):
                 space: settled(move space, handle)
                 error reason: status(reason)
+            LibraryTurns::ended() can Global{Read,Write}
+            answer
 
         def close(handle: uintptr) -> void can[Abort.Panic, Memory.Release, Unsafe.PointerCast]:
             return if handle == 0
@@ -108,16 +111,23 @@ module ProgramInterface:
 
         def learn(handle: uintptr, rule: ElisaAgentProgramRule&, values: view[u8], ends: view[i64], route: mutable view[i64], counts: mutable view[i64], level: mutable view[f64]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             return Shape if handle == 0 or counts.len != 6 or level.len != 1 or rule.decision < 0 or rule.decision >= Decisions
-            plan = DecisionPlan{confidence: rule.confidence, decisions: (rule.decision + 1) * (rule.decision + 2), stages: 1, cases: rule.cases, tolerance: rule.tolerance}
-            catch Native::certified_program(at(handle), ProgramExamples{values: values, ends: ends}, ProgramBudget{largest: rule.largest, work: rule.work, value_room: rule.value_bytes}, plan, Drawing{train: rule.train, batch_limit: rule.batch_limit, first: 0}) can Global{Read,Write}:
-                found: reported(&found, route, counts, level)
-                error reason: status(reason)
+            LibraryTurns::begun() can Global{Read,Write}
+            answer: i32 = |route, counts, level|
+                plan = DecisionPlan{confidence: rule.confidence, decisions: (rule.decision + 1) * (rule.decision + 2), stages: 1, cases: rule.cases, tolerance: rule.tolerance}
+                catch Native::certified_program(at(handle), ProgramExamples{values: values, ends: ends}, ProgramBudget{largest: rule.largest, work: rule.work, value_room: rule.value_bytes}, plan, Drawing{train: rule.train, batch_limit: rule.batch_limit, first: 0}) can Global{Read,Write}:
+                    found: reported(&found, route, counts, level)
+                    error reason: status(reason)
+            LibraryTurns::ended() can Global{Read,Write}
+            answer
 
         def answer(handle: uintptr, route: view[i64], values: view[u8], ends: view[i64], output: mutable view[u8], size: mutable view[i64]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             return Shape if handle == 0 or size.len != 1
-            catch Native::program_answer(at(handle), route, ProgramExamples{values: values, ends: ends}, output.len.i64()) can Global{Read,Write}:
+            LibraryTurns::begun() can Global{Read,Write}
+            answer: i32 = catch Native::program_answer(at(handle), route, ProgramExamples{values: values, ends: ends}, output.len.i64()) can Global{Read,Write}:
                 value: answered(value, output, size)
                 error reason: status(reason)
+            LibraryTurns::ended() can Global{Read,Write}
+            answer
 
 export type ElisaAgentProgramRule
 export fn elisa_agent_programs_open(paths: view[u8], path_ends: view[i64], patterns: view[i64], pattern_ends: view[i64], arities: view[i64], universe: view[i64], universe_ends: view[i64], scope: view[i64], target: i64, programs: mutable view[uintptr]) -> i32 = ProgramInterface::open

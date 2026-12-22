@@ -44,9 +44,13 @@ answer 21 and still tell its size.
 Learners, inquiries and programs (`learner`, `inquiry` and `programs` calls) are
 described in the files of those names beside this one.
 
+The `loop` calls run an agent and the `route` calls find and follow routes, as
+`loop.elisa.inc` and `routes.elisa.inc` say. `elisa_agent_planning.h` declares
+the library's forecasts, plans and inference of goals.
+
 Ownership. The library keeps memory between calls only for an opened learner or
 space of programs, until it is closed, and for expert libraries it has loaded,
-as many as `keep_libraries` allows. It keeps no other open file. A store
+as many as `experts_keep` allows. It keeps no other open file. A store
 is named by its path and by a receipt of 5 numbers: store, generation,
 transaction, clock and entries. Every array is a pointer and a length in
 elements, borrowed for the call only. A written array must not overlap another
@@ -83,6 +87,8 @@ include "../packages/interface.elisa.inc"
 include "./learner.elisa.inc"
 include "./inquiry.elisa.inc"
 include "./programs.elisa.inc"
+include "./loop.elisa.inc"
+include "./routes.elisa.inc"
 
 module AgentInterface:
     private:
@@ -184,6 +190,16 @@ module AgentInterface:
                 86: "the saved learner is damaged"
                 87: "the answer is larger than the memory lent for it"
                 88: "the work needs more memory than can be addressed"
+                30: "a channel lacks a name or a type, or a term of the loop is out of range"
+                31: "the folder of expert libraries could not be read"
+                32: "the loop's store could not be opened or written: inspect it and open the loop again"
+                33: "another thread cancelled the run"
+                35: "an expert was missing, or answered out of its contract"
+                34: "an expert library failed to close"
+                90: "a model, a belief or an episode is malformed"
+                91: "the search would pass its budget"
+                92: "nothing in the model allows the evidence"
+                93: "a count of visits is full"
                 _: PackageInterface::text(status)
 
         def create(path: cstr, identity: u64, transaction: u64, capacity: u64, receipt: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
@@ -221,6 +237,13 @@ module AgentInterface:
                     placed(rows[0:3 * found.rows.usize()], sizes)
                 error reason:
                     storing(reason)
+
+        # Write what a store holds, without what it has dropped, to a new file with the same receipt.
+        def compact(path: cstr, receipt: view[u64], destination: cstr) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            return Shape if receipt.len != 5
+            catch IndexedPages::compact_to(path, destination, taken(receipt), Budget, Budget.u64()):
+                _: Success
+                error reason: storing(reason)
 
         def note_begin(slot: view[u8], current: view[u64], ticket: mutable view[u64]) -> i32 can[Abort.Panic]:
             return Shape if current.len != 3 or ticket.len != 4
@@ -312,6 +335,7 @@ export fn elisa_agent_store_create(path: cstr, identity: u64, transaction: u64, 
 export fn elisa_agent_store_inspect(path: cstr, receipt: mutable view[u64]) -> i32 = AgentInterface::inspect
 export fn elisa_agent_store_write(path: cstr, receipt: mutable view[u64], transaction: u64, clock: u64, name: view[u8], address: u64, value: view[u8], before: i64) -> i32 = AgentInterface::write
 export fn elisa_agent_store_read(path: cstr, receipt: view[u64], name: view[u8], addresses: view[i64], sizes: mutable view[i64], data: mutable view[u8]) -> i32 = AgentInterface::read
+export fn elisa_agent_store_compact(path: cstr, receipt: view[u64], destination: cstr) -> i32 = AgentInterface::compact
 export fn elisa_agent_note_begin(slot: view[u8], current: view[u64], ticket: mutable view[u64]) -> i32 = AgentInterface::note_begin
 export fn elisa_agent_note_commit(slot: mutable view[u8], ticket: mutable view[u64], current: view[u64], value: view[u8]) -> i32 = AgentInterface::note_commit
 export fn elisa_agent_note_recall(slot: view[u8], ticket: view[u64], current: view[u64], value: mutable view[u8], size: mutable view[u64]) -> i32 = AgentInterface::note_recall

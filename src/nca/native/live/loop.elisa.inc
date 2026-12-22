@@ -15,7 +15,7 @@ host's. It grants no effects, so an expert that declares any is left out.
 """
 
 include "std:collections.elisa"
-include "../experts.elisa.inc"
+include "./catalogue.elisa.inc"
 include "../storage/directory.elisa.inc"
 include "../storage/channel_writes.elisa.inc"
 
@@ -143,9 +143,9 @@ module Live:
         # nought where no chunk was accepted, `Failed`
         # where the expert asked failed.
         def stepped(loop: mutable LiveLoop, sizes: view[i64], entries: view[u8], lengths: mutable view[i64], answers: mutable view[u8]) -> LiveLoop error[LiveError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Global.Read, Global.Write, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            starts: darray[usize] = try starts_of(&loop, sizes, entries, lengths, answers)
             loop.memory <- try remembered(loop.memory, sizes, entries)
             loop.steps <- loop.steps + 1
-            starts: darray[usize] = try starts_of(&loop, sizes, entries, lengths, answers)
             experts: darray[Expert] =
                 catch PackedExperts::unpacked(loop.table.paths[0:loop.table.paths.count], loop.table.columns[0:loop.table.columns.count]):
                     unpacked:
@@ -222,9 +222,9 @@ module Live:
                         raise LiveError.Folder
             for library, refusal in discovery.refusals.enumerate() |paths: mutable darray[u8] = [], columns: mutable darray[i64] = [], streaming: mutable darray[StreamSupport] = []| -> (paths, columns, streaming):
                 continue if refusal != 0
-                found: LiveExpert? = try joining(discovery.manifests[start_of(&discovery.manifest_ends, library):discovery.manifest_ends[library].usize()], inputs, outputs)
+                found: LiveExpert? = try joining(discovery.manifests[Catalogues::start_of(discovery.manifest_ends[:], library):discovery.manifest_ends[library].usize()], inputs, outputs)
                 if found is expert:
-                    paths.extend(discovery.paths[start_of(&discovery.path_ends, library):discovery.path_ends[library].usize()])
+                    paths.extend(discovery.paths[Catalogues::start_of(discovery.path_ends[:], library):discovery.path_ends[library].usize()])
                     streaming.push(expert.streaming)
                     columns.extend([paths.count.i64(), expert.input_type, expert.output_type, expert.cost])
 
@@ -238,21 +238,9 @@ module Live:
                             decoded
                         error failure:
                             raise LiveError.Folder
-                return null if manifest.contract.inputs.count != 1 or manifest.contract.slots.count != 0 or not (any entry in manifest.entries where entry == "nca_step_v1")
-                return null if not (manifest.effects is declared and declared.count == 0)
-                return null if not whole(manifest.costs.cost)
+                return null if not Catalogues::askable(&manifest)
                 LiveExpert{streaming: StreamSupport{fitted: (any entry in manifest.entries where entry == "nca_accept_f64_v1") and (any entry in manifest.entries where entry == "nca_stream_f64_v1"), enabled: (any entry in manifest.entries where entry == "nca_stream_v1"), reviewed: (any entry in manifest.entries where entry == "nca_review_v1")}, input_type: type_handle(inputs, outputs, manifest.contract.inputs[0]), output_type: type_handle(inputs, outputs, manifest.contract.output), cost: manifest.costs.cost.i64()}
             expert if expert.input_type >= 0 and expert.output_type >= 0 else null
-
-        # Whether a cost is a whole number of at least one that a column holds exactly.
-        def whole(cost: f64) -> bool:
-            cost >= 1.0 and cost <= LargestCost and cost.i64().f64() == cost
-
-        # The longest cost a column holds exactly as a double.
-        const LargestCost: f64 = 9007199254740992.0
-
-        def start_of(ends: darray[i64]&, index: usize) -> usize can[Abort.Panic]:
-            ends[index - 1].usize() if index > 0 else 0
 
         # A route for every input and output that an expert joins, inputs first.
         def routes_of(columns: view[i64], inputs: darray[LiveInput]&, outputs: darray[LiveOutput]&) -> darray[LiveRoute] can[Abort.Panic, Memory.Allocate]:

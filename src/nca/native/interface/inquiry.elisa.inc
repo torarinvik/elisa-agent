@@ -77,9 +77,12 @@ module InquiryInterface:
 
     public:
         def library(path: cstr, rule: ElisaAgentInquiry&, turns: view[i64], view: mutable view[i64], actions: mutable view[i64], verdicts: mutable view[u8], counts: mutable view[i64]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-            catch ran(path, null, 0, rule, turns, view, actions, verdicts, counts) can Global{Read,Write}:
+            LibraryTurns::begun() can Global{Read,Write}
+            answer: i32 = catch ran(path, null, 0, rule, turns, view, actions, verdicts, counts) can Global{Read,Write}:
                 done: noted(counts, done.held, done.taken)
                 error reason: status(reason)
+            LibraryTurns::ended() can Global{Read,Write}
+            answer
 
         def function(world: uintptr, context: uintptr, rule: ElisaAgentInquiry&, turns: view[i64], view: mutable view[i64], actions: mutable view[i64], verdicts: mutable view[u8], counts: mutable view[i64]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             return Shape if world == 0

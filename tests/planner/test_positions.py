@@ -80,11 +80,9 @@ def test_position_order_resource_limits_and_reuse() -> None:
 def test_position_graph_validates_indices_before_expansion() -> None:
     kernel = native.load("planning")
     assert kernel is not None
-    buffers = [array("q", [0]) * 12 for _ in range(8)]
     for required, inputs in (([0, 0], [0]), ([2], [0]), ([], [2]), ([], [-1])):
         with pytest.raises(kernel.PlanningError) as exc:
-            kernel.positional(2, [2], [0, 0], required, [1], [0], [1], inputs,
-                              buffers[0], bytearray(12), *buffers[1:7], [1], buffers[7], b"")
+            kernel.position_table(2, [2], [0, 0], required, [1], [0], [1], inputs, [1], b"", 1000)
         assert exc.value.code == 1
 
 

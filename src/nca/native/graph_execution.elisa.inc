@@ -76,13 +76,11 @@ extend Native:
                 frame.stops[port] <- value.limit
 
         def graph_observation(codes: view[i64], experts: view[GraphCall], loaded: mutable view[BoundStep?], episode: GraphEpisode, payload: view[u8], ends: view[i64], previous: view[u8], scratch: mutable view[u8], frame: mutable GraphScratch&, output: mutable view[u8], offset: i64) -> Traversal can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-            only: i64 = codes[0] if codes.len == 1 else 0
-            if only < 0:
-                given: i64 = -1 - only
+            if codes.len == 1 and codes[0] < 0:
                 length: i64 = |output|
-                    return Traversal{cost: 0, calls: 0, choice: -1, length: 0, failure: Failure.InvalidResponse} if given.usize() >= ends.len
+                    return Traversal{cost: 0, calls: 0, choice: -1, length: 0, failure: Failure.InvalidResponse} if (-1 - codes[0]).usize() >= ends.len
                     data: view[u8] =
-                        value: Span = input_span(ends, given)
+                        value: Span = input_span(ends, -1 - codes[0])
                         payload[value.first:value.limit]
                     return Traversal{cost: 0, calls: 0, choice: -1, length: 0, failure: Failure.InvalidResponse} if data.len.i64() > episode.capacity
                     for index, byte in data.enumerate() |output| -> data.len.i64():
@@ -93,11 +91,10 @@ extend Native:
             frame.values.clear()
             for position, code in codes.enumerate() |loaded, scratch, frame, output, used: mutable i64 = payload.len.i64(), score: mutable f64 = 1.0, cost: mutable i64 = 0, calls: mutable i64 = 0, choice: mutable i64 = -1, length: mutable i64 = 0, failure: mutable Failure = Failure.None| -> Traversal{cost: cost, calls: calls, choice: choice, length: length, failure: failure}:
                 if code < 0:
-                    given: i64 = -1 - code
-                    if given.usize() >= ends.len:
+                    if (-1 - code).usize() >= ends.len:
                         failure <- Failure.InvalidResponse
                         break
-                    frame.values.push(input_span(ends, given))
+                    frame.values.push(input_span(ends, -1 - code))
                     continue
                 if loaded[code] == null:
                     loaded[code] <- bound_step(experts[code].library, experts[code].abi) can Global{Read,Write}
