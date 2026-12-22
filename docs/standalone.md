@@ -26,7 +26,7 @@ arithmetic while Python still holds the loop or the state. *Python* means there 
 | **Learn** | | | |
 | Square-root ridge learner: train, predict, score, save, resume | Native | yes | `make test-library` |
 | Kalman and belief estimation, experts, objectives, row training, matrices | Kernel, with Elisa tests | no | `make test-native-*` |
-| Dense networks on the CPU: train, predict, score, save, resume | Native; Python keeps its own copy of the state | yes | `make test-library` |
+| Dense networks on the CPU: train, fit in many passes, predict, score, save, resume | Native; `MultilayerGLE` still drives its own passes from Python | yes | `make test-library` |
 | Learned feedback and time constants, block and Gauss–Newton training, GPUs | Kernel | no | `make test` |
 | Policies, planning, prediction, exploration, plasticity, world models | Kernel | no | `make test` |
 | Learning-rate schedules | Native | yes | `make test-library` |
@@ -53,7 +53,7 @@ Learn does not need Distributed. Distributed's ridge trainer compiles against Le
 | Distributed recovers from lost workers natively | Met for ridge models on one machine. Several machines are untested. |
 | Versioned C interface with a generated header | Met for the rows marked *yes*. |
 | The same results from Elisa, C and Python | Met for ridge models, whose checkpoints agree byte for byte, for dense networks, whose weights and losses agree bit for bit, and for reading a store written from C. |
-| Python at most 10% of CPU in each sustained workload | Met by the ridge binding for blocks of 384 features (0.07–0.4%). Missed for small ones: 13% for 16 rows of 64 features, 64% for one row of 16. |
+| Python at most 10% of CPU in each sustained workload | Met by the ridge binding for blocks of 384 features (0.07–0.4%). Missed for small ones: 13% for 16 rows of 64 features, 64% for one row of 16. Met by fits of dense networks over many passes (0.003–0.06% for 20 to 200 passes), but not by a single short pass (10–45%). |
 | Builds and runs with Python blocked | Met for the two C libraries, `ridge_train` and their tests, on macOS. |
 | Checks against Python creeping back | The `make` targets above fail on a linked Python. No hosted CI runs them. |
 
