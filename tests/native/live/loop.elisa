@@ -12,6 +12,19 @@ include "../../../src/nca/native/live/loop.elisa.inc"
 
 include "../../../src/nca/native/abi/working_channel.elisa"
 
+include "../../../src/nca/native/abi/page_window.elisa"
+
+def window_check() -> i32 error[PageWindowError] can[Abort.Panic]:
+    points: mutable i64[4] = []
+    sizes: mutable u64[2] = []
+    rows: i64[6] = [0, 7, 0, 1, 8, 3]
+    _ = |points, sizes|
+        try PageWindow::window_points(2, 7, points[:])
+        try PageWindow::window_sizes(7, rows[:], 3, sizes[:])
+    return 51 if points[0] != 2 or points[1] != 7 or points[2] != 2 or points[3] != 8
+    return 52 if sizes[0] != 0 or sizes[1] != 3
+    0
+
 def note_check() -> i32 error[ChannelError] can[Abort.Panic]:
     slot: mutable u8[42] = []
     basis = WorkingChannel::Basis{session: 1, observations: 2, model: 3}
@@ -212,6 +225,13 @@ def made(store: cstr) -> u64 error[LiveError] can[Abort.Panic, Memory.Allocate, 
             raise LiveError.Memory
 
 def started(argc: i64, argv: mutable void&) -> i32 error[LiveError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Global.Read, Global.Write, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+    window =
+        catch window_check():
+            status:
+                status
+            error failure:
+                53
+    return window if window != 0
     result =
         catch channel_check():
             status:

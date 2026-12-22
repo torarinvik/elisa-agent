@@ -5560,6 +5560,10 @@ codecs, with persistence handled by the selected backend.
 channel index and step in the same registration order. It reads at the
 working clock, includes pending values and checks durable pins in the
 same snapshot. Visible pages use the range reader's output format.
+For consecutive steps, Elisa's `PageWindow::window_points` fills the
+request buffer. `PageWindow::window_sizes` checks request indices, steps,
+monotone byte ends and the final byte count before callers consume the
+lengths. Discard the output on error, including missing rows.
 The snapshot cache shares the remaining byte and entry budgets with
 the interactive cache. The per-call entry limit may restrict it further.
 Set `WorkingMemory(..., resident_entries=n)` to bound the number of

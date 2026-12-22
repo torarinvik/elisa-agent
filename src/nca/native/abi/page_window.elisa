@@ -1,0 +1,29 @@
+error PageWindowError:
+    Shape
+
+module PageWindow:
+    public:
+        # One contiguous, zero-based range for WorkingMemory.read_encoded_into.
+        def window_points(channel: i64, first: i64, points: mutable view[i64]) -> void error[PageWindowError] can Abort.Panic:
+            raise PageWindowError.Shape if:
+                channel < 0 or first < 0 or points.len % 2 != 0
+                (points.len / 2).u64() > 0x8000000000000000.u64() - first.u64()
+            for index in 0..<(points.len / 2) |points|:
+                points[2 * index] <- channel
+                points[2 * index + 1] <- first + index.i64()
+
+        # Validate dense snapshot triples before decoding. Discard sizes on error.
+        def window_sizes(first: i64, rows: view[i64], used: usize, sizes: mutable view[u64]) -> void error[PageWindowError] can Abort.Panic:
+            raise PageWindowError.Shape if:
+                first < 0 or rows.len % 3 != 0 or rows.len / 3 != sizes.len
+                sizes.len.u64() > 0x8000000000000000.u64() - first.u64()
+            total =
+                for index in 0..<sizes.len |prior: mutable u64 = 0, sizes| -> prior:
+                    raise PageWindowError.Shape if:
+                        rows[3 * index] != index.i64()
+                        rows[3 * index + 1] != first + index.i64()
+                    stop = rows[3 * index + 2]
+                    raise PageWindowError.Shape if stop < 0 or stop.u64() < prior
+                    sizes[index] <- stop.u64() - prior
+                    prior <- stop.u64()
+            raise PageWindowError.Shape if total != used.u64()
