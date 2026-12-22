@@ -20,7 +20,11 @@ if they hold. `failure_bound` bounds one expert's failure rate, and
 `verifier_rates` how often a verifier accepts wrong answers and rejects right
 ones. `verified_risk` then bounds the risk of an answer the verifier accepted.
 
-Ownership. The library keeps no memory and no open file between calls. A store
+Learners (`learner` calls) are described in the file of that name beside this one.
+
+Ownership. The library keeps memory between calls only for an opened learner,
+until it is closed, and for expert libraries it has loaded,
+as many as `keep_libraries` allows. It keeps no other open file. A store
 is named by its path and by a receipt of 5 numbers: store, generation,
 transaction, clock and entries. Every array is a pointer and a length in
 elements, borrowed for the call only. A written array must not overlap another
@@ -38,7 +42,8 @@ success. Running out of memory ends the process, as everywhere in Elisa.
 
 Threads. Calls on different stores and notes may run at the same time on any
 threads. Several processes and threads may use one store, which receipts and a
-file lock keep consistent. A note takes one call at a time.
+file lock keep consistent. A note takes one call at a time. Calls that load or
+ask expert libraries may only run one at a time in a process.
 
 Compatibility. `elisa_agent_abi_version` is 1 for every library with this
 interface. A change that would break a caller raises it. New functions and new
@@ -49,6 +54,7 @@ include "../storage/channel_writes.elisa.inc"
 include "../storage/channel_points.elisa.inc"
 include "../abi/working_channel.elisa"
 include "../evidence/decisions.elisa.inc"
+include "./learner.elisa.inc"
 
 module AgentInterface:
     private:
@@ -134,6 +140,14 @@ module AgentInterface:
                 21: "the note is too small for the value"
                 22: "what the note was derived from has changed"
                 23: "a level or a risk is not a probability, or the level is too small"
+                60: "no version, route or case has this number"
+                61: "the learner has no room for the case"
+                62: "a route that would change has no evidence, or has lost some"
+                63: "there are too few cases"
+                64: "a library could not be opened, or lacks a function it needs"
+                65: "a library broke its contract"
+                66: "the saved learner is damaged"
+                67: "the answer is larger than the memory lent for it"
                 _: "unknown status"
 
         def create(path: cstr, identity: u64, transaction: u64, capacity: u64, receipt: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:

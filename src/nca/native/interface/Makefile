@@ -6,7 +6,7 @@ $(if $(BUILD),,$(error set BUILD to a folder outside the source tree))
 $(if $(ELISA_LEARN_SOURCES),,$(error set ELISA_LEARN_SOURCES to the src folder of Elisa Learn))
 TESTS := ../../../../tests/interface/library
 FLAGS := -Wnever-leak=strict -fstrict-fp -O2 -I ../abi -I "$(ELISA_LEARN_SOURCES)"
-SOURCES := elisa_agent.elisa $(wildcard ../storage/*.elisa.inc ../*.elisa.inc ../abi/*.elisa ../evidence/*.elisa.inc ../learning/*.elisa.inc)
+SOURCES := elisa_agent.elisa $(wildcard ../storage/*.elisa.inc ../*.elisa.inc ../abi/*.elisa ../evidence/*.elisa.inc ../learning/*.elisa.inc ../retention/*.elisa.inc *.elisa.inc)
 SYSTEM := $(shell uname -s 2>/dev/null)
 LIBRARY := $(BUILD)/libelisa_agent$(if $(filter Darwin,$(SYSTEM)),.dylib,.so)
 LINKED := $(if $(filter Darwin,$(SYSTEM)),otool -L,ldd)
@@ -31,7 +31,18 @@ $(LIBRARY): $(BUILD)/elisa_agent.o
 $(BUILD)/consumer: $(TESTS)/consumer.c $(BUILD)/libelisa_agent.a $(BUILD)/elisa_agent.h
 	$(CC) -Wall -Wextra -Werror -O2 -I"$(BUILD)" -o "$@" "$<" $(BUILD)/libelisa_agent.a -lm -lpthread
 
-test: library $(BUILD)/consumer
+# The expert libraries the tests ask.
+$(BUILD)/experts/%.so: ../../../../tests/native/%.elisa
+	mkdir -p "$(BUILD)/experts"
+	ELISA_STAGE1_PIC=1 "$(ELISAC)" $(FLAGS) -emit obj -o "$(BUILD)/experts/$*.o" "$<"
+	$(CC) -shared -o "$@" "$(BUILD)/experts/$*.o"
+
+$(BUILD)/learner: $(TESTS)/learner.c $(BUILD)/libelisa_agent.a $(BUILD)/elisa_agent.h $(addprefix $(BUILD)/experts/,expert.so hesitant.so learner.so)
+	$(CC) -Wall -Wextra -Werror -O2 -I"$(BUILD)" -o "$@" "$<" $(BUILD)/libelisa_agent.a -lm
+
+test: library $(BUILD)/consumer $(BUILD)/learner
+	rm -f "$(BUILD)"/experts/store "$(BUILD)"/experts/store.*
+	"$(BUILD)/learner" "$(BUILD)/experts"
 	rm -f "$(BUILD)"/store "$(BUILD)"/store.*
 	"$(BUILD)/consumer" "$(BUILD)/store"
 	for file in "$(LIBRARY)" "$(BUILD)/consumer"; do \
