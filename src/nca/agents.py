@@ -88,11 +88,11 @@ def home() -> Path:
     return Path.home() / ".elisapkg" / "agent"
 
 
-def _blob_path(sha256: str) -> Path:
+def _blob_path(sha256: str, root: Path | None = None) -> Path:
     digest = sha256.removeprefix("sha256:")
     if not _DIGEST.fullmatch(digest):
         raise ValueError(f"{sha256!r} is not a SHA-256 digest of 64 lowercase hexadecimal digits")
-    return home() / "blobs" / "sha256" / digest
+    return (home() if root is None else root) / "blobs" / "sha256" / digest
 
 
 def blob(sha256: str) -> Path:
@@ -108,14 +108,15 @@ def blob(sha256: str) -> Path:
     return path
 
 
-def admit_blob(source: Path) -> str:
-    """Copy the file ``source`` into the blob directory and return its
-    digest as ``sha256:…``. Admitting equal contents again changes nothing."""
+def admit_blob(source: Path, root: Path | None = None) -> str:
+    """Copy the file ``source`` into the blob directory of ``root``, by default
+    the agent home, and return its digest as ``sha256:…``. Admitting equal
+    contents again changes nothing."""
     hashing = hashlib.sha256()
     with source.open("rb") as stream:
         while chunk := stream.read(1 << 20):
             hashing.update(chunk)
-    path = _blob_path(hashing.hexdigest())
+    path = _blob_path(hashing.hexdigest(), root)
     if not path.is_file():
         _private(path.parent)
         staged = path.with_name(f".{path.name}.{os.getpid()}")
@@ -181,6 +182,21 @@ def _agent(root: Path, name: str) -> Path:
 def _private(directory: Path) -> Path:
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     return directory
+
+
+def write_package_folder(folder: Path, store: Store, packages: Sequence[Package],
+                         blobs: Sequence[Path] = ()) -> None:
+    """Write ``packages``, every object of ``store`` and the files ``blobs`` as a package folder,
+    which programs without Python also read: its ``agent.lock`` lists the packages, and
+    ``store`` and ``blobs`` are laid out as in the agent home."""
+    if missing := [package.name for package in packages if package.ref not in store]:
+        raise ValueError("the store lacks the packages " + ", ".join(missing))
+    folder.mkdir(parents=True, exist_ok=True)
+    for source in blobs:
+        admit_blob(source, folder)
+    store.save(folder / "store")
+    lock = Lock(core_version(), tuple(sorted(packages, key=lambda package: package.name)))
+    (folder / "agent.lock").write_text(json.dumps(lock.data(), indent=2) + "\n")
 
 
 def _check(lock: Lock, root: Path) -> None:

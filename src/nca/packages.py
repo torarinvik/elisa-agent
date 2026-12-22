@@ -29,11 +29,20 @@ under the ``nca.packages`` entry-point group, puts them into the store and
 binds their names (§28.6). A distribution contributes a package by naming a
 callable that takes the store and returns the reference of what it put
 there, so domains need no registration in the core and can ship separately.
+
+A package can also be a folder that Elisa and C read without Python
+(``native/packages/folders.elisa.inc``); ``nca.agents.write_package_folder``
+writes one. A distribution that ships such a folder contributes it with
+``contribute = from_folder(Path(__file__).with_name("package"))``, and
+``expert_library`` gives the checked native library of one of its experts.
 """
 
 from __future__ import annotations
 
+import os
 from collections.abc import Callable, Generator, Sequence
+from pathlib import Path
+from types import ModuleType
 from typing import Any
 
 from nca.abi import (App, Calls, Contract, Manifest, Message, Module, Slot, format_type,
@@ -41,6 +50,8 @@ from nca.abi import (App, Calls, Contract, Manifest, Message, Module, Slot, form
 from nca.kernel import Kernel
 from nca.loader import ExpertStore, LazyExpert
 from nca.objects import Composite, Constructor, Names, Primitive, Ref, Store
+from nca.objects.store import refused
+from nca.native import library_path, load
 from nca.optimize import slot_calls
 from nca.index import ProducerIndex
 from nca.planner import Given, Map, Plan, plan_stable_indexed
@@ -316,3 +327,54 @@ def discover(store: Store, names: Names | None = None, group: str = GROUP) -> Na
             names.bind(entry.name, previous)
             raise ValueError(f"package {entry.name} is already bound to {previous}")
     return names
+
+
+def _artifacts() -> ModuleType:
+    kernel = load("artifacts")
+    if kernel is None:
+        raise RuntimeError("reading package folders needs the compiled artifacts kernel")
+    return kernel
+
+
+def listed(*folders: Path) -> dict[str, tuple[Path, Ref]]:
+    """The packages that package folders list, by name: the folder of each and its reference.
+
+    Every object in the folders is checked first. A name listed twice is an error.
+    """
+    kernel = _artifacts()
+    try:
+        found = kernel.listed_packages(b"".join(library_path(folder) for folder in folders))
+    except kernel.PackageError as error:
+        raise refused(", ".join(map(str, folders)), error) from error
+    texts, ends = found["texts"], [0, *found["ends"]]
+    columns = [texts[start:end].decode() for start, end in zip(ends, ends[1:])]
+    return {name: (folders[owner], reference) for name, reference, owner
+            in zip(columns[::4], columns[3::4], found["folders"], strict=True)}
+
+
+def from_folder(folder: Path, name: str | None = None) -> Callable[[Store], Ref]:
+    """A contribution for ``discover``: package ``name`` of the package folder ``folder``, or the
+    only one it lists. The folder is read, and all its objects put into the store, when called."""
+    def contribute(store: Store) -> Ref:
+        packages = listed(folder)
+        if name is None and len(packages) != 1:
+            raise ValueError(f"{folder} lists {len(packages)} packages; name one")
+        if name is not None and name not in packages:
+            raise LookupError(f"{folder} lists no package {name}")
+        _, reference = packages[name if name is not None else next(iter(packages))]
+        store.update(Store.open(folder / "store"))
+        return reference
+
+    return contribute
+
+
+def expert_library(folder: Path, reference: Ref) -> Path:
+    """The library in ``folder`` that implements the expert ``reference`` names, once its bytes
+    match the digest the expert's object gives as weights and its manifest matches the object's.
+    Opening it to compare runs its initialisers."""
+    kernel = _artifacts()
+    try:
+        path = kernel.expert_library(library_path(folder)[:-1], reference.encode())
+    except kernel.PackageError as error:
+        raise refused(f"{folder}: {reference}", error) from error
+    return Path(os.fsdecode(path[:-1]))
