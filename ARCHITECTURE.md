@@ -812,6 +812,26 @@ each step writes, and retention bounds only what can be read back.
 [`tests/native/live`](tests/native/live) steps a loop over two expert
 libraries and a store and reopens it.
 
+### Memory from C and other languages
+
+[`elisa_agent.elisa`](src/nca/native/interface/elisa_agent.elisa) offers the
+core's memory as a C library, with a header the compiler generates. Its
+opening comment states who owns what, the status numbers, the thread rules
+and how versions change. A *store* is a file of named channels that survives
+a restart. A *note* is a `WorkingChannel` scratchpad slot in memory the
+caller owns, which expires when what it was derived from changes.
+
+```sh
+make -C src/nca/native/interface library ELISAC=/path/to/elisac-stage1 BUILD=/tmp/elisa-agent
+```
+
+This builds a shared library, a static one and `elisa_agent.h`. Building and
+using them needs no Python. The `test` target also runs the
+[C caller](tests/interface/library/consumer.c), and
+[`test_library.py`](tests/interface/test_library.py) reads the store that
+caller wrote through `IndexedStore`. Pins, supersession, records, compaction
+and the rest of the core have no C functions yet.
+
 ### Persistent routed batches
 
 Build the [standalone runner](src/nca/native/runner/runner.elisa) with
@@ -5564,6 +5584,8 @@ For consecutive steps, Elisa's `PageWindow::window_points` fills the
 request buffer. `PageWindow::window_sizes` checks request indices, steps,
 monotone byte ends and the final byte count before callers consume the
 lengths. Discard the output on error, including missing rows.
+`PageWindow::finish_window` checks the steps and remaining capacity of up
+to two resident rows before it appends their bytes to that buffer.
 The snapshot cache shares the remaining byte and entry budgets with
 the interactive cache. The per-call entry limit may restrict it further.
 Set `WorkingMemory(..., resident_entries=n)` to bound the number of
@@ -5571,8 +5593,6 @@ cached pages even with empty encodings. By default only configured byte
 limits apply. Neither cap covers pending writes, policy metadata or
 temporary buffers used to materialize bulk reads. The receipt counts pending reads and cache hits together.
 These reads keep their own statistics and bypass interactive policy training.
-`PageWindow::finish_window` checks the steps and remaining capacity of up
-to two resident rows before it appends their bytes to that buffer.
 
 For indexed working memory, `WorkingMemory.read_and_replay_into` accepts
 the same buffers plus a sequence of byte budgets. One native call returns

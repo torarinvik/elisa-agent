@@ -1,0 +1,188 @@
+"""
+The C interface of the agent core's memory, from which the compiler also
+generates `elisa_agent.h`. The library needs nothing but the system's C library.
+
+Two kinds of memory are offered. A store is a file of named channels, each
+holding entries under increasing addresses, which survives a restart. A note is
+one derived value in memory the caller owns, which expires with what it was
+derived from.
+
+Ownership. The library keeps no memory and no open file between calls. A store
+is named by its path and by a receipt of 5 numbers: store, generation,
+transaction, clock and entries. Every array is a pointer and a length in
+elements, borrowed for the call only. A written array must not overlap another
+argument. Paths end with a zero byte. Names are UTF-8 without one.
+
+Versions. A write or a read states the receipt it builds on. If another writer
+has changed the store since, the call answers 3 and changes nothing: inspect
+the store and decide again. `create` never replaces a file. After status 5 the
+caller cannot know whether a write was kept, and must inspect the store.
+
+Errors. Every call that can fail returns a status, 0 on success, which
+`elisa_agent_status_text` describes. No error unwinds into the caller. Outputs
+of a failed call are undefined, except that a receipt is only replaced on
+success. Running out of memory ends the process, as everywhere in Elisa.
+
+Threads. Calls on different stores and notes may run at the same time on any
+threads. Several processes and threads may use one store, which receipts and a
+file lock keep consistent. A note takes one call at a time.
+
+Compatibility. `elisa_agent_abi_version` is 1 for every library with this
+interface. A change that would break a caller raises it. New functions and new
+status numbers do not. Compare it before the first call.
+"""
+include "../storage/directory.elisa.inc"
+include "../storage/channel_writes.elisa.inc"
+include "../storage/channel_points.elisa.inc"
+include "../abi/working_channel.elisa"
+
+module AgentInterface:
+    private:
+        # `rows` has a request, an address and the end of its bytes for each entry found.
+        def placed(rows: view[i64], sizes: mutable view[i64]) -> i32 can[Abort.Panic]:
+            for index in 0..<sizes.len |sizes|:
+                sizes[index] <- -1
+            for row in 0..<(rows.len / 3) |sizes, start: mutable i64 = 0|:
+                sizes[rows[3 * row].usize()] <- rows[3 * row + 2] - start
+                start <- rows[3 * row + 2]
+            Success
+
+        const Success: i32 = 0
+        const Shape: i32 = 20
+        const Full: i32 = 21
+        const Expired: i32 = 22
+        const Budget: usize = 0x7fffffffffffffff
+
+        def storing(reason: RootError) -> i32:
+            match reason:
+                RootError.Corrupt: 1
+                RootError.Unsupported: 2
+                RootError.Conflict: 3
+                RootError.Storage: 4
+                RootError.Uncertain: 5
+                RootError.Exhausted: 6
+                RootError.Capacity: 7
+                RootError.RetainedParent: 8
+                RootError.MissingParent: 9
+                RootError.DigestMismatch: 10
+                RootError.SupersessionType: 11
+
+        def noting(reason: ChannelError) -> i32:
+            match reason:
+                ChannelError.Shape: Shape
+                ChannelError.Full: Full
+                ChannelError.Expired: Expired
+
+        def given(receipt: PageReceipt, output: mutable view[u64]) -> i32 can[Abort.Panic]:
+            values: u64[5] = [receipt.store, receipt.generation, receipt.transaction, receipt.clock, receipt.entries.u64()]
+            for index in 0..<5 |output|:
+                output[index] <- values[index]
+            Success
+
+        def taken(values: view[u64]) -> PageReceipt can[Abort.Panic]:
+            PageReceipt{store: values[0], generation: values[1], transaction: values[2], clock: values[3], entries: values[4].usize()}
+
+        def basis(values: view[u64]) -> WorkingChannel::Basis can[Abort.Panic]:
+            WorkingChannel::Basis{session: values[0], observations: values[1], model: values[2]}
+
+        def filled(ticket: WorkingChannel::Ticket, output: mutable view[u64]) -> i32 can[Abort.Panic]:
+            output[0] <- ticket.basis.session
+            output[1] <- ticket.basis.observations
+            output[2] <- ticket.basis.model
+            output[3] <- ticket.revision
+            Success
+
+    public:
+        def version() -> u32:
+            1
+
+        def text(status: i32) -> cstr:
+            match status:
+                0: "success"
+                1: "the store is damaged"
+                2: "the store has a format this library does not read"
+                3: "the store has changed since the receipt, or the request contradicts itself"
+                4: "the file could not be read or written"
+                5: "the write may or may not have been kept: inspect the store"
+                6: "the store has no numbers left"
+                7: "the store, or the memory lent for the answer, is too small"
+                8: "a retained entry depends on this one"
+                9: "an entry this one depends on is missing"
+                10: "an entry does not match its digest"
+                11: "an entry cannot take the place of one of another kind"
+                20: "an array does not have the size the call needs"
+                21: "the note is too small for the value"
+                22: "what the note was derived from has changed"
+                _: "unknown status"
+
+        def create(path: cstr, identity: u64, transaction: u64, capacity: u64, receipt: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            return Shape if receipt.len != 5
+            catch IndexedPages::create_channels(path, identity, transaction, capacity, Budget):
+                created: given(created, receipt)
+                error reason: storing(reason)
+
+        def inspect(path: cstr, receipt: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            return Shape if receipt.len != 5
+            catch IndexedPages::inspect(path, Budget):
+                found: given(found, receipt)
+                error reason: storing(reason)
+
+        # Add one entry, move the clock, and drop the channel's entries older than `before`.
+        def write(path: cstr, receipt: mutable view[u64], transaction: u64, clock: u64, name: view[u8], address: u64, value: view[u8], before: i64) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            return Shape if receipt.len != 5
+            writes: darray[ChannelWrite] = [ChannelWrite{address: address, bytes: value, key: value[0:0]}]
+            batches: darray[ChannelBatch] = [ChannelBatch{name: name, writes: writes, before: before}]
+            catch IndexedPages::write_frame(path, taken(receipt), transaction, clock, &batches, Budget):
+                written: given(written, receipt)
+                error reason: storing(reason)
+
+        # Read the entries of a channel at the given addresses into `data`, one after another.
+        # `sizes` receives each entry's length, or -1 where the channel has none.
+        def read(path: cstr, receipt: view[u64], name: view[u8], addresses: view[i64], sizes: mutable view[i64], data: mutable view[u8]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast, Global{Read,Write}]:
+            return Shape if receipt.len != 5 or sizes.len != addresses.len
+            points: darray[i64] = [0 if place % 2 == 0 else addresses[place / 2] for place in 0..<(2 * addresses.len)]
+            rows: mutable darray[i64] = [0 for _ in 0..<(3 * addresses.len)]
+            states: darray[ChannelState] = [ChannelState{retention: 0, pending: false, encoded: name[0:0]}]
+            spelling: darray[u8] = darray[u8](name)
+            names: darray[sview] = [spelling.as_sview()]
+            catch (IndexedPages::read_working_into(path, taken(receipt), &states, &names, points[:], rows[:], data, ResidentBudget{bytes: 0, entries: 0}, Budget) can Global{Read,Write}):
+                found:
+                    placed(rows[0:3 * found.rows.usize()], sizes)
+                error reason:
+                    storing(reason)
+
+        def note_begin(slot: view[u8], current: view[u64], ticket: mutable view[u64]) -> i32 can[Abort.Panic]:
+            return Shape if current.len != 3 or ticket.len != 4
+            catch WorkingChannel::ticket(slot, basis(current)):
+                pending: filled(pending, ticket)
+                error reason: noting(reason)
+
+        # Keep a value computed since `ticket` was given, if nothing it depends on has changed.
+        def note_commit(slot: mutable view[u8], ticket: mutable view[u64], current: view[u64], value: view[u8]) -> i32 can[Abort.Panic]:
+            return Shape if current.len != 3 or ticket.len != 4
+            pending = WorkingChannel::Ticket{basis: basis(ticket), revision: ticket[3]}
+            catch WorkingChannel::commit(slot, pending, basis(current), value):
+                kept: filled(kept, ticket)
+                error reason: noting(reason)
+
+        def note_recall(slot: view[u8], ticket: view[u64], current: view[u64], value: mutable view[u8], size: mutable view[u64]) -> i32 can[Abort.Panic]:
+            return Shape if current.len != 3 or ticket.len != 4 or size.len != 1
+            catch WorkingChannel::recall(slot, WorkingChannel::Ticket{basis: basis(ticket), revision: ticket[3]}, basis(current)):
+                kept:
+                    return Full if kept.len > value.len
+                    for index, byte in kept.enumerate() |value|:
+                        value[index] <- byte
+                    size[0] <- kept.len.u64()
+                    Success
+                error reason:
+                    noting(reason)
+
+export fn elisa_agent_abi_version() -> u32 = AgentInterface::version
+export fn elisa_agent_status_text(status: i32) -> cstr = AgentInterface::text
+export fn elisa_agent_store_create(path: cstr, identity: u64, transaction: u64, capacity: u64, receipt: mutable view[u64]) -> i32 = AgentInterface::create
+export fn elisa_agent_store_inspect(path: cstr, receipt: mutable view[u64]) -> i32 = AgentInterface::inspect
+export fn elisa_agent_store_write(path: cstr, receipt: mutable view[u64], transaction: u64, clock: u64, name: view[u8], address: u64, value: view[u8], before: i64) -> i32 = AgentInterface::write
+export fn elisa_agent_store_read(path: cstr, receipt: view[u64], name: view[u8], addresses: view[i64], sizes: mutable view[i64], data: mutable view[u8]) -> i32 = AgentInterface::read
+export fn elisa_agent_note_begin(slot: view[u8], current: view[u64], ticket: mutable view[u64]) -> i32 = AgentInterface::note_begin
+export fn elisa_agent_note_commit(slot: mutable view[u8], ticket: mutable view[u64], current: view[u64], value: view[u8]) -> i32 = AgentInterface::note_commit
+export fn elisa_agent_note_recall(slot: view[u8], ticket: view[u64], current: view[u64], value: mutable view[u8], size: mutable view[u64]) -> i32 = AgentInterface::note_recall
