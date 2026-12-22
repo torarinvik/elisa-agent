@@ -126,6 +126,13 @@ Measurements, including negative results, are in the dated research diary.
     uv sync
     uv run pytest
 
+`tests/python_loops.txt` lists the Python that still loops, and a test fails
+when it grows: recurring work belongs in Elisa. The C library is built and
+tested where Python can neither start nor load by
+
+    make -C src/nca/native/interface test-without-python \
+        ELISA_LEARN_SOURCES=path/to/elisa-learn/src BUILD=/tmp/elisa-agent
+
 A released core is installed from `requirements.lock`, which pins every
 dependency and the build backend by hash. It is generated from `uv.lock`, and
 a test fails when the two differ. After changing a dependency, regenerate it:

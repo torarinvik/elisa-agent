@@ -11,7 +11,7 @@ SYSTEM := $(shell uname -s 2>/dev/null)
 LIBRARY := $(BUILD)/libelisa_agent$(if $(filter Darwin,$(SYSTEM)),.dylib,.so)
 LINKED := $(if $(filter Darwin,$(SYSTEM)),otool -L,ldd)
 
-.PHONY: library test
+.PHONY: library test test-without-python
 library: $(LIBRARY) $(BUILD)/libelisa_agent.a $(BUILD)/elisa_agent.h
 
 $(BUILD)/elisa_agent.o: $(SOURCES)
@@ -62,3 +62,11 @@ test: library $(PROGRAMS) $(EXPERTS)
 		$(LINKED) "$$file" > "$(BUILD)/linked" || exit 1; \
 		if grep -i 'libpython\|Python\.framework' "$(BUILD)/linked"; then echo "$$file needs Python" >&2; exit 1; fi; \
 	done
+
+# Builds and tests the library anew while Python can neither start nor load. Elisa Learn keeps the script that
+# withholds Python, beside its sources, and checks first that it stops programs that use it. The compiler's launcher
+# would use Python to check that it is up to date, and is told not to.
+WITHOUT_PYTHON := $(ELISA_LEARN_SOURCES)/../scripts/without_python.sh
+test-without-python:
+	"$(WITHOUT_PYTHON)" --self-test
+	ELISA_ALLOW_STALE_STAGE1=1 "$(WITHOUT_PYTHON)" $(MAKE) --always-make test
