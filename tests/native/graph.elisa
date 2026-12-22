@@ -21,7 +21,7 @@ def mapped_episode(polymorphic: bool) -> i32 can[Abort.Panic, Memory.Allocate, U
         witness: mutable i64[24] = []
         catch Specialize::map_batch(arities[0:3], program[0:program.count], rules[0:2], available[0:2], goal[0:goal.count], request[0:3], 256, pool[0:64], records[0:64], cache[0:64], terms[0:64], witness[0:24]):
             used:
-                [word for word in witness[1:used]]
+                witness[1:used].clone()
             error failure:
                 return 1
     map_program: darray[i64] =
@@ -75,7 +75,7 @@ def computed_map_episode() -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.Point
         witness: mutable i64[24] = []
         catch Specialize::map_batch(arities[0:4], program[0:8], rules[0:3], available[0:1], goal[0:2], request[0:3], 256, pool[0:64], records[0:64], cache[0:64], terms[0:64], witness[0:24]):
             used:
-                [word for word in witness[1:used]]
+                witness[1:used].clone()
             error failure:
                 return 1
     installed: darray[i64] =
@@ -250,7 +250,7 @@ def main() -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.P
         witness: mutable i64[16] = []
         catch Specialize::map_indexed_batch(arities[0:4], program[0:6], rules[0:2], types[0:3], type_ends[0:3], inputs[0:2], requests[0:3], 256, expanded[0:8], pool[0:64], records[0:64], cache[0:64], terms[0:64], witness[0:16]):
             used:
-                [word for word in witness[1:used]]
+                witness[1:used].clone()
             error failure:
                 return 1
     expert: PortExpert = PortExpert{library: "./ports.so", inputs: [0, 1], output: 2, cost: 2, abi: 2}

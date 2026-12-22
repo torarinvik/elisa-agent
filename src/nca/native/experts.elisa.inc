@@ -362,8 +362,8 @@ module Native:
                     raise EpisodeError.InvalidObservation if reward >= 0.0
             # Publish evidence only after the whole episode succeeds. Output buffers
             # are scratch until then. Keep integer counts exact in the f64 posterior.
-            counts: mutable darray[i64] = [count for count in confirmed]
-            rewards: mutable darray[f64] = [reward for reward in paid]
+            counts: mutable darray[i64] = confirmed.clone()
+            rewards: mutable darray[f64] = paid.clone()
             outcome, last, size =
                 spent, attempts, accepted, last, size, failed, released =
                     scratch: mutable darray[u8] = [0 for _ in 0..<(intermediate_capacity if route.indices.count > 1 else 0)]

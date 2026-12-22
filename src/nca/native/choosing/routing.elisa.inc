@@ -543,8 +543,8 @@ extend Native:
                     keyed[owner] <- true
             keyring: Keyring = Keyring{keys: keys, owners: owners, norms: norms[0:norms.count], keyed: keyed[0:keyed.count], sharpness: routing.sharpness}
             # Publish evidence only after the whole batch succeeds.
-            counts: mutable darray[i64] = [count for count in confirmed]
-            rewards: mutable darray[f64] = [reward for reward in paid]
+            counts: mutable darray[i64] = confirmed.clone()
+            rewards: mutable darray[f64] = paid.clone()
             outcome: Outcome = |counts, rewards, output, lengths, choices|
                 asking: mutable Asking =
                     library: cstr = (&describer[0]).cast[cstr] can Unsafe.PointerCast

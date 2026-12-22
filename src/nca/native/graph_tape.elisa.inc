@@ -152,7 +152,7 @@ module GraphTape:
                             index: i64 = -1 if sequence >= 0 else try given_index(witness[first + 1:limit], givens)
                             tokens: darray[i64] =
                                 raise EpisodeError.ResourceLimit if typed and limit - first - 1 > type_cells
-                                [token for token in witness[first + 1:limit]] if typed else []
+                                witness[first + 1:limit].clone() if typed else []
                             Node{type_handle: givens[index].handle if index >= 0 else -1, opcode: -1 - index if index >= 0 else -1, first: limit, limit: limit, price: 0, tokens: tokens}
                         elif origin == -2 and sequence >= 0:
                             raise EpisodeError.InvalidContract if arity != 2

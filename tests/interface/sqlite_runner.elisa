@@ -50,7 +50,7 @@ module BatchStorage:
                     return null if result.rows == 0
                     final: usize = (3 * (result.rows - 1)).usize()
                     start: usize = cells[final - 1].usize() if result.rows > 1 else 0
-                    Found{address: cells[final + 1], bytes: [byte for byte in payload[start:cells[final + 2].usize()]]}
+                    Found{address: cells[final + 1], bytes: payload[start:cells[final + 2].usize()].clone()}
                 error failure:
                     raise RunnerError.Store if failure != PageJournalError.OutputCapacity or room > 1073741824
                     try read(store, channel, first, last, 2 * rows, 2 * room)

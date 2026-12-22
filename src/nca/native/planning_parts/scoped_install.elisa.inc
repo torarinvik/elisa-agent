@@ -220,8 +220,8 @@ extend Specialize:
         # Adds the element of a sequence type to the catalog, and its element's, each as a type
         # and as a scope holding it alone.
         def add_element_chain(catalog: mutable ScopeCatalog&, number: i64, sequence: i64) -> void can[Memory.Allocate, Abort.Panic]:
-            while term.count > 0 and term[0] == sequence |term: mutable darray[i64] = [word for word in WordTables::entry(&catalog.types, number)], catalog|:
-                element: darray[i64] = [word for word in term[1:term.count]]
+            while term.count > 0 and term[0] == sequence |term: mutable darray[i64] = WordTables::entry(&catalog.types, number).clone(), catalog|:
+                element: darray[i64] = term[1:term.count].clone()
                 _ = |catalog|
                     members: darray[i64] = [WordTables::intern(catalog.types, element[0:element.count])]
                     _ = add_scope(catalog, element[0:element.count], members[0:1])

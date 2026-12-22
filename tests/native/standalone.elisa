@@ -74,7 +74,7 @@ def connected_episode() -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerC
         result_words: mutable i64[16] = []
         catch Specialize::map_indexed_batch(arities[0:4], program[0:7], ends[0:3], types[0:2], limits[0:2], givens[0:1], requests[0:3], 256, expanded[0:8], pool[0:64], records[0:64], cache[0:64], terms[0:64], result_words[0:16]):
             used:
-                [word for word in result_words[1:used]]
+                result_words[1:used].clone()
             error failure:
                 return 1
     second: Expert = Expert{library: "./expert.so", input_type: 1, output_type: 2, cost: 2}

@@ -570,7 +570,7 @@ module InquiryLoop:
     # first by its pivot and `view`, as the learner sees it.
     def shared(settings: Inquirer&, state: Inquiring&, view: view[i64], imaged: bool) -> Shared can[Memory.Allocate, Abort.Panic]:
         grouped: ActionGroups = grouping(state)
-        codes: darray[i64] = ([code for code in state.codes] if settings.turns.len == settings.probes else [code for row in 0..<state.good.count for code in seen_row(settings, state, state.codes[row * settings.probes..<(row + 1) * settings.probes], state.actions[row].usize(), view, imaged)])
+        codes: darray[i64] = (state.codes.clone() if settings.turns.len == settings.probes else [code for row in 0..<state.good.count for code in seen_row(settings, state, state.codes[row * settings.probes..<(row + 1) * settings.probes], state.actions[row].usize(), view, imaged)])
         kinds: darray[i64] = [grouped.action_kinds[action.usize()] for action in state.actions]
         Shared{codes: codes, kinds: kinds, action_kinds: grouped.action_kinds, count: grouped.count, values: ((code if code > high else high for code in state.codes with high: i64 = 0) + 1).usize()}
 
@@ -596,7 +596,7 @@ module InquiryLoop:
     # `imaged` in its group's first image by the pivot and `view`. An unjudged action reads it
     # as it stands.
     def seen_row(settings: Inquirer&, state: Inquiring&, row: view[i64], number: usize, view: view[i64], imaged: bool) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
-        return [code for code in row] if 2 * number >= state.frames.count
+        return row.clone() if 2 * number >= state.frames.count
         turned: darray[i64] = [row[settings.turns[state.frames[2 * number + 1].usize() * settings.probes + probe].usize()] for probe in 0..<settings.probes]
         group: usize = state.frames[2 * number].usize()
         return turned if not imaged or not likened(settings, state, group)

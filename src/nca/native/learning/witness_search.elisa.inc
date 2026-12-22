@@ -118,7 +118,7 @@ extend Native:
         # The route remembered for the goal at this fuel, if any.
         def recalled(state: SearchState&, goal: Goal&, fuel: i64) -> darray[i64]? can[Memory.Allocate, Abort.Panic]:
             remembered: i64 = (found if found >= 0 or entry.fuel != fuel or not same_goal(entry.goal, goal) else index.i64() for index, entry in state.memo.enumerate() with found: i64 = -1)
-            [step for step in state.memo[remembered].route] if remembered >= 0 else null
+            state.memo[remembered].route.clone() if remembered >= 0 else null
 
         # The first scope input whose values are the goal's answers, if any.
         def given_input(goal: Goal&) -> i64?:
@@ -166,16 +166,16 @@ extend Native:
                 entering.state.shared.work <- entering.state.shared.work + outcome.work
                 outcome.route
             if entering.route.count == 0:
-                entering.state.shared.failed <- entering.state.shared.failed.push(FailedFallback{goal: Goal{scope: [kind for kind in goal.scope], inputs: [[[byte for byte in value] for value in example] for example in goal.inputs], output: goal.output, answers: [[byte for byte in answer] for answer in goal.answers]}, allowed: allowed})
+                entering.state.shared.failed <- entering.state.shared.failed.push(FailedFallback{goal: Goal{scope: goal.scope.clone(), inputs: [[value.clone() for value in example] for example in goal.inputs], output: goal.output, answers: [answer.clone() for answer in goal.answers]}, allowed: allowed})
 
         # The enumeration's work and route for the goal, empty where it finds none or its work
         # runs out. Its tables live in this function's arena, freed when it returns, so a
         # search's many fallbacks do not hold their tables until the search ends.
         def fallback_route(context: SearchContext&, goal: Goal&, allowed: i64) -> (work: i64, route: darray[i64]) can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             searched: EnumerationState =
-                space: EnumerationSpace = EnumerationSpace{experts: [expert for expert in context.fallback.experts], patterns: [pattern for pattern in context.fallback.patterns], arities: [arity for arity in context.fallback.arities], universe: [kind for kind in context.fallback.universe], scope: [kind for kind in goal.scope], target: goal.output, inputs: [[value for value in example] for example in goal.inputs], labels: [answer for answer in goal.answers], value_room: context.fallback.value_room}
+                space: EnumerationSpace = EnumerationSpace{experts: [expert for expert in context.fallback.experts], patterns: [pattern for pattern in context.fallback.patterns], arities: context.fallback.arities.clone(), universe: context.fallback.universe.clone(), scope: goal.scope.clone(), target: goal.output, inputs: [example.clone() for example in goal.inputs], labels: goal.answers.clone(), value_room: context.fallback.value_room}
                 enumerated(space, EnumerationState{kept: [], classes: [[] for _ in space.universe], layers: [[[] for _ in space.universe] for _ in 0..<(context.fallback_size + 1)], work: 0, limit: allowed, candidates: 0, evaluations: 0, exhausted: false, found: []}, context.fallback_size)
-            (searched.work, ([] if searched.exhausted else [entry for entry in searched.found]))
+            (searched.work, ([] if searched.exhausted else searched.found.clone()))
 
         # Every rule of `kind` producing the goal's type, in order, until one gives a route or the
         # expansions run out.
@@ -188,7 +188,7 @@ extend Native:
                 break if solved.route.count > 0 or solved.stopped
 
         def tried(context: SearchContext&, solved: Solved, index: i64, rule: SearchRule&, goal: Goal&, fuel: i64) -> Solved can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-            return Solved{state: solved.state, route: ([entry for entry in rule.head] if reproduces(context, rule, unargued(goal), goal) else []), stopped: false} if rule.phase == RulePhase.Constant
+            return Solved{state: solved.state, route: (rule.head.clone() if reproduces(context, rule, unargued(goal), goal) else []), stopped: false} if rule.phase == RulePhase.Constant
             return applications(context, solved, index, rule, goal) if rule.phase == RulePhase.Applied
             split(context, spent(solved), index, rule, goal, fuel)
 
@@ -248,7 +248,7 @@ extend Native:
                         break if solved.route.count > 0
 
         def children_solved(context: SearchContext&, entering: Solved, index: i64, rule: SearchRule&, goal: Goal&, answers: darray[darray[darray[u8]]]&, fuel: i64) -> Solved can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-            for input in 0..<rule.inputs.count |solved: mutable Solved = Solved{state: entering.state, route: [], stopped: false}, routes: mutable darray[i64] = [entry for entry in rule.head], complete: mutable bool = true| -> Solved{state: solved.state, route: (routes if complete and reproduces(context, rule, by_example(answers, goal), goal) else []), stopped: false}:
+            for input in 0..<rule.inputs.count |solved: mutable Solved = Solved{state: entering.state, route: [], stopped: false}, routes: mutable darray[i64] = rule.head.clone(), complete: mutable bool = true| -> Solved{state: solved.state, route: (routes if complete and reproduces(context, rule, by_example(answers, goal), goal) else []), stopped: false}:
                 solved <- solve(context, solved, Goal{scope: goal.scope, inputs: goal.inputs, output: rule.inputs[input], answers: answers[input]}, fuel - 1)
                 complete <- solved.route.count > 0
                 break if not complete
@@ -317,14 +317,14 @@ extend Native:
                 confidence: mutable f64 = 0.0
                 ExpertPorts.apply(&storage[0], storage.count, &edges[0], &edges[1], arguments.count, &storage[0], 0.usize(), &output[0], output.count, &confidence)
             return null if written < 0 or written.usize() > room or (not accepts_empty and written == 0)
-            [byte for byte in output[:written.usize()]]
+            output[:written.usize()].clone()
 
         # A version 1 step's answer on one message, with no previous output.
         def messaged(entry: void&, message: darray[u8]&, room: usize) -> darray[u8]? can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             return null if room == 0 or message.count == 0
             output: mutable darray[u8] = [0.u8() for _ in 0..<room]
             reply = unary_step(entry, message[:], &message[0], 0, output[:], 0, room)
-            [byte for byte in output[:reply.length.usize()]] if reply.length >= 0 else null
+            output[:reply.length.usize()].clone() if reply.length >= 0 else null
 
         def joined(arguments: darray[darray[u8]]&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
             for argument in arguments |storage: mutable darray[u8] = [0]| -> storage:
@@ -429,7 +429,7 @@ extend Native:
         # its answer.
         def target_goal(scope: view[i64], values: view[u8], value_ends: view[i64], first: usize, last: usize, goal: i64) -> Goal can[Memory.Allocate, Abort.Panic]:
             width: usize = scope.len + 1
-            Goal{scope: [kind for kind in scope], inputs: [[value_at(values, value_ends, example * width + position) for position in 0..<scope.len] for example in first..<last], output: goal, answers: [value_at(values, value_ends, example * width + scope.len) for example in first..<last]}
+            Goal{scope: scope.clone(), inputs: [[value_at(values, value_ends, example * width + position) for position in 0..<scope.len] for example in first..<last], output: goal, answers: [value_at(values, value_ends, example * width + scope.len) for example in first..<last]}
 
         # Expert `index`: its step, and its witness where it exports one.
         def search_expert(paths: view[u8], path_ends: view[i64], index: usize, variables: i64 = 0, inputs: i64 = 0, slots: i64 = 0) -> SearchExpert error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
@@ -474,4 +474,4 @@ extend Native:
             signatures, end = try slot_signatures(record, inputs_at + 1 + record[inputs_at].usize())
             raise EpisodeError.InvalidContract if end != record.len or signatures.count.i64() != experts[record[0]].slots
             raise EpisodeError.Unavailable if rule_phase == RulePhase.Decomposed and (experts[record[0]].witness == null if signatures.count == 0 else ((experts[record[0]].slot_witness == null and experts[record[0]].query_witness == null) or signatures.count != 1))
-            SearchRule{expert: record[0], output: record[1], phase: rule_phase, head: [(record[0] if entry == 0 else record[3 + entry]) for entry in 0..<(record[3].usize() + 1)], inputs: [kind for kind in record[(inputs_at + 1):(inputs_at + 1 + record[inputs_at].usize())]], slots: signatures}
+            SearchRule{expert: record[0], output: record[1], phase: rule_phase, head: [(record[0] if entry == 0 else record[3 + entry]) for entry in 0..<(record[3].usize() + 1)], inputs: record[(inputs_at + 1):(inputs_at + 1 + record[inputs_at].usize())].clone(), slots: signatures}

@@ -111,7 +111,7 @@ extend Native:
                     body: darray[i64] =
                         widths: darray[i64] = try GraphTape::binding_widths(contracts)
                         try MapWitness::body(witness, outer, outer[1:outer.len], widths[0:widths.count], episode.tape_cells, true)
-                    givens: darray[PortType] = [PortType{handle: 0, tokens: [token for token in outer[1:outer.len]]}]
+                    givens: darray[PortType] = [PortType{handle: 0, tokens: outer[1:outer.len].clone()}]
                     (givens, body)
                 if nested:
                     try prepare_nested_computed_map(contracts, givens, element, sequence, source_capacity, episode, target, body[0:body.count])
@@ -178,7 +178,7 @@ extend Native:
                 widths: darray[i64] = try GraphTape::binding_widths(contracts)
                 try MapWitness::nested_body(witness, source, target, widths[0:widths.count], episode.tape_cells)
             graph: darray[i64] =
-                givens: darray[PortType] = [PortType{handle: 0, tokens: [token for token in source[nested.depth:source.len]]}]
+                givens: darray[PortType] = [PortType{handle: 0, tokens: source[nested.depth:source.len].clone()}]
                 try prepare_typed_graph(contracts, givens, episode, target[nested.depth:target.len], nested.witness[0:nested.witness.count])
             (nested.depth, graph)
 

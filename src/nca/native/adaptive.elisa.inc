@@ -124,7 +124,7 @@ module AdaptivePlanning:
         # Publish counters and losses only after every plan and observation succeeds.
         def episode(depths: view[i64], costs: view[f64], rate: f64, settle: i64, period: i64, contexts: view[i64], visits: mutable view[i64], losses: mutable view[f64], reflex: i64, budget: i64, actions: i64, outcomes: i64, ends: view[i64], targets: view[i64], observations: view[i64], chances: view[f64], rewards: view[f64], leaves: view[f64], discount: f64) -> AdaptiveEpisode error[AdaptiveError] can[Feedback, Memory.Allocate, Abort.Panic]:
             picks, selected, values, steps, next_visits, next_losses =
-                for index, context in contexts.enumerate() |picks: mutable darray[i64] = [], selected: mutable darray[i64] = [], values: mutable darray[f64] = [], steps: mutable darray[i64] = [], next_visits: mutable darray[i64] = [count for count in visits], next_losses: mutable darray[f64] = [loss for loss in losses]| -> (picks, selected, values, steps, next_visits, next_losses):
+                for index, context in contexts.enumerate() |picks: mutable darray[i64] = [], selected: mutable darray[i64] = [], values: mutable darray[f64] = [], steps: mutable darray[i64] = [], next_visits: mutable darray[i64] = visits.clone(), next_losses: mutable darray[f64] = losses.clone()| -> (picks, selected, values, steps, next_visits, next_losses):
                     _ = |picks, selected, values, steps, next_losses|
                         planned: AdaptiveVisit = |next_losses|
                             start: i64 = context * depths.len.i64()
@@ -173,4 +173,4 @@ module AdaptivePlanning:
             can Feedback as Interaction:
                 can Feedback with Simulated(&state, workspace[0:workspace.count], draws, actions, ends, targets, observations, chances, rewards):
                     result: AdaptiveEpisode = try episode(depths, costs, rate, settle, period, contexts, visits, losses, reflex, budget, actions, outcomes, ends, targets, observations, chances, rewards, leaves, discount)
-                    return AdaptiveSimulation{actions: result.actions, depths: result.depths, values: result.values, steps: result.steps, observations: state.shown, rewards: state.paid, last_state: state.actual, final_belief: [weight for weight in workspace[0:belief.len]]}
+                    return AdaptiveSimulation{actions: result.actions, depths: result.depths, values: result.values, steps: result.steps, observations: state.shown, rewards: state.paid, last_state: state.actual, final_belief: workspace[0:belief.len].clone()}

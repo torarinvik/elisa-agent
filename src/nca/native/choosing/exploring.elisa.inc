@@ -93,7 +93,7 @@ extend Native:
             asked: mutable darray[i64]
 
         def explorer_for(exploration: Exploration) -> Explorer can[Memory.Allocate, Abort.Panic]:
-            Explorer{allowances: [value for value in exploration.allowances], given_up: [value for value in exploration.given_up], trust: [value for value in exploration.trust], taken: [count for count in exploration.taken], last: [step for step in exploration.last], step: exploration.tally[0], judged: exploration.tally[1], usual: exploration.usual[0]}
+            Explorer{allowances: exploration.allowances.clone(), given_up: exploration.given_up.clone(), trust: exploration.trust.clone(), taken: exploration.taken.clone(), last: exploration.last.clone(), step: exploration.tally[0], judged: exploration.tally[1], usual: exploration.usual[0]}
 
         def exploring_of(exploration: Exploration, group: i64) -> i64 can[Abort.Panic]:
             exploration.groups[group.usize()] if group >= 0 and group.usize() < exploration.groups.len else -1

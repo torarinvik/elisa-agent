@@ -79,7 +79,7 @@ extend Specialize:
 
         # The scope's givens: its key, then the map results kept for it.
         def givens_of(state: Grounding&, key: i64) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
-            while result >= 0 |result: mutable i64 = state.first_result[key], givens: mutable darray[i64] = [word for word in WordTables::entry(&state.keys, key)]| -> givens:
+            while result >= 0 |result: mutable i64 = state.first_result[key], givens: mutable darray[i64] = WordTables::entry(&state.keys, key).clone()| -> givens:
                 # A result's first word is its scope's key number.
                 givens.extend(state.results.words[state.results.starts[result] + 1:state.results.starts[result + 1]])
                 result <- state.next_result[result]

@@ -66,7 +66,7 @@ def exercise() -> i32 error[RootError] can[Abort.Panic, Memory.Allocate]:
     for length in 0..<64:
         return 11 if (try StoreRoots::selected(even[0:64], odd[0:length], 8210)).generation != 0
     for bit in 0..<512 |status: mutable i32 = 0| -> status:
-        damaged: mutable darray[u8] = [byte for byte in odd]
+        damaged: mutable darray[u8] = odd.clone()
         damaged[bit / 8] <- damaged[bit / 8] ^ (1.u8() << (bit % 8).u8())
         status <- 12 if (try StoreRoots::selected(even[0:64], damaged[0:64], 8210)).generation != 0
 
