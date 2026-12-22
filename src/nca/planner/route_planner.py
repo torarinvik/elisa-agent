@@ -8,7 +8,7 @@ and plans, which it returns as rows of numbers, become ``Plan`` objects.
 from __future__ import annotations
 
 import sys
-from collections.abc import Sequence, Set
+from collections.abc import Callable, Sequence, Set
 from types import ModuleType
 from typing import Any
 
@@ -44,12 +44,15 @@ def _calls(module: Module) -> list[float]:
 class RoutePlanner:
     """The native planner with ``modules`` installed in order."""
 
-    def __init__(self, kernel: ModuleType, modules: Sequence[Module] = ()) -> None:
-        self.modules: list[Module] = []
+    def __init__(self, kernel: ModuleType, modules: Sequence[Module] = (),
+                 twin_of: RoutePlanner | None = None) -> None:
+        """``twin_of`` is a planner to start from, which stays as it is."""
+        self.modules: list[Module] = [] if twin_of is None else list(twin_of.modules)
         self._kernel = kernel
-        self._planner = kernel.create(MOST_STEPS, MOST_NESTED)
+        self._planner = kernel.create(MOST_STEPS, MOST_NESTED) if twin_of is None else kernel.twin(twin_of._planner)
         self._types: list[TypeId] = []
         self._plans: dict[int, Plan] = {}
+        self._stand_ins: dict[int, Module] = {}
         self.install(modules)
 
     @classmethod
@@ -90,7 +93,29 @@ class RoutePlanner:
         plans = self._decoded(found["nodes"])
         return [(plans[plan], cost, risk) for plan, cost, risk in zip(found["plans"], found["costs"], found["risks"])]
 
-    def _ask(self, search: Any, available: Sequence[TypeId], goal: TypeId, fuel: int, required: Set[int],
+    def gaps(self, available: Sequence[TypeId], goal: TypeId, fuel: int, required: Set[int], arity: int,
+             stand_in: Callable[[Contract], Module]) -> list[tuple[Contract, Plan]]:
+        """Every contract with up to ``arity`` inputs that would give the request a route, and that route, with
+        ``stand_in`` of the contract in it."""
+        twin = RoutePlanner(self._kernel, twin_of=self)
+        found = twin._ask(self._kernel.gaps, available, goal, fuel, required, arity)
+        starts = [0, *found["ends"]]
+        contracts = [Contract(tuple([twin._type(term) for term in found["inputs"][first:stop]]), twin._type(output))
+                     for first, stop, output in zip(starts, starts[1:], found["outputs"])]
+        twin._stand_ins = dict(zip(found["experts"], map(stand_in, contracts)))
+        plans = twin._decoded(found["nodes"])
+        return [(contract, plans[plan]) for contract, plan in zip(contracts, found["plans"])]
+
+    def connectors(self, available: Sequence[TypeId], goal: TypeId, most: int,
+                   refused: Set[tuple[TypeId, TypeId]]) -> list[tuple[TypeId, TypeId]] | None:
+        """The new connectors on a way to the goal that needs the fewest, at most ``most``, or ``None``."""
+        pairs = "\n".join([f"{source} -> {target}" for source, target in sorted(refused)]).encode()
+        found = [int(term) for term in self._ask(self._kernel.connectors, available, goal, 1, (), most, pairs)]
+        if found == [-1]:
+            return None
+        return [(self._type(source), self._type(target)) for source, target in zip(found[::2], found[1::2])]
+
+    def _ask(self, search: Any, available: Sequence[TypeId], goal: TypeId, fuel: int, required: Set[int] | tuple[()],
              *rest: Any) -> Any:
         request = " ".join((*available, "->", goal)).encode()
         try:
@@ -117,10 +142,11 @@ class RoutePlanner:
             return Given(self._type(words[0]), None if words[1] < 0 else words[1])
         if kind == -2:
             return Map(self._type(words[0]), plans[words[1]], plans[words[2]])
-        contract = self.modules[kind].manifest.contract
+        module = self.modules[kind] if kind < len(self.modules) else self._stand_ins[kind]
+        contract = module.manifest.contract
         arguments = len(contract.inputs)
         slots = arguments + len(contract.slots)
-        return Apply(self.modules[kind], tuple([plans[node] for node in words[:arguments]]),
+        return Apply(module, tuple([plans[node] for node in words[:arguments]]),
                      tuple([plans[node] for node in words[arguments:slots]]),
                      tuple(zip(sorted(contract.variables), map(self._type, words[slots:]))))
 

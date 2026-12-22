@@ -47,6 +47,9 @@ module RoutePlans:
                 return Rules::count(rules) if words[0] == Planner::Mapped and WordTables::entry(&plans.nodes, words[3])[0] == Planner::Mapped
                 longest <- words[0] + 1 if words[0] >= longest else longest
 
+        def nothing_kept() -> KeptRoutes can[Memory.Allocate]:
+            KeptRoutes{asked: WordTables::empty(), runs: NumberMaps::empty(), plans: NumberMaps::empty()}
+
         def distinct(nodes: view[i64]) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
             for node in nodes |found: darray[i64] = []| -> found:
                 found.push(node) if node >= 0 and not (any known in found where known == node)
@@ -63,7 +66,7 @@ module RoutePlans:
                 words[1:(1 + Rows::size(&rules.inputs, words[0]) + stop - first)]
 
         def excluded_run(state: mutable PlannerState&, excluded: view[i64], run: i64) -> Selection can[Memory.Allocate, Abort.Panic]:
-            Closures::selected(&state.search.tables, run, excluded)
+            Closures::selected(&state.search.tables, run, run, excluded)
 
         # The shortest run of rules that has a route, up to `longest`, which does.
         def shortest_run(state: mutable PlannerState&, excluded: view[i64], goal: Goal, longest: i64) -> i64 error[PlannerError] can[Memory.Allocate, Abort.Panic]:
@@ -91,7 +94,14 @@ module RoutePlans:
 
         def created(most_steps: i64, most_nested: i64) -> RoutePlanner can[Memory.Allocate, Abort.Panic]:
             region memory(65536)
-            RoutePlanner{memory: move memory, state: PlannerState{rules: Rules::empty(), search: Planner::empty(most_steps, most_nested), kept: KeptRoutes{asked: WordTables::empty(), runs: NumberMaps::empty(), plans: NumberMaps::empty()}}}
+            RoutePlanner{memory: move memory, state: PlannerState{rules: Rules::empty(), search: Planner::empty(most_steps, most_nested), kept: nothing_kept()}}
+
+        # A planner with the same rules and types, to try others in. It has found nothing yet.
+        def twin(state: PlannerState&) -> RoutePlanner can[Memory.Allocate, Abort.Panic]:
+            region memory(65536)
+            search: mutable RouteSearch = Planner::empty(state.search.cost.most_steps, state.search.cost.most_nested)
+            search.tables.types <- state.search.tables.types.clone()
+            RoutePlanner{memory: move memory, state: PlannerState{rules: state.rules.clone(), search: search, kept: nothing_kept()}}
 
         # The nodes of the plans, each once, so that a node comes after those it is made of.
         def parts(rules: RuleTable&, plans: PlanTable&, wanted: view[i64]) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
@@ -111,6 +121,13 @@ module RoutePlans:
                 own: darray[SlotCharge] = [SlotCharge{fixed: calls[4 * place], rate: calls[4 * place + 1], expected_fixed: calls[4 * place + 2], expected_rate: calls[4 * place + 3]} for place in slot..<slot + entry.slots.targets.count]
                 _ = Rules::add(&state.rules, &state.search.tables.types, &entry, costs[index], own[:])
                 slot <- slot + entry.slots.targets.count
+
+        # The input and the output of each contract with one input, a line each.
+        def pairs(state: mutable PlannerState&, text: view[u8]) -> darray[i64] error[PlannerError] can[Memory.Allocate, Abort.Panic]:
+            for entry in try declarations(&state.search.tables.types, text) |found: darray[i64] = []| -> found:
+                raise PlannerError.Malformed if entry.inputs.count != 1 or entry.slots.targets.count > 0
+                found.push(entry.inputs[0])
+                found.push(entry.output)
 
         # Installs an expert as its library describes it (§93.4).
         def described_expert(state: mutable PlannerState&, manifest: ExpertManifest&) -> i64 error[PlannerError] can[Memory.Allocate, Abort.Panic]:

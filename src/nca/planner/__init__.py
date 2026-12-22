@@ -499,14 +499,25 @@ def plan(
     modules are tried in installation order. A sequence goal with no producing
     module is planned by mapping an elementwise plan over a source sequence.
     """
+    return plan_indexed(ProducerIndex(modules), available, goal, fuel, required)
+
+
+def plan_indexed(
+    index: ProducerIndex,
+    available: Sequence[TypeId],
+    goal: TypeId,
+    fuel: int = 8,
+    required: frozenset[int] = frozenset(),
+) -> Plan | None:
+    """``plan`` over an index that is kept, to which modules may be added between requests."""
     if fuel <= 0 or any(not 0 <= i < len(available) for i in required):
         return None
     if os.getenv("NCA_NATIVE") != "0":
         try:
-            return RoutePlanner.available(modules).shallow(available, goal, fuel, required)
+            return native_planner(index).shallow(available, goal, fuel, required)
         except UnsupportedContract as error:
-            warnings.warn(f"plan is using Python search ({error})", RuntimeWarning, stacklevel=2)
-    return _shallow(ProducerIndex(modules), len(modules), available, goal, fuel, required)
+            warnings.warn(f"plan is using Python search ({error})", RuntimeWarning, stacklevel=3)
+    return _shallow(index, index.size, available, goal, fuel, required)
 
 
 def plan_task(
@@ -552,7 +563,7 @@ def _witness_prefix(index: ProducerIndex, witness: Plan) -> int:
     return limit
 
 
-def _native_planner(index: ProducerIndex) -> RoutePlanner:
+def native_planner(index: ProducerIndex) -> RoutePlanner:
     """The Elisa planner over the modules of ``index``, which keeps it."""
     if index.native is None:
         index.native = RoutePlanner.available()
@@ -583,7 +594,7 @@ def plan_stable_indexed(
         return None
     if os.getenv("NCA_NATIVE") != "0":
         try:
-            index.routes[key] = found = _native_planner(index).stable(available, goal, fuel, required)
+            index.routes[key] = found = native_planner(index).stable(available, goal, fuel, required)
             return found[1]
         except UnsupportedContract as error:
             warnings.warn(f"plan_stable is using Python search ({error})", RuntimeWarning, stacklevel=2)

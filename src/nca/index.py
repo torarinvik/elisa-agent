@@ -91,9 +91,14 @@ class ProducerIndex:
     def append(self, module: Module) -> None:
         """Index a newly installed module after the others. Every cached result
         is keyed by a library prefix and stays valid (THEORY §12, Theorem 12.18)."""
-        self.modules.append(module)
+        self.extend((module,))
+
+    def extend(self, modules: Sequence[Module]) -> None:
+        """Index newly installed modules, in this order after the others."""
+        first = self.size
+        self.modules += modules
         if self._tabulated:
-            self._enter_from(self.size - 1)
+            self._enter_from(first)
 
     def _enter_from(self, first: int) -> None:
         """Enter the modules from position ``first`` on in the tables."""

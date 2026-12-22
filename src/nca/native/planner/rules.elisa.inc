@@ -3,8 +3,9 @@ The contracts of installed experts in the order they were installed, and the ind
 finds them by. Rule r is the expert installed after r others.
 
 A contract is written as its inputs, `->` and its output, types and `->` apart by spaces:
-`image seq[text] -> label`. One space parts them, so text never means other types than it lists. An input that is itself a way from some types to another, a slot
-(THEORY §20.1), stands in parentheses: `(?a -> ?b) seq[?a] -> seq[?b]`.
+`image seq[text] -> label`. One space parts them, so text never means other types than it lists. An
+input that is itself a way from some types to another, a slot (THEORY §20.1), stands in parentheses:
+`(?a -> ?b) seq[?a] -> seq[?b]`.
 
 An index is a chain, whose rules come in installation order, so a search over the first k rules
 stops at the first that is not among them. Results for the first k rules therefore stay valid when
@@ -56,10 +57,12 @@ struct RuleTable:
     prices: mutable PriceTable
     index: mutable RuleIndex
 
-# The rules a search may use: the first `limit` without `excluded`. Equal choices have equal numbers.
+# The rules a search may use: the first `limit` without `excluded` and without those from `apart` on other than the
+# last. Equal choices have equal numbers.
 struct Selection:
     number: i64
     limit: i64
+    apart: i64
     excluded: view[i64]
 
 struct Declaration:
@@ -163,6 +166,10 @@ module Rules:
             raise PlannerError.Malformed if stop != text.len or text[stop - 1] == Space
             Declaration{names: names, inputs: inputs, slots: slots, output: output}
 
+        # A contract without slots or variables.
+        def plain(inputs: view[i64], output: i64) -> Declaration can[Memory.Allocate, Abort.Panic]:
+            Declaration{names: [], inputs: inputs.clone(), slots: no_slots(), output: output}
+
         # `calls` has one entry for each slot.
         def add(rules: mutable RuleTable&, types: TypeTable&, declared: Declaration&, cost: f64, calls: view[SlotCharge]) -> i64 can[Memory.Allocate, Abort.Panic]:
             requires calls.len == declared.slots.targets.count
@@ -189,7 +196,7 @@ module Rules:
             arrowed(slots, contract.inputs, contract.output)
 
         def allows(chosen: Selection, rule: i64) -> bool can[Abort.Panic]:
-            rule < chosen.limit and not (any other in chosen.excluded where other == rule)
+            rule < chosen.limit and (rule < chosen.apart or rule == chosen.limit - 1) and not (any other in chosen.excluded where other == rule)
 
         def generic(rules: RuleTable&, types: TypeTable&, rule: i64) -> bool can[Abort.Panic]:
             not TypeTerms::ground(types, rules.outputs[rule])

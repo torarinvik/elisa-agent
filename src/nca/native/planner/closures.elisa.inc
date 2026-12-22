@@ -219,11 +219,11 @@ module Closures:
             SearchTables{types: TypeTerms::empty(), lists: WordTables::empty(), selections: SelectionTable{keys: WordTables::empty(), covered: NumberMaps::empty(), source_rows: NumberMaps::empty(), sources: Rows::empty()}, closures: ClosureTable{keys: WordTables::empty(), facts: [], members: [], fired: [], levels: NumberMaps::empty()}, bindings: Unification::empty()}
 
         # `excluded` rules past the limit make no difference, so they do not count.
-        def selected(tables: mutable SearchTables&, limit: i64, excluded: view[i64]) -> Selection can[Memory.Allocate, Abort.Panic]:
+        def selected(tables: mutable SearchTables&, limit: i64, apart: i64, excluded: view[i64]) -> Selection can[Memory.Allocate, Abort.Panic]:
             words: darray[i64] =
-                for rule in ascending(excluded) |words: darray[i64] = [limit]| -> words:
+                for rule in ascending(excluded) |words: darray[i64] = [limit, apart]| -> words:
                     words.push(rule) if rule < limit
-            Selection{number: WordTables::intern(&tables.selections.keys, words[:]), limit: limit, excluded: excluded}
+            Selection{number: WordTables::intern(&tables.selections.keys, words[:]), limit: limit, apart: apart, excluded: excluded}
 
         def ascending(values: view[i64]) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
             sorted: mutable darray[i64] = values.clone()

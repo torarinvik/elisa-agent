@@ -118,6 +118,41 @@ static void prices(void) {
     REQUIRE(sizes[0] == 2);
 }
 
+/* What is missing where a request has no plan. */
+static void missing(void) {
+    int64_t words[WORDS], sizes[2], pairs[8], count;
+#define GAPS(arity) \
+    ANSWERS(0, elisa_agent_planner_gaps(planner, TEXT("label -> number"), NONE, NONE, 8, arity, ALL(words), ALL(sizes)))
+    GAPS(1);
+    /* An expert from the label to the number, or to what the third expert makes a number of. */
+    REQUIRE(sizes[0] == 2 && sizes[1] == 6);
+    REQUIRE(words[0] == 1 && names(words[1], "label") && names(words[2], "number"));
+    REQUIRE(words[3] == 1 && names(words[4], "label") && names(words[5], "word"));
+    GAPS(2);
+    REQUIRE(sizes[0] == 4 && sizes[1] == 14 && words[6] == 2 && words[7] == words[8] && names(words[9], "number"));
+    ANSWERS(SMALL, elisa_agent_planner_gaps(planner, TEXT("label -> number"), NONE, NONE, 8, 1, words, 5, ALL(sizes)));
+    ANSWERS(0, elisa_agent_planner_gaps(planner, TEXT("word -> number"), NONE, NONE, 8, 1, ALL(words), ALL(sizes)));
+    REQUIRE(sizes[0] == 0 && sizes[1] == 0);
+
+#define CONNECTORS(expected, request, most, refused) \
+    ANSWERS(expected, elisa_agent_planner_connectors(planner, TEXT(request), NONE, most, refused, ALL(pairs), &count, 1))
+    CONNECTORS(0, "label -> number", 2, NONE);
+    REQUIRE(count == 1 && names(pairs[0], "label") && names(pairs[1], "number"));
+    /* Refused, it goes by way of a word, which an expert installed makes a number of. */
+    const int64_t refused[2] = {pairs[0], pairs[1]}, odd[1] = {pairs[0]};
+    CONNECTORS(0, "label -> number", 2, ALL(refused));
+    REQUIRE(count == 1 && names(pairs[0], "label") && names(pairs[1], "word"));
+    CONNECTORS(0, "label -> number", 0, NONE);
+    REQUIRE(count == -1);
+    CONNECTORS(0, "word -> number", 0, NONE);
+    REQUIRE(count == 0);
+    CONNECTORS(SHAPE, "label -> number", 2, ALL(odd));
+
+    /* The planner itself is as it was. */
+    ROUTE(0, "label -> number", 8, 1, NONE, NONE);
+    REQUIRE(found[0] == 5 && found[1] == -1);
+}
+
 static void refusals(void) {
     const double one = 1;
     add(MALFORMED, "image words", &one, 1, NONE, 5);
@@ -170,6 +205,7 @@ int main(int count, char **arguments) {
     ANSWERS(0, elisa_agent_planner_open(1000000, 1000, &planner, 1));
     routes();
     prices();
+    missing();
     refusals();
     libraries(arguments[0], arguments[1]);
     elisa_agent_planner_close(planner);

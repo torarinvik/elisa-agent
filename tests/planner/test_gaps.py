@@ -9,8 +9,9 @@ import pytest
 
 from nca.abi import Contract, Manifest, Message, Module, Request
 from nca.kernel import Kernel
-from nca.planner import plan, plan_task
-from nca.planner.gaps import fewest_missing, gaps, medium, repair
+from nca.planner import Apply, Map, Plan, plan, plan_task
+from nca.planner.gaps import (_reference_fewest_missing, _reference_gaps, fewest_missing, gaps, medium,
+                              repair)
 from nca.runtime import execute
 from nca.workspace import Workspace
 
@@ -115,6 +116,45 @@ def test_fewest_missing_is_minimal_against_brute_force() -> None:
         assert path is None or set(path) <= set(allowed)
         sizes.add(least)
     assert {2, 3} & sizes
+
+
+def outline(route: Plan) -> object:
+    """``route`` with manifests in place of modules, since each search makes its own stand-ins."""
+    if isinstance(route, Apply):
+        return route.module.manifest, [*map(outline, route.args)], [*map(outline, route.slots)], route.binding
+    if isinstance(route, Map):
+        return route.element, outline(route.body), outline(route.source)
+    return route
+
+
+def test_the_native_search_for_what_is_missing_agrees_with_the_reference(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The same contracts in the same order with the same routes, and the same connectors, also around refusals and
+    among experts with slots, sequences or variables."""
+    rng = random.Random(11)
+    types = ["a", "b", "c", "d", "seq[a]", "seq[b]"]
+    contracts = [Contract(("?x",), "box[?x]"), Contract(("seq[?x]",), "?x"), Contract(("box[a]",), "c"),
+                 Contract(("seq[?x]",), "seq[?y]", ((("?x",), "?y"),)), Contract((), "d")]
+    counts = [0, 0]
+    for _ in range(80):
+        library = [Step(tuple(rng.sample(types, rng.randint(1, 2))), rng.choice(types)) for _ in range(3)]
+        for contract in rng.sample(contracts, 2):
+            step = Step(("a",), "a")
+            step.manifest = Manifest(f"general/{contract}", "1", contract)
+            library.insert(rng.randrange(4), step)
+        available, goal = tuple(rng.choices(types, k=2)), rng.choice(types)
+        required = frozenset({1} if rng.random() < 0.3 else ())
+        refused = frozenset((rng.choice(types), rng.choice(types)) for _ in range(6))
+        found = gaps(library, available, goal, 4, 2, required=required)
+        path = fewest_missing(library, available, goal, 2, refused)
+        with monkeypatch.context() as reference:
+            reference.setenv("NCA_NATIVE", "0")
+            expected = _reference_gaps(library, available, goal, 4, 2, required)
+        assert [(gap.contract, outline(gap.route)) for gap in found] == [
+            (gap.contract, outline(gap.route)) for gap in expected]
+        assert path == _reference_fewest_missing(library, available, goal, 2, refused)
+        counts[0] += len(found)
+        counts[1] += bool(path)
+    assert min(counts) > 20
 
 
 def test_founding_a_medium_changes_no_reachability() -> None:

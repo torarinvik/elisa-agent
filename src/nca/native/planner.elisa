@@ -1,4 +1,4 @@
-include "./planner/routes.elisa.inc"
+include "./planner/gaps.elisa.inc"
 
 def create(most_steps: i64, most_nested: i64) -> RoutePlanner can[Memory.Allocate, Abort.Panic]:
     RoutePlans::created(most_steps, most_nested)
@@ -49,6 +49,34 @@ def priced(planner: mutable RoutePlanner&, request: view[u8], inputs: i64, fuel:
     plans: darray[i64] = [found.plan for found in kept]
     Frontier{plans: plans, costs: [found.cost for found in kept], risks: [found.risk for found in kept], nodes: RoutePlans::described(&planner.state, plans[:])}
 
+# The contracts one missing expert could have, their inputs row after row, and for each the rule that stood in for it
+# and the plan with it.
+struct Missing:
+    inputs: darray[i64]
+    ends: darray[i64]
+    outputs: darray[i64]
+    experts: darray[i64]
+    plans: darray[i64]
+    nodes: darray[i64]
+
+# Every contract with up to `arity` inputs that would give a request without a plan one. The stand-ins stay installed,
+# so ask a twin.
+def gaps(planner: mutable RoutePlanner&, request: view[u8], inputs: i64, fuel: i64, required: view[i64], arity: i64) -> Missing error[PlannerError] can[Memory.Allocate, Abort.Panic]:
+    found: mutable RouteGaps = Gaps::none()
+    try Gaps::single(&planner.state, required[0:0], try asked(planner, request, inputs, fuel, required), arity, &found)
+    Missing{inputs: found.inputs.values[:].clone(), ends: found.inputs.ends[:].clone(), outputs: found.outputs[:].clone(), experts: found.experts[:].clone(), plans: found.plans[:].clone(), nodes: RoutePlans::described(&planner.state, found.plans[:])}
+
+# A planner with the same rules, which has found nothing yet.
+def twin(planner: RoutePlanner&) -> RoutePlanner can[Memory.Allocate, Abort.Panic]:
+    RoutePlans::twin(&planner.state)
+
+# A source and a target for each new connector on a way to the goal that needs the fewest, at most `most`, none of
+# them a line `source -> target` of `refused`; or one -1 where there is no such way.
+def connectors(planner: mutable RoutePlanner&, request: view[u8], inputs: i64, fuel: i64, required: view[i64], most: i64, refused: view[u8]) -> darray[i64] error[PlannerError] can[Memory.Allocate, Abort.Panic]:
+    goal: Goal = try asked(planner, request, inputs, fuel, required)
+    pairs: darray[i64] = try RoutePlans::pairs(&planner.state, refused)
+    get Gaps::connectors(&planner.state, required[0:0], goal, most, pairs[:]) else return [-1]
+
 # The text of the types numbered from `first` on, each ended by a space.
 def type_names(planner: RoutePlanner&, first: i64) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
     TypeTerms::names_from(&planner.state.search.tables.types, first)
@@ -60,4 +88,7 @@ export pymodule planner:
     fn shallow
     fn stable
     fn priced
+    fn twin
+    fn gaps
+    fn connectors
     fn type_names
