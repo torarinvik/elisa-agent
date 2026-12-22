@@ -2,7 +2,9 @@
 The C interface of the agent core's planning, from which the compiler also generates `elisa_agent_planning.h`.
 It is part of the same library as `elisa_agent.elisa`, whose rules on ownership, errors, threads and compatibility
 hold here too, and whose `elisa_agent_status_text` describes these calls' statuses. It is compiled on its own
-to keep builds short. No call here keeps anything or opens a file.
+to keep builds short. Only a planner keeps anything, and only `planner_add_folder` opens files. It keeps no library
+open and may run beside any other call.
 """
 include "./plans.elisa.inc"
 include "./goals.elisa.inc"
+include "./planner.elisa.inc"

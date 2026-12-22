@@ -36,22 +36,21 @@ exact when the assessment is monotone in each filling's cost and error.
 
 from __future__ import annotations
 
+import math
 import os
 import warnings
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
-from itertools import product
+from itertools import product, starmap
 
-from nca import native
-from nca.abi import Binding, Manifest, Module, TypeId, elem_type, seq_type, variables_of
+from nca.abi import Binding, Manifest, Module, TypeId, elem_type, seq_type
 from nca.index import ProducerIndex
 from nca.planner import (Apply, Given, Map, Plan, _ground_slots_possible, assignments,
                          free_bindings, map_candidates, slot_goals)
-from nca.planner.ground import (
-    DEFAULT_EXPANSION_BYTES, DEFAULT_FRONTIER_BYTES, GroundPlanner, UnsupportedContract,
-)
+from nca.planner.ground import GroundPlanner as GroundPlanner
 from nca.planner.ground import supported as supported
-from nca.planner.specialize import DEFAULT_SPECIALIZATION_BYTES
+from nca.planner.route_planner import RoutePlanner
+from nca.planner.specialize import UnsupportedContract
 
 
 def slot_calls(manifest: Manifest, length: int, expected: bool = False) -> list[float]:
@@ -85,40 +84,19 @@ def _given(available: Sequence[TypeId], goal: TypeId, required: frozenset[int]) 
                  for k in positions if required <= {k}), None)
 
 
-def _prepare(modules: Sequence[Module], available: Sequence[TypeId], goal: TypeId,
-             length: int, fuel: int, expected: bool, required: frozenset[int],
-             max_expansion_bytes: int, max_specialization_bytes: int) -> GroundPlanner | None:
-    if (type(length) is not int or not 0 <= length < 2**63
-            or any(variables_of(t) for t in (*available, goal))
-            or native.load("planning") is None):
-        return None
-    try:
-        planner = GroundPlanner(modules, available, goals=(goal,), expected=expected,
-                                required=required, max_expansion_bytes=max_expansion_bytes,
-                                specialization_fuel=fuel,
-                                max_specialization_bytes=max_specialization_bytes)
-    except UnsupportedContract:
-        return None
-    return planner if planner._priced else None
-
-
 def plan_min(modules: Sequence[Module], available: Sequence[TypeId], goal: TypeId,
              length: int, fuel: int = 8, expected: bool = False,
-             required: frozenset[int] = frozenset(), *,
-             max_expansion_bytes: int = DEFAULT_EXPANSION_BYTES,
-             max_specialization_bytes: int = DEFAULT_SPECIALIZATION_BYTES) -> tuple[Plan, float] | None:
+             required: frozenset[int] = frozenset()) -> tuple[Plan, float] | None:
     """The cheapest plan for ``goal`` and its cost (the first among equal costs)
     that uses every available input whose position is in ``required``."""
     if fuel <= 0 or any(not 0 <= i < len(available) for i in required):
         return None
-    planner = _prepare(modules, available, goal, length, fuel, expected, required,
-                       max_expansion_bytes, max_specialization_bytes)
-    if planner is not None:
-        return planner.minimum(goal, length, fuel=fuel)
     if os.getenv("NCA_NATIVE") != "0":
-        warnings.warn("plan_min is using Python search for an unsupported problem or missing "
-                      "extension. Use GroundPlanner for native-only search.", RuntimeWarning,
-                      stacklevel=2)
+        try:
+            found = RoutePlanner.available(modules).priced(available, goal, fuel, required, length, expected)
+            return found[0][:2] if found else None
+        except UnsupportedContract as error:
+            warnings.warn(f"plan_min is using Python search ({error})", RuntimeWarning, stacklevel=2)
     return _reference_min(modules, available, goal, length, fuel, expected, required)
 
 
@@ -191,10 +169,7 @@ def _frontier(options: list[Option]) -> list[Option]:
 def plan_pareto(modules: Sequence[Module], available: Sequence[TypeId], goal: TypeId,
                 length: int, errors: Mapping[str, float] | Callable[[Module], float | None],
                 fuel: int = 8, expected: bool = False,
-                required: frozenset[int] = frozenset(), *,
-                max_expansion_bytes: int = DEFAULT_EXPANSION_BYTES,
-                max_specialization_bytes: int = DEFAULT_SPECIALIZATION_BYTES,
-                max_workspace_bytes: int = DEFAULT_FRONTIER_BYTES) -> list[Option]:
+                required: frozenset[int] = frozenset()) -> list[Option]:
     """All non-dominated (cost, error bound) plans for ``goal``.
 
     ``errors`` maps a module's manifest ref to its per-invocation failure rate
@@ -205,24 +180,21 @@ def plan_pareto(modules: Sequence[Module], available: Sequence[TypeId], goal: Ty
     and discarding dominated results yields the exact frontier. Every plan
     uses the available inputs whose positions are in ``required``.
 
-    Native ground search snapshots rates once per registered module. Supply
-    rates valid for this length. The expansion and workspace budgets bound
-    the extra position graph and decision buffers respectively. Exhausting
-    either raises MemoryError. For repeated batches use GroundPlanner.frontiers.
+    Native search asks for each module's rate once. Supply rates valid for this
+    length. For repeated batches use GroundPlanner.frontiers.
     """
     if fuel <= 0 or any(not 0 <= i < len(available) for i in required):
         return []
-    planner = None
-    if all(getattr(module, "assess", None) is None for module in modules):
-        planner = _prepare(modules, available, goal, length, fuel, expected, required,
-                           max_expansion_bytes, max_specialization_bytes)
-    if planner is not None:
-        return planner.frontiers((length,), goal, errors, fuel=fuel,
-                                 max_workspace_bytes=max_workspace_bytes).result(0)
     if os.getenv("NCA_NATIVE") != "0":
-        warnings.warn("plan_pareto is using Python search for an unsupported problem or missing "
-                      "extension. Use GroundPlanner.frontiers for native-only search.",
-                      RuntimeWarning, stacklevel=2)
+        try:
+            if any([getattr(module, "assess", None) is not None for module in modules]):
+                raise UnsupportedContract("a module assesses its fillings itself")
+            rates = map(errors if callable(errors) else (lambda m: errors.get(m.manifest.ref, 0.0)), modules)
+            return list(starmap(Option, RoutePlanner.available(modules).priced(
+                available, goal, fuel, required, length, expected,
+                [math.nan if rate is None else rate for rate in rates])))
+        except UnsupportedContract as error:
+            warnings.warn(f"plan_pareto is using Python search ({error})", RuntimeWarning, stacklevel=2)
     return _reference_pareto(modules, available, goal, length, errors, fuel, expected, required)
 
 

@@ -202,6 +202,11 @@ module AgentInterface:
                 91: "the search would pass its budget"
                 92: "nothing in the model allows the evidence"
                 93: "a count of visits is full"
+                100: "a contract or a request is not written as the planner reads it"
+                101: "a request names a type variable"
+                102: "the request took more steps, or nested deeper, than the planner may"
+                103: "no input, expert or type has this number"
+                104: "a price is not a number, or prices do not match the experts, or a length is negative"
                 _: PackageInterface::text(status)
 
         def create(path: cstr, identity: u64, transaction: u64, capacity: u64, receipt: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:

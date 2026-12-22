@@ -1,0 +1,178 @@
+/* Plans over installed experts through elisa_agent_planning.h: planner EXPERTS, a folder that holds
+ * doubling.elisa and ../described.elisa built as libraries. */
+#include <math.h>
+#include <string.h>
+
+#include "elisa_agent.h"
+#include "elisa_agent_planning.h"
+#include "require.h"
+
+enum {
+    SMALL = 7, SHAPE = 20, FOLDER = 31, MALFORMED = 100, OPEN = 101, EXCEEDED = 102, UNKNOWN = 103, PRICE = 104,
+    GIVEN = -1, MAPPED = -2, WORDS = 200
+};
+
+/* A whole array as the two arguments a view takes, and a text without its zero. */
+#define ALL(array) (array), sizeof(array) / sizeof *(array)
+#define TEXT(text) (const uint8_t *)(text), strlen(text)
+#define NONE NULL, 0
+
+static uintptr_t planner;
+static int64_t nodes[WORDS], found[3];
+
+/* Asks for a route with these inputs used and these experts left out. */
+#define ROUTE(expected, request, depth, stable, required, excluded) \
+    ANSWERS(expected, elisa_agent_planner_route(planner, TEXT(request), required, excluded, depth, stable, ALL(nodes), ALL(found)))
+
+/* The words of a node of the last plan, its own number and their count left out. */
+static const int64_t *node(int64_t number) {
+    for (int64_t at = 0; at < found[2]; at += 2 + nodes[at + 1]) {
+        REQUIRE(nodes[at + 1] > 0);
+        if (nodes[at] == number) return nodes + at + 2;
+    }
+    REQUIRE(!"no such node");
+    return NULL;
+}
+
+static int names(int64_t type, const char *expected) {
+    uint8_t name[64];
+    int64_t length;
+    ANSWERS(0, elisa_agent_planner_type(planner, type, ALL(name), &length, 1));
+    return (size_t)length == strlen(expected) && memcmp(name, expected, length) == 0;
+}
+
+static void add(int32_t expected, const char *contracts, const double *costs, size_t experts, const double *calls,
+                size_t numbers, int64_t total) {
+    int64_t count = total;
+    ANSWERS(expected, elisa_agent_planner_add(planner, TEXT(contracts), costs, experts, calls, numbers, &count, 1));
+    REQUIRE(count == total);
+}
+
+static void routes(void) {
+    const double costs[] = {1, 2, 4, 8, 16};
+    /* Experts 0 to 3: three steps, and a way to apply a step to every element. */
+    const double calls[] = {0, 1, 0, 0.5};
+    add(0, "image -> words\nwords -> seq[word]\nword -> number\n(?a -> ?b) seq[?a] -> list[?b]", costs, 4, ALL(calls), 4);
+    ROUTE(0, "image -> words", 8, 1, NONE, NONE);
+    REQUIRE(found[0] == 1 && node(found[1])[0] == 0);
+    const int64_t *input = node(node(found[1])[1]);
+    REQUIRE(input[0] == GIVEN && names(input[1], "image") && input[2] == -1);
+
+    /* Two steps and a map of the third over their sequence. */
+    ROUTE(0, "image -> seq[number]", 8, 1, NONE, NONE);
+    const int64_t *map = node(found[1]);
+    REQUIRE(found[0] == 3 && map[0] == MAPPED && names(map[1], "word"));
+    REQUIRE(node(map[2])[0] == 2 && node(map[3])[0] == 1);
+    /* The fourth expert takes the third as a function, at types the request determines. */
+    ROUTE(0, "image -> list[number]", 8, 1, NONE, NONE);
+    const int64_t *applied = node(found[1]);
+    REQUIRE(found[0] == 4 && applied[0] == 3 && node(applied[1])[0] == 1 && node(applied[2])[0] == 2);
+    REQUIRE(names(applied[3], "word") && names(applied[4], "number"));
+    ROUTE(0, "image -> seq[number]", 3, 1, NONE, NONE);
+    REQUIRE(found[0] == 4 && found[1] == -1 && found[2] == 0);
+
+    /* A shorter way installed later is the first plan, and leaves the stable one as it was. */
+    add(0, "image -> seq[number]", costs + 4, 1, NONE, 5);
+    ROUTE(0, "image -> seq[number]", 8, 0, NONE, NONE);
+    REQUIRE(node(found[1])[0] == 4);
+    ROUTE(0, "image -> seq[number]", 8, 1, NONE, NONE);
+    REQUIRE(found[0] == 3 && node(found[1])[0] == MAPPED);
+    ROUTE(0, "image -> seq[number]", 3, 1, NONE, NONE);
+    REQUIRE(found[0] == 5 && node(found[1])[0] == 4);
+    const int64_t without[] = {2};
+    ROUTE(0, "image -> seq[number]", 8, 1, NONE, ALL(without));
+    REQUIRE(found[0] == 5 && node(found[1])[0] == 4);
+
+    /* Inputs that must be used. */
+    const int64_t second[] = {1};
+    ROUTE(0, "word word -> number", 8, 1, ALL(second), NONE);
+    input = node(node(found[1])[1]);
+    REQUIRE(input[0] == GIVEN && input[2] == 1);
+    ROUTE(0, "word image -> number", 8, 1, ALL(second), NONE);
+    REQUIRE(found[1] == -1);
+}
+
+static void prices(void) {
+    int64_t plans[4], sizes[2];
+    double costs[4], risks[4];
+    const double rates[] = {0.01, 0, 0.001, 0, 0.5}, unknown[] = {0.01, 0, NAN, 0, 0.5};
+#define PRICE_OF(expected, request, length, ...) \
+    ANSWERS(expected, elisa_agent_planner_price(planner, TEXT(request), NONE, NONE, 8, length, 0, __VA_ARGS__, ALL(plans), ALL(costs), ALL(risks), ALL(nodes), ALL(sizes)))
+    PRICE_OF(0, "image -> seq[number]", 2, NONE);
+    REQUIRE(sizes[0] == 1 && costs[0] == 1 + 2 + 2 * 4 && risks[0] == 0);
+    PRICE_OF(0, "image -> seq[number]", 5, NONE);
+    REQUIRE(sizes[0] == 1 && costs[0] == 16);
+    PRICE_OF(0, "image -> seq[number]", 5, ALL(rates));
+    REQUIRE(sizes[0] == 2 && costs[0] == 16 && risks[0] == 0.5 && costs[1] == 23 && fabs(risks[1] - 0.015) < 1e-12);
+    PRICE_OF(0, "image -> seq[number]", 5, ALL(unknown));
+    REQUIRE(sizes[0] == 1 && risks[0] == 0.5);
+    /* A slot is charged for each of its calls, until the fifth expert's numbers, left as they are, cost less. */
+    PRICE_OF(0, "image -> list[number]", 2, NONE);
+    REQUIRE(costs[0] == 8 + 2 * 4 + 1 + 2);
+    PRICE_OF(0, "image -> list[number]", 5, NONE);
+    REQUIRE(costs[0] == 8 + 16);
+    PRICE_OF(PRICE, "image -> words", -1, NONE);
+    PRICE_OF(PRICE, "image -> words", 1, rates, 2);
+    ANSWERS(SMALL, elisa_agent_planner_price(planner, TEXT("image -> seq[number]"), NONE, NONE, 8, 5, 0, ALL(rates), plans, 1, costs, 1, risks, 1,
+                                             ALL(nodes), ALL(sizes)));
+    REQUIRE(sizes[0] == 2);
+}
+
+static void refusals(void) {
+    const double one = 1;
+    add(MALFORMED, "image words", &one, 1, NONE, 5);
+    add(MALFORMED, "image  -> words", &one, 1, NONE, 5);
+    add(PRICE, "(a -> b) image -> words", &one, 1, NONE, 5);
+    ROUTE(MALFORMED, "image -> ", 8, 1, NONE, NONE);
+    ROUTE(MALFORMED, "(image -> words) -> words", 8, 1, NONE, NONE);
+    ROUTE(OPEN, "?a -> words", 8, 1, NONE, NONE);
+    const int64_t absent[] = {5};
+    ROUTE(UNKNOWN, "image -> words", 8, 1, ALL(absent), NONE);
+    ROUTE(UNKNOWN, "image -> words", 8, 1, NONE, ALL(absent));
+    int64_t length;
+    uint8_t name[4];
+    ANSWERS(UNKNOWN, elisa_agent_planner_type(planner, 1000, ALL(name), &length, 1));
+    ANSWERS(SMALL, elisa_agent_planner_type(planner, 0, ALL(name), &length, 1));
+    REQUIRE(length == 5);
+    ANSWERS(SMALL, elisa_agent_planner_route(planner, TEXT("image -> words"), NONE, NONE, 8, 1, nodes, 3, ALL(found)));
+    REQUIRE(found[2] > 3);
+    ANSWERS(SHAPE, elisa_agent_planner_route(planner, TEXT("image -> words"), NONE, NONE, 8, 1, ALL(nodes), found, 2));
+
+    /* A planner that may do little says so, and goes on. */
+    uintptr_t careful;
+    int64_t count;
+    ANSWERS(0, elisa_agent_planner_open(4, 100, &careful, 1));
+    const double costs[] = {1, 1, 1, 1, 1, 1};
+    ANSWERS(0, elisa_agent_planner_add(careful, TEXT("a -> b\nb -> c\nc -> d\nd -> e\ne -> f\nf -> g"), ALL(costs), NONE, &count, 1));
+    ANSWERS(EXCEEDED, elisa_agent_planner_route(careful, TEXT("a -> g"), NONE, NONE, 8, 0, ALL(nodes), ALL(found)));
+    ANSWERS(0, elisa_agent_planner_route(careful, TEXT("e -> g"), NONE, NONE, 8, 0, ALL(nodes), ALL(found)));
+    REQUIRE(found[1] >= 0);
+    elisa_agent_planner_close(careful);
+}
+
+/* The experts of a folder say themselves what they take and give. */
+static void libraries(const char *program, const char *folder) {
+    uint8_t paths[4096];
+    int64_t sizes[2];
+    ANSWERS(FOLDER, elisa_agent_planner_add_folder(planner, program, ALL(paths), ALL(sizes)));
+    ANSWERS(SMALL, elisa_agent_planner_add_folder(planner, folder, NONE, ALL(sizes)));
+    REQUIRE(sizes[0] == 2 && sizes[1] > 0);
+    ANSWERS(0, elisa_agent_planner_add_folder(planner, folder, ALL(paths), ALL(sizes)));
+    REQUIRE(strstr((const char *)paths, "described.so") && strstr((const char *)paths + strlen((const char *)paths) + 1, "doubling.so"));
+    ROUTE(0, "example.value -> example.doubled", 8, 1, NONE, NONE);
+    REQUIRE(found[0] == 7 && node(found[1])[0] == 6 && node(node(found[1])[1])[0] == 5);
+    ROUTE(0, "seq[example.value] -> seq[example.doubled]", 8, 1, NONE, NONE);
+    REQUIRE(node(found[1])[0] == MAPPED);
+}
+
+int main(int count, char **arguments) {
+    REQUIRE(count == 2);
+    ANSWERS(0, elisa_agent_planner_open(1000000, 1000, &planner, 1));
+    routes();
+    prices();
+    refusals();
+    libraries(arguments[0], arguments[1]);
+    elisa_agent_planner_close(planner);
+    elisa_agent_planner_close(0);
+    return 0;
+}

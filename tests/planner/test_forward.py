@@ -300,8 +300,7 @@ def test_first_given_priority_certifies_hits_only() -> None:
         inputs = (*root, *(f"box[seq[{x}]]" for x in elements))
         winner = _shallow(ProducerIndex(modules), len(modules), inputs, goal, 3)
         assert winner is not None
-        with pytest.warns(RuntimeWarning, match="Python search"):
-            assert plan(modules, inputs, goal, 3) == winner
+        assert plan(modules, inputs, goal, 3) == winner
 
 
 def test_sole_source_probe_does_not_drop_a_nested_body_on_miss() -> None:

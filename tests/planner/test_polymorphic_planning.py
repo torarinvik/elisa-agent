@@ -14,6 +14,8 @@ from nca.abi import (App, Calls, Contract, Manifest, Message, ScopedName, Term, 
 from nca.index import ProducerIndex
 from nca.optimize import plan_min, plan_pareto
 from nca.planner import Apply, Given, Map, Plan, _shallow, plan, plan_stable
+from nca.planner.route_planner import RoutePlanner
+from nca.planner.specialize import UnsupportedContract
 from nca.router import infer
 from nca.runtime import execute
 from nca.workspace import Workspace
@@ -124,10 +126,6 @@ def test_polymorphic_planning_equals_planning_with_instances() -> None:
 
 
 def test_mixed_contract_duplicate_givens_keep_first_occurrence() -> None:
-    from nca.planner import _native_shallow
-
-    if native.load("planning") is None:
-        pytest.skip("requires native planning")
     consume = fn("consume", ["box[?a]", "?a"], INT, len)
     empty = fn("empty", [], "box[?b]", list)
     # Matching either input alone is possible, but they require different a.
@@ -137,23 +135,24 @@ def test_mixed_contract_duplicate_givens_keep_first_occurrence() -> None:
     expected = _shallow(ProducerIndex(modules), len(modules), available, INT, 3)
     assert isinstance(expected, Apply)
     assert expected.args[1] == Given("box[x]")
-    assert _native_shallow(modules, available, INT, 3, frozenset()) == expected
-    assert _native_shallow([consume, empty], (), INT, 3, frozenset()) is None
+    assert plan(modules, available, INT, 3) == expected
+    assert plan([consume, empty], (), INT, 3) is None
 
 
-def test_mixed_contract_fallback_explains_both_native_searches() -> None:
-    if native.load("planning") is None:
-        pytest.skip("requires native planning")
-    consume = fn("consume", ["box[?a]"], INT, len)
-    empty = fn("empty", [], "box[?b]", list)
-    pair = fn("pair", ["?a", "?a"], "pair[?a]", list)
-    reason = r"forward grounding cannot determine \?b from the inputs of empty.*distinct positions"
-    with pytest.warns(RuntimeWarning, match=reason):
-        assert plan([consume, empty, pair], (TEXT, TEXT), INT) is None
+@pytest.mark.skipif(native.load("planner") is None, reason="requires the native planner")
+def test_requests_the_native_planner_refuses_use_the_reference_search() -> None:
+    same = fn("same", ["?a"], "box[?a]", list)
+    with pytest.warns(RuntimeWarning, match="Python search .open request types"):
+        assert plan([same], ("?x",), "?x") == Given("?x")
+    with pytest.warns(RuntimeWarning, match="Python search .malformed request types"):
+        assert plan([same], ("pair[a, b]",), "pair[a, b]") == Given("pair[a, b]")
+    for inputs in (("a b",), ("",), ("a", ""), ("a b", ""), ("", "a"), ("a -> c",), ("(a -> c)",)):
+        with pytest.raises(UnsupportedContract, match="malformed request types"):
+            RoutePlanner.available([same]).shallow(inputs, "c", 3, frozenset())
 
 
 def test_pattern_search_reuses_buffers_and_rolls_back_failed_equations() -> None:
-    from nca.planner.specialize import PatternSearch, UnsupportedContract
+    from nca.planner.specialize import PatternSearch
 
     kernel = native.load("planning")
     if kernel is None:
