@@ -35,7 +35,8 @@ arithmetic while Python still holds the loop or the state. *Python* means there 
 | **Distributed** | | | |
 | Transport, collectives, reduction tree | Native | yes | `make test-native` |
 | Coordinating ridge workers: retry, cancel, resume | Native | no, a program | `make test-native` |
-| Data-parallel networks, and populations shared out among processes | Kernel | no | `make test` |
+| Fits of populations shared out among processes, on the CPU | Native; Python runs the passes where a callback, score or checkpoint comes between them | yes | `make test-native` |
+| Data-parallel networks | Kernel | no | `make test` |
 | The launcher for other programs | Native; Python on Windows | not a library | `make test` |
 | **Conversation package** | | | |
 | Reasoner, continual learner, their supervisor and trace | Native | no, programs | its live pressure runs |
