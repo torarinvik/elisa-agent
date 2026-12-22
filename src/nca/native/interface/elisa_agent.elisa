@@ -1,11 +1,24 @@
 """
-The C interface of the agent core's memory, from which the compiler also
-generates `elisa_agent.h`. The library needs nothing but the system's C library.
+The C interface of the agent core's memory and of its decisions from evidence,
+from which the compiler also generates `elisa_agent.h`. The library needs nothing but the system's C library.
 
 Two kinds of memory are offered. A store is a file of named channels, each
 holding entries under increasing addresses, which survives a restart. A note is
 one derived value in memory the caller owns, which expires with what it was
 derived from.
+
+The `evidence` calls keep nothing. Outcomes are flags of one byte a case,
+nonzero for right, and `level` is the chance of a wrong decision to allow.
+`sign_test` compares two experts on the same cases: `counts` receives whether
+the candidate is accepted, the cases only it got right and those only the other
+did, and `chance` that of doing as well by luck. `promotion` picks among
+challengers, whose outcomes follow one another, and tests each at its share of
+the level: `counts` starts with the chosen one or -1, and `measures` receives
+its chance and the share. `audit` compares reported risks with failures:
+`measures` receives the sum of the reports and the chance of as many failures
+if they hold. `failure_bound` bounds one expert's failure rate, and
+`verifier_rates` how often a verifier accepts wrong answers and rejects right
+ones. `verified_risk` then bounds the risk of an answer the verifier accepted.
 
 Ownership. The library keeps no memory and no open file between calls. A store
 is named by its path and by a receipt of 5 numbers: store, generation,
@@ -35,6 +48,7 @@ include "../storage/directory.elisa.inc"
 include "../storage/channel_writes.elisa.inc"
 include "../storage/channel_points.elisa.inc"
 include "../abi/working_channel.elisa"
+include "../evidence/decisions.elisa.inc"
 
 module AgentInterface:
     private:
@@ -51,6 +65,7 @@ module AgentInterface:
         const Shape: i32 = 20
         const Full: i32 = 21
         const Expired: i32 = 22
+        const Setting: i32 = 23
         const Budget: usize = 0x7fffffffffffffff
 
         def storing(reason: RootError) -> i32:
@@ -72,6 +87,11 @@ module AgentInterface:
                 ChannelError.Shape: Shape
                 ChannelError.Full: Full
                 ChannelError.Expired: Expired
+
+        def deciding(reason: EvidenceError) -> i32:
+            match reason:
+                EvidenceError.Shape: Shape
+                EvidenceError.Setting: Setting
 
         def given(receipt: PageReceipt, output: mutable view[u64]) -> i32 can[Abort.Panic]:
             values: u64[5] = [receipt.store, receipt.generation, receipt.transaction, receipt.clock, receipt.entries.u64()]
@@ -113,6 +133,7 @@ module AgentInterface:
                 20: "an array does not have the size the call needs"
                 21: "the note is too small for the value"
                 22: "what the note was derived from has changed"
+                23: "a level or a risk is not a probability, or the level is too small"
                 _: "unknown status"
 
         def create(path: cstr, identity: u64, transaction: u64, capacity: u64, receipt: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
@@ -177,6 +198,64 @@ module AgentInterface:
                 error reason:
                     noting(reason)
 
+        def sign_test(current: view[u8], candidate: view[u8], level: f64, counts: mutable view[i64], chance: mutable view[f64]) -> i32 can[Abort.Panic, Memory.Allocate]:
+            return Shape if counts.len != 3 or chance.len != 1
+            catch EvidenceDecisions::sign_test(current, candidate, level):
+                tested:
+                    counts[0] <- 1 if tested.test.accepted else 0
+                    counts[1] <- tested.counts.wins.i64()
+                    counts[2] <- tested.counts.losses.i64()
+                    chance[0] <- tested.test.chance
+                    Success
+                error reason:
+                    deciding(reason)
+
+        def promotion(incumbent: view[u8], challengers: view[u8], level: f64, counts: mutable view[i64], measures: mutable view[f64]) -> i32 can[Abort.Panic, Memory.Allocate]:
+            return Shape if counts.len != 3 or measures.len != 2
+            catch EvidenceDecisions::promotion(incumbent, challengers, level):
+                best:
+                    counts[0] <- EvidenceDecisions::place_of(best)
+                    counts[1] <- best.counts.wins.i64()
+                    counts[2] <- best.counts.losses.i64()
+                    measures[0] <- best.chance
+                    measures[1] <- best.level
+                    Success
+                error reason:
+                    deciding(reason)
+
+        def audit(reports: view[f64], failures: view[u8], independent: u32, count: mutable view[u64], measures: mutable view[f64]) -> i32 can[Abort.Panic, Memory.Allocate]:
+            return Shape if count.len != 1 or measures.len != 2
+            catch EvidenceDecisions::audit(reports, failures, independent != 0):
+                audited:
+                    count[0] <- audited.failures
+                    measures[0] <- audited.reported
+                    measures[1] <- audited.chance
+                    Success
+                error reason:
+                    deciding(reason)
+
+        def failure_bound(outcomes: view[u8], level: f64, bound: mutable view[f64]) -> i32 can[Abort.Panic]:
+            return Shape if bound.len != 1
+            catch EvidenceDecisions::failure_bound(outcomes, level):
+                found:
+                    bound[0] <- found
+                    Success
+                error reason:
+                    deciding(reason)
+
+        def verifier_rates(accepted: view[u8], correct: view[u8], level: f64, rates: mutable view[f64]) -> i32 can[Abort.Panic]:
+            return Shape if rates.len != 2
+            catch EvidenceDecisions::verifier_rates(accepted, correct, level):
+                found:
+                    rates[0] <- found.miss
+                    rates[1] <- found.false_reject
+                    Success
+                error reason:
+                    deciding(reason)
+
+        def verified_risk(risk: f64, miss: f64, false_reject: f64) -> f64:
+            EvidenceDecisions::verified_risk(risk, VerifierRates{miss: miss, false_reject: false_reject})
+
 export fn elisa_agent_abi_version() -> u32 = AgentInterface::version
 export fn elisa_agent_status_text(status: i32) -> cstr = AgentInterface::text
 export fn elisa_agent_store_create(path: cstr, identity: u64, transaction: u64, capacity: u64, receipt: mutable view[u64]) -> i32 = AgentInterface::create
@@ -186,3 +265,9 @@ export fn elisa_agent_store_read(path: cstr, receipt: view[u64], name: view[u8],
 export fn elisa_agent_note_begin(slot: view[u8], current: view[u64], ticket: mutable view[u64]) -> i32 = AgentInterface::note_begin
 export fn elisa_agent_note_commit(slot: mutable view[u8], ticket: mutable view[u64], current: view[u64], value: view[u8]) -> i32 = AgentInterface::note_commit
 export fn elisa_agent_note_recall(slot: view[u8], ticket: view[u64], current: view[u64], value: mutable view[u8], size: mutable view[u64]) -> i32 = AgentInterface::note_recall
+export fn elisa_agent_evidence_sign_test(current: view[u8], candidate: view[u8], level: f64, counts: mutable view[i64], chance: mutable view[f64]) -> i32 = AgentInterface::sign_test
+export fn elisa_agent_evidence_promotion(incumbent: view[u8], challengers: view[u8], level: f64, counts: mutable view[i64], measures: mutable view[f64]) -> i32 = AgentInterface::promotion
+export fn elisa_agent_evidence_audit(reports: view[f64], failures: view[u8], independent: u32, count: mutable view[u64], measures: mutable view[f64]) -> i32 = AgentInterface::audit
+export fn elisa_agent_evidence_failure_bound(outcomes: view[u8], level: f64, bound: mutable view[f64]) -> i32 = AgentInterface::failure_bound
+export fn elisa_agent_evidence_verifier_rates(accepted: view[u8], correct: view[u8], level: f64, rates: mutable view[f64]) -> i32 = AgentInterface::verifier_rates
+export fn elisa_agent_evidence_verified_risk(risk: f64, miss: f64, false_reject: f64) -> f64 = AgentInterface::verified_risk

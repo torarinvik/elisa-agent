@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import os
 import warnings
+from array import array
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -34,7 +35,7 @@ from nca.objects import Attestation, Ref, Store
 from nca.packages import Export, Requirement, Upcast, charge
 from nca.optimize import slot_calls
 from nca.planner import Apply, Given, Map, Plan, output_type
-from nca.router import sign_test
+from nca.router import outcome_flags, sign_test
 from nca.runtime import Invocation, Resolver, RiskLedger, execute
 from nca.stats import clopper_pearson_upper, family_audit_alpha, poisson_binomial_upper_bound
 from nca.workspace import Workspace
@@ -53,6 +54,9 @@ from nca.evidence.attestations import (
     exact as exact,
     _attested_exact as _attested_exact,
 )
+
+
+_STATS = native.load("stats")
 
 
 @dataclass(frozen=True)
@@ -92,18 +96,30 @@ def promote(modules: Sequence[Module], store: Store, bench: Ref, issuers: Issuer
             raise ValueError(f"evaluations on {bench} have different lengths")
         if not challengers:
             continue
-        level = family_audit_alpha(alpha, len(challengers))
-        best: tuple[float, int, tuple[bool, ...]] | None = None
-        for j, _, found in challengers:
-            accepted, p_value = sign_test(base, found, level)
-            if accepted and (best is None or p_value < best[0]):
-                best = (p_value, j, found)
+        best = _supported(base, [found for _, _, found in challengers], alpha)
         if best is None:
             continue
-        p_value, j, found = best
-        promotions.append(_promotion(incumbent, library[j], base, found, p_value, level))
+        chosen, p_value, level = best
+        j, challenger, found = challengers[chosen]
+        promotions.append(_promotion(incumbent, challenger, base, found, p_value, level))
         library[i], library[j] = library[j], library[i]
     return library, promotions
+
+
+def _supported(base: Sequence[bool], challengers: Sequence[Sequence[bool]],
+               alpha: float) -> tuple[int, float, float] | None:
+    """The best supported challenger's place, p-value and level, if any is supported."""
+    level = family_audit_alpha(alpha, len(challengers))
+    if _STATS is not None and base and alpha >= 1e-280:
+        best = _STATS.evidence_promotion(
+            outcome_flags(base), b"".join(map(outcome_flags, challengers)), alpha)
+        return None if best["challenger"] < 0 else (best["challenger"], best["chance"], best["level"])
+    tests = [sign_test(base, found, level) for found in challengers]
+    supported = [(p_value, place) for place, (accepted, p_value) in enumerate(tests) if accepted]
+    if not supported:
+        return None
+    p_value, place = min(supported)
+    return place, p_value, level
 
 
 def _promotion(incumbent: Module, challenger: Module, base: Sequence[bool],
@@ -434,6 +450,9 @@ def audit(reports: Sequence[float], failures: Sequence[bool], independent: bool 
         raise ValueError("an audit needs one failure flag per report")
     if any(not 0.0 <= r <= 1.0 for r in reports):
         raise ValueError("reports must be probabilities")
+    if _STATS is not None:
+        found = _STATS.evidence_audit(array("d", reports), outcome_flags(failures), independent)
+        return Audit(len(reports), found["reported"], found["failures"], found["chance"])
     failed = sum(bool(f) for f in failures)
     reported = float(sum(reports))
     if independent:

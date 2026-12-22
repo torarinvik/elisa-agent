@@ -17,15 +17,21 @@ from nca.abi import Module, TypeId
 from nca.evidence.alternatives import Choice
 from nca.cache import ResultCache
 from nca.compile import compile_route
+from nca.native import load
 from nca.planner import Plan
+from nca.router import outcome_flags
 from nca.runtime import RiskLedger
 from nca.stats import clopper_pearson_upper
+
+_STATS = load("stats")
 
 
 def verified_bound(charge: float, miss: float, false_reject: float) -> float:
     """Theorem 41.1's bound on an accepted answer's error given the route's
     charge; 0 for an exact verifier (``miss == 0``), 1 when ``charge`` is
     not below 1."""
+    if _STATS is not None:
+        return float(_STATS.evidence_verified_risk(charge, miss, false_reject))
     if miss == 0.0:
         return 0.0
     if charge >= 1.0 or false_reject >= 1.0:
@@ -40,6 +46,9 @@ def verifier_rates(accepted: Sequence[bool], correct: Sequence[bool],
     holding together with probability at least ``1 − beta`` (§41.2)."""
     if len(accepted) != len(correct):
         raise ValueError("rates need one correctness flag per verdict")
+    if _STATS is not None and 0.0 < beta / 2 < 1.0:
+        found = _STATS.evidence_verifier_rates(outcome_flags(accepted), outcome_flags(correct), beta)
+        return found["miss"], found["false_reject"]
     wrong = [a for a, c in zip(accepted, correct) if not c]
     right = [a for a, c in zip(accepted, correct) if c]
     miss = clopper_pearson_upper(sum(wrong), len(wrong), beta / 2) if wrong else 1.0

@@ -812,17 +812,23 @@ each step writes, and retention bounds only what can be read back.
 [`tests/native/live`](tests/native/live) steps a loop over two expert
 libraries and a store and reopens it.
 
-### Memory from C and other languages
+### Memory and evidence from C and other languages
 
 [`elisa_agent.elisa`](src/nca/native/interface/elisa_agent.elisa) offers the
-core's memory as a C library, with a header the compiler generates. Its
+core's memory and its decisions from evidence as a C library, with a header
+the compiler generates. Its
 opening comment states who owns what, the status numbers, the thread rules
 and how versions change. A *store* is a file of named channels that survives
 a restart. A *note* is a `WorkingChannel` scratchpad slot in memory the
-caller owns, which expires when what it was derived from changes.
+caller owns, which expires when what it was derived from changes. The
+*evidence* calls keep nothing: they take outcomes as flags and give sign tests,
+promotions, audits and bounds, from
+[`evidence/decisions.elisa.inc`](src/nca/native/evidence/decisions.elisa.inc),
+which Python calls as well.
 
 ```sh
-make -C src/nca/native/interface library ELISAC=/path/to/elisac-stage1 BUILD=/tmp/elisa-agent
+make -C src/nca/native/interface library ELISAC=/path/to/elisac-stage1 \
+  ELISA_LEARN_SOURCES=/path/to/elisa-learn/src BUILD=/tmp/elisa-agent
 ```
 
 This builds a shared library, a static one and `elisa_agent.h`. Building and

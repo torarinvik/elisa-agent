@@ -1,10 +1,12 @@
-# Builds the agent core's C library, its header and a test of both. Needs an Elisa compiler, a C compiler
-# and make, and no Python: make -C src/nca/native/interface test ELISAC=path/to/elisac-stage1 BUILD=/tmp/elisa-agent
+# Builds the agent core's C library, its header and a test of both. Needs an Elisa compiler, a C compiler, make
+# and Elisa Learn's `src` folder, whose probability bounds are compiled in, and no Python:
+#   make -C src/nca/native/interface test ELISAC=path/to/elisac-stage1 ELISA_LEARN_SOURCES=path/to/src BUILD=/tmp/elisa-agent
 ELISAC ?= elisac-stage1
 $(if $(BUILD),,$(error set BUILD to a folder outside the source tree))
+$(if $(ELISA_LEARN_SOURCES),,$(error set ELISA_LEARN_SOURCES to the src folder of Elisa Learn))
 TESTS := ../../../../tests/interface/library
-FLAGS := -Wnever-leak=strict -fstrict-fp -O2 -I ../abi
-SOURCES := elisa_agent.elisa $(wildcard ../storage/*.elisa.inc ../*.elisa.inc ../abi/*.elisa)
+FLAGS := -Wnever-leak=strict -fstrict-fp -O2 -I ../abi -I "$(ELISA_LEARN_SOURCES)"
+SOURCES := elisa_agent.elisa $(wildcard ../storage/*.elisa.inc ../*.elisa.inc ../abi/*.elisa ../evidence/*.elisa.inc ../learning/*.elisa.inc)
 SYSTEM := $(shell uname -s 2>/dev/null)
 LIBRARY := $(BUILD)/libelisa_agent$(if $(filter Darwin,$(SYSTEM)),.dylib,.so)
 LINKED := $(if $(filter Darwin,$(SYSTEM)),otool -L,ldd)
