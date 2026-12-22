@@ -1,0 +1,3 @@
+# The expert that describes itself, with the part of the standard library it needs, so a C compiler alone can link it.
+include "std:collections.elisa"
+include "../described.elisa"

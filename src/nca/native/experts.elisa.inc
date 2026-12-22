@@ -1,12 +1,6 @@
 # Version 1 borrows the three byte spans for a single synchronous call.
 # Handles stay in the resident table between calls and never cross the host boundary.
-@link_name("dlopen")
-extern open_library(path: cstr, mode: i32) -> void&?
-@link_name("dlsym")
-extern lookup_symbol(library: void&, name: cstr) -> void&?
-@link_name("dlclose")
-extern close_library(library: void&) -> i32
-
+include "./libraries/descriptions.elisa.inc"
 include "./libraries/resident.elisa.inc"
 include "./libraries/manifests.elisa.inc"
 include "./libraries/registry.elisa.inc"

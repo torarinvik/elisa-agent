@@ -20,6 +20,27 @@ if they hold. `failure_bound` bounds one expert's failure rate, and
 `verifier_rates` how often a verifier accepts wrong answers and rejects right
 ones. `verified_risk` then bounds the risk of an answer the verifier accepted.
 
+The `package` calls find and check installed experts. A package folder holds
+`agent.lock`, which lists its packages, their objects under `store` and their
+large files under `blobs/sha256`; an object or a file is named by the reference
+`sha256:` and 64 hexadecimal digits, and is refused if its contents have
+another digest. `packages_list` takes folders one after another, checks all
+they hold and gives the packages by name: a row holds the folder's place among
+those given and where the package's name, distribution, version and reference
+end in `texts`, and `counts` receives how many packages, bytes of text and
+objects there are. `package_object` gives an object's canonical JSON,
+`package_experts` the experts a package is made of, `package_claims` the
+claims about it, and `package_blob` the path of a file. `package_library` gives
+the path of the library that implements an expert, once the library has been
+opened and says of itself what the expert's object says: open it to run
+`nca_step_v1` and its other entries. Keep the folder's files writable only by
+those trusted to install packages, since a library is opened after it was
+checked. `package_claim_signed` answers 71 unless one of `issuers`, each ended
+by a zero byte, made the claim. It then gives a scheme, a key, a message and a
+signature, whose ends are in `ends`; believe the claim only if the signature
+verifies, which this library cannot do. Where a text is too small these calls
+answer 21 and still tell its size.
+
 Ownership. The library keeps no memory and no open file between calls. A store
 is named by its path and by a receipt of 5 numbers: store, generation,
 transaction, clock and entries. Every array is a pointer and a length in
@@ -49,6 +70,7 @@ include "../storage/channel_writes.elisa.inc"
 include "../storage/channel_points.elisa.inc"
 include "../abi/working_channel.elisa"
 include "../evidence/decisions.elisa.inc"
+include "../packages/interface.elisa.inc"
 
 module AgentInterface:
     private:
@@ -134,7 +156,7 @@ module AgentInterface:
                 21: "the note is too small for the value"
                 22: "what the note was derived from has changed"
                 23: "a level or a risk is not a probability, or the level is too small"
-                _: "unknown status"
+                _: PackageInterface::text(status)
 
         def create(path: cstr, identity: u64, transaction: u64, capacity: u64, receipt: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
             return Shape if receipt.len != 5
