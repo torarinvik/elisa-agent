@@ -1,6 +1,7 @@
 """The native decisions from evidence give exactly the answers of their Python references."""
 
 import math
+from dataclasses import replace
 from random import Random
 
 import pytest
@@ -8,7 +9,9 @@ import pytest
 import nca.evidence as evidence
 import nca.router as router
 from nca.evidence import verification
+from nca.evidence.trust import Trust, verified
 from nca.native import load
+from nca.objects import Attestation
 
 STATS = load("stats")
 pytestmark = pytest.mark.skipif(STATS is None, reason="Elisa statistics kernel is not built")
@@ -69,3 +72,19 @@ def test_audits_and_verifiers_match(monkeypatch: pytest.MonkeyPatch) -> None:
     found = answers()
     _without_native(monkeypatch)
     assert found == answers()
+
+
+def test_signed_claims_are_checked_without_the_cryptography_package() -> None:
+    issuer = "ed25519:fc51cd8e6218a1a38da47ed00230f0580816ed13ba3303ac5deb911548908025"  # RFC 8032's third key
+    signature = ("8916ccb5ebdb82455d5d1ab311098ae781e66fa64c0f422fb11335d85c387b13"
+                 "9ea319995dcff8f6c375773fb3d6ea94a4ef0889f81595542d067ff7b30f2705")
+    claim = Attestation("sha256:" + "0" * 64, "claim", {"value": 1}, issuer, signature)
+    assert verified(claim) and Trust([issuer]).accepts(claim) and not Trust([]).accepts(claim)
+    # The same signature with the group's order added to its second half.
+    order = 2 ** 252 + 27742317777372353535851937790883648493
+    raised = int.from_bytes(bytes.fromhex(signature[64:]), "little") + order
+    wrong = [signature[:64] + raised.to_bytes(32, "little").hex(), signature[:-2], "00" * 64, "not hexadecimal"]
+    wrong += [f"{int(signature, 16) ^ 1 << place:0128x}" for place in range(0, 512, 37)]
+    assert not any(verified(replace(claim, signature=other)) for other in wrong)
+    assert not verified(replace(claim, claim={"value": 2}))
+    assert not verified(replace(claim, issuer=issuer[:-2] + "26"))

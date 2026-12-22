@@ -1,30 +1,14 @@
 /* Keeps, reopens and expires memory through elisa_agent.h alone: consumer STORE, a path where no file is.
  * Other threads do the same with STORE.0 and so on. */
 #include <pthread.h>
-#include <stdint.h>
-#include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
 
 #include "elisa_agent.h"
+#include "require.h"
 
 enum { RECEIPT = 5, CONFLICT = 3, STORAGE = 4, EXHAUSTED = 6, SHAPE = 20, FULL = 21, EXPIRED = 22, SETTING = 23, STEPS = 40, KEPT = 16, THREADS = 4 };
 
-#define REQUIRE(condition)                                          \
-    do {                                                            \
-        if (!(condition)) {                                         \
-            fprintf(stderr, "line %d: %s\n", __LINE__, #condition); \
-            exit(1);                                                \
-        }                                                           \
-    } while (0)
-#define ANSWERS(expected, call)                                                              \
-    do {                                                                                     \
-        int32_t status = (call);                                                             \
-        if (status != (expected)) {                                                          \
-            fprintf(stderr, "line %d: %s\n", __LINE__, elisa_agent_status_text(status)); \
-            exit(1);                                                                         \
-        }                                                                                    \
-    } while (0)
+void judged(void);
 #define BYTES(text) (const uint8_t *)(text), sizeof(text) - 1
 
 static int32_t written(const char *path, uint64_t *receipt, uint64_t step) {
@@ -119,6 +103,7 @@ static void *worked(void *path) {
         store(path);
         noted();
         decided();
+        judged();
     }
     return NULL;
 }

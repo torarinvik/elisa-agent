@@ -20,3 +20,5 @@ export pymodule stats:
     fn evidence_failure_bound
     fn evidence_verifier_rates
     fn evidence_verified_risk
+    fn trust_verifies
+    fn calibration_temperature

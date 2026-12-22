@@ -14,6 +14,25 @@ from nca.abi import Module
 from nca.effects import invoke_scoped
 from nca import ladder as _ladder
 
+_NO_COLUMNS = np.empty(0, dtype=np.int64)
+
+
+def _native_temperature(log: torch.Tensor, labels: torch.Tensor, columns: np.ndarray, groups: np.ndarray,
+                        entries: int) -> tuple[int, float] | None:
+    """How many labels the decision covers and the temperature fitted to them, or ``None`` where only the
+    reference applies: no kernel, tensors that are not plain binary64 rows on the CPU, or values that no
+    temperature fits."""
+    kernel = _ladder._STATS
+    if (kernel is None or log.device.type != "cpu" or labels.device.type != "cpu" or log.dtype != torch.float64
+            or labels.dtype != torch.int64 or log.ndim != 2 or labels.ndim != 1 or log.requires_grad):
+        return None
+    try:
+        fitted = kernel.calibration_temperature(log.contiguous().numpy().reshape(-1), log.shape[1],
+                                                labels.contiguous().numpy(), columns, groups, entries)
+    except kernel.CalibrationError:
+        return None
+    return fitted["matched"], fitted["temperature"]
+
 
 @dataclass
 class Rung:
@@ -168,30 +187,17 @@ class Rung:
                 raise _ladder.MissingCalibrationError("cannot fit decision temperature without matching held-out labels")
             log, labels = self.held_out
             union, positions = _ladder._layout(key)
-            subset = getattr(_ladder._NATIVE, "calibration_subset", None)
-            packed = None
-            if (subset is not None and log.device.type == "cpu" and log.ndim == 2
-                    and labels.device.type == "cpu" and labels.dtype == torch.int64
-                    and labels.ndim == 1):
-                try:
-                    packed = subset(labels.contiguous().numpy(), _ladder._native_indices(key),
-                                    _ladder._group_ids(key), log.shape[1], len(positions))
-                except OverflowError:
-                    pass  # The reference path handles out-of-range class indices.
-            if packed is not None and len(packed) % 2 == 0:
-                count = len(packed) // 2
-                if count:
-                    mapped = np.asarray(packed, dtype=np.int64)
-                    rows = torch.from_numpy(mapped[:count])
-                    targets = torch.from_numpy(mapped[count:])
+            try:
+                fitted = _native_temperature(log, labels, _ladder._native_indices(key), _ladder._group_ids(key),
+                                             len(positions))
+            except OverflowError:
+                fitted = None  # The reference reports a class index beyond 64 bits.
+            if fitted is not None:
+                count = fitted[0]
             else:
                 entry = {union[i]: k for k, part in enumerate(positions) for i in part}
                 inside = torch.isin(labels, torch.tensor(union, device=labels.device))
                 count = int(inside.sum())
-                if count:
-                    rows = inside.nonzero(as_tuple=True)[0]
-                    targets = torch.tensor([entry[int(y)] for y in labels[inside]], dtype=torch.long,
-                                           device=labels.device)
             if not count:
                 if len(self._missing_temperatures) >= 128:
                     self._missing_temperatures.pop()
@@ -199,9 +205,13 @@ class Rung:
                 if len(positions) == 1:
                     return 1.0  # A single entry has no decision ambiguity.
                 raise _ladder.MissingCalibrationError("cannot fit decision temperature without matching held-out labels")
-            columns = torch.as_tensor(union, dtype=torch.long, device=log.device)
-            selected_log = log[rows[:, None], columns]
-            self.temperatures[key] = self._fit(selected_log, targets, positions)
+            if fitted is not None:
+                self.temperatures[key] = fitted[1]
+            else:
+                rows = inside.nonzero(as_tuple=True)[0]
+                targets = torch.tensor([entry[int(y)] for y in labels[inside]], dtype=torch.long, device=labels.device)
+                columns = torch.as_tensor(union, dtype=torch.long, device=log.device)
+                self.temperatures[key] = self._fit(log[rows[:, None], columns], targets, positions)
         return self.temperatures[key]
 
     def reading(self, log: torch.Tensor | _ladder.RankedObservation) -> torch.Tensor:
@@ -524,33 +534,20 @@ class Rung:
                    (len(entries) != log.shape[-1] or
                     any(len(entry) != 1 or entry[0] != index
                         for index, entry in enumerate(entries))))
-        temperatures = np.geomspace(0.1, 8.0, 120)
-        stable_native = getattr(_ladder._NATIVE, "calibration_loss_grid_stable", None)
-        native = stable_native or getattr(_ladder._NATIVE, "calibration_loss_grid", None)
-        if (native is not None and log.device.type == "cpu" and labels.device.type == "cpu"
-                and log.dtype == torch.float64 and labels.dtype == torch.int64
-                and log.ndim == 2 and labels.ndim == 1 and not log.requires_grad
-                and log.numel() <= (16384 if grouped else 2048)):
-            width = log.shape[1]
-            groups = np.arange(width, dtype=np.int64)
-            if grouped:
-                columns = [column for entry in entries for column in entry]
-                if (all(type(column) is int for column in columns)
-                        and sorted(columns) == list(range(width))):
-                    for index, entry in enumerate(entries):
-                        groups[list(entry)] = index
-                else:
-                    native = None
-            if native is not None:
-                losses = native(log.contiguous().numpy().reshape(-1), labels.contiguous().numpy(),
-                                groups, len(entries) if grouped else width, temperatures)
-                usable = (len(losses) == len(temperatures) and
-                          (all(math.isfinite(loss) for loss in losses) or
-                           (native is stable_native and any(math.isfinite(loss) for loss in losses)
-                            and all(not math.isnan(loss) and loss != -math.inf for loss in losses))))
-                if usable:
-                    return float(temperatures[min(range(len(losses)), key=losses.__getitem__)])
+        fitted = None
+        if not grouped:
+            fitted = _native_temperature(log, labels, _NO_COLUMNS, _NO_COLUMNS, 0)
+        elif sorted(column for entry in entries for column in entry) == list(range(log.shape[-1])):
+            # Any column of the entry that a label names stands for that entry.
+            spoken = np.asarray([entry[0] if len(entry) else -1 for entry in entries], dtype=np.int64)
+            fitted = _native_temperature(
+                log, torch.from_numpy(spoken)[target_indices.cpu()],
+                np.asarray([column for entry in entries for column in entry], dtype=np.int64),
+                np.repeat(np.arange(len(entries), dtype=np.int64), [len(entry) for entry in entries]), len(entries))
+        if fitted is not None and fitted[0]:
+            return fitted[1]
 
+        temperatures = np.geomspace(0.1, 8.0, 120)
         shifted = _ladder._temperature_scores(log, 1.0)
         overflowed = (log.is_floating_point() and
                       bool((torch.isneginf(shifted) & torch.isfinite(log)).any()))

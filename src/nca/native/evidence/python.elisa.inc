@@ -1,5 +1,7 @@
-# The evidence decisions as Python calls them: flat records, and -1 for no challenger.
+# Judgements of evidence as Python calls them: flat records, and -1 for no challenger.
 include "./decisions.elisa.inc"
+include "./signatures.elisa.inc"
+include "./calibration.elisa.inc"
 
 struct TestedPair:
     accepted: bool
@@ -39,3 +41,15 @@ def evidence_verifier_rates(accepted: view[u8], correct: view[u8], level: f64) -
 
 def evidence_verified_risk(risk: f64, miss: f64, false_reject: f64) -> f64:
     EvidenceDecisions::verified_risk(risk, VerifierRates{miss: miss, false_reject: false_reject})
+
+struct FittedReading:
+    matched: i64
+    temperature: f64
+
+def trust_verifies(key: view[u8], message: view[u8], signature: view[u8]) -> bool can[Memory.Allocate, Abort.Panic]:
+    Curve25519::verifies(key, message, signature)
+
+def calibration_temperature(logits: view[f64], width: i64, labels: view[i64], columns: view[i64], groups: view[i64], entries: i64) -> FittedReading error[CalibrationError] can[Memory.Allocate, Abort.Panic]:
+    raise CalibrationError.Shape if width <= 0 or entries < 0
+    fit = try Calibration::temperature(logits, width.usize(), labels, ServedDecision{columns: columns, groups: groups, entries: entries.usize()})
+    FittedReading{matched: fit.matched.i64(), temperature: fit.temperature}
