@@ -33,7 +33,7 @@ arithmetic while Python still holds the loop or the state. *Python* means there 
 | Transport, collectives, reduction tree | Native | yes | `make test-native` |
 | Coordinating ridge workers: retry, cancel, resume | Native | no, a program | `make test-native` |
 | Data-parallel networks and populations | Kernel | no | `make test` |
-| The launcher for other programs | Python | no | `make test` |
+| The launcher for other programs | Native; Python on Windows | not a library | `make test` |
 | **Conversation package** | | | |
 | Reasoner, continual learner, their supervisor and trace | Native | no, programs | its live pressure runs |
 | Fitting the first model, the paced driver, the audit | Python | no | its tests |
