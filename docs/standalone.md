@@ -26,7 +26,7 @@ arithmetic while Python still holds the loop or the state. *Python* means there 
 | **Learn** | | | |
 | Square-root ridge learner: train, predict, score, save, resume | Native | yes | `make test-library` |
 | Kalman and belief estimation, experts, objectives, row training, matrices | Kernel, with Elisa tests | no | `make test-native-*` |
-| Dense networks on the CPU: train, fit in many passes, predict, score, save, resume | Native; `MultilayerGLE` still drives its own passes from Python | yes | `make test-library` |
+| Dense networks on the CPU: train, fit in many passes, predict, score, save, resume | Native; `MultilayerGLE.fit` calls it, but Python runs the passes for callbacks, scores and layers with extras | yes | `make test-library` |
 | Learned feedback and time constants, block and Gauss–Newton training, GPUs | Kernel | no | `make test` |
 | Policies, planning, prediction, exploration, plasticity, world models | Kernel | no | `make test` |
 | Learning-rate schedules | Native | yes | `make test-library` |
