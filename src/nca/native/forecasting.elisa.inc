@@ -42,7 +42,7 @@ module Forecasting:
         # The log score table is action-major, then model-major, then outcome-major.
         # The complete batch is validated before publishing new beliefs.
         def score(actions: i64, outcomes: i64, scores: view[f64], rows: view[i64], broad: f64, share: f64, weights: mutable view[f64]) -> f64 error[ForecastError] can[Abort.Panic, Memory.Allocate]:
-            work: mutable darray[f64] = [weight for weight in weights]
+            work: mutable darray[f64] = weights.clone()
             try evaluate(actions, outcomes, scores, rows, broad, share, weights, work[:]) can Abort.Panic
 
         # Workspace is scratch and may change on failure. Only a successful

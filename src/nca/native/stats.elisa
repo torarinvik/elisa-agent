@@ -1,4 +1,4 @@
-include "./learning/bounds.elisa.inc"
+include "./evidence/python.elisa.inc"
 
 export pymodule stats:
     fn audit_share
@@ -14,3 +14,9 @@ export pymodule stats:
     fn clopper_upper
     fn binomial_cdf_upper
     fn certified_cutoff
+    fn evidence_sign_test
+    fn evidence_promotion
+    fn evidence_audit
+    fn evidence_failure_bound
+    fn evidence_verifier_rates
+    fn evidence_verified_risk

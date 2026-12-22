@@ -21,7 +21,8 @@ arithmetic while Python still holds the loop or the state. *Python* means there 
 | Learning by inquiry against a world | Native loop, called from Python | no | `tests/learning/inquiry` |
 | Learning programs and value models from examples | Kernel or Python | no | `tests/learning` |
 | Retained cases and consolidation | Kernel | no | `tests/retention` |
-| Calibration, audits, trust, ladders and asking | Python, few kernels | no | `tests/evidence` |
+| Decisions from outcomes: sign tests, promotion among challengers, audits, failure and verifier bounds | Native; reading trusted evaluations from a store is Python | yes | `make -C src/nca/native/interface test`, `tests/evidence/test_native_decisions.py` |
+| Calibration, trust, ladders and asking | Python, few kernels | no | `tests/evidence` |
 | Package discovery, signatures and manifests | Python | no | `tests/objects` |
 | **Learn** | | | |
 | Square-root ridge learner: train, predict, score, save, resume | Native | yes | `make test-library` |

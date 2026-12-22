@@ -1,0 +1,41 @@
+# The evidence decisions as Python calls them: flat records, and -1 for no challenger.
+include "./decisions.elisa.inc"
+
+struct TestedPair:
+    accepted: bool
+    wins: i64
+    losses: i64
+    chance: f64
+
+struct TestedFamily:
+    challenger: i64
+    wins: i64
+    losses: i64
+    chance: f64
+    level: f64
+
+struct AuditedRisk:
+    failures: i64
+    reported: f64
+    chance: f64
+
+def evidence_sign_test(current: view[u8], candidate: view[u8], level: f64) -> TestedPair error[EvidenceError] can[Memory.Allocate, Abort.Panic]:
+    tested = try EvidenceDecisions::sign_test(current, candidate, level)
+    TestedPair{accepted: tested.test.accepted, wins: tested.counts.wins.i64(), losses: tested.counts.losses.i64(), chance: tested.test.chance}
+
+def evidence_promotion(incumbent: view[u8], found: view[u8], level: f64) -> TestedFamily error[EvidenceError] can[Memory.Allocate, Abort.Panic]:
+    best = try EvidenceDecisions::promotion(incumbent, found, level)
+    TestedFamily{challenger: EvidenceDecisions::place_of(best), wins: best.counts.wins.i64(), losses: best.counts.losses.i64(), chance: best.chance, level: best.level}
+
+def evidence_audit(reports: view[f64], failures: view[u8], independent: bool) -> AuditedRisk error[EvidenceError] can[Memory.Allocate, Abort.Panic]:
+    audited = try EvidenceDecisions::audit(reports, failures, independent)
+    AuditedRisk{failures: audited.failures.i64(), reported: audited.reported, chance: audited.chance}
+
+def evidence_failure_bound(outcomes: view[u8], level: f64) -> f64 error[EvidenceError]:
+    try EvidenceDecisions::failure_bound(outcomes, level)
+
+def evidence_verifier_rates(accepted: view[u8], correct: view[u8], level: f64) -> VerifierRates error[EvidenceError]:
+    try EvidenceDecisions::verifier_rates(accepted, correct, level)
+
+def evidence_verified_risk(risk: f64, miss: f64, false_reject: f64) -> f64:
+    EvidenceDecisions::verified_risk(risk, VerifierRates{miss: miss, false_reject: false_reject})

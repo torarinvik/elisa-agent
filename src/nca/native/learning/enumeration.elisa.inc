@@ -92,9 +92,9 @@ extend Native:
         # The partial binding extended so that `pattern` instantiates to the ground `term`, if
         # one does; a variable's value is the subterm it meets.
         def matching(pattern: darray[i64]&, term: darray[i64]&, arities: darray[i64]&, partial: darray[darray[i64]]&) -> darray[darray[i64]]? can[Memory.Allocate, Abort.Panic]:
-            while matched and at < pattern.count |binding: mutable darray[darray[i64]] = [[token for token in value] for value in partial], at: mutable usize = 0, position: mutable usize = 0, matched: mutable bool = true| -> (binding if matched and at == pattern.count and position == term.count else null):
+            while matched and at < pattern.count |binding: mutable darray[darray[i64]] = [value.clone() for value in partial], at: mutable usize = 0, position: mutable usize = 0, matched: mutable bool = true| -> (binding if matched and at == pattern.count and position == term.count else null):
                 if pattern[at] < 0:
-                    value: darray[i64] = [token for token in term[position:term_end(term, arities, position)]]
+                    value: darray[i64] = term[position:term_end(term, arities, position)].clone()
                     matched <- binding[(-1 - pattern[at]).usize()].count == 0 or same_term(binding[(-1 - pattern[at]).usize()], value)
                     position <- position + value.count
                     binding[(-1 - pattern[at]).usize()] <- value
@@ -149,7 +149,7 @@ extend Native:
 
         # The fixed variables with the free ones set by choice `choice`, the last fastest.
         def completed(fixed: darray[i64]&, free: darray[i64]&, choice: i64, size: i64) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
-            for slot, variable in free.enumerate() |binding: mutable darray[i64] = [index for index in fixed]| -> binding:
+            for slot, variable in free.enumerate() |binding: mutable darray[i64] = fixed.clone()| -> binding:
                 binding[variable.usize()] <- (choice / (stride * size for _ in free[slot + 1:free.count] with stride: i64 = 1)) % size
 
         # The sorted bindings with `binding` in its place, unless it is already there.
@@ -245,7 +245,7 @@ extend Native:
         # The instance applied to every choice of kept routes of the sizes `sizes`, the last
         # input fastest.
         def applied_sizes(space: EnumerationSpace&, entering: EnumerationState, index: i64, binding: darray[i64]&, output: i64, inputs: darray[i64]&, sizes: darray[i64]&, size: i64) -> EnumerationState can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-            candidates: darray[darray[i64]] = [[entry for entry in entering.layers[sizes[input].usize()][inputs[input].usize()]] for input in 0..<inputs.count]
+            candidates: darray[darray[i64]] = [entering.layers[sizes[input].usize()][inputs[input].usize()].clone() for input in 0..<inputs.count]
             for choice in 0..<(total * options.count.i64() for options in candidates with total: i64 = 1) |state: mutable EnumerationState = entering| -> state:
                 state <-
                     children: darray[i64] = chosen(candidates, choice)
@@ -265,7 +265,7 @@ extend Native:
         def read_terms(columns: view[i64], first: usize, count: i64) -> darray[darray[i64]] error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
             for _ in 0..<count |terms: mutable darray[darray[i64]] = [], at: mutable usize = first| -> terms:
                 raise EpisodeError.InvalidContract if at >= columns.len or columns[at] < 1 or at + 1 + columns[at].usize() > columns.len
-                terms.push([token for token in columns[(at + 1):(at + 1 + columns[at].usize())]])
+                terms.push(columns[(at + 1):(at + 1 + columns[at].usize())].clone())
                 at <- at + 1 + columns[at].usize()
 
     public:
@@ -319,16 +319,16 @@ extend Native:
         def enumerated_target(library: EnumerationSpace&, values: view[u8], value_ends: view[i64], first: usize, last: usize, largest: i64, work: i64) -> EnumerationState can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             space: EnumerationSpace =
                 width: usize = library.scope.count + 1
-                EnumerationSpace{experts: [expert for expert in library.experts], patterns: [pattern for pattern in library.patterns], arities: [arity for arity in library.arities], universe: [kind for kind in library.universe], scope: [kind for kind in library.scope], target: library.target, inputs: [[value_at(values, value_ends, example * width + position) for position in 0..<library.scope.count] for example in first..<last], labels: [value_at(values, value_ends, example * width + library.scope.count) for example in first..<last], value_room: library.value_room}
+                EnumerationSpace{experts: [expert for expert in library.experts], patterns: [pattern for pattern in library.patterns], arities: library.arities.clone(), universe: library.universe.clone(), scope: library.scope.clone(), target: library.target, inputs: [[value_at(values, value_ends, example * width + position) for position in 0..<library.scope.count] for example in first..<last], labels: [value_at(values, value_ends, example * width + library.scope.count) for example in first..<last], value_room: library.value_room}
             enumerated(space, EnumerationState{kept: [], classes: [[] for _ in space.universe], layers: [[[] for _ in space.universe] for _ in 0..<(largest + 1)], work: 0, limit: work, candidates: 0, evaluations: 0, exhausted: false, found: []}, largest)
 
         # Experts, patterns and the universe, with no examples yet.
         def enumeration_space(paths: view[u8], path_ends: view[i64], tables: EnumerationTables, scope: view[i64], target: i64, value_room: i64) -> EnumerationSpace error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             library: EnumerationSpace = try enumeration_library([(try search_expert(paths, path_ends, index) can Global{Read,Write}) for index in 0..<path_ends.len], tables, value_room)
-            EnumerationSpace{experts: library.experts, patterns: library.patterns, arities: library.arities, universe: library.universe, scope: [kind for kind in scope], target: target, inputs: [], labels: [], value_room: value_room}
+            EnumerationSpace{experts: library.experts, patterns: library.patterns, arities: library.arities, universe: library.universe, scope: scope.clone(), target: target, inputs: [], labels: [], value_room: value_room}
 
         # The experts, and the patterns and universe the tables pack, with no scope or examples;
         # empty tables give no patterns. An answer longer than `value_room` bytes is a failure.
         def enumeration_library(experts: darray[SearchExpert], tables: EnumerationTables, value_room: i64) -> EnumerationSpace error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
             raise EpisodeError.InvalidContract if (tables.universe_ends[tables.universe_ends.len - 1] if tables.universe_ends.len > 0 else 0).usize() != tables.universe.len or any token in tables.universe where token < 0 or token.usize() >= tables.arities.len
-            EnumerationSpace{experts: experts, patterns: [try enumerated_pattern(tables.columns, (tables.ends[index - 1] if index > 0 else 0).usize(), experts.count.i64()) for index in 0..<tables.ends.len], arities: [arity for arity in tables.arities], universe: [[token for token in tables.universe[(tables.universe_ends[kind - 1] if kind > 0 else 0).usize():tables.universe_ends[kind].usize()]] for kind in 0..<tables.universe_ends.len], scope: [], target: -1, inputs: [], labels: [], value_room: value_room}
+            EnumerationSpace{experts: experts, patterns: [try enumerated_pattern(tables.columns, (tables.ends[index - 1] if index > 0 else 0).usize(), experts.count.i64()) for index in 0..<tables.ends.len], arities: tables.arities.clone(), universe: [[token for token in tables.universe[(tables.universe_ends[kind - 1] if kind > 0 else 0).usize():tables.universe_ends[kind].usize()]] for kind in 0..<tables.universe_ends.len], scope: [], target: -1, inputs: [], labels: [], value_room: value_room}

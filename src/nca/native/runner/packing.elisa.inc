@@ -123,7 +123,7 @@ module Packing:
         def text(record: mutable darray[u8], value: view[u8]) -> darray[u8] can[Abort.Panic, Memory.Allocate]:
             requires value.len < CountLimit
             record <- word(record, value.len.u32())
-            record.extend([byte for byte in value])
+            record.extend(value[:])
             record
 
         def integers(record: mutable darray[u8], values: view[i64]) -> darray[u8] can[Abort.Panic, Memory.Allocate]:

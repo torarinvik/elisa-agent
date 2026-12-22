@@ -28,7 +28,7 @@ module ViewGrowth:
         def offered(judged: ProbeCosts::Judgements&, held: view[i64], growth: Growth&, offers: mutable view[f64]) -> f64 can[Memory.Allocate, Abort.Panic]:
             return ProbeCosts::costs(judged, held, growth.largest, growth.price, offers) if growth.shortlist < 0 or growth.largest <= 2 or judged.probes.i64() <= growth.shortlist + held.len.i64()
             _ = ProbeCosts::costs(judged, held, 2, growth.price, offers)
-            listed: darray[i64] = [...[probe for probe in held], ...shortlisted(held, offers, growth.shortlist.usize())]
+            listed: darray[i64] = [...held.clone(), ...shortlisted(held, offers, growth.shortlist.usize())]
             exact: mutable darray[f64] = [0.0 for _ in listed]
             least: f64 =
                 codes: darray[i64] = [judged.codes[row * judged.probes + probe.usize()] for row in 0..<judged.actions.len for probe in listed]

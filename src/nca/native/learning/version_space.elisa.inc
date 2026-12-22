@@ -263,7 +263,7 @@ extend Native:
             raise EpisodeError.InvalidObservation if cases.label_ends.len != cases.input_ends.len
             staying, asked, read, sound =
                 libraries: Libraries = try kept_libraries(try library_names(hypotheses.paths, hypotheses.ends), kept) can Global{Read,Write}
-                for case in 0..<cases.input_ends.len |answer: mutable darray[u8] = [0 for _ in 0..<hypotheses.capacity], staying: mutable darray[u8] = [mark for mark in kept], remaining: mutable i64 = (count + mark.i64() for mark in kept with count: i64 = 0), asked: mutable i64 = 0, read: mutable i64 = 0, sound: mutable bool = true| -> (staying, asked, read, sound):
+                for case in 0..<cases.input_ends.len |answer: mutable darray[u8] = [0 for _ in 0..<hypotheses.capacity], staying: mutable darray[u8] = kept.clone(), remaining: mutable i64 = (count + mark.i64() for mark in kept with count: i64 = 0), asked: mutable i64 = 0, read: mutable i64 = 0, sound: mutable bool = true| -> (staying, asked, read, sound):
                     break if (remaining <= 1 and read > 0) or not sound
                     asked, read <- (asked + remaining, read + 1)
                     step: Narrowed = narrowed(libraries, staying, packed_piece(cases.inputs, cases.input_ends, case), packed_piece(cases.labels, cases.label_ends, case), answer[0:answer.count], hypotheses.confidence)

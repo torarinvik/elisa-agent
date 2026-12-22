@@ -224,7 +224,7 @@ module Live:
                 continue if refusal != 0
                 found: LiveExpert? = try joining(discovery.manifests[start_of(&discovery.manifest_ends, library):discovery.manifest_ends[library].usize()], inputs, outputs)
                 if found is expert:
-                    paths.extend([byte for byte in discovery.paths[start_of(&discovery.path_ends, library):discovery.path_ends[library].usize()]])
+                    paths.extend(discovery.paths[start_of(&discovery.path_ends, library):discovery.path_ends[library].usize()])
                     streaming.push(expert.streaming)
                     columns.extend([paths.count.i64(), expert.input_type, expert.output_type, expert.cost])
 

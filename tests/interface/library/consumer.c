@@ -8,7 +8,7 @@
 
 #include "elisa_agent.h"
 
-enum { RECEIPT = 5, CONFLICT = 3, STORAGE = 4, EXHAUSTED = 6, SHAPE = 20, FULL = 21, EXPIRED = 22, STEPS = 40, KEPT = 16, THREADS = 4 };
+enum { RECEIPT = 5, CONFLICT = 3, STORAGE = 4, EXHAUSTED = 6, SHAPE = 20, FULL = 21, EXPIRED = 22, SETTING = 23, STEPS = 40, KEPT = 16, THREADS = 4 };
 
 #define REQUIRE(condition)                                          \
     do {                                                            \
@@ -86,11 +86,39 @@ static void noted(void) {
     ANSWERS(SHAPE, elisa_agent_note_begin(slot, 39, basis, 3, ticket, 4));
 }
 
+static void decided(void) {
+    const uint8_t none[6] = {0}, all[6] = {1, 1, 1, 1, 1, 1}, challengers[12] = {0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1};
+    const double reports[2] = {0.25, 0.5};
+    const uint8_t failures[2] = {1, 0};
+    int64_t counts[3];
+    uint64_t failed;
+    double chance, measures[2], bound, rates[2];
+    ANSWERS(0, elisa_agent_evidence_sign_test(none, 6, all, 6, 0.05, counts, 3, &chance, 1));
+    REQUIRE(counts[0] == 1 && counts[1] == 6 && counts[2] == 0 && chance == 1.0 / 64);
+    ANSWERS(0, elisa_agent_evidence_sign_test(none, 6, all, 6, 1.0 / 64, counts, 3, &chance, 1));
+    REQUIRE(counts[0] == 0);
+    ANSWERS(SHAPE, elisa_agent_evidence_sign_test(none, 6, all, 5, 0.05, counts, 3, &chance, 1));
+    ANSWERS(SETTING, elisa_agent_evidence_sign_test(none, 6, all, 6, 1.0, counts, 3, &chance, 1));
+    ANSWERS(0, elisa_agent_evidence_promotion(none, 6, challengers, 12, 0.05, counts, 3, measures, 2));
+    REQUIRE(counts[0] == 1 && counts[1] == 6 && measures[0] == 1.0 / 64 && measures[1] <= 0.025);
+    ANSWERS(0, elisa_agent_evidence_promotion(all, 6, challengers, 12, 0.05, counts, 3, measures, 2));
+    REQUIRE(counts[0] == -1);
+    ANSWERS(0, elisa_agent_evidence_audit(reports, 2, failures, 2, 0, &failed, 1, measures, 2));
+    REQUIRE(failed == 1 && measures[0] == 0.75 && measures[1] == 0.75);
+    ANSWERS(0, elisa_agent_evidence_failure_bound(all, 6, 0.05, &bound, 1));
+    REQUIRE(bound > 0.39 && bound < 0.4);
+    ANSWERS(0, elisa_agent_evidence_verifier_rates(all, 6, all, 6, 0.1, rates, 2));
+    REQUIRE(rates[0] == 1.0 && rates[1] == bound);
+    REQUIRE(elisa_agent_evidence_verified_risk(0.5, 0.0, 0.2) == 0.0);
+    REQUIRE(elisa_agent_evidence_verified_risk(0.5, 0.1, 0.0) == 0.1);
+}
+
 static void *worked(void *path) {
     for (int turn = 0; turn < 5; turn++) {
         remove(path);
         store(path);
         noted();
+        decided();
     }
     return NULL;
 }

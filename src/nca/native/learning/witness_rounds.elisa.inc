@@ -64,13 +64,13 @@ extend Native:
             for kind in kinds |solved: mutable Solved = entering, candidates: mutable darray[darray[darray[darray[u8]]]] = [], complete: mutable bool = true| -> Charged{solved: solved, candidates: candidates, complete: complete}:
                 fresh, columns =
                     cached: i64 = (found if found >= 0 or entry.kind != kind or not same_scope(entry, goal) else index.i64() for index, entry in solved.state.shared.hints.enumerate() with found: i64 = -1)
-                    (false, [[[byte for byte in value] for value in column] for column in solved.state.shared.hints[cached].columns]) if cached >= 0 else (true, hint_columns(context, goal, kind))
+                    (false, [[value.clone() for value in column] for column in solved.state.shared.hints[cached].columns]) if cached >= 0 else (true, hint_columns(context, goal, kind))
                 solved.state.shared.work <- solved.state.shared.work + (goal.answers.count.i64() * ((count + 1 for kind_at in goal.scope if kind_at == kind with count: i64 = 0) + (count + 1 for rule in context.rules if rule.phase == RulePhase.Constant and rule.output == kind with count: i64 = 0)) if fresh else 0)
                 if solved.state.shared.work > solved.state.shared.limit:
                     solved.state.shared.work <- solved.state.shared.limit
                     complete <- false
                     break
-                solved.state.shared.hints.push(HintColumns{scope: [each for each in goal.scope], inputs: [[[byte for byte in value] for value in example] for example in goal.inputs], kind: kind, columns: [[[byte for byte in value] for value in column] for column in columns]}) if fresh
+                solved.state.shared.hints.push(HintColumns{scope: goal.scope.clone(), inputs: [[value.clone() for value in example] for example in goal.inputs], kind: kind, columns: [[value.clone() for value in column] for column in columns]}) if fresh
                 candidates.push(columns)
 
         def same_scope(entry: HintColumns&, goal: Goal&) -> bool can[Abort.Panic]:

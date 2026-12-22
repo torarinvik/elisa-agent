@@ -41,7 +41,7 @@ extend Native:
         if oracle_answer(oracle, inputs) is label:
             questions.labels <- questions.labels + 1
             # The cache outlives the foreign turn. Retain only inputs we paid to label.
-            questions.answered.push(Answered{inputs: [[byte for byte in part] for part in inputs], answer: label})
+            questions.answered.push(Answered{inputs: [part.clone() for part in inputs], answer: label})
             return told(label)
         closed <- true
         ForeignRequests::refused()

@@ -136,7 +136,7 @@ extend Native:
             for stage in composition.maps |program: mutable darray[i64] = prefix| -> program:
                 prepared: darray[i64] =
                     piece: darray[i64] = try MapWitness::map_subtree(witness, widths[0:widths.count], stage.ordinal, episode.tape_cells)
-                    element: PortType = PortType{handle: 0, tokens: [token for token in stage.source[1:stage.source.count]]}
+                    element: PortType = PortType{handle: 0, tokens: stage.source[1:stage.source.count].clone()}
                     source: PortType = PortType{handle: 0, tokens: stage.source}
                     body_episode: GraphEpisode = source_episode(episode, 0, leaf_capacity)
                     if stage.nested:

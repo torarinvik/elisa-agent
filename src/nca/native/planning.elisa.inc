@@ -57,7 +57,7 @@ def scope_stride(columns: usize, bytes: usize, rows: usize) -> usize error[Plann
     stride
 
 def scope_givens(base: view[u8], optional: view[i64]) -> darray[u8] error[PlanningError] can[Memory.Allocate, Abort.Panic]:
-    given: mutable darray[u8] = [value for value in base]
+    given: mutable darray[u8] = base.clone()
     for vertex in optional |given|:
         raise PlanningError.InvalidGraph if vertex < 0 or vertex.usize() >= base.len or given[vertex] == 0
         given[vertex] <- 0

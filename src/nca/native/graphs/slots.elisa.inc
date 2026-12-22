@@ -282,7 +282,7 @@ extend Native:
         # gives its outcome; a failure that stops it stays in the state. The experts it loads
         # stay loaded for the batch's later programs.
         def run_checked(state: mutable SlotState&, program: view[i64], bodies: darray[Body], payload: view[u8], ends: view[i64], output: mutable view[u8], lengths: mutable view[i64], choices: mutable view[i64]) -> Outcome can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-            codes: darray[i64] = [code for code in program[(SlottedHeader + 2 * bodies.count.i64()).usize():program.len]]
+            codes: darray[i64] = program[(SlottedHeader + 2 * bodies.count.i64()).usize():program.len].clone()
             state.codes <- codes
             state.bodies <- bodies
             state.spent <- 0

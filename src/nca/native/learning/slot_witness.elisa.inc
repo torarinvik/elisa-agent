@@ -27,7 +27,7 @@ extend Native:
         def evaluated(experts: darray[SearchExpert]&, route: darray[i64]&, at: i64, inputs: darray[darray[u8]]&, room: i64) -> darray[u8]? can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             if route[at] < 0:
                 return null if -1 - route[at] >= inputs.count.i64()
-                return [byte for byte in inputs[-1 - route[at]]]
+                return inputs[-1 - route[at]].clone()
             expert: SearchExpert = experts[route[at]]
             children: darray[i64] = child_starts(experts, route, at)
             arguments, failed =
@@ -40,7 +40,7 @@ extend Native:
             return null if failed
             match expert.step:
                 BoundStep.Slots(entry):
-                    frame: mutable SlotFrame = SlotFrame{experts: [each for each in experts], route: [step for step in route], slots: [child for child in children[expert.inputs.usize():children.count]], room: room}
+                    frame: mutable SlotFrame = SlotFrame{experts: [each for each in experts], route: route.clone(), slots: children[expert.inputs.usize():children.count].clone(), room: room}
                     slot_stepped(entry, arguments, &frame)
                 _:
                     stepped(expert, arguments, room.usize())
@@ -84,7 +84,7 @@ extend Native:
 
         def slot_answer(frame: SlotFrame&, slot: i64, storage: view[u8], starts: view[i64], stops: view[i64]) -> darray[u8]? can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             return null if slot < 0 or slot >= frame.slots.count.i64() or starts.len != stops.len or any position in 0..<starts.len where starts[position] < 0 or starts[position] > stops[position] or stops[position] > storage.len.i64()
-            inputs: darray[darray[u8]] = [[byte for byte in storage[starts[position].usize():stops[position].usize()]] for position in 0..<starts.len]
+            inputs: darray[darray[u8]] = [storage[starts[position].usize():stops[position].usize()].clone() for position in 0..<starts.len]
             evaluated(frame.experts, frame.route, frame.slots[slot], inputs, frame.room)
 
         # Whether the route answers every example as the goal does.
@@ -127,10 +127,10 @@ extend Native:
             asked, offered = offered_examples(context, entering, rule, goal, hint)
             slot: Goal =
                 examples: darray[darray[darray[u8]]] = get offered else return asked
-                Goal{scope: [kind for kind in rule.slots[0].inputs], inputs: [[part for part in example[0:(example.count - 1)]] for example in examples], output: rule.slots[0].output, answers: [example[example.count - 1] for example in examples]}
+                Goal{scope: rule.slots[0].inputs.clone(), inputs: [[part for part in example[0:(example.count - 1)]] for example in examples], output: rule.slots[0].output, answers: [example[example.count - 1] for example in examples]}
             solved: Solved = spent(asked)
             return solved if solved.stopped
-            for input in 0..<(rule.inputs.count + 1) |found: mutable Solved = Solved{state: solved.state, route: [], stopped: false}, routes: mutable darray[i64] = [entry for entry in rule.head], complete: mutable bool = true| -> Solved{state: found.state, route: (routes if complete and route_reproduces(context, routes, goal) else []), stopped: false}:
+            for input in 0..<(rule.inputs.count + 1) |found: mutable Solved = Solved{state: solved.state, route: [], stopped: false}, routes: mutable darray[i64] = rule.head.clone(), complete: mutable bool = true| -> Solved{state: found.state, route: (routes if complete and route_reproduces(context, routes, goal) else []), stopped: false}:
                 found <-
                     child: Goal = slot if input == rule.inputs.count else Goal{scope: goal.scope, inputs: goal.inputs, output: rule.inputs[input], answers: [hint[example][input] for example in 0..<goal.answers.count]}
                     solve(context, found, child, fuel - 1)
@@ -191,5 +191,5 @@ extend Native:
             raise EpisodeError.InvalidContract if at >= record.len or record[at] < 0
             for _ in 0..<record[at] |signatures: mutable darray[SlotSignature] = [], cursor: mutable usize = at + 1| -> (signatures, cursor):
                 raise EpisodeError.InvalidContract if cursor >= record.len or record[cursor] < 0 or cursor + 2 + record[cursor].usize() > record.len
-                signatures.push(SlotSignature{inputs: [kind for kind in record[(cursor + 1):(cursor + 1 + record[cursor].usize())]], output: record[cursor + 1 + record[cursor].usize()]})
+                signatures.push(SlotSignature{inputs: record[(cursor + 1):(cursor + 1 + record[cursor].usize())].clone(), output: record[cursor + 1 + record[cursor].usize()]})
                 cursor <- cursor + 2 + record[cursor].usize()

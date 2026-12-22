@@ -374,7 +374,7 @@ extend Specialize:
             offsets, given, graph, space = |pool, records|
                 raise PlanningError.InvalidGraph if (try end_of(goal, arities, 0)) != goal.len.i64()
                 expanded: Specialization = |pool, records|
-                    seeds: mutable darray[i64] = [token for token in goal]
+                    seeds: mutable darray[i64] = goal.clone()
                     seeds.extend(sources)
                     try expand(arities, program, ends, seeds[0:seeds.count], fuel, pool, records)
                 candidates: darray[i64] =
@@ -428,7 +428,7 @@ extend Specialize:
         # forward join introduces them in argument order instead.
         def forward_rules(arities: view[i64], program: view[i64], ends: view[i64]) -> darray[i64] error[PlanningError] can[Abort.Panic, Memory.Allocate]:
             raise PlanningError.InvalidGraph if (ends[ends.len - 1] if ends.len > 0 else 0) != program.len.i64()
-            for stop in ends |start: mutable i64 = 0, rules: mutable darray[i64] = [token for token in program]| -> rules:
+            for stop in ends |start: mutable i64 = 0, rules: mutable darray[i64] = program.clone()| -> rules:
                 raise PlanningError.InvalidGraph if stop <= start or stop.usize() > program.len
                 _ = |rules|
                     output: i64 = try end_of(program, arities, start)

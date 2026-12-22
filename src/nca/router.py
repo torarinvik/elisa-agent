@@ -24,12 +24,14 @@ from typing import TYPE_CHECKING, Sequence
 
 from nca.abi import Module, TypeId, canonical_type, seq_type, variables_of
 from nca.effects import effect_scope
+from nca.native import load
 from nca.planner import Apply, Given, Plan, output_type, plan_stable, slot_goals, uses
 
 if TYPE_CHECKING:
     from nca.retention.routes import GuardedUpdate, ReplayContext, RouteCatalog
 
 RouteKey = tuple[tuple[TypeId, ...], TypeId]
+_STATS = load("stats")
 
 
 def infer(modules: Sequence[Module], available: Sequence[TypeId], node: Plan) -> TypeId | None:
@@ -298,8 +300,18 @@ def sign_test(
     is better, ``wins ~ Binomial(discordant, 1/2)``. Returns whether to accept
     the candidate and the p-value ``P(X >= wins)``.
     """
+    if len(current) != len(candidate):
+        raise ValueError("paired outcomes must have equal lengths")
+    if _STATS is not None and 0.0 < alpha < 1.0:
+        tested = _STATS.evidence_sign_test(outcome_flags(current), outcome_flags(candidate), alpha)
+        return tested["accepted"], tested["chance"]
     probability = sign_probability(current, candidate)
     return probability < alpha, float(probability)
+
+
+def outcome_flags(outcomes: Sequence[bool]) -> bytes:
+    """One byte per outcome, nonzero for a success, as the native decisions take them."""
+    return bytes(map(bool, outcomes))
 
 
 def sign_probability(current: Sequence[bool], candidate: Sequence[bool]) -> Fraction:
