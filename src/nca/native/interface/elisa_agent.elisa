@@ -53,6 +53,8 @@ include "../storage/channel_points.elisa.inc"
 include "../abi/working_channel.elisa"
 include "../evidence/decisions.elisa.inc"
 include "./loop.elisa.inc"
+include "./plans.elisa.inc"
+include "./routes.elisa.inc"
 
 module AgentInterface:
     private:
@@ -142,7 +144,12 @@ module AgentInterface:
                 31: "the folder of expert libraries could not be read"
                 32: "the loop's store could not be opened or written: inspect it and open the loop again"
                 33: "another thread cancelled the run"
+                35: "an expert was missing, or answered out of its contract"
                 34: "an expert library failed to close"
+                40: "a model, a belief or an episode is malformed"
+                41: "the search would pass its budget"
+                42: "nothing in the model allows the evidence"
+                43: "a count of visits is full"
                 _: "unknown status"
 
         def create(path: cstr, identity: u64, transaction: u64, capacity: u64, receipt: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:

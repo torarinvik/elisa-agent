@@ -32,19 +32,26 @@ $(LIBRARY): $(BUILD)/elisa_agent.o
 $(BUILD)/consumer: $(TESTS)/consumer.c $(BUILD)/libelisa_agent.a $(BUILD)/elisa_agent.h
 	$(CC) -Wall -Wextra -Werror -O2 -I"$(BUILD)" -o "$@" "$<" $(BUILD)/libelisa_agent.a -lm -lpthread
 
-$(BUILD)/experts/summing.so: ../../../../tests/native/live/summing.elisa $(wildcard ../abi/*.elisa)
-	mkdir -p "$(BUILD)/experts"
-	ELISA_STAGE1_PIC=1 "$(ELISAC)" $(FLAGS) -emit obj -o "$(BUILD)/summing.o" "$<"
-	$(CC) -shared -o "$@" "$(BUILD)/summing.o" "$(ELISA_RUNTIME_OBJ)" -lm
+$(BUILD)/experts/summing.so: ../../../../tests/native/live/summing.elisa
+$(BUILD)/routes/doubling.so: $(TESTS)/doubling.elisa
+$(BUILD)/routes/described.so: $(TESTS)/../described.elisa
+EXPERTS := $(BUILD)/experts/summing.so $(BUILD)/routes/doubling.so $(BUILD)/routes/described.so
 
-$(BUILD)/agent: $(TESTS)/agent.c $(BUILD)/libelisa_agent.a $(BUILD)/elisa_agent.h
+$(EXPERTS): $(wildcard ../abi/*.elisa)
+	mkdir -p "$(@D)"
+	ELISA_STAGE1_PIC=1 "$(ELISAC)" $(FLAGS) -emit obj -o "$(@D).$(*F).o" "$(filter-out ../abi/%,$^)"
+	$(CC) -shared -o "$@" "$(@D).$(*F).o" "$(ELISA_RUNTIME_OBJ)" -lm
+
+$(BUILD)/agent $(BUILD)/plans $(BUILD)/follow: $(BUILD)/%: $(TESTS)/%.c $(BUILD)/libelisa_agent.a $(BUILD)/elisa_agent.h
 	$(CC) -Wall -Wextra -Werror -O2 -I"$(BUILD)" -o "$@" "$<" $(BUILD)/libelisa_agent.a -lm -lpthread
 
-test: library $(BUILD)/consumer $(BUILD)/agent $(BUILD)/experts/summing.so
+test: library $(BUILD)/consumer $(BUILD)/agent $(BUILD)/plans $(BUILD)/follow $(EXPERTS)
 	rm -f "$(BUILD)"/store "$(BUILD)"/store.*
 	"$(BUILD)/consumer" "$(BUILD)/store"
 	"$(BUILD)/agent" "$(BUILD)/experts" "$(BUILD)/store.agent"
-	for file in "$(LIBRARY)" "$(BUILD)/consumer" "$(BUILD)/agent"; do \
+	"$(BUILD)/plans"
+	"$(BUILD)/follow" "$(BUILD)/routes"
+	for file in "$(LIBRARY)" "$(BUILD)/consumer" "$(BUILD)/agent" "$(BUILD)/plans" "$(BUILD)/follow"; do \
 		$(LINKED) "$$file" > "$(BUILD)/linked" || exit 1; \
 		if grep -i 'libpython\|Python\.framework' "$(BUILD)/linked"; then echo "$$file needs Python" >&2; exit 1; fi; \
 	done
