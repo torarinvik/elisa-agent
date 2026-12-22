@@ -9,6 +9,7 @@
 enum { RECEIPT = 5, CONFLICT = 3, STORAGE = 4, EXHAUSTED = 6, SHAPE = 20, FULL = 21, EXPIRED = 22, SETTING = 23, STEPS = 40, KEPT = 16, THREADS = 4 };
 
 void judged(void);
+void asked(void);
 #define BYTES(text) (const uint8_t *)(text), sizeof(text) - 1
 
 static int32_t written(const char *path, uint64_t *receipt, uint64_t step) {
@@ -104,6 +105,7 @@ static void *worked(void *path) {
         noted();
         decided();
         judged();
+        asked();
     }
     return NULL;
 }

@@ -11,6 +11,9 @@ from types import MappingProxyType
 import numpy as np
 
 from nca import native
+from nca.asking import reference
+
+_KERNEL = native.load("stats") or reference
 
 
 class Sureness:
@@ -23,8 +26,6 @@ class Sureness:
     askings do not contradict the chances as stated, then only as far out as they force, and the root itself
     as the askings grow. ``shrink`` takes that power to an exponent, for a host that found even the root to
     lie too far out."""
-
-    GRID = np.geomspace(1.0, 2.0, 41)
 
     def __init__(self, shrink: float = 1.0, errors: float = 2.0) -> None:
         if not 0.0 <= shrink <= 1.0:
@@ -42,39 +43,27 @@ class Sureness:
         self.before.append(before)
         self.after.append(after)
 
-    @staticmethod
-    def _read(chance: np.ndarray, power: float) -> np.ndarray:
-        odds = np.log(np.clip(chance, 1e-9, 1.0 - 1e-9) / np.clip(1.0 - chance, 1e-9, 1.0))
-        return 1.0 / (1.0 + np.exp(-odds / power))
-
     def drift(self, power: float = 1.0) -> tuple[float, float]:
         """The mean change of the kept chances over an asking, read through ``power``, and its standard error."""
-        change = self._read(np.array(self.after), power) - self._read(np.array(self.before), power)
-        return float(change.mean()), float(change.std() / math.sqrt(len(change)))
+        found = _KERNEL.sureness_drift(array("d", self.before), array("d", self.after), power)
+        return found["mean"], found["deviation"]
 
     def power(self) -> float:
         """The power nearest one that the askings kept do not contradict; one where fewer than two are kept."""
-        if len(self.before) < 2:
-            return 1.0
-        first, error = self.drift()
-        if abs(first) <= self.errors * error:
-            return 1.0
-        last, power = first, 1.0
-        for step in self.GRID[1:]:  # a rising chance is too modest: the power lies below one
-            before, power = power, float(1.0 / step if first > 0.0 else step)
-            mean, error = self.drift(power)
-            if mean * first <= 0.0:  # past the root: the root itself, and no further
-                return float(before * (power / before) ** (last / (last - mean)))
-            if abs(mean) <= self.errors * error:
-                return power
-            last = mean
-        return power
+        return float(_KERNEL.sureness_power(array("d", self.before), array("d", self.after), self.errors))
 
     def reading(self) -> Callable[[np.ndarray], np.ndarray]:
         """The reading of stated chances as things stand: each chance read, as that of one answer against the
         rest, through the shrunk power."""
         power = self.power() ** self.shrink
-        return lambda chance: self._read(np.asarray(chance, dtype=np.float64), power)
+
+        def read(chance: np.ndarray) -> np.ndarray:
+            stated = np.ascontiguousarray(chance, dtype=np.float64)
+            output = np.empty(np.shape(chance))
+            _KERNEL.sureness_read(stated.reshape(-1), power, output.reshape(-1))
+            return output
+
+        return read
 
 
 class Trust:
@@ -147,26 +136,16 @@ class Trust:
         words = [np.asarray(word, dtype=np.float64) for word in said.values()]
         if not words or any(word.shape != words[0].shape or word.ndim != 1 or not len(word) for word in words):
             raise ValueError("each source says one number for each of the same answers")
-        score = np.zeros(len(words[0]))
-        for source, word in zip(said, words):
-            if source == self.namer:
-                score += math.log(self.believed * max(1, len(word) - 1) / (1.0 - self.believed)) * word
-            else:
-                score += self.weights.get(source, self.start) * word
-        decoder = native.load("decoding")
-        if decoder is not None:
-            # Each answer is its own decision group. Learn normalizes the scores.
-            chances = np.empty_like(score)
-            if decoder.calibrated_group_rows_into(score, np.arange(len(score), dtype=np.int64), chances,
-                                                  len(score), 1.0, False) != 0:
-                if math.isfinite(float(score.max())):
-                    raise RuntimeError("Learn rejected a valid answer distribution")
-                # The reference distribution is undefined for these scores.
-                return [math.nan] * len(score)
-            result: list[float] = chances.tolist()
-            return result
-        score = np.exp(score - score.max())
-        return [float(chance) for chance in score / score.sum()]
+        answers = len(words[0])
+        namer = math.log(self.believed * max(1, answers - 1) / (1.0 - self.believed))
+        weights = array("d", (namer if source == self.namer else self.weights.get(source, self.start) for source in said))
+        chances = np.empty(answers)
+        try:
+            _KERNEL.sources_chances(weights, np.concatenate(words), chances)
+        except _KERNEL.TrustError:
+            return [math.nan] * answers  # an infinite score has no chance beside the others
+        result: list[float] = chances.tolist()
+        return result
 
     def note(self, said: Mapping[Hashable, Sequence[float]], named: int) -> None:
         """Keep that where the sources had said ``said``, the answer ``named`` was named as right."""

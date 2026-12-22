@@ -51,6 +51,7 @@ include "../abi/working_channel.elisa"
 include "../evidence/decisions.elisa.inc"
 include "./judgement.elisa.inc"
 include "./ladder.elisa.inc"
+include "./asking.elisa.inc"
 
 module AgentInterface:
     private:
@@ -141,6 +142,8 @@ module AgentInterface:
                 42: "the rows do not describe routes"
                 43: "a charge or a cost is not finite and nonnegative, or a share of the level is too small"
                 44: "the climb has ended"
+                45: "a place, an option, a chance or a share is out of range"
+                46: "the words of the sources give no finite chances or weights"
                 _: "unknown status"
 
         def create(path: cstr, identity: u64, transaction: u64, capacity: u64, receipt: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:

@@ -4,12 +4,13 @@ import math
 import random
 from array import array
 from collections.abc import Hashable
+from types import ModuleType
 
 import numpy as np
 import pytest
 
 from nca import native
-from nca.asking import Trust
+from nca.asking import Trust, readings, reference
 
 pytestmark = pytest.mark.skipif(native.load("episodes") is None, reason="needs the native episodes kernel")
 
@@ -151,24 +152,14 @@ def test_a_failed_fit_leaves_the_weights_as_they_were() -> None:
         trust.weights["one"] = 1.0  # type: ignore[index]
 
 
-@pytest.mark.skipif(native.load("decoding") is None, reason="needs the native decoding kernel")
-def test_trust_normalizes_each_answer_through_learn(monkeypatch: pytest.MonkeyPatch) -> None:
-    decoder = native.load("decoding")
-    assert decoder is not None
-    normalize = decoder.calibrated_group_rows_into
-    widths: list[int] = []
-
-    def checked(scores: np.ndarray, groups: np.ndarray, output: np.ndarray, entries: int,
-                temperature: float, logarithmic: bool) -> int:
-        widths.append(entries)
-        np.testing.assert_array_equal(groups, np.arange(entries))
-        return int(normalize(scores, groups, output, entries, temperature, logarithmic))
-
-    monkeypatch.setattr(decoder, "calibrated_group_rows_into", checked)
+@pytest.mark.parametrize("kernel", [native.load("stats"), reference])
+def test_trust_gives_each_answer_its_share(kernel: ModuleType | None, monkeypatch: pytest.MonkeyPatch) -> None:
+    if kernel is None:
+        pytest.skip("Elisa statistics kernel is not built")
+    monkeypatch.setattr(readings, "_KERNEL", kernel)
     trust = Trust("namer", 0.9, start=1.0)
     assert trust.chances({"a": [42.0]}) == [1.0]
     assert trust.chances({"a": [1000.0, 1000.0, -math.inf]}) == [0.5, 0.5, 0.0]
     assert trust.chances({"namer": [0.0, 1.0], "a": [math.log(3.0), 0.0]}) == pytest.approx([0.25, 0.75])
     for value in (math.nan, math.inf, -math.inf):
         assert all(math.isnan(p) for p in trust.chances({"a": [value, value]}))
-    assert widths == [1, 3, 2, 2, 2, 2]

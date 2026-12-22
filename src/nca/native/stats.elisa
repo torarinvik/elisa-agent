@@ -1,5 +1,6 @@
 include "./evidence/python.elisa.inc"
 include "./ladder/python.elisa.inc"
+include "./asking/python.elisa.inc"
 
 export pymodule stats:
     fn audit_share
@@ -25,3 +26,15 @@ export pymodule stats:
     fn calibration_temperature
     fn ladder_begin
     fn ladder_advance
+    fn asking_note
+    fn asking_judge
+    fn asking_times
+    fn asking_visits
+    fn asking_value
+    fn asking_offer
+    fn asking_answer
+    fn asking_had
+    fn sureness_read
+    fn sureness_drift
+    fn sureness_power
+    fn sources_chances
