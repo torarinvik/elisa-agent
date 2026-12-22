@@ -323,14 +323,11 @@ extend Native:
                 prepared.push(depth if index == 0 else word)
 
         def apply_sequence(program: view[i64], calls: view[GraphCall], loaded: mutable view[BoundStep?], budget: i64, cost: i64, applications: i64, ports: i64, confidence: f64, payload: view[u8], scratch: mutable view[u8], output: mutable view[u8]) -> SequenceOutcome error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-            raise EpisodeError.InvalidContract if program.len < 4 or budget < 0
-            capacity: i64 = program[2]
-            raise EpisodeError.InvalidContract if capacity <= 0
+            raise EpisodeError.InvalidContract if program.len < 4 or budget < 0 or program[2] <= 0
             outcome, written = |scratch, output, loaded|
-                episode: GraphEpisode = GraphEpisode{target: 0, budget: budget, capacity: capacity, intermediate_capacity: program[3], confidence: confidence, tape_cells: 0}
-                codes: view[i64] = program[4:program.len]
+                capacity: i64 = program[2]
                 batch: PackedSequence::Batch =
-                    affordable: i64 = 0 if cost < 0 else episode.budget / cost if cost > 0 else payload.len.i64()
+                    affordable: i64 = 0 if cost < 0 else budget / cost if cost > 0 else payload.len.i64()
                     try PackedSequence::unpack(payload, output.len.i64(), capacity, affordable)
                 if not batch.affordable:
                     return SequenceOutcome{spent: 0, attempts: 0, written: 0}
@@ -339,7 +336,9 @@ extend Native:
                     return SequenceOutcome{spent: 0, attempts: 0, written: 8}
                 ends: view[i64] = batch.ends[0:batch.ends.count]
                 raise EpisodeError.ResourceLimit if ends.len.i64() > 9223372036854775807 / capacity
-                mapped: MappedLeaves = try map_leaves(codes, calls, loaded, cost, applications, ports, episode, batch.bytes[0:batch.bytes.count], ends, scratch) can Global{Read,Write}
+                mapped: MappedLeaves =
+                    episode: GraphEpisode = GraphEpisode{target: 0, budget: budget, capacity: capacity, intermediate_capacity: program[3], confidence: confidence, tape_cells: 0}
+                    try map_leaves(program[4:program.len], calls, loaded, cost, applications, ports, episode, batch.bytes[0:batch.bytes.count], ends, scratch) can Global{Read,Write}
                 if mapped.outcome.accepted == batch.ends.count.i64():
                     (mapped.outcome, try PackedSequence::pack(mapped.bytes[0:mapped.bytes.count], mapped.lengths[0:mapped.lengths.count], capacity, output))
                 else:

@@ -16,10 +16,12 @@ struct LiveStream:
     mutable state: darray[u8]
 
 extend Live:
-    private:
+    public:
+        # A stream's parameters before any proposal is installed.
         def initial_parameters() -> StreamParameters:
             StreamParameters{first: [], second: [], alternate: false, rollback: false, revision: 1}
 
+    private:
         def stream_for(route: LiveRoute, columns: view[i64], streaming: view[StreamSupport], capacity: usize) -> LiveStream error[LiveError] can[Abort.Panic, Memory.Allocate]:
             requires columns.len / PackedExperts::Columns == streaming.len
             selected: usize? =

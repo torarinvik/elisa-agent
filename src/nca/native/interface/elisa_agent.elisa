@@ -20,7 +20,10 @@ if they hold. `failure_bound` bounds one expert's failure rate, and
 `verifier_rates` how often a verifier accepts wrong answers and rejects right
 ones. `verified_risk` then bounds the risk of an answer the verifier accepted.
 
-Ownership. The library keeps no memory and no open file between calls. A store
+The `loop` calls run an agent: `loop.elisa.inc` says how.
+
+Ownership. The library keeps no memory and no open file between calls, but
+expert libraries if `elisa_agent_experts_keep` allows it. A store
 is named by its path and by a receipt of 5 numbers: store, generation,
 transaction, clock and entries. Every array is a pointer and a length in
 elements, borrowed for the call only. A written array must not overlap another
@@ -49,6 +52,7 @@ include "../storage/channel_writes.elisa.inc"
 include "../storage/channel_points.elisa.inc"
 include "../abi/working_channel.elisa"
 include "../evidence/decisions.elisa.inc"
+include "./loop.elisa.inc"
 
 module AgentInterface:
     private:
@@ -134,6 +138,11 @@ module AgentInterface:
                 21: "the note is too small for the value"
                 22: "what the note was derived from has changed"
                 23: "a level or a risk is not a probability, or the level is too small"
+                30: "a channel lacks a name or a type, or a term of the loop is out of range"
+                31: "the folder of expert libraries could not be read"
+                32: "the loop's store could not be opened or written: inspect it and open the loop again"
+                33: "another thread cancelled the run"
+                34: "an expert library failed to close"
                 _: "unknown status"
 
         def create(path: cstr, identity: u64, transaction: u64, capacity: u64, receipt: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
@@ -171,6 +180,13 @@ module AgentInterface:
                     placed(rows[0:3 * found.rows.usize()], sizes)
                 error reason:
                     storing(reason)
+
+        # Write what a store holds, without what it has dropped, to a new file with the same receipt.
+        def compact(path: cstr, receipt: view[u64], destination: cstr) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            return Shape if receipt.len != 5
+            catch IndexedPages::compact_to(path, destination, taken(receipt), Budget, Budget.u64()):
+                _: Success
+                error reason: storing(reason)
 
         def note_begin(slot: view[u8], current: view[u64], ticket: mutable view[u64]) -> i32 can[Abort.Panic]:
             return Shape if current.len != 3 or ticket.len != 4
@@ -262,6 +278,7 @@ export fn elisa_agent_store_create(path: cstr, identity: u64, transaction: u64, 
 export fn elisa_agent_store_inspect(path: cstr, receipt: mutable view[u64]) -> i32 = AgentInterface::inspect
 export fn elisa_agent_store_write(path: cstr, receipt: mutable view[u64], transaction: u64, clock: u64, name: view[u8], address: u64, value: view[u8], before: i64) -> i32 = AgentInterface::write
 export fn elisa_agent_store_read(path: cstr, receipt: view[u64], name: view[u8], addresses: view[i64], sizes: mutable view[i64], data: mutable view[u8]) -> i32 = AgentInterface::read
+export fn elisa_agent_store_compact(path: cstr, receipt: view[u64], destination: cstr) -> i32 = AgentInterface::compact
 export fn elisa_agent_note_begin(slot: view[u8], current: view[u64], ticket: mutable view[u64]) -> i32 = AgentInterface::note_begin
 export fn elisa_agent_note_commit(slot: mutable view[u8], ticket: mutable view[u64], current: view[u64], value: view[u8]) -> i32 = AgentInterface::note_commit
 export fn elisa_agent_note_recall(slot: view[u8], ticket: view[u64], current: view[u64], value: mutable view[u8], size: mutable view[u64]) -> i32 = AgentInterface::note_recall

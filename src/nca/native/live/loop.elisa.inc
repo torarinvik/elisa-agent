@@ -143,9 +143,9 @@ module Live:
         # nought where no chunk was accepted, `Failed`
         # where the expert asked failed.
         def stepped(loop: mutable LiveLoop, sizes: view[i64], entries: view[u8], lengths: mutable view[i64], answers: mutable view[u8]) -> LiveLoop error[LiveError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Global.Read, Global.Write, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            starts: darray[usize] = try starts_of(&loop, sizes, entries, lengths, answers)
             loop.memory <- try remembered(loop.memory, sizes, entries)
             loop.steps <- loop.steps + 1
-            starts: darray[usize] = try starts_of(&loop, sizes, entries, lengths, answers)
             experts: darray[Expert] =
                 catch PackedExperts::unpacked(loop.table.paths[0:loop.table.paths.count], loop.table.columns[0:loop.table.columns.count]):
                     unpacked:
