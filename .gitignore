@@ -9,3 +9,4 @@ __pycache__/
 /lean/.lake/
 /src/nca/**/*.so
 /src/nca/**/*.pyi
+GOAL.md
