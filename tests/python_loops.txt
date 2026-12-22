@@ -1,9 +1,10 @@
 # loops, statements of the functions that hold them, file: see test_python_loops.py
 16 33 src/nca/abi/__init__.py
 8 77 src/nca/abi/types.py
-13 109 src/nca/agents.py
+15 118 src/nca/agents.py
 10 69 src/nca/asking/readings.py
 40 113 src/nca/asking/record.py
+37 123 src/nca/asking/reference.py
 9 84 src/nca/asking/unsure.py
 6 57 src/nca/cache.py
 14 117 src/nca/catalog.py
@@ -36,7 +37,7 @@
 23 159 src/nca/ladder/__init__.py
 7 19 src/nca/ladder/attestations.py
 7 78 src/nca/ladder/budgets.py
-22 212 src/nca/ladder/engine.py
+27 228 src/nca/ladder/engine.py
 24 312 src/nca/ladder/rungs.py
 5 15 src/nca/learning/affine.py
 8 59 src/nca/learning/amending.py
@@ -94,9 +95,9 @@
 5 36 src/nca/native/manifests.py
 20 91 src/nca/objects/__init__.py
 4 16 src/nca/objects/loaders.py
-21 103 src/nca/objects/store.py
+25 122 src/nca/objects/store.py
 36 126 src/nca/optimize.py
-22 116 src/nca/packages.py
+25 124 src/nca/packages.py
 2 75 src/nca/partition.py
 60 337 src/nca/planner/__init__.py
 17 78 src/nca/planner/agency.py

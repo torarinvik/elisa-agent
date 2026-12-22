@@ -12,14 +12,14 @@ class Status(IntEnum):
 
     SHAPE = 20
     SETTING = 23
-    UNKNOWN = 60
-    FULL = 61
-    EVIDENCE = 62
-    FEW = 63
-    UNAVAILABLE = 64
-    RESPONSE = 65
-    DAMAGED = 66
-    SMALL = 67
+    UNKNOWN = 80
+    FULL = 81
+    EVIDENCE = 82
+    FEW = 83
+    UNAVAILABLE = 84
+    RESPONSE = 85
+    DAMAGED = 86
+    SMALL = 87
 
 
 class Refusal(ValueError):
