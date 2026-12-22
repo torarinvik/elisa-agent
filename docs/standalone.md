@@ -40,7 +40,7 @@ arithmetic while Python still holds the loop or the state. *Python* means there 
 | Transport, collectives, reduction tree | Native | yes | `make test-native` |
 | Ridge fits on many processes: retry, cancel, resume, merge | Native; not on Windows | yes | `make test-native` |
 | Fits of populations shared out among processes, on the CPU | Native; Python runs the passes where a callback, score or checkpoint comes between them | yes | `make test-native` |
-| One network trained by many processes, on the CPU and Metal | Native; Python runs the blocks for a `before_step` hook or a damping floor below 0.001 | yes | `make test-native` |
+| One network trained by many processes, on Metal | Native, not yet for the CPU; Python runs the blocks for a `before_step` hook or a damping floor below 0.001 | yes | `make test-native` |
 | The launcher for other programs | Native; Python on Windows | not a library | `make test` |
 | **Conversation package** | | | |
 | Reasoner, continual learner, their supervisor and trace | Native | no, programs | its live pressure runs |
