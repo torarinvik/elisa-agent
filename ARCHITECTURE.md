@@ -831,6 +831,8 @@ using them needs no Python. The `test` target also runs the
 [`test_library.py`](tests/interface/test_library.py) reads the store that
 caller wrote through `IndexedStore`. Pins, supersession, records, compaction
 and the rest of the core have no C functions yet.
+[Running without Python](docs/standalone.md) lists what runs natively here, in
+Elisa Learn and in Elisa Distributed.
 
 ### Persistent routed batches
 
