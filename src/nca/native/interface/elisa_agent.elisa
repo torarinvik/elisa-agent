@@ -20,7 +20,8 @@ if they hold. `failure_bound` bounds one expert's failure rate, and
 `verifier_rates` how often a verifier accepts wrong answers and rejects right
 ones. `verified_risk` then bounds the risk of an answer the verifier accepted.
 
-Learners (`learner` calls) are described in the file of that name beside this one.
+Learners and inquiries (`learner` and `inquiry` calls) are described in the files
+of those names beside this one.
 
 Ownership. The library keeps memory between calls only for an opened learner,
 until it is closed, and for expert libraries it has loaded,
@@ -55,6 +56,7 @@ include "../storage/channel_points.elisa.inc"
 include "../abi/working_channel.elisa"
 include "../evidence/decisions.elisa.inc"
 include "./learner.elisa.inc"
+include "./inquiry.elisa.inc"
 
 module AgentInterface:
     private:
@@ -148,6 +150,7 @@ module AgentInterface:
                 65: "a library broke its contract"
                 66: "the saved learner is damaged"
                 67: "the answer is larger than the memory lent for it"
+                68: "the work needs more memory than can be addressed"
                 _: "unknown status"
 
         def create(path: cstr, identity: u64, transaction: u64, capacity: u64, receipt: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:

@@ -31,7 +31,12 @@ $(LIBRARY): $(BUILD)/elisa_agent.o
 $(BUILD)/consumer: $(TESTS)/consumer.c $(BUILD)/libelisa_agent.a $(BUILD)/elisa_agent.h
 	$(CC) -Wall -Wextra -Werror -O2 -I"$(BUILD)" -o "$@" "$<" $(BUILD)/libelisa_agent.a -lm -lpthread
 
-# The expert libraries the tests ask.
+# The expert libraries and the world the tests ask.
+$(BUILD)/experts/%.so: ../../../../tests/learning/inquiry/%.elisa
+	mkdir -p "$(BUILD)/experts"
+	ELISA_STAGE1_PIC=1 "$(ELISAC)" $(FLAGS) -emit obj -o "$(BUILD)/experts/$*.o" "$<"
+	$(CC) -shared -o "$@" "$(BUILD)/experts/$*.o"
+
 $(BUILD)/experts/%.so: ../../../../tests/native/%.elisa
 	mkdir -p "$(BUILD)/experts"
 	ELISA_STAGE1_PIC=1 "$(ELISAC)" $(FLAGS) -emit obj -o "$(BUILD)/experts/$*.o" "$<"
@@ -40,7 +45,11 @@ $(BUILD)/experts/%.so: ../../../../tests/native/%.elisa
 $(BUILD)/learner: $(TESTS)/learner.c $(BUILD)/libelisa_agent.a $(BUILD)/elisa_agent.h $(addprefix $(BUILD)/experts/,expert.so hesitant.so learner.so)
 	$(CC) -Wall -Wextra -Werror -O2 -I"$(BUILD)" -o "$@" "$<" $(BUILD)/libelisa_agent.a -lm
 
-test: library $(BUILD)/consumer $(BUILD)/learner
+$(BUILD)/inquiry: $(TESTS)/inquiry.c $(BUILD)/libelisa_agent.a $(BUILD)/elisa_agent.h $(BUILD)/experts/inquiry_world.so
+	$(CC) -Wall -Wextra -Werror -O2 -I"$(BUILD)" -o "$@" "$<" $(BUILD)/libelisa_agent.a -lm
+
+test: library $(BUILD)/consumer $(BUILD)/learner $(BUILD)/inquiry
+	"$(BUILD)/inquiry" "$(BUILD)/experts/inquiry_world.so"
 	rm -f "$(BUILD)"/experts/store "$(BUILD)"/experts/store.*
 	"$(BUILD)/learner" "$(BUILD)/experts"
 	rm -f "$(BUILD)"/store "$(BUILD)"/store.*
