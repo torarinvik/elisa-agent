@@ -1,4 +1,5 @@
 include "./evidence/python.elisa.inc"
+include "./ladder/python.elisa.inc"
 
 export pymodule stats:
     fn audit_share
@@ -22,3 +23,5 @@ export pymodule stats:
     fn evidence_verified_risk
     fn trust_verifies
     fn calibration_temperature
+    fn ladder_begin
+    fn ladder_advance

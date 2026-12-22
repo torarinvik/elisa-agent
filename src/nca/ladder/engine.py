@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from array import array
 from collections import Counter
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -19,6 +20,13 @@ class Refinement:
     bound: float
     abstained: bool
     available: bool = True
+
+
+def _climb_state(ladders: Sequence[Sequence[_ladder.Rung]]) -> tuple[array[int], array[float]]:
+    """Room for what a native climb keeps between its turns."""
+    items = len(ladders)
+    return (array("Q", bytes(8 * (6 + 3 * items))),
+            array("d", bytes(8 * (2 + items + sum(map(len, ladders))))))
 
 
 def refine(values: Sequence[Any], ladders: Sequence[Sequence[_ladder.Rung]], delta: float,
@@ -219,6 +227,30 @@ def refine(values: Sequence[Any], ladders: Sequence[Sequence[_ladder.Rung]], del
                     continue
                 for i, value in zip(chunk, result.tolist()):
                     risks[i] = (key, value)
+    kernel = _ladder._STATS
+    if (kernel is not None and values and fixed_account and floor is None and stop is None and trace is None
+            and observe is None and (priority is None or priority is _ladder.charge_per_cost)
+            and all(type(rung) is _ladder.Rung for ladder in ladders for rung in ladder)):
+        def charge(i: int) -> float:
+            try:
+                return item_risk(i, decisions[i])
+            except _ladder._UnavailableCalibration:
+                return -1.0
+
+        places, numbers = _climb_state(ladders)
+        charges_read = array("d", map(charge, range(len(values))))
+        try:
+            kernel.ladder_begin(places, numbers, array("q", map(len, ladders)),
+                                array("d", (rung.cost for ladder in ladders for rung in ladder)),
+                                max(start, 0), delta, priority is not None, additive_floor)
+            while (step := kernel.ladder_advance(places, numbers, charges_read))["state"] == 0:
+                levels[step["item"]] = step["rung"]
+                climb(step["item"])
+                charges_read = array("d", (charge(step["item"]),))
+        except kernel.ClimbError as error:
+            raise ValueError("climbing needs finite nonnegative charges with a finite total, and such costs "
+                             "where they set the order") from error
+        return Refinement(readings, step["spent"], step["bound"], step["state"] == 2, math.isfinite(step["bound"]))
     default_account: dict[int, float] | None = None
     while True:
         unavailable: set[int] = set()

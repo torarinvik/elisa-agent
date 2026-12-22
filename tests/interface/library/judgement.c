@@ -1,11 +1,11 @@
-/* Judges evidence through elisa_agent.h alone: signatures, calibrated decisions and the charges of routes. */
+/* Judges evidence through elisa_agent.h alone: signatures, calibrated decisions, the charges of routes and climbs. */
 #include <math.h>
 #include <string.h>
 
 #include "elisa_agent.h"
 #include "require.h"
 
-enum { SHAPE = 20, RANGE = 40, UNFITTED = 41, GRAPH = 42, CHARGE = 43 };
+enum { SHAPE = 20, RANGE = 40, UNFITTED = 41, GRAPH = 42, CHARGE = 43, ENDED = 44 };
 
 static void bytes_of(const char *digits, uint8_t *bytes, size_t count) {
     for (size_t index = 0; index < count; index++) {
@@ -83,8 +83,36 @@ static void charged(void) {
     ANSWERS(CHARGE, elisa_agent_charges_levels(1.5, counts, 2));
 }
 
+/* Two items, the second with a costlier reading left that settles it. The climb outlives each call. */
+static void climbed(void) {
+    enum { ITEMS = 2, RUNGS = 5 };
+    const int64_t heights[ITEMS] = {2, 3};
+    const double costs[RUNGS] = {1, 10, 1, 2, 4}, begun[ITEMS] = {0.1, 0.2};
+    uint64_t places[16];
+    double numbers[16], measures[2], charge;
+    int64_t step[3];
+    size_t place_count = elisa_agent_ladder_places(ITEMS), number_count = elisa_agent_ladder_numbers(ITEMS, RUNGS);
+    REQUIRE(place_count <= 16 && number_count <= 16);
+    ANSWERS(SHAPE, elisa_agent_ladder_begin(places, place_count, numbers, number_count, heights, ITEMS, costs, 4, 0, 0.125, 0, 0));
+    ANSWERS(0, elisa_agent_ladder_begin(places, place_count, numbers, number_count, heights, ITEMS, costs, RUNGS, 0, 0.125, 0, 0));
+    ANSWERS(SHAPE, elisa_agent_ladder_advance(places, place_count, numbers, number_count, begun, 1, step, 3, measures, 2));
+    ANSWERS(0, elisa_agent_ladder_advance(places, place_count, numbers, number_count, begun, ITEMS, step, 3, measures, 2));
+    REQUIRE(step[0] == 0 && step[1] == 1 && step[2] == 1 && measures[0] >= 0.3 && measures[1] == 2);
+    charge = -1;
+    ANSWERS(0, elisa_agent_ladder_advance(places, place_count, numbers, number_count, &charge, 1, step, 3, measures, 2));
+    REQUIRE(step[0] == 0 && step[1] == 1 && step[2] == 2 && isinf(measures[0]) && measures[1] == 4);
+    charge = 0;
+    ANSWERS(0, elisa_agent_ladder_advance(places, place_count, numbers, number_count, &charge, 1, step, 3, measures, 2));
+    REQUIRE(step[0] == 1 && measures[0] == 0.1 && measures[1] == 8);
+    ANSWERS(ENDED, elisa_agent_ladder_advance(places, place_count, numbers, number_count, &charge, 1, step, 3, measures, 2));
+    ANSWERS(0, elisa_agent_ladder_begin(places, place_count, numbers, number_count, heights, ITEMS, costs, RUNGS, 9, 0.125, 1, 1));
+    ANSWERS(0, elisa_agent_ladder_advance(places, place_count, numbers, number_count, begun, ITEMS, step, 3, measures, 2));
+    REQUIRE(step[0] == 2 && measures[1] == 18);
+}
+
 void judged(void) {
     trusted();
     calibrated();
     charged();
+    climbed();
 }

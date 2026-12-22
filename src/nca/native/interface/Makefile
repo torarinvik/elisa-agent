@@ -6,7 +6,7 @@ $(if $(BUILD),,$(error set BUILD to a folder outside the source tree))
 $(if $(ELISA_LEARN_SOURCES),,$(error set ELISA_LEARN_SOURCES to the src folder of Elisa Learn))
 TESTS := ../../../../tests/interface/library
 FLAGS := -Wnever-leak=strict -fstrict-fp -O2 -I ../abi -I "$(ELISA_LEARN_SOURCES)"
-SOURCES := elisa_agent.elisa $(wildcard *.elisa.inc ../storage/*.elisa.inc ../*.elisa.inc ../abi/*.elisa ../evidence/*.elisa.inc ../learning/*.elisa.inc)
+SOURCES := elisa_agent.elisa $(wildcard *.elisa.inc ../storage/*.elisa.inc ../*.elisa.inc ../abi/*.elisa ../evidence/*.elisa.inc ../ladder/*.elisa.inc ../learning/*.elisa.inc)
 SYSTEM := $(shell uname -s 2>/dev/null)
 LIBRARY := $(BUILD)/libelisa_agent$(if $(filter Darwin,$(SYSTEM)),.dylib,.so)
 LINKED := $(if $(filter Darwin,$(SYSTEM)),otool -L,ldd)

@@ -50,6 +50,7 @@ include "../storage/channel_points.elisa.inc"
 include "../abi/working_channel.elisa"
 include "../evidence/decisions.elisa.inc"
 include "./judgement.elisa.inc"
+include "./ladder.elisa.inc"
 
 module AgentInterface:
     private:
@@ -138,7 +139,8 @@ module AgentInterface:
                 40: "a temperature, a label or a group is out of range"
                 41: "the observations hold what is no weight, or no temperature explains them"
                 42: "the rows do not describe routes"
-                43: "a charge is not finite and nonnegative, or a share of the level is too small"
+                43: "a charge or a cost is not finite and nonnegative, or a share of the level is too small"
+                44: "the climb has ended"
                 _: "unknown status"
 
         def create(path: cstr, identity: u64, transaction: u64, capacity: u64, receipt: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:

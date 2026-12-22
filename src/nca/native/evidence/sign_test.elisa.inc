@@ -4,7 +4,7 @@ where two experts differ, the ones only the candidate gets right follow a
 Binomial(n, 1/2) if neither is better. The chance of at least as many is a
 whole number of 2^-n, so it is compared with the level without rounding.
 """
-include "std:elisacore_bigint.elisa"
+include "./dyadics.elisa.inc"
 
 struct PairedCounts:
     # Cases only the candidate got right, and only the current one.
@@ -18,22 +18,6 @@ struct SignTest:
 
 module SignTests:
     private:
-        # An integer times a power of two: a binary64 number, or a chance.
-        struct Dyadic:
-            digits: u64
-            exponent: i64
-
-        # A positive finite number, taken apart exactly.
-        def taken_apart(value: f64) -> Dyadic:
-            for _ in 0..<1200 |scaled: mutable f64 = value, exponent: mutable i64 = 0| -> Dyadic{digits: scaled.u64(), exponent: exponent}:
-                break if scaled >= 4503599627370496.0 and scaled < 9007199254740992.0
-                scaled, exponent <- (scaled * 2.0, exponent - 1) if scaled < 4503599627370496.0 else (scaled / 2.0, exponent + 1)
-
-        # value × 2^shift.
-        def raised(value: BigInt, shift: u64) -> BigInt can[Abort.Panic, Memory.Allocate]:
-            limb_size: BigInt = bigint_from_u64(1 << 32.u64()) * bigint_from_u64(1 << 32.u64())
-            (raised * limb_size for _ in 0..<shift / 64 with raised: BigInt = value * bigint_from_u64(1 << (shift % 64)))
-
         def bit_length(value: BigInt&) -> u64 can[Abort.Panic]:
             return 0 if bigint_is_zero(value)
             64 * value.limbs.count.u64() - bigint_leading_zero_bits(value.limbs[value.limbs.count - 1])
@@ -85,14 +69,14 @@ module SignTests:
         # How many of the 2^cases outcomes have at least WINS wins, summed over the shorter side.
         def favourable(wins: u64, cases: u64) -> BigInt can[Abort.Panic, Memory.Allocate]:
             return fewest(cases, cases - wins + 1) if 2 * wins > cases
-            raised(bigint_from_u64(1), cases) - fewest(cases, wins)
+            Dyadics::raised(bigint_from_u64(1), cases) - fewest(cases, wins)
 
         def above_zero(value: i64) -> u64:
             value.u64() if value > 0 else 0
 
         # Whether outcomes / 2^cases lies strictly below digits × 2^exponent.
         def below(outcomes: BigInt, cases: u64, level: Dyadic) -> bool can[Abort.Panic, Memory.Allocate]:
-            raised(outcomes, above_zero(0 - level.exponent - cases.i64())) < raised(bigint_from_u64(level.digits), above_zero(level.exponent + cases.i64()))
+            Dyadics::raised(outcomes, above_zero(0 - level.exponent - cases.i64())) < Dyadics::raised(bigint_from_u64(level.digits), above_zero(level.exponent + cases.i64()))
 
     public:
         def counted(current: view[u8], candidate: view[u8]) -> PairedCounts can[Abort.Panic]:
@@ -108,4 +92,4 @@ module SignTests:
             cases = counts.wins + counts.losses
             outcomes: BigInt = favourable(counts.wins, cases)
             chance = nearest(&outcomes, cases)
-            SignTest{accepted: below(outcomes, cases, taken_apart(level)), chance: chance}
+            SignTest{accepted: below(outcomes, cases, Dyadics::taken_apart(level)), chance: chance}
