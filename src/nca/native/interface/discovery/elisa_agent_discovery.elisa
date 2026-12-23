@@ -43,6 +43,7 @@ include "./features.elisa.inc"
 include "./policies.elisa.inc"
 include "./hypotheses.elisa.inc"
 include "./prototypes.elisa.inc"
+include "./vectors.elisa.inc"
 include "./acquiring.elisa.inc"
 
 struct ElisaAgentTreeLimits layout(c):
