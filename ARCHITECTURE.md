@@ -1322,7 +1322,15 @@ out of the search for it, so that it never waits for itself.
 by the names of their modules and gives the stable route without them, or the
 call of the one expert that the request names. One planner serves every chain
 of waiting experts: a route that needs only modules before the first of them is
-theirs too. `nca.kernel.Kernel` keeps that planner.
+theirs too. `nca.kernel.Kernel` keeps that planner. The types of a request cross
+one by one, and [`spellings.elisa.inc`](src/nca/native/planner/spellings.elisa.inc) reads each
+spelling once. The answer is the number of a plan, which keeps its meaning as long
+as the planner lives, so a repeated request is one crossing.
+
+A plan that somebody else wrote is checked before it is used.
+[`checking.elisa.inc`](src/nca/native/planner/checking.elisa.inc) finds the type that it makes
+(`NCA.infer`), once for each part and each list of types the part starts from.
+`nca.router.infer` hands it the nodes and says `None` where a part does not fit.
 
 Where the library has no route, a repair looks for the experts that would give
 one ([`repairs.elisa.inc`](src/nca/native/planner/repairs.elisa.inc)). It goes step by step and
