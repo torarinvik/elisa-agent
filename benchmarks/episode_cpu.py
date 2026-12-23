@@ -183,7 +183,7 @@ def _emit(directory: Path, kernel: str, source: Path, external: bool) -> None:
     environment = dict(os.environ, ELISA_STAGE1_PIC="1")
     for mode, target in [("obj", obj), ("pymodule-c", wrapper)]:
         subprocess.run([compiler, "-O2", *native.compile_flags(), "-emit", mode,
-                        "-o", target, source], env=environment, check=True, timeout=120 if external or kernel in ("planning", "indexed_pages", "episodes") else 25)
+                        "-o", target, source], env=environment, check=True, timeout=120 if external or kernel in ("planning", "indexed_pages", "working_memory", "episodes") else 25)
     if external or kernel in ("planning", "page_journal"):
         localize_collections(obj, Path(runtime))
 
@@ -489,17 +489,17 @@ WORKLOADS: tuple[tuple[str, str, str, tuple[str, ...], tuple[str, ...]], ...] = 
      ("--entry", "replace_records"), ()),
     ("indexed pages, compaction", "page_journal:indexed_compaction", "indexed_pages", ("--entry", "compact_to"), ()),
     ("indexed pages, reads", "page_journal:indexed_points", "indexed_pages", ("--entry", "read_encoded_into"), ()),
-    ("shared working memory, steps", "page_journal:shared_working_steps", "indexed_pages", ("--entry", "advance_encoded"), ()),
-    ("shared working memory, reads", "page_journal:shared_working_points", "indexed_pages", ("--entry", "read_working_into"), ()),
-    ("indexed working memory, steps", "page_journal:indexed_working_steps", "indexed_pages", ("--entry", "advance_encoded"), ()),
-    ("indexed working memory, reads", "page_journal:indexed_working_points", "indexed_pages", ("--entry", "read_working_into"), ()),
+    ("shared working memory, steps", "page_journal:shared_working_steps", "working_memory", ("--entry", "advance_encoded"), ()),
+    ("shared working memory, reads", "page_journal:shared_working_points", "working_memory", ("--entry", "read_encoded_into"), ()),
+    ("indexed working memory, steps", "page_journal:indexed_working_steps", "working_memory", ("--entry", "advance_encoded"), ()),
+    ("indexed working memory, reads", "page_journal:indexed_working_points", "working_memory", ("--entry", "read_encoded_into"), ()),
     ("working memory, steps", "page_journal:working_steps", "page_journal", ("--entry", "advance_encoded"), ()),
     ("journal writes, encoded", "page_journal:encoded", "page_journal", ("--entry", "write_encoded"), ()),
     ("journal writes, labeled", "page_journal:labeled", "page_journal", ("--entry", "write_labeled"), ()),
     ("journal reads, encoded", "page_journal:encoded_reads", "page_journal", ("--entry", "read_into"), ()),
     ("journal reads, cached points", "page_journal:cached_points", "page_journal", ("--entry", "read_cached_into"), ()),
     ("journal reads, uncached points", "page_journal:uncached_points", "page_journal", ("--entry", "read_cached_into"), ()),
-    ("shared working memory, long history", "page_journal:shared_long_history", "indexed_pages",
+    ("shared working memory, long history", "page_journal:shared_long_history", "working_memory",
      ("--entry", "advance_encoded"), ()),
     ("journal, long history", "page_journal:long_history", "page_journal", ("--entry", "advance_encoded"), ()),
     ("record turnover, one record at a time", "page_journal:record_turnover_scalar", "indexed_pages",
@@ -507,9 +507,9 @@ WORKLOADS: tuple[tuple[str, str, str, tuple[str, ...], tuple[str, ...]], ...] = 
     ("residency, bounded", "residency:bounded", "residency", ("--entry", "replay"), ()),
     ("working memory, reads", "page_journal:working_points", "page_journal", ("--entry", "read_working_into"), ()),
     ("residency", "residency:encoded", "residency", (), ()),
-    ("residency, indexed working memory", "page_journal:indexed_working_replay", "indexed_pages",
+    ("residency, indexed working memory", "page_journal:indexed_working_replay", "working_memory",
      ("--entry", "read_and_replay_into"), ()),
-    ("residency, shared working memory", "page_journal:shared_working_replay", "indexed_pages",
+    ("residency, shared working memory", "page_journal:shared_working_replay", "working_memory",
      ("--entry", "read_and_replay_into"), ()),
     ("residency, fused indexed reads", "page_journal:fused_points", "indexed_pages", ("--entry", "read_and_replay_into"), ()),
     ("residency, indexed reads", "page_journal:replayed_points", "indexed_pages",
@@ -900,7 +900,7 @@ class _Plan(NamedTuple):
 def _plan(common: argparse.ArgumentParser, argv: list[str]) -> _Plan:
     parser = argparse.ArgumentParser(description=__doc__, parents=[common])
     parser.add_argument("provider", help="installed module:factory, or --workloads [NAME ...] for every workload")
-    parser.add_argument("--kernel", choices=("episodes", "prototypes", "planning", "goal_model", "causal", "forecasting", "branching", "horizon", "adaptive", "residency", "page_journal", "indexed_pages", "decoding"), default="episodes")
+    parser.add_argument("--kernel", choices=("episodes", "prototypes", "planning", "goal_model", "causal", "forecasting", "branching", "horizon", "adaptive", "residency", "page_journal", "indexed_pages", "working_memory", "decoding"), default="episodes")
     causal_entries = ("infer_into", "learn_structures", "observe_structures", "observe_flagged_structures", "structure_telling",
                       "enumerate_structures", "compile_structures", "generate_learner", "candidate_count", "update_learner")
     episode_entries = ("search_witnesses", "acquire_source_rows", "acquire_packed_series", "acquire_source_series", "acquire_fitted", "acquire_sourced", "run", "run_witness", "run_prepared_witness", "run_prepared_witness_batches", "run_graph", "prepare_graph", "prepare_explicit_graph", "run_prepared_graph", "grow_polynomial_graph", "fit_centered_graph", "grow_polynomial_mapped_graph", "fit_centered_mapped_graph", "replay_graphs", "run_slotted_graph", "run_slotted_programs",
@@ -932,13 +932,14 @@ def _plan(common: argparse.ArgumentParser, argv: list[str]) -> _Plan:
     owned = {"prototypes": ("fit_centers",), "goal_model": ("fresh", "reachable"), "episodes": (*episode_entries, "replay", "record_answers", "consolidate_selected", "consolidate_fitted", "compact_parameters", "sample", "loss_test", "loss_tests", "score"), "causal": causal_entries, "branching": branching_entries,
              "residency": ("replay", "replay_compact", "replay_points", "capture_compact", "replay_reads", "lessons", "lessons_compact", "replay_prefetch", "prefetch", "read_groups"), "adaptive": ("run", "simulate"), "decoding": ("decode_many", "calibration_loss_grid_stable", "calibrated_columns_into", "calibrated_columns_f32_into", "calibrated_probabilities_f32_into"),
              "indexed_pages": ("read_encoded_into", "read_into", "update", "update_encoded", "compact_to", "append_bound_records", "lookup_records", "lookup_payloads", "lookup_text_records", "lookup_record_runs", "replay_payloads", "replay_history", "refresh_history", "retained_at_cursor", "refresh_history_batch", "read_records", "decode_record", "lookup_text_payloads", "lookup_columns", "replay_indexed_graphs", "admit_indexed_graph", "valid_record_evidence", "valid_text_evidence", "evict_encoded_into", "evict_text_summary", "evict_text_into", "evict_records_into", "append_record_columns", "remove_record", "append_record", "replace_records", "write_frames_encoded", "advance_encoded", "read_working_into", "read_and_replay_into"),
+             "working_memory": ("advance_encoded", "read_encoded_into", "read_and_replay_into"),
              "page_journal": ("write", "write_labeled", "write_encoded", "advance_encoded", "read_into", "read_cached_into",
                               "read_working_into")}
     claimed = {entry for names in owned.values() for entry in names}
     if any(entry not in owned[args.kernel] if args.kernel in owned else entry in claimed
            for entry in args.entry or ()):
         parser.error("entry does not belong to the selected kernel")
-    entries: list[str] = args.entry or [{"prototypes": "fit_centers", "planning": "solve", "goal_model": "fresh", "episodes": "run", "causal": "infer", "forecasting": "score", "branching": "decide", "horizon": "run_packed" if args.provider in ("horizon:decisions", "horizon:prepared_decisions") else "run", "adaptive": "run", "residency": "replay", "page_journal": "write", "indexed_pages": "read_encoded_into", "decoding": "decode_many"}[args.kernel]]
+    entries: list[str] = args.entry or [{"prototypes": "fit_centers", "planning": "solve", "goal_model": "fresh", "episodes": "run", "causal": "infer", "forecasting": "score", "branching": "decide", "horizon": "run_packed" if args.provider in ("horizon:decisions", "horizon:prepared_decisions") else "run", "adaptive": "run", "residency": "replay", "page_journal": "write", "indexed_pages": "read_encoded_into", "working_memory": "advance_encoded", "decoding": "decode_many"}[args.kernel]]
     if len(set(entries)) != len(entries):
         parser.error("specify each entry once")
     calls: list[int | Fraction] = args.calls_per_batch or [1]
