@@ -102,7 +102,7 @@ module ReadingInterface:
         def add(left: view[f64], right: view[f64], sums: mutable view[f64]) -> i32 can[Memory.Allocate, Abort.Panic]:
             return Shape if left.len != right.len or sums.len != left.len
             combined: darray[f64] = RoundedSums::combine_shares(left, right)
-            Rows::copied(combined[:], sums)
+            SequenceRows::copied(combined[:], sums)
             Success
 
 export fn elisa_agent_reader_open(class_arities: view[i64], slack: f64, automaton: uintptr, reader: mutable view[uintptr]) -> i32 = ReadingInterface::open

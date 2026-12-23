@@ -1,10 +1,14 @@
 """Many sequences decoded in one native call agree with decoding each alone."""
 
+from typing import Any
+
 import numpy as np
 import pytest
 
-from nca import decoding
+from nca import native
 from nca.decoding import decode, decode_many
+
+KERNEL: Any = native.load("decoding")
 
 
 def _batch(generator: np.random.Generator, width: int) -> tuple[np.ndarray, list[int]]:
@@ -20,7 +24,7 @@ def _batch(generator: np.random.Generator, width: int) -> tuple[np.ndarray, list
     return np.concatenate(parts), list(np.cumsum(lengths))
 
 
-@pytest.mark.skipif(getattr(decoding._NATIVE, "decode_many", None) is None, reason="native decoding not built")
+@pytest.mark.skipif(getattr(KERNEL, "decode_many", None) is None, reason="native decoding not built")
 @pytest.mark.parametrize("alphabet", [(0, 1, 2), (0, 2), (1, 0, 3), (0,)])
 @pytest.mark.parametrize("seed", range(6))
 def test_decode_many_matches_decode_for_each_sequence(alphabet: tuple[int, ...], seed: int) -> None:
@@ -49,14 +53,14 @@ def test_decode_many_refuses_broken_ends_and_inputs_as_decode_does() -> None:
         decode_many(nan_rows, [3])
 
 
-@pytest.mark.skipif(decoding._NATIVE is None, reason="native decoding not built")
+@pytest.mark.skipif(KERNEL is None, reason="native decoding not built")
 def test_native_log_weight_validation_preserves_zero_mass() -> None:
-    assert decoding._NATIVE is not None
+    assert KERNEL is not None
     values = np.full(33, -np.inf)
-    assert decoding._NATIVE.valid_log_weights(values)
+    assert KERNEL.valid_log_weights(values)
     for position in (0, 15, 16, 32):
         for invalid in (np.nan, np.inf):
             values[position] = invalid
-            assert not decoding._NATIVE.valid_log_weights(values)
+            assert not KERNEL.valid_log_weights(values)
         values[position] = 1e308
-        assert decoding._NATIVE.valid_log_weights(values)
+        assert KERNEL.valid_log_weights(values)

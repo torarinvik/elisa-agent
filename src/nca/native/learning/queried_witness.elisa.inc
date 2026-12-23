@@ -22,31 +22,31 @@ question is refused, and the witness works from the goal's own examples alone.
 """
 
 extend Native:
-    # One answer the oracle gave, and the scope values it answers.
-    struct Answered:
-        inputs: darray[darray[u8]]
-        answer: darray[u8]
-
-    # What a search has asked: the task goals questions may be put about, the labels spent and
-    # the answers given.
-    struct Questions:
-        tasks: darray[Goal]
-        labels: mutable i64
-        answered: mutable darray[Answered]
-
-    def labelled(oracle: Loaded, limit: i64, questions: mutable Questions&, closed: mutable bool&, inputs: darray[darray[u8]]) -> RequestReply can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-        for known in questions.answered:
-            return told(known.answer) if same_parts(known.inputs, inputs)
-        return ForeignRequests::refused() if closed or questions.labels >= limit
-        if oracle_answer(oracle, inputs) is label:
-            questions.labels <- questions.labels + 1
-            # The cache outlives the foreign turn. Retain only inputs we paid to label.
-            questions.answered.push(Answered{inputs: [part.clone() for part in inputs], answer: label})
-            return told(label)
-        closed <- true
-        ForeignRequests::refused()
-
     private:
+        # One answer the oracle gave, and the scope values it answers.
+        struct Answered:
+            inputs: darray[darray[u8]]
+            answer: darray[u8]
+
+        # What a search has asked: the task goals questions may be put about, the labels spent and
+        # the answers given.
+        struct Questions:
+            tasks: darray[Goal]
+            labels: mutable i64
+            answered: mutable darray[Answered]
+
+        def labelled(oracle: Loaded, limit: i64, questions: mutable Questions&, closed: mutable bool&, inputs: darray[darray[u8]]) -> RequestReply can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            for known in questions.answered:
+                return told(known.answer) if same_parts(known.inputs, inputs)
+            return ForeignRequests::refused() if closed or questions.labels >= limit
+            if oracle_answer(oracle, inputs) is label:
+                questions.labels <- questions.labels + 1
+                # The cache outlives the foreign turn. Retain only inputs we paid to label.
+                questions.answered.push(Answered{inputs: [part.clone() for part in inputs], answer: label})
+                return told(label)
+            closed <- true
+            ForeignRequests::refused()
+
         # Refuses every question.
         handler static Unanswered() for Outside:
             def ask(output: i64, ports: darray[darray[u8]]) -> RequestReply:

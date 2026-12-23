@@ -26,12 +26,9 @@ import torch
 from nca.abi import Manifest
 from nca.decoding import Banded, CertifiedSplit, Split, decode, parse
 from nca.ladder import Decision, _lower_sum, allocate_risk
-from nca.native import load
 from nca.partition import PartitionCursor
-from nca.priors import ArityPrior, format_prior, format_sequence_risk, risk_from_partition
+from nca.priors import ArityPrior, _kernel, format_prior, format_sequence_risk, risk_from_partition
 from nca.shares import _combine_shares, _detection_floors, _markov_shares, _pair_shares
-
-_NATIVE = load("decoding")
 
 Semantics = Callable[[str, Sequence[Any]], Any]
 """The value of a node labeled with a symbol, given its children's values."""
@@ -45,15 +42,14 @@ children, the weight ``full[k]`` of evaluating symbol ``k`` and the weight
 
 def _changed_rows(current: np.ndarray, previous: np.ndarray) -> tuple[int, ...]:
     """Find changed rows without materializing a full comparison matrix."""
-    native = getattr(_NATIVE, "changed_rows", None)
-    if (native is not None and current.ndim == 2 and current.shape == previous.shape
-            and current.shape[1] and current.dtype == np.float64 and previous.dtype == np.float64
-            and current.flags.c_contiguous and previous.flags.c_contiguous):
-        out = np.empty(len(current), dtype=np.int64)
-        count = native(current.ravel(), previous.ravel(), out, current.shape[1])
-        if count >= 0:
-            return tuple(int(index) for index in out[:count])
-    return tuple(int(index) for index in np.flatnonzero(np.any(current != previous, axis=1)))
+    if not current.size:
+        return ()
+    out = np.empty(len(current), dtype=np.int64)
+    count = _kernel().changed_rows(np.ascontiguousarray(current, dtype=np.float64).ravel(),
+                                   np.ascontiguousarray(previous, dtype=np.float64).ravel(), out, current.shape[1])
+    if count < 0:
+        raise ValueError("rows to compare must have one shape")
+    return tuple(out[:count].tolist())
 
 
 DETECTION = ("none", "markov", "pairs")
@@ -282,24 +278,19 @@ class PrefixEvaluator:
                 _, state.answer_arities = state.answer_cursor.best(anchor)
             arities = state.answer_arities
         symbols = vocabulary.symbols
-        native = getattr(_NATIVE, "grouped_argmax", None)
         ranks = _ranks(readings)
-        if native is not None:
-            scores = (ranks if ranks is not None else state.answer_readings if state is not None else
-                      np.asarray(readings, dtype=np.float64))
-            assert scores is not None
-            chosen = native(scores.reshape(-1), vocabulary.class_arities,
-                            np.asarray(arities, dtype=np.int64))
-            return [symbols[c] for c in chosen]
-        return [symbols[max(vocabulary.group(a), key=(r if ranks is None else r.weights).__getitem__)]
-                for r, a in zip(readings, arities)]
+        scores = (ranks if ranks is not None else state.answer_readings if state is not None else
+                  np.asarray(readings, dtype=np.float64))
+        assert scores is not None
+        chosen = _kernel().grouped_argmax(scores.reshape(-1), vocabulary.class_arities, np.asarray(arities, dtype=np.int64))
+        return [symbols[c] for c in chosen]
 
     def _banded_arities(self, readings: Sequence[Sequence[float]],
                         state: CorrectionState) -> tuple[int, ...] | None:
         vocabulary = self.vocabulary
         current = np.asarray(readings, dtype=np.float64)
         changed = (() if state.answer_readings is None else
-                   np.flatnonzero(np.any(current != state.answer_readings, axis=1)))
+                   _changed_rows(current, state.answer_readings))
         if state.answer_band is None:
             masses = arity_masses(readings, vocabulary)
             totals = masses.sum(axis=1, keepdims=True)

@@ -19,9 +19,9 @@ module PriorPartition:
         # The chosen sequence's state and weight after reading class COLUMN, or null where a sum loses precision.
         def followed(rows: ReadRows, automaton: Automaton, k: i64, column: i64, state: i64, weight: f64) -> (state: i64, weight: f64)? can[Abort.Panic]:
             return (state, UNREACHABLE) if weight == UNREACHABLE or column < 0
-            edge: i64 = state * Rows::width(rows) + column
+            edge: i64 = state * SequenceRows::width(rows) + column
             reached: f64 =
-                reading: f64 = rows.weights[k * Rows::width(rows) + column]
+                reading: f64 = rows.weights[k * SequenceRows::width(rows) + column]
                 return (state, UNREACHABLE) if automaton.transitions[edge] < 0 or reading == UNREACHABLE or automaton.weights[edge] == UNREACHABLE
                 partition_log_product(weight, partition_log_product(reading, automaton.weights[edge]))
             return null if reached != reached
@@ -42,17 +42,17 @@ module PriorPartition:
             return split if ended(split)
             others: StateRun =
                 on_path: i64 = split.state if split.weight != UNREACHABLE else -1
-                count: i64 = Rows::active_classes(rows, k, active)
+                count: i64 = SequenceRows::active_classes(rows, k, active)
                 scanned: StateRun = split.others if on_path < 0 else widened(split.others, on_path)
                 for state in scanned.first..<(scanned.last + 1) |table, reached: StateRun = StateRun{first: automaton.final.len.i64(), last: -1}| -> reached:
                     source: f64 = table[here + state]
                     continue if source == UNREACHABLE and state != on_path
                     for position in 0..<count |table, reached|:
-                        target: i64 = automaton.transitions[state * Rows::width(rows) + active[position]]
+                        target: i64 = automaton.transitions[state * SequenceRows::width(rows) + active[position]]
                         _ =
                             weight: f64 =
-                                edge_weight: f64 = automaton.weights[state * Rows::width(rows) + active[position]]
-                                UNREACHABLE if target < 0 or edge_weight == UNREACHABLE or (source == UNREACHABLE and chosen(automaton.alphabet, active[position], column)) else partition_log_product(rows.weights[k * Rows::width(rows) + active[position]], edge_weight)
+                                edge_weight: f64 = automaton.weights[state * SequenceRows::width(rows) + active[position]]
+                                UNREACHABLE if target < 0 or edge_weight == UNREACHABLE or (source == UNREACHABLE and chosen(automaton.alphabet, active[position], column)) else partition_log_product(rows.weights[k * SequenceRows::width(rows) + active[position]], edge_weight)
                             continue if weight == UNREACHABLE
                             return null if weight != weight
                             # What is not a number stays so through every sum.
