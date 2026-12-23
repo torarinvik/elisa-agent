@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from nca import native
-from standalone_runtime import embedded_runtime
+from standalone_runtime import STAGE0_PROGRAM, embedded_runtime
 
 HERE = Path(__file__).parent
 
@@ -52,16 +52,17 @@ def experts(request: pytest.FixtureRequest, toolchain: tuple[Path, Path],
 def test_experts_ask_each_other_without_python(
         toolchain: tuple[Path, Path], experts: Path, stage: int, level: str) -> None:
     compiler, runtime = toolchain
-    flags = native.compile_flags()
+    flags: tuple[str, ...] = native.compile_flags()
+    linking: tuple[str, ...] = ()
     if stage == 0:
         binary = os.getenv("ELISACORE_BIN")
         if not binary:
             pytest.skip("set ELISACORE_BIN to run the Stage0 host")
-        compiler, runtime, flags = Path(binary), embedded_runtime(experts, level), ()
+        compiler, runtime, flags, linking = Path(binary), embedded_runtime(experts, level), (), STAGE0_PROGRAM
     obj, program = experts / f"host{stage}{level}.o", experts / f"host{stage}{level}"
     subprocess.run([compiler, *flags, level, "-emit", "obj", "-o", obj, HERE / "host.elisa"],
-                   check=True, timeout=60)
-    subprocess.run(["cc", obj, runtime, "-ldl", "-lm", "-o", program], check=True, timeout=10)
+                   check=True, timeout=60, env=native.object_environment())
+    subprocess.run(["cc", *linking, obj, runtime, "-ldl", "-lm", "-o", program], check=True, timeout=10)
     # Freed memory is overwritten, so a reply that did not outlive its sender is seen.
     environment = {**os.environ, "MallocScribble": "1", "MALLOC_PERTURB_": "85"}
     subprocess.run([program], cwd=experts, env=environment, check=True, timeout=20)
