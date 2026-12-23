@@ -1,0 +1,207 @@
+"""
+The C interface of acting with others: what best acting is worth, which goals another has by its moves, and what an
+entity can make of its choices (THEORY §90, §92). The compiler also generates `elisa_agent_acting.h` from it. It is part
+of the same library as `elisa_agent.elisa`, whose rules on ownership, errors, threads and compatibility hold here too,
+and whose `elisa_agent_status_text` describes these calls' statuses.
+
+States, moves and goals are the caller's numbers from 0 on, below 2^31, and states best near one another, since a place is
+kept for each. The world is two functions of the caller's, which must not unwind:
+
+    int64_t outcomes(void *context, int64_t state, int64_t move, int64_t *targets, double *chances, size_t room)
+
+writes the states that a move leads to and the chance of each, and answers how many those are. If they do not fit it may
+write nothing: it is asked again with room for them. Below 0 it ends the call, which then answers 281.
+
+    int32_t worth(void *context, int64_t goal, int64_t state, double *said)
+
+writes what a state is worth under a goal and answers 0, or another number to end the call. Each question is asked once
+for as long as a handle lasts, and once for a call without one.
+
+`prospects_worth` gives what acting best from a state is worth with some steps to go: the worth expected of the last state
+or, if `along`, the sum over every state reached. `prospects_move` gives the first of the best moves.
+
+`watching_open` takes the weights of the goals that another may have. Under each it is taken to act nearly best: the
+chance of a move grows as the exponential of `sureness` times its worth. `watching_seen` weighs the goals by a move seen
+with some steps to go, and a refused one leaves the weights as they were. `watching_weights` gives the weights, with a
+sum of 1, `watching_expected` the chance of each next move over them, and `watching_chances` that under one goal.
+`watching_afresh` weighs anew from given weights, or from the first ones if none are given.
+
+`acting_reached` gives the states that the moves reach with a positive chance after exactly so many steps, in the order
+met. If they do not fit it answers 87, and `count` has how many there are.
+
+`choice_parts` splits what an entity can make of its choices in `steps` steps, where it may come to want each goal by its
+weight. It has `moves` moves in each of three worlds: alone, among others who act, and as it believes. `outcomes` is asked
+for move w * (moves + 1) + m in world w, where m = moves is what the entity does at every step if it does not choose. The
+six parts are the log of how many states it can reach alone, and the means over the goals of the best of those, of what it
+can secure alone, of what it secures alone acting on its belief, of what is left of that among others, and of what it gets
+there without choosing.
+
+`floors_weigh` weighs actions that change what several entities have. `levels` has a row for each action with the level of
+each entity, and `floors` each entity's floor, negative infinity for none. It writes each action's total and its
+shortfall, which is how far in all it leaves entities below their floors, not counting falls within `slack`. `best` is the
+action of greatest total among those that keep every floor or, where none does, the one of least shortfall and then of
+greatest total. `price` is the price of a unit of shortfall above which the total less that cost chooses the same, where
+an action keeps every floor.
+"""
+include "std:elisacore_runtime_prelude.elisa"
+include "../acting/watching.elisa.inc"
+include "../acting/choices.elisa.inc"
+include "../acting/floors.elisa.inc"
+include "./handles.elisa.inc"
+
+struct ElisaAgentActingCaller layout(c):
+    outcomes: uintptr
+    worth: uintptr
+    context: uintptr
+
+module ActingInterface:
+    private:
+        const Success: i32 = 0
+        const Shape: i32 = 20
+        const Small: i32 = 87
+
+        handler static CalledWorld(caller: ElisaAgentActingCaller) for ActingCaller:
+            def outcomes(state: i64, action: i64, targets: mutable view[i64], chances: mutable view[f64]) -> i64:
+                entry: void& = caller.outcomes.cast[void&] can Unsafe.PointerCast
+                entry.call_as[fn(uintptr, i64, i64, mutable i64&, mutable f64&, usize) -> i64](caller.context, state, action, &targets[0], &chances[0], targets.len) can[Unsafe.PointerCast, Unsafe.PointerArithmetic]
+
+            def worth(goal: i64, state: i64, said: mutable view[f64]) -> bool:
+                entry: void& = caller.worth.cast[void&] can Unsafe.PointerCast
+                entry.call_as[fn(uintptr, i64, i64, mutable f64&) -> i32](caller.context, goal, state, &said[0]) == 0 can[Unsafe.PointerCast, Unsafe.PointerArithmetic]
+
+        def status(reason: ActingError) -> i32:
+            match reason:
+                ActingError.Malformed: 280
+                ActingError.Stopped: 281
+                ActingError.Unbounded: 282
+                ActingError.Impossible: 283
+
+        def complete(caller: ElisaAgentActingCaller&) -> bool:
+            caller.outcomes != 0 and caller.worth != 0
+
+        def reach(caller: ElisaAgentActingCaller&, moves: i64, start: i64, steps: i64) -> darray[i64] error[ActingError] can[Memory.Allocate, Abort.Panic]:
+            rows: mutable AskedRows = try AskedWorlds::empty(0, moves)
+            can ActingCaller with CalledWorld(caller[0]):
+                return try AskedWorlds::reached(&rows, start, steps)
+
+        def copied(states: view[i64], output: mutable view[i64], count: mutable view[usize]) -> i32 can[Abort.Panic]:
+            count[0] <- states.len
+            return Small if output.len < states.len
+            for place, state in states.enumerate() |output|:
+                output[place] <- state
+            Success
+
+    public:
+        def open_prospects(goals: i64, moves: i64, along: u32, handle: mutable view[uintptr]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            return Shape if handle.len != 1
+            catch Prospecting::kept(goals, moves, along != 0):
+                made: Handles::settled[KeptProspects](move made, handle)
+                error reason: status(reason)
+
+        def close_prospects(handle: uintptr) -> void can[Abort.Panic, Memory.Release, Unsafe.PointerCast]:
+            Handles::closed[KeptProspects](handle)
+
+        def best_worth(handle: uintptr, caller: ElisaAgentActingCaller&, goal: i64, state: i64, left: i64, worth: mutable view[f64]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            return Shape if handle == 0 or worth.len != 1 or not complete(caller)
+            kept: mutable KeptProspects& = Handles::at[KeptProspects](handle)
+            can ActingCaller with CalledWorld(caller[0]):
+                worth[0] <- catch Prospecting::worth(&kept.ahead, goal, state, left):
+                    found: found
+                    error reason: return status(reason)
+            Success
+
+        def best_move(handle: uintptr, caller: ElisaAgentActingCaller&, goal: i64, state: i64, left: i64, action: mutable view[i64]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            return Shape if handle == 0 or action.len != 1 or not complete(caller)
+            kept: mutable KeptProspects& = Handles::at[KeptProspects](handle)
+            can ActingCaller with CalledWorld(caller[0]):
+                action[0] <- catch Prospecting::chosen(&kept.ahead, goal, state, left):
+                    found: found
+                    error reason: return status(reason)
+            Success
+
+        def open_watching(weights: view[f64], moves: i64, sureness: f64, along: u32, handle: mutable view[uintptr]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            return Shape if handle.len != 1
+            catch Watchers::opened(weights, moves, sureness, along != 0):
+                made: Handles::settled[WatchedGoals](move made, handle)
+                error reason: status(reason)
+
+        def close_watching(handle: uintptr) -> void can[Abort.Panic, Memory.Release, Unsafe.PointerCast]:
+            Handles::closed[WatchedGoals](handle)
+
+        def afresh(handle: uintptr, weights: view[f64]) -> i32 can[Abort.Panic, Unsafe.PointerCast]:
+            return Shape if handle == 0
+            catch Watchers::afresh(Handles::at[WatchedGoals](handle), weights):
+                _: Success
+                error reason: status(reason)
+
+        def seen(handle: uintptr, caller: ElisaAgentActingCaller&, state: i64, action: i64, left: i64) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            return Shape if handle == 0 or not complete(caller)
+            can ActingCaller with CalledWorld(caller[0]):
+                catch Watchers::seen(Handles::at[WatchedGoals](handle), state, action, left):
+                    _: Success
+                    error reason: status(reason)
+
+        def chances(handle: uintptr, caller: ElisaAgentActingCaller&, goal: i64, state: i64, left: i64, chances: mutable view[f64]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            return Shape if handle == 0 or not complete(caller)
+            can ActingCaller with CalledWorld(caller[0]):
+                catch Watchers::chances(Handles::at[WatchedGoals](handle), goal, state, left, chances):
+                    _: Success
+                    error reason: status(reason)
+
+        def expected(handle: uintptr, caller: ElisaAgentActingCaller&, state: i64, left: i64, chances: mutable view[f64]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            return Shape if handle == 0 or not complete(caller)
+            can ActingCaller with CalledWorld(caller[0]):
+                catch Watchers::expected(Handles::at[WatchedGoals](handle), state, left, chances):
+                    _: Success
+                    error reason: status(reason)
+
+        def weights(handle: uintptr, weights: mutable view[f64]) -> i32 can[Abort.Panic, Unsafe.PointerCast]:
+            return Shape if handle == 0
+            catch Watchers::weights(Handles::at[WatchedGoals](handle), weights):
+                _: Success
+                error reason: status(reason)
+
+        def reached(caller: ElisaAgentActingCaller&, moves: i64, start: i64, steps: i64, states: mutable view[i64], count: mutable view[usize]) -> i32 can[Memory.Allocate, Abort.Panic]:
+            return Shape if caller.outcomes == 0 or count.len != 1
+            catch reach(caller, moves, start, steps):
+                found: copied(found[:], states, count)
+                error reason: status(reason)
+
+        def choice_parts(caller: ElisaAgentActingCaller&, weights: view[f64], moves: i64, start: i64, steps: i64, parts: mutable view[f64]) -> i32 can[Memory.Allocate, Abort.Panic]:
+            return Shape if parts.len != 6 or not complete(caller)
+            can ActingCaller with CalledWorld(caller[0]):
+                catch Choices::measure(ChoiceQuestion{start: start, steps: steps, moves: moves, default_action: moves}, weights, parts):
+                    _: Success
+                    error reason: status(reason)
+
+        def weigh_floors(levels: view[f64], floors: view[f64], slack: f64, totals: mutable view[f64], shortfalls: mutable view[f64], best: mutable view[usize], price: mutable view[f64]) -> i32 can[Memory.Allocate, Abort.Panic]:
+            return Shape if totals.len == 0 or shortfalls.len != totals.len or levels.len != totals.len * floors.len or best.len != 1 or price.len != 1
+            for place in 0..<totals.len |totals, shortfalls|:
+                row: view[f64] = levels[place * floors.len:(place + 1) * floors.len]
+                totals[place] <- ExactSum::of(row)
+                shortfalls[place] <- Floors::shortfall(row, floors, slack)
+            actions: FlooredActions = FlooredActions{totals: totals.clone(), shortfalls: shortfalls.clone()}
+            best[0] <- Floors::chosen(&actions)
+            price[0] <- Floors::least_price(&actions)
+            Success
+
+export fn elisa_agent_prospects_open(goals: i64, moves: i64, along: u32, prospects: mutable view[uintptr]) -> i32 = ActingInterface::open_prospects
+export fn elisa_agent_prospects_close(prospects: uintptr) -> void = ActingInterface::close_prospects
+export fn elisa_agent_prospects_worth(prospects: uintptr, caller: ElisaAgentActingCaller&, goal: i64, state: i64, left: i64, worth: mutable view[f64]) -> i32 = ActingInterface::best_worth
+export fn elisa_agent_prospects_move(prospects: uintptr, caller: ElisaAgentActingCaller&, goal: i64, state: i64, left: i64, best: mutable view[i64]) -> i32 = ActingInterface::best_move
+export fn elisa_agent_watching_open(weights: view[f64], moves: i64, sureness: f64, along: u32, watching: mutable view[uintptr]) -> i32 = ActingInterface::open_watching
+export fn elisa_agent_watching_close(watching: uintptr) -> void = ActingInterface::close_watching
+export fn elisa_agent_watching_afresh(watching: uintptr, weights: view[f64]) -> i32 = ActingInterface::afresh
+export fn elisa_agent_watching_seen(watching: uintptr, caller: ElisaAgentActingCaller&, state: i64, action: i64, left: i64) -> i32 = ActingInterface::seen
+export fn elisa_agent_watching_chances(watching: uintptr, caller: ElisaAgentActingCaller&, goal: i64, state: i64, left: i64, chances: mutable view[f64]) -> i32 = ActingInterface::chances
+export fn elisa_agent_watching_expected(watching: uintptr, caller: ElisaAgentActingCaller&, state: i64, left: i64, chances: mutable view[f64]) -> i32 = ActingInterface::expected
+export fn elisa_agent_watching_weights(watching: uintptr, weights: mutable view[f64]) -> i32 = ActingInterface::weights
+export fn elisa_agent_acting_reached(caller: ElisaAgentActingCaller&, moves: i64, start: i64, steps: i64, states: mutable view[i64], count: mutable view[usize]) -> i32 = ActingInterface::reached
+export fn elisa_agent_choice_parts(caller: ElisaAgentActingCaller&, weights: view[f64], moves: i64, start: i64, steps: i64, parts: mutable view[f64]) -> i32 = ActingInterface::choice_parts
+export fn elisa_agent_floors_weigh(levels: view[f64], floors: view[f64], slack: f64, totals: mutable view[f64], shortfalls: mutable view[f64], best: mutable view[usize], price: mutable view[f64]) -> i32 = ActingInterface::weigh_floors
+
+include "./branches.elisa.inc"
+include "./ways.elisa.inc"
+include "./thinking.elisa.inc"
+include "./looking.elisa.inc"
+include "./depths.elisa.inc"

@@ -10,14 +10,11 @@ caller's.
 
 from __future__ import annotations
 
-from collections import Counter, deque
-from collections.abc import Callable, Collection, Hashable, Mapping, Sequence
-from heapq import heappop, heappush
-from itertools import count
-from math import inf
+from collections.abc import Callable, Hashable, Mapping, Sequence
 from typing import TypeVar
 
-from nca.runtime import BudgetExceeded, UnresolvedRequest
+from nca import native
+from nca.planner.dynamics import Predictions
 
 S = TypeVar("S")
 A = TypeVar("A")
@@ -28,58 +25,25 @@ class Waypoints:
     those ways still had to go from each."""
 
     def __init__(self) -> None:
-        self.passed: Counter[Hashable] = Counter()
-        self.left: dict[Hashable, float] = {}
-        self.ways = 0
+        self._kernel = native.required("wayfinding")
+        self._counts = self._kernel.waypoint_counts()
+        self._numbers: dict[Hashable, int] = {}
+        self._states: list[Hashable] = []
+
+    @property
+    def ways(self) -> int:
+        """How many ways it has learned from."""
+        return self._kernel.ways(self._counts)
 
     def learn(self, way: Sequence[Hashable]) -> None:
         """Count each state a way passed through, once, leaving out where it began and ended."""
-        self.ways += 1
-        firsts: dict[Hashable, int] = {}
-        for index, state in enumerate(way[1:-1], start=1):
-            firsts.setdefault(state, len(way) - 1 - index)
-        for state, left in firsts.items():
-            self.passed[state] += 1
-            self.left[state] = self.left.get(state, 0.0) + (left - self.left.get(state, 0.0)) / self.passed[state]
+        self._kernel.learn(self._counts, way, self._numbers, self._states)
 
     def most(self, share: float) -> dict[Hashable, float]:
         """The states passed by at least ``share`` of the ways, each with the steps the ways had left from it."""
-        return {state: self.left[state] for state, count in self.passed.items() if count >= share * self.ways}
-
-
-def _near(start: S, goal: Callable[[S], bool], marks: Collection[Hashable], actions: Sequence[A],
-          predict: Callable[[S, A], S], key: Callable[[S], Hashable], reach: int, spent: list[int],
-          max_calls: int) -> tuple[list[A] | None, dict[Hashable, tuple[S, list[A]]], bool]:
-    """Ways of at most ``reach`` steps from ``start`` to the goal and to each marked state, and whether the
-    reach cut the search short."""
-    seen = {key(start)}
-    frontier: deque[tuple[S, list[A]]] = deque([(start, [])])
-    found: dict[Hashable, tuple[S, list[A]]] = {}
-    cut = False
-    while frontier:
-        state, way = frontier.popleft()
-        if len(way) >= reach:
-            cut = True
-            continue
-        for action in actions:
-            if spent[0] >= max_calls:
-                raise BudgetExceeded("prediction-call budget exhausted")
-            spent[0] += 1
-            try:
-                after = predict(state, action)
-            except UnresolvedRequest:
-                continue
-            longer = way + [action]
-            if goal(after):
-                return longer, found, cut
-            identity = key(after)
-            if identity in seen:
-                continue
-            seen.add(identity)
-            if identity in marks:
-                found[identity] = (after, longer)
-            frontier.append((after, longer))
-    return None, found, cut
+        passed: dict[Hashable, float] = {}
+        self._kernel.most(self._counts, share, self._states, passed)
+        return passed
 
 
 def plan_through(initial: S, goal: Callable[[S], bool], actions: Sequence[A], predict: Callable[[S, A], S],
@@ -91,20 +55,6 @@ def plan_through(initial: S, goal: Callable[[S], bool], actions: Sequence[A], pr
     search exhausts the reachable states."""
     if reach < 1 or max_calls < 0:
         raise ValueError("legs need a positive reach and calls a budget")
-    if goal(initial):
-        return []
-    spent, order = [0], count()
-    reached = {key(initial)}
-    frontier: list[tuple[int, float, int, S, list[A]]] = [(reach, -inf, next(order), initial, [])]
-    while frontier:
-        far, estimate, _, state, way = heappop(frontier)
-        last, found, cut = _near(state, goal, waypoints.keys() - reached, actions, predict, key, far, spent,
-                                 max_calls)
-        if last is not None:
-            return way + last
-        if cut:
-            heappush(frontier, (2 * far, estimate, next(order), state, way))
-        for identity, (after, leg) in found.items():
-            reached.add(identity)
-            heappush(frontier, (reach, waypoints[identity], next(order), after, way + leg))
-    return None
+    predictions, way = Predictions(goal, actions, predict, key), list[A]()
+    found = predictions(predictions.kernel.through, predictions.asked, initial, waypoints, reach, max_calls, way)
+    return way if found else None

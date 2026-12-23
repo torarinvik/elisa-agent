@@ -1,8 +1,15 @@
 include "./evidence/python.elisa.inc"
+include "./counting.elisa.inc"
 include "./ladder/python.elisa.inc"
 include "./asking/python.elisa.inc"
 
 export pymodule stats:
+    fn family_share = Counting::share
+    fn count_most = Counting::most
+    fn count_tails = Counting::tails
+    fn count_above = Counting::above
+    fn rate_exceeds = Counting::exceeds
+    fn rate_within = Counting::within
     fn audit_share
     fn decision_cutoff
     fn decision_cutoffs

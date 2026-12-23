@@ -34,7 +34,6 @@ import hashlib
 import importlib
 import json
 import os
-import re
 import shutil
 import subprocess
 import sys
@@ -47,25 +46,23 @@ from importlib import metadata
 from pathlib import Path
 from typing import Any, BinaryIO
 
-from nca import agents
+from nca import agents, native
 from nca.packages import GROUP
 
-RECORD_VERSION = 1
 PUBLIC_INDEX = "https://github.com/torarinvik/elisa-agent-index"
-_NAME = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
-_VERSION = re.compile(r"[0-9]+(\.[0-9]+){0,3}")
-_COMMIT = re.compile(r"[0-9a-f]{40}")
-_DIGEST = re.compile(r"[0-9a-f]{64}")
-_HUGGINGFACE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*")
-_FILE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*(/[A-Za-z0-9][A-Za-z0-9._-]*)*")
 
 
 def index_location() -> str:
     return os.environ.get("ELISA_AGENT_INDEX") or PUBLIC_INDEX
 
 
-def _numbers(version: str) -> tuple[int, ...]:
-    return tuple(int(part) for part in version.split("."))
+def _asked(function: str, *arguments: object) -> Any:
+    kernel = native.required("homes")
+    try:
+        return getattr(kernel, function)(*arguments)
+    except kernel.HomeError as error:
+        raise RuntimeError("git cannot be started" if error.variant == "Program" else
+                           "the index cannot be read or written") from error
 
 
 def _git(*arguments: str) -> str:
@@ -81,29 +78,15 @@ def refresh(root: Path, location: str) -> Path:
     The copy only fast-forwards, so an index whose history was rewritten is
     refused instead of followed.
     """
-    copy = root / "index"
-    if not (copy / ".git").is_dir():
-        root.mkdir(mode=0o700, parents=True, exist_ok=True)
-        _git("clone", "--quiet", location, str(copy))
-    elif _git("-C", str(copy), "remote", "get-url", "origin") != location:
-        raise ValueError(f"the index copy in {copy} follows another location; remove it to "
-                         f"follow {location}")
-    else:
-        _git("-C", str(copy), "pull", "--quiet", "--ff-only")
-    return copy
+    if problem := _asked("refresh_index", os.fsencode(root), os.fsencode(location)):
+        raise RuntimeError(problem.decode(errors="replace"))
+    return root / "index"
 
 
 def source_url(source: Any) -> str:
     """The ``https`` address a blob source names."""
-    if isinstance(source, dict) and isinstance(source.get("url"), str):
-        url = source["url"]
-    elif (isinstance(source, dict) and all(isinstance(source.get(key), str)
-                                           for key in ("huggingface", "revision", "file"))
-          and _HUGGINGFACE.fullmatch(source["huggingface"])
-          and _COMMIT.fullmatch(source["revision"]) and _FILE.fullmatch(source["file"])):
-        url = (f"https://huggingface.co/{source['huggingface']}/resolve/"
-               f"{source['revision']}/{source['file']}")
-    else:
+    url = _asked("source_address", json.dumps(source).encode()).decode()
+    if not url:
         raise ValueError(f"blob source {source!r} is neither a url nor a huggingface "
                          "repository with an exact revision and file")
     if not url.startswith("https://"):
@@ -113,69 +96,18 @@ def source_url(source: Any) -> str:
 
 def validate(record: Any, *, local: bool) -> None:
     """Refuse a record ``add`` could not install exactly as written."""
-    def need(condition: bool, problem: str) -> None:
-        if not condition:
-            raise ValueError(f"package record: {problem}")
-
-    need(isinstance(record, dict) and record.get("elisa-package") == RECORD_VERSION,
-         f"not an elisa-package record of version {RECORD_VERSION}")
-    need(isinstance(record.get("name"), str) and bool(_NAME.fullmatch(record["name"])),
-         "name is missing or malformed")
-    need(isinstance(record.get("version"), str) and bool(_VERSION.fullmatch(record["version"])),
-         "version is not dotted numbers")
-    code = record.get("code")
-    need(isinstance(code, dict) and isinstance(code.get("git"), str)
-         and isinstance(code.get("commit"), str) and bool(_COMMIT.fullmatch(code["commit"])),
-         "code needs a git location and a commit of 40 hexadecimal digits")
-    need(code["git"].startswith("https://") or (local and Path(code["git"]).is_absolute()),
-         "code.git must be an https address")
-    contributes = record.get("contributes")
-    need(isinstance(contributes, list) and all(isinstance(name, str) for name in contributes),
-         "contributes must list entry-point names")
-    core = record.get("requires", {}).get("core", ">=0")
-    need(isinstance(core, str) and core.startswith(">=")
-         and bool(_VERSION.fullmatch(core[2:])), "requires.core must be >=VERSION")
-    blobs = record.get("blobs")
-    need(isinstance(blobs, list), "blobs must be a list")
-    for blob in blobs:
-        need(isinstance(blob, dict) and isinstance(blob.get("name"), str)
-             and bool(_FILE.fullmatch(blob["name"])), "a blob name is missing or malformed")
-        need(isinstance(blob.get("sha256"), str) and bool(_DIGEST.fullmatch(blob["sha256"]))
-             and type(blob.get("bytes")) is int and blob["bytes"] > 0
-             and isinstance(blob.get("sources"), list)
-             and isinstance(blob.get("optional"), bool),
-             f"blob {blob['name']} needs sha256, bytes, sources and optional")
-        need(blob["optional"] or bool(blob["sources"]),
-             f"required blob {blob['name']} has no source")
-        for source in blob["sources"]:
-            source_url(source)
-    names = [blob["name"] for blob in blobs]
-    need(len(set(names)) == len(names), "two blobs share a name")
-    lock = record.get("lock")
-    need("lock" not in record
-         or (isinstance(lock, dict) and set(lock) == {"file", "sha256"}
-             and isinstance(lock["file"], str) and bool(_FILE.fullmatch(lock["file"]))
-             and isinstance(lock["sha256"], str) and bool(_DIGEST.fullmatch(lock["sha256"]))),
-         "lock needs exactly file, a relative path, and sha256 of 64 hexadecimal digits")
+    if problem := _asked("record_problem", json.dumps(record).encode(), local):
+        raise ValueError(problem.decode())
 
 
 def find(index: Path, name: str, version: str | None, *, local: bool) -> dict[str, Any]:
     """The record of ``name`` at ``version``, or at its highest version."""
-    if not _NAME.fullmatch(name) or (version is not None and not _VERSION.fullmatch(version)):
-        raise ValueError(f"{name}@{version} is not a package name and version")
-    published = {path.stem: path for path in (index / "packages" / name).glob("*.json")
-                 if _VERSION.fullmatch(path.stem)}
-    if not published:
-        raise ValueError(f"the index has no package {name}")
-    chosen = version if version is not None else max(published, key=_numbers)
-    if chosen not in published:
-        raise ValueError(f"the index has no {name} {chosen}; it has "
-                         + ", ".join(sorted(published, key=_numbers)))
-    record = json.loads(published[chosen].read_text())
-    validate(record, local=local)
-    if (record["name"], record["version"]) != (name, chosen):
-        raise ValueError(f"{published[chosen]} describes {record['name']} {record['version']}")
-    return record
+    if version == "":
+        raise ValueError(f"{name}@ is not a package name and version")
+    found = _asked("find_record", os.fsencode(index), name.encode(errors="replace"), (version or "").encode(errors="replace"), local)
+    if found["problem"]:
+        raise ValueError(found["problem"].decode(errors="replace"))
+    return json.loads(found["record"])
 
 
 def _open(url: str) -> BinaryIO:
@@ -320,7 +252,7 @@ def add(root: Path, name: str, version: str | None = None,
     local = "://" not in location
     record = find(refresh(root, location), name, version, local=local)
     core = agents.core_version()
-    if _numbers(core) < _numbers(record.get("requires", {}).get("core", ">=0")[2:]):
+    if _asked("version_before", core, record.get("requires", {}).get("core", ">=0")[2:]):
         raise ValueError(f"{name} {record['version']} needs core {record['requires']['core']}, "
                          f"this is {core}")
     optional = {blob["name"] for blob in record["blobs"] if blob["optional"]}

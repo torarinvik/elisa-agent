@@ -24,8 +24,6 @@ cached again; ``checks`` records each expert's checks and mismatches.
 
 from __future__ import annotations
 
-import hashlib
-import math
 import random
 from collections import OrderedDict
 from collections.abc import Collection, Hashable, Mapping
@@ -34,6 +32,7 @@ from typing import Any
 
 import numpy as np
 
+from nca import native
 from nca.abi import Choice
 
 try:
@@ -42,43 +41,20 @@ except ImportError:  # The cache works without torch; tensors are then unknown v
     torch = None
 
 
-def _feed(sha: Any, value: Any) -> bool:
-    """Feed ``value``'s canonical encoding to ``sha``; ``False`` if it has none."""
-    if value is None or isinstance(value, bool):
-        sha.update(b"n" if value is None else b"T" if value else b"F")
-    elif isinstance(value, int):
-        sha.update(b"i" + str(value).encode() + b";")
-    elif isinstance(value, float):
-        if math.isnan(value):
-            return False
-        sha.update(b"f" + value.hex().encode() + b";")
-    elif isinstance(value, str):
-        data = value.encode()
-        sha.update(b"s" + str(len(data)).encode() + b":" + data)
-    elif isinstance(value, (tuple, list)):
-        sha.update(b"l" + str(len(value)).encode() + b":")
-        return all(_feed(sha, item) for item in value)
-    elif isinstance(value, Mapping):
-        if any(not isinstance(key, str) for key in value):
-            return False
-        sha.update(b"d" + str(len(value)).encode() + b":")
-        return all(_feed(sha, key) and _feed(sha, value[key]) for key in sorted(value))
-    elif isinstance(value, Choice):
-        sha.update(b"c" + str(value.index).encode() + b":")
-        return _feed(sha, value.value)
-    elif isinstance(value, np.ndarray):
-        if value.dtype.hasobject:
-            return False
-        array = np.ascontiguousarray(value)
-        sha.update(b"a" + array.dtype.str.encode() + str(array.shape).encode() + b":")
-        sha.update(array.tobytes())
-    elif torch is not None and isinstance(value, torch.Tensor):
+def _block(value: Any) -> tuple[bytes, bytes] | None:
+    """What an array or a tensor is and its bytes, or ``None`` for any other value."""
+    if torch is not None and isinstance(value, torch.Tensor):
         if value.is_complex() or value.layout != torch.strided:
-            return False
-        return _feed(sha, value.detach().cpu().numpy())
-    else:
-        return False
-    return True
+            return None
+        value = value.detach().cpu().numpy()
+    if not isinstance(value, np.ndarray) or value.dtype.hasobject:
+        return None
+    array = np.ascontiguousarray(value)
+    return array.dtype.str.encode() + str(array.shape).encode(), array.tobytes()
+
+
+# The kinds of values that the kernel tells apart, in its order.
+_KINDS = (int, float, str, (tuple, list), Mapping, Choice, "index", "value", _block, "encode")
 
 
 def value_digest(value: Any) -> str | None:
@@ -87,8 +63,8 @@ def value_digest(value: Any) -> str | None:
     booleans, integers, floats (by their exact bits; NaN is unsupported),
     strings, sequences, string-keyed mappings, choices, NumPy arrays and
     tensors (by dtype, shape and bytes; tuples and lists encode alike)."""
-    sha = hashlib.sha256()
-    return "sha256:" + sha.hexdigest() if _feed(sha, value) else None
+    digest = bytearray(32)
+    return "sha256:" + digest.hex() if native.required("digests").digest(value, _KINDS, digest) else None
 
 
 @dataclass

@@ -7,16 +7,22 @@ $(if $(BUILD),,$(error set BUILD to a folder outside the source tree))
 $(if $(ELISA_LEARN_SOURCES),,$(error set ELISA_LEARN_SOURCES to the src folder of Elisa Learn))
 TESTS := ../../../../tests/interface/library
 FLAGS := -Wnever-leak=strict -fstrict-fp -O2 -I ../abi -I "$(ELISA_LEARN_SOURCES)"
-SOURCES := $(wildcard *.elisa.inc ../storage/*.elisa.inc ../*.elisa.inc ../abi/*.elisa ../evidence/*.elisa.inc ../ladder/*.elisa.inc ../asking/*.elisa.inc ../choosing/*.elisa.inc ../learning/*.elisa.inc ../packages/*.elisa.inc ../libraries/*.elisa.inc ../retention/*.elisa.inc ../live/*.elisa.inc ../memory/*.elisa.inc ../planning_parts/*.elisa.inc ../planner/*.elisa.inc ../decoding_parts/*.elisa.inc ../runner/*.elisa.inc ../searches/*.elisa.inc ../teaching/*.elisa.inc ../credit/*.elisa.inc ../gaze/*.elisa.inc ../decoders/*.elisa.inc ../runtime/*.elisa.inc ../parts/*.elisa.inc ../discovery/*.elisa.inc ../relations/*.elisa.inc ../intervals/*.elisa.inc ../regions/*.elisa.inc ../features/*.elisa.inc ../policies/*.elisa.inc ../hypotheses/*.elisa.inc ../prototypes/*.elisa.inc)
+SOURCES := $(wildcard *.elisa.inc ../storage/*.elisa.inc ../*.elisa.inc ../abi/*.elisa ../evidence/*.elisa.inc ../ladder/*.elisa.inc ../asking/*.elisa.inc ../choosing/*.elisa.inc ../learning/*.elisa.inc ../packages/*.elisa.inc ../libraries/*.elisa.inc ../retention/*.elisa.inc ../live/*.elisa.inc ../memory/*.elisa.inc ../planning_parts/*.elisa.inc ../planner/*.elisa.inc ../decoding_parts/*.elisa.inc ../runner/*.elisa.inc ../searches/*.elisa.inc ../teaching/*.elisa.inc ../credit/*.elisa.inc ../gaze/*.elisa.inc ../decoders/*.elisa.inc ../runtime/*.elisa.inc ../parts/*.elisa.inc ../discovery/*.elisa.inc ../relations/*.elisa.inc ../intervals/*.elisa.inc ../regions/*.elisa.inc ../features/*.elisa.inc ../policies/*.elisa.inc ../hypotheses/*.elisa.inc ../prototypes/*.elisa.inc ../acting/*.elisa.inc ../homes/*.elisa.inc)
 SYSTEM := $(shell uname -s 2>/dev/null)
-PARTS := planning decoding causes choosing retention batches blocks searches runs judging gating agreements discovery
+PARTS := planning decoding causes choosing retention batches blocks searches runs judging gating agreements discovery acting homes
 OBJECTS := $(BUILD)/elisa_agent.o $(PARTS:%=$(BUILD)/elisa_agent_%.o)
 HEADERS := $(OBJECTS:.o=.h)
 LIBRARY := $(BUILD)/libelisa_agent$(if $(filter Darwin,$(SYSTEM)),.dylib,.so)
 LINKED := $(if $(filter Darwin,$(SYSTEM)),otool -L,ldd)
 
-.PHONY: library test test-without-python
+.PHONY: library command test test-without-python
 library: $(LIBRARY) $(BUILD)/libelisa_agent.a $(HEADERS)
+
+# The program that manages named agents.
+command: $(BUILD)/elisa-agent
+$(BUILD)/elisa-agent: ../homes/elisa_agent.elisa $(SOURCES)
+	mkdir -p "$(BUILD)"
+	"$(ELISAC)" $(FLAGS) -emit exe -o "$@" "$<"
 
 $(OBJECTS): $(BUILD)/%.o: %.elisa $(SOURCES)
 	mkdir -p "$(BUILD)"
@@ -34,7 +40,7 @@ $(LIBRARY): $(OBJECTS)
 
 PROGRAMS := $(addprefix $(BUILD)/,consumer memory records packages learner inquiry programs agent plans follow goals planner decoding causes choosing retention batches blocks)
 PROGRAMS += $(addprefix $(BUILD)/,searches teaching attempts credit gaze decoders runs judging gating parts machines agreements discovery)
-PROGRAMS += $(addprefix $(BUILD)/,amending relations intervals regions features policies hypotheses prototypes)
+PROGRAMS += $(addprefix $(BUILD)/,amending relations intervals regions features policies hypotheses prototypes acting branches ways thinking homes)
 $(BUILD)/consumer: $(addprefix $(TESTS)/,asking.c judgement.c require.h)
 $(PROGRAMS): $(BUILD)/%: $(TESTS)/%.c $(BUILD)/libelisa_agent.a $(HEADERS)
 	$(CC) -Wall -Wextra -Werror -O2 -I"$(BUILD)" -o "$@" $(filter %.c %.a,$^) -lm -lpthread
@@ -58,13 +64,16 @@ $(EXPERTS) $(BUILD)/experts/judge.so: $(wildcard ../abi/*.elisa)
 	ELISA_STAGE1_PIC=1 "$(ELISAC)" $(FLAGS) -emit obj -o "$(@D).$(basename $(@F)).o" "$(firstword $(filter-out ../abi/%,$^))"
 	$(CC) -shared -o "$@" "$(@D).$(basename $(@F)).o" $(if $(ELISA_RUNTIME_OBJ),"$(ELISA_RUNTIME_OBJ)") -lm
 
-test: library $(PROGRAMS) $(EXPERTS)
+test: library command $(PROGRAMS) $(EXPERTS)
 	rm -f "$(BUILD)"/store "$(BUILD)"/store.* "$(BUILD)"/experts/store "$(BUILD)"/experts/store.*
 	rm -rf "$(BUILD)/installed"
 	"$(BUILD)/consumer" "$(BUILD)/store"
 	"$(BUILD)/memory" "$(BUILD)/store.memory"
 	"$(BUILD)/records" "$(BUILD)/store.records"
 	sh $(TESTS)/package.sh "$(BUILD)/installed" "$(BUILD)/experts/described.so"
+	rm -rf "$(BUILD)/homes.kept"
+	"$(BUILD)/homes" "$(BUILD)/installed" "$(BUILD)/homes.kept"
+	sh $(TESTS)/command.sh "$(BUILD)/elisa-agent" "$(BUILD)/installed" "$(BUILD)/homes.managed"
 	"$(BUILD)/packages" "$(BUILD)/installed"
 	"$(BUILD)/programs" "$(BUILD)/experts/ports.so"
 	"$(BUILD)/inquiry" "$(BUILD)/experts/inquiry_world.so"
@@ -100,9 +109,13 @@ test: library $(PROGRAMS) $(EXPERTS)
 	"$(BUILD)/policies"
 	"$(BUILD)/hypotheses"
 	"$(BUILD)/prototypes"
+	"$(BUILD)/acting"
+	"$(BUILD)/branches"
+	"$(BUILD)/ways"
+	"$(BUILD)/thinking"
 	"$(BUILD)/follow" "$(BUILD)/routes"
 	"$(BUILD)/planner" "$(BUILD)/routes"
-	for file in "$(LIBRARY)" $(PROGRAMS); do \
+	for file in "$(LIBRARY)" "$(BUILD)/elisa-agent" $(PROGRAMS); do \
 		$(LINKED) "$$file" > "$(BUILD)/linked" || exit 1; \
 		if grep -i 'libpython\|Python\.framework' "$(BUILD)/linked"; then echo "$$file needs Python" >&2; exit 1; fi; \
 	done

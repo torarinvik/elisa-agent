@@ -21,7 +21,7 @@ def _fixture() -> tuple[Horizon, tuple[int, ...], list[Episode]]:
         sample = DepthAudit(1., {depth: 1. if depth == depths[context % len(depths)] else .75
                                 for depth in depths})
         audits[context] = sample
-        reference.made[context] = 8
+        reference.resume(context, 8)
         reference.judged(context, {depth: sample.best - value for depth, value in sample.choices.items()})
     schedules: list[Episode] = []
     for offset in range(2):

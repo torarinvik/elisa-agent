@@ -106,7 +106,7 @@ def load(name: str, package: str = __name__) -> ModuleType | None:
         module = resident
     else:
         try:
-            module = importlib.import_module(qualified)
+            module = sys.modules.get(qualified) or importlib.import_module(qualified)
         except ModuleNotFoundError as error:
             if mode == "required" or error.name != qualified:
                 raise

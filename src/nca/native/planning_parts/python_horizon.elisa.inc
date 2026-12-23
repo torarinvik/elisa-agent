@@ -1,4 +1,5 @@
-include "./labeled_pairs.elisa.inc"
+"""A Python caller's episodes of contexts and audits, by the numbers that dictionaries give contexts and depths."""
+include "./python_pairs.elisa.inc"
 
 extern PyObject_GetAttr(item: py::Object, field: py::Object) -> py::Object?
 extern PyMapping_Items(mapping: py::Object) -> py::Object?

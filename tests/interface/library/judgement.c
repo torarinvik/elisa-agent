@@ -138,10 +138,39 @@ static void reported(void) {
     REQUIRE(tails[0] == 0 && tails[1] == 1 && tails[2] == 0);
 }
 
+/* What is proved of a limit, and shares of a chance of error. */
+static void proved(void) {
+    const double low[3] = {0.4, 0.5, 1}, high[3] = {0.5, 0.5, 1};
+    double bound, chance, limit, share;
+    uint32_t above, within;
+    ANSWERS(0, elisa_agent_counts_above(2, low, 3, high, 3, &bound, 1));
+    REQUIRE(bound >= 0.75 && bound < 0.8 + 1e-12);
+    ANSWERS(0, elisa_agent_counts_above(2, high, 3, high, 3, &bound, 1));
+    REQUIRE(bound >= 0.75 && bound < 0.75 + 1e-12);
+    ANSWERS(23, elisa_agent_counts_above(2, high, 3, low, 3, &bound, 1));
+    ANSWERS(SHAPE, elisa_agent_counts_above(2, low, 3, high, 2, &bound, 1));
+    ANSWERS(0, elisa_agent_counts_most(1, 3, 0.5, &chance, 1));
+    REQUIRE(fabs(chance - 0.5) < 1e-12);
+    ANSWERS(23, elisa_agent_counts_most(1, -1, 0.5, &chance, 1));
+    ANSWERS(0, elisa_agent_rates_upper(3, 100, 0.05, &limit, 1));
+    for (int side = -1; side <= 1; side += 2) {
+        ANSWERS(0, elisa_agent_rates_exceeds(3, 100, 0.05, limit + side * 1e-6, &above, 1));
+        ANSWERS(0, elisa_agent_rates_within(3, 100, 0.05, limit + side * 1e-6, &within, 1));
+        REQUIRE(above == (side < 0) && within == (side > 0));
+    }
+    ANSWERS(23, elisa_agent_rates_within(3, 2, 0.05, limit, &within, 1));
+    ANSWERS(0, elisa_agent_audits_share(0.05, 3, &share, 1));
+    REQUIRE(3 * share <= 0.05 && share > 0.05 / 3 - 1e-15);
+    ANSWERS(0, elisa_agent_audits_share(0.5, UINT64_MAX, &share, 1));
+    REQUIRE(share > 0 && share <= ldexp(1, -65) * (1 + 1e-12));
+    ANSWERS(23, elisa_agent_audits_share(0.05, 0, &share, 1));
+}
+
 void judged(void) {
     trusted();
     calibrated();
     charged();
     climbed();
     reported();
+    proved();
 }
