@@ -88,7 +88,8 @@ def test_an_old_entry_that_is_still_read_stays_resident_under_a_rule_that_counts
                 memory.at("seen", 0)
             memory.advance()
         misses[name] = memory.paging.misses
-        assert memory._uses.get(("seen", 0), memory._gone.get(("seen", 0))).reads == 9
+        used = memory.use("seen", 0)
+        assert used is not None and used.reads == 9
     assert misses["counting"] <= 2 < misses["recent"] == 9
 
 

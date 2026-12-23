@@ -38,26 +38,30 @@ extend IndexedPages:
                         false
 
         def read_snapshot(path: cstr, expected: PageReceipt, channels: darray[ChannelState]&, names: darray[sview]&, points: view[i64], rows: mutable view[i64], payload: mutable view[u8], resident: ResidentBudget, budget: usize, shared: bool) -> CachedPageReadResult error[RootError] can[SnapshotReads, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast, Global.Read, Global.Write]:
+            stream: mutable heap void& = get fopen(path.cast[u8&], "rb") else raise RootError.Storage
+            defer block:
+                _ = fclose(stream)
+            directory: PageDirectory = |stream|
+                empty: LookupIndex = LookupIndex{heads: {}, links: []}
+                scan: DirectoryScan = try read_directory(stream, budget, DirectoryMode.Full, &empty)
+                scan.directory
+            try check_predecessor(&directory, expected, shared)
+            try copied_points(stream, &directory, expected.clock.i64(), channels, names, points, rows, payload, resident, budget) can Global{Read,Write}
+
+        # The visible pages at POINTS of a snapshot whose file the caller holds. The outputs change only at the end.
+        def copied_points(stream: mutable void&, directory: PageDirectory&, clock: i64, channels: darray[ChannelState]&, names: darray[sview]&, points: view[i64], rows: mutable view[i64], payload: mutable view[u8], resident: ResidentBudget, budget: usize) -> CachedPageReadResult error[RootError] can[SnapshotReads, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast, Global.Read, Global.Write]:
             raise RootError.Conflict if:
                 points.len % 2 != 0 or rows.len % 3 != 0 or channels.count != names.count
-                resident.bytes < 0 or resident.entries < 0 or expected.clock.i64() < 0
+                resident.bytes < 0 or resident.entries < 0 or clock < 0
                 any channel in channels where channel.retention < 0
-            output, data, hits =
-                stream: mutable heap void& = get fopen(path.cast[u8&], "rb") else raise RootError.Storage
-                defer block:
-                    _ = fclose(stream)
-                directory: PageDirectory = |stream|
-                    empty: LookupIndex = LookupIndex{heads: {}, links: []}
-                    scan: DirectoryScan = try read_directory(stream, budget, DirectoryMode.Full, &empty)
-                    scan.directory
-                try check_predecessor(&directory, expected, shared)
-                resolved: darray[NamedChannel] = try resolve_channels(stream, &directory, names, budget)
+            output, data, hits = |stream|
+                resolved: darray[NamedChannel] = try resolve_channels(stream, directory, names, budget)
                 for request in 0..<(points.len.i64() / 2) |stream, output: mutable darray[i64] = [], data: mutable darray[u8] = [], cache: mutable ResidentPages = PageResidency::empty(), hits: mutable i64 = 0| -> (output, data, hits):
                     page: PageAddress = PageAddress{channel: points[2 * request], address: points[2 * request + 1]}
                     raise RootError.Conflict if page.channel < 0 or page.channel >= names.count
                     found: bool = |cache, data, hits, stream|
                         state: ChannelState = channels[page.channel]
-                        if page.address == expected.clock.i64() and state.pending:
+                        if page.address == clock and state.pending:
                             raise RootError.Exhausted if state.encoded.len > payload.len - data.count
                             data.extend(state.encoded)
                             hits += 1
@@ -68,7 +72,7 @@ extend IndexedPages:
                             data <- PageResidency::reuse(data, span, payload.len)
                             hits += 1
                             true
-                        elif (try visible_extent(stream, &directory, resolved[page.channel], page.address, state.retention, budget)) is item:
+                        elif (try visible_extent(stream, directory, resolved[page.channel], page.address, state.retention, budget)) is item:
                             raise RootError.Exhausted if item.length > (payload.len - data.count).u64()
                             _ = |data, stream, cache|
                                 span: PageSpan = |data, stream|
@@ -90,7 +94,7 @@ extend IndexedPages:
                 rows[index] <- cell
             if data.count > 0:
                 _ = memcpy((&payload[0]).cast[mutable void&], (&data[0]).cast[void&], data.count)
-            CachedPageReadResult{clock: expected.clock.i64(), rows: output.count.i64() / 3, bytes: data.count.i64(), hits: hits, fetches: points.len.i64() / 2 - hits}
+            CachedPageReadResult{clock: clock, rows: output.count.i64() / 3, bytes: data.count.i64(), hits: hits, fetches: points.len.i64() / 2 - hits}
 
     public:
         def read_working_into(path: cstr, expected: PageReceipt, channels: darray[ChannelState]&, names: darray[sview]&, points: view[i64], rows: mutable view[i64], payload: mutable view[u8], resident: ResidentBudget, budget: usize, shared: bool = false) -> CachedPageReadResult error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast, Global.Read, Global.Write]:

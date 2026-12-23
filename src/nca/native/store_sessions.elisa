@@ -1,0 +1,117 @@
+"""
+Store sessions for Python: a handle that keeps a store's newest snapshot between calls. A handle is for one thread at a
+time, and the caller sees to that: a call lets other threads run while it waits for the disk.
+"""
+include "./storage/session_writes.elisa.inc"
+
+struct KeptSession:
+    memory: owned region
+    state: mutable StoreSession @memory
+
+module SessionCalls:
+    public:
+        # The channels a call names, one after another in `text`, each ending where `ends` says.
+        struct PackedNames:
+            text: view[u8]
+            ends: view[i64]
+
+        def names_of(given: PackedNames) -> darray[sview] error[RootError] can[Memory.Allocate, Abort.Panic]:
+            for end in given.ends |names: darray[sview] = [], start: i64 = 0| -> names:
+                raise RootError.Conflict if end < start or end > given.text.len.i64()
+                names.push(given.text[start:end].sview())
+                start <- end
+
+        # One batch for each name, with its pages in the order of their addresses. A row has the place of its name, its
+        # address and where its bytes and its key end in the payload, or -1 where it has no key.
+        def batches_of(names: darray[sview]&, before: view[i64], rows: view[i64], payload: view[u8]) -> darray[ChannelBatch] error[RootError] can[Memory.Allocate, Abort.Panic]:
+            raise RootError.Conflict if before.len != names.count or rows.len % RowNumbers != 0
+            grouped: darray[darray[ChannelWrite]] =
+                for place in 0..<(rows.len / RowNumbers) |grouped: darray[darray[ChannelWrite]] = [[] for _ in names], start: i64 = 0| -> grouped:
+                    row: view[i64] = rows[RowNumbers * place:RowNumbers * (place + 1)]
+                    stop: i64 = row[3] if row[3] >= 0 else row[2]
+                    raise RootError.Conflict if row[0] < 0 or row[0] >= names.count.i64() or row[1] < 0 or row[2] < start or stop < row[2] or stop > payload.len.i64()
+                    grouped[row[0]].push(ChannelWrite{address: row[1].u64(), bytes: payload[start:row[2]], keyed: row[3] >= 0, key: payload[row[2]:stop]})
+                    start <- stop
+            for place, name in names.enumerate() |batches: darray[ChannelBatch] = []| -> batches:
+                writes: darray[ChannelWrite] = grouped[place]
+                sort[ChannelWrite](writes, earlier)
+                batches.push(ChannelBatch{name: name[:], writes: writes, before: before[place]})
+
+    private:
+        const RowNumbers: usize = 4
+
+        def earlier(left: ChannelWrite, right: ChannelWrite) -> bool:
+            left.address < right.address
+
+# A handle on the store at PATH, which must exist. An exact handle refuses every call once another writer has published.
+def opened(path: cstr, exact: bool, budget: usize) -> KeptSession can[Memory.Allocate, Abort.Panic]:
+    region memory(4096)
+    KeptSession{memory: move memory, state: StoreSessions::unread(path, exact, budget)}
+
+@python_release_gil
+def refresh(kept: mutable KeptSession&) -> void error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+    try IndexedPages::refreshed(&kept.state)
+
+def receipt(kept: KeptSession&) -> PageReceipt:
+    StoreSessions::receipt(&kept.state)
+
+def used(kept: KeptSession&) -> u64:
+    kept.state.catalog.used
+
+def capacity(kept: KeptSession&) -> u64:
+    kept.state.catalog.capacity
+
+@python_release_gil
+def read_range(kept: mutable KeptSession&, name: view[u8], first: u64, last: u64, room: usize) -> darray[ChannelRow] error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+    try IndexedPages::session_range(&kept.state, null, name, first, last, room)
+
+@python_release_gil
+def read_selection(kept: mutable KeptSession&, name: view[u8], addresses: view[u64], room: usize) -> darray[ChannelRow] error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+    try IndexedPages::session_selection(&kept.state, null, name, addresses, room)
+
+@python_release_gil
+def newest(kept: mutable KeptSession&, name: view[u8], key: view[u8]) -> u64? error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+    try IndexedPages::session_newest(&kept.state, null, name, key)
+
+@python_release_gil
+def pinned(kept: mutable KeptSession&, name: view[u8], address: u64) -> bool? error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+    try IndexedPages::session_pinned(&kept.state, null, name, address)
+
+# Write pages and set the store's clock, in one transaction. EXPECTED is the clock it must have before.
+@python_release_gil
+def write(kept: mutable KeptSession&, expected: u64, clock: u64, text: view[u8], ends: view[i64], before: view[i64], rows: view[i64], payload: view[u8]) -> void error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+    names: darray[sview] = try SessionCalls::names_of(SessionCalls::PackedNames{text: text, ends: ends})
+    batches: darray[ChannelBatch] = try SessionCalls::batches_of(&names, before, rows, payload)
+    try IndexedPages::session_pages(&kept.state, expected, clock, &batches)
+
+# Write one step for each row of length pairs, as `advance_channels_encoded` takes them.
+@python_release_gil
+def advance(kept: mutable KeptSession&, expected: u64, text: view[u8], ends: view[i64], limits: view[i64], sizes: view[i64], payload: view[u8], staging: usize) -> void error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+    steps: darray[ChannelStep] =
+        names: darray[sview] = try SessionCalls::names_of(SessionCalls::PackedNames{text: text, ends: ends})
+        try IndexedPages::encoded_steps(expected, &names, limits, sizes, payload, staging)
+    try IndexedPages::session_written(&kept.state, expected, &steps, staging)
+
+@python_release_gil
+def pin(kept: mutable KeptSession&, expected: u64, name: view[u8], address: u64, held: bool, before: i64) -> void error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+    try IndexedPages::session_pin(&kept.state, expected, name, address, held, before)
+
+@python_release_gil
+def forget(kept: mutable KeptSession&, expected: u64, name: view[u8], before: i64) -> void error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+    try IndexedPages::session_forget(&kept.state, expected, name, before)
+
+export pymodule store_sessions:
+    class Session = KeptSession
+    fn opened
+    fn refresh
+    fn receipt
+    fn used
+    fn capacity
+    fn read_range
+    fn read_selection
+    fn newest
+    fn pinned
+    fn write
+    fn advance
+    fn pin
+    fn forget

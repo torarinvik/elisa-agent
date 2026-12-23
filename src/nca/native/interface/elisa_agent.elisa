@@ -42,6 +42,9 @@ message and the signature, whose ends are in `ends`. Believe a claim of another
 scheme only if you have verified its signature yourself. Where a text is too small these calls
 answer 21 and still tell its size.
 
+The `memory` calls keep an agent's working memory, in a store or without one, and are
+described in `memory.elisa.inc`.
+
 Learners, inquiries and programs (`learner`, `inquiry` and `programs` calls) are
 described in the files of those names beside this one, and statistics for
 reports (`rates` and `counts` calls) in `statistics.elisa.inc`.
@@ -52,7 +55,7 @@ the library's forecasts, plans and inference of goals, `elisa_agent_decoding.h`
 its decoding of sequences and priors over them, and `elisa_agent_causes.h` its
 causal models.
 
-Ownership. The library keeps memory between calls only for an opened learner or
+Ownership. The library keeps memory between calls only for an opened memory, learner or
 space of programs, until it is closed, and for expert libraries it has loaded,
 as many as `experts_keep` allows. It keeps no other open file. A store
 is named by its path and by a receipt of 5 numbers: store, generation,
@@ -72,8 +75,8 @@ success. Running out of memory ends the process, as everywhere in Elisa.
 
 Threads. Calls on different stores and notes may run at the same time on any
 threads. Several processes and threads may use one store, which receipts and a
-file lock keep consistent. A note, a learner, a space of programs and a
-loop take one call at a time each. Calls that load or ask expert libraries
+file lock keep consistent. A note, a memory, a learner, a space of programs and
+a loop take one call at a time each. Calls that load or ask expert libraries
 wait for each other within a process.
 
 Compatibility. `elisa_agent_abi_version` is 1 for every library with this
@@ -85,6 +88,8 @@ include "../storage/channel_writes.elisa.inc"
 include "../storage/channel_points.elisa.inc"
 include "../abi/working_channel.elisa"
 include "../evidence/decisions.elisa.inc"
+include "./store_statuses.elisa.inc"
+include "./memory.elisa.inc"
 include "./statistics.elisa.inc"
 include "./judgement.elisa.inc"
 include "./ladder.elisa.inc"
@@ -115,18 +120,7 @@ module AgentInterface:
         const Budget: usize = 0x7fffffffffffffff
 
         def storing(reason: RootError) -> i32:
-            match reason:
-                RootError.Corrupt: 1
-                RootError.Unsupported: 2
-                RootError.Conflict: 3
-                RootError.Storage: 4
-                RootError.Uncertain: 5
-                RootError.Exhausted: 6
-                RootError.Capacity: 7
-                RootError.RetainedParent: 8
-                RootError.MissingParent: 9
-                RootError.DigestMismatch: 10
-                RootError.SupersessionType: 11
+            StoreStatuses::of(reason)
 
         def noting(reason: ChannelError) -> i32:
             match reason:
@@ -223,6 +217,10 @@ module AgentInterface:
                 129: "no sequence of this length has any weight"
                 130: "the sums are too large to be compared"
                 131: "the weights are too large, and what they share cannot be taken off exactly"
+                160: "the channel has an entry at this step already, or holds records"
+                161: "the memory holds nothing there"
+                162: "the memory lent is too small: the sizes say what is needed"
+                163: "the scratchpad holds as many notes as it may"
                 _: PackageInterface::text(status)
 
         def create(path: cstr, identity: u64, transaction: u64, capacity: u64, receipt: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:

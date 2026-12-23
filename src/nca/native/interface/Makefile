@@ -7,7 +7,7 @@ $(if $(BUILD),,$(error set BUILD to a folder outside the source tree))
 $(if $(ELISA_LEARN_SOURCES),,$(error set ELISA_LEARN_SOURCES to the src folder of Elisa Learn))
 TESTS := ../../../../tests/interface/library
 FLAGS := -Wnever-leak=strict -fstrict-fp -O2 -I ../abi -I "$(ELISA_LEARN_SOURCES)"
-SOURCES := $(wildcard *.elisa.inc ../storage/*.elisa.inc ../*.elisa.inc ../abi/*.elisa ../evidence/*.elisa.inc ../ladder/*.elisa.inc ../asking/*.elisa.inc ../learning/*.elisa.inc ../packages/*.elisa.inc ../libraries/*.elisa.inc ../retention/*.elisa.inc ../live/*.elisa.inc ../planning_parts/*.elisa.inc ../planner/*.elisa.inc ../decoding_parts/*.elisa.inc)
+SOURCES := $(wildcard *.elisa.inc ../storage/*.elisa.inc ../*.elisa.inc ../abi/*.elisa ../evidence/*.elisa.inc ../ladder/*.elisa.inc ../asking/*.elisa.inc ../learning/*.elisa.inc ../packages/*.elisa.inc ../libraries/*.elisa.inc ../retention/*.elisa.inc ../live/*.elisa.inc ../memory/*.elisa.inc ../planning_parts/*.elisa.inc ../planner/*.elisa.inc ../decoding_parts/*.elisa.inc)
 SYSTEM := $(shell uname -s 2>/dev/null)
 OBJECTS := $(BUILD)/elisa_agent.o $(BUILD)/elisa_agent_planning.o $(BUILD)/elisa_agent_decoding.o $(BUILD)/elisa_agent_causes.o
 HEADERS := $(OBJECTS:.o=.h)
@@ -31,7 +31,7 @@ $(BUILD)/libelisa_agent.a: $(OBJECTS)
 $(LIBRARY): $(OBJECTS)
 	$(CC) -shared -o "$@" $(^:%="%") -lm
 
-PROGRAMS := $(addprefix $(BUILD)/,consumer packages learner inquiry programs agent plans follow goals planner decoding causes)
+PROGRAMS := $(addprefix $(BUILD)/,consumer memory packages learner inquiry programs agent plans follow goals planner decoding causes)
 $(BUILD)/consumer: $(addprefix $(TESTS)/,asking.c judgement.c require.h)
 $(PROGRAMS): $(BUILD)/%: $(TESTS)/%.c $(BUILD)/libelisa_agent.a $(HEADERS)
 	$(CC) -Wall -Wextra -Werror -O2 -I"$(BUILD)" -o "$@" $(filter %.c %.a,$^) -lm -lpthread
@@ -57,6 +57,7 @@ test: library $(PROGRAMS) $(EXPERTS)
 	rm -f "$(BUILD)"/store "$(BUILD)"/store.* "$(BUILD)"/experts/store "$(BUILD)"/experts/store.*
 	rm -rf "$(BUILD)/installed"
 	"$(BUILD)/consumer" "$(BUILD)/store"
+	"$(BUILD)/memory" "$(BUILD)/store.memory"
 	sh $(TESTS)/package.sh "$(BUILD)/installed" "$(BUILD)/experts/described.so"
 	"$(BUILD)/packages" "$(BUILD)/installed"
 	"$(BUILD)/programs" "$(BUILD)/experts/ports.so"

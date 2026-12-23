@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from array import array
 from collections import Counter, OrderedDict
-from collections.abc import Callable, Hashable, Iterable, Iterator, Sequence
+from collections.abc import Hashable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, fields
 from typing import Generic, Protocol, TypeVar
 
@@ -85,54 +85,14 @@ class Recent:
         return None
 
 
-def _victims(step: int, rule: Keeping | None, held: Iterable[Key], uses: dict[Key, Use],
-             size: int, count: int, budget: int | None, entries: int | None, spare: float,
-             page_size: Callable[[Key], int]) -> Iterator[Key]:
-    """Score once on overflow, then remove in stable order until both limits fit."""
-    if (budget is None or size <= budget) and (entries is None or count <= entries):
-        return
-    keys = list(held)
-    if rule is not None:
-        scores = rule.foretell(step, keys, [uses[key] for key in keys])
-        keys = [keys[index] for index in sorted(range(len(keys)), key=lambda i: -scores[i])]
-    if spare:
-        budget = int(budget * (1 - spare)) if budget is not None else None
-        entries = int(entries * (1 - spare)) if entries is not None else None
-    for key in keys:
-        if (budget is None or size <= budget) and (entries is None or count <= entries):
-            break
-        size -= page_size(key)
-        count -= 1
-        yield key
-
-
-class _Shadow:
-    """An interactive cache of sizes and histories, with no payloads."""
-
-    def __init__(self) -> None:
-        self.held: OrderedDict[Key, int] = OrderedDict()
-        self.uses: dict[Key, Use] = {}
-        self.gone: OrderedDict[Key, Use] = OrderedDict()
-        self.size = self.missed = 0
-
-    def leave(self, key: Key, history: int) -> None:
-        if key in self.held:
-            self.size -= self.held.pop(key)
-            use = self.uses.pop(key)
-            if history:
-                self.gone[key] = use
-                if len(self.gone) > history:
-                    self.gone.popitem(last=False)
-
-
 class Guarded:
     """Follow the candidate while its discounted miss count beats the fixed rule (§85.5).
 
-    WorkingMemory supplies ordered admissions and reads for two independent
-    shadows. Each follows its own eviction order, with the same limits and
-    history capacity as the live cache. With prefetch, both observe the
-    extra pages fetched by the live policy. Use one guard per memory and
-    rules whose predictions do not mutate their state.
+    The memory that follows a guard keeps what each rule would have held, by
+    ordered admissions and reads, with the same limits and history capacity as
+    the live cache, and counts what each would have missed in ``misses``. With
+    prefetch, both observe the extra pages fetched by the live policy. Use one
+    guard per memory and rules whose predictions do not mutate their state.
     """
 
     def __init__(self, rule: Keeping, fixed: Keeping | None = None, *, window: int = 500) -> None:
@@ -140,7 +100,6 @@ class Guarded:
             raise ValueError("window must be a positive number of steps")
         self.rules, self.window = (rule, Recent() if fixed is None else fixed), window
         self.misses = [0.0, 0.0]
-        self._shadows = (_Shadow(), _Shadow())
 
     @property
     def trusted(self) -> bool:
@@ -150,42 +109,9 @@ class Guarded:
     def foretell(self, step: int, keys: Sequence[Key], uses: Sequence[Use]) -> Sequence[float]:
         return self.rules[0 if self.trusted else 1].foretell(step, keys, uses)
 
-    def _touch(self, key: Key, size: int, *, read: int | None = None, pending: bool = False) -> None:
-        for shadow in self._shadows:
-            if key not in shadow.held:
-                if read is not None and not pending:
-                    shadow.missed += 1
-                shadow.held[key] = size
-                shadow.size += size
-                shadow.uses[key] = shadow.gone.pop(key, Use(key[1]))
-            if read is not None:
-                shadow.held.move_to_end(key)
-                shadow.uses[key] = shadow.uses[key].read(read)
-
-    def _trim(self, step: int, budget: int | None, entries: int | None, spare: float, history: int) -> None:
-        for shadow, rule in zip(self._shadows, self.rules, strict=True):
-            for key in _victims(step, rule, shadow.held, shadow.uses, shadow.size, len(shadow.held),
-                                budget, entries, spare, shadow.held.__getitem__):
-                shadow.leave(key, history)
-
-    def _resident_keys(self) -> Iterator[Key]:
-        for shadow in self._shadows:
-            yield from shadow.held
-
-    def _expire(self, key: Key, history: int) -> None:
-        for shadow in self._shadows:
-            shadow.leave(key, history)
-
     def seen(self, step: int, reads: Sequence[Key]) -> None:
-        self._advance(step, reads, 1)
-
-    def _advance(self, step: int, reads: Sequence[Key], elapsed: int) -> None:
-        fade = 1.0 - 1.0 / self.window
-        for index, (rule, shadow) in enumerate(zip(self.rules, self._shadows, strict=True)):
-            if reads:
-                rule.seen(step, reads)
-            self.misses[index] = (fade * self.misses[index] + shadow.missed) * fade ** (elapsed - 1)
-            shadow.missed = 0
+        for rule in self.rules if reads else ():
+            rule.seen(step, reads)
 
 
 class Ahead(Protocol):

@@ -1,0 +1,281 @@
+"""
+Working memory and its scratchpad for Python. A handle holds everything but the items of unpaged channels and of notes:
+those are Python's objects, kept under the numbers given here. A handle is for one thread at a time, and the caller sees
+to that: a call that reads or writes the store lets other threads run meanwhile.
+"""
+include "./memory/batches.elisa.inc"
+include "./memory/notes.elisa.inc"
+
+struct KeptMemory:
+    memory: owned region
+    state: mutable WorkingState @memory
+
+struct KeptNotes:
+    memory: owned region
+    state: mutable NoteTable @memory
+
+# What a memory's pages take, and what reading them has cost.
+struct MemoryPaging:
+    resident_bytes: i64
+    resident_entries: i64
+    disk_reads: i64
+    misses: i64
+    fetched_ahead: i64
+    disk_microseconds: u64
+
+module MemoryCalls:
+    public:
+        def limits(bytes: i64, entries: i64, spare: f64, history: i64) -> CacheLimits:
+            CacheLimits{bytes: bytes, entries: entries, spare: spare, history: history}
+
+        def rule_of(value: u8) -> KeepingRule error[RootError]:
+            rule: KeepingRule = get KeepingRule.from_value(value) else raise RootError.Conflict
+            rule
+
+        def use_columns(use: PageUse) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
+            for place in 0..<use.recalled |columns: darray[i64] = [use.written, use.reads]| -> columns:
+                columns.push(use.last[place])
+
+        def receipt_columns(read: CachedPageReadResult) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
+            [read.clock, read.rows, read.bytes, read.hits, read.fetches]
+
+# Limits of -1 are none.
+def open_memory(bytes: i64, entries: i64, spare: f64, history: i64) -> KeptMemory can[Memory.Allocate, Abort.Panic]:
+    region memory(4096)
+    KeptMemory{memory: move memory, state: WorkingMemories::empty(MemoryCalls::limits(bytes, entries, spare, history))}
+
+def open_stored(path: cstr, exact: bool, budget: usize, bytes: i64, entries: i64, spare: f64, history: i64) -> KeptMemory error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+    region memory(4096)
+    KeptMemory{memory: move memory, state: try WorkingMemories::opened(path, exact, budget, MemoryCalls::limits(bytes, entries, spare, history))}
+
+def close_store(kept: mutable KeptMemory&) -> void can[Abort.Panic]:
+    StoreSessions::close(&kept.state.session)
+
+def add_channel(kept: mutable KeptMemory&, name: view[u8], limit: i64, paged: bool) -> i64 can[Memory.Allocate, Abort.Panic]:
+    WorkingMemories::add_channel(&kept.state, name, ChannelShape{limit: limit, paged: paged})
+
+def set_limits(kept: mutable KeptMemory&, bytes: i64, entries: i64, spare: f64) -> void:
+    kept.state.limits <- MemoryCalls::limits(bytes, entries, spare, kept.state.limits.history)
+
+# Let pages leave by RULE, and where WINDOW is not nought only while it would have missed less than FIXED. A memory that
+# is LISTENED to keeps what each step reads.
+def follow(kept: mutable KeptMemory&, rule: u8, fixed: u8, window: i64, listened: bool) -> void error[RootError] can[Memory.Allocate, Abort.Panic]:
+    kept.state.rule <- try MemoryCalls::rule_of(rule)
+    kept.state.listening <- listened
+    kept.state.guards.clear()
+    if window > 0:
+        kept.state.guards.push(CacheGuards::over(kept.state.rule, try MemoryCalls::rule_of(fixed), window))
+
+# Which rule of the guard decides, and what each has missed.
+def guard_misses(kept: KeptMemory&) -> darray[f64] can[Memory.Allocate, Abort.Panic]:
+    [guard.misses[place] for guard in kept.state.guards for place in 0..<2]
+
+def set_reader(kept: mutable KeptMemory&, name: view[u8]) -> void can[Memory.Allocate, Abort.Panic]:
+    known: i64 = KeyTables::number(&kept.state.log.readers, 0, name)
+    kept.state.log.reader <- known if known >= 0 else KeyTables::added(&kept.state.log.readers, 0, name)
+
+def no_reader(kept: mutable KeptMemory&) -> void:
+    kept.state.log.reader <- -1
+
+def reader_name(kept: KeptMemory&, reader: i64) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+    row: KeyRow = kept.state.log.readers.rows[reader]
+    kept.state.log.readers.pool.bytes[row.first:row.first + row.count].clone()
+
+def access_count(kept: KeptMemory&) -> i64:
+    kept.state.log.rows.count.i64()
+
+# COUNT accesses from the FIRST of those that are kept, the oldest first: step, channel, address, reader, whether the page
+# was in memory and whether it was written, for each.
+def accesses(kept: KeptMemory&, first: i64, count: i64) -> darray[i64] error[RootError] can[Memory.Allocate, Abort.Panic]:
+    raise RootError.Conflict if first < 0 or count < 0 or first > kept.state.log.rows.count.i64() - count
+    for place in first..<(first + count) |columns: darray[i64] = []| -> columns:
+        access: PageAccess = kept.state.log.rows[(kept.state.log.start + place.usize()) % kept.state.log.rows.count]
+        columns.extend([access.step, access.channel, access.address, access.reader, 1 if access.resident else 0, 1 if access.wrote else 0])
+
+def paging(kept: KeptMemory&) -> MemoryPaging:
+    counts: PagingCounts = kept.state.counts
+    MemoryPaging{resident_bytes: kept.state.cache.ledger.bytes, resident_entries: kept.state.cache.ledger.held.count, disk_reads: counts.disk_reads, misses: counts.misses, fetched_ahead: counts.fetched_ahead, disk_microseconds: counts.disk_microseconds}
+
+# How a page was used, while it is in memory or its use is recalled: the step it was written at, how often it was read
+# and its latest reads, or nothing.
+def page_use(kept: KeptMemory&, channel: i64, address: i64) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
+    row: i64 = PageLedgers::known_row(&kept.state.cache.ledger, channel, address)
+    MemoryCalls::use_columns(kept.state.cache.ledger.rows[row].use) if row >= 0 else []
+
+def step(kept: KeptMemory&) -> i64:
+    kept.state.step
+
+def serves(kept: KeptMemory&, channel: i64, age: i64) -> bool can[Abort.Panic]:
+    WorkingMemories::serves(&kept.state, channel, age)
+
+def write_entry(kept: mutable KeptMemory&, channel: i64, keyed: bool, key: view[u8]) -> i64 error[RootError] can[Memory.Allocate, Abort.Panic]:
+    raise RootError.Refused if Entries::number(&kept.state.entries, channel, kept.state.step) >= 0
+    Entries::written(&kept.state.entries, channel, kept.state.step, key[0:0], keyed, key)
+
+def held_entry(kept: KeptMemory&, channel: i64, written: i64) -> i64 can[Abort.Panic]:
+    Entries::number(&kept.state.entries, channel, written)
+
+def recent_entries(kept: KeptMemory&, channel: i64, first: i64) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
+    Entries::between(&kept.state.entries, channel, first, kept.state.step)
+
+def newest_entry(kept: KeptMemory&, channel: i64, key: view[u8]) -> i64 can[Abort.Panic]:
+    Entries::newest(&kept.state.entries, channel, key)
+
+def pin_entry(kept: mutable KeptMemory&, number: i64) -> void can[Abort.Panic]:
+    Entries::pinned(&kept.state.entries, number)
+
+# Gives the entry's number if it is let go, or -1.
+def release_entry(kept: mutable KeptMemory&, channel: i64, written: i64) -> i64 can[Memory.Allocate, Abort.Panic]:
+    number: i64 = Entries::number(&kept.state.entries, channel, written)
+    number if number >= 0 and Entries::released(&kept.state.entries, number) else -1
+
+@python_release_gil
+def write_page(kept: mutable KeptMemory&, channel: i64, data: view[u8], keyed: bool, key: view[u8]) -> void error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+    try WorkingMemories::write_page(&kept.state, channel, data, keyed, key)
+
+# Gives the page, or nothing.
+@python_release_gil
+def page_at(kept: mutable KeptMemory&, channel: i64, written: i64, more: view[i64]) -> darray[StepPage] error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+    page: darray[u8] = get (try WorkingMemories::page_at(&kept.state, channel, written, more)) else return []
+    [StepPage{step: written, bytes: page}]
+
+@python_release_gil
+def absent(kept: mutable KeptMemory&, channel: i64, written: i64) -> bool error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+    try WorkingMemories::absent(&kept.state, channel, written)
+
+@python_release_gil
+def recent_pages(kept: mutable KeptMemory&, channel: i64, first: i64) -> darray[StepPage] error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+    try WorkingMemories::recent_pages(&kept.state, channel, first)
+
+@python_release_gil
+def newest_page(kept: mutable KeptMemory&, channel: i64, key: view[u8]) -> i64 error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+    try WorkingMemories::newest_page(&kept.state, channel, key)
+
+@python_release_gil
+def pin_page(kept: mutable KeptMemory&, channel: i64, written: i64) -> void error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+    try WorkingMemories::pin_page(&kept.state, channel, written)
+
+@python_release_gil
+def release_page(kept: mutable KeptMemory&, channel: i64, written: i64) -> void error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+    try WorkingMemories::release_page(&kept.state, channel, written)
+
+@python_release_gil
+def flush(kept: mutable KeptMemory&) -> void error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+    try WorkingMemories::flushed(&kept.state)
+
+@python_release_gil
+def advance(kept: mutable KeptMemory&) -> darray[i64] error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+    try WorkingMemories::advanced(&kept.state)
+
+def pending(kept: KeptMemory&) -> i64:
+    kept.state.pending.rows.count.i64()
+
+@python_release_gil
+def advance_encoded(kept: mutable KeptMemory&, sizes: view[i64], payload: view[u8]) -> darray[i64] error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+    try WorkingMemories::advanced_encoded(&kept.state, sizes, payload)
+
+# Which cache the host has to score the pages of: twice its number plus the number of the rule to ask, or -1.
+def owed(kept: mutable KeptMemory&) -> i64 can[Memory.Allocate, Abort.Panic]:
+    WorkingMemories::owed(&kept.state)
+
+# Seven numbers for each page: its channel and address, the step it was written at, how often it was read, how many of its
+# reads are recalled, and then `RecalledReads` of those, the newest first.
+def candidates(kept: KeptMemory&, cache: i64) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
+    for page in WorkingMemories::candidates(&kept.state, cache) |columns: darray[i64] = []| -> columns:
+        columns.extend([page.channel, page.address, page.use.written, page.use.reads, page.use.recalled])
+        columns.extend(page.use.last[:])
+
+def scored(kept: mutable KeptMemory&, cache: i64, scores: view[f64]) -> void error[RootError] can[Memory.Allocate, Abort.Panic]:
+    try WorkingMemories::scored(&kept.state, cache, scores)
+
+# The channel and address of each page that was read since this was last asked.
+def step_reads(kept: mutable KeptMemory&) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
+    for page in WorkingMemories::step_reads(&kept.state) |columns: darray[i64] = []| -> columns:
+        columns.extend([page.channel, page.address])
+
+# Gives the clock, how many pages and bytes were read, and how many came from memory and from the store.
+@python_release_gil
+def read_encoded_into(kept: mutable KeptMemory&, points: view[i64], rows: mutable view[i64], payload: mutable view[u8], entries: i64) -> darray[i64] error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast, Global.Read, Global.Write]:
+    MemoryCalls::receipt_columns(try MemoryBatches::read_into(&kept.state, points, rows, payload, entries) can Global{Read,Write})
+
+@python_release_gil
+def read_and_replay_into(kept: mutable KeptMemory&, points: view[i64], rows: mutable view[i64], payload: mutable view[u8], entries: i64, budgets: view[i64], misses: mutable view[i64]) -> darray[i64] error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast, Global.Read, Global.Write]:
+    MemoryCalls::receipt_columns(try MemoryBatches::replayed_into(&kept.state, points, rows, payload, entries, budgets, misses) can Global{Read,Write})
+
+def open_notes(capacity: i64) -> KeptNotes can[Memory.Allocate, Abort.Panic]:
+    region memory(1024)
+    KeptNotes{memory: move memory, state: Notes::empty(capacity)}
+
+# Gives the note's number, or -1 where the pad is full.
+def write_note(kept: mutable KeptNotes&, name: view[u8], life: i64) -> i64 can[Memory.Allocate, Abort.Panic]:
+    Notes::written(&kept.state, name, life)
+
+def note(kept: KeptNotes&, name: view[u8]) -> i64 can[Abort.Panic]:
+    Notes::number(&kept.state, name)
+
+def note_age(kept: KeptNotes&, number: i64) -> i64 can[Abort.Panic]:
+    Notes::age(&kept.state, number)
+
+def drop_note(kept: mutable KeptNotes&, number: i64) -> void can[Memory.Allocate, Abort.Panic]:
+    Notes::dropped(&kept.state, number)
+
+def note_step(kept: KeptNotes&) -> i64:
+    kept.state.step
+
+def set_note_step(kept: mutable KeptNotes&, step: i64) -> void:
+    kept.state.step <- step
+
+# Gives the numbers of the notes that are dropped.
+def advance_notes(kept: mutable KeptNotes&, step: i64) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
+    Notes::advanced(&kept.state, step)
+
+export pymodule working_memory:
+    class WorkingMemory = KeptMemory
+    class Scratchpad = KeptNotes
+    fn open_memory
+    fn open_stored
+    fn close_store
+    fn add_channel
+    fn set_limits
+    fn follow
+    fn guard_misses
+    fn set_reader
+    fn no_reader
+    fn reader_name
+    fn access_count
+    fn accesses
+    fn paging
+    fn page_use
+    fn step
+    fn serves
+    fn write_entry
+    fn held_entry
+    fn recent_entries
+    fn newest_entry
+    fn pin_entry
+    fn release_entry
+    fn write_page
+    fn page_at
+    fn absent
+    fn recent_pages
+    fn newest_page
+    fn pin_page
+    fn release_page
+    fn flush
+    fn advance
+    fn pending
+    fn advance_encoded
+    fn owed
+    fn candidates
+    fn scored
+    fn step_reads
+    fn read_encoded_into
+    fn read_and_replay_into
+    fn open_notes
+    fn write_note
+    fn note
+    fn note_age
+    fn drop_note
+    fn note_step
+    fn set_note_step
+    fn advance_notes

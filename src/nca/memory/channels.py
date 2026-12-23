@@ -3,17 +3,26 @@
 from __future__ import annotations
 
 from array import array
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from itertools import accumulate, count
 from pathlib import Path
 from secrets import randbits
-from typing import TYPE_CHECKING
+from threading import Lock
+from typing import TYPE_CHECKING, TypeVar
 from weakref import WeakSet
 
-from nca.memory.indexed import ChannelBatch, ChannelRow, ChannelWrite, IndexedStore, PageReceipt, StoreConflict
-
+from nca import native
+from nca.memory.indexed import ChannelRow, IndexedStore, PageReceipt, StoreConflict
 
 if TYPE_CHECKING:
     from nca.memory.indexed_records import IndexedRecords
+    from nca.memory.working import WorkingMemory
+
+Result = TypeVar("Result")
+
+
+#: The most bytes one read gives and one write stages.
+ROOM = 64 << 20
 
 
 def transaction_id(receipt: PageReceipt) -> int:
@@ -23,58 +32,107 @@ def transaction_id(receipt: PageReceipt) -> int:
     return transaction
 
 
+def _packed_names(names: Iterable[str]) -> tuple[bytes, array[int]]:
+    encoded = [name.encode() for name in names]
+    return b"".join(encoded), array("q", accumulate(map(len, encoded)))
+
+
+def _pages(rows: Iterable[ChannelRow]) -> list[tuple[int, bytes]]:
+    return [(row["address"], row["bytes"]) for row in rows]
+
+
 class IndexedChannels:
-    """Keep one writer's receipt separate from other users of the same file."""
+    """One user's handle on a store file: the native session that holds its newest snapshot between calls.
+
+    A write is on disk when it returns. This handle keeps to the snapshots it made itself: once another writer has
+    published, each call raises ``StoreConflict``.
+    """
+
+    _exact = True
 
     def __init__(self, store: IndexedStore) -> None:
         self.store = store
-        self.receipt = store.inspect()
+        kernel = native.load("store_sessions")
+        if kernel is None:
+            raise ImportError("named channels require the native store_sessions extension")
+        self._kernel = kernel
+        self._lock = Lock()
+        self._session = kernel.opened(store._path, self._exact, store._budget)
+        self._call(kernel.refresh)
+
+    def _call(self, function: Callable[..., Result], *arguments: object) -> Result:
+        """One native call. It lets other threads run while it waits for the disk, so the handle is locked."""
+        self._check_open()
+        try:
+            with self._lock:
+                return function(self._session, *arguments)
+        except self._kernel.RootError as error:
+            self.store._raise(error.variant)
+            raise
+
+    def _check_open(self) -> None:
+        return None
+
+    @property
+    def receipt(self) -> PageReceipt:
+        """The snapshot this handle holds."""
+        receipt: PageReceipt = self._kernel.receipt(self._session)
+        return receipt
 
     def clock(self) -> int:
         return self.receipt["clock"]
 
-    def write(self, rows: Sequence[tuple[str, int, bytes, bytes | None]], clock: int, *,
-              expire: Mapping[str, int]) -> None:
-        writes: dict[str, list[ChannelWrite]] = {name: [] for name in expire}
+    def write(self, rows: Iterable[tuple[str, int, bytes, bytes | None]], clock: int, *,
+              expire: Mapping[str, int] | None = None, expected_clock: int | None = None) -> None:
+        """Add pages of (channel, address, value, key), let go of each channel's unpinned pages before the address
+        that ``expire`` gives, and set the clock, all or nothing."""
+        places = dict(zip(expire or (), count()))
+        cutoffs = array("q", (expire or {}).values())
+        cells, payload, end = array("q"), [], 0
         for channel, address, data, key in rows:
-            writes.setdefault(channel, []).append(dict(address=address, bytes=data, keyed=key is not None, key=key or b""))
-        batches: list[ChannelBatch] = [
-            dict(name=name.encode(), writes=pages, before=expire.get(name, 0)) for name, pages in writes.items()]
-        self.receipt = self.store.write_frame(self.receipt, transaction_id(self.receipt), clock, batches)
+            if channel not in places:
+                places[channel] = len(places)
+                cutoffs.append(0)
+            end += len(data)
+            cells.extend((places[channel], address, end, -1 if key is None else end + len(key)))
+            payload.append(data)
+            if key is not None:
+                payload.append(key)
+                end += len(key)
+        self._call(self._kernel.write, self.receipt["clock"] if expected_clock is None else expected_clock, clock,
+                   *_packed_names(places), cutoffs, cells, b"".join(payload))
 
     def advance_encoded(self, names: Sequence[str], limits: array[int], sizes: array[int] | memoryview,
-                        payload: bytes | memoryview) -> int:
-        self.receipt = self.store.advance_encoded(self.receipt, transaction_id(self.receipt), names, limits, sizes, payload)
+                        payload: bytes | memoryview, *, expected_clock: int | None = None) -> int:
+        """Write one step for each row of (value length, key length) pairs, and return the clock after them."""
+        self._call(self._kernel.advance, self.receipt["clock"] if expected_clock is None else expected_clock,
+                   *_packed_names(names), limits, sizes, payload, ROOM)
         return self.receipt["clock"]
 
-    def _rows(self, channel: str, first: int = 0, last: int = (1 << 63) - 1, *,
-              key: bytes | None = None, payload: bool = True) -> list[ChannelRow]:
-        if last < 0:
-            return []
-        result = self.store.read_channel(channel, max(0, first), last, key=key, payload=payload)
-        if result["receipt"] != self.receipt:
-            raise StoreConflict("working memory snapshot changed")
-        return result["rows"]
-
     def read(self, channel: str, first: int, last: int | None = None) -> list[tuple[int, bytes]]:
-        return [(row["address"], row["bytes"]) for row in self._rows(channel, first, first if last is None else last)]
+        final = first if last is None else last
+        if final < 0:
+            return []
+        return _pages(self._call(self._kernel.read_range, channel.encode(), max(0, first), final, ROOM))
 
     def read_some(self, channel: str, addresses: Sequence[int]) -> list[tuple[int, bytes]]:
-        return self.store._read_some(self.receipt, channel, addresses)
+        """The pages there are at some addresses, in the order of the addresses, each read at most once."""
+        try:
+            wanted = array("q", addresses)
+        except (OverflowError, TypeError):
+            raise ValueError("page addresses must be signed 64-bit integers") from None
+        points = array("Q", sorted({address for address in wanted if address >= 0}))
+        return _pages(self._call(self._kernel.read_selection, channel.encode(), points, ROOM)) if points else []
 
     def newest(self, channel: str, key: bytes) -> int | None:
-        rows = self._rows(channel, key=key, payload=False)
-        return rows[0]["address"] if rows else None
+        return self._call(self._kernel.newest, channel.encode(), key)
 
     def pinned(self, channel: str, address: int) -> bool:
-        rows = self._rows(channel, address, address, payload=False)
-        return bool(rows and rows[0]["pinned"])
+        return address >= 0 and bool(self._call(self._kernel.pinned, channel.encode(), address))
 
     def pin(self, channel: str, address: int, pinned: bool, *, before: int | None = None) -> None:
-        if address < 0:
-            return
-        self.receipt = self.store.pin_channel(self.receipt, transaction_id(self.receipt), channel, address, pinned,
-                                              before=before or 0)
+        if address >= 0:
+            self._call(self._kernel.pin, self.receipt["clock"], channel.encode(), address, pinned, before or 0)
 
 
 def provision(path: str | Path, capacity_bytes: int, legacy_cursor: int | None) -> IndexedStore:
@@ -108,7 +166,12 @@ def provision(path: str | Path, capacity_bytes: int, legacy_cursor: int | None) 
 
 
 class Store(IndexedChannels):
-    """Interactive native channels sharing a durable clock and logical byte limit."""
+    """Interactive native channels sharing a durable clock and logical byte limit.
+
+    Other handles may write records to the same file, and this one goes on from whatever was published last.
+    """
+
+    _exact = False
 
     def __init__(self, path: str | Path, *, capacity_bytes: int, adopt: str = "records",
                  legacy_cursor: int | None = None) -> None:
@@ -116,26 +179,27 @@ class Store(IndexedChannels):
             raise ValueError("adopt requires explicit SQLite migration")
         self._closed = False
         self._records: WeakSet[IndexedRecords] = WeakSet()
+        self._memories: WeakSet[WorkingMemory] = WeakSet()
         super().__init__(provision(path, capacity_bytes, legacy_cursor))
 
     def close(self) -> None:
         self._closed = True
         for records in self._records:
             records.close()
+        for memory in self._memories:
+            memory._close_store()
 
     def _check_open(self) -> None:
         if self._closed:
             raise RuntimeError("store is closed")
 
     def clock(self) -> int:
-        self._check_open()
-        self.receipt = self.store.inspect()
+        self._call(self._kernel.refresh)
         return super().clock()
 
     def usage(self) -> tuple[int, int]:
-        self._check_open()
-        catalog = self.store.read_channel("records", last=0, payload=False)
-        return catalog["used"], catalog["capacity"]
+        self._call(self._kernel.refresh)
+        return self._kernel.used(self._session), self._kernel.capacity(self._session)
 
     def records(self, *, read_effect: str, write_effect: str, channel: str = "records") -> IndexedRecords:
         self._check_open()
@@ -146,32 +210,14 @@ class Store(IndexedChannels):
         except StoreConflict as error:
             raise ValueError("channel cannot be claimed for records") from error
 
-    def _rows(self, channel: str, first: int = 0, last: int = (1 << 63) - 1, *,
-              key: bytes | None = None, payload: bool = True) -> list[ChannelRow]:
-        self._check_open()
-        if last < 0:
-            return []
-        result = self.store.read_channel(channel, max(0, first), last, key=key, payload=payload)
-        self.receipt = result["receipt"]
-        return result["rows"]
-
-    def read_some(self, channel: str, addresses: Sequence[int]) -> list[tuple[int, bytes]]:
-        self._check_open()
-        return self.store._read_some(None, channel, addresses)
-
-    def write(self, rows: Sequence[tuple[str, int, bytes, bytes | None]], clock: int, *,
+    def write(self, rows: Iterable[tuple[str, int, bytes, bytes | None]], clock: int, *,
               expire: Mapping[str, int] | None = None, expected_clock: int | None = None) -> None:
         current = self.clock()
         if expected_clock is not None and current != expected_clock:
             raise StoreConflict("working memory clock changed")
         if clock < current:
             raise ValueError("cannot rewind the store clock")
-        try:
-            super().write(sorted(rows, key=lambda row: row[:2]), clock, expire=expire or {})
-        except StoreConflict as error:
-            if self.store.inspect() != self.receipt:
-                raise
-            raise ValueError("invalid page channel or duplicate address") from error
+        super().write(rows, clock, expire=expire, expected_clock=current)
 
     def check_clock(self, expected_clock: int) -> None:
         self._check_open()
@@ -180,20 +226,15 @@ class Store(IndexedChannels):
 
     def advance_encoded(self, names: Sequence[str], limits: array[int], sizes: array[int] | memoryview,
                         payload: bytes | memoryview, *, expected_clock: int | None = None) -> int:
-        if expected_clock is None:
-            expected_clock = self.clock()
-        self.check_clock(expected_clock)
-        self.receipt = self.store.advance_encoded(self.receipt, transaction_id(self.receipt), names, limits,
-                                                  sizes, payload, _shared=True)
-        return self.receipt["clock"]
+        current = self.clock() if expected_clock is None else expected_clock
+        return super().advance_encoded(names, limits, sizes, payload, expected_clock=current)
 
     def pin(self, channel: str, address: int, pinned: bool, *, before: int | None = None) -> None:
-        if self._rows(channel, address, address, payload=False):
+        if address >= 0 and self._call(self._kernel.pinned, channel.encode(), address) is not None:
             super().pin(channel, address, pinned, before=before)
         elif before is not None:
             self.forget(channel, before)
 
     def forget(self, channel: str, before: int) -> None:
-        self._check_open()
-        if before > 0 and self._rows(channel, 0, before - 1, payload=False):
-            self.receipt = self.store.forget_channel(self.receipt, transaction_id(self.receipt), channel, before)
+        if before > 0:
+            self._call(self._kernel.forget, self.clock(), channel.encode(), before)

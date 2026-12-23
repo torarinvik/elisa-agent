@@ -14,7 +14,6 @@ from nca.memory.replay import ResidencyReport, _Policy
 
 
 if TYPE_CHECKING:
-    from nca.memory.journal import CachedPageReadResult
     from nca.memory.indexed_records import IndexedRecords
 
 
@@ -86,6 +85,21 @@ class ChannelRead(TypedDict):
     capacity: int
     used: int
     rows: list[ChannelRow]
+
+
+class PageReadResult(TypedDict):
+    """Clock of the read snapshot and the written row and byte counts."""
+
+    clock: int
+    rows: int
+    bytes: int
+
+
+class CachedPageReadResult(PageReadResult):
+    """Snapshot receipt with resident hits and backing store lookups."""
+
+    hits: int
+    fetches: int
 
 
 class StoreConflict(RuntimeError):
@@ -300,22 +314,6 @@ class IndexedStore:
             raise
         return result
 
-    def _read_some(self, expected: PageReceipt | None, name: str, addresses: Sequence[int]) -> list[tuple[int, bytes]]:
-        """Read distinct points in address order, preserving the individual page limit."""
-        if any(type(address) is not int or address >= 1 << 63 for address in addresses):
-            raise ValueError("page addresses must be signed 64-bit integers")
-        points = array("Q", sorted({address for address in addresses if address >= 0}))
-        if not points:
-            return []
-        try:
-            result: ChannelRead = self._kernel.read_selection(self._path, name.encode(), points, self._budget, 64 << 20)
-        except self._kernel.RootError as error:
-            self._raise(error.variant)
-            raise
-        if expected is not None and result["receipt"] != expected:
-            raise StoreConflict("working memory snapshot changed")
-        return [(row["address"], row["bytes"]) for row in result["rows"]]
-
     def compact_to(self, destination: str | Path, expected: PageReceipt, *,
                    output_bytes: int = (1 << 63) - 1) -> PageReceipt:
         """Copy the current live pages into a new file in a trusted directory.
@@ -484,3 +482,5 @@ class IndexedStore:
             raise ValueError("memory record digest mismatch or identity collision")
         if variant == "SupersessionType":
             raise ValueError("superseded record has a different type")
+        if variant == "Refused":
+            raise ValueError("invalid page channel or duplicate address")
