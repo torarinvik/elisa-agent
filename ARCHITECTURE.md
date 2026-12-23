@@ -530,7 +530,8 @@ columns of a run. [`runtime/hosted_runs.elisa.inc`](src/nca/native/runtime/hoste
 that keeps the messages, which handles the effect `MessageHost`, and
 [`runtime/byte_messages.elisa.inc`](src/nca/native/runtime/byte_messages.elisa.inc) is the host that keeps bytes.
 `Kernels::run_with` also asks experts that are part of the program, which handles `OwnExperts`
-([`public/own_experts.elisa`](src/nca/native/public/own_experts.elisa)); one plan may use both. Every expert's effects are checked before any is asked. Experts with slots and experts that ask questions are refused when
+([`public/own_experts.elisa`](src/nca/native/public/own_experts.elisa)); one plan may use both. `Kernels::scope` adds a set of
+experts of its own to plan with, which `enter` fills with experts that the kernel has. Every expert's effects are checked before any is asked. Experts with slots and experts that ask questions are refused when
 they are installed. `tests/native/kernel` compares it with the Python kernel on random contracts, each a library of its own.
 
 `HostedKernels` in [`public/hosted_kernel.elisa`](src/nca/native/public/hosted_kernel.elisa) runs the same plans for a program
