@@ -25,7 +25,7 @@ were asked, what was spent and how many askings were served. Of question 4 `coun
 chances given last. An asking taken is served and the concepts are asked again from the first, at most `rounds` times,
 after which nothing is put out. `passes` is how often at most the concepts are gone through while nothing is put out.
 """
-include "../../acting/deciding.elisa.inc"
+include "../../public/thinking/steps.elisa"
 
 struct ElisaAgentThinkingRule layout(c):
     # The risk of going on where no concept reads it.
@@ -47,39 +47,73 @@ module ThinkingInterface:
             nothing: mutable f64[1] = [0.0]
             asked(entry, context, question, number, nothing[:])
 
+        # A hypothesis is its place among the chances given last. There is none where the state has -1.
+        def place_of(hypothesis: Hypothesis) -> i64:
+            match hypothesis:
+                Hypothesis.Answer(place): place
+                Hypothesis.Asking(place): place
+
         def row(state: ThinkingState&, output: mutable view[f64]) -> void can[Abort.Panic]:
-            for place, value in [state.best.f64(), state.chance, state.wait, state.act, state.asked.f64(), state.cost, state.asks.f64()].enumerate() |output|:
+            best: i64 = place_of(state.best if state.best != null else Hypothesis.Answer(-1))
+            for place, value in [best.f64(), state.chance, state.wait, state.act, state.asked.f64(), state.cost, state.asks.f64()].enumerate() |output|:
                 output[place] <- value
 
-        # `at` holds the place of the concept gone to.
-        handler static CalledConcepts(entry: void&, context: uintptr, at: mutable view[i64]) for ThinkingCaller:
-            def concept(place: i64, cost: mutable view[f64]) -> i64:
-                at[0] <- place
-                asked(entry, context, 0, place, cost)
+        def answered(answer: i64) -> i64 error[ThinkingError]:
+            raise ThinkingError.Stopped if answer < 0
+            answer
 
-            def opinion(risks: mutable view[f64]) -> i64:
-                asked(entry, context, 1, at[0], risks)
+        # What a concept reads, or null for what is no number.
+        def read(value: f64) -> f64?:
+            value if value == value else null
 
-            def chances(output: mutable view[f64]) -> bool:
-                asked(entry, context, 2, at[0], output) >= 0
+        def supposed(entry: void&, context: uintptr, place: i64, count: i64) -> darray[Supposed] error[ThinkingError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            raise ThinkingError.Stopped if count < -2
+            return [] if count <= 0
+            chances: mutable darray[f64] = [0.0 for _ in 0..<count]
+            _ = |chances|
+                try answered(asked(entry, context, 2, place, chances[:]))
+            [Supposed{hypothesis: Hypothesis.Answer(at.i64()), chance: chance} for at, chance in chances.enumerate()]
 
-            def settled() -> i64:
-                asked_only(entry, context, 3, at[0])
+        def opinion(entry: void&, context: uintptr, place: i64) -> Opinion error[ThinkingError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            risks: mutable f64[2] = [0.0, 0.0]
+            count: i64 = asked(entry, context, 1, place, risks[:])
+            found: darray[Supposed] = try supposed(entry, context, place, count)
+            settled: bool = (try answered(asked_only(entry, context, 3, place))) > 0
+            Opinion{supposed: found, reads: count != -1, wait: read(risks[0]), act: read(risks[1]), settled: settled}
 
-            def bounds(state: ThinkingState&, output: mutable view[f64]) -> bool:
-                values: mutable f64[7] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
-                row(state, values[:])
-                told: i64 = asked(entry, context, 4, 0, values[:])
-                for place in 0..<3 |output|:
-                    output[place] <- values[place]
-                told >= 0
+        def bounds(entry: void&, context: uintptr, state: ThinkingState&) -> ThinkingBounds error[ThinkingError] can[Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            values: mutable f64[7] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+            row(state, values[:])
+            _ = |values|
+                try answered(asked(entry, context, 4, 0, values[:]))
+            ThinkingBounds{chance: values[0], ratio: values[1], greatest: values[2] != 0.0}
 
-            def asking(hypothesis: i64) -> i64:
-                asked_only(entry, context, 5, hypothesis)
+        def cost(entry: void&, context: uintptr, place: i64) -> f64? error[ThinkingError] can[Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            cost: mutable f64[1] = [0.0]
+            return null if (try answered(asked(entry, context, 0, place, cost[:]))) == 0
+            cost[0]
 
-            def served(hypothesis: i64, left: f64, cost: mutable view[f64]) -> bool:
-                cost[0] <- left
-                asked(entry, context, 6, hypothesis, cost) >= 0
+        def served(entry: void&, context: uintptr, place: i64, left: f64) -> f64 error[ThinkingError] can[Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            cost: mutable f64[1] = [left]
+            _ = |cost|
+                try answered(asked(entry, context, 6, place, cost[:]))
+            cost[0]
+
+        handler static CalledConcepts(entry: void&, context: uintptr) for Concepts:
+            def cost(place: usize) -> f64? error[ThinkingError]:
+                try ThinkingInterface::cost(entry, context, place.i64())
+
+            def opinion(place: usize) -> Opinion error[ThinkingError]:
+                try ThinkingInterface::opinion(entry, context, place.i64())
+
+            def bounds(state: ThinkingState&) -> ThinkingBounds error[ThinkingError]:
+                try ThinkingInterface::bounds(entry, context, state)
+
+            def servable(hypothesis: Hypothesis) -> bool error[ThinkingError]:
+                (try answered(asked_only(entry, context, 5, place_of(hypothesis)))) > 0
+
+            def serve(hypothesis: Hypothesis, left: f64) -> f64 error[ThinkingError]:
+                try served(entry, context, place_of(hypothesis), left)
 
         def status(reason: ThinkingError) -> i32:
             match reason:
@@ -91,9 +125,8 @@ module ThinkingInterface:
                 ThinkingError.AskingCost: 286
 
         def thought(rule: ElisaAgentThinkingRule&, entry: void&, context: uintptr) -> ThinkingState error[ThinkingError] can[Memory.Allocate, Abort.Panic]:
-            at: mutable i64[1] = [0]
-            can ThinkingCaller with CalledConcepts(entry, context, at[:]):
-                return try Deciding::think(ThinkingRule{wait: rule.wait, budget: rule.budget, rounds: rule.rounds, passes: rule.passes})
+            can Concepts with CalledConcepts(entry, context):
+                return try Thinking::think(ThinkingRule{wait: rule.wait, budget: rule.budget, rounds: rule.rounds, passes: rule.passes})
 
     public:
         def think(rule: ElisaAgentThinkingRule&, ask: uintptr, context: uintptr, state: mutable view[f64], out: mutable view[u32]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:

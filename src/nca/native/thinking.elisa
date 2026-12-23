@@ -7,15 +7,15 @@ def think(asked: py::Object, seen: py::Object, held: py::Object, wait: f64, budg
         catch ThinkingLabels::of(asked, seen, held):
             found: found
             error _: raise ThinkingError.Stopped
-    can ThinkingCaller with ThinkingPython(caller):
-        state: ThinkingState = try Deciding::think(ThinkingRule{wait: wait, budget: budget, rounds: rounds, passes: passes})
+    can Concepts with ThinkingPython(caller):
+        state: ThinkingState = try Thinking::think(ThinkingRule{wait: wait, budget: budget, rounds: rounds, passes: passes})
         catch ThinkingLabels::finish(caller, &state):
             _: return
             error _: raise ThinkingError.Stopped
 
 def meets(chance: f64, wait: f64, act: f64, least: f64, ratio: f64, greatest: bool) -> bool error[ThinkingError]:
-    raise ThinkingError.Risk if not Deciding::between(chance) or not Deciding::between(wait) or not Deciding::between(act)
-    Deciding::meets(chance, wait, act, ThinkingBounds{chance: least, ratio: ratio, greatest: greatest})
+    raise ThinkingError.Risk if not Thinking::between(chance) or not Thinking::between(wait) or not Thinking::between(act)
+    Thinking::meets(chance, wait, act, ThinkingBounds{chance: least, ratio: ratio, greatest: greatest})
 
 export pymodule thinking:
     fn think
