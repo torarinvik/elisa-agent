@@ -11,8 +11,8 @@ from nca import native
 from nca.evidence import reference as weighing
 from nca.retention import reference
 
-kernel, stats = native.load("retaining"), native.load("stats")
-pytestmark = pytest.mark.skipif(kernel is None or stats is None, reason="the retention kernels are not built")
+kernel, stats, pages = (native.load(name) for name in ("retaining", "stats", "indexed_pages"))
+pytestmark = pytest.mark.skipif(None in (kernel, stats, pages), reason="the retention kernels are not built")
 SEEDS = range(30)
 
 
@@ -87,7 +87,7 @@ def test_readiness_and_reasons_agree(seed: int) -> None:
 def test_refusals_are_forgotten_alike(seed: int) -> None:
     draw = random.Random(seed)
     most = draw.choice([1, 3, 10])
-    held = [(functions, functions.open_refusals(most)) for functions in (kernel, reference)]
+    held = [(functions, functions.open_refusals(most)) for functions in (pages, reference)]
     for step in range(300):
         key, choice = draw.randbytes(draw.randrange(2)) + bytes([draw.randrange(4)]), draw.random()
         told = []

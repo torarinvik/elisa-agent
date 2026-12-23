@@ -147,7 +147,7 @@
 7 84 src/nca/retention/ensembles.py
 5 37 src/nca/retention/eviction.py
 13 95 src/nca/retention/graph.py
-7 41 src/nca/retention/history.py
+2 17 src/nca/retention/history.py
 12 77 src/nca/retention/native.py
 2 61 src/nca/retention/native_acquisition.py
 7 33 src/nca/retention/native_sampled.py

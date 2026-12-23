@@ -4,11 +4,11 @@ from __future__ import annotations
 
 from array import array
 from collections.abc import Callable, Iterator, Sequence
-from itertools import compress
+from itertools import accumulate, compress
 from operator import not_
 from pathlib import Path
 from secrets import randbits
-from typing import Literal, TypedDict, TypeVar, overload
+from typing import Any, Literal, TypedDict, TypeVar, overload
 
 from nca.effects import require_effect
 from nca.memory import _record_codec as codec
@@ -18,6 +18,10 @@ from nca.memory.records import MemoryRecord
 from nca.objects import Ref
 
 _MOST_BYTES = (1 << 64) - 1
+
+
+def _packed(keys: tuple[bytes, ...]) -> dict[str, Any]:
+    return dict(data=b"".join(keys), ends=array("q", accumulate(map(len, keys))))
 
 
 def _check_window(after: int, limit: int) -> None:
@@ -37,6 +41,12 @@ class _HistoryEvent(TypedDict):
     reference: bytes
     value: bytes
     needs_decode: bool
+
+
+class _HistoryStep(TypedDict):
+    position: int
+    foreign: bool
+    answered: bool
 
 
 class _Row(TypedDict):
@@ -139,35 +149,29 @@ class IndexedRecords:
     def _history_events(self, type_id: str, producer: str, *, after: int, limit: int) -> list[_HistoryEvent]:
         return self._selected_page(self.store._kernel.replay_history, type_id, producer, after, limit)
 
-    def _refresh_history(self, type_id: str, producer: str, cached: Ref, *, after: int,
-                         limit: int) -> tuple[list[_HistoryEvent], bool]:
-        """Verify the cached reference only when the same snapshot has no new rows."""
-        page = self._selected_page(self.store._kernel.refresh_history, type_id, producer, after, limit,
-                                   cached.encode("ascii"))
-        return page["events"], page["retained"]
-
-    def _refresh_history_batch(self, type_id: str, producer: str, references: tuple[Ref, ...], *,
-                               after: int, limit: int) -> tuple[list[_HistoryEvent], bytearray]:
-        """Return new events or ordered retention flags from the same snapshot."""
+    def _refresh_refusals(self, kept: Any, type_id: str, producer: str, keys: tuple[bytes, ...], *, after: int,
+                          limit: int) -> tuple[_HistoryStep, bytearray]:
+        """Take the refusals of the next page into ``kept``, and say which keys' stand if there are no more records."""
         _check_window(after, limit)
-        retained = bytearray(len(references))
+        answers = bytearray(len(keys))
         query = dict(name=self._reader_name(), reference=b"", after=after, limit=limit)
         try:
-            events: list[_HistoryEvent] = self.store._kernel.refresh_history_batch(
-                self.store._path, query, type_id, producer, references, retained, self.store._budget, self._budget)
+            step: _HistoryStep = self.store._kernel.refresh_refusals(
+                kept, self.store._path, query, type_id, producer, _packed(keys), answers, self.store._budget,
+                self._budget)
         except self.store._kernel.RootError as error:
             self.store._raise(error.variant)
             raise
-        return events, retained
+        return step, answers
 
-    def _retained_at_cursor(self, references: tuple[Ref, ...], *, after: int) -> bytearray | None:
-        """Return flags for an unchanged cursor in one native snapshot."""
+    def _standing_refusals(self, kept: Any, keys: tuple[bytes, ...], *, after: int) -> bytearray | None:
+        """Say which keys' refusals stand, or None if there are records after ``after``."""
         _check_window(after, 1)
-        retained = bytearray(len(references))
+        answers = bytearray(len(keys))
         try:
-            if self.store._kernel.retained_at_cursor(self.store._path, self._reader_name(), after,
-                                                      references, retained, self.store._budget, self._budget):
-                return retained
+            if self.store._kernel.standing_refusals(kept, self.store._path, self._reader_name(), after, _packed(keys),
+                                                    answers, self.store._budget, self._budget):
+                return answers
         except self.store._kernel.RootError as error:
             self.store._raise(error.variant)
             raise

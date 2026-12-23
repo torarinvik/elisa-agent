@@ -6,10 +6,6 @@ struct HistoryEvent:
     value: darray[u8]
     needs_decode: bool
 
-struct HistoryRefresh:
-    events: darray[HistoryEvent]
-    retained: bool
-
 extend RecordCodec:
     private:
         # The compatibility reader accepts additional JSON encodings and

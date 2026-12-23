@@ -144,10 +144,6 @@ def add_samples(samples: mutable KeptSamples&, kept: KeptStore&, route: i64, cas
     raise EpisodeError.InvalidContract if not StoreParts::is_route(&kept.state, route)
     try SampledPools::added(&samples.state, &kept.state, route, cases)
 
-def add_latest(samples: mutable KeptSamples&, kept: KeptStore&, route: i64, count: usize) -> void error[EpisodeError] can[Memory.Allocate, Memory.Release, Abort.Panic]:
-    raise EpisodeError.InvalidContract if not StoreParts::is_route(&kept.state, route) or count > kept.state.cases.owners.count
-    try SampledPools::latest_added(&samples.state, &kept.state, route, count)
-
 # Pool a route's newest cases and remember the records they came from.
 def add_attested(samples: mutable KeptSamples&, kept: KeptStore&, route: i64, names: view[u8], ends: view[i64]) -> void error[EpisodeError] can[Memory.Allocate, Memory.Release, Abort.Panic]:
     raise EpisodeError.InvalidContract if not StoreParts::is_route(&kept.state, route) or ends.len > kept.state.cases.owners.count or samples.state.names.names.count > kept.state.cases.owners.count - ends.len
@@ -232,7 +228,6 @@ export pymodule replaying:
     fn consolidate_fitted
     fn open_samples
     fn add_samples
-    fn add_latest
     fn withdraw_samples
     fn add_attested
     fn record_standing

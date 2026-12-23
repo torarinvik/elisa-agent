@@ -447,12 +447,12 @@ WORKLOADS: tuple[tuple[str, str, str, tuple[str, ...], tuple[str, ...]], ...] = 
     ("indexed record eviction", "page_journal:record_eviction", "indexed_pages",
      ("--entry", "evict_text_summary", "--entry", "append_record_columns"), ()),
     ("acquisition history hits", "learning.testing:history_hits", "indexed_pages",
-     ("--entry", "refresh_history", "--calls-per-batch", "32"), ()),
+     ("--entry", "refresh_refusals", "--calls-per-batch", "32"), ()),
     ("acquisition history batch hits", "learning.testing:batched_history_hits", "indexed_pages",
-     ("--entry", "refresh_history_batch"), ()),
+     ("--entry", "refresh_refusals"), ()),
     ("acquisition history batch refresh", "learning.testing:dirty_history_hits", "indexed_pages",
-     ("--entry", "refresh_history_batch", "--entry", "retained_at_cursor"), ()),
-    ("acquisition history replay", "learning.testing:history_replay", "indexed_pages", ("--entry", "replay_history"), ()),
+     ("--entry", "refresh_refusals"), ()),
+    ("acquisition history replay", "learning.testing:history_replay", "indexed_pages", ("--entry", "refresh_refusals"), ()),
     ("indexed record mixed records", "page_journal:mixed_records", "indexed_pages",
      ("--entry", "lookup_record_runs", "--calls-per-batch", "5"), ()),
     ("indexed record mixed payloads", "page_journal:mixed_payloads", "indexed_pages",
@@ -884,7 +884,7 @@ def _plan(common: argparse.ArgumentParser, argv: list[str]) -> _Plan:
                        "enumerate_routes_packed", "enumerate_routes")
     branching_entries = ("stochastic_retain", "retained_decision", "actions_after", "plan", "stochastic_decide", "stochastic_plan")
     parser.add_argument("--entry", choices=("fit_centers", "fresh", "reachable", "calibration_loss_grid_stable", "calibrated_columns_into", "calibrated_columns_f32_into", "calibrated_probabilities_f32_into", *episode_entries, *causal_entries, *branching_entries, "replay", "replay_compact", "replay_encoded", "record_answers", "consolidate_version", "consolidate_selected", "consolidate_fitted", "loss_test", "loss_tests", "score", "replay_points", "capture_compact", "replay_reads", "lessons", "lessons_compact", "replay_prefetch", "prefetch", "read_groups", "simulate", "inverse", "inverse_paths", "infer_goals_into", "expected_moves", "infer_labeled_goals_into", "meaningful_choice",
-                                            "write", "write_labeled", "write_encoded", "advance_encoded", "update", "update_encoded", "compact_to", "append_bound_records", "lookup_records", "lookup_payloads", "lookup_text_records", "lookup_record_runs", "replay_payloads", "replay_history", "refresh_history", "retained_at_cursor", "refresh_history_batch", "read_records", "decode_record", "lookup_text_payloads", "lookup_columns", "replay_indexed_graphs", "admit_indexed_graph", "valid_record_evidence", "valid_text_evidence", "evict_encoded_into", "evict_text_summary", "evict_text_into", "evict_records_into", "append_record_columns", "remove_record", "append_record", "replace_records", "write_frames_encoded", "read_into", "read_encoded_into", "read_cached_into", "read_working_into", "read_and_replay_into",
+                                            "write", "write_labeled", "write_encoded", "advance_encoded", "update", "update_encoded", "compact_to", "append_bound_records", "lookup_records", "lookup_payloads", "lookup_text_records", "lookup_record_runs", "replay_payloads", "replay_history", "refresh_refusals", "read_records", "decode_record", "lookup_text_payloads", "lookup_columns", "replay_indexed_graphs", "admit_indexed_graph", "valid_record_evidence", "valid_text_evidence", "evict_encoded_into", "evict_text_summary", "evict_text_into", "evict_records_into", "append_record_columns", "remove_record", "append_record", "replace_records", "write_frames_encoded", "read_into", "read_encoded_into", "read_cached_into", "read_working_into", "read_and_replay_into",
                                             "routes", "programs", "priced", "prices", "subset_prices", "witnesses", "offers", "shallow", "route_bounds"),
                         action="append", help="native operation (repeat for multiple operations)")
     parser.add_argument("--with", dest="others", action="append", default=[], metavar="KERNEL:ENTRY:CALLS",
@@ -906,7 +906,7 @@ def _plan(common: argparse.ArgumentParser, argv: list[str]) -> _Plan:
     owned = {"prototypes": ("fit_centers",), "goal_model": ("fresh", "reachable"), "episodes": (*episode_entries, "loss_test", "loss_tests", "score"),
              "replaying": ("replay_encoded", "record_answers", "consolidate_version", "consolidate_selected", "consolidate_fitted"), "causal": causal_entries, "branching": branching_entries,
              "residency": ("replay", "replay_compact", "replay_points", "capture_compact", "replay_reads", "lessons", "lessons_compact", "replay_prefetch", "prefetch", "read_groups"), "adaptive": ("run", "simulate"), "decoding": ("decode_many", "calibration_loss_grid_stable", "calibrated_columns_into", "calibrated_columns_f32_into", "calibrated_probabilities_f32_into"),
-             "indexed_pages": ("read_encoded_into", "read_into", "update", "update_encoded", "compact_to", "append_bound_records", "lookup_records", "lookup_payloads", "lookup_text_records", "lookup_record_runs", "replay_payloads", "replay_history", "refresh_history", "retained_at_cursor", "refresh_history_batch", "read_records", "decode_record", "lookup_text_payloads", "lookup_columns", "replay_indexed_graphs", "admit_indexed_graph", "valid_record_evidence", "valid_text_evidence", "evict_encoded_into", "evict_text_summary", "evict_text_into", "evict_records_into", "append_record_columns", "remove_record", "append_record", "replace_records", "write_frames_encoded", "advance_encoded", "read_working_into", "read_and_replay_into"),
+             "indexed_pages": ("read_encoded_into", "read_into", "update", "update_encoded", "compact_to", "append_bound_records", "lookup_records", "lookup_payloads", "lookup_text_records", "lookup_record_runs", "replay_payloads", "replay_history", "refresh_refusals", "read_records", "decode_record", "lookup_text_payloads", "lookup_columns", "replay_indexed_graphs", "admit_indexed_graph", "valid_record_evidence", "valid_text_evidence", "evict_encoded_into", "evict_text_summary", "evict_text_into", "evict_records_into", "append_record_columns", "remove_record", "append_record", "replace_records", "write_frames_encoded", "advance_encoded", "read_working_into", "read_and_replay_into"),
              "working_memory": ("advance_encoded", "read_encoded_into", "read_and_replay_into"),
              "page_journal": ("write", "write_labeled", "write_encoded", "advance_encoded", "read_into", "read_cached_into",
                               "read_working_into")}
