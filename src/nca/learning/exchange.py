@@ -489,10 +489,9 @@ def exchange(learners: Sequence[ByParts[X, Y]], most: int = 2, rounds: int | Non
 
 def tell_apart(one: Callable[[X], Hashable], other: Callable[[X], Hashable], pool: Iterable[X]) -> X | None:
     """The first input of a pool on which two readings differ: one answer of the world there refutes one of them."""
-    for met in pool:
-        if one(met) != other(met):
-            return met
-    return None
+    told: list[X] = []
+    native.required("parts").tell_apart(one, other, pool, told)
+    return told[0] if told else None
 
 
 def least_met(pool: Sequence[X], met: Iterable[X], read: Callable[[X], Iterable[Hashable]], count: int,

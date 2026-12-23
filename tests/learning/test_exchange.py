@@ -1,6 +1,8 @@
 from collections.abc import Callable, Hashable, Mapping, Sequence
 from itertools import product
 
+import pytest
+
 from nca.learning.exchange import ByParts, Kept, Part, Proposed, exchange, least_met, tell_apart
 
 Met = tuple[str, str]
@@ -101,6 +103,14 @@ def test_a_refused_part_is_mended_by_the_cases_sent_back_and_none_is_sent_twice(
 def test_the_input_that_tells_two_readings_apart_and_the_inputs_least_met() -> None:
     assert tell_apart(lambda met: met[0], lambda met: "p", EVERY) == ("q", "i")
     assert tell_apart(lambda met: met[0], lambda met: met[0], EVERY) is None
+    rest = iter(range(10))
+    assert tell_apart(lambda met: met, lambda met: min(met, 3), rest) == 4 and next(rest) == 5
+    assert tell_apart(lambda met: float("nan"), lambda met: float("nan"), [7]) == 7 and tell_apart(str, repr, ()) is None
+    for pool in ([0], map(lambda met: 1 // met, [0])):
+        with pytest.raises(ZeroDivisionError):
+            tell_apart(lambda met: 1 // met, lambda met: 1, pool)
+    with pytest.raises(TypeError):
+        tell_apart(str, str, 3)  # type: ignore[arg-type]
     chosen = least_met(EVERY, [("p", "i")], lambda met: [(0, met[0]), (1, met[1])], count=4)
     assert chosen == [("q", "j"), ("r", "k")]
     apart_ = least_met(EVERY, [("p", "i")], lambda met: [(0, met[0]), (1, met[1])], count=4, where=lambda reading: reading[0])
