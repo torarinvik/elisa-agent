@@ -20,6 +20,8 @@ const enum MachineQuestion of i64:
     Sum = 3
     # The random sequences begin anew. The answer has no meaning.
     Begin = 4
+    # What changed between two answers, whose numbers are the sequence: the later one and the one before it.
+    Difference = 5
 
 effect MachineCaller:
     def ask(question: i64, sequence: view[i64]) -> i64
@@ -32,13 +34,20 @@ struct MachineRule:
     states: i64
     checks: i64
 
-# The sequences asked about: a tree with a node for each and its answer or -1.
-struct AskedSequences:
+# Sequences with their answers: a tree with a node for each and its answer or -1, and how many were asked for.
+struct SequenceTree:
     after: mutable NumberMap
     answers: mutable darray[i64]
     asked: mutable i64
+
+struct AskedSequences:
+    # What is known of each sequence: its answer, or what its last symbol changes.
+    tree: mutable SequenceTree
     # The sequence to ask about.
     sequence: mutable darray[i64]
+    # The answers that changes are made of, and the most that may be asked for, or -1 where the caller tells the changes.
+    bought: mutable SequenceTree
+    most: mutable i64
 
 struct MachineLearning:
     asked: mutable AskedSequences
@@ -62,10 +71,13 @@ struct MachineLearning:
 module Questioning:
     public:
         def opened() -> MachineLearning can[Memory.Allocate, Abort.Panic]:
-            learning: mutable MachineLearning = MachineLearning{asked: AskedSequences{after: NumberMaps::empty(), answers: [-1], asked: 0, sequence: []}, cases: Rows::empty(), case_answers: [], prefixes: Rows::empty(), suffixes: Rows::empty(), rows: NumberMaps::empty(), row_nodes: 1, states: NumberMaps::empty(), waiting: [], moves: [], answers: [], wrong: []}
+            learning: mutable MachineLearning = MachineLearning{asked: AskedSequences{tree: no_sequences(), sequence: [], bought: no_sequences(), most: -1}, cases: Rows::empty(), case_answers: [], prefixes: Rows::empty(), suffixes: Rows::empty(), rows: NumberMaps::empty(), row_nodes: 1, states: NumberMaps::empty(), waiting: [], moves: [], answers: [], wrong: []}
             _ = |learning|
                 restart(&learning)
             learning
+
+        def no_sequences() -> SequenceTree can[Memory.Allocate, Abort.Panic]:
+            SequenceTree{after: NumberMaps::empty(), answers: [-1], asked: 0}
 
         # Forgets the machine and keeps the answers.
         def restart(learning: mutable MachineLearning&) -> void can[Memory.Allocate, Abort.Panic]:
@@ -89,20 +101,41 @@ module Questioning:
             NumberMaps::put(after, HistoryTrees::key(node, symbol), fresh) if known == fresh
             known
 
-        # The node of the sequence to ask about.
-        def node_of(asked: mutable AskedSequences&) -> i64 can[Memory.Allocate, Abort.Panic]:
-            for at in 0..<asked.sequence.count |asked, node: i64 = 0| -> node:
-                node <- grown(&asked.after, node, asked.sequence[at], asked.answers.count.i64())
-                asked.answers.push(-1) if node == asked.answers.count.i64()
+        def node_of(tree: mutable SequenceTree&, sequence: view[i64]) -> i64 can[Memory.Allocate, Abort.Panic]:
+            for symbol in sequence |tree, node: i64 = 0| -> node:
+                node <- grown(&tree.after, node, symbol, tree.answers.count.i64())
+                tree.answers.push(-1) if node == tree.answers.count.i64()
 
-        # The answer to the sequence to ask about, which is asked for once.
+        # The answer to a sequence, which is asked for once.
+        def answer_to(tree: mutable SequenceTree&, sequence: view[i64], most: i64) -> i64 error[MachineError] can[MachineCaller, Memory.Allocate, Abort.Panic]:
+            node: i64 = node_of(tree, sequence)
+            if tree.answers[node] < 0:
+                raise MachineError.Exhausted if tree.asked >= most
+                tree.answers[node] <- try told(MachineQuestion.Answer, sequence, HistoryTrees::Symbols)
+                tree.asked <- tree.asked + 1
+            tree.answers[node]
+
+        # What the last symbol of the sequence to ask about changes in the answer, or the answer to the empty sequence.
+        def change_told(asked: mutable AskedSequences&) -> i64 error[MachineError] can[MachineCaller, Memory.Allocate, Abort.Panic]:
+            both: i64[2] = |asked|
+                answer: i64 = try answer_to(&asked.bought, asked.sequence[:], asked.most)
+                return answer if asked.sequence.count == 0
+                [answer, try answer_to(&asked.bought, asked.sequence[:asked.sequence.count - 1], asked.most)]
+            try told(MachineQuestion.Difference, both[:], HistoryTrees::Symbols)
+
+        # What is known of the sequence to ask about. Nothing is asked for twice.
         def answered(asked: mutable AskedSequences&, questions: i64) -> i64 error[MachineError] can[MachineCaller, Memory.Allocate, Abort.Panic]:
-            node: i64 = node_of(asked)
-            if asked.answers[node] < 0:
-                raise MachineError.Exhausted if asked.asked >= questions
-                asked.answers[node] <- try told(MachineQuestion.Answer, asked.sequence[:], HistoryTrees::Symbols)
-                asked.asked <- asked.asked + 1
-            asked.answers[node]
+            return try answer_to(&asked.tree, asked.sequence[:], questions) if asked.most < 0
+            node: i64 = node_of(&asked.tree, asked.sequence[:])
+            if asked.tree.answers[node] < 0:
+                asked.tree.answers[node] <- try change_told(asked)
+            asked.tree.answers[node]
+
+        # Sequences whose answers need not be asked for. Those with a symbol that has no number are never asked about.
+        def know(tree: mutable SequenceTree&, known: AnsweredSequences&) -> void can[Memory.Allocate, Abort.Panic]:
+            for number in 0..<Sequences::count(known) |tree|:
+                continue if any symbol in Sequences::symbols(known, number) where symbol < 0
+                tree.answers[node_of(tree, Sequences::symbols(known, number))] <- known.answers[number]
 
         def set_sequence(learning: mutable MachineLearning&, prefix: i64, symbol: i64, suffix: view[i64]) -> void can[Memory.Allocate, Abort.Panic]:
             learning.asked.sequence.resize(0)
@@ -242,12 +275,8 @@ module Questioning:
             try checked(rule, cases, known)
             learning: mutable MachineLearning = opened()
             _ = |learning|
-                learning.asked.asked <- spent
-                for number in 0..<Sequences::count(known) |learning|:
-                    continue if any symbol in Sequences::symbols(known, number) where symbol < 0
-                    learning.asked.sequence.resize(0)
-                    learning.asked.sequence.extend(Sequences::symbols(known, number))
-                    learning.asked.answers[node_of(&learning.asked)] <- known.answers[number]
+                learning.asked.tree.asked <- spent
+                know(&learning.asked.tree, known)
                 for case in 0..<Sequences::count(cases) |learning|:
                     Rows::add(&learning.cases, Sequences::symbols(cases, case))
                     learning.case_answers.push(cases.answers[case])
@@ -261,7 +290,7 @@ module Summing:
             learning.asked.sequence.resize(0)
             learning.asked.sequence.extend(sequence)
             _ = |learning, held|
-                node: i64 = Questioning::node_of(&learning.asked)
+                node: i64 = Questioning::node_of(&learning.asked.tree, sequence)
                 return if NumberMaps::holds(held, node)
                 NumberMaps::put(held, node, 1)
             learning.case_answers.push(try Questioning::answered(&learning.asked, questions))
@@ -299,13 +328,8 @@ module Summing:
             return -1 if wrong < 0
             try add_prefixes(learning, held, Sequences::symbols(sums, wrong), rule.questions)
 
-    public:
-        # Learns a machine of the changes that one more symbol makes, whose sum along each sequence is its answer. The change
-        # of a sequence is what is asked for, `unknown` where there is none, and that of the empty one is its answer. The
-        # prefixes of a sequence whose sum is wrong become cases, until all are right.
-        def learned(rule: MachineRule&, sums: AnsweredSequences&, unknown: i64) -> FinishedMachine error[MachineError] can[MachineCaller, Memory.Allocate, Abort.Panic]:
-            try Questioning::checked(rule, sums, sums)
-            learning: mutable MachineLearning = Questioning::opened()
+        def learned_from(start: MachineLearning, rule: MachineRule&, sums: AnsweredSequences&, unknown: i64) -> FinishedMachine error[MachineError] can[MachineCaller, Memory.Allocate, Abort.Panic]:
+            learning: mutable MachineLearning = start
             raise MachineError.Exhausted if (try Questioning::answered(&learning.asked, rule.questions)) == unknown
             _ = |learning|
                 held: mutable NumberMap = NumberMaps::empty()
@@ -316,3 +340,24 @@ module Summing:
                     Questioning::restart(&learning)
                     added <- try mended(&learning, &held, rule, sums, unknown)
             Questioning::finished(&learning, rule.alphabet)
+
+    public:
+        # Learns a machine of the changes that one more symbol makes, whose sum along each sequence is its answer. The change
+        # of a sequence is what is asked for, `unknown` where there is none, and that of the empty one is its answer. The
+        # prefixes of a sequence whose sum is wrong become cases, until all are right.
+        def learned(rule: MachineRule&, sums: AnsweredSequences&, unknown: i64) -> FinishedMachine error[MachineError] can[MachineCaller, Memory.Allocate, Abort.Panic]:
+            try Questioning::checked(rule, sums, sums)
+            try learned_from(Questioning::opened(), rule, sums, unknown)
+
+        # The same from the answers themselves: the change of a sequence is the difference between its answer and the one
+        # before its last symbol. Answers are asked for once, and those of `sums` and `known` not at all. `spent` count as
+        # asked for, of the `rule.questions` that may be.
+        def subtracted(rule: MachineRule&, sums: AnsweredSequences&, known: AnsweredSequences&, spent: i64, unknown: i64) -> FinishedMachine error[MachineError] can[MachineCaller, Memory.Allocate, Abort.Panic]:
+            try Questioning::checked(rule, sums, known)
+            learning: mutable MachineLearning = Questioning::opened()
+            _ = |learning|
+                learning.asked.most <- rule.questions
+                learning.asked.bought.asked <- spent
+                Questioning::know(&learning.asked.bought, known)
+                Questioning::know(&learning.asked.bought, sums)
+            try learned_from(learning, rule, sums, unknown)

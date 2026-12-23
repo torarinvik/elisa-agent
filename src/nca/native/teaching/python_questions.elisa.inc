@@ -29,6 +29,9 @@ const enum QuestionsHeld of i64:
     # What adds two answers, and the kind of error it raises where they have no sum.
     Add = 11
     Refusal = 12
+    # What subtracts two answers, and the kind of error it raises where they have no difference.
+    Subtract = 13
+    Unlike = 14
 
 module PythonQuestions:
     private:
@@ -72,22 +75,28 @@ module PythonQuestions:
 
         # The number of a sum, or 0 where there is none.
         def sum(caller: py::Object, total: i64, change: i64) -> i64 error[NumberingError]:
-            return 0 if total == 0
+            0 if total == 0 else try combined(caller, QuestionsHeld.Add, QuestionsHeld.Refusal, total, change, 0)
+
+        # The number of what a function makes of two answers, or `none` where it raises an error of this kind.
+        def combined(caller: py::Object, function: QuestionsHeld, kind: QuestionsHeld, one: i64, other: i64, none: i64) -> i64 error[NumberingError]:
             answers: py::Object = try held(caller, QuestionsHeld.Answers)
-            add: py::Object = try held(caller, QuestionsHeld.Add)
-            first: py::Object = try PythonCalls::listed(answers, total)
-            second: py::Object = try PythonCalls::listed(answers, change)
-            catch PythonCalls::called(add, first, second):
+            first: py::Object = try PythonCalls::listed(answers, one)
+            second: py::Object = try PythonCalls::listed(answers, other)
+            catch PythonCalls::called((try held(caller, function)), first, second):
                 given:
                     defer block:
                         Py_DecRef(given)
                     try answer_number(caller, given)
                 error reason:
-                    raise reason if PyErr_ExceptionMatches(try held(caller, QuestionsHeld.Refusal)) == 0
+                    raise reason if PyErr_ExceptionMatches(try held(caller, kind)) == 0
                     PyErr_Clear()
-                    0
+                    none
 
     public:
+        def difference(caller: py::Object, answers: view[i64], unknown: i64) -> i64 error[NumberingError] can[Abort.Panic]:
+            raise NumberingError.Malformed if answers.len != 2
+            try combined(caller, QuestionsHeld.Subtract, QuestionsHeld.Unlike, answers[0], answers[1], unknown)
+
         def told(caller: py::Object, question: i64, sequence: view[i64]) -> i64 error[NumberingError] can[Abort.Panic]:
             return try answer(caller, sequence) if question == MachineQuestion.Answer.i64()
             return try drawn(caller, QuestionsHeld.Length, QuestionsHeld.Lengths) if question == MachineQuestion.Length.i64()
@@ -167,3 +176,14 @@ handler static AskedMachines(caller: py::Object) for MachineCaller:
         catch PythonQuestions::told(caller, question, sequence):
             answer: answer
             error _: -1
+
+handler static SubtractedMachines(caller: py::Object, unknown: i64) for MachineCaller:
+    def ask(question: i64, sequence: view[i64]) -> i64:
+        if question == MachineQuestion.Difference.i64():
+            catch PythonQuestions::difference(caller, sequence, unknown):
+                change: change
+                error _: -1
+        else:
+            catch PythonQuestions::told(caller, question, sequence):
+                answer: answer
+                error _: -1

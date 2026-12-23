@@ -89,6 +89,15 @@ def question_changes(alphabet: view[i64], questions: i64, states: i64, checks: i
     can MachineCaller with AskedMachines(caller):
         return try Summing::learned(&rule, &right, unknown)
 
+# The same from the answers themselves, of which the caller subtracts one from another. `unknown` is told where they have no
+# difference, `known` need not be asked for, and `spent` of the `questions` answers were asked for before.
+def question_differences(alphabet: view[i64], questions: i64, states: i64, checks: i64, sums: PythonSequences&, known: PythonSequences&, spent: i64, unknown: i64, caller: py::Object) -> FinishedMachine error[MachineError] can[Memory.Allocate, Abort.Panic]:
+    rule: MachineRule = MachineRule{alphabet: alphabet, questions: questions, states: states, checks: checks}
+    right: AnsweredSequences = answered(sums)
+    told: AnsweredSequences = answered(known)
+    can MachineCaller with SubtractedMachines(caller, unknown):
+        return try Summing::subtracted(&rule, &right, &told, spent, unknown)
+
 # Merges a machine from episodes shown, with helpers that are the caller's, by their numbers, or -1 - m for machine m.
 def merge_machine(machines: mutable AmendedMachines&, episodes: view[i64], helpers: view[i64], caller: py::Object) -> i64 error[TeachingError] can[Memory.Allocate, Abort.Panic]:
     can AmendingCaller with AskedHelpers(caller):
@@ -172,6 +181,7 @@ export pymodule teaching:
     fn compose
     fn question_machine
     fn question_changes
+    fn question_differences
     fn write_machine = PythonQuestions::write
     fn machine_runner = PythonQuestions::laid_out
     fn state_after = PythonMachines::state_after
