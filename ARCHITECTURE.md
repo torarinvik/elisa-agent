@@ -529,7 +529,7 @@ that keeps the messages, which handles the effect `MessageHost`, and
 Every expert's effects are checked before any is asked. Experts with slots and experts that ask questions are refused when
 they are installed. `tests/native/kernel` compares it with the Python kernel on random contracts, each a library of its own.
 
-**Routes that change without harm.** `Routes` in [`runtime/routes.elisa.inc`](src/nca/native/runtime/routes.elisa.inc)
+**Routes that change without harm.** `Routes` in [`public/expert_routes.elisa`](src/nca/native/public/expert_routes.elisa)
 keeps which expert or composite answers for a signature, with retained cases for each route (§43.4, §43.5). `changed`
 proposes other experts for some routes, and `replaced` lets an expert give way to another wherever a route uses it:
 `Catalogs::changed` installs the composites around it anew. The present and the proposed experts run through `Dispatch`
@@ -768,6 +768,7 @@ are internal: they move and change without notice, and no package includes them.
   `channel_store.elisa`, named channels of bytes in a file, written step by step,
   `expert_catalog.elisa`, `expert_host.elisa` and `dispatching.elisa`, experts, composites of them and running both over
   many cases,
+  `expert_routes.elisa`, which expert answers for a signature, changed only where that does no harm to retained cases,
   `kernel.elisa`, a library of experts that plans a goal and runs the plan within an allowance,
   `certified_acquiring.elisa`, what a learner made admitted only after a test on fresh cases,
   `alternative_answers.elisa`, how often each alternative of an expert is right, and answers that alternatives support,

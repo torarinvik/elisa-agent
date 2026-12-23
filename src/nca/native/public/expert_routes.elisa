@@ -10,8 +10,9 @@ gets right now. An error changes nothing. A change is undone by proposing the ea
 Signatures are words that the caller gives a meaning, such as the numbers of the types; whoever proposes an expert sees to it
 that its types fit, for example with `RouteKernel`. The table checks the number of values.
 """
-include "../public/dispatching.elisa"
-include "../retention/kept_evidence.elisa.inc"
+include "./dispatching.elisa"
+include "./kept_cases.elisa"
+include "./internal_routes.elisa"
 
 struct RouteNumber:
     number: i64

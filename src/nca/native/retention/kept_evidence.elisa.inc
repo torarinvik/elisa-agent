@@ -1,5 +1,6 @@
 # What retained evaluations say of routes, and how a proposal compares with it (§43.4, §43.9). Routes, records and keys
 # are numbers of the caller's.
+include "../public/kept_cases.elisa"
 
 error GateError:
     Shape
@@ -12,21 +13,10 @@ error GateError:
     # A reported risk is no probability.
     Report
 
-# Evaluations: each one's route and where its cases end, and for each case its record and whether it was right.
-struct Evaluations:
-    routes: view[i64]
-    ends: view[i64]
-    records: view[i64]
-    right: view[u8]
-
 # Each route's cases, without repetition: where they end, and for each its place among the given ones.
 struct RouteCases:
     ends: darray[i64]
     places: darray[i64]
-
-struct Compared:
-    losses: i64
-    wins: i64
 
 module KeptEvidence:
     public:
