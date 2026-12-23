@@ -6,11 +6,11 @@ import random
 from collections.abc import Hashable
 
 import pytest
+from reference.learning.discovery import fitted_labels
 
 from nca import native
 from nca.abi import Contract
 from nca.learning.discovery import fit_decoder
-from nca.learning.references.discovery import fitted_labels
 
 pytestmark = pytest.mark.skipif(native.load("decoders") is None, reason="needs the native decoders kernel")
 CONTRACT = Contract(("key",), "label")

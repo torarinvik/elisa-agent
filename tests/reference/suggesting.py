@@ -4,8 +4,9 @@ from array import array
 from collections.abc import Callable, Generator, Iterator
 from typing import Any
 
+from reference.learning import questions as engine
+
 from nca.abi import Contract, Manifest, Term, format_type, match_type, parse_type
-from nca.learning.references import questions as engine
 from nca.learning.witness import VALUE_KINDS, Decomposition, Need, Progress, Request, Specification
 from nca.objects import loaders
 

@@ -3,12 +3,22 @@
 import os
 import sys
 import sysconfig
+from collections.abc import Callable, Iterator
 from contextlib import ExitStack
 from pathlib import Path
 
 import pytest
+from without_kernel import without_kernel
 
 from nca import native
+from nca.learning.apprentice import Apprentice
+from nca.learning.exchange import Proposed, least_met
+from nca.learning.gaze import Gaze
+from nca.learning.relevance import Relevance
+from nca.learning.rounds import doubling_rounds, first_of
+from nca.learning.signs import Signed
+from nca.learning.state_machine import Machine
+from nca.learning.takeover import merge_choices, merge_states, practise, teach
 
 
 def test_builder_finds_kernels_in_an_independently_installed_package(
@@ -220,6 +230,29 @@ def test_build_searches_elisa_learn_sources_for_shared_algorithms(
         native.compile_flags(tmp_path)
     monkeypatch.delenv(native.LEARN_SOURCES)
     assert native.compile_flags()[-2:] == ("-I", str(native.PUBLIC))
+
+
+def _learning_without_kernels() -> Iterator[tuple[str, Callable[[], object]]]:
+    """A call of each binding of the learning code that once had a Python form, with the kernel it needs."""
+    session = object()
+    yield "searches", lambda: doubling_rounds([], 1)
+    yield "searches", lambda: first_of([])
+    yield "gaze", lambda: Gaze((2, 2), 1, reach=1)
+    yield "signs", lambda: Signed(lambda met: (), lambda met: ())
+    yield "credit", lambda: Proposed(lambda place, met: (), lambda way: .5)
+    yield "credit", lambda: least_met([], [], lambda one: (), 1)
+    yield "teaching", Apprentice
+    yield "teaching", lambda: merge_states([])
+    yield "teaching", lambda: merge_choices([])
+    yield "teaching", lambda: teach(lambda: session, lambda history: 0, clean=1, max_episodes=1)
+    yield "teaching", lambda: practise(lambda: session, lambda history: 0, Machine({}, (0,)), (), clean=1, max_episodes=1)
+    yield "relevance", lambda: Relevance(2, largest=1)
+
+
+def test_learning_without_its_kernel_says_what_to_build() -> None:
+    for kernel, call in _learning_without_kernels():
+        with without_kernel(kernel), pytest.raises(RuntimeError, match=rf"python -m nca\.native nca\.native\.{kernel}"):
+            call()
 
 
 def test_required_backend_distinguishes_absence_from_optional_execution(monkeypatch: pytest.MonkeyPatch) -> None:

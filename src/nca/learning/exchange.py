@@ -279,19 +279,13 @@ class Proposed(Generic[X]):
     ``first`` counting for ``hold`` parts a slot (§82.15).
     """
 
-    def __new__(cls, *_arguments: Any, **_options: Any) -> Any:
-        if native.load("credit") is None:
-            from nca.learning.references.exchange import Proposed as Reference
-            return Reference(*_arguments, **_options)
-        return super().__new__(cls)
-
     def __init__(self, propose: Callable[[Hashable, X], Iterable[tuple[Hashable, ...]]],
                  first: Callable[[Hashable], float], weight: float = 3.0, rounds: int = 3,
                  chance: float = 1.0, wider: Callable[[Hashable], Iterable[Hashable]] = lambda place: (),
                  parts: Callable[[Hashable], Iterable[tuple[Hashable, Hashable]]] | None = None,
                  hold: float = 10.0, trust: float | Sequence[float] | None = None) -> None:
         self.propose, self.first, self.wider, self.parts = propose, first, wider, parts
-        self._native = native.load("credit")
+        self._native = native.required("credit")
         trusts = () if trust is None else (trust,) if isinstance(trust, int | float) else trust
         try:
             self._learner = self._native.credit_learner(weight, rounds, chance, parts is not None, hold, array("d", trusts))
@@ -503,8 +497,5 @@ def least_met(pool: Sequence[X], met: Iterable[X], read: Callable[[X], Iterable[
     says what a reading is a reading of, an input whose unmet readings are all of one thing
     is chosen before any other, so that what the answer changes can be laid to that thing.
     """
-    kernel = native.load("credit")
-    if kernel is None:
-        from nca.learning.references.exchange import least_met as reference
-        return reference(pool, met, read, count, where)
+    kernel = native.required("credit")
     return [pool[place] for place in kernel.least_met(tuple(pool), tuple(met), read, where, {}, {}, count)]

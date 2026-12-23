@@ -9,12 +9,12 @@ from collections.abc import Callable, Hashable, Iterable
 from typing import Any
 
 import pytest
+from reference.learning.exchange import Proposed as Reference
+from reference.learning.exchange import least_met as reference_least_met
 from repeated import growth
 
 from nca import native
 from nca.learning.exchange import Proposed, least_met
-from nca.learning.references.exchange import Proposed as Reference
-from nca.learning.references.exchange import least_met as reference_least_met
 
 pytestmark = pytest.mark.skipif(native.load("credit") is None, reason="needs the native credit kernel")
 VALUES: tuple[Hashable, ...] = (0, 1, "a", (1, 2), None, 2.5, "b", -3)
