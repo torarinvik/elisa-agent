@@ -161,8 +161,7 @@
 2 21 src/nca/runtime/process.py
 9 121 src/nca/runtime/slots.py
 34 147 src/nca/selective.py
-8 61 src/nca/shares.py
-14 151 src/nca/stats.py
+2 7 src/nca/shares.py
 2 23 src/nca/thinking.py
 2 14 src/nca/value_codec.py
 3 28 src/nca/workspace.py
