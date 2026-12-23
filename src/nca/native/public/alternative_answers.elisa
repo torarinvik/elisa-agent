@@ -7,8 +7,8 @@ rank, a lower bound on how often that alternative is right, all of them holding 
 it together, and the best supported answer is given if its risk is small enough. The program says in a handler for
 `AlternativeWork` what its expert offers and what the rest of the work makes of it. `AlternativeImages` keeps the rates as bytes.
 """
-include "./internal_keeping.elisa"
-include "./internal_certification.elisa"
+include "./internal/keeping.elisa"
+include "./internal/case_tests.elisa"
 
 error AlternativeError:
     # The tables do not belong together, or a stratum, a rank or an answer is out of range.

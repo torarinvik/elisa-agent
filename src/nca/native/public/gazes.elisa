@@ -8,7 +8,7 @@ the blocks that it remembers, on those that are missing and then on positions in
 What a gaze remembers can be saved as bytes between frames. The one that is opened from them looks on as it would have, at a
 scene of the same shape and order. What the last frame showed is not saved.
 """
-include "./internal_learners.elisa"
+include "./internal/learners.elisa"
 
 module Gazes:
     public:

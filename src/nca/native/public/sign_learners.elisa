@@ -7,7 +7,7 @@ and which signs speak for it. Parts, signs and values are the program's, numbere
 
 A learner can be saved as bytes at any time. The one that is opened from them answers and learns on as it would have.
 """
-include "./internal_learners.elisa"
+include "./internal/learners.elisa"
 
 # A way of answering: its parts, and the value that it gives, or null where it gives none.
 struct AnswerWay:

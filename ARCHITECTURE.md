@@ -518,7 +518,7 @@ work under a number that `Catalogs::operation` did not give out. An Elisa progra
 how its experts run. [`runtime/port_host.elisa.inc`](src/nca/native/runtime/port_host.elisa.inc) is such a host for native
 libraries. A program that does composites' own work beside libraries handles the effect itself and calls `Native::asked` for
 the libraries, as `tests/native/library_work.elisa` does. C programs pass a function (`elisa_agent_dispatch.elisa`).
-Public modules reach the host for native libraries through `public/internal_dispatching.elisa`.
+Public modules reach the host for native libraries through `public/internal/hosting.elisa`.
 
 A `Kernel` ([`public/kernel.elisa`](src/nca/native/public/kernel.elisa)) joins the planner and a run for an Elisa program:
 it installs the libraries of a folder, finds the plan for a goal among types, and runs it on bytes.
@@ -788,7 +788,7 @@ are internal: they move and change without notice, and no package includes them.
 
 Files of these folders include each other, Elisa's standard library and Elisa Learn. A file of `public` may
 include an internal file in the private part of its module, and no other public file then includes the same
-one. What several public modules need stands in files whose names start with `internal_`, which
+one. What several public modules need stands in files of the folder `public/internal`, which
 are no interface: a program does not include them. `tests/test_layout.py` checks these rules. The compiler
 does not yet hide what a module includes in its private part, so a program's own names can still collide with
 internal ones.
