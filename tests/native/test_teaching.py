@@ -230,6 +230,18 @@ def test_parts_of_parts_are_weighed_as_the_reference_weighs_them() -> None:
     assert changed > 20
 
 
+def test_amending_again_and_again_takes_no_more_memory() -> None:
+    amended_often = """
+from nca.learning.amending import Amendable
+shown = [((1, 0, 2, 1)[:length], ("left", "right", "left", "stay")[:length]) for length in range(5)]
+def lesson():
+    learner = Amendable(helpers=(Amendable(shown[:2]),))
+    for episode in shown:
+        learner = learner.amended(episode)
+"""
+    assert growth(amended_often, "lesson()", 50, 1500) < .1
+
+
 def test_numbers_that_describe_no_machine_are_refused() -> None:
     kernel, counts = native.load("teaching"), array("q", bytes(48))
     for moves, answers in (([], []), ([0, 0], [0]), ([0, 0, 1], [0]), ([1, 0, 0], [0]), ([0, -1, 0], [0]), ([0, 1 << 31, 0], [0])):

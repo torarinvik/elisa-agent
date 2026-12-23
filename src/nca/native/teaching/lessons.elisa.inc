@@ -173,6 +173,7 @@ module Lessons:
                 _ = |teaching|
                     made: FinishedMachine = Merges::machine_of(&teaching.tree)
                     Machines::replace(&teaching.machine, &made)
+                    destroy made
                 return teaching.machine.answers.count.i64() <= rule.states
             if not fresh and standing.taken >= 0:
                 parted: bool = try AnswerTables::repair(&teaching.table, &teaching.machine, teaching.lesson.seen[0:standing.taken + 1])

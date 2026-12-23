@@ -88,6 +88,25 @@ def test_the_belief_in_each_way_offered_is_its_share_of_its_experts() -> None:
             assert world.learner.offered(proposed, shown) == world.learner.weighed(*world.learner.gathered(proposed), table)
 
 
+def test_ways_are_gathered_weighed_and_made_sure_as_the_reference_does() -> None:
+    for seed in range(300):
+        ours, theirs = World(seed, Signed), World(seed, Reference)
+        source = random.Random(seed)
+        for _ in range(4):
+            proposed = [(way, value if source.random() < .9 else None) for way, value in ours.propose(ours.case()[0])]
+            experts, places = ours.learner.gathered(iter(proposed))
+            assert (experts, places) == theirs.learner.gathered(proposed), seed
+            table = {part: source.random() * source.choice((0, 1, 1)) for way, _ in proposed for part in way if source.random() < .8}
+            assert ours.learner.weighed(experts, places, table) == theirs.learner.weighed(experts, places, table), seed
+            placed = [place for place in places if place is not None]
+            assert ours.learner.sure(experts, placed, table) == theirs.learner.sure(experts, placed, table), seed
+            assert [ours.learner.believed(way, table) for way, _ in proposed] == [theirs.learner.believed(way, table) for way, _ in proposed]
+    with pytest.raises(TypeError):
+        ours.learner.weighed([((), [()])], [(0, "way")], {})
+    with pytest.raises(Exception, match="Malformed"):
+        ours.learner.weighed([((), [()])], [(0, 1)], {})
+
+
 def test_asking_changes_nothing_that_is_learned_later() -> None:
     quiet, asked = World(3, Signed), World(3, Signed)
     cases = [quiet.case() for _ in range(40)]

@@ -216,7 +216,9 @@ module Amending:
 
         def make(machines: mutable AmendedMachines&, link: i64) -> i64 error[TeachingError] can[AmendingCaller, Memory.Allocate, Abort.Panic]:
             made: FinishedMachine = try merged(machines, link)
-            keep(machines, link, made.moves[:], made.answers[:])
+            number: i64 = keep(machines, link, made.moves[:], made.answers[:])
+            destroy made
+            number
 
         def add_link(machines: mutable AmendedMachines&, before: i64, episode: i64) -> i64 can[Memory.Allocate, Abort.Panic]:
             machines.links.episodes.push(episode)

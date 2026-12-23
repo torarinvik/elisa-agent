@@ -27,6 +27,7 @@ from array import array
 from collections.abc import Sequence
 from functools import cached_property
 from typing import Any
+from weakref import WeakValueDictionary
 
 from nca import native
 from nca.learning.state_machine import UNBOUNDED, Delegate, Helper, Machine, Word
@@ -46,7 +47,9 @@ class _Family:
         self.machines = self.kernel.amended_machines()
         self.numbers = Numbers(actions=(UNLABELLED, UNJUDGED))
         self.functions: list[Helper] = []
-        self.made: dict[int, Amendable] = {}
+        # The parts that the caller made, and the caller's objects for machines of the family, which hold it.
+        self.given: dict[int, Amendable] = {}
+        self.made: WeakValueDictionary[int, Amendable] = WeakValueDictionary()
         # In the order in which the kernel reads it (`AmendingHeld`).
         self.caller = (self.functions, ValueError, self.numbers.symbols, self.numbers.symbol_numbers,
                        self.numbers.actions, self.numbers.action_numbers, TypeError)
@@ -69,7 +72,7 @@ class _Family:
                             for number in (state, self.numbers.symbol(symbol), following)])
         number = self.kernel.keep_machine(self.machines, array("q", map(self.shown, helper.shown)), helpers, moves,
                                           array("q", map(self.numbers.choice, machine.outputs)))
-        self.made[number] = helper
+        self.given[number] = helper
         return -1 - number
 
     def named(self, episode: int) -> Shown:
@@ -79,10 +82,11 @@ class _Family:
 
     def machine(self, number: int) -> Amendable:
         """The caller's object for a machine of the family."""
-        if number not in self.made:
+        made = self.given.get(number) or self.made.get(number)
+        if made is None:
             self.made[number] = made = Amendable.__new__(Amendable)
             made._family, made._number = self, number
-        return self.made[number]
+        return made
 
 
 class Amendable:

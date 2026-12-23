@@ -84,7 +84,7 @@
 6 30 src/nca/learning/retention/regional_objects.py
 11 45 src/nca/learning/retention/tree_objects.py
 2 25 src/nca/learning/rounds.py
-26 101 src/nca/learning/signs.py
+13 46 src/nca/learning/signs.py
 5 25 src/nca/learning/state_machine.py
 18 62 src/nca/learning/takeover.py
 8 31 src/nca/learning/vector.py
