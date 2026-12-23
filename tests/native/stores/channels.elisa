@@ -1,0 +1,131 @@
+"""
+Channel stores as a program outside the core uses them (see test_channel_stores.py):
+
+    channels STORE          make STORE, use it and refuse what has to be refused
+    channels STORE write    take steps in STORE until the process is stopped
+    channels STORE check    exit with 0 if every step of STORE is whole, and there is one
+
+It exits with the number of the first check that fails.
+"""
+include "channel_store.elisa"
+
+const Identity: u64 = 7
+
+def names() -> darray[sview] can[Abort.Panic, Memory.Allocate]:
+    ["left", "right"]
+
+def forever() -> darray[u64?] can[Abort.Panic, Memory.Allocate]:
+    [null, null]
+
+def used(path: cstr) -> i32 error[StoreError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Global.Read, Global.Write, Unsafe.PointerCast]:
+    channels: darray[sview] = names()
+    kept: darray[u64?] = [2, null]
+    one: darray[u8] = [1, 2, 3]
+    two: darray[u8] = [4]
+    nothing: darray[u8] = []
+    first: ChannelStore = try ChannelStores::created(path, Identity, 100000)
+    return 1 if ChannelStores::steps(&first) != 0
+    # Entries come in any order, and may be empty.
+    both: ChannelEntry[2] = [ChannelEntry{channel: 1, bytes: two[:]}, ChannelEntry{channel: 0, bytes: one[:]}]
+    second: ChannelStore = try ChannelStores::advanced(&first, channels[:], kept[:], both[:])
+    empty: ChannelEntry[1] = [ChannelEntry{channel: 0, bytes: nothing[:]}]
+    third: ChannelStore = try ChannelStores::advanced(&second, channels[:], kept[:], empty[:])
+    return 2 if ChannelStores::steps(&third) != 2
+    points: StorePoint[5] = [StorePoint{channel: 0, step: 1}, StorePoint{channel: 1, step: 1}, StorePoint{channel: 1, step: 0}, StorePoint{channel: 0, step: 0}, StorePoint{channel: 0, step: 0}]
+    bytes: mutable u8[7] = []
+    reading: StoreReading = |bytes|
+        try ChannelStores::read(&third, channels[:], kept[:], points[:], bytes[:]) can Global{Read,Write}
+    return 3 if reading.found[1] != null
+    found: darray[ReadPoint] = [(get place else ReadPoint{first: 99, length: 99}) for place in reading.found]
+    return 4 if found[0].length != 0 or found[2].first != 0 or found[2].length != 1 or found[3].length != 3 or found[4].length != 3
+    return 5 if bytes[0] != 4 or bytes[found[3].first] != 1 or bytes[found[4].first + 2] != 3
+    # The first step has left the channel that keeps two, and stays in the other.
+    fourth: ChannelStore = try ChannelStores::advanced(&third, channels[:], kept[:], both[0:0])
+    later: StoreReading = |bytes|
+        try ChannelStores::read(&fourth, channels[:], kept[:], points[2:4], bytes[:]) can Global{Read,Write}
+    return 6 if later.found[0] == null or later.found[1] != null
+    again: ChannelStore = try ChannelStores::opened(path, Identity)
+    return 7 if ChannelStores::steps(&again) != 3
+    # Too little room leaves the bytes as they were.
+    bytes[0] <- 77
+    catch (ChannelStores::read(&fourth, channels[:], kept[:], points[2:3], bytes[0:0]) can Global{Read,Write}):
+        _: return 8
+        error reason:
+            return 9 if reason != StoreError.Exhausted or bytes[0] != 77
+            pass
+    catch ChannelStores::advanced(&second, channels[:], kept[:], both[:]):
+        _: return 10
+        error reason:
+            return 11 if reason != StoreError.Conflict
+            pass
+    catch ChannelStores::opened(path, Identity + 1):
+        _: return 12
+        error reason:
+            return 13 if reason != StoreError.OtherStore
+            pass
+    catch ChannelStores::created(path, Identity, 100):
+        _: return 14
+        error reason:
+            return 15 if reason != StoreError.Storage
+            pass
+    catch ChannelStores::opened(path, Identity, 1):
+        _: return 16
+        error reason:
+            return 17 if reason != StoreError.Exhausted
+            pass
+    large: darray[u8] = [0 for _ in 0..<100000]
+    many: ChannelEntry[1] = [ChannelEntry{channel: 1, bytes: large[:]}]
+    catch ChannelStores::advanced(&again, channels[:], kept[:], many[:]):
+        _: 18
+        error reason: 0 if reason == StoreError.Capacity else 19
+
+# Step after step, with the step's number in both channels, some hundred bytes each.
+def written(path: cstr) -> void error[StoreError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+    channels: darray[sview] = names()
+    kept: darray[u64?] = forever()
+    store: mutable ChannelStore = try ChannelStores::created(path, Identity, 100000000)
+    while true |store|:
+        store <-
+            bytes: darray[u8] = [(ChannelStores::steps(&store) & 255).u8() for _ in 0..<400]
+            entries: ChannelEntry[2] = [ChannelEntry{channel: 0, bytes: bytes[:]}, ChannelEntry{channel: 1, bytes: bytes[0:300]}]
+            try ChannelStores::advanced(&store, channels[:], kept[:], entries[:])
+
+def checked(path: cstr) -> i32 error[StoreError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Global.Read, Global.Write, Unsafe.PointerCast]:
+    channels: darray[sview] = names()
+    kept: darray[u64?] = forever()
+    store: ChannelStore = try ChannelStores::opened(path, Identity)
+    return 30 if ChannelStores::steps(&store) == 0
+    for step in 0..<ChannelStores::steps(&store):
+        points: StorePoint[2] = [StorePoint{channel: 0, step: step}, StorePoint{channel: 1, step: step}]
+        bytes: mutable darray[u8] = [0 for _ in 0..<700]
+        reading: StoreReading = |bytes|
+            try ChannelStores::read(&store, channels[:], kept[:], points[:], bytes[:]) can Global{Read,Write}
+        return 31 if reading.found[0] == null or reading.found[1] == null
+        return 32 if any byte in bytes where byte != (step & 255).u8()
+    # A step that was not finished left nothing behind.
+    left: StoreReading =
+        points: StorePoint[2] = [StorePoint{channel: 0, step: ChannelStores::steps(&store)}, StorePoint{channel: 1, step: ChannelStores::steps(&store)}]
+        bytes: mutable u8[700] = []
+        try ChannelStores::read(&store, channels[:], kept[:], points[:], bytes[:]) can Global{Read,Write}
+    return 33 if any place in left.found where place != null
+    # And the next one can be taken.
+    after: ChannelStore =
+        byte: u8[1] = [1]
+        entries: ChannelEntry[1] = [ChannelEntry{channel: 0, bytes: byte[:]}]
+        try ChannelStores::advanced(&store, channels[:], kept[:], entries[:])
+    0 if ChannelStores::steps(&after) == ChannelStores::steps(&store) + 1 else 34
+
+def started(arguments: mutable cstr&&, count: i64) -> i32 error[StoreError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Global.Read, Global.Write, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+    path: cstr = arguments[1].cast[cstr]
+    return try used(path) can Global{Read,Write} if count == 2
+    if arguments[2].cast[cstr][0] == 'w':
+        try written(path)
+        0
+    else:
+        try checked(path) can Global{Read,Write}
+
+def main(argc: i64, argv: mutable void&) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+    return 50 if argc < 2 or argc > 3
+    catch (started(argv.cast[mutable cstr&&], argc) can Global{Read,Write}):
+        status: status
+        error _: 40

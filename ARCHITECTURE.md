@@ -712,11 +712,16 @@ are internal: they move and change without notice, and no package includes them.
   `request_turns.elisa` (experts that ask while they work), `numeric_wire.elisa` (numbers in bytes), and
   `working_channel.elisa` and `page_window.elisa` (the layout of route storage and of pages read from memory).
 - [`native/public`](src/nca/native/public) holds sources that a program compiles into itself and shares
-  with no other library: `delayed_feedback.elisa`, decisions whose outcomes come later, and
-  `policy_versions.elisa`, which of several policies is in use and how it is replaced and taken back.
+  with no other library: `delayed_feedback.elisa`, decisions whose outcomes come later,
+  `policy_versions.elisa`, which of several policies is in use and how it is replaced and taken back, and
+  `channel_store.elisa`, named channels of bytes in a file, written step by step.
 
-Files of these folders include each other, Elisa's standard library and Elisa Learn, and nothing internal;
-`tests/test_layout.py` checks it.
+Files of these folders include each other, Elisa's standard library and Elisa Learn. A file of `public` may
+include an internal file in the private part of its module, and no other public file then includes the same
+one. What several public modules need stands in files whose names start with `internal_`, which
+are no interface: a program does not include them. `tests/test_layout.py` checks these rules. The compiler
+does not yet hide what a module includes in its private part, so a program's own names can still collide with
+internal ones.
 
 ### Manifests in expert libraries
 
