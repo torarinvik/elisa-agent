@@ -2,22 +2,7 @@
 #
 # The state of the counter automaton is the number of subterms still awaited, starting at 1; a symbol of arity a read
 # while n >= 1 are awaited leaves n - 1 + a, and a sequence is accepted when none remain at its end.
-include "./decoding_parts/log_weights.elisa.inc"
-extern fma(x: f64, y: f64, z: f64) -> f64
-extern nextafter(x: f64, y: f64) -> f64
-
-include "./decoding_parts/errors.elisa.inc"
-include "./decoding_parts/weights.elisa.inc"
-include "./decoding_parts/formats.elisa.inc"
-include "./decoding_parts/log_formats.elisa.inc"
-include "./decoding_parts/selections.elisa.inc"
-include "./decoding_parts/decisions.elisa.inc"
-include "./decoding_parts/trees.elisa.inc"
-include "./decoding_parts/cursors.elisa.inc"
-include "./decoding_parts/tails.elisa.inc"
-include "./decoding_parts/automata.elisa.inc"
-include "./decoding_parts/partitions.elisa.inc"
-include "./decoding_parts/batches.elisa.inc"
+include "./decoding_parts/library.elisa.inc"
 include "./decoding_parts/calibration.elisa.inc"
 include "./decoding_parts/packed.elisa.inc"
 

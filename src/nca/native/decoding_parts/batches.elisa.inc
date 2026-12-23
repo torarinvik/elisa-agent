@@ -1,21 +1,3 @@
-# A sequence decoded as far as its rows as given allow: in linear space, or in log space where that loses precision.
-module FormatDecoder:
-    private:
-        # Arities above the sequence's length can take part in no term, so all of them may stand for the first such.
-        def clamped(alphabet: view[i64], length: i64) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
-            [arity if arity <= length else length for arity in alphabet]
-
-    public:
-        # Null where no term of this length has any weight. The caller checks shapes and weights.
-        def attempted(weights: view[f64], alphabet: view[i64], length: i64) -> Decoding? error[DecodingError] can[Memory.Allocate, Abort.Panic]:
-            return null if length == 0
-            found: Decoding =
-                arities: darray[i64] = clamped(alphabet, length)
-                rows: ReadRows = ReadRows{weights: weights, alphabet: arities[:]}
-                get LinearFormat::decoded(rows, length) else get (try LogFormat::decoded(rows, length)) else return null
-            raise DecodingError.Marginals if not NormalizedRows::posterior(found.marginals[:], alphabet.len.i64())
-            found
-
 # Many sequences decoded in one call, each as `FormatDecoder` decodes one.
 #
 # `weights` holds every sequence's rows end to end, one log weight per entry of the alphabet, and `row_ends` the

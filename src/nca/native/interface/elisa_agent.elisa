@@ -202,6 +202,16 @@ module AgentInterface:
                 91: "the search would pass its budget"
                 92: "nothing in the model allows the evidence"
                 93: "a count of visits is full"
+                120: "a weight, an alphabet, an automaton or a rule is malformed"
+                121: "finite weights have no finite sum"
+                122: "the shares or the best sequence lost precision"
+                123: "the weights of the chosen sequence and the others lost precision"
+                124: "the chosen sequence weighs more than all together"
+                125: "nothing has any weight"
+                126: "the sequence is not one of those decoded among"
+                127: "the sequence's own weight is not finite or lost precision"
+                128: "no result or bound was asked for since the last new row"
+                129: "no sequence of this length has any weight"
                 _: PackageInterface::text(status)
 
         def create(path: cstr, identity: u64, transaction: u64, capacity: u64, receipt: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:

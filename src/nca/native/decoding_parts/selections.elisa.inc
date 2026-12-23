@@ -50,6 +50,11 @@ module Columns:
                     ColumnSearch.Table
             SymbolColumns{alphabet: alphabet, way: way, table: tabulated(alphabet) if way == ColumnSearch.Table else []}
 
+        # Whether no two classes stand for the same symbol.
+        def distinct(alphabet: view[i64]) -> bool can[Memory.Allocate, Abort.Panic]:
+            columns: SymbolColumns = prepared(alphabet, alphabet.len)
+            columns.way == ColumnSearch.Same or all place, symbol in alphabet.enumerate() where column(&columns, symbol) == place.i64()
+
         # The first class that stands for SYMBOL, or -1.
         @inline(always)
         def column(columns: SymbolColumns&, symbol: i64) -> i64 can[Abort.Panic]:

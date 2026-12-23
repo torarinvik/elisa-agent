@@ -84,6 +84,13 @@ module FormatTail:
                     blocks[block * 2 + 1] <- mass.log_scale
             combined(blocks)
 
+        # The mass off a reference, summed in blocks as a cursor keeps it, so that both decide alike.
+        def of_sequence(rows: ReadRows, reference: view[i64]) -> TailMass? can[Memory.Allocate, Abort.Panic]:
+            requires reference.len > 0 and rows.alphabet.len > 0
+            size: i64 = block_size(reference.len.i64(), Rows::width(rows))
+            blocks: mutable darray[f64] = [0.0 for _ in 0..<(2 * blocks_for(reference.len.i64(), size))]
+            block_summary(rows.weights, reference, blocks[:], size, -1)
+
         # The log of C * S^j / j!, which bounds the weight at least CHANGES positions from the reference. Not a number
         # where finite terms have no finite sum.
         def log_bound(mass: TailMass, changes: i64) -> f64 can[Abort.Panic]:

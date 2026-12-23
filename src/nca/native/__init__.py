@@ -49,6 +49,7 @@ LEARN_INTERFACES = (
     "estimation/confidence/binomial.elisa",
     "estimation/confidence/poisson_binomial.elisa",
     "estimation/confidence/probability.elisa",
+    "estimation/exact_sum.elisa",
     "estimation/least_squares.elisa",
     "estimation/linear.elisa",
     "estimation/log_mixture.elisa",
