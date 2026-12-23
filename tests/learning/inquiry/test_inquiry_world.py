@@ -172,23 +172,6 @@ def test_history_selection_matches_separate_inquiries(shared: bool, width: int, 
     assert not np.shares_memory(actual, seeds)
 
 
-def test_batched_choice_validates_late_actions_before_overwriting_seeds() -> None:
-    import numpy as np
-
-    from nca.learning.relevance import ReplayedRelevance
-
-    learner = ReplayedRelevance(0, largest=0)
-    seeds = np.array([42, 61], dtype=np.int64)
-    empty = np.empty(0, dtype=np.int64)
-    scratch = np.full(2, -1.)
-    status = learner._native.relevance_choices(
-        *learner._fresh_records(1), *learner._fresh_classes(4), 0, 0, 0., 1e-9, False,
-        empty, np.array([0, 1]), bytes([1, 0]), empty, np.array([0, 0]), scratch, seeds, True)
-    assert status == 2
-    assert seeds.tolist() == [42, 61]
-    assert scratch.tolist() == [-1., -1.]
-
-
 def test_history_choices_require_questions_and_one_int64_seed_per_history() -> None:
     import numpy as np
 
@@ -208,11 +191,9 @@ def test_history_choices_require_questions_and_one_int64_seed_per_history() -> N
 
 
 def test_replay_reads_noncanonical_boolean_storage_without_mutating_it() -> None:
-    from array import array
-
     import numpy as np
 
-    from nca.learning.relevance import ReplayedRelevance, replay_histories
+    from nca.learning.relevance import replay_histories
 
     raw = np.array([[2, 255, 0], [0, 7, 1]], dtype=np.uint8)
     raw.flags.writeable = False
@@ -223,50 +204,23 @@ def test_replay_reads_noncanonical_boolean_storage_without_mutating_it() -> None
         votes = replay_histories(rows, actions, verdicts, rows, actions, action_count=3, largest=0)
         np.testing.assert_array_equal(votes[:, :, 0], verdicts.astype(float))
         np.testing.assert_array_equal(votes[:, :, 1], ~verdicts)
-    learner = ReplayedRelevance(0, largest=0)
-    learner._append_columns(array("q"), actions[0], good[0], [0, 1, 2])
-    assert learner.votes_many([((), i) for i in range(3)]).tolist() == [[1, 0], [1, 0], [0, 1]]
 
 
-def test_negative_query_in_final_history_prevents_native_publication() -> None:
+def test_a_reading_below_zero_in_the_last_history_prevents_any_answer() -> None:
     import numpy as np
 
-    from nca.learning.relevance import ReplayedRelevance, replay_histories
+    from nca import native
+    from nca.learning.relevance import replay_histories
 
-    learner = ReplayedRelevance(1, largest=1)
-    rows = np.zeros((2, 1, 1), dtype=np.int64)
-    actions = np.zeros((2, 1), dtype=np.int64)
+    rows, actions, good = np.zeros((2, 1, 1), dtype=np.int64), np.zeros((2, 1), dtype=np.int64), np.ones((2, 1), dtype=bool)
     queries = np.array([[0], [-1]], dtype=np.int64)
     with pytest.raises(ValueError):
-        replay_histories(rows, actions, np.ones_like(actions, dtype=bool), queries, actions,
-                         action_count=1, largest=1)
-    state = (*learner._fresh_records(1), *learner._fresh_classes(8))
-    before = [column.copy() for column in state]
-    tallies = np.full(4, -1.)
-    with pytest.raises(learner._native.EpisodeError):
-        learner._native.relevance_replay(*state, 1, 1, 0., 1e-9, False, rows.ravel(), actions.ravel(),
-                                         bytes([1, 1]), queries.ravel(), actions.ravel(), tallies, True, True, 2)
-    for column, saved in zip(state, before, strict=True):
-        np.testing.assert_array_equal(column, saved)
-    assert tallies.tolist() == [-1.] * 4
-
-
-def test_replay_checks_each_observed_width_before_encoding() -> None:
-    from nca.learning.relevance import ReplayedRelevance
-
-    class ChangingRow(list[int]):
-        def __len__(self) -> int:
-            return 2
-
-    learner = ReplayedRelevance(2, largest=1)
-    learner.judge((1, 2), "a", True)
-    before = learner._values.copy()
-    short, long = ChangingRow([3]), ChangingRow([4, 5, 6])
-    with pytest.raises(ValueError, match="2 components"):
-        learner.judge(short, "b", False)
-    # The two actual row lengths still add up to the expected buffer size.
-    with pytest.raises(ValueError, match="2 components"):
-        learner.votes_many([(short, "a"), (long, "b")])
-    assert learner.judgements == 1
-    assert learner._values == before
-    assert learner.votes_many([([1, 2], "a")]).tolist() == learner.votes_many([((1, 2), "a")]).tolist()
+        replay_histories(rows, actions, good, queries, actions, action_count=1, largest=1)
+    kernel, tallies, seeds = native.required("relevance"), np.full(4, -1.0), np.array([42, 61])
+    replay = kernel.replay(1, 1, 0.0, 1e-9, False)
+    columns = (2, 1, rows.ravel(), actions.ravel(), bytes([1, 1]), queries.ravel(), actions.ravel())
+    with pytest.raises(kernel.EpisodeError):
+        kernel.replayed_votes(replay, *columns, tallies)
+    with pytest.raises(kernel.EpisodeError):
+        kernel.replayed_choices(replay, *columns, seeds)
+    assert tallies.tolist() == [-1.0] * 4 and seeds.tolist() == [42, 61]

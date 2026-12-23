@@ -1,0 +1,15 @@
+include "./learning/anchored_scenes.elisa.inc"
+
+# Which values mark a place in a scene, and the least corners of their boxes row by row (AnchoredScenes).
+def anchors(axes: i64, positions: view[i64], values: view[i64], kinds: i64) -> SceneAnchors error[SceneError] can[Memory.Allocate, Abort.Panic]:
+    raise SceneError.Shape if axes < 0 or kinds < 0
+    try AnchoredScenes::anchors(GivenScene{axes: axes.usize(), positions: positions, values: values}, kinds.usize())
+
+# What each probe, a row of `probes`, reads in a scene.
+def readings(axes: i64, positions: view[i64], values: view[i64], probes: view[i64]) -> darray[i64] error[SceneError] can[Memory.Allocate, Abort.Panic]:
+    raise SceneError.Shape if axes < 0
+    try AnchoredScenes::read(GivenScene{axes: axes.usize(), positions: positions, values: values}, probes)
+
+export pymodule anchors:
+    fn anchors
+    fn readings

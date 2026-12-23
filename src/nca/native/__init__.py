@@ -68,6 +68,8 @@ _SQLITE_KERNELS = frozenset(Path(__file__).with_name(name).resolve() for name in
 
 ABI = Path(__file__).with_name("abi")
 """The folder of `expert_abi.elisa`, which experts and kernels include for the slot calls of ABI version 3."""
+PUBLIC = Path(__file__).with_name("public")
+"""The folder of Elisa sources that packages compile into programs of their own."""
 
 
 def compile_flags(learn: Path | None = None) -> tuple[str, ...]:
@@ -81,7 +83,8 @@ def compile_flags(learn: Path | None = None) -> tuple[str, ...]:
         missing = [name for name in LEARN_INTERFACES if not Path(folder, name).is_file()]
         if missing:
             raise ValueError(f"Incomplete Elisa Learn source folder {folder}, missing {', '.join(missing)}")
-    return ("-Wnever-leak=strict", "-fstrict-fp", "-I", str(ABI), *(("-I", str(Path(folder).resolve())) if folder else ()))
+    return ("-Wnever-leak=strict", "-fstrict-fp", "-I", str(ABI), "-I", str(PUBLIC),
+            *(("-I", str(Path(folder).resolve())) if folder else ()))
 
 
 def object_environment() -> dict[str, str]:

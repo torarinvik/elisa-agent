@@ -16,10 +16,12 @@ be read, and two structures may be the same when some reading of each is (§58.4
 The parts, their marks and what joins them are the caller's.
 """
 
-from collections import Counter
-from collections.abc import Collection, Hashable, Iterator, Sequence
-from itertools import product
-from math import prod
+from collections.abc import Callable, Collection, Hashable, Iterable, Iterator, Sequence
+from itertools import accumulate, chain, pairwise, product
+from types import ModuleType
+from typing import Any
+
+from nca import native
 
 Structure = tuple[Sequence[Hashable], Collection[tuple[int, int]]]
 """The mark of each part and the pairs of parts that are joined; a join holds both ways."""
@@ -27,15 +29,27 @@ Doubt = Sequence[Collection[tuple[int, int]]]
 """The ways one place of a structure may be read, each a set of joins."""
 
 
-def _near(structure: Structure) -> list[set[int]]:
-    marks, joins = structure
-    near: list[set[int]] = [set() for _ in marks]
-    for one, other in joins:
-        if one == other or not (0 <= one < len(marks) and 0 <= other < len(marks)):
-            raise ValueError("a join is between two different parts of the structure")
-        near[one].add(other)
-        near[other].add(one)
-    return near
+def _refusing(kernel: ModuleType, call: Callable[..., Any], *given: Any) -> Any:
+    try:
+        return call(*given)
+    except kernel.StructureError as error:
+        raise ValueError("a join is between two different parts of the structure") from error
+
+
+def _flat(joins: Iterable[tuple[int, int]]) -> list[int]:
+    return [part for join in joins for part in join]
+
+
+def _laid(doubts: Sequence[Doubt]) -> tuple[list[int], list[int], list[int]]:
+    """The joins of every way end to end, where each way ends, and where each doubt ends among the ways."""
+    ways = [list(way) for doubt in doubts for way in doubt]
+    return _flat(chain.from_iterable(ways)), list(accumulate(map(len, ways))), list(accumulate(map(len, doubts)))
+
+
+def _coded(*marks: Sequence[Hashable]) -> list[list[int]]:
+    """Marks as numbers, equal ones alike."""
+    names: dict[Hashable, int] = {}
+    return [[names.setdefault(mark, len(names)) for mark in each] for each in marks]
 
 
 def described(structures: Sequence[Structure]) -> list[list[int]]:
@@ -45,48 +59,22 @@ def described(structures: Sequence[Structure]) -> list[list[int]]:
     joined to, taken until no round tells more parts apart. The numbers compare parts of all the structures
     given, and of those alone.
     """
-    nears = [_near(structure) for structure in structures]
-    names: dict[Hashable, int] = {}
-    held = [[names.setdefault(mark, len(names)) for mark in marks] for marks, _ in structures]
-    while True:
-        names = {}
-        told = [[names.setdefault((before[part], tuple(sorted(before[other] for other in near[part]))), len(names))
-                 for part in range(len(before))] for before, near in zip(held, nears, strict=True)]
-        if len(names) == len({number for numbers in held for number in numbers}):
-            return told
-        held = told
+    kernel = native.required("correspondence")
+    marks = _coded(*(marks for marks, _ in structures))
+    ends = list(accumulate(map(len, marks)))
+    numbers = _refusing(kernel, kernel.described, list(chain.from_iterable(marks)), ends,
+                        _flat(join for _, joins in structures for join in joins),
+                        list(accumulate(len(joins) for _, joins in structures)))
+    return [numbers[start:stop] for start, stop in pairwise([0, *ends])]
 
 
 def renaming(first: Structure, second: Structure) -> tuple[int, ...] | None:
     """For each part of the first structure the part of the second it is paired with, or nothing if no pairing
     keeps marks and joins."""
-    mine, theirs = described([first, second])
-    if sorted(mine) != sorted(theirs):
-        return None
-    near, other = _near(first), _near(second)
-    alike: dict[int, list[int]] = {}
-    for part, number in enumerate(theirs):
-        alike.setdefault(number, []).append(part)
-    order = sorted(range(len(mine)), key=lambda part: (len(alike[mine[part]]), -len(near[part])))
-    paired: dict[int, int] = {}
-    taken: set[int] = set()
-
-    def pair(place: int) -> bool:
-        if place == len(order):
-            return True
-        part = order[place]
-        for partner in alike[mine[part]]:
-            if partner not in taken and all((paired[earlier] in other[partner]) == (earlier in near[part])
-                                            for earlier in paired):
-                paired[part] = partner
-                taken.add(partner)
-                if pair(place + 1):
-                    return True
-                del paired[part]
-                taken.discard(partner)
-        return False
-
-    return tuple(paired[part] for part in range(len(mine))) if pair(0) else None
+    kernel = native.required("correspondence")
+    mine, theirs = _coded(first[0], second[0])
+    found, *partners = _refusing(kernel, kernel.renaming, mine, _flat(first[1]), theirs, _flat(second[1]))
+    return tuple(partners) if found else None
 
 
 def alike(first: Structure, second: Structure) -> bool:
@@ -113,16 +101,7 @@ def may_be_alike(first: Structure, second: Structure, mine: Sequence[Doubt] = ()
     Readings are compared only where as many parts have each number of joins. A structure with more than
     ``most`` readings is taken as it was given.
     """
-    def tally(structure: Structure) -> tuple[int, ...]:
-        met = Counter(part for join in structure[1] for part in join)
-        return tuple(sorted(met[part] for part in range(len(structure[0]))))
-
-    def ways(structure: Structure, doubts: Sequence[Doubt]) -> list[Structure]:
-        return list(readings(structure, doubts)) if prod(map(len, doubts)) <= most else [structure]
-
-    if len(first[0]) != len(second[0]):
-        return False
-    held: dict[tuple[int, ...], list[Structure]] = {}
-    for way in ways(second, theirs):
-        held.setdefault(tally(way), []).append(way)
-    return any(alike(way, other) for way in ways(first, mine) for other in held.get(tally(way), ()))
+    kernel = native.required("correspondence")
+    marks, others = _coded(first[0], second[0])
+    return bool(_refusing(kernel, kernel.may_be_alike, marks, _flat(first[1]), others, _flat(second[1]),
+                          *_laid(mine), *_laid(theirs), most))

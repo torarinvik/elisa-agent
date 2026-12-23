@@ -2,8 +2,9 @@ from itertools import combinations, permutations
 from random import Random
 
 import pytest
+from structure_references import reference_described, reference_may_be_alike, reference_renaming
 
-from nca.learning.correspondence import Structure, alike, described, may_be_alike, readings, renaming
+from nca.learning.correspondence import Doubt, Structure, alike, described, may_be_alike, readings, renaming
 
 RING: Structure = ((0,) * 6, [(0, 1), (1, 2), (2, 3), (3, 4), (4, 5), (5, 0)])
 RINGS: Structure = ((0,) * 6, [(0, 1), (1, 2), (2, 0), (3, 4), (4, 5), (5, 3)])
@@ -85,3 +86,51 @@ def test_structures_read_with_doubts_may_be_the_same_where_some_reading_of_each_
     assert not may_be_alike(read, ((0,) * 4, [(0, 1), (2, 3)]), [doubt])
     assert not may_be_alike(read, ((0,) * 5, [(0, 1), (1, 2), (2, 3)]), [doubt])
     assert may_be_alike(read, line, [doubt], most=4) is False and may_be_alike(read, read, [doubt], [doubt], most=4)
+
+
+def _drawn(drawn: Random, size: int, share: float) -> Structure:
+    marks = tuple(drawn.choice(["a", None, (1, 2)][:drawn.choice([1, 1, 3])]) for _ in range(size))
+    return marks, [pair if drawn.random() < 0.5 else pair[::-1] for pair in combinations(range(size), 2)
+                   if drawn.random() < share]
+
+
+def _doubted(drawn: Random, size: int) -> list[Doubt]:
+    return [[[(one, other) for one, other in (drawn.sample(range(size), 2) for _ in range(drawn.randrange(3)))]
+             for _ in range(drawn.randrange(1, 4))] for _ in range(drawn.randrange(3))] if size > 2 else []
+
+
+@pytest.mark.parametrize("seed", range(200))
+def test_structures_are_told_apart_as_by_the_reference(seed: int) -> None:
+    """Random structures, renamed ones, ones a join short, with doubts and without: the same numbers, the same pairing
+    among all that would do, and the same answer where readings are doubted."""
+    drawn = Random(seed)
+    size, share = drawn.randrange(12), drawn.choice([0.1, 0.4, 0.9])
+    first = _drawn(drawn, size, share)
+    names = list(range(size))
+    drawn.shuffle(names)
+    second = _renamed(first, names) if size and drawn.random() < 0.7 else _drawn(drawn, size + drawn.randrange(2), share)
+    if drawn.random() < 0.3:
+        second = second[0], second[1][1:]
+    assert described([first, second, first]) == reference_described([first, second, first])
+    assert renaming(first, second) == reference_renaming(first, second)
+    mine, theirs, most = _doubted(drawn, size), _doubted(drawn, len(second[0])), drawn.choice([2, 20_000])
+    assert (may_be_alike(first, second, mine, theirs, most)
+            == reference_may_be_alike(first, second, mine, theirs, most))
+
+
+def test_a_join_given_twice_is_one_join_and_a_malformed_one_is_always_refused() -> None:
+    twice: Structure = ((0,) * 3, [(0, 1), (1, 0), (1, 2)])
+    once: Structure = ((0,) * 3, [(0, 1), (1, 2)])
+    assert alike(twice, once) and may_be_alike(twice, once, most=0) and may_be_alike(once, twice)
+    for join in ((0, 0), (0, 3), (-1, 0)):
+        with pytest.raises(ValueError):
+            may_be_alike(once, ((0,) * 3, [join]))
+        with pytest.raises(ValueError):
+            may_be_alike(once, once, [[[join]]])
+
+
+def test_long_structures_are_paired_without_a_limit_on_their_parts() -> None:
+    size = 3000
+    line: Structure = ((0,) * size, [(part, part + 1) for part in range(size - 1)])
+    found = renaming(line, _renamed(line, list(range(size))[::-1]))
+    assert found is not None and sorted(found) == list(range(size))

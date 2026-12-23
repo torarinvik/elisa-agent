@@ -701,6 +701,22 @@ handles as plain values; every function that may open or close a library
 carries an explicit `can Global{Read,Write}` grant at its call sites, and
 the entries that use it never release the interpreter lock.
 
+### Elisa sources that packages may include
+
+A package compiles Elisa sources of the core from two folders alone. `nca.native.compile_flags()` passes
+both with `-I`, so an include gives the bare file name. All other Elisa sources under `src/nca/native`
+are internal: they move and change without notice, and no package includes them.
+
+- [`native/abi`](src/nca/native/abi) holds what separately built libraries must agree on:
+  `expert_abi.elisa` (calls of experts, with `manifest.elisa`), `expert_requests.elisa` and
+  `request_turns.elisa` (experts that ask while they work), `numeric_wire.elisa` (numbers in bytes), and
+  `working_channel.elisa` and `page_window.elisa` (the layout of route storage and of pages read from memory).
+- [`native/public`](src/nca/native/public) holds sources that a program compiles into itself and shares
+  with no other library: `delayed_feedback.elisa`, decisions whose outcomes come later.
+
+Files of these folders include each other, Elisa's standard library and Elisa Learn, and nothing internal;
+`tests/test_layout.py` checks it.
+
 ### Manifests in expert libraries
 
 An expert library describes itself ([§93](theory/interface/93-manifests-in-expert-libraries.md)):
@@ -2999,7 +3015,7 @@ payload immutable and provide its true count. The proof does not verify
 those obligations, the native code, or a wall-clock deadline.
 
 The native `DelayedFeedback` window in
-`native/learning/delayed_feedback.elisa.inc` assigns a stream and sequence
+`native/public/delayed_feedback.elisa` assigns a stream and sequence
 number to each recorded decision. Its fixed storage is allocated at
 opening. A single owner can settle tickets in any order and consume them
 in decision order. A full window rejects new decisions without evicting

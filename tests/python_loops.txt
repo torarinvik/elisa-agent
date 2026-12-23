@@ -44,10 +44,10 @@
 9 43 src/nca/ladder/rungs.py
 5 15 src/nca/learning/affine.py
 4 25 src/nca/learning/amending.py
-14 46 src/nca/learning/anchors.py
+13 46 src/nca/learning/anchors.py
 13 38 src/nca/learning/apprentice.py
 3 7 src/nca/learning/behaviour_table.py
-26 63 src/nca/learning/correspondence.py
+16 21 src/nca/learning/correspondence.py
 40 175 src/nca/learning/discovery.py
 2 23 src/nca/learning/evaluation.py
 34 91 src/nca/learning/exchange.py
@@ -55,7 +55,8 @@
 2 18 src/nca/learning/foresight.py
 8 40 src/nca/learning/gaze.py
 2 9 src/nca/learning/hub.py
-57 398 src/nca/learning/inquiry.py
+2 9 src/nca/learning/indexed_inquiry.py
+44 128 src/nca/learning/inquiry.py
 3 62 src/nca/learning/interfaces.py
 12 49 src/nca/learning/native_search.py
 8 23 src/nca/learning/numeric.py
@@ -76,7 +77,7 @@
 18 142 src/nca/learning/references/witness.py
 18 84 src/nca/learning/regional.py
 1 8 src/nca/learning/relations.py
-33 215 src/nca/learning/relevance.py
+26 83 src/nca/learning/relevance.py
 19 134 src/nca/learning/retention/acquisition_objects.py
 3 16 src/nca/learning/retention/export_objects.py
 7 57 src/nca/learning/retention/numeric_objects.py
