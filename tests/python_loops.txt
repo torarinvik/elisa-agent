@@ -67,6 +67,7 @@
 37 130 src/nca/learning/references/exchange.py
 5 24 src/nca/learning/references/questions.py
 4 39 src/nca/learning/references/rounds.py
+99 311 src/nca/learning/references/signs.py
 7 18 src/nca/learning/references/subjects.py
 32 177 src/nca/learning/references/takeover.py
 18 142 src/nca/learning/references/witness.py
@@ -79,7 +80,7 @@
 6 30 src/nca/learning/retention/regional_objects.py
 11 45 src/nca/learning/retention/tree_objects.py
 2 25 src/nca/learning/rounds.py
-99 310 src/nca/learning/signs.py
+26 101 src/nca/learning/signs.py
 36 175 src/nca/learning/state_machine.py
 16 52 src/nca/learning/takeover.py
 8 31 src/nca/learning/vector.py
