@@ -265,8 +265,12 @@ module Closures:
             else:
                 WordTables::append(&tables.closures.keys, key[:])
                 tables.closures.facts.push(ClosureFacts{standing: ClosureStanding.Unfinished, first: 0, stop: 0, fired: 0, fired_stop: 0})
-                growth: mutable Growth = Growth{number: tables.closures.facts.count.i64() - 1, members: [], fired: [], next: 0, met: NumberMaps::empty()}
-                completed(rules, tables, &growth, chosen, list)
+                number: i64 = tables.closures.facts.count.i64() - 1
+                # Its lists would otherwise stay in the tables' memory.
+                region growing:
+                    growth: mutable Growth = Growth{number: number, members: [], fired: [], next: 0, met: NumberMaps::empty()}
+                    _ = completed(rules, tables, &growth, chosen, list)
+                number
 
         def is_total(tables: SearchTables&, closure: i64) -> bool can[Abort.Panic]:
             tables.closures.facts[closure].standing != ClosureStanding.Bounded

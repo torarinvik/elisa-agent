@@ -26,33 +26,34 @@ struct Frontier:
 
 # The goal of a request, which must have as many types to start from as it was written from: one of these that is
 # no type can make a text with others.
-def asked(planner: mutable RoutePlanner&, request: view[u8], inputs: i64, fuel: i64, required: view[i64]) -> Goal error[PlannerError] can[Memory.Allocate, Abort.Panic]:
+def asked(planner: mutable RoutePlanner&, request: view[u8], inputs: i64, fuel: i64, required: view[i64]) -> Goal error[PlannerError] can[Memory.Allocate, Memory.Release, Abort.Panic]:
+    RoutePlans::rested(planner)
     goal: Goal = try RoutePlans::requested(&planner.state, request, fuel, required)
     raise PlannerError.Malformed if WordTables::entry(&planner.state.search.tables.lists, goal.list).len.i64() != inputs
     goal
 
 # The first plan at the least depth, for a request like `a seq[b] -> c`, which has two inputs.
-def shallow(planner: mutable RoutePlanner&, request: view[u8], inputs: i64, fuel: i64, required: view[i64]) -> Route error[PlannerError] can[Memory.Allocate, Abort.Panic]:
+def shallow(planner: mutable RoutePlanner&, request: view[u8], inputs: i64, fuel: i64, required: view[i64]) -> Route error[PlannerError] can[Memory.Allocate, Memory.Release, Abort.Panic]:
     plan: i64 = try RoutePlans::direct(&planner.state, required[0:0], try asked(planner, request, inputs, fuel, required))
     plans: i64[1] = [plan]
     Route{run: Rules::count(&planner.state.rules), plan: plan, nodes: RoutePlans::described(&planner.state, plans[:])}
 
 # The same for the shortest run of the rules installed first that has a plan.
-def stable(planner: mutable RoutePlanner&, request: view[u8], inputs: i64, fuel: i64, required: view[i64]) -> Route error[PlannerError] can[Memory.Allocate, Abort.Panic]:
+def stable(planner: mutable RoutePlanner&, request: view[u8], inputs: i64, fuel: i64, required: view[i64]) -> Route error[PlannerError] can[Memory.Allocate, Memory.Release, Abort.Panic]:
     found: FoundRoute = try RoutePlans::stable(&planner.state, required[0:0], try asked(planner, request, inputs, fuel, required))
     plans: i64[1] = [found.plan]
     Route{run: found.run, plan: found.plan, nodes: RoutePlans::described(&planner.state, plans[:])}
 
 # The plan that calls rule `expert` on the request's inputs in their order, or -1 where it does not fit or a slot of it
 # has no route.
-def bound(planner: mutable RoutePlanner&, request: view[u8], inputs: i64, fuel: i64, required: view[i64], expert: i64) -> Route error[PlannerError] can[Memory.Allocate, Abort.Panic]:
+def bound(planner: mutable RoutePlanner&, request: view[u8], inputs: i64, fuel: i64, required: view[i64], expert: i64) -> Route error[PlannerError] can[Memory.Allocate, Memory.Release, Abort.Panic]:
     raise PlannerError.Unknown if expert < 0 or expert >= Rules::count(&planner.state.rules)
     plan: i64 = try RoutePlans::bound(&planner.state, required[0:0], expert, try asked(planner, request, inputs, fuel, required))
     plans: i64[1] = [plan]
     Route{run: Rules::count(&planner.state.rules), plan: plan, nodes: RoutePlans::described(&planner.state, plans[:])}
 
 # The cheapest plan, or with the rules' error rates every plan worth its cost.
-def priced(planner: mutable RoutePlanner&, request: view[u8], inputs: i64, fuel: i64, required: view[i64], length: i64, expected: bool, compensated: bool, rates: view[f64]) -> Frontier error[PlannerError] can[Memory.Allocate, Abort.Panic]:
+def priced(planner: mutable RoutePlanner&, request: view[u8], inputs: i64, fuel: i64, required: view[i64], length: i64, expected: bool, compensated: bool, rates: view[f64]) -> Frontier error[PlannerError] can[Memory.Allocate, Memory.Release, Abort.Panic]:
     kept: darray[PricedPlan] = try RoutePlans::priced(&planner.state, required[0:0], try asked(planner, request, inputs, fuel, required), Pricing{length: length, expected: expected, compensated: compensated, rates: rates})
     plans: darray[i64] = [found.plan for found in kept]
     Frontier{plans: plans, costs: [found.cost for found in kept], risks: [found.risk for found in kept], nodes: RoutePlans::described(&planner.state, plans[:])}
@@ -69,7 +70,7 @@ struct Missing:
 
 # Every contract with up to `arity` inputs that would give a request without a plan one. The stand-ins stay installed,
 # so ask a twin.
-def gaps(planner: mutable RoutePlanner&, request: view[u8], inputs: i64, fuel: i64, required: view[i64], arity: i64) -> Missing error[PlannerError] can[Memory.Allocate, Abort.Panic]:
+def gaps(planner: mutable RoutePlanner&, request: view[u8], inputs: i64, fuel: i64, required: view[i64], arity: i64) -> Missing error[PlannerError] can[Memory.Allocate, Memory.Release, Abort.Panic]:
     found: mutable RouteGaps = Gaps::none()
     try Gaps::single(&planner.state, required[0:0], try asked(planner, request, inputs, fuel, required), arity, &found)
     Missing{inputs: found.inputs.values[:].clone(), ends: found.inputs.ends[:].clone(), outputs: found.outputs[:].clone(), experts: found.experts[:].clone(), plans: found.plans[:].clone(), nodes: RoutePlans::described(&planner.state, found.plans[:])}
@@ -80,7 +81,7 @@ def twin(planner: RoutePlanner&) -> RoutePlanner can[Memory.Allocate, Abort.Pani
 
 # A source and a target for each new connector on a way to the goal that needs the fewest, at most `most`, none of
 # them a line `source -> target` of `refused`; or one -1 where there is no such way.
-def connectors(planner: mutable RoutePlanner&, request: view[u8], inputs: i64, fuel: i64, required: view[i64], most: i64, refused: view[u8]) -> darray[i64] error[PlannerError] can[Memory.Allocate, Abort.Panic]:
+def connectors(planner: mutable RoutePlanner&, request: view[u8], inputs: i64, fuel: i64, required: view[i64], most: i64, refused: view[u8]) -> darray[i64] error[PlannerError] can[Memory.Allocate, Memory.Release, Abort.Panic]:
     goal: Goal = try asked(planner, request, inputs, fuel, required)
     pairs: darray[i64] = try RoutePlans::pairs(&planner.state, refused)
     get Gaps::connectors(&planner.state, required[0:0], goal, most, pairs[:]) else return [-1]

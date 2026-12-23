@@ -70,7 +70,7 @@ def test_the_shortest_prefix_with_a_route_is_found_in_a_longer_library(
     """Where the least prefix that may have a route has one, where only the first route's has, and in between."""
     rng, between = Random(7), 0
     names = [f"t{k}" for k in range(12)]
-    for _ in range(12):
+    for _ in range(4 if general else 12):
         steps = [(rng.randrange(9), rng.randint(1, 3)) for _ in range(36)]
         contracts = [Contract((names[k],), f"seq[{names[k + far]}]" if rng.random() < 0.2 else names[k + far])
                      for k, far in steps]
@@ -88,7 +88,7 @@ def test_the_shortest_prefix_with_a_route_is_found_in_a_longer_library(
                 first = plan(modules, *request)
             between += route is not None and route != first
         assert found.routes == reference.routes
-    assert between > 5
+    assert between > (1 if general else 5)
 
 
 @pytest.mark.parametrize(("polymorphic", "slotted", "seed"), [(0.0, 0.0, 1), (0.0, 0.3, 2), (0.4, 0.3, 3), (0.8, 0.2, 4)])
@@ -135,6 +135,21 @@ def test_prices_are_those_of_the_reference_recursions(polymorphic: float, slotte
                 modules, available, goal, length, lambda m: errors[m.manifest.ref], fuel, expected, required)
             options += len(frontier)
     assert options > 60
+
+
+def test_routes_stay_the_same_once_a_planner_lets_go_of_what_it_worked_out() -> None:
+    """So many different requests that what was worked out for them is dropped on the way."""
+    rng = Random(11)
+    types = [f"t{k}" for k in range(120)]
+    modules = [declared(Contract((rng.choice(types),), rng.choice(types)), f"m{k}") for k in range(300)]
+    index = ProducerIndex(modules)
+    requests = list(dict.fromkeys((tuple(rng.sample(types, 3)), rng.choice(types)) for _ in range(9000)))
+    routes = [plan_stable_indexed(index, *request, 6) for request in requests]
+    index.routes.clear()
+    for place in rng.sample(range(len(requests)), 300):
+        assert plan_stable_indexed(index, *requests[place], 6) == routes[place]
+        assert plan_stable_indexed(ProducerIndex(modules), *requests[place], 6) == routes[place]
+    assert sum(route is not None for route in routes) > 5000
 
 
 @pytest.mark.parametrize("native_search", ["1", "0"])

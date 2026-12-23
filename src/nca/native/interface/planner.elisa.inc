@@ -3,7 +3,8 @@ A planner over installed experts that keeps what it finds (THEORY §2, §12), as
 
 `planner_open` makes one without experts. A request may take `most_steps` steps and nest `most_nested` deep,
 each level of which needs about 2 KB of stack: 200 suit a thread with half a megabyte. A planner is used by one
-thread at a time.
+thread at a time. It keeps its routes, and until that has grown to some hundred
+megabytes what it worked out on the way to them.
 
 `planner_add` installs experts after those before. `contracts` has a line for each: its inputs, an
 arrow and its output, as in `image seq[text] -> label`. One space parts the types, and `?a` is a type variable. An
@@ -129,6 +130,7 @@ module PlannerInterface:
 
         # The gaps of a request, found in a planner of their own, as numbers of this one's types.
         def missing(planner: mutable RoutePlanner&, text: view[u8], required: view[i64], excluded: view[i64], depth: i64, arity: i64) -> RouteGaps error[PlannerError] can[Memory.Allocate, Memory.Release, Abort.Panic]:
+            RoutePlans::rested(planner)
             raise PlannerError.Unknown if not installed(planner, excluded)
             # The twin starts with every type the request names.
             _ = try RoutePlans::requested(&planner.state, text, depth, required)
@@ -148,7 +150,8 @@ module PlannerInterface:
                 words.push(gap)
 
         # The pairs of a way with the fewest new connectors, or one -1 where there is none.
-        def connected(planner: mutable RoutePlanner&, text: view[u8], excluded: view[i64], most: i64, refused: view[i64]) -> darray[i64] error[PlannerError] can[Memory.Allocate, Abort.Panic]:
+        def connected(planner: mutable RoutePlanner&, text: view[u8], excluded: view[i64], most: i64, refused: view[i64]) -> darray[i64] error[PlannerError] can[Memory.Allocate, Memory.Release, Abort.Panic]:
+            RoutePlans::rested(planner)
             raise PlannerError.Unknown if not installed(planner, excluded)
             goal: Goal = try RoutePlans::requested(&planner.state, text, 1, excluded[0:0])
             get Gaps::connectors(&planner.state, excluded, goal, most, refused) else return [-1]
@@ -170,7 +173,8 @@ module PlannerInterface:
             for index, word in words.enumerate() |output| -> Success:
                 output[index] <- word
 
-        def routed(planner: mutable RoutePlanner&, text: view[u8], required: view[i64], excluded: view[i64], depth: i64, stable: bool) -> FoundRoute error[PlannerError] can[Memory.Allocate, Abort.Panic]:
+        def routed(planner: mutable RoutePlanner&, text: view[u8], required: view[i64], excluded: view[i64], depth: i64, stable: bool) -> FoundRoute error[PlannerError] can[Memory.Allocate, Memory.Release, Abort.Panic]:
+            RoutePlans::rested(planner)
             raise PlannerError.Unknown if not installed(planner, excluded)
             goal: Goal = try RoutePlans::requested(&planner.state, text, depth, required)
             if stable:
@@ -178,13 +182,15 @@ module PlannerInterface:
             else:
                 FoundRoute{run: Rules::count(&planner.state.rules), plan: try RoutePlans::direct(&planner.state, excluded, goal)}
 
-        def called(planner: mutable RoutePlanner&, expert: i64, text: view[u8], excluded: view[i64], depth: i64) -> i64 error[PlannerError] can[Memory.Allocate, Abort.Panic]:
+        def called(planner: mutable RoutePlanner&, expert: i64, text: view[u8], excluded: view[i64], depth: i64) -> i64 error[PlannerError] can[Memory.Allocate, Memory.Release, Abort.Panic]:
+            RoutePlans::rested(planner)
             asked: i64[1] = [expert]
             raise PlannerError.Unknown if not installed(planner, excluded) or not installed(planner, asked[:])
             goal: Goal = try RoutePlans::requested(&planner.state, text, depth, excluded[0:0])
             try RoutePlans::bound(&planner.state, excluded, expert, goal)
 
-        def priced(planner: mutable RoutePlanner&, text: view[u8], required: view[i64], excluded: view[i64], depth: i64, pricing: Pricing) -> darray[PricedPlan] error[PlannerError] can[Memory.Allocate, Abort.Panic]:
+        def priced(planner: mutable RoutePlanner&, text: view[u8], required: view[i64], excluded: view[i64], depth: i64, pricing: Pricing) -> darray[PricedPlan] error[PlannerError] can[Memory.Allocate, Memory.Release, Abort.Panic]:
+            RoutePlans::rested(planner)
             raise PlannerError.Unknown if not installed(planner, excluded)
             RoutePlans::priced(&planner.state, excluded, try RoutePlans::requested(&planner.state, text, depth, required), pricing)
 
@@ -215,7 +221,7 @@ module PlannerInterface:
                 found: added_libraries(at(handle), &found, paths, sizes)
                 error _: Folder
 
-        def route(handle: uintptr, request: view[u8], required: view[i64], excluded: view[i64], depth: i64, stable: u32, nodes: mutable view[i64], found: mutable view[i64]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+        def route(handle: uintptr, request: view[u8], required: view[i64], excluded: view[i64], depth: i64, stable: u32, nodes: mutable view[i64], found: mutable view[i64]) -> i32 can[Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             return Shape if handle == 0 or found.len != 3
             catch routed(at(handle), request, required, excluded, depth, stable != 0):
                 best:
@@ -229,7 +235,7 @@ module PlannerInterface:
                 error reason:
                     refused(reason)
 
-        def call(handle: uintptr, expert: i64, request: view[u8], excluded: view[i64], depth: i64, nodes: mutable view[i64], found: mutable view[i64]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+        def call(handle: uintptr, expert: i64, request: view[u8], excluded: view[i64], depth: i64, nodes: mutable view[i64], found: mutable view[i64]) -> i32 can[Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             return Shape if handle == 0 or found.len != 2
             catch called(at(handle), expert, request, excluded, depth):
                 plan:
@@ -242,7 +248,7 @@ module PlannerInterface:
                 error reason:
                     refused(reason)
 
-        def price(handle: uintptr, request: view[u8], required: view[i64], excluded: view[i64], depth: i64, length: i64, expected: u32, rates: view[f64], plans: mutable view[i64], costs: mutable view[f64], risks: mutable view[f64], nodes: mutable view[i64], sizes: mutable view[i64]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+        def price(handle: uintptr, request: view[u8], required: view[i64], excluded: view[i64], depth: i64, length: i64, expected: u32, rates: view[f64], plans: mutable view[i64], costs: mutable view[f64], risks: mutable view[f64], nodes: mutable view[i64], sizes: mutable view[i64]) -> i32 can[Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             return Shape if handle == 0 or sizes.len != 2 or costs.len != plans.len or risks.len != plans.len
             catch priced(at(handle), request, required, excluded, depth, Pricing{length: length, expected: expected != 0, compensated: true, rates: rates}):
                 kept:
@@ -271,7 +277,7 @@ module PlannerInterface:
                 error reason:
                     refused(reason)
 
-        def connectors(handle: uintptr, request: view[u8], excluded: view[i64], most: i64, refused_pairs: view[i64], pairs: mutable view[i64], count: mutable view[i64]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+        def connectors(handle: uintptr, request: view[u8], excluded: view[i64], most: i64, refused_pairs: view[i64], pairs: mutable view[i64], count: mutable view[i64]) -> i32 can[Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             return Shape if handle == 0 or count.len != 1 or refused_pairs.len % 2 != 0
             catch connected(at(handle), request, excluded, most, refused_pairs):
                 found:

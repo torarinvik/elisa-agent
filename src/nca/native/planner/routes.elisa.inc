@@ -106,6 +106,24 @@ module RoutePlans:
                     numbers.push(charged[slot].fixed if slot < charged.count else 0.0)
                     numbers.push(charged[slot].per_element if slot < charged.count else 0.0)
 
+        # How many words of closures and settled goals are kept between requests. A planner with 300 experts then took
+        # up to 560 MB, as the memory also has the lists that these have outgrown.
+        const MostWorkedOut: usize = 4194304
+
+        def worked_out(search: RouteSearch&) -> usize:
+            search.tables.closures.levels.keys.count + search.tables.closures.members.count + search.tables.closures.fired.count + search.elements.listed.values.count + search.plans.asked.words.count + search.tables.selections.keys.words.count
+
+        def renewed(state: PlannerState&) -> RoutePlanner can[Memory.Allocate, Abort.Panic]:
+            region memory(65536)
+            search: mutable RouteSearch = Planner::empty(state.search.cost.most_steps, state.search.cost.most_nested)
+            search.tables.types <- state.search.tables.types.clone()
+            search.tables.lists <- state.search.tables.lists.clone()
+            search.plans.nodes <- state.search.plans.nodes.clone()
+            RoutePlanner{memory: move memory, state: PlannerState{rules: state.rules.clone(), search: search, kept: state.kept.clone()}}
+
+        def dropped(planner: RoutePlanner) -> void can[Memory.Release]:
+            destroy planner
+
         # The contracts a text has, one a line.
         def declarations(types: mutable TypeTable&, text: view[u8]) -> darray[Declaration] error[PlannerError] can[Memory.Allocate, Abort.Panic]:
             while start < text.len |types, start: usize = 0, found: darray[Declaration] = []| -> found:
@@ -119,6 +137,15 @@ module RoutePlans:
         def created(most_steps: i64, most_nested: i64) -> RoutePlanner can[Memory.Allocate, Abort.Panic]:
             region memory(65536)
             RoutePlanner{memory: move memory, state: PlannerState{rules: Rules::empty(), search: Planner::empty(most_steps, most_nested), kept: nothing_kept()}}
+
+        # Before a request: lets go of what was worked out on the way to earlier answers, once that has grown large. The
+        # rules, the types, the plans and the stable routes stay as they are, with their numbers.
+        def rested(planner: mutable RoutePlanner&) -> void can[Memory.Allocate, Memory.Release, Abort.Panic]:
+            return if worked_out(&planner.state.search) <= MostWorkedOut
+            region fresh_scope:
+                fresh: RoutePlanner = renewed(&planner.state)
+                dropped(move planner[0])
+                planner[0] <- move fresh
 
         # A planner with the same rules and types, to try others in. It has found nothing yet.
         def twin(state: PlannerState&) -> RoutePlanner can[Memory.Allocate, Abort.Panic]:
