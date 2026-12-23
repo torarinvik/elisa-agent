@@ -48,6 +48,8 @@ and `store_recover` tell what a damaged one still holds, as `records.elisa.inc` 
 such records what an acquirer attempted and what a screen refused, as `histories.elisa.inc` says,
 under keys that `history_key` makes, as `attempt_keys.elisa.inc` says.
 
+The `signer` calls sign with a key that the library keeps, as `signers.elisa.inc` says.
+
 Learners, inquiries, relevance, scenes, wholes of parts, sameness of structures and programs (`learner`,
 `inquiry`, `relevance`, `scene`, `wholes`, `structures` and `programs` calls) are described in `learner`,
 `inquiry`, `relevance`, `scene`, `wholes`, `correspondence` and `programs` in the folder `learning`, and statistics for
@@ -104,6 +106,7 @@ include "./storage/histories.elisa.inc"
 include "./storage/attempt_keys.elisa.inc"
 include "./evidence/statistics.elisa.inc"
 include "./evidence/judgement.elisa.inc"
+include "./evidence/signers.elisa.inc"
 include "./evidence/evaluations.elisa.inc"
 include "./evidence/ladder.elisa.inc"
 include "./evidence/asking.elisa.inc"
@@ -331,6 +334,7 @@ module AgentInterface:
                 317: "the expert may have an effect that is not granted"
                 318: "the experts were chosen under another revision"
                 319: "an allowance is no number from nought on"
+                340: "the system has no random bytes to give"
                 _: PackageInterface::text(status)
 
         def create(path: cstr, identity: u64, transaction: u64, capacity: u64, receipt: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:

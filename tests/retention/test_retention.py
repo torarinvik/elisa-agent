@@ -168,7 +168,6 @@ def test_evaluator_must_return_boolean(memory: tuple[MemoryBackend, tuple[str, .
 
 
 def test_signed_baseline_is_verified(memory: tuple[MemoryBackend, tuple[str, ...]]) -> None:
-    pytest.importorskip("cryptography")
     from nca.evidence.trust import Ed25519Signer, Trust
 
     store, refs = memory

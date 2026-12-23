@@ -65,7 +65,7 @@ def test_audits_and_verifiers_match(monkeypatch: pytest.MonkeyPatch) -> None:
     assert found == answers()
 
 
-def test_signed_claims_are_checked_without_the_cryptography_package() -> None:
+def test_signed_claims_are_checked() -> None:
     issuer = "ed25519:fc51cd8e6218a1a38da47ed00230f0580816ed13ba3303ac5deb911548908025"  # RFC 8032's third key
     signature = ("8916ccb5ebdb82455d5d1ab311098ae781e66fa64c0f422fb11335d85c387b13"
                  "9ea319995dcff8f6c375773fb3d6ea94a4ef0889f81595542d067ff7b30f2705")
