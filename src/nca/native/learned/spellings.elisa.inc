@@ -2,7 +2,7 @@
 How the parts of learned experts are spelled in objects. Manifests are taken as they are spelled, so that what a part declares
 keeps its spelling in the whole.
 """
-include "../public/learned_objects.elisa"
+include "../public/learned/objects.elisa"
 include "../public/combined_experts.elisa"
 
 module Spellings:

@@ -786,11 +786,15 @@ are internal: they move and change without notice, and no package includes them.
   signs, `credit_learners.elisa` how much each way is believed at each place, and `part_learners.elisa` answers by
   their parts, which learners pass to each other. `gazes.elisa` follows blocks through a scene with few looks. Each
   saves what it holds as bytes that another process goes on from.
+  Public modules that belong together stand in a folder: [`public/learned`](src/nca/native/public/learned) has
+  learned experts as values (`values.elisa`), the learners that make them (`fitting.elisa`, `vectors.elisa`),
+  adding and running them (`experts.elisa`), and keeping them in a store and loading them again (`objects.elisa`,
+  `keeping.elisa`, `loading.elisa`). A program includes one as `learned/experts.elisa`.
 
 Files of these folders include each other, Elisa's standard library and Elisa Learn. A file of `public` may
 include an internal file in the private part of its module, and no other public file then includes the same
-one. What several public modules need stands in files of the folder `public/internal`, which
-are no interface: a program does not include them. `tests/test_layout.py` checks these rules. The compiler
+one. What several public modules need stands in files of the folder `public/internal`, the only
+one in `public` that is no interface: a program does not include them. `tests/test_layout.py` checks these rules. The compiler
 does not yet hide what a module includes in its private part, so a program's own names can still collide with
 internal ones.
 
