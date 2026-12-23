@@ -126,6 +126,17 @@ Measurements, including negative results, are in the dated research diary.
     uv sync
     uv run pytest
 
+The tests of native code are skipped until they find an Elisa compiler, its
+runtime object and Elisa Learn's sources, and the kernels that this builds:
+
+    export ELISA_STAGE1=path/to/elisac-stage1 ELISA_RUNTIME_OBJ=path/to/elisacore_runtime.o
+    export ELISA_LEARN_SOURCES=path/to/elisa-learn/src
+    uv run python -m nca.native
+    uv run python -m nca.native page_journal
+
+The last kernel needs SQLite, whose headers and library are in the package
+`libsqlite3-dev` on Debian and Ubuntu.
+
 `tests/python_loops.txt` lists the Python that still loops, and a test fails
 when it grows: recurring work belongs in Elisa. `tests/published_interface.txt`
 lists the C functions that were published, and a test fails when one is lost or
