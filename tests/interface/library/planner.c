@@ -9,7 +9,7 @@
 
 enum {
     SMALL = 7, SHAPE = 20, FOLDER = 31, MALFORMED = 100, OPEN = 101, EXCEEDED = 102, UNKNOWN = 103, PRICE = 104,
-    GIVEN = -1, MAPPED = -2, WORDS = 200
+    REQUIRED = 305, RANK = 306, ANOTHER = 307, UNASKED = 308, GIVEN = -1, MAPPED = -2, WORDS = 200
 };
 
 /* A whole array as the two arguments a view takes, and a text without its zero. */
@@ -242,6 +242,101 @@ static void missing(void) {
     REQUIRE(found[0] == 5 && found[1] == -1);
 }
 
+/* What a repair says, the kinds of `elisa_agent_repair_next`. */
+enum { REACHED, WANTED, RANKING, FOUNDING, LOST };
+
+static uintptr_t repairing;
+static int64_t step[4], words[WORDS];
+
+static void begin(int32_t expected, const char *request, const int64_t *required, size_t inputs, int64_t attempts, int64_t missing,
+                  int64_t arity, int ranked, const char *joined) {
+    const int64_t limits[3] = {attempts, missing, arity};
+    ANSWERS(expected, elisa_agent_repair_open(planner, TEXT(request), required, inputs, 8, ALL(limits), ranked, joined != NULL,
+                                              TEXT(joined ? joined : ""), NONE, &repairing, 1));
+}
+
+static void says(int64_t kind) {
+    ANSWERS(0, elisa_agent_repair_next(planner, repairing, ALL(step), ALL(words)));
+    REQUIRE(step[0] == kind);
+}
+
+static void wants(const char *input, const char *output) {
+    says(WANTED);
+    REQUIRE(step[2] == 1 && step[3] == 3 && words[0] == 1 && names(words[1], input) && names(words[2], output));
+}
+
+static void supply(const char *contract) {
+    const double cost = 1;
+    int64_t count;
+    ANSWERS(0, elisa_agent_planner_add(planner, TEXT(contract), &cost, 1, NONE, &count, 1));
+}
+
+/* Repairs in a planner of their own, whose experts the host makes as they are asked for. */
+static void repairs(void) {
+    const uintptr_t kept = planner;
+    ANSWERS(0, elisa_agent_planner_open(100000, 1000, &planner, 1));
+    supply("a -> b");
+    supply("c -> d");
+
+    /* The direct way refused, it wants one through what is installed. */
+    begin(0, "a -> d", NONE, 10, 1, 1, 0, NULL);
+    wants("a", "d");
+    ANSWERS(UNASKED, elisa_agent_repair_next(planner, repairing, ALL(step), ALL(words)));
+    ANSWERS(ANOTHER, elisa_agent_repair_supplied(planner, repairing));
+    ANSWERS(0, elisa_agent_repair_refused(repairing));
+    ANSWERS(UNASKED, elisa_agent_repair_refused(repairing));
+    /* Too few words lose nothing. */
+    ANSWERS(SMALL, elisa_agent_repair_next(planner, repairing, ALL(step), words, 2));
+    REQUIRE(step[0] == WANTED && step[3] == 3);
+    says(WANTED);
+    while (!(names(words[1], "b") && names(words[2], "c"))) {
+        ANSWERS(0, elisa_agent_repair_refused(repairing));
+        says(WANTED);
+    }
+    supply("b -> c");
+    ANSWERS(0, elisa_agent_repair_supplied(planner, repairing));
+    says(REACHED);
+    REQUIRE(step[1] >= 0 && step[3] > 0);
+    elisa_agent_repair_close(repairing);
+
+    /* The host says what each contract with two inputs or fewer is worth. */
+    begin(0, "a b -> e", NONE, 1, 1, 2, 1, NULL);
+    says(RANKING);
+    REQUIRE(step[2] > 1);
+    double worths[WORDS] = {0};
+    ANSWERS(RANK, elisa_agent_repair_ranked(repairing, worths, 1));
+    worths[step[2] - 1] = 1;
+    const int64_t *last = words + step[3] - 4;
+    const int64_t wanted[3] = {last[1], last[2], last[3]};
+    REQUIRE(last[0] == 2);
+    ANSWERS(0, elisa_agent_repair_ranked(repairing, worths, step[2]));
+    says(WANTED);
+    REQUIRE(words[0] == 2 && memcmp(words + 1, wanted, sizeof wanted) == 0);
+    ANSWERS(0, elisa_agent_repair_refused(repairing));
+    says(LOST);
+    elisa_agent_repair_close(repairing);
+
+    /* A medium of the host's own, joined to the goal both ways, and then to a type. */
+    begin(0, "a -> f", NONE, 10, 1, 1, 0, "d");
+    says(FOUNDING);
+    supply("f -> hub");
+    supply("hub -> f");
+    ANSWERS(MALFORMED, elisa_agent_repair_founded(planner, repairing, TEXT("hub\nhub")));
+    ANSWERS(0, elisa_agent_repair_founded(planner, repairing, TEXT("hub")));
+    wants("d", "hub");
+    supply("d -> hub");
+    ANSWERS(0, elisa_agent_repair_supplied(planner, repairing));
+    says(REACHED);
+    elisa_agent_repair_close(repairing);
+
+    const int64_t first[1] = {0};
+    begin(REQUIRED, "a -> g", ALL(first), 10, 2, 1, 0, NULL);
+    begin(OPEN, "?a -> g", NONE, 10, 1, 1, 0, NULL);
+    elisa_agent_repair_close(0);
+    elisa_agent_planner_close(planner);
+    planner = kept;
+}
+
 static void refusals(void) {
     const double one = 1;
     add(MALFORMED, "image words", &one, 1, NONE, 5);
@@ -298,6 +393,7 @@ int main(int count, char **arguments) {
     price_batches();
     calls();
     missing();
+    repairs();
     refusals();
     libraries(arguments[0], arguments[1]);
     elisa_agent_planner_close(planner);

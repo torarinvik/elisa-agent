@@ -35,7 +35,7 @@ def compile_object(source: str, directory: Path) -> Path:
     return target
 
 
-@pytest.mark.parametrize("source", ["branching", "horizon", "adaptive", "causal", "delayed_feedback", "policy_versions", "rolling_prefix", "goal_model", "planning"])
+@pytest.mark.parametrize("source", ["branching", "horizon", "adaptive", "causal", "delayed_feedback", "policy_versions", "rolling_prefix", "goal_model", "planning", "repairs"])
 @pytest.mark.parametrize("stage", [0, 1])
 @pytest.mark.parametrize("level", ["-O0", "-O2"])
 def test_native_planner(tmp_path: Path, capfd: pytest.CaptureFixture[str], source: str, stage: int, level: str) -> None:
@@ -45,7 +45,7 @@ def test_native_planner(tmp_path: Path, capfd: pytest.CaptureFixture[str], sourc
         pytest.skip(f"set {variable} for the standalone planner")
     entry = HERE / (source + ".elisa")
     command = [compiler]
-    project = stage == 0 and source in ("goal_model", "planning")
+    project = stage == 0 and source in ("goal_model", "planning", "repairs")
     if project:
         command.extend(planner_project(tmp_path, entry))
         runtime = embedded_runtime(tmp_path, level)
