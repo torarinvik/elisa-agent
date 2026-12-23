@@ -9,7 +9,7 @@ TESTS := ../../../../tests/interface/library
 FLAGS := -Wnever-leak=strict -fstrict-fp -O2 -I ../abi -I "$(ELISA_LEARN_SOURCES)"
 SOURCES := $(wildcard *.elisa.inc ../storage/*.elisa.inc ../*.elisa.inc ../abi/*.elisa ../evidence/*.elisa.inc ../ladder/*.elisa.inc ../asking/*.elisa.inc ../learning/*.elisa.inc ../packages/*.elisa.inc ../libraries/*.elisa.inc ../retention/*.elisa.inc ../live/*.elisa.inc ../planning_parts/*.elisa.inc ../decoding_parts/*.elisa.inc)
 SYSTEM := $(shell uname -s 2>/dev/null)
-OBJECTS := $(BUILD)/elisa_agent.o $(BUILD)/elisa_agent_planning.o $(BUILD)/elisa_agent_decoding.o
+OBJECTS := $(BUILD)/elisa_agent.o $(BUILD)/elisa_agent_planning.o $(BUILD)/elisa_agent_decoding.o $(BUILD)/elisa_agent_causes.o
 HEADERS := $(OBJECTS:.o=.h)
 LIBRARY := $(BUILD)/libelisa_agent$(if $(filter Darwin,$(SYSTEM)),.dylib,.so)
 LINKED := $(if $(filter Darwin,$(SYSTEM)),otool -L,ldd)
@@ -31,7 +31,7 @@ $(BUILD)/libelisa_agent.a: $(OBJECTS)
 $(LIBRARY): $(OBJECTS)
 	$(CC) -shared -o "$@" $(^:%="%") -lm
 
-PROGRAMS := $(addprefix $(BUILD)/,consumer packages learner inquiry programs agent plans follow goals decoding)
+PROGRAMS := $(addprefix $(BUILD)/,consumer packages learner inquiry programs agent plans follow goals decoding causes)
 $(BUILD)/consumer: $(addprefix $(TESTS)/,asking.c judgement.c require.h)
 $(PROGRAMS): $(BUILD)/%: $(TESTS)/%.c $(BUILD)/libelisa_agent.a $(HEADERS)
 	$(CC) -Wall -Wextra -Werror -O2 -I"$(BUILD)" -o "$@" $(filter %.c %.a,$^) -lm -lpthread
@@ -66,6 +66,7 @@ test: library $(PROGRAMS) $(EXPERTS)
 	"$(BUILD)/plans"
 	"$(BUILD)/goals"
 	"$(BUILD)/decoding"
+	"$(BUILD)/causes"
 	"$(BUILD)/follow" "$(BUILD)/routes"
 	for file in "$(LIBRARY)" $(PROGRAMS); do \
 		$(LINKED) "$$file" > "$(BUILD)/linked" || exit 1; \
