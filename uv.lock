@@ -472,6 +472,7 @@ build = [
     { name = "hatchling" },
 ]
 dev = [
+    { name = "packaging" },
     { name = "pytest" },
 ]
 
@@ -485,7 +486,10 @@ provides-extras = ["trust"]
 
 [package.metadata.requires-dev]
 build = [{ name = "hatchling" }]
-dev = [{ name = "pytest", specifier = ">=8" }]
+dev = [
+    { name = "packaging" },
+    { name = "pytest", specifier = ">=8" },
+]
 
 [[package]]
 name = "networkx"
