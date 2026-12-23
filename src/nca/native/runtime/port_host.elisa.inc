@@ -43,18 +43,20 @@ struct ByteValues:
     starts: mutable darray[i64]
     stops: mutable darray[i64]
 
+# Where the values of a library's ports begin and end while it is asked.
+struct PortRoom:
+    starts: mutable darray[i64]
+    stops: mutable darray[i64]
+
 # What a run works with: the values, the open library of each expert that it may ask, and which value answers each case.
 struct PortRun:
     values: mutable ByteValues
     steps: darray[BoundStep?]
     answers: mutable darray[ValueNumber]
+    room: mutable PortRoom
 
 extend Native:
     private:
-        struct PortRoom:
-            starts: mutable darray[i64]
-            stops: mutable darray[i64]
-
         def kept_value(values: mutable ByteValues&, length: i64) -> ValueNumber can[Memory.Allocate]:
             values.starts.push(values.used)
             values.used <- values.used + length
@@ -78,14 +80,17 @@ extend Native:
             return null if reply.length < 0 or not (reply.confidence >= 0.0 and reply.confidence <= 1.0)
             kept_value(values, reply.length)
 
-        handler static PortHost(ports: PortTable&, steps: view[BoundStep?], values: mutable ByteValues&, room: mutable PortRoom&) for ExpertHost:
+        # Asks a library on each case, and says on how many it answered before it stopped.
+        def asked_library(ports: PortTable&, run: mutable PortRun&, expert: ExpertNumber, cases: CaseTable, answers: mutable view[ValueNumber]) -> i64 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            step: BoundStep = get run.steps[expert.number] else return 0
+            for case in 0..<cases.count |run, answers|:
+                answers[case] <- get port_answer(step, ports.capacities[expert.number], cases.values[case * cases.arity:(case + 1) * cases.arity], &run.values, &run.room) else return case
+            cases.count
+
+        # Takes the whole run: what grows behind a part of it would belong to whoever installs the handler, and end with that.
+        handler static PortHost(ports: PortTable&, port_run: mutable PortRun&) for ExpertHost:
             def run(expert: ExpertNumber, cases: CaseTable, answers: mutable view[ValueNumber], asks: mutable view[bool]) -> i64:
-                if steps[expert.number] is step:
-                    for case in 0..<cases.count:
-                        answer: ValueNumber = get port_answer(step, ports.capacities[expert.number], cases.values[case * cases.arity:(case + 1) * cases.arity], values, room) else return case
-                        answers[case] <- answer
-                    return cases.count
-                0
+                asked_library(ports, port_run, expert, cases, answers)
 
             # Composites with work of their own are refused before a run.
             def work(operation: OperationNumber, cases: CaseTable, answers: mutable view[ValueNumber]) -> i64:
@@ -177,15 +182,18 @@ extend Native:
             steps: darray[BoundStep?] =
                 for expert in experts |steps: darray[BoundStep?] = [null for _ in dispatcher.catalog.experts]| -> steps:
                     steps <- (try open_steps(dispatcher, expert, steps) can Global{Read,Write})
-            PortRun{values: values, steps: steps, answers: [ValueNumber{number: -1} for _ in 0..<count]}
+            PortRun{values: values, steps: steps, answers: [ValueNumber{number: -1} for _ in 0..<count], room: PortRoom{starts: [0 for _ in 0..<most_ports(&dispatcher.catalog)], stops: [0 for _ in 0..<most_ports(&dispatcher.catalog)]}}
 
         # Runs an expert of its own on each case, or the only one on all of them.
         def dispatched(dispatcher: ExpertDispatcher&, revision: i64, experts: view[ExpertNumber], granted: DeclaredEffects, allowed: Allowance, run: mutable PortRun&, value_ends: view[i64], ends: mutable view[CaseEnd]) -> DispatchReport error[DispatchError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             raise DispatchError.Shape if run.answers.count != ends.len
             numbers: darray[ValueNumber] = [ValueNumber{number: number} for number in 0..<run.values.starts.count.i64()]
-            room: mutable PortRoom = PortRoom{starts: [0 for _ in 0..<most_ports(&dispatcher.catalog)], stops: [0 for _ in 0..<most_ports(&dispatcher.catalog)]}
-            can ExpertHost with PortHost(&dispatcher.ports, run.steps[:], &run.values, &room):
-                return try Dispatch::run_cases(&dispatcher.catalog, revision, experts, granted, allowed, numbers[:], value_ends, run.answers[:], ends)
+            answers: mutable darray[ValueNumber] = run.answers.clone()
+            can ExpertHost with PortHost(&dispatcher.ports, run):
+                report: DispatchReport = try Dispatch::run_cases(&dispatcher.catalog, revision, experts, granted, allowed, numbers[:], value_ends, answers[:], ends)
+                for place, answer in answers.enumerate() |run|:
+                    run.answers[place] <- answer
+                return report
 
         # Writes the answers of a run and lets go of what its experts hold. Fails where one does not let go.
         def finished(run: PortRun&, output: mutable view[u8], lengths: mutable view[i64]) -> void error[PortError] can[Abort.Panic, Global{Read,Write}]:
