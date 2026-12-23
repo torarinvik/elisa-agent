@@ -8,12 +8,12 @@ from operator import eq
 from typing import Any
 
 import pytest
+from reference import exchange as reference
 from repeated import growth
 
 from nca import native
 from nca.learning import exchange as learning
 from nca.learning.exchange import Amended, ByParts, Kept, Part
-from nca.learning.references import exchange as reference
 
 pytestmark = pytest.mark.skipif(native.load("parts") is None, reason="needs the native parts kernel")
 Met = tuple[int, ...]

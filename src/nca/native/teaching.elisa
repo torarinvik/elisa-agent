@@ -1,5 +1,6 @@
 """Learning machines from a teacher who takes over (THEORY §52), for a Python caller with the episodes and the teacher."""
 include "./teaching/numbering.elisa.inc"
+include "./teaching/python_questions.elisa.inc"
 
 # Asks a Python function, which gets the history's numbers for the length of the call. What it raises ends the teaching.
 handler static AskedTeacher(function: fn(i64, i64, view[i64]) -> i64) for TeachingCaller:
@@ -59,6 +60,35 @@ def apprentice_moves(learner: Apprenticeship&) -> darray[i64] can[Memory.Allocat
 def apprentice_answers(learner: Apprenticeship&) -> darray[i64] can[Memory.Allocate]:
     learner.machine.answers.clone()
 
+# Lists of sequences with their answers, as numbers.
+def numbered_sequences(pairs: py::Object, symbols: py::Object, numbers: py::Object, answers: py::Object, adding: bool) -> PythonSequences error[NumberingError] can[Memory.Allocate, Abort.Panic]:
+    rows: NumberedSequences = try PythonMachines::numbered(pairs, symbols, numbers, answers, adding)
+    region memory(4096)
+    PythonSequences{memory: move memory, symbols: rows.symbols.clone(), ends: rows.ends.clone(), answers: rows.answers.clone()}
+
+def answered(sequences: PythonSequences&) -> AnsweredSequences:
+    AnsweredSequences{symbols: sequences.symbols[:], ends: sequences.ends[:], answers: sequences.answers[:]}
+
+# The machine whose states are the answers of the sequences paid for.
+def compose(paid: PythonSequences&, refused: PythonSequences&, count: i64, budget: i64) -> FinishedMachine error[MachineError] can[Memory.Allocate, Abort.Panic]:
+    paid_for: AnsweredSequences = answered(paid)
+    not_paid_for: AnsweredSequences = answered(refused)
+    try Composing::composed(&paid_for, &not_paid_for, count, budget)
+
+def question_machine(alphabet: view[i64], questions: i64, states: i64, checks: i64, cases: PythonSequences&, known: PythonSequences&, spent: i64, caller: py::Object) -> FinishedMachine error[MachineError] can[Memory.Allocate, Abort.Panic]:
+    rule: MachineRule = MachineRule{alphabet: alphabet, questions: questions, states: states, checks: checks}
+    right: AnsweredSequences = answered(cases)
+    told: AnsweredSequences = answered(known)
+    can MachineCaller with AskedMachines(caller):
+        return try Questioning::learned(&rule, &right, &told, spent)
+
+# Learns a machine of the changes that one more symbol makes in the answers of the sequences.
+def question_changes(alphabet: view[i64], questions: i64, states: i64, checks: i64, sums: PythonSequences&, unknown: i64, caller: py::Object) -> FinishedMachine error[MachineError] can[Memory.Allocate, Abort.Panic]:
+    rule: MachineRule = MachineRule{alphabet: alphabet, questions: questions, states: states, checks: checks}
+    right: AnsweredSequences = answered(sums)
+    can MachineCaller with AskedMachines(caller):
+        return try Summing::learned(&rule, &right, unknown)
+
 export pymodule teaching:
     class FinishedMachine = FinishedMachine
     fn teach
@@ -76,3 +106,14 @@ export pymodule teaching:
     fn apprentice_action = Numbering::action
     fn apprentice_moves
     fn apprentice_answers
+    class PythonSequences = PythonSequences
+    class PythonRunner = PythonRunner
+    fn numbered_sequences
+    fn compose
+    fn question_machine
+    fn question_changes
+    fn write_machine = PythonQuestions::write
+    fn machine_runner = PythonQuestions::laid_out
+    fn state_after = PythonMachines::state_after
+    fn answer_steps = PythonMachines::answer_steps
+    fn sum_steps = PythonMachines::sum_steps

@@ -3,16 +3,10 @@ A Python caller's learners by parts: its cases, places and rules are kept in lis
 alike, and its functions are called here.
 """
 include "./exchange.elisa.inc"
-include "../credit/values.elisa.inc"
+include "../credit/calls.elisa.inc"
 
-extern PyObject_RichCompare(left: py::Object, right: py::Object, operation: i32) -> py::Object?
-extern PyObject_IsTrue(value: py::Object) -> i32
 extern PyMapping_Items(value: py::Object) -> py::Object?
-extern PyTuple_New(size: isize) -> py::Object?
-extern PyTuple_SetItem(value: py::Object, index: isize, item: py::Object) -> i32
-extern PyList_SetItem(value: py::Object, index: isize, item: py::Object) -> i32
 extern PyList_GetSlice(value: py::Object, low: isize, high: isize) -> py::Object?
-extern Py_IncRef(value: py::Object) -> void
 
 # What the tuple of a learner holds.
 const enum PartsHeld of i64:
@@ -41,32 +35,14 @@ const enum PartsHeld of i64:
 
 module PartsObjects:
     private:
-        const Equal: i32 = 2
-
-        # A tuple of two values.
-        def pair(first: py::Object, second: py::Object) -> py::Object error[NumberingError]:
-            made: py::Object = get PyTuple_New(2) else raise NumberingError.Raised
-            Py_IncRef(first)
-            Py_IncRef(second)
-            raise NumberingError.Raised if PyTuple_SetItem(made, 0, first) != 0 or PyTuple_SetItem(made, 1, second) != 0
-            made
-
-        def equality(first: py::Object, second: py::Object) -> py::Object error[NumberingError]:
-            get PyObject_RichCompare(first, second, Equal) else raise NumberingError.Raised
-
-        def truth(value: py::Object) -> bool error[NumberingError]:
-            answer: i32 = PyObject_IsTrue(value)
-            raise NumberingError.Raised if answer < 0
-            answer != 0
-
         def rule_of(learner: py::Object, rule: i64) -> py::Object error[NumberingError]:
-            try listed((try held(learner, PartsHeld.Rules)), rule)
+            try PythonCalls::listed((try held(learner, PartsHeld.Rules)), rule)
 
         def case_of(learner: py::Object, case: i64) -> py::Object error[NumberingError]:
-            try listed((try held(learner, PartsHeld.Cases)), case)
+            try PythonCalls::listed((try held(learner, PartsHeld.Cases)), case)
 
         def set_rule(learner: py::Object, rule: i64, says: py::Object) -> void error[NumberingError]:
-            entry: py::Object = try pair(says, (try held(learner, PartsHeld.Same)))
+            entry: py::Object = try PythonCalls::pair(says, (try held(learner, PartsHeld.Same)))
             raise NumberingError.Raised if PyList_SetItem((try held(learner, PartsHeld.Rules)), rule.isize(), entry) != 0
 
         # A list of the cases of these numbers.
@@ -81,17 +57,17 @@ module PartsObjects:
             Py_IncRef(given) if place < 0
             defer block:
                 Py_DecRef(given)
-            at: py::Object = try listed((try held(learner, PartsHeld.Places)), place) if place >= 0 else nothing
-            made: py::Object = try called((try held(learner, PartsHeld.Fit)), at, given)
+            at: py::Object = try PythonCalls::listed((try held(learner, PartsHeld.Places)), place) if place >= 0 else nothing
+            made: py::Object = try PythonCalls::called((try held(learner, PartsHeld.Fit)), at, given)
             defer block:
                 Py_DecRef(made)
             try set_rule(learner, rule, made)
 
         def bind(learner: py::Object, rule: i64, place: i64, kept: i64) -> void error[NumberingError]:
             bound: py::Object = try held(learner, PartsHeld.Bound)
-            one: py::Object = try listed((try held(learner, PartsHeld.Kept)), kept)
-            at: py::Object = try listed((try held(learner, PartsHeld.Places)), place)
-            made: py::Object = try called(bound, one, at)
+            one: py::Object = try PythonCalls::listed((try held(learner, PartsHeld.Kept)), kept)
+            at: py::Object = try PythonCalls::listed((try held(learner, PartsHeld.Places)), place)
+            made: py::Object = try PythonCalls::called(bound, one, at)
             defer block:
                 Py_DecRef(made)
             try set_rule(learner, rule, made)
@@ -112,22 +88,12 @@ module PartsObjects:
         def held(learner: py::Object, what: PartsHeld) -> py::Object error[NumberingError]:
             try PythonValues::item(learner, what.i64().isize())
 
-        def listed(values: py::Object, at: i64) -> py::Object error[NumberingError]:
-            get PyList_GetItem(values, at.isize()) else raise NumberingError.Raised
-
-        # What a function answers to two arguments, which is the caller's to let go.
-        def called(function: py::Object, first: py::Object, second: py::Object) -> py::Object error[NumberingError]:
-            arguments: py::Object = try pair(first, second)
-            defer block:
-                Py_DecRef(arguments)
-            get PyObject_CallObject(function, arguments) else raise NumberingError.Raised
-
         # Whether a value given is right for one held.
         def is_right(same: py::Object, given: py::Object, wanted: py::Object) -> bool error[NumberingError]:
-            answer: py::Object = try called(same, given, wanted) if Py_IsNone(same) == 0 else try equality(given, wanted)
+            answer: py::Object = try PythonCalls::called(same, given, wanted) if Py_IsNone(same) == 0 else try PythonCalls::equality(given, wanted)
             defer block:
                 Py_DecRef(answer)
-            try truth(answer)
+            try PythonCalls::truth(answer)
 
         # Whether what a function says of a case is right.
         def says_right(says: py::Object, same: py::Object, case: py::Object) -> bool error[NumberingError]:
@@ -136,17 +102,8 @@ module PartsObjects:
                 Py_DecRef(given)
             try is_right(same, given, (try PythonValues::item(case, 1)))
 
-        # Gives a value the next number, which is that of its place in a list.
-        def numbered(value: py::Object, numbers: py::Object, values: py::Object) -> i64 error[NumberingError]:
-            number: i64 = try PythonValues::value_number(value, numbers, PyList_Size(values).i64())
-            raise NumberingError.Raised if number == PyList_Size(values).i64() and PyList_Append(values, value) != 0
-            number
-
         def append_number(numbers: py::Object, number: i64) -> void error[NumberingError]:
-            one: py::Object = get PyLong_FromLongLong(number) else raise NumberingError.Raised
-            defer block:
-                Py_DecRef(one)
-            raise NumberingError.Raised if PyList_Append(numbers, one) != 0
+            try PythonCalls::append_new(numbers, get PyLong_FromLongLong(number) else raise NumberingError.Raised)
 
         # The number of what was met, which it gets when it is new.
         def met_number(learner: py::Object, met: py::Object) -> i64 error[NumberingError]:
@@ -158,7 +115,7 @@ module PartsObjects:
             number: i64 =
                 numbers: py::Object = try held(learner, PartsHeld.CaseNumbers)
                 cases: py::Object = try held(learner, PartsHeld.Cases)
-                try numbered(case, numbers, cases)
+                try PythonCalls::numbered(case, numbers, cases)
             _ =
                 met: py::Object = try held(learner, PartsHeld.Met)
                 return number if number < PyList_Size(met).i64()
@@ -185,7 +142,7 @@ module PartsObjects:
             number: i64 =
                 own: py::Object = try held(learner, numbers)
                 theirs: py::Object = try held(other, values)
-                value: py::Object = try listed(theirs, at)
+                value: py::Object = try PythonCalls::listed(theirs, at)
                 try PythonValues::number_held(own, value)
             number if number != PythonValues::Unnumbered else -1
 
@@ -207,7 +164,7 @@ module PartsObjects:
                 try bind(learner, rule, place, cases[0])
                 return 0
             if question == PartsQuestion.Met.i64():
-                return try PythonValues::whole(try listed((try held(learner, PartsHeld.Met)), cases[0]))
+                return try PythonValues::whole(try PythonCalls::listed((try held(learner, PartsHeld.Met)), cases[0]))
             if question == PartsQuestion.Place.i64():
                 return try known(learner, PartsHeld.PlaceNumbers, other, PartsHeld.Places, cases[0])
             if question == PartsQuestion.Known.i64():
@@ -229,11 +186,11 @@ module PartsObjects:
                     error _: raise NumberingError.Malformed
             for _ in 0..<2:
                 raise NumberingError.Raised if PyList_Append((try held(held_by, PartsHeld.Rules)), texts) != 0
-            try numbered(place, numbers, (try held(held_by, PartsHeld.Places)))
+            try PythonCalls::numbered(place, numbers, (try held(held_by, PartsHeld.Places)))
 
         # The number of the case that this value is where this was met.
         def made_case(held_by: py::Object, met: py::Object, value: py::Object) -> i64 error[NumberingError]:
-            case: py::Object = try pair(met, value)
+            case: py::Object = try PythonCalls::pair(met, value)
             defer block:
                 Py_DecRef(case)
             try case_number(held_by, case)
@@ -241,21 +198,21 @@ module PartsObjects:
         # Adds the places and the cases of a whole answer, which is what was met and the answer.
         def add_answer(rows: mutable PlacedCases&, learner: mutable PartLearner&, held_by: py::Object, answer: py::Object) -> void error[NumberingError] can[Memory.Allocate, Abort.Panic]:
             met: py::Object = try PythonValues::item(answer, 0)
-            parts: py::Object = try called((try held(held_by, PartsHeld.Apart)), met, (try PythonValues::item(answer, 1)))
+            parts: py::Object = try PythonCalls::called((try held(held_by, PartsHeld.Apart)), met, (try PythonValues::item(answer, 1)))
             defer block:
                 Py_DecRef(parts)
-            return if not try truth(parts)
+            return if not try PythonCalls::truth(parts)
             items: py::Object = get PyMapping_Items(parts) else raise NumberingError.Raised
             defer block:
                 Py_DecRef(items)
             for at in 0..<PyList_Size(items).i64() |rows, learner|:
-                item: py::Object = try listed(items, at)
+                item: py::Object = try PythonCalls::listed(items, at)
                 rows.places.push(try place_number(learner, held_by, (try PythonValues::item(item, 0))))
                 rows.cases.push(try made_case(held_by, met, (try PythonValues::item(item, 1))))
 
         # Puts the answer of a place into a dictionary: that of a case that stands there, or what the rule says.
         def put_answer(held_by: py::Object, met: py::Object, place: i64, rule: i64, case: i64, answers: py::Object) -> void error[NumberingError]:
-            named: py::Object = try listed((try held(held_by, PartsHeld.Places)), place)
+            named: py::Object = try PythonCalls::listed((try held(held_by, PartsHeld.Places)), place)
             if case >= 0:
                 raise NumberingError.Raised if PyDict_SetItem(answers, named, (try PythonValues::item((try case_of(held_by, case)), 1))) != 0
                 return
@@ -267,8 +224,8 @@ module PartsObjects:
         # Adds to a list the cases of another that a function answers wrongly, until it has `most`.
         def failing(says: py::Object, same: py::Object, cases: py::Object, most: i64, wrong: py::Object) -> void error[NumberingError]:
             for at in 0..<PyList_Size(cases).i64():
-                continue if try says_right(says, same, (try listed(cases, at)))
-                raise NumberingError.Raised if PyList_Append(wrong, (try listed(cases, at))) != 0
+                continue if try says_right(says, same, (try PythonCalls::listed(cases, at)))
+                raise NumberingError.Raised if PyList_Append(wrong, (try PythonCalls::listed(cases, at))) != 0
                 return if PyList_Size(wrong).i64() >= most
 
         # The same where the learners are named by their places in a tuple.

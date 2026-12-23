@@ -51,7 +51,7 @@
 26 63 src/nca/learning/correspondence.py
 70 253 src/nca/learning/discovery.py
 2 23 src/nca/learning/evaluation.py
-37 96 src/nca/learning/exchange.py
+34 91 src/nca/learning/exchange.py
 30 141 src/nca/learning/features.py
 2 18 src/nca/learning/foresight.py
 8 40 src/nca/learning/gaze.py
@@ -67,7 +67,7 @@
 60 332 src/nca/learning/projections.py
 34 101 src/nca/learning/references/apprentice.py
 2 5 src/nca/learning/references/discovery.py
-62 229 src/nca/learning/references/exchange.py
+42 145 src/nca/learning/references/exchange.py
 28 116 src/nca/learning/references/gaze.py
 5 24 src/nca/learning/references/questions.py
 4 39 src/nca/learning/references/rounds.py
@@ -85,7 +85,7 @@
 11 45 src/nca/learning/retention/tree_objects.py
 2 25 src/nca/learning/rounds.py
 26 101 src/nca/learning/signs.py
-36 175 src/nca/learning/state_machine.py
+5 25 src/nca/learning/state_machine.py
 18 62 src/nca/learning/takeover.py
 8 31 src/nca/learning/vector.py
 10 69 src/nca/learning/version_space.py

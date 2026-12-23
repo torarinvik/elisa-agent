@@ -8,7 +8,7 @@ module PartsBinding:
             region rows_scope:
                 rows: mutable PlacedCases = PlacedCases{places: [], cases: []}
                 for at in 0..<PyList_Size(answers).i64() |rows, learner|:
-                    try PartsObjects::add_answer(&rows, learner, held, (try PartsObjects::listed(answers, at)))
+                    try PartsObjects::add_answer(&rows, learner, held, (try PythonCalls::listed(answers, at)))
                 catch PartLearning::hold(learner, PyList_Size(answers).i64(), rows.places[:], rows.cases[:]):
                     _: pass
                     error _: raise NumberingError.Malformed
@@ -20,7 +20,7 @@ module PartsBinding:
         # The numbers of a list of cases, which they get when they are new.
         def case_numbers(held: py::Object, cases: py::Object) -> darray[i64] error[NumberingError] can[Memory.Allocate, Abort.Panic]:
             for at in 0..<PyList_Size(cases).i64() |numbers: darray[i64] = []| -> numbers:
-                numbers.push(try PartsObjects::case_number(held, (try PartsObjects::listed(cases, at))))
+                numbers.push(try PartsObjects::case_number(held, (try PythonCalls::listed(cases, at))))
 
         def challenge(learner: mutable PartLearner&, kept: KeptRules&, place: i64, cases: view[i64], learners: py::Object, nothing: py::Object) -> void error[PartsError] can[Memory.Allocate, Abort.Panic]:
             can PartsCaller with PythonParts(learners, nothing):
@@ -85,8 +85,20 @@ module PartsBinding:
         def kept_address(kept: KeptRules&) -> uintptr can[Unsafe.PointerCast]:
             kept.cast[uintptr] can Unsafe.PointerCast
 
-        def rename(learner: mutable PartLearner&, name: i64) -> void:
+        # Names a learner by its place in a tuple, and numbers the places of all learners there for it.
+        def join(learner: mutable PartLearner&, name: i64, learners: py::Object) -> void error[NumberingError] can[Memory.Allocate, Abort.Panic]:
             learner.name <- name
+            own: py::Object = try PythonValues::item(learners, name.isize())
+            for at in 0..<PyTuple_Size(learners) |learner|:
+                try number_places(learner, own, (try PythonValues::item(learners, at)))
+
+        def number_places(learner: mutable PartLearner&, own: py::Object, other: py::Object) -> void error[NumberingError] can[Memory.Allocate, Abort.Panic]:
+            places: py::Object = try PartsObjects::held(other, PartsHeld.Places)
+            for at in 0..<PyList_Size(places).i64() |learner|:
+                _ = try PartsObjects::place_number(learner, own, (try PythonCalls::listed(places, at)))
+
+        def leave(learner: mutable PartLearner&) -> void:
+            learner.name <- 0
 
         # Lets the learners at these addresses, which the caller keeps, show each other their parts. Writes how many parts were
         # shown and how many cases were sent back.
@@ -126,5 +138,6 @@ export pymodule parts:
     fn tried = PartsBinding::tried
     fn address = PartsBinding::address
     fn kept_address = PartsBinding::kept_address
-    fn rename = PartsBinding::rename
+    fn join = PartsBinding::join
+    fn leave = PartsBinding::leave
     fn exchange = PartsBinding::exchange

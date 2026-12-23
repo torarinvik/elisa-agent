@@ -54,12 +54,8 @@ class Part(Generic[X]):
 
     def failed(self, held: Cases, most: int | None = None) -> list[tuple[X, Hashable]]:
         """The held cases this part answers wrongly, ``most`` of them at most."""
-        kernel = native.load("parts")
-        if kernel is None:
-            from nca.learning.references.exchange import failed as reference
-            return reference(self, held, most)
         cases, wrong = list(held), []  # type: tuple[list[tuple[X, Hashable]], list[tuple[X, Hashable]]]
-        kernel.failing_cases(self.says, _same(self.right), cases, len(cases) + 1 if most is None else most, wrong)
+        native.kernel("parts").failing_cases(self.says, _same(self.right), cases, len(cases) + 1 if most is None else most, wrong)
         return wrong
 
 
@@ -81,15 +77,9 @@ class Kept(Generic[X]):
     and of those kept as often the one that asks more questions.
     """
 
-    def __new__(cls, *_arguments: Any, **_options: Any) -> Any:
-        if native.load("parts") is None:
-            from nca.learning.references.exchange import Kept as Reference
-            return Reference(*_arguments, **_options)
-        return super().__new__(cls)
-
     def __init__(self, bound: Callable[[Rule, Hashable], Rule], same: Callable[[Rule], Hashable],
                  asked: Callable[[Rule], int]) -> None:
-        self._native = native.load("parts")
+        self._native = native.kernel("parts")
         self._bound, self._same, self._asked = bound, same, asked
         self._numbers: dict[Hashable, int] = {}
         self._kept: list[Rule] = []
@@ -136,18 +126,12 @@ class ByParts(Generic[X, Y]):
     must be hashable.
     """
 
-    def __new__(cls, *_arguments: Any, **_options: Any) -> Any:
-        if native.load("parts") is None:
-            from nca.learning.references.exchange import ByParts as Reference
-            return Reference(*_arguments, **_options)
-        return super().__new__(cls)
-
     def __init__(self, fit: Callable[[Hashable, Cases], Rule], asked: Callable[[Rule], int],
                  apart: Callable[[X, Y], Mapping[Hashable, Hashable] | None],
                  together: Callable[[X, Mapping[Hashable, Hashable]], Y | None],
                  cases: Iterable[tuple[X, Y]] = (), right: Callable[[Hashable, Hashable], bool] = eq,
                  kept: Kept[X] | None = None) -> None:
-        self._native = native.load("parts")
+        self._native = native.kernel("parts")
         self._together, self._right = together, right
         self.cases: list[tuple[X, Y]] = []
         self._learner = self._native.part_learner(0)
@@ -484,27 +468,22 @@ def exchange(learners: Sequence[ByParts[X, Y]], most: int = 2, rounds: int | Non
     learner with most cases there, and the others take it: the cases sent are then those
     that mend one rule a place and not one rule a learner (§82.4).
     """
-    kernel = native.load("parts")
-    if kernel is None:
-        from nca.learning.references.exchange import exchange as reference
-        return reference(learners, most, rounds, record, leading)
+    kernel = native.kernel("parts")
     if most < 0:
         raise ValueError("the cases sent back with a part may not be fewer than none")
-    places = dict.fromkeys(place for learner in learners for place in learner._places)
+    held = tuple([learner._held for learner in learners])
     for number, learner in enumerate(learners):
-        kernel.rename(learner._learner, number)
-        for place in places:
-            learner._place(place)
+        kernel.join(learner._learner, number, held)
     counts = array("q", [0, 0])
     try:
         kernel.exchange(array("Q", [kernel.address(learner._learner) for learner in learners]),
                         array("Q", [kernel.kept_address(learner._kept) for learner in learners]),
                         array("q", [learner._peer(maker) for learner in learners for maker in range(len(learners))] if record else []),
                         most, -1 if rounds is None else max(rounds, 0), record, leading, counts,
-                        tuple([learner._held for learner in learners]), None)
+                        held, None)
     finally:
         for learner in learners:
-            kernel.rename(learner._learner, 0)
+            kernel.leave(learner._learner)
     return counts[0], counts[1]
 
 

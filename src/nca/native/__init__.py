@@ -119,6 +119,14 @@ def load(name: str, package: str = __name__) -> ModuleType | None:
     return module
 
 
+def kernel(name: str, package: str = __name__) -> ModuleType:
+    """A kernel that its caller cannot do without: where it is not compiled, the error says how to build it."""
+    module = load(name, package)
+    if module is None:
+        raise RuntimeError(f"this needs the compiled kernel {package}.{name}: build it with `python -m nca.native {package}.{name}`")
+    return module
+
+
 def keep_libraries(limit: int, kernel: str = "episodes") -> int:
     """Keep at most ``limit`` expert libraries open between a kernel's calls, closing the least recently used now,
     and return how many are open. A library opens on its first use; nought closes each when its call ends. A file
