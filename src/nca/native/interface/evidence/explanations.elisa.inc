@@ -10,7 +10,7 @@ explanation's weight, and `explanations_drop` lets one go, whose weight goes to 
 Where the open explanation weighs much, look for a new one.
 """
 include "../handles.elisa.inc"
-include "../../evidence/explanations.elisa.inc"
+include "../../public/competing_explanations.elisa"
 
 struct HostExplanations:
     memory: owned region
@@ -25,15 +25,11 @@ module ExplanationsInterface:
             match reason:
                 ExplanationError.Setting: Setting
                 ExplanationError.Impossible: 173
+                ExplanationError.Damaged: Setting
 
-        # Whether weights are not below nought and sum to one.
-        def shared_out(weights: view[f64]) -> bool:
-            whole: f64 = (sum + weight for weight in weights with sum: f64 = 0.0)
-            whole > 0.999999 and whole < 1.000001 and not (any weight in weights where weight < 0.0)
-
-        def weighed(share: f64, logs: view[f64]) -> HostExplanations can[Memory.Allocate, Abort.Panic]:
+        def weighed(share: f64, weights: view[f64]) -> HostExplanations error[ExplanationError] can[Memory.Allocate, Abort.Panic]:
             region memory(4096)
-            HostExplanations{memory: move memory, state: ExplanationBooks::weighed(share, logs)}
+            HostExplanations{memory: move memory, state: try ExplanationBooks::weighed(weights, share, null)}
 
         def observed(held: mutable HostExplanations&, likely: view[f64], surprise: mutable view[f64], best: mutable view[i64]) -> i32 can[Memory.Allocate, Abort.Panic]:
             return Shape if likely.len != held.state.logs.count
@@ -56,21 +52,22 @@ module ExplanationsInterface:
             0
 
         def entered(held: mutable HostExplanations&, share: f64) -> i32 can[Memory.Allocate, Abort.Panic]:
-            return Setting if not (share > 0.0 and share < 1.0)
-            ExplanationBooks::proposed(&held.state, share)
-            0
+            catch ExplanationBooks::proposed(&held.state, share):
+                _: 0
+                error reason: status(reason)
 
         def left(held: mutable HostExplanations&, place: usize) -> i32 can[Memory.Allocate, Abort.Panic]:
             return Shape if place == 0 or place >= held.state.logs.count
-            ExplanationBooks::dropped(&held.state, place)
-            0
+            catch ExplanationBooks::dropped(&held.state, place.i64()):
+                _: 0
+                error reason: status(reason)
 
     public:
         def open(share: f64, weights: view[f64], explanations: mutable view[uintptr]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             return Shape if explanations.len != 1 or weights.len == 0
-            return Setting if not (share >= 0.0 and share < 1.0) or not shared_out(weights)
-            logs: darray[f64] = [log(weight) for weight in weights]
-            Handles::settled[HostExplanations](weighed(share, logs[:]), explanations)
+            catch weighed(share, weights):
+                held: Handles::settled[HostExplanations](move held, explanations)
+                error reason: status(reason)
 
         def close(explanations: uintptr) -> void can[Abort.Panic, Memory.Release, Unsafe.PointerCast]:
             Handles::closed[HostExplanations](explanations)

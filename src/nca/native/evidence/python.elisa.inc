@@ -3,7 +3,7 @@ include "./decisions.elisa.inc"
 include "./signatures.elisa.inc"
 include "./signing.elisa.inc"
 include "./calibration.elisa.inc"
-include "./explanations.elisa.inc"
+include "../public/competing_explanations.elisa"
 include "./voting.elisa.inc"
 
 struct TestedPair:
@@ -92,10 +92,17 @@ struct KeptExplanations:
     memory: owned region
     state: mutable WeighedExplanations @memory
 
-def open_explanations(share: f64, logs: view[f64]) -> KeptExplanations error[ExplanationError] can[Memory.Allocate, Abort.Panic]:
-    raise ExplanationError.Setting if not (share >= 0.0 and share < 1.0) or logs.len == 0
+# From the weight of each named explanation. A room of nought is no limit.
+def open_explanations(named: view[f64], share: f64, room: i64) -> KeptExplanations error[ExplanationError] can[Memory.Allocate, Abort.Panic]:
     region memory(4096)
-    KeptExplanations{memory: move memory, state: ExplanationBooks::weighed(share, logs)}
+    KeptExplanations{memory: move memory, state: try ExplanationBooks::opened(named, share, null if room == 0 else room)}
+
+def open_even_explanations(named: i64, open: f64, share: f64, room: i64) -> KeptExplanations error[ExplanationError] can[Memory.Allocate, Abort.Panic]:
+    region memory(4096)
+    KeptExplanations{memory: move memory, state: try ExplanationBooks::even(named, open, share, null if room == 0 else room)}
+
+def explanation_numbers(kept: KeptExplanations&) -> darray[i64] can[Memory.Allocate]:
+    kept.state.numbers.clone()
 
 def explanation_weights(kept: KeptExplanations&) -> darray[f64] can[Memory.Allocate]:
     ExplanationBooks::weights(&kept.state)
@@ -107,24 +114,31 @@ def explanation_logs(kept: KeptExplanations&) -> darray[f64] can[Memory.Allocate
 def explanation_best(kept: KeptExplanations&) -> i64 can[Abort.Panic]:
     ExplanationBooks::greatest_of(&kept.state)
 
+def explanations_observed(kept: KeptExplanations&) -> i64:
+    kept.state.observed
+
+def explanations_surprise(kept: KeptExplanations&) -> f64:
+    kept.state.surprise
+
+# At which observation the greatest weight went from which number to which, three numbers for each time.
+def explanation_revisions(kept: KeptExplanations&) -> darray[i64] can[Memory.Allocate]:
+    for revision in kept.state.revisions |rows: darray[i64] = []| -> rows:
+        rows.extend([revision.at, revision.before, revision.after])
+
 def explanations_spread(kept: mutable KeptExplanations&) -> void can[Memory.Allocate, Abort.Panic]:
     ExplanationBooks::spread(&kept.state)
 
-# The surprise, and the places of the greatest weight before and after.
-def explanations_observe(kept: mutable KeptExplanations&, likely: view[f64], places: mutable view[i64]) -> f64 error[ExplanationError] can[Memory.Allocate, Abort.Panic]:
-    raise ExplanationError.Setting if likely.len != kept.state.logs.count or places.len != 2
+def explanations_observe(kept: mutable KeptExplanations&, likely: view[f64]) -> f64 error[ExplanationError] can[Memory.Allocate, Abort.Panic]:
     found: WeighedObservation = try ExplanationBooks::observed(&kept.state, likely)
-    places[0] <- found.before
-    places[1] <- found.after
     found.surprise
 
-def explanations_propose(kept: mutable KeptExplanations&, share: f64) -> void error[ExplanationError] can[Memory.Allocate, Abort.Panic]:
-    raise ExplanationError.Setting if not (share > 0.0 and share < 1.0)
-    ExplanationBooks::proposed(&kept.state, share)
+def explanations_miss(kept: mutable KeptExplanations&) -> void:
+    ExplanationBooks::missed(&kept.state)
 
-def explanations_lightest(kept: KeptExplanations&) -> i64 can[Abort.Panic]:
-    ExplanationBooks::lightest(&kept.state)
+# The newcomer's number, and that of the explanation dropped to make room or -1.
+def explanations_propose(kept: mutable KeptExplanations&, share: f64) -> darray[i64] error[ExplanationError] can[Memory.Allocate, Abort.Panic]:
+    entered: EnteredExplanation = try ExplanationBooks::proposed(&kept.state, share)
+    [entered.number, get entered.dropped else -1]
 
-def explanations_drop(kept: mutable KeptExplanations&, place: usize) -> void error[ExplanationError] can[Memory.Allocate, Abort.Panic]:
-    raise ExplanationError.Setting if place == 0 or place >= kept.state.logs.count
-    ExplanationBooks::dropped(&kept.state, place)
+def explanations_drop(kept: mutable KeptExplanations&, number: i64) -> void error[ExplanationError] can[Memory.Allocate, Abort.Panic]:
+    _ = try ExplanationBooks::dropped(&kept.state, ExplanationBooks::place_of(&kept.state, number))

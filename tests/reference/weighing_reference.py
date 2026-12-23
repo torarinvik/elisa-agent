@@ -6,7 +6,7 @@ Explanations stand at places, the open one first.
 from __future__ import annotations
 
 import math
-from collections.abc import MutableSequence, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 from fractions import Fraction
 
@@ -20,12 +20,25 @@ class ExplanationError(RuntimeError):
 @dataclass
 class _Weighed:
     share: float
+    room: int
     logs: list[float]
+    numbers: list[int]
     best: int
+    next: int
+    revisions: list[int]
+    observed: int = 0
+    surprise: float = 0.0
 
 
-def open_explanations(share: float, logs: Sequence[float]) -> _Weighed:
-    return _Weighed(share, list(logs), _greatest(logs))
+def open_explanations(named: Sequence[float], share: float, room: int) -> _Weighed:
+    logs = [math.log(weight) if weight > 0.0 else -math.inf for weight in (1.0 - math.fsum(named), *named)]
+    return _Weighed(share, room, logs, list(range(len(logs))), _greatest(logs), len(logs), [])
+
+
+def open_even_explanations(named: int, open: float, share: float, room: int) -> _Weighed:
+    kept = open_explanations([(1.0 - open) / named] * named if named else [], share, room)
+    kept.logs[0] = math.log(open) if named else 0.0
+    return kept
 
 
 def _greatest(logs: Sequence[float]) -> int:
@@ -38,6 +51,22 @@ def explanation_weights(kept: _Weighed) -> list[float]:
 
 def explanation_logs(kept: _Weighed) -> list[float]:
     return kept.logs.copy()
+
+
+def explanation_numbers(kept: _Weighed) -> list[int]:
+    return kept.numbers.copy()
+
+
+def explanations_observed(kept: _Weighed) -> int:
+    return kept.observed
+
+
+def explanations_surprise(kept: _Weighed) -> float:
+    return kept.surprise
+
+
+def explanation_revisions(kept: _Weighed) -> list[int]:
+    return kept.revisions.copy()
 
 
 def explanation_best(kept: _Weighed) -> int:
@@ -57,27 +86,38 @@ def _log_sum(values: Sequence[float]) -> float:
     return top + math.log(math.fsum(math.exp(value - top) for value in values)) if math.isfinite(top) else top
 
 
-def explanations_observe(kept: _Weighed, likely: Sequence[float], places: MutableSequence[int]) -> float:
+def explanations_observe(kept: _Weighed, likely: Sequence[float]) -> float:
     joint = [value + said for value, said in zip(kept.logs, likely, strict=True)]
     whole = _log_sum(joint)
     if not math.isfinite(whole):
         raise ExplanationError("no explanation allows this observation")
     kept.logs = [value - whole for value in joint]
-    places[0], kept.best = kept.best, _greatest(kept.logs)
-    places[1] = kept.best
+    before, kept.best = kept.best, _greatest(kept.logs)
+    kept.observed, kept.surprise = kept.observed + 1, -whole
+    if kept.best != before:
+        kept.revisions += [kept.observed, kept.numbers[before], kept.numbers[kept.best]]
     return -whole
 
 
-def explanations_propose(kept: _Weighed, share: float) -> None:
+def explanations_miss(kept: _Weighed) -> None:
+    kept.surprise = 0.0
+
+
+def explanations_propose(kept: _Weighed, share: float) -> list[int]:
+    dropped = -1
+    if kept.room and len(kept.logs) > kept.room:
+        dropped = kept.numbers[min(range(1, len(kept.logs)), key=kept.logs.__getitem__)]
+        explanations_drop(kept, dropped)
+    kept.numbers.append(kept.next)
+    kept.next += 1
     kept.logs.append(kept.logs[0] + math.log(share))
     kept.logs[0] += math.log1p(-share)
+    return [kept.next - 1, dropped]
 
 
-def explanations_lightest(kept: _Weighed) -> int:
-    return min(range(1, len(kept.logs)), key=kept.logs.__getitem__, default=-1)
-
-
-def explanations_drop(kept: _Weighed, place: int) -> None:
+def explanations_drop(kept: _Weighed, number: int) -> None:
+    place = kept.numbers.index(number)
+    del kept.numbers[place]
     kept.logs[0] = _log_sum([kept.logs[0], kept.logs.pop(place)])
     kept.best = _greatest(kept.logs) if kept.best == place else kept.best - (kept.best > place)
 
