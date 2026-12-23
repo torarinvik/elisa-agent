@@ -107,22 +107,6 @@ def _add_evidence(total: float, correction: float, value: float) -> tuple[float,
     return result, correction
 
 
-def _decoder_log_product(left: float, right: float, context: str = "prior normalizer") -> float:
-    if not math.isfinite(left + right):
-        raise ValueError(f"{context} arithmetic is not finite")
-    try:
-        return _partition_log_product(left, right, "prior decoder")
-    except _PartitionArithmeticError as exc:
-        raise _MarginalPrecisionError(f"{context} arithmetic is not finite or loses precision") from exc
-
-
-def _decoder_log_add(left: float, right: float, context: str = "prior normalizer") -> float:
-    try:
-        return _partition_log_add(left, right, "prior decoder")
-    except _PartitionArithmeticError as exc:
-        raise _MarginalPrecisionError(f"{context} arithmetic is not finite or loses precision") from exc
-
-
 def _center_log_rows(rows: np.ndarray) -> np.ndarray | None:
     """Remove common row weights if the shifts retain local precision."""
     offsets = np.max(rows, axis=1)

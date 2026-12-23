@@ -1465,8 +1465,7 @@ def test_native_empty_sequence_uses_start_final_weight() -> None:
     args = (np.empty(0, dtype=np.float64), np.array([0], dtype=np.int64),
             np.array([0], dtype=np.int64), np.array([0.0]), np.array([-2.0]), 0)
     assert native.prior_normalizer(*args) == -2.0
-    decoded = native.decode_prior(*args)
-    assert decoded == {"log_z": -2.0, "arities": [], "marginals": []}
+    assert native.decode_weighed(*args, np.empty(0, dtype=np.int64), np.empty(0)) == -2.0
 
 @pytest.mark.parametrize("reference", [False, True])
 def test_counter_prior_matches_format_decoder(reference: bool,
@@ -1690,7 +1689,7 @@ def test_prior_best_recovers_lost_weight_preference(reference: bool, location: s
 
 
 def test_native_prior_best_reports_unrecoverable_precision_loss() -> None:
-    if getattr(priors._NATIVE, "prior_best", None) is None:
+    if getattr(priors._NATIVE, "best_weighed", None) is None:
         pytest.skip("native prior maximum is not built")
     prior = priors.ArityPrior((0, 1), np.zeros((1, 2), dtype=np.int64),
                               np.array([[1e308, -1e308]]), np.zeros(1))
@@ -1761,7 +1760,7 @@ def test_prior_best_preserves_sparse_wide_ties(reference: bool, monkeypatch: pyt
 
 def test_native_prior_best_does_not_compute_unused_posteriors(
         monkeypatch: pytest.MonkeyPatch) -> None:
-    if getattr(priors._NATIVE, "prior_best", None) is None:
+    if getattr(priors._NATIVE, "best_weighed", None) is None:
         pytest.skip("native prior maximum is not built")
 
     def no_decode(*args: Any) -> Any:
@@ -2072,42 +2071,8 @@ def test_complete_prior_unary_tilts_cancel_at_fixed_length() -> None:
             assert tilted.log_evidence(rows, base) == pytest.approx(model.log_evidence(rows, base))
 
 
-def test_native_prior_decode_returns_owned_typed_record() -> None:
-    import copy
-    import gc
-
-    native = getattr(priors._NATIVE, "decode_prior", None)
-    if native is None:
-        pytest.skip("requires native prior decoding")
-    model = priors.complete_prior(3)
-    assert model is not None
-    rows = np.log(np.array([[.1, .2, .7], [.8, .1, .1], [.6, .2, .2]]))
-    args = (np.array(model.alphabet, dtype=np.int64), model.transitions.reshape(-1),
-            model.log_weights.reshape(-1), model.log_final, model.start)
-    result = native(rows.reshape(-1), *args)
-    assert set(result) == {"log_z", "arities", "marginals"}
-    assert result["arities"] == [2, 0, 0]
-    assert all(type(a) is int for a in result["arities"])
-    assert len(result["marginals"]) == 3
-    assert all(len(row) == 3 for row in result["marginals"])
-    np.testing.assert_allclose(np.sum(result["marginals"], axis=1), 1, atol=1e-12)
-    saved = copy.deepcopy(result)
-    for _ in range(30):
-        other = native(rows.reshape(-1), *args)
-        other["arities"][0] = 99
-        other["marginals"][0][0] = 99
-    gc.collect()
-    assert result == saved
-    decoded = model.decode(rows)
-    assert decoded is not None
-    assert decoded.arities == tuple(result["arities"])
-    np.testing.assert_array_equal(decoded.marginals, result["marginals"])
-    assert native(np.empty(0), *args) is None
-    assert native(np.full(9, -np.inf), *args) is None
-
-
 def test_native_prior_passes_accept_unaligned_readonly_weights() -> None:
-    if getattr(priors._NATIVE, "decode_prior", None) is None:
+    if getattr(priors._NATIVE, "decode_weighed", None) is None:
         pytest.skip("requires native prior decoding")
     storage = bytearray(1 + 9 * np.dtype(np.float64).itemsize)
     rows = np.ndarray((3, 3), dtype=np.float64, buffer=storage, offset=1)

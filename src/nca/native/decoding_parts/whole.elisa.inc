@@ -21,11 +21,6 @@ struct BandChanges:
     changes: i64
     rebuilds: i64
 
-struct PartitionStep:
-    chosen: f64
-    others: f64
-    start: i64
-
 struct ChosenCandidate:
     index: i64
     count: i64
@@ -102,9 +97,9 @@ module Whole:
         def bounded(height: i64) -> ShapeTables? can[Memory.Allocate, Abort.Panic]:
             tables(PriorShapes::bounded(height))
 
-        # Without a centre the cursor keeps every state.
-        def cursor(log_weights: view[f64], alphabet: view[i64], centre: view[i64], half: i64) -> KeptCursor error[DecodingError] can[Memory.Allocate, Abort.Panic]:
-            try KeptCursors::opened(rows_of(log_weights, alphabet), centre, half)
+        # The states from LOW to HIGH count, before each position and after the last.
+        def cursor(log_weights: view[f64], alphabet: view[i64], low: view[i64], high: view[i64]) -> KeptCursor error[DecodingError] can[Memory.Allocate, Abort.Panic]:
+            try KeptCursors::within(rows_of(log_weights, alphabet), low, high)
 
         # The log of all weight and that of the best sequence.
         def cursor_scores(cursor: mutable KeptCursor&, k: i64, log_row: view[f64]) -> BandScore error[DecodingError] can[Abort.Panic]:
@@ -127,13 +122,13 @@ module Whole:
         def band_changes(band: KeptBand&) -> BandChanges:
             BandChanges{changes: band.state.certificate.changes, rebuilds: band.state.certificate.rebuilds}
 
-        def partition(alphabet: view[i64], transitions: view[i64], edges: view[f64], final: view[f64], start: i64) -> KeptPartition can[Memory.Allocate, Abort.Panic]:
-            KeptPartitions::opened(automaton_of(alphabet, transitions, edges, final, start))
+        # The bound on the log of all weight that the last certificate gave, or null since the rows last changed.
+        def band_upper(band: KeptBand&) -> f64?:
+            band.state.certificate.log_upper
 
-        # The log weight of the choice, that of all others, and the first position that was summed anew.
-        def partition_weights(partition: mutable KeptPartition&, log_weights: view[f64], selected: view[i64]) -> PartitionStep error[DecodingError] can[Memory.Allocate, Abort.Panic]:
-            weights: PartitionWeights = try KeptPartitions::weights(partition, log_weights, selected)
-            PartitionStep{chosen: weights.chosen, others: weights.others, start: partition.state.start}
+        def band_row(band: KeptBand&, k: i64) -> darray[f64] error[DecodingError] can[Memory.Allocate, Abort.Panic]:
+            raise DecodingError.Shape if k < 0 or k >= FormatCursors::length(&band.state.cursor)
+            [band.state.cursor.weights[k * band.state.alphabet.count.i64() + column] for column in 0..<band.state.alphabet.count.i64()]
 
         # A CLIP of 0 leaves the evidence as it is.
         def selection(base: view[f64], alphabet: view[i64], candidates: i64, tolerance: f64, clip: f64, alpha: f64) -> KeptSelection error[DecodingError] can[Memory.Allocate, Abort.Panic]:

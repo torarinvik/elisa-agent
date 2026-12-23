@@ -205,7 +205,8 @@ def decode_many(log_probs: np.ndarray, row_ends: Sequence[int],
 
 def _format_decode_with_retry(log_probs: np.ndarray, alphabet: Sequence[int]) -> Decoded | None:
     try:
-        return _decode_reference_once(log_probs, alphabet)
+        with np.errstate(over="ignore"):
+            return _decode_reference_once(log_probs, alphabet)
     except _MarginalPrecisionError as failure:
         centered = _center_log_rows(log_probs)
         if centered is None or np.array_equal(centered, log_probs):
@@ -532,4 +533,6 @@ def _banded_passes(log_probs: np.ndarray, alphabet: Sequence[int], centre: Seque
 from nca.decoding.cursors import (
     Split as Split,
     CertifiedSplit as CertifiedSplit,
+    CertifiedSplitReference as CertifiedSplitReference,
+    SplitReference as SplitReference,
 )

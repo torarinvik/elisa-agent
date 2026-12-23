@@ -10,7 +10,6 @@ include "./decoding_parts/whole.elisa.inc"
 export pymodule decoding:
     class FormatCursor = KeptCursor
     class CertifiedBand = KeptBand
-    class PriorPartitions = KeptPartition
     class PriorEvidence = KeptSelection
     fn decode_terms = Whole::terms
     fn decode_terms_banded = Whole::banded
@@ -32,8 +31,8 @@ export pymodule decoding:
     fn band_bound = KeptBands::bound
     fn band_risk = KeptBands::risk
     fn band_changes = Whole::band_changes
-    fn open_partition = Whole::partition
-    fn partition_weights = Whole::partition_weights
+    fn band_upper = Whole::band_upper
+    fn band_row = Whole::band_row
     fn open_selection = Whole::selection
     fn selection_observe = KeptSelections::observe
     fn selection_advance = KeptSelections::advance
@@ -84,18 +83,10 @@ export pymodule decoding:
     fn tail_block_summary = Packed::tail_blocks
     fn initial_band_changes_scaled = Packed::initial_changes
     fn format_partition = Packed::format_partition
-    fn banded_format = Packed::banded_format
-    fn decode_prior = Packed::weighed
     fn prior_log_weight = Packed::prior_log_weight
     fn prior_normalizer = Packed::prior_normalizer
     fn prior_partition = Packed::prior_partition
-    fn prior_best = Packed::prior_best
     fn tilt_weights_checked = Packed::tilted
-    fn advance_ragged_log = Packed::advanced
-    fn retreat_ragged_log = Packed::retreated
-    fn scores_ragged_log = Packed::scored
-    fn trace_ragged = Packed::traced_in_order
-    fn trace_ragged_indexed = Packed::traced
     fn parse_tree = PrefixTerms::binary
     fn parse_tree_generic = PrefixTerms::children
     fn valid_prefix = PrefixTerms::valid

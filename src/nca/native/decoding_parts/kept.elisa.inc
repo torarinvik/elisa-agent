@@ -44,6 +44,15 @@ module KeptCursors:
             region memory(4096)
             KeptCursor{memory: move memory, state: try FormatCursors::opened(rows, try limits_of(rows, centre, half))}
 
+        # A cursor over the states from LOW to HIGH before each position and after the last. A row whose HIGH is below
+        # its LOW has none.
+        def within(rows: ReadRows, low: view[i64], high: view[i64]) -> KeptCursor error[DecodingError] can[Memory.Allocate, Abort.Panic]:
+            raise DecodingError.Shape if rows.alphabet.len == 0 or low.len == 0 or rows.weights.len != (low.len - 1) * rows.alphabet.len or high.len != low.len
+            raise DecodingError.Malformed if not LogWeights::valid(rows.weights) or any arity in rows.alphabet where arity < 0
+            raise DecodingError.Malformed if any k, state in low.enumerate() where state < 0 or high[k] >= (low.len - k).i64() or high[k] < -1
+            region memory(4096)
+            KeptCursor{memory: move memory, state: try FormatCursors::opened(rows, BandLimits{low: low.clone(), high: high.clone()})}
+
 module KeptBands:
     public:
         def opened(rows: ReadRows, slack: f64) -> KeptBand error[DecodingError] can[Memory.Allocate, Abort.Panic]:
