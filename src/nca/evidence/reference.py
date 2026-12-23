@@ -43,6 +43,10 @@ def explanation_weights(kept: _Weighed) -> list[float]:
     return [math.exp(value) for value in kept.logs]
 
 
+def explanation_logs(kept: _Weighed) -> list[float]:
+    return kept.logs.copy()
+
+
 def explanation_best(kept: _Weighed) -> int:
     return _greatest(kept.logs)
 

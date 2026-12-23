@@ -29,6 +29,7 @@ export pymodule stats:
     class Explanations = KeptExplanations
     fn open_explanations
     fn explanation_weights
+    fn explanation_logs
     fn explanation_best
     fn explanations_spread
     fn explanations_observe

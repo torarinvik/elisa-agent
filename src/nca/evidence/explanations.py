@@ -91,6 +91,10 @@ class Explanations:
         """The weight of each explanation, the open one under ``OPEN``; they sum to one."""
         return dict(zip(self._names, self._kernel.explanation_weights(self._weighed), strict=True))
 
+    def log_weights(self) -> dict[Hashable, float]:
+        """The log of each weight, which tells apart weights too small for a float."""
+        return dict(zip(self._names, self._kernel.explanation_logs(self._weighed), strict=True))
+
     def weight(self, name: Hashable) -> float:
         """The weight of one explanation; nought for a name not held."""
         return self.weights().get(name, 0.0)

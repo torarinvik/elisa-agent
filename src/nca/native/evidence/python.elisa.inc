@@ -88,6 +88,10 @@ def open_explanations(share: f64, logs: view[f64]) -> KeptExplanations error[Exp
 def explanation_weights(kept: KeptExplanations&) -> darray[f64] can[Memory.Allocate]:
     ExplanationBooks::weights(&kept.state)
 
+# The logs of the weights, which tell apart weights too small for a f64.
+def explanation_logs(kept: KeptExplanations&) -> darray[f64] can[Memory.Allocate]:
+    kept.state.logs.clone()
+
 def explanation_best(kept: KeptExplanations&) -> i64 can[Abort.Panic]:
     ExplanationBooks::greatest_of(&kept.state)
 

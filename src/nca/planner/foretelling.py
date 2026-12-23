@@ -128,8 +128,8 @@ class ForecastBatch:
         if callable(broad):
             raise ValueError("batch forecasting requires a constant open log likelihood")
         self._broad, self._share = broad, source.beliefs.share
-        self._names = (OPEN, *names)
-        self._log = array("d", (source.beliefs._log[name] for name in self._names))
+        weights = source.beliefs.log_weights()
+        self._names, self._log = tuple(weights), array("d", weights.values())
         probabilities = array("d")
         for action in actions:
             for name in names:
