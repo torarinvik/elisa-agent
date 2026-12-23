@@ -25,8 +25,26 @@ you had to learn whether a transaction was lost.
 """
 include "../store_statuses.elisa.inc"
 include "../written.elisa.inc"
-include "../../storage/records.elisa.inc"
+include "../../public/memory/records.elisa"
 include "../../storage/session_writes.elisa.inc"
+
+module RecordStatuses:
+    public:
+        def of(reason: RecordError) -> i32:
+            match reason:
+                RecordError.Corrupt: 1
+                RecordError.Unsupported: 2
+                RecordError.Conflict: 3
+                RecordError.Storage: 4
+                RecordError.Uncertain: 5
+                RecordError.Exhausted: 6
+                RecordError.Capacity: 7
+                RecordError.RetainedParent: 8
+                RecordError.MissingParent: 9
+                RecordError.OtherKind: 11
+                RecordError.Malformed(_): 20
+                RecordError.Refused: 160
+                RecordError.EarlierFormat: 249
 
 module RecordInterface:
     private:
@@ -45,31 +63,29 @@ module RecordInterface:
             found: RecordResult = try IndexedPages::read_records(path, RecordQuery{name: name, reference: reference, after: 0, limit: 1}, Budget, Room)
             found.rows
 
-        def claimed(path: cstr, name: view[u8]) -> void error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
-            receipt: PageReceipt = try IndexedPages::inspect(path, Budget)
-            none: view[u8] = name[0:0]
-            _ = try IndexedPages::change_record(path, receipt, try Transactions::drawn(receipt.transaction), RecordChange{name: name, reference: none, encoded: none, remove: 0}, Budget, Room)
+        def store_of(path: cstr, name: view[u8]) -> RecordStore can[Memory.Allocate, Abort.Panic]:
+            RecordStores::named(path, name.sview(), Budget, Room)
 
     public:
         def open(path: cstr, name: view[u8]) -> i32 can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             return Shape if name.len == 0
-            for turn in 0..<64 |status: i32 = 3| -> status:
-                break if status != 3
-                status <-
-                    catch claimed(path, name):
-                        _: Success
-                        error reason: StoreStatuses::of(reason)
+            catch RecordStores::opened(path, name.sview(), Budget, Room):
+                _: Success
+                error reason: RecordStatuses::of(reason)
 
         def append(path: cstr, name: view[u8], kind: view[u8], payload: view[u8], producer: view[u8], observed: f64, parents: view[u8], confidence: f64, supersedes: view[u8], place: mutable view[u64], reference: mutable view[u8]) -> i32 can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             return Shape if place.len != 1 or reference.len != ReferenceBytes or parents.len % ReferenceBytes != 0 or not finite(observed) or not (confidence <= 1.0)
-            catch appended(path, name, kind, payload, producer, observed, parents, confidence, supersedes):
+            sources: darray[sview] = [parents[ReferenceBytes * index:ReferenceBytes * (index + 1)].sview() for index in 0..<(parents.len / ReferenceBytes)]
+            records: Record[1] = [Record{kind: kind.sview(), bytes: payload, producer: producer.sview(), observed_at: RecordNumber.Real(observed), parents: sources, confidence: null if confidence < 0.0 else RecordNumber.Real(confidence), supersedes: null if supersedes.len == 0 else supersedes.sview()}]
+            store: RecordStore = store_of(path, name)
+            catch RecordStores::appended(&store, records[:]):
                 added:
-                    place[0] <- added.position
-                    for index, byte in added.reference.enumerate() |reference|:
+                    place[0] <- added[0].place
+                    for index, byte in added[0].reference.enumerate() |reference|:
                         reference[index] <- byte
                     Success
                 error reason:
-                    StoreStatuses::of(reason)
+                    RecordStatuses::of(reason)
 
         def read(path: cstr, name: view[u8], reference: view[u8], size: mutable view[i64], data: mutable view[u8]) -> i32 can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             return Shape if size.len != 1 or reference.len != ReferenceBytes
@@ -79,12 +95,11 @@ module RecordInterface:
 
         def payload(path: cstr, name: view[u8], reference: view[u8], size: mutable view[i64], data: mutable view[u8]) -> i32 can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             return Shape if size.len != 1 or reference.len != ReferenceBytes
-            catch (payload_of(path, name, reference) can Global{Read,Write}):
-                bytes:
-                    value: darray[u8] = get bytes else return Absent
-                    Written::given(value[:], size, data)
-                error reason:
-                    StoreStatuses::of(reason)
+            store: RecordStore = store_of(path, name)
+            references: sview[1] = [reference.sview()]
+            catch RecordStores::bytes(&store, references[:], RecordStores::first(1)):
+                page: Absent if page.missing else Written::given(page.values[0][:], size, data)
+                error reason: RecordStatuses::of(reason)
 
         def page(path: cstr, name: view[u8], after: u64, places: mutable view[u64], references: mutable view[u8], ends: mutable view[i64], data: mutable view[u8], counts: mutable view[i64]) -> i32 can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             return Shape if counts.len != 2 or references.len != ReferenceBytes * places.len or ends.len != places.len
@@ -102,12 +117,13 @@ module RecordInterface:
 
         def remove(path: cstr, name: view[u8], reference: view[u8], freed: mutable view[u64]) -> i32 can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             return Shape if freed.len != 1 or reference.len != ReferenceBytes
-            catch removed(path, name, reference):
+            store: RecordStore = store_of(path, name)
+            catch RecordStores::removed(&store, reference.sview()):
                 bytes:
-                    freed[0] <- bytes
+                    freed[0] <- get bytes else 0
                     Success
                 error reason:
-                    StoreStatuses::of(reason)
+                    RecordStatuses::of(reason)
 
         def check(path: cstr, receipt: mutable view[u64], counts: mutable view[u64]) -> i32 can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             return Shape if receipt.len != 5 or counts.len != 2
@@ -130,24 +146,6 @@ module RecordInterface:
             for place, word in [found.store, found.generation, found.transaction, found.clock, found.entries.u64()].enumerate() |receipt|:
                 receipt[place] <- word
             Success
-
-        def appended(path: cstr, name: view[u8], kind: view[u8], payload: view[u8], producer: view[u8], observed: f64, parents: view[u8], confidence: f64, supersedes: view[u8]) -> RecordAppend error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
-            value: RecordValue =
-                sources: darray[darray[u8]] = [parents[ReferenceBytes * index:ReferenceBytes * index + ReferenceBytes].clone() for index in 0..<(parents.len / ReferenceBytes)]
-                certainty: darray[u8] = RecordCodec::decimal(confidence) if confidence >= 0.0 else "null"[:].clone()
-                RecordValue{type_id: kind.clone(), payload: payload.clone(), producer: producer.clone(), observed_at: RecordCodec::decimal(observed), parents: sources, confidence: certainty, supersedes: supersedes.clone()}
-            transaction: u64 = try Transactions::drawn(0)
-            try IndexedPages::append_record(path, name, transaction, &value, Budget, Room)
-
-        def payload_of(path: cstr, name: view[u8], reference: view[u8]) -> darray[u8]? error[RootError] can[Global.Read, Global.Write, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
-            found: RecordPayloadBatch =
-                references: darray[darray[u8]] = [darray[u8](reference)]
-                try IndexedPages::lookup_payloads(path, name, &references, Budget, Room) can Global{Read,Write}
-            return null if found.missing or found.values.count == 0
-            found.values[0].clone()
-
-        def removed(path: cstr, name: view[u8], reference: view[u8]) -> u64 error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
-            try IndexedPages::remove_record(path, name, reference, try Transactions::drawn(0), Budget, Room)
 
 export fn elisa_agent_records_open(path: cstr, channel: view[u8]) -> i32 = RecordInterface::open
 export fn elisa_agent_record_append(path: cstr, channel: view[u8], kind: view[u8], payload: view[u8], producer: view[u8], observed: f64, parents: view[u8], confidence: f64, supersedes: view[u8], place: mutable view[u64], reference: mutable view[u8]) -> i32 = RecordInterface::append

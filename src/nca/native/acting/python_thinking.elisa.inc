@@ -4,7 +4,7 @@ a function that gives them, the function that serves an asking or None, the clas
 changes is kept in a list of the caller's: the traversal of the concepts, the concept gone to, its opinion, its chances and
 the last hypotheses. Concepts from an iterator are listed as they come, so that they can be asked again.
 """
-include "./deciding.elisa.inc"
+include "../public/thinking/steps.elisa"
 include "./python_numbers.elisa.inc"
 
 extern PyObject_GetAttr(value: py::Object, name: py::Object) -> py::Object?
@@ -30,6 +30,8 @@ struct ThinkingObjects:
     # The names of the attributes read, in the order of the constants below, and Python's None.
     names: py::Object
     nothing: py::Object
+    # Whether askings are given back to the caller between turns, which then has no function that serves them.
+    parted: bool
     # The concepts seen of an iterator.
     seen: py::Object
     held: py::Object
@@ -42,6 +44,10 @@ module ThinkingLabels:
         const Opinion: isize = 2
         const Chances: isize = 3
         const Hypotheses: isize = 4
+
+        # What stands for the count of chances where an opinion has none, or not as many hypotheses.
+        const None: i64 = -1
+        const Uneven: i64 = -2
 
         # The places of the names.
         const Think: isize = 0
@@ -78,15 +84,13 @@ module ThinkingLabels:
                 Py_DecRef(held)
             try PythonNumbers::real(held)
 
-        # A risk that an opinion reads, or not a number.
-        def risk(asked: ThinkingObjects, opinion: py::Object, name: isize) -> f64 error[NumberingError]:
+        # A risk that an opinion reads, or null.
+        def risk(asked: ThinkingObjects, opinion: py::Object, name: isize) -> f64? error[NumberingError]:
             held: py::Object = try attribute(asked, opinion, name)
             defer block:
                 Py_DecRef(held)
-            return 0.0 / 0.0 if none(held)
-            said: f64 = try PythonNumbers::real(held)
-            # Not a number is no risk, and is refused like one that is out of range.
-            said if said >= 0.0 or said < 0.0 else -1.0
+            return null if none(held)
+            try PythonNumbers::real(held)
 
         def following(traversal: py::Object) -> py::Object? error[NumberingError]:
             found: py::Object? = PyIter_Next(traversal)
@@ -120,7 +124,7 @@ module ThinkingLabels:
                 Py_DecRef(hypotheses)
             if none(chances):
                 raise NumberingError.Malformed if not none(hypotheses)
-                return Deciding::None
+                return None
             count: isize = PyObject_Size(chances)
             raise NumberingError.Raised if count < 0
             others: isize = count if none(hypotheses) else PyObject_Size(hypotheses)
@@ -129,81 +133,89 @@ module ThinkingLabels:
             try keep(asked, Chances, chances)
             Py_IncRef(hypotheses)
             try keep(asked, Hypotheses, hypotheses)
-            count.i64() if count == others else Deciding::Uneven
+            count.i64() if count == others else Uneven
 
-        def bounds_from(asked: ThinkingObjects, given: py::Object, output: mutable view[f64]) -> void error[NumberingError] can[Abort.Panic]:
-            output[0] <- try attribute_number(asked, given, Least)
-            output[1] <- try attribute_number(asked, given, Ratio)
+        def bounds_from(asked: ThinkingObjects, given: py::Object) -> ThinkingBounds error[NumberingError]:
             bound: py::Object = try attribute(asked, given, RatioBound)
             defer block:
                 Py_DecRef(bound)
-            output[2] <- 1.0 if PyUnicode_CompareWithASCIIString(bound, "maximum") == 0 else 0.0
+            ThinkingBounds{chance: try attribute_number(asked, given, Least), ratio: try attribute_number(asked, given, Ratio), greatest: PyUnicode_CompareWithASCIIString(bound, "maximum") == 0}
 
-    public:
-        def of(asked: py::Object, seen: py::Object, held: py::Object) -> ThinkingObjects error[NumberingError]:
-            ThinkingObjects{concepts: try PythonValues::item(asked, 0), memory: try PythonValues::item(asked, 1), bounds: try PythonValues::item(asked, 2), serve: try PythonValues::item(asked, 3), request: try PythonValues::item(asked, 4), thought: try PythonValues::item(asked, 5), names: try PythonValues::item(asked, 6), nothing: try PythonValues::item(asked, 7), seen: seen, held: held}
-
-        def concept(asked: ThinkingObjects, place: i64, cost: mutable view[f64]) -> i64 error[NumberingError] can[Abort.Panic]:
-            found: py::Object = get (try next_of(asked, place)) else return 0
-            try keep(asked, Concept, found)
-            cost[0] <- try attribute_number(asked, found, Cost)
-            1
-
-        def opinion(asked: ThinkingObjects, risks: mutable view[f64]) -> i64 error[NumberingError] can[Abort.Panic]:
-            opinion: py::Object =
-                arguments: py::Object[2] = [try held_at(asked, Concept), asked.memory]
-                get PyObject_VectorcallMethod((try PythonValues::item(asked.names, Think)), &arguments[0], 2, null) else raise NumberingError.Raised
-            try keep(asked, Opinion, opinion)
-            risks[0] <- try risk(asked, opinion, Wait)
-            risks[1] <- try risk(asked, opinion, Act)
-            try count_chances(asked, opinion)
-
-        def chances(asked: ThinkingObjects, output: mutable view[f64]) -> void error[NumberingError] can[Abort.Panic]:
+        # Hypotheses go by their places in what the opinion gave. There are none where they are not as many as the chances.
+        def supposed(asked: ThinkingObjects, count: i64) -> darray[Supposed] error[NumberingError] can[Memory.Allocate, Abort.Panic]:
+            return [] if count <= 0
             chances: py::Object = get PySequence_Tuple(try held_at(asked, Chances)) else raise NumberingError.Raised
             defer block:
                 Py_DecRef(chances)
-            raise NumberingError.Malformed if PyTuple_Size(chances) != output.len.isize()
-            for place in 0..<output.len |output|:
-                output[place] <- try PythonNumbers::real(try PythonValues::item(chances, place.isize()))
+            raise NumberingError.Malformed if PyTuple_Size(chances).i64() != count
+            for place in 0..<count |supposed: darray[Supposed] = []| -> supposed:
+                chance: f64 = try PythonNumbers::real(try PythonValues::item(chances, place.isize()))
+                supposed.push(Supposed{hypothesis: Hypothesis.Answer(place), chance: chance})
 
-        def settled(asked: ThinkingObjects) -> bool error[NumberingError]:
-            said: py::Object = try attribute(asked, (try held_at(asked, Opinion)), Settled)
+        def settled(asked: ThinkingObjects, opinion: py::Object) -> bool error[NumberingError]:
+            said: py::Object = try attribute(asked, opinion, Settled)
             defer block:
                 Py_DecRef(said)
             truth: i32 = PyObject_IsTrue(said)
             raise NumberingError.Raised if truth < 0
             truth > 0
 
-        def bounds(asked: ThinkingObjects, state: ThinkingState&, output: mutable view[f64]) -> void error[NumberingError] can[Abort.Panic]:
-            if PyCallable_Check(asked.bounds) == 0:
-                try bounds_from(asked, asked.bounds, output)
-                return
+        def place_of(hypothesis: Hypothesis) -> i64:
+            match hypothesis:
+                Hypothesis.Answer(place): place
+                Hypothesis.Asking(place): place
+
+    public:
+        def of(asked: py::Object, seen: py::Object, held: py::Object, parted: bool) -> ThinkingObjects error[NumberingError]:
+            ThinkingObjects{concepts: try PythonValues::item(asked, 0), memory: try PythonValues::item(asked, 1), bounds: try PythonValues::item(asked, 2), serve: try PythonValues::item(asked, 3), request: try PythonValues::item(asked, 4), thought: try PythonValues::item(asked, 5), names: try PythonValues::item(asked, 6), nothing: try PythonValues::item(asked, 7), parted: parted, seen: seen, held: held}
+
+        # Goes to the concept of a place and gives its cost, or null where there is none.
+        def cost(asked: ThinkingObjects, place: i64) -> f64? error[NumberingError]:
+            found: py::Object = get (try next_of(asked, place)) else return null
+            try keep(asked, Concept, found)
+            try attribute_number(asked, found, Cost)
+
+        # What the concept gone to holds, whose hypotheses are kept.
+        def opinion(asked: ThinkingObjects) -> Opinion error[NumberingError] can[Memory.Allocate, Abort.Panic]:
+            opinion: py::Object =
+                arguments: py::Object[2] = [try held_at(asked, Concept), asked.memory]
+                get PyObject_VectorcallMethod((try PythonValues::item(asked.names, Think)), &arguments[0], 2, null) else raise NumberingError.Raised
+            defer block:
+                Py_DecRef(opinion)
+            wait: f64? = try risk(asked, opinion, Wait)
+            act: f64? = try risk(asked, opinion, Act)
+            count: i64 = try count_chances(asked, opinion)
+            Opinion{supposed: try supposed(asked, count), reads: count != None, wait: wait, act: act, settled: try settled(asked, opinion)}
+
+        def bounds(asked: ThinkingObjects, state: ThinkingState&) -> ThinkingBounds error[NumberingError]:
+            return try bounds_from(asked, asked.bounds) if PyCallable_Check(asked.bounds) == 0
             thought: py::Object = try thought_of(asked, state, asked.nothing)
             defer block:
                 Py_DecRef(thought)
             given: py::Object = get PyObject_CallOneArg(asked.bounds, thought) else raise NumberingError.Raised
             defer block:
                 Py_DecRef(given)
-            try bounds_from(asked, given, output)
+            try bounds_from(asked, given)
 
         # The hypothesis of a place, a new reference: the place itself if the last opinion with chances named none.
-        def hypothesis(asked: ThinkingObjects, place: i64) -> py::Object error[NumberingError]:
+        def hypothesis(asked: ThinkingObjects, supposed: Hypothesis) -> py::Object error[NumberingError]:
+            place: i64 = place_of(supposed)
             hypotheses: py::Object = try held_at(asked, Hypotheses)
             if none(hypotheses):
                 return get PyLong_FromLongLong(place) else raise NumberingError.Raised
             get PySequence_GetItem(hypotheses, place.isize()) else raise NumberingError.Raised
 
-        def asking(asked: ThinkingObjects, place: i64) -> bool error[NumberingError]:
-            return false if none(asked.serve)
-            taken: py::Object = try hypothesis(asked, place)
+        def servable(asked: ThinkingObjects, supposed: Hypothesis) -> bool error[NumberingError]:
+            return false if none(asked.serve) and not asked.parted
+            taken: py::Object = try hypothesis(asked, supposed)
             defer block:
                 Py_DecRef(taken)
             truth: i32 = PyObject_IsInstance(taken, asked.request)
             raise NumberingError.Raised if truth < 0
             truth > 0
 
-        def served(asked: ThinkingObjects, place: i64, left: f64, cost: mutable view[f64]) -> void error[NumberingError] can[Abort.Panic]:
-            taken: py::Object = try hypothesis(asked, place)
+        def served(asked: ThinkingObjects, supposed: Hypothesis, left: f64) -> f64 error[NumberingError]:
+            taken: py::Object = try hypothesis(asked, supposed)
             defer block:
                 Py_DecRef(taken)
             remaining: py::Object = get PyFloat_FromDouble(left) else raise NumberingError.Raised
@@ -213,11 +225,11 @@ module ThinkingLabels:
             said: py::Object = get PyObject_Vectorcall(asked.serve, &arguments[0], 2, null) else raise NumberingError.Raised
             defer block:
                 Py_DecRef(said)
-            cost[0] <- try PythonNumbers::real(said)
+            try PythonNumbers::real(said)
 
         # A new thought of the caller's class.
         def thought_of(asked: ThinkingObjects, state: ThinkingState&, out: py::Object) -> py::Object error[NumberingError]:
-            best: py::Object = get PyLong_FromLongLong(state.best) else raise NumberingError.Raised
+            best: py::Object = get PyLong_FromLongLong(place_of(state.best if state.best != null else Hypothesis.Answer(-1))) else raise NumberingError.Raised
             defer block:
                 Py_DecRef(best)
             chance: py::Object = get PyFloat_FromDouble(state.chance) else raise NumberingError.Raised
@@ -238,16 +250,17 @@ module ThinkingLabels:
             asks: py::Object = get PyLong_FromLongLong(state.asks) else raise NumberingError.Raised
             defer block:
                 Py_DecRef(asks)
-            arguments: py::Object[8] = [out, asked.nothing if state.best < 0 else best, chance, wait, act, count, cost, asks]
+            arguments: py::Object[8] = [out, asked.nothing if state.best == null else best, chance, wait, act, count, cost, asks]
             get PyObject_Vectorcall(asked.thought, &arguments[0], 8, null) else raise NumberingError.Raised
 
         # Appends the thought that a step ended with to the list.
         def finish(asked: ThinkingObjects, state: ThinkingState&) -> void error[NumberingError]:
-            out: mutable py::Object = asked.nothing
-            if state.taken:
-                out <- try hypothesis(asked, state.best)
-            else:
-                Py_IncRef(out)
+            out: py::Object =
+                if state.taken and state.best is taken:
+                    try hypothesis(asked, taken)
+                else:
+                    Py_IncRef(asked.nothing)
+                    asked.nothing
             defer block:
                 Py_DecRef(out)
             thought: py::Object = try thought_of(asked, state, out)
@@ -255,38 +268,28 @@ module ThinkingLabels:
                 Py_DecRef(thought)
             raise NumberingError.Raised if PyList_Append(asked.held, thought) != 0
 
-handler static ThinkingPython(asked: ThinkingObjects) for ThinkingCaller:
-    def concept(place: i64, cost: mutable view[f64]) -> i64:
-        catch ThinkingLabels::concept(asked, place, cost):
-            there: there
-            error _: -1
+handler static ThinkingPython(asked: ThinkingObjects) for Concepts:
+    def cost(place: usize) -> f64? error[ThinkingError]:
+        catch ThinkingLabels::cost(asked, place.i64()):
+            cost: cost
+            error _: raise ThinkingError.Stopped
 
-    def opinion(risks: mutable view[f64]) -> i64:
-        catch ThinkingLabels::opinion(asked, risks):
-            count: count
-            error _: -3
+    def opinion(place: usize) -> Opinion error[ThinkingError]:
+        catch ThinkingLabels::opinion(asked):
+            opinion: opinion
+            error _: raise ThinkingError.Stopped
 
-    def chances(output: mutable view[f64]) -> bool:
-        catch ThinkingLabels::chances(asked, output):
-            _: true
-            error _: false
+    def bounds(state: ThinkingState&) -> ThinkingBounds error[ThinkingError]:
+        catch ThinkingLabels::bounds(asked, state):
+            bounds: bounds
+            error _: raise ThinkingError.Stopped
 
-    def settled() -> i64:
-        catch ThinkingLabels::settled(asked):
-            said: 1 if said else 0
-            error _: -1
+    def servable(hypothesis: Hypothesis) -> bool error[ThinkingError]:
+        catch ThinkingLabels::servable(asked, hypothesis):
+            said: said
+            error _: raise ThinkingError.Stopped
 
-    def bounds(state: ThinkingState&, output: mutable view[f64]) -> bool:
-        catch ThinkingLabels::bounds(asked, state, output):
-            _: true
-            error _: false
-
-    def asking(hypothesis: i64) -> i64:
-        catch ThinkingLabels::asking(asked, hypothesis):
-            said: 1 if said else 0
-            error _: -1
-
-    def served(hypothesis: i64, left: f64, cost: mutable view[f64]) -> bool:
-        catch ThinkingLabels::served(asked, hypothesis, left, cost):
-            _: true
-            error _: false
+    def serve(hypothesis: Hypothesis, left: f64) -> f64 error[ThinkingError]:
+        catch ThinkingLabels::served(asked, hypothesis, left):
+            cost: cost
+            error _: raise ThinkingError.Stopped

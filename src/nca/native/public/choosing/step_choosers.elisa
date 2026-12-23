@@ -90,13 +90,12 @@ module ProgramChoosers:
 
         # The expert to ask now, which counts as asked, or null where none waits.
         def next(chooser: mutable ProgramChooser&) -> ExpertTurn? can[Memory.Allocate, Memory.Release, Abort.Panic]:
-            turn: AskedTurn = StepChoosers::following(&chooser.state)
-            return null if turn.expert < 0
-            ExpertTurn{expert: turn.expert, situation: chooser.state.branches[turn.branch].situation, chance: turn.chance}
+            asking: ChoiceAsking = get StepChoosers::following(&chooser.state) else return null
+            ExpertTurn{expert: asking.turn.expert, situation: chooser.state.step.branches[asking.turn.branch].situation, chance: asking.turn.chance}
 
         # The expert asked last holds an answer. Gives how far it is believed, 1 until an answer of it was paid less.
         def answered(chooser: mutable ProgramChooser&) -> f64 can[Abort.Panic]:
-            requires chooser.state.asked.expert >= 0
+            requires chooser.state.step.askings.count > 0
             StepChoosers::answered(&chooser.state)
 
         # The step was paid a share from 0 to 1. `used` tells whether the last answer held was put out. Gives the expert that
@@ -108,7 +107,7 @@ module ProgramChoosers:
 
         # What asking out of turn may give up now, before the next asking adds to it.
         def allowance(chooser: ProgramChooser&) -> f64:
-            chooser.state.allowance.allowance
+            chooser.state.books.allowance.allowance
 
     private:
         def finite(value: f64) -> bool:
@@ -126,7 +125,7 @@ What a chooser has learned and its rule as bytes, to be kept and opened again. A
 module ProgramChooserImages:
     public:
         def saved(chooser: ProgramChooser&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
-            LearnerBytes::sealed(with_paid(with_allowance(with_keys(with_rule(chooser.rule), &chooser.state.keys), &chooser.state.allowance), &chooser.state))
+            LearnerBytes::sealed(with_paid(with_allowance(with_keys(with_rule(chooser.rule), &chooser.state.keys), &chooser.state.books.allowance), &chooser.state))
 
         # A chooser from its bytes, or null where these are none or have changed.
         def opened(image: view[u8]) -> ProgramChooser? can[Memory.Allocate, Abort.Panic]:
@@ -154,13 +153,13 @@ module ProgramChooserImages:
 
         def with_paid(output: darray[u8], state: StepChooser&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
             paid: darray[u8] =
-                confirmed: darray[i64] = [row.confirmed for row in state.pay.rows]
-                amounts: darray[f64] = [row.paid for row in state.pay.rows]
-                usual: f64[1] = [state.pay.usual]
+                confirmed: darray[i64] = [row.confirmed for row in state.books.pay.rows]
+                amounts: darray[f64] = [row.paid for row in state.books.pay.rows]
+                usual: f64[1] = [state.books.pay.usual]
                 KeptNumbers::written(KeptNumbers::written(LearnerBytes::with_numbers(output, confirmed[:]), amounts[:]), usual[:])
-            times: darray[i64] = [row.times for row in state.looks.rows]
-            last: darray[i64] = [row.last for row in state.looks.rows]
-            counts: i64[2] = [state.pay.judged, state.looks.step]
+            times: darray[i64] = [row.times for row in state.books.looks.rows]
+            last: darray[i64] = [row.last for row in state.books.looks.rows]
+            counts: i64[2] = [state.books.pay.judged, state.books.looks.step]
             LearnerBytes::with_numbers(LearnerBytes::with_numbers(LearnerBytes::with_numbers(paid, times[:]), last[:]), counts[:])
 
         def read(image: view[u8]) -> ProgramChooser error[ProgramChoosingError, SavedLearnerError] can[Memory.Allocate, Abort.Panic]:
@@ -172,7 +171,7 @@ module ProgramChooserImages:
                 place: mutable usize = 0
                 chooser: mutable ProgramChooser = try ProgramChoosers::opened(try rule_at(body, &place))
                 try take_keys(&chooser, body, &place)
-                try take_allowance(&chooser.state.allowance, body, &place)
+                try take_allowance(&chooser.state.books.allowance, body, &place)
                 try take_paid(&chooser.state, body, &place)
                 (move chooser, place)
             raise SavedLearnerError.Damaged if end != body.len
@@ -213,9 +212,9 @@ module ProgramChooserImages:
             counts: darray[i64] = try LearnerBytes::numbers_at(body, place)
             raise SavedLearnerError.Damaged if confirmed.count != paid.count or times.count != last.count or usual.count != 1 or counts.count != 2
             for number, count in confirmed.enumerate() |state|:
-                state.pay.rows.push(PayRow{confirmed: count, paid: paid[number]})
+                state.books.pay.rows.push(PayRow{confirmed: count, paid: paid[number]})
             for number, count in times.enumerate() |state|:
-                state.looks.rows.push(LookRow{times: count, last: last[number]})
-            state.pay.usual <- usual[0]
-            state.pay.judged <- counts[0]
-            state.looks.step <- counts[1]
+                state.books.looks.rows.push(LookRow{times: count, last: last[number]})
+            state.books.pay.usual <- usual[0]
+            state.books.pay.judged <- counts[0]
+            state.books.looks.step <- counts[1]

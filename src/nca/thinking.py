@@ -25,8 +25,8 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable, Generator, Iterable, Sequence
-from dataclasses import dataclass, replace
-from typing import Literal, Protocol
+from dataclasses import dataclass
+from typing import Any, Literal, Protocol
 
 from nca import native
 from nca.abi import Message, Request
@@ -184,6 +184,20 @@ _REFUSALS = {
 _NAMES = ("think", "cost", "wait", "act", "chances", "hypotheses", "settled", "prob", "ratio", "ratio_bound")
 
 
+class _refusing:  # noqa: N801
+    """Has what the kernel refuses of a step raised as a ``ValueError``."""
+
+    def __init__(self, kernel: Any) -> None:
+        self.kernel = kernel
+
+    def __enter__(self) -> None:
+        pass
+
+    def __exit__(self, kind: type[BaseException] | None, error: BaseException | None, trace: object) -> None:
+        if kind is self.kernel.ThinkingError:
+            raise ValueError(_REFUSALS[getattr(error, "variant", "Rule")]) from error
+
+
 class _Step:
     """What the kernel asks of the host at a step, with the concepts seen of an iterator, which are asked again."""
 
@@ -195,11 +209,20 @@ class _Step:
 
     def think(self, wait: float, budget: float, rounds: int, passes: int) -> Thought:
         held: list = [None] * 5
-        try:
+        with _refusing(self.kernel):
             self.kernel.think(self.asked, self.seen, held, wait, budget, rounds, passes)
-        except self.kernel.ThinkingError as error:
-            raise ValueError(_REFUSALS[error.variant]) from error
         return held[-1]
+
+    def turns(self, wait: float, budget: float, rounds: int, passes: int) -> Any:
+        """The kernel's account of a step that is taken in turns, with an asking to be served between two of them."""
+        with _refusing(self.kernel):
+            return self.kernel.open_turns(wait, budget, rounds, passes)
+
+    def turn(self, turns: Any) -> tuple[bool, Thought]:
+        """Whether an asking is to be served before the next turn, and the thought, which then puts it out."""
+        held: list = [None] * 5
+        with _refusing(self.kernel):
+            return self.kernel.take_turn(turns, self.asked, self.seen, held), held[-1]
 
 
 def think(concepts: Iterable[Concept], memory: WorkingMemory, thresholds: Thresholds | Adapting = Thresholds(), *,
@@ -251,12 +274,10 @@ def thinking(concepts: Iterable[Concept], memory: WorkingMemory, thresholds: Thr
     """
     if type(rounds) is not int or rounds < 0:
         raise ValueError("rounds must be a nonnegative integer")
-    step, asked, spent, asks = _Step(concepts, memory, thresholds), 0, 0.0, 0
-    while True:
-        thought = step.think(wait, budget - spent, 0, passes)
-        asked, spent = asked + thought.asked, spent + thought.cost
-        out = thought.out
-        if not isinstance(out, Request) or asks == rounds:
-            return replace(thought, out=None if isinstance(out, Request) else out, asked=asked, cost=spent, asks=asks)
-        memory.scratch.note(out.type_id, (yield out), life=1)
-        asks += 1
+    step = _Step(concepts, memory, thresholds)
+    turns = step.turns(wait, budget, rounds, passes)
+    while (turn := step.turn(turns))[0]:
+        request = turn[1].out
+        assert isinstance(request, Request)
+        memory.scratch.note(request.type_id, (yield request), life=1)
+    return turn[1]

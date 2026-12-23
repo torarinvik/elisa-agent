@@ -1,0 +1,209 @@
+include "std:elisacore_runtime_prelude.elisa"
+include "std:collections.elisa"
+include "thinking/kernel_askings.elisa"
+
+"""
+Thinking whose askings a kernel serves, with no Python in the process (THEORY §76.6). A concept wants the double of 21, which
+it doesn't know. It asks for it, and puts out what it heard, or that there was no answer.
+"""
+
+const Unknown: i64 = -1
+const Nothing: i64 = -2
+
+struct World:
+    kernel: mutable Kernel
+    limits: AskingLimits
+    output: sview
+    # What was heard: null before the asking, and Unknown where there was no answer.
+    heard: mutable i64?
+    served: mutable i64
+    funds_missed: mutable bool
+
+# The experts by their numbers: a byte doubled at a cost of 3, and in two parts at 2 and 4, the last of which has no answer
+# for 26 and fails for more than 100.
+handler static Doubling() for OwnExperts:
+    def invoke(expert: ExpertNumber, inputs: view[view[u8]]) -> OwnAnswer:
+        Doublers::answer(expert.number, inputs[0][0])
+
+module Doublers:
+    public:
+        def answer(expert: i64, byte: u8) -> OwnAnswer can[Memory.Allocate]:
+            return OwnAnswer.Value([byte], 1.0) if expert == 1
+            return OwnAnswer.Abstained if byte == 26
+            return OwnAnswer.Failed if byte > 100
+            OwnAnswer.Value([2 * byte], 1.0)
+
+        def installed(kernel: mutable Kernel&) -> void error[KernelError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+            offered: (identity: sview, input: sview, output: sview, cost: f64)[3] = [
+                ("example.doubler", "example.count", "example.double", 3.0),
+                ("example.first", "example.count", "example.half_way", 2.0),
+                ("example.last", "example.half_way", "example.other_double", 4.0)]
+            for own in offered |kernel|:
+                _ = try (Kernels::install_own(kernel, Kernels::OwnExpert{identity: own.identity, version: "1", inputs: [own.input], output: own.output, cost: own.cost, effects: []}) can Global{Read,Write})
+
+module Worlds:
+    public:
+        def opened(output: sview, funds: f64?) -> World error[KernelError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+            kernel: mutable Kernel = Kernels::opened(Kernels::KernelTerms{})
+            try (Doublers::installed(&kernel) can Global{Read,Write})
+            World{kernel: move kernel, limits: AskingLimits{allowed: Allowance{calls: 4, funds: funds}}, output: output, heard: null, served: 0, funds_missed: false}
+
+        # The hypothesis is an asking until something was heard.
+        def opinion(world: World&) -> Opinion can[Memory.Allocate]:
+            hypothesis: Hypothesis = Hypothesis.Answer(heard) if world.heard is heard else Hypothesis.Asking(21)
+            Opinion{supposed: [Supposed{hypothesis: hypothesis, chance: 1.0}]}
+
+        def serve(world: mutable World&, byte: u8, left: f64) -> f64 error[KernelError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+            bytes: u8[1] = [byte]
+            given: Kernels::Value[1] = [Kernels::Value{type_name: "example.count", bytes: bytes[:]}]
+            can OwnExperts with Doubling():
+                served: ServedAsking = try (KernelAskings::serve_with(&world.kernel, KernelRequest{given: given[:], output: world.output}, world.limits, left) can Global{Read,Write})
+                hear(world, served)
+                return KernelAskings::cost(served)
+
+        def hear(world: mutable World&, served: ServedAsking) -> void can[Abort.Panic]:
+            world.served <- world.served + 1
+            match served:
+                ServedAsking.Answered(answer): world.heard <- answer.bytes[0].i64()
+                ServedAsking.Unanswered(reason, _):
+                    world.heard <- Unknown
+                    world.funds_missed <- reason is KernelError.Funds
+
+handler static Minds(world: World&) for Concepts:
+    def cost(place: usize) -> f64? error[ThinkingError]:
+        1.0 if place == 0 else null
+
+    def opinion(place: usize) -> Opinion error[ThinkingError]:
+        Worlds::opinion(world)
+
+    def bounds(state: ThinkingState&) -> ThinkingBounds error[ThinkingError]:
+        ThinkingBounds{}
+
+    def servable(hypothesis: Hypothesis) -> bool error[ThinkingError]:
+        hypothesis is Hypothesis.Asking(_)
+
+    def serve(hypothesis: Hypothesis, left: f64) -> f64 error[ThinkingError]:
+        # The kernel serves between two turns.
+        raise ThinkingError.Stopped
+
+struct Tried:
+    byte: u8
+    output: sview
+    # The step's budget and the most that the asking may cost.
+    budget: f64
+    funds: f64?
+    # What is put out, or Nothing, and the cost of the step.
+    expected: i64
+    cost: f64
+
+def turn_of(world: World&, turns: mutable ThinkingTurns&) -> ThinkingTurn error[ThinkingError] can[Memory.Allocate, Abort.Panic]:
+    can Concepts with Minds(world):
+        catch Thinking::turn(turns):
+            turn: return turn
+            error reason: raise reason
+
+# A step from its first turn to its last.
+def thought(world: mutable World&, byte: u8, budget: f64) -> ThinkingState error[ThinkingError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    turns: mutable ThinkingTurns = try Thinking::turns(ThinkingRule{budget: budget})
+    while true |world, turns|:
+        turn: ThinkingTurn = try turn_of(world, &turns)
+        return turn.state if turn.asking == null
+        cost: f64 =
+            catch (Worlds::serve(world, byte, Thinking::left(&turns)) can Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}):
+                cost: cost
+                error _: raise ThinkingError.Stopped
+        try Thinking::charge(&turns, cost)
+    raise ThinkingError.Stopped
+
+def put_out(state: ThinkingState&) -> i64:
+    return Nothing if not state.taken
+    if state.best is Hypothesis.Answer(heard):
+        return heard
+    Nothing
+
+def comes_right(tried: Tried) -> bool can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    world: mutable World =
+        catch (Worlds::opened(tried.output, tried.funds) can Global{Read,Write}):
+            world: world
+            error _: return false
+    catch (thought(&world, tried.byte, tried.budget) can Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}):
+        state: put_out(&state) == tried.expected and state.cost == tried.cost and state.asks == 1 and world.served == 1
+        error _: false
+
+def steps() -> i32 can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    endless: f64 = 1.0 / 0.0
+    tries: Tried[8] = [
+        Tried{byte: 21, output: "example.double", budget: endless, funds: null, expected: 42, cost: 5.0},
+        Tried{byte: 21, output: "example.double", budget: 5.0, funds: null, expected: 42, cost: 5.0},
+        # The step has too little left for the expert, then the asking may cost too little.
+        Tried{byte: 21, output: "example.double", budget: 2.0, funds: null, expected: Unknown, cost: 2.0},
+        Tried{byte: 21, output: "example.double", budget: 5.0, funds: 1.0, expected: Unknown, cost: 2.0},
+        # It is heard, and nothing is left to ask the concept again.
+        Tried{byte: 21, output: "example.double", budget: 4.0, funds: null, expected: Nothing, cost: 4.0},
+        # The first of two experts was asked and paid for before the funds ran out.
+        Tried{byte: 21, output: "example.other_double", budget: 5.0, funds: null, expected: Unknown, cost: 4.0},
+        # An expert that has no answer is paid for too, and where none leads to the output nobody is asked.
+        Tried{byte: 26, output: "example.double", budget: endless, funds: null, expected: Unknown, cost: 5.0},
+        Tried{byte: 21, output: "example.none", budget: endless, funds: null, expected: Unknown, cost: 2.0}]
+    for tried in tries |status: i32 = 0, place: i32 = 1| -> status:
+        if not (comes_right(tried) can Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}):
+            status <- place
+            break
+        place <- place + 1
+
+# An expert that fails ends the step, and so does a budget that is no number.
+def refusals() -> i32 can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    world: mutable World =
+        catch (Worlds::opened("example.double", null) can Global{Read,Write}):
+            world: world
+            error _: return 20
+    failed: bool = catch (Worlds::serve(&world, 101, 9.0) can Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}):
+        _: false
+        error reason: reason is KernelError.Failed(_)
+    return 21 if not failed
+    refused: bool = catch (Worlds::serve(&world, 21, 0.0 / 0.0) can Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}):
+        _: false
+        error reason: reason is KernelError.Allowance
+    0 if refused and world.served == 0 else 22
+
+# A message is the number that it stands for, and nobody has a sequence.
+handler static Numbers() for MessageHost:
+    def invoke(expert: ExpertNumber, inputs: view[ValueNumber]) -> Asked:
+        Asked.Answered(ValueNumber{number: 2 * inputs[0].number}) if expert.number == 0 else Asked.Abstained
+
+    def element(sequence: ValueNumber, place: i64) -> Element:
+        Element.Malformed
+
+    def joined(elements: view[ValueNumber]) -> ValueNumber:
+        ValueNumber{number: 0}
+
+def hosted(kernel: mutable Kernel&, output: sview, left: f64) -> HostedServed error[KernelError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    given: Kernels::Message[1] = [Kernels::Message{type_name: "example.count", message: ValueNumber{number: 21}}]
+    can MessageHost with Numbers():
+        catch (HostedAskings::serve(kernel, HostedRequest{given: given[:], output: output}, AskingLimits{}, left) can Global{Read,Write}):
+            served: return served
+            error reason: raise reason
+
+# A program that keeps the messages itself hears the message that is the answer, or why there is none.
+def hosted_right() -> i32 error[KernelError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    kernel: mutable Kernel = Kernels::opened(Kernels::KernelTerms{})
+    try (Doublers::installed(&kernel) can Global{Read,Write})
+    tries: (output: sview, left: f64, heard: i64, cost: f64)[4] = [("example.double", 9.0, 42, 3.0), ("example.double", 2.0, Unknown, 0.0), ("example.other_double", 9.0, Unknown, 2.0), ("example.none", 9.0, Unknown, 0.0)]
+    for tried in tries |kernel, status: i32 = 0, place: i32 = 31| -> status:
+        served: HostedServed = try (hosted(&kernel, tried.output, tried.left) can Global{Read,Write})
+        heard: i64 = match served:
+            HostedServed.Answered(answer): answer.message.number
+            HostedServed.Unanswered(_, _): Unknown
+        if heard != tried.heard or HostedAskings::cost(served) != tried.cost:
+            status <- place
+            break
+        place <- place + 1
+
+def main() -> i32 can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    status: i32 = steps() can Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}
+    return status if status != 0
+    refused: i32 = refusals() can Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}
+    return refused if refused != 0
+    catch (hosted_right() can Global{Read,Write}):
+        hosted: hosted
+        error _: 30

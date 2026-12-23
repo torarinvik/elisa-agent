@@ -60,12 +60,12 @@ extend IndexedPages:
     public:
         # Equal windows share the left column. Validate both windows and all
         # metadata before publishing either set of cumulative offsets.
-        def lookup_columns(path: cstr, name: view[u8], references: view[sview], left: PayloadWindow, right: PayloadWindow, left_ends: mutable view[i64], right_ends: mutable view[i64], budget: usize, payload_bytes: usize) -> PayloadColumns error[RootError] can[Global.Read, Global.Write, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+        def lookup_columns(path: cstr, name: view[u8], references: view[sview], left: PayloadWindow, right: PayloadWindow, left_ends: mutable view[i64], right_ends: mutable view[i64], budget: usize, payload_bytes: usize) -> PayloadColumns error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             origin: usize = left.first if left.first < right.first else right.first
             stop: usize = left.stop if left.stop > right.stop else right.stop
             can RecordReferenceSource with TextReferences(references):
                 can RecordCodec::Projection[darray[u8]] with RecordCodec::PayloadSpan(origin, stop):
-                    values, missing, next_window = try lookup_ordered[darray[u8]](path, name, references.len, budget, payload_bytes) can Global{Read,Write}
+                    values, missing, next_window = try lookup_ordered[darray[u8]](path, name, references.len, budget, payload_bytes)
                     batch = RecordPayloadBatch{values: values, missing: missing, next_window: next_window}
                     # Rebasing can collapse distinct empty windows to the same bounds.
                     shared = left.first == right.first and left.stop == right.stop and left.start == right.start
