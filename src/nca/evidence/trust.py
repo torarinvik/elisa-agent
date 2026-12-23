@@ -2,9 +2,8 @@
 
 An issuer is a public key written ``scheme:key`` (hexadecimal), and a
 signature signs the canonical encoding of an attestation's unsigned data.
-Schemes are registered by name. Ed25519 signatures are checked natively, or by
-the optional ``cryptography`` package (``pip install nca[trust]``) where the
-kernel is not built; making signatures always needs that package. A ``Trust``
+Schemes are registered by name. Ed25519 signatures are checked natively; making
+them needs the optional ``cryptography`` package (``pip install nca[trust]``). A ``Trust``
 accepts an attestation only if its issuer is one of the trusted keys and its
 signature verifies under a registered scheme; anything else, including an
 unsigned attestation or an unknown scheme, is not accepted.
@@ -15,7 +14,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable
 from dataclasses import replace
 
-from nca.native import load
+from nca.native import required
 from nca.objects import Attestation, canonical
 
 Verify = Callable[[bytes, bytes, bytes], bool]
@@ -53,25 +52,17 @@ class Trust:
 
 
 try:
-    from cryptography.exceptions import InvalidSignature
-    from cryptography.hazmat.primitives.asymmetric.ed25519 import (Ed25519PrivateKey,
-                                                                   Ed25519PublicKey)
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
     from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
-except ImportError:  # No signing, and no reference to check signatures with.
+except ImportError:  # No signing.
     Ed25519PrivateKey = None
-else:
-    def _verify_ed25519(key: bytes, message: bytes, signature: bytes) -> bool:
-        try:
-            Ed25519PublicKey.from_public_bytes(key).verify(signature, message)
-        except (InvalidSignature, ValueError):
-            return False
-        return True
 
-    register("ed25519", _verify_ed25519)
 
-_STATS = load("stats")
-if _STATS is not None:
-    register("ed25519", _STATS.trust_verifies)
+def _verify_ed25519(key: bytes, message: bytes, signature: bytes) -> bool:
+    return bool(required("stats").trust_verifies(key, message, signature))
+
+
+register("ed25519", _verify_ed25519)
 
 
 class Ed25519Signer:

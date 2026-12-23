@@ -10,10 +10,11 @@ from nca.learning.discovery import Corrected, Decoded, Decoder, JointFeature, de
 from nca.learning.features import AppliedFeature
 from nca.learning.retention.export_objects import export_object
 from nca.learning.retention.numeric_objects import _ENCODERS, _increment, _parameters, encoder_object
-from nca.objects import Json, Primitive, Ref, Store, canonical, contract_data, contract_from, digest, manifest_data
-from nca.value_codec import decode_value, encode_value
+from nca.objects import Json, Primitive, Ref, Store, contract_data, contract_from, digest, manifest_data
+from nca.value_codec import decode_table, encode_table
 from nca.packages import Export, install, resolve_binding
 from nca.learning.regional import RegionalExpert, RegionalPolicy
+from nca.learning.retention.graphs import chosen_exports, keep_graph
 from nca.learning.retention.regional_objects import policy_object, regional_object
 from nca.learning.vector import VectorAffineAdapter, vector_affine_object
 
@@ -40,21 +41,9 @@ def _children(model: Module) -> tuple[Module, ...]:
     return ()
 
 
-def _binary_children(indices: list[int], dependencies: tuple[tuple[Module, ...], ...]
-                     ) -> tuple[Module, Module]:
-    if len(dependencies) != 2 or len(indices) != 2:
-        raise ValueError("composition needs two scopes and export positions")
-    selected = []
-    for scope, index in zip(dependencies, indices, strict=True):
-        if type(index) is not int or not 0 <= index < len(scope):
-            raise ValueError("invalid composition export position")
-        selected.append(scope[index])
-    return selected[0], selected[1]
-
-
 def load_composition(manifest: dict[str, Any], indices: list[int],
                      dependencies: tuple[tuple[Module, ...], ...]) -> Decoded:
-    left, right = _binary_children(indices, dependencies)
+    left, right = chosen_exports("composition", dependencies, indices, 2)
     model = Decoded(left, right, contract_from(manifest["contract"]))
     model.manifest = replace(model.manifest, module_id=manifest["module_id"])
     return model
@@ -62,7 +51,7 @@ def load_composition(manifest: dict[str, Any], indices: list[int],
 
 def load_joint(manifest: dict[str, Any], indices: list[int], pair_cost: float,
                dependencies: tuple[tuple[Module, ...], ...]) -> JointFeature:
-    left, right = _binary_children(indices, dependencies)
+    left, right = chosen_exports("composition", dependencies, indices, 2)
     model = JointFeature(left, right, pair_cost)
     model.manifest = replace(model.manifest, module_id=manifest["module_id"])
     return model
@@ -70,10 +59,10 @@ def load_joint(manifest: dict[str, Any], indices: list[int], pair_cost: float,
 
 def load_correction(manifest: dict[str, Any], indices: list[int], table: list[list[Json]],
                     cost: float, dependencies: tuple[tuple[Module, ...], ...]) -> Corrected:
-    incumbent, feature = _binary_children(indices, dependencies)
-    decoded = [(decode_value(key), decode_value(label)) for key, label in table]
-    corrections = dict(decoded)
-    if len(corrections) != len(decoded):
+    incumbent, feature = chosen_exports("composition", dependencies, indices, 2)
+    keys, labels = decode_table(table)
+    corrections = dict(zip(keys, labels, strict=True))
+    if len(corrections) != len(keys):
         raise ValueError("correction keys must be distinct")
     model = Corrected(incumbent, feature, corrections, cost)
     model.manifest = replace(model.manifest, module_id=manifest["module_id"])
@@ -84,12 +73,8 @@ def load_application(manifest: dict[str, Any], indices: list[int],
                      dependencies: tuple[tuple[Module, ...], ...]) -> AppliedFeature:
     if len(indices) < 2 or len(indices) != len(dependencies):
         raise ValueError("application needs a head and aligned feature bindings")
-    children = []
-    for scope, index in zip(dependencies, indices, strict=True):
-        if type(index) is not int or not 0 <= index < len(scope):
-            raise ValueError("invalid application export position")
-        children.append(scope[index])
-    model = AppliedFeature(children[0], children[1:])
+    head, *features = chosen_exports("application", dependencies, indices)
+    model = AppliedFeature(head, features)
     model.manifest = replace(model.manifest, module_id=manifest["module_id"])
     return model
 
@@ -132,9 +117,7 @@ def _object(store: Store, model: Module, bindings: tuple[Binding, ...],
     if kind is Corrected:
         rebuilt = Corrected(children[0], children[1], model.corrections, model.overhead_cost)
         _metadata(model, rebuilt)
-        table = [[encode_value(key), encode_value(label)]
-                 for key, label in model.corrections.items()]
-        table.sort(key=lambda pair: canonical(pair[0]))
+        table = encode_table(model.corrections)
         references = tuple(ref for ref, _ in bindings)
         arguments = {"indices": [index for _, index in bindings], "table": table,
                      "cost": model.overhead_cost}
@@ -211,41 +194,22 @@ def store_acquired_models(store: Store, models: Sequence[Module],
     throughout traversal. Writes are postorder, not transactional. No active
     library or training evidence changes; state snapshots are not provided.
     """
-    models = tuple(models)
-    saved: dict[int, tuple[Binding, Module]] = {}
-    active: set[int] = set()
-    pending = [(model, False) for model in reversed(models)]
     known = (*_ENCODERS, RegionalExpert, RegionalPolicy, Decoded, JointFeature,
              AppliedFeature, Corrected, Decoder, AffineAdapter, VectorAffineAdapter, Export)
-    while pending:
-        node, leaving = pending.pop()
-        identity = id(node)
-        if identity in saved:
-            continue
-        children = _children(node)
-        if not leaving:
-            if identity in active:
-                raise ValueError("acquired model graph contains a cycle")
-            active.add(identity)
-            pending.append((node, True))
-            pending.extend((child, False) for child in reversed(children))
-            continue
+
+    def keep(node: Module, parts: list[tuple[Binding, Module]]) -> tuple[Binding, Module]:
         if type(node) not in known:
             binding = bind(node)
-            restored = resolve_binding(store, *binding, node)
-        else:
-            entries = tuple(saved[id(child)] for child in children)
-            bindings = tuple(binding for binding, _ in entries)
-            restored_children = tuple(module for _, module in entries)
-            declared_size = size(node)
-            if type(declared_size) is not int or declared_size < 0:
-                raise ValueError("learned node size must be a nonnegative integer")
-            obj = _object(store, node, bindings, restored_children, declared_size)
-            assert obj is not None
-            reference = store.put(obj)
-            binding = reference, 0
-            restored = install(store, reference)[0]
-            _metadata(node, restored)
-        saved[identity] = binding, restored
-        active.remove(identity)
-    return tuple(saved[id(model)][0] for model in models)
+            return binding, resolve_binding(store, *binding, node)
+        bindings, children = zip(*parts, strict=True) if parts else ((), ())
+        declared_size = size(node)
+        if type(declared_size) is not int or declared_size < 0:
+            raise ValueError("learned node size must be a nonnegative integer")
+        obj = _object(store, node, bindings, children, declared_size)
+        assert obj is not None
+        reference = store.put(obj)
+        restored = install(store, reference)[0]
+        _metadata(node, restored)
+        return (reference, 0), restored
+
+    return tuple(binding for binding, _ in keep_graph(models, _children, keep))

@@ -11,7 +11,7 @@ from typing import Any
 from nca import native
 from nca.abi import Contract, Module
 from nca.effects import invoke_scoped
-from nca.learning.discovery import Proposal, _total_calls
+from nca.learning.discovery import Proposal, combined
 from nca.learning import numeric
 from nca.learning.numeric import (
     PartitionEncoder, RegionsEncoder, SplitTieBreak, midpoint_boundary, purity_tiebreak,
@@ -48,13 +48,10 @@ class RegionalPolicy:
         if any(not math.isfinite(m.cost) or m.cost < 0 for m in manifests) or (
                 not math.isfinite(cost) or cost < 0):
             raise ValueError("regional costs must be finite and nonnegative")
-        effects = (None if any(m.effects is None for m in manifests)
-                   else frozenset().union(*(m.effects for m in manifests)))
         self.incumbent, self.feature, self.specialists = incumbent, feature, specialists
         self.overhead_cost = cost
         self.manifest = replace(incumbent.manifest, module_id="learned-regional-policy",
-            cost=cost + sum(m.cost for m in manifests), calls=_total_calls(manifests),
-            expected_calls=None, effects=effects)
+            **combined(manifests, cost) | {"expected_calls": None})
 
     def invoke(self, *inputs: Any) -> Any:
         answers: list[Any] = []

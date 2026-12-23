@@ -25,6 +25,13 @@ def test_channel_stores(program: Path, tmp_path: Path) -> None:
     assert subprocess.run([program, tmp_path / "store"], timeout=20).returncode == 0
 
 
+def test_a_store_of_the_earlier_format_is_named(program: Path) -> None:
+    old = Path(__file__).parents[2] / "memory/old_stores/fourth.sqlite"
+    before = old.read_bytes()
+    assert subprocess.run([program, old, "earlier"], timeout=20).returncode == 0
+    assert old.read_bytes() == before
+
+
 def test_killed_writer_leaves_whole_steps(program: Path, tmp_path: Path) -> None:
     for attempt in range(12):
         store = tmp_path / f"store{attempt}"

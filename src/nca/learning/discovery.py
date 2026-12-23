@@ -113,27 +113,24 @@ class Decoded:
                                                           contract.output)):
             raise ValueError("composition needs matching source inputs and a unary slot-free head")
         self.feature, self.decoder = feature, decoder
-        a, b = feature.manifest.effects, decoder.manifest.effects
-        effects = None if a is None or b is None else a | b
-        self.manifest = replace(feature.manifest,
-                                module_id=f"{feature.manifest.module_id}/decoded",
-                                contract=contract,
-                                cost=feature.manifest.cost + decoder.manifest.cost, effects=effects)
+        self.manifest = replace(feature.manifest, module_id=f"{feature.manifest.module_id}/decoded", contract=contract,
+                                **combined((feature.manifest, decoder.manifest)))
 
     def invoke(self, *inputs: Any) -> Any:
         return invoke_unary(self, inputs, lambda m: (m.feature, m.decoder)
                             if m is self or type(m) is Decoded and "invoke" not in m.__dict__ else None)
 
 
-def _total_calls(manifests: Sequence[Manifest], expected: bool = False) -> tuple[Calls, ...]:
-    if not manifests:
-        return ()
-    counts = [(m.expected_calls if expected and m.expected_calls is not None else m.calls)
-              for m in manifests]
-    if any(len(count) != len(manifests[0].contract.slots) for count in counts):
-        return ()  # Never invent counts for undeclared slot usage.
-    return tuple(Calls(sum(c.fixed for c in group), sum(c.per_element for c in group))
-                 for group in zip(*counts, strict=True))
+def combined(manifests: Sequence[Manifest], overhead: float = 0.0, slots: int | None = None) -> dict[str, Any]:
+    """What a manifest says of cost, calls, expected calls and effects for an expert that runs each of these once and
+    spends ``overhead`` besides. It has ``slots`` slots, as many as the first if none are given, and each part has as many
+    or none. Where a part does not declare its calls or its effects, neither does the whole."""
+    effects: list[str] = []
+    slots = len(manifests[0].contract.slots) if slots is None else slots
+    declared, cost, counted, *numbers = native.required("discovery").combined(tuple(manifests), slots, overhead, effects)
+    calls = tuple(map(Calls, numbers[::2], numbers[1::2]))
+    return {"cost": cost, "calls": calls[:int(counted)], "expected_calls": calls[int(counted):] or None,
+            "effects": frozenset(effects) if declared else None}
 
 
 class JointFeature:
@@ -147,12 +144,9 @@ class JointFeature:
             raise ValueError("joint features must share inputs, slots and relevance")
         self.left, self.right, self.pair_cost = left, right, pair_cost
 
-        effects = None if a.effects is None or b.effects is None else a.effects | b.effects
         self.manifest = Manifest(
             f"joint({a.ref},{b.ref})", "1",
-            replace(a.contract, output=f"pair[{a.contract.output},{b.contract.output}]"),
-            cost=a.cost + b.cost + pair_cost, calls=_total_calls((a, b)),
-            expected_calls=_total_calls((a, b), True) or None, effects=effects)
+            replace(a.contract, output=f"pair[{a.contract.output},{b.contract.output}]"), **combined((a, b), pair_cost))
 
     def invoke(self, *inputs: Any) -> tuple[Any, Any]:
         return invoke_scoped(self.left, *inputs), invoke_scoped(self.right, *inputs)
@@ -375,12 +369,9 @@ def train_tree(incumbent: Module, features: Sequence[Module],
         raise RecursionError("splits follow on more of each other than can be looked ahead") from None
     root = _decisions(kernel, grown, labels, columns)
     manifests = [features[i].manifest for i in kernel.features_used(grown)]
-    effects = (None if any(m.effects is None for m in manifests)
-               else frozenset().union(*(m.effects for m in manifests)))
-    manifest = Manifest("learned-feature-tree", "1", contract,
-                        cost=overhead_cost + kernel.tree_cost(grown),
-                        calls=(_total_calls(manifests) if manifests else
-                               tuple(Calls() for _ in contract.slots)), effects=effects)
+    # One way through the tree costs less than all its features, which may all be asked for their slots.
+    manifest = Manifest("learned-feature-tree", "1", contract, **combined(manifests, slots=len(contract.slots))
+                        | {"cost": overhead_cost + kernel.tree_cost(grown), "expected_calls": None})
     return FeatureTree(features, root, manifest, projection_states=kernel.tree_parts(grown),
                        projection_exhausted=kernel.tree_exhausted(grown))
 
@@ -399,10 +390,8 @@ class Corrected:
         self.overhead_cost = cost
         self.corrections = dict(corrections)
         a, b = incumbent.manifest, feature.manifest
-        effects = None if a.effects is None or b.effects is None else a.effects | b.effects
         self.manifest = replace(a, module_id=f"{a.module_id}/corrected/{b.module_id}",
-                                cost=a.cost + b.cost + cost, calls=_total_calls((a, b)),
-                                expected_calls=None, effects=effects)
+                                **combined((a, b), cost) | {"expected_calls": None})
 
     def invoke(self, *inputs: Any) -> Any:
         key = invoke_scoped(self.feature, *inputs)

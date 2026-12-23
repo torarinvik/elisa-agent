@@ -60,11 +60,6 @@ module RunnerPages:
         def is_old(store: OldStore&) -> bool error[RootError] can[Blocking.IO]:
             (try OldRows::number(store.database, "SELECT count(*) FROM entries WHERE channel='learned' AND substr(encoded,1,8)=x'4E43415301000000'")) != 0
 
-        # A number for the new store that is the same whenever the same store is read.
-        def identity(store: OldStore&) -> u64 can[Abort.Panic]:
-            word: u64 = (word + (store.header[store.header.count - 8 + place].u64() << (8 * place).u64()) for place in 0..<8 with word: u64 = 0)
-            word >> 1 if word >> 1 != 0 else 1
-
         # Every page. With BOUND an old checkpoint has the form that it is upgraded to.
         def all(store: OldStore&, bound: bool) -> void error[RootError] can[PageSink, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             configured: u8[32] = try channel(store.database, "configuration", 1, bound, [])

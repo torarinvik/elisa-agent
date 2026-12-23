@@ -1,4 +1,4 @@
-"""Explicit offline import of SQLite v4 snapshots. Never invoked on store open.
+"""Explicit offline import of stores of the earlier format, SQLite databases. Never invoked on store open.
 
 Elisa reads and checks the old store and copies its pages (``native/legacy``), in the kernel ``old_stores``, which links
 with SQLite for this.
@@ -7,7 +7,6 @@ with SQLite for this.
 from __future__ import annotations
 
 import os
-import secrets
 import subprocess
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -27,11 +26,7 @@ class _OldStore:
 
     def __init__(self, source: Path) -> None:
         self._kernel = required("old_stores")
-        # A store that was closed has no log beside it, and SQLite need not lock or watch it: it opens some such stores
-        # for reading only if it is told so.
-        log = source.with_name(source.name + "-wal")
-        settled = not log.exists() or not log.stat().st_size
-        self._kept = self._call(self._kernel.open_old, source.as_uri() + "?mode=ro" + "&immutable=1" * settled)
+        self._kept = self._call(self._kernel.open_old, os.fsencode(source), b"records")
 
     def _call(self, function: Any, *arguments: Any) -> Any:
         try:
@@ -52,9 +47,9 @@ class _OldStore:
         """What keeps the store from being a runner's, and what a runner's copy is known by."""
         return dict(self._call(self._kernel.runner_summary, self._kept))
 
-    def copy(self, path: Path, *, runner: bool, extend: bool, batch: int, budget: int) -> PageReceipt:
-        """Compare a present store with this one, and add the pages it does not have yet if ``extend``."""
-        receipt: PageReceipt = self._call(self._kernel.copy_old, self._kept, os.fsencode(path.absolute()), runner,
+    def copy(self, path: Path, *, extend: bool, batch: int, budget: int) -> PageReceipt:
+        """Compare a runner's store with this one, and add the pages it does not have yet if ``extend``."""
+        receipt: PageReceipt = self._call(self._kernel.copy_runner, self._kept, os.fsencode(path.absolute()),
                                           extend, batch, budget)
         return receipt
 
@@ -84,38 +79,35 @@ def _private(workspace: Path) -> None:
         raise PermissionError("migration requires an owner-only workspace")
 
 
-def import_sqlite(source: Path, destination: Path, *, workspace: Path,
-                  batch_pages: int = 1024, directory_bytes: int = 64 << 20) -> PageReceipt:
-    """Copy a consistent v4 snapshot. Supply a dedicated private workspace.
+def import_sqlite(source: str | Path, destination: str | Path, *, channel: str = "records",
+                  legacy_cursor: int | None = None, batch_pages: int = 1024,
+                  directory_bytes: int = 64 << 20) -> PageReceipt:
+    """Bring a store of the earlier format, of any of its versions, into a file of its own.
 
-    Keep the source quiescent through cutover. Retry with the same paths.
-    The workspace retains the resumable copy until the owner removes it.
+    The old file is only read; let nobody write to it meanwhile. The new one appears when it is whole. Until then the copy
+    lies beside it under the name with ``.importing`` behind it, and an import that was cut short goes on from there.
+    Importing the same file again finds the store that is there, also one that was written to since, and changes nothing.
+
+    Versions 1 and 2 had records alone, which come to the channel named. Version 1 did not keep the highest position it
+    ever gave a record, removed ones included: ``legacy_cursor`` has to say it, so that none is given twice.
     """
     if type(batch_pages) is not int or batch_pages <= 0:
         raise ValueError("batch_pages must be positive")
-    path = workspace / "snapshot"
-    source = _source_path(source, destination, workspace, path)
-    with _opened(source) as old:
-        found = old.check()
-        if 16 + 40 * found["pages"] > directory_bytes:
-            raise BufferError("insufficient migration directory budget")
-        if not destination.exists():
-            _private(workspace)
-            stage = IndexedStore(path, directory_bytes=directory_bytes)
-            if not path.exists():
-                with TemporaryDirectory(dir=workspace) as temporary:
-                    seed = IndexedStore(Path(temporary) / "seed", directory_bytes=directory_bytes)
-                    initial = seed.create(secrets.randbits(63) or 1, 1,
-                                          [dict(channel=0, address=0, bytes=found["header"])], clock=found["clock"])
-                    seed.compact_to(path, initial)
-            stage.compact_to(destination, old.copy(path, runner=False, extend=True, batch=batch_pages,
-                                                   budget=directory_bytes))
-        return old.copy(destination, runner=False, extend=False, batch=batch_pages, budget=directory_bytes)
+    kernel = required("old_stores")
+    # A link in the way to a file must not hide that it is the old store's own.
+    paths = [os.fsencode(path) for path in (Path(source).resolve(), Path(destination).parent.resolve() / Path(destination).name)]
+    try:
+        receipt: PageReceipt = kernel.import_old(*paths, channel.encode(), batch_pages, directory_bytes,
+                                                 legacy_cursor)["receipt"]
+    except kernel.RootError as error:
+        IndexedStore._raise(error.variant)
+        raise
+    return receipt
 
 
 def import_sqlite_runner(source: Path, destination: Path, *, workspace: Path, upgrade: Path,
                          batch_pages: int = 1024, trust_legacy_configuration: bool = False) -> PageReceipt:
-    """Import a stopped runner using the trusted native upgrade executable.
+    """Import a stopped runner's store using the trusted native upgrade executable.
 
     A version-one checkpoint needs independent confirmation that the stored
     configuration is original. Reuse the same private workspace on retry.
@@ -136,13 +128,13 @@ def import_sqlite_runner(source: Path, destination: Path, *, workspace: Path, up
             _private(workspace)
             if not path.exists():
                 stage.create(runner["identity"], 1, [], clock=found["clock"])
-            receipt = old.copy(path, runner=True, extend=True, batch=batch_pages, budget=stage._budget)
+            receipt = old.copy(path, extend=True, batch=batch_pages, budget=stage._budget)
             if runner["old_checkpoint"]:
                 with TemporaryDirectory(dir=destination.parent) as private:
                     subprocess.run([tool, path, Path(private) / "upgrade", destination], check=True, timeout=300)
             else:
                 subprocess.run([tool, "--verify", path], check=True, timeout=300)
                 stage.compact_to(destination, receipt)
-        result = old.copy(destination, runner=True, extend=False, batch=batch_pages, budget=stage._budget)
+        result = old.copy(destination, extend=False, batch=batch_pages, budget=stage._budget)
         subprocess.run([tool, "--verify", destination], check=True, timeout=300)
         return result

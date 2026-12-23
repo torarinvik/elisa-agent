@@ -4,15 +4,16 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass, field
+from functools import lru_cache, partial
 import math
 from numbers import Real
 from typing import Any
 
 from nca.abi import NOTHING, Demand, Module
 from nca.effects import effect_call
-from nca.native import load
+from nca.native import required
 
-_ADD_UPPER = getattr(load("stats"), "nonnegative_add_upper", None)
+_kernel = lru_cache(maxsize=None)(partial(required, "stats"))
 
 
 def _report_upper(value: Any, *, allow_infinite: bool = False) -> float:
@@ -31,21 +32,14 @@ def _report_upper(value: Any, *, allow_infinite: bool = False) -> float:
 
 
 def _add_upper(a: float, b: float) -> float:
-    """Upper binary64 sum using FastTwoSum's residual under strict IEEE FP."""
+    """The sum of two charges, rounded up where it is not exact."""
     if a < 0 or b < 0 or math.isnan(a) or math.isnan(b):
         raise ValueError("risk ledger operands must be nonnegative")
     if a == 0:
         return b
     if b == 0 or math.isinf(a):
         return a
-    if _ADD_UPPER is not None:
-        return _ADD_UPPER(a, b)
-    larger, smaller = (a, b) if a >= b else (b, a)
-    total = larger + smaller
-    if math.isinf(total):
-        return total
-    residual = smaller - (total - larger)
-    return math.nextafter(total, math.inf) if residual > 0 else total
+    return float(_kernel().nonnegative_add_upper(a, b))
 
 
 def _never(module: Module) -> bool:

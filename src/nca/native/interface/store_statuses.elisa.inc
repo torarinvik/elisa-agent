@@ -18,3 +18,5 @@ module StoreStatuses:
                 RootError.SupersessionType: 11
                 RootError.Refused: 160
                 RootError.Unreadable: 248
+                RootError.EarlierFormat: 249
+                RootError.NeedsCursor: 250

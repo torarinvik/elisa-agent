@@ -6,16 +6,9 @@
 #include <string.h>
 
 #include "elisa_agent.h"
+#include "require.h"
 
 enum { SHAPE = 20, UNAVAILABLE = 84, SMALL = 87, BYTE = 0, PAIR = 1, TRAIN = 8, CASES = 300, ROOM = 4096 };
-
-#define REQUIRE(condition)                                          \
-    do {                                                            \
-        if (!(condition)) {                                         \
-            fprintf(stderr, "line %d: %s\n", __LINE__, #condition); \
-            exit(1);                                                \
-        }                                                           \
-    } while (0)
 
 /* The flip of a byte to a byte, and the join of two bytes to a pair. */
 static const int64_t patterns[] = {0, 1, 0, 1, 1, BYTE, 1, BYTE, 0, 1, 0, 2, 1, BYTE, 1, BYTE, 1, PAIR};
@@ -73,6 +66,14 @@ int main(int count, char **arguments) {
     REQUIRE(size == 2 && answer[0] == 9 && answer[1] == 200);
     REQUIRE(elisa_agent_programs_answer(programs, route, 3, input, 2, input_ends, 2, answer, sizeof answer, &size, 1) == SHAPE);
     REQUIRE(elisa_agent_programs_answer(programs, route, 4, input, 2, input_ends, 2, answer, 1, &size, 1) == 0 && size == -1);
+
+    /* A program that runs for weeks learns as often as this and more, and holds no more for it. */
+    int64_t held = 0;
+    for (int turn = 0; turn < 10000; turn++) {
+        REQUIRE(LEARN(TRAIN + CASES, 0, 8) == 0 && counts[0] == 1);
+        if (turn == 1000) held = most_held();
+    }
+    REQUIRE(most_held() < held + (256 << 10));
 
     /* Labels wrong too often on the fresh examples, too few of them, too few cases to certify anything, and no program. */
     REQUIRE(LEARN(TRAIN + CASES, 10, 8) == 0 && counts[0] == 0 && counts[1] == 4 && counts[4] == counts[5] + 1);

@@ -1,0 +1,51 @@
+"""Looking ahead (THEORY §56) and passing a skill along a chain of learners (THEORY §81), for a Python caller."""
+include "./passing/python_passing.elisa.inc"
+
+# How many steps the only action at the first level lasts. `caller` is as `AheadHeld` says.
+def lasts(caller: py::Object, depth: i64) -> i64 error[AheadError] can[Memory.Allocate, Abort.Panic]:
+    can AheadCaller with AheadPython(caller):
+        return try LookingAhead::lasts(0, depth)
+
+# The places of the actions at the first level that last longest.
+def furthest(caller: py::Object, count: i64, depth: i64) -> darray[i64] error[AheadError] can[Memory.Allocate, Abort.Panic]:
+    can AheadCaller with AheadPython(caller):
+        return try LookingAhead::furthest(count, depth)
+
+# The runs played and paid, and the lessons kept and dropped. `caller` is as `LessonHeld` says.
+def teach_to_count(caller: py::Object, count: i64, limit: i64) -> darray[i64] error[PassingError] can[Memory.Allocate]:
+    can LessonCaller with LessonsPython(caller):
+        told: CountedLessons = try Passing::taught(count, limit)
+        return [told.played, told.paid, told.kept, told.dropped]
+
+# Adds so many learners to a list that has the first teacher.
+def teach_chain(taught_by: py::Object, learners: py::Object, links: i64) -> void error[PassingError]:
+    can PupilCaller with PupilsPython(taught_by, learners):
+        try Passing::chained(links)
+
+def numbers_of(ratio: Ratio) -> darray[i64] can[Memory.Allocate]:
+    [ratio.over, ratio.under]
+
+# Ratios are two integers each, the one above and the one below.
+def level(recovered: view[i64], shortfall: view[i64]) -> darray[i64] error[RatioError] can[Memory.Allocate, Abort.Panic]:
+    raise RatioError.Outside if recovered.len != 2 or shortfall.len != 2
+    numbers_of(try Passing::level((try Ratios::reduced(recovered[0], recovered[1])), (try Ratios::reduced(shortfall[0], shortfall[1]))))
+
+def gain(alone: i64, taught: i64) -> darray[i64] error[RatioError] can[Memory.Allocate, Abort.Panic]:
+    numbers_of(try Passing::gain(alone, taught))
+
+def carried(scores: view[i64]) -> darray[i64] error[RatioError] can[Memory.Allocate, Abort.Panic]:
+    raise RatioError.Outside if scores.len % 2 != 0
+    shares: darray[Ratio] =
+        read: darray[Ratio] = [try Ratios::reduced(scores[2 * place], scores[2 * place + 1]) for place in 0..<scores.len / 2]
+        try Passing::carried(read[:])
+    for share in shares |numbers: darray[i64] = []| -> numbers:
+        numbers.extend([share.over, share.under])
+
+export pymodule passing:
+    fn lasts
+    fn furthest
+    fn teach_to_count
+    fn teach_chain
+    fn level
+    fn gain
+    fn carried

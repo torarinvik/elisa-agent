@@ -135,10 +135,8 @@ class IndexedChannels:
             self._call(self._kernel.pin, self.receipt["clock"], channel.encode(), address, pinned, before or 0)
 
 
-def provision(path: str | Path, capacity_bytes: int, legacy_cursor: int | None) -> IndexedStore:
+def provision(path: str | Path, capacity_bytes: int) -> IndexedStore:
     """Open or exclusively create a named file with the requested capacity."""
-    if legacy_cursor is not None:
-        raise ValueError("legacy_cursor requires explicit SQLite migration")
     if type(capacity_bytes) is not int or not 0 <= capacity_bytes < 1 << 63:
         raise ValueError("capacity_bytes must be a nonnegative signed 64-bit size")
     if not path or str(path) == ":memory:":
@@ -153,13 +151,7 @@ def provision(path: str | Path, capacity_bytes: int, legacy_cursor: int | None) 
             # catalog just as for any other pre-existing store.
             if not target.exists():
                 raise
-    try:
-        catalog = store.read_channel("records", last=0, payload=False)
-    except ValueError as error:
-        with target.open("rb") as stream:
-            if stream.read(16) == b"SQLite format 3\x00":
-                raise ValueError("migrate the SQLite store explicitly with nca.memory.legacy.import_sqlite") from error
-        raise
+    catalog = store.read_channel("records", last=0, payload=False)
     if catalog["capacity"] != capacity_bytes:
         raise ValueError("store capacity does not match capacity_bytes")
     return store
@@ -173,14 +165,11 @@ class Store(IndexedChannels):
 
     _exact = False
 
-    def __init__(self, path: str | Path, *, capacity_bytes: int, adopt: str = "records",
-                 legacy_cursor: int | None = None) -> None:
-        if adopt != "records":
-            raise ValueError("adopt requires explicit SQLite migration")
+    def __init__(self, path: str | Path, *, capacity_bytes: int) -> None:
         self._closed = False
         self._records: WeakSet[IndexedRecords] = WeakSet()
         self._memories: WeakSet[WorkingMemory] = WeakSet()
-        super().__init__(provision(path, capacity_bytes, legacy_cursor))
+        super().__init__(provision(path, capacity_bytes))
 
     def close(self) -> None:
         self._closed = True

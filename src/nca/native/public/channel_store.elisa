@@ -34,6 +34,8 @@ error StoreError:
     Refused
     # The file is a store of another identity.
     OtherStore
+    # The file is a memory store of the earlier format, an SQLite database, which is to be imported.
+    EarlierFormat
 
 # Which state of the file a store stands for.
 struct StoreReceipt:
@@ -183,5 +185,6 @@ module ChannelStores:
                 RootError.Exhausted: StoreError.Exhausted
                 RootError.Capacity: StoreError.Capacity
                 RootError.Refused: StoreError.Refused
+                RootError.EarlierFormat: StoreError.EarlierFormat
                 # The others are about links between records, which channels of steps do not have.
                 _: StoreError.Corrupt

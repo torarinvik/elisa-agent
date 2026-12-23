@@ -11,6 +11,7 @@ from nca.learning.numeric import PartitionEncoder, RegionsEncoder
 from nca.objects import Primitive, Ref, Store, digest, manifest_data
 from nca.packages import install, resolve_binding
 from nca.learning.projections import PolynomialEncoder, ProjectionEncoder, PrototypeEncoder
+from nca.learning.retention.graphs import chosen_exports, keep_graph
 from nca.learning.retention.tree_objects import tree_object
 
 
@@ -20,9 +21,8 @@ _ENCODERS = (PartitionEncoder, RegionsEncoder, ProjectionEncoder, PolynomialEnco
 
 
 def _measurement(dependencies: tuple[tuple[Module, ...], ...], index: int) -> Module:
-    if len(dependencies) != 1 or type(index) is not int or not 0 <= index < len(dependencies[0]):
-        raise ValueError("numeric encoder needs one scope and a valid export position")
-    return dependencies[0][index]
+    measurement: Module = chosen_exports("numeric encoder", dependencies, (index,), 1)[0]
+    return measurement
 
 
 def load_partition(manifest: dict[str, Any], index: int, cost: float, boundary: float,
@@ -116,28 +116,27 @@ def store_encoder_chain(store: Store, encoder: Module, bind: Callable[[Module], 
     mutated. The returned binding names the final encoder. Constructors and
     dependency artifacts are admitted in order; no active library is changed.
     """
-    stages: list[Encoder] = []
-    seen: set[int] = set()
-    leaf = encoder
-    while isinstance(leaf, _ENCODERS):
-        if id(leaf) in seen:
-            raise ValueError("fitted encoder chain contains a cycle")
-        seen.add(id(leaf))
-        stages.append(leaf)
-        leaf = leaf.measurement
-    binding = bind(leaf)
-    restored = resolve_binding(store, *binding, leaf)
-    for stage in reversed(stages):
-        factory, parameters = _parameters(stage)
-        rebound = factory(manifest=manifest_data(stage.manifest), index=0,
-                          cost=_increment(stage), dependencies=((restored,),), **parameters)
-        if rebound.manifest != stage.manifest:
+    return _keep_encoders(store, (encoder,), bind, size)[0][0]
+
+
+def _keep_encoders(store: Store, roots: tuple[Module, ...], bind: Callable[[Module], Binding],
+                   size: int) -> list[tuple[Binding, Module]]:
+    """The binding of each root and what it is once restored, its fitted encoders kept before it."""
+    def keep(node: Module, parts: list[tuple[Binding, Module]]) -> tuple[Binding, Module]:
+        if not isinstance(node, _ENCODERS):
+            binding = bind(node)
+            return binding, resolve_binding(store, *binding, node)
+        binding, restored = parts[0]
+        factory, parameters = _parameters(node)
+        rebound = factory(manifest=manifest_data(node.manifest), index=0,
+                          cost=_increment(node), dependencies=((restored,),), **parameters)
+        if rebound.manifest != node.manifest:
             raise ValueError("restored predecessor changed fitted encoder metadata")
-        store.put(stage.constructor)
+        store.put(node.constructor)
         reference = store.put(encoder_object(store, rebound, binding, size=size))
-        binding = reference, 0
-        restored = install(store, reference)[0]
-    return binding
+        return (reference, 0), install(store, reference)[0]
+
+    return keep_graph(roots, lambda node: (node.measurement,) if isinstance(node, _ENCODERS) else (), keep)
 
 
 def store_numeric_tree(store: Store, tree: FeatureTree, bind: Callable[[Module], Binding], *,
@@ -149,16 +148,6 @@ def store_numeric_tree(store: Store, tree: FeatureTree, bind: Callable[[Module],
     is not inferred merely from matching contracts. No library names or active
     routes are changed. Sizes are caller-declared resident bytes per artifact.
     """
-    features = []
-    bindings = []
-    for feature in tree.features:
-        if isinstance(feature, _ENCODERS):
-            binding = store_encoder_chain(store, feature, bind, size=encoder_size)
-            restored = install(store, binding[0])[binding[1]]
-        else:
-            binding = bind(feature)
-            restored = resolve_binding(store, *binding, feature)
-        features.append(restored)
-        bindings.append(binding)
+    bindings, features = zip(*_keep_encoders(store, tree.features, bind, encoder_size), strict=True) if tree.features else ((), ())
     rebound = FeatureTree(features, tree.root, tree.manifest)
     return store.put(tree_object(store, rebound, bindings, size=tree_size))

@@ -9,11 +9,11 @@ from itertools import product
 from typing import Any
 
 import pytest
+from reference.learning.gaze import Gaze as Reference
 from repeated import growth
 
 from nca import native
 from nca.learning.gaze import Gaze, Glimpse, Position
-from nca.learning.references.gaze import Gaze as Reference
 
 pytestmark = pytest.mark.skipif(native.load("gaze") is None, reason="needs the native gaze kernel")
 VALUES: tuple[Hashable, ...] = ("a", "b", ("c", 1), 3, 2.5)

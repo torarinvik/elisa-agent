@@ -8,10 +8,10 @@ from collections.abc import Callable, Hashable, Iterable
 from typing import Any
 
 import pytest
+from reference.learning.signs import Signed as Reference
 from repeated import growth
 
 from nca import native
-from nca.learning.references.signs import Signed as Reference
 from nca.learning.signs import Part, Signed, Way
 
 pytestmark = pytest.mark.skipif(native.load("signs") is None, reason="needs the native signs kernel")

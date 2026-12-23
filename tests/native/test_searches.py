@@ -6,12 +6,12 @@ from typing import Any
 
 import pytest
 from reference import suggesting
+from reference.learning import questions as question_reference
+from reference.learning import witness as reference
 
 from nca import native
 from nca.abi import Contract, Manifest
 from nca.learning import witness
-from nca.learning.references import questions as question_reference
-from nca.learning.references import witness as reference
 from nca.learning.witness import (VALUE_KINDS, Decomposition, Example, Need, Progress, QuerySession, Request,
                                   SearchStats, Specification, propose)
 from nca.planner import Apply, Given, Plan, uses

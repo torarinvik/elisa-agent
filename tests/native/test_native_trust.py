@@ -2,17 +2,15 @@
 
 import math
 import random
-from array import array
 from collections.abc import Hashable
-from types import ModuleType
 
 import numpy as np
 import pytest
 
 from nca import native
-from nca.asking import Trust, readings, reference
+from nca.asking import Trust
 
-pytestmark = pytest.mark.skipif(native.load("episodes") is None, reason="needs the native episodes kernel")
+pytestmark = pytest.mark.skipif(native.load("asking") is None, reason="needs the native asking kernel")
 
 
 def newton_reference(said: list[dict[Hashable, tuple[float, ...]]], named: list[int], start: float, pull: float,
@@ -89,51 +87,6 @@ def test_names_must_agree_on_the_answers() -> None:
         trust.note({"one": (1.0, 0.0, 0.0)}, -1)
 
 
-def test_the_kernel_refuses_malformed_names() -> None:
-    episodes = native.load("episodes")
-    pulled = dict(start=0.0, pull=1.0, steps=25, tolerance=1e-6)
-
-    def fit(columns: list[int], ends: list[int], named: list[int], *, pull: dict[str, float] = pulled,
-            sources: int = 2, answers: int = 2) -> int:
-        names = dict(columns=array("q", columns), words=array("d", [0.5] * (answers * len(columns))),
-                     ends=array("q", ends), named=array("q", named))
-        return episodes.fit_trust(names, answers, pull, array("d", [0.0] * sources), array("d", [0.0] * sources),
-                                  array("d", [0.0] * sources ** 2), array("d", [0.0] * sources),
-                                  array("d", [0.0] * answers), array("d", [0.0] * sources))
-
-    assert fit([0, 1, 0], [2, 3], [1, 0]) >= 1
-    for columns, ends, named in (([0, 2], [2], [0]), ([0, 1], [1], [0]), ([0, 1], [2], [2]), ([0, 1, 0, 1], [3, 1], [0, 1]),
-                                 ([0, 1, 0], [3], [0])):
-        with pytest.raises(episodes.EpisodeError) as failure:
-            fit(columns, ends, named)
-        assert failure.value.code == 2
-    # The pull overflows the first step's move to infinity, so the second step finds no factor; the
-    # weights the fit began from are put back.
-    weights = array("d", [1e308, 1e308])
-    with pytest.raises(episodes.EpisodeError) as failure:
-        episodes.fit_trust(dict(columns=array("q", [0, 1, 0]), words=array("d", [0.5, -0.5, 0.0, 0.0, 0.25, 0.25]),
-                                ends=array("q", [2, 3]), named=array("q", [1, 0])), 2, dict(pulled, start=-1e308),
-                           weights, *(array("d", [0.0] * size) for size in (2, 4, 2, 2, 2)))
-    assert failure.value.code == 2 and list(weights) == [1e308, 1e308]
-    for pull in (dict(pulled, pull=0.0), dict(pulled, steps=-1), dict(pulled, start=float("nan"))):
-        with pytest.raises(episodes.EpisodeError) as failure:
-            fit([0, 1], [2], [0], pull=pull)
-        assert failure.value.code == 1
-
-
-@pytest.mark.parametrize("word", [2.0, -2.0, math.nan])
-def test_invalid_answer_scores_restore_weights(word: float) -> None:
-    episodes = native.load("episodes")
-    names = dict(columns=array("q", [0]), words=array("d", [word, word]),
-                 ends=array("q", [1]), named=array("q", [0]))
-    weights = array("d", [1e308])
-    pull = dict(start=1e308, pull=1.0, steps=1, tolerance=1e-6)
-    with pytest.raises(episodes.EpisodeError) as failure:
-        episodes.fit_trust(names, 2, pull, weights, *(array("d", [0.0] * size) for size in (1, 1, 1, 2, 1)))
-    assert failure.value.code == 2
-    assert list(weights) == [1e308]
-
-
 def test_a_failed_fit_leaves_the_weights_as_they_were() -> None:
     trust = Trust("namer", 0.9, every=100)
     for named in (0, 1, 0, 1):
@@ -142,7 +95,7 @@ def test_a_failed_fit_leaves_the_weights_as_they_were() -> None:
     fitted = dict(trust.weights)
     # A word too large to weigh makes a later Newton step find no factor.
     trust.note({"namer": (1.0, 0.0), "one": (1e308, -1e308), "two": (0.2, 0.1)}, 0)
-    with pytest.raises(native.load("episodes").EpisodeError):
+    with pytest.raises(ValueError, match="no weights fit"):
         trust.fit()
     assert trust.weights == fitted
     trust.weights = {"one": 0.25}
@@ -152,11 +105,7 @@ def test_a_failed_fit_leaves_the_weights_as_they_were() -> None:
         trust.weights["one"] = 1.0  # type: ignore[index]
 
 
-@pytest.mark.parametrize("kernel", [native.load("stats"), reference])
-def test_trust_gives_each_answer_its_share(kernel: ModuleType | None, monkeypatch: pytest.MonkeyPatch) -> None:
-    if kernel is None:
-        pytest.skip("Elisa statistics kernel is not built")
-    monkeypatch.setattr(readings, "_KERNEL", kernel)
+def test_trust_gives_each_answer_its_share() -> None:
     trust = Trust("namer", 0.9, start=1.0)
     assert trust.chances({"a": [42.0]}) == [1.0]
     assert trust.chances({"a": [1000.0, 1000.0, -math.inf]}) == [0.5, 0.5, 0.0]

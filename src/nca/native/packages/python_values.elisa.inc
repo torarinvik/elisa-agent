@@ -49,30 +49,6 @@ module ValueTexts:
             raise ValueTextError.Raised if address == 0
             DynArrayView{data: address.cast[u8&], len: size.usize()} can Unsafe.PointerCast
 
-        # The letter that escapes a control character, or 0 where it has none.
-        def letter(byte: u8) -> u8:
-            match byte:
-                8: 98
-                9: 116
-                10: 110
-                12: 102
-                13: 114
-                _: 0
-
-        def hexadecimal(digit: u8) -> u8:
-            48 + digit if digit < 10 else 87 + digit
-
-        def escape(byte: u8, text: mutable darray[u8]&) -> void can[Memory.Allocate]:
-            text.push(92)
-            if byte >= 32:
-                text.push(byte)
-            elif letter(byte) != 0:
-                text.push(letter(byte))
-            else:
-                text.extend("u00"[:])
-                text.push(hexadecimal(byte / 16))
-                text.push(hexadecimal(byte % 16))
-
         # An integer that fits, else nothing.
         def small(value: py::Object) -> i64?:
             overflow: mutable i32 = 0
@@ -81,16 +57,12 @@ module ValueTexts:
 
         def add_whole(value: py::Object, text: mutable darray[u8]&) -> void error[ValueTextError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             if small(value) is number:
-                add_number(number, text)
+                CanonicalJson::add_whole(number, text)
                 return
             digits: py::Object = get PyObject_Str(value) else raise ValueTextError.Raised
             defer block:
                 Py_DecRef(digits)
             text.extend(try bytes_of(digits))
-
-        def add_number(number: i64, text: mutable darray[u8]&) -> void can[Memory.Allocate, Abort.Panic]:
-            text.push(45) if number < 0
-            text.extend(CanonicalJson::whole_digits(number.u64() if number >= 0 else (-(number + 1)).u64() + 1)[:])
 
         def add_real(value: py::Object, text: mutable darray[u8]&) -> void error[ValueTextError] can[Memory.Allocate, Abort.Panic]:
             digits: darray[u8] = CanonicalJson::shortest(PyFloat_AsDouble(value))
@@ -140,13 +112,7 @@ module ValueTexts:
             raise ValueTextError.Infinite if kind == Kind.Real.i64() and PyFloat_AsDouble(value) - PyFloat_AsDouble(value) != 0.0
 
         def add_text(value: py::Object, text: mutable darray[u8]&) -> void error[ValueTextError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
-            text.push(34)
-            for byte in try bytes_of(value) |text|:
-                if byte < 32 or byte == 34 or byte == 92:
-                    escape(byte, text)
-                else:
-                    text.push(byte)
-            text.push(34)
+            CanonicalJson::add_quoted(try bytes_of(value), text)
 
         # Adds a value. `kinds` has the types of strings, integers, floating-point numbers, truth values, nothing and tuples.
         def add(value: py::Object, kinds: view[py::Object], text: mutable darray[u8]&) -> void error[ValueTextError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
