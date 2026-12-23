@@ -170,6 +170,9 @@ module SignLearning:
             learner.names.firsts.resize(pieces.usize())
             learner.names.slot_count <- slots
             learner.names.context_count <- contexts
+            # The next part to get such a number is another one, with a share of its own.
+            Dense::cut(&learner.mind.even.factors.shares, parts.usize())
+            Dense::cut(&learner.mind.odd.factors.shares, parts.usize())
 
         def named(learner: SignLearner&, part: i64) -> bool:
             part >= 0 and part < learner.names.slots.count.i64()

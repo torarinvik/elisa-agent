@@ -31,6 +31,11 @@ module KeptParts:
             region memory(4096)
             KeptRules{memory: move memory, times: [], asked: [], order: []}
 
+        # Whether the order has every rule once, each before those that are tried after it.
+        def ordered(kept: KeptRules&) -> bool can[Abort.Panic]:
+            return false if kept.order.count != kept.times.count or any rule in kept.order where rule < 0 or rule >= kept.times.count.i64()
+            all at in 1..<kept.order.count where before(kept, kept.order[at - 1], kept.order[at])
+
         # Counts a rule once more. The first time tells how many questions it asks.
         def keep(kept: mutable KeptRules&, rule: i64, asked: i64) -> void error[PartsError] can[Memory.Allocate, Abort.Panic]:
             raise PartsError.Malformed if rule < 0 or rule > kept.times.count.i64() or asked < 0

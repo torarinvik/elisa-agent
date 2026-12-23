@@ -1,5 +1,6 @@
 """Learning which ways of answering go with which signs (THEORY §82.16–82.23), for a Python caller that proposes the ways."""
 include "./signs/python_experts.elisa.inc"
+include "./signs/image.elisa.inc"
 
 # Cases to learn from, or one that is asked about.
 struct ProposedSigns:
@@ -158,3 +159,5 @@ export pymodule signs:
     fn slot_credit
     fn counted_credit
     fn context_credit
+    fn saved = SignImage::saved
+    fn resumed = SignImage::resumed

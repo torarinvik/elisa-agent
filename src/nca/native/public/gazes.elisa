@@ -1,0 +1,49 @@
+"""
+Looking at a scene within a budget and remembering where things were, for programs written in Elisa (THEORY §54.7).
+
+The program has the scene and shows it one position at a time, by the effect `LookCaller`: the number of the value there, or
+-1 for nothing. Values are numbered from 0 in the order in which they are first seen. A gaze spends the looks of a frame on
+the blocks that it remembers, on those that are missing and then on positions in the scene's order.
+
+What a gaze remembers can be saved as bytes between frames. The one that is opened from them looks on as it would have, at a
+scene of the same shape and order. What the last frame showed is not saved.
+"""
+include "./internal_learners.elisa"
+
+module Gazes:
+    public:
+        # A scene of this shape. Its positions are numbered row by row from 0, and looks are scattered over them in this
+        # order. Blocks that run or move further than the reach are not followed.
+        def scene(shape: view[i64], order: view[i64], reach: i64) -> GazeScene error[GazeError] can[Memory.Allocate, Abort.Panic]:
+            try GazeScenes::opened(shape, order, reach)
+
+        # A gaze that remembers nothing, over scenes of so many axes.
+        def opened(axes: usize) -> Gazed can[Memory.Allocate]:
+            GazeMemories::finished(&GazeMemories::empty(axes), &GazeMemories::no_frame())
+
+        # Looks at a new frame, and gives what it showed with all that is remembered from then on. The gaze before stays as
+        # it was, so a frame that could not be ended can be looked at again.
+        def look(scene: mutable GazeScene&, last: Gazed&, rule: GazeRule) -> Gazed error[GazeError] can[LookCaller, Memory.Allocate, Abort.Panic]:
+            try Gazing::prepare(scene, &last.kept)
+            try Gazing::look(scene, &last.kept, rule)
+
+        # How many looks the frame took.
+        def looks(last: Gazed&) -> i64:
+            last.frame.looks
+
+        # The value that the frame showed at a position, -1 for nothing there, or -2 where it did not look.
+        def seen(last: Gazed&, position: view[i64]) -> i64 can[Abort.Panic]:
+            GazeReading::seen(&last.frame, position)
+
+        # The least corner of the block of a value, or null where it was not found in the last frame.
+        def corner(last: Gazed&, value: i64) -> darray[i64]? can[Memory.Allocate, Abort.Panic]:
+            return null if value < 0 or value >= GazeMemories::count(&last.kept) or not last.kept.marks.known[value]
+            last.kept.places.corners[value.usize() * last.kept.axes:(value.usize() + 1) * last.kept.axes].clone()
+
+        # What is remembered, as bytes.
+        def saved(last: Gazed&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            GazeImage::saved(last)
+
+        # The gaze that such bytes hold. They are refused unless all of them are as they were written.
+        def resumed(bytes: view[u8]) -> Gazed error[SavedLearnerError] can[Memory.Allocate, Abort.Panic]:
+            try GazeImage::resumed(bytes)
