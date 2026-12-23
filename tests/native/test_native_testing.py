@@ -95,7 +95,7 @@ def test_windows_keep_their_libraries_open_until_the_last(libraries: dict[str, P
         counters = examiner.score_windows(cases, array("q", [0, 1, 2]), cases=2, outcomes=bytearray(4))
         assert native.keep_libraries(0) == 0
     finally:
-        native.keep_libraries(native.RESIDENT_LIBRARIES)
+        native.keep_libraries(64)
     assert [sum(counters[4 * window:4 * window + 3]) for window in range(3)] == [2, 2, 2]
 
 
