@@ -41,7 +41,7 @@
 24 312 src/nca/ladder/rungs.py
 5 15 src/nca/learning/affine.py
 8 59 src/nca/learning/amending.py
-14 46 src/nca/learning/anchors.py
+13 46 src/nca/learning/anchors.py
 15 74 src/nca/learning/apprentice.py
 6 26 src/nca/learning/behaviour_table.py
 3 16 src/nca/learning/categorical.py

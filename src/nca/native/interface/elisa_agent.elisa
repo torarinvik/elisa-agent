@@ -42,9 +42,10 @@ message and the signature, whose ends are in `ends`. Believe a claim of another
 scheme only if you have verified its signature yourself. Where a text is too small these calls
 answer 21 and still tell its size.
 
-Learners, inquiries, machines, sameness of structures and programs (`learner`,
-`inquiry`, `machine`, `structures` and `programs` calls) are described in
-`learner`, `inquiry`, `machine`, `correspondence` and `programs` beside this file.
+Learners, inquiries, scenes, machines, sameness of structures and programs
+(`learner`, `inquiry`, `scene`, `machine`, `structures` and `programs` calls) are
+described in `learner`, `inquiry`, `scene`, `machine`, `correspondence` and
+`programs` beside this file.
 
 The `loop` calls run an agent and the `route` calls find and follow routes, as
 `loop.elisa.inc` and `routes.elisa.inc` say. `elisa_agent_planning.h` declares
@@ -91,6 +92,7 @@ include "./learner.elisa.inc"
 include "./inquiry.elisa.inc"
 include "./machine.elisa.inc"
 include "./correspondence.elisa.inc"
+include "./scene.elisa.inc"
 include "./programs.elisa.inc"
 include "./loop.elisa.inc"
 include "./routes.elisa.inc"

@@ -1,8 +1,8 @@
-"""Sameness under a renaming (THEORY §58) and the words between names (§62.1) as plain Python, which the native
-searches are compared with."""
+"""Sameness under a renaming (THEORY §58), the words between names (§62.1) and the places values mark (§54.6) as plain
+Python, which the native searches are compared with."""
 
 from collections import Counter
-from collections.abc import Hashable, Sequence
+from collections.abc import Hashable, Mapping, Sequence
 from math import prod
 
 from nca.learning.correspondence import Doubt, Structure, readings
@@ -99,3 +99,14 @@ def reference_between(statements: Sequence[tuple[Hashable, Hashable, Hashable]],
             if there not in passed and len(waiting) < reach:
                 waiting.append(((*passed, there), (*word, symbol)))
     return found
+
+
+def reference_anchors(cells: Mapping[tuple[int, ...], Hashable]) -> dict[Hashable, tuple[int, ...] | None]:
+    """For each value of a scene the least corner of the box its positions fill, or ``None`` where they do not."""
+    held: dict[Hashable, list[tuple[int, ...]]] = {}
+    for position, value in cells.items():
+        held.setdefault(value, []).append(position)
+    boxes = {value: [(min(steps), max(steps)) for steps in zip(*positions, strict=True)]
+             for value, positions in held.items()}
+    return {value: tuple(low for low, _ in box) if prod(high - low + 1 for low, high in box) == len(held[value]) else None
+            for value, box in boxes.items()}
